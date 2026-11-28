@@ -6,3 +6,5 @@
 /app/src-tauri/target/
 /app/src-tauri/gen/
 /app/art/icon.png
+__pycache__/
+*.pyc
