@@ -19,3 +19,4 @@ pub mod scene;
 pub mod sexpr;
 pub mod svg;
 pub mod synth;
+pub mod testpoints;

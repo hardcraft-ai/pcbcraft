@@ -49,6 +49,9 @@ pcbcraft: automatic placement and routing for KiCad boards
   place and route take --record FILE: the run as JSON lines (the board first, then one event per
   round), for replaying in the viewer.
 
+  pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM]
+                                           add a test pad to every named net (with --all also to
+                                           nets without a name of their own); route again afterwards
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
                                            bill of materials, placement list (default DIR: fab)
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
@@ -124,6 +127,7 @@ fn main() -> ExitCode {
         "synth" => synth_cmd(&argv[1..]),
         "new" | "import" => new_cmd(&argv[1..]),
         "fab" => fab_cmd(&argv[1..]),
+        "testpoints" => testpoints_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -594,4 +598,33 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {}", f.display());
     }
     Ok(rep.warnings.is_empty())
+}
+
+fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["all", "front"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let mut p = pcbcraft::testpoints::TestPointParams { all: a.has("all"), back: !a.has("front"), nets: net_list(&b, &a.all("net"))?, ..Default::default() };
+    if let Some(v) = a.num("size")? {
+        p.size = v;
+    }
+    let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
+    // The new pads take room: tracks are dropped and the board must be routed again.
+    b.tracks.clear();
+    b.vias.clear();
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
+    for (r, net, at) in rep.added.iter().take(12) {
+        println!("  {:<6} {} at ({:.1}, {:.1})", r, b.net_name(*net), at.x, at.y);
+    }
+    if rep.added.len() > 12 {
+        println!("  … {} more", rep.added.len() - 12);
+    }
+    println!("wrote {} (route it again)", out.display());
+    if !a.has("o") && !rep.added.is_empty() {
+        let (nb, _) = kicad::load(&out)?;
+        save_point(&out, "testpoints", "", Json::obj(vec![("size", p.size.into()), ("back", p.back.into()), ("all", p.all.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
 }
