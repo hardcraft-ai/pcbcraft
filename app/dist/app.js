@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: Apache-2.0
+// PCBCraft page: parameters on the left, the board in the middle, the run and its history on the right.
+
+import { BoardView, layerColor } from './view.js';
+import { LayerPanels } from './panels.js';
+
+const $ = (id) => document.getElementById(id);
+const tauri = window.__TAURI__;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Without the app around it the page replays recorded runs from ./demo (made with `--record`).
+function demoBackend() {
+  const handlers = {};
+  const emit = (ev, data) => (handlers[ev] || []).forEach((f) => f(data));
+  const load = async (name) => (await (await fetch(`demo/${name}.jsonl`)).text()).trim().split('\n').map((l) => JSON.parse(l));
+  let scene = null;
+  let stop = false;
+  const points = [];
+  const finish = (stage, last, seconds) => {
+    scene.metrics = {
+      unconnected_links: last.open ?? 0, clearance: 0, edge: 0, courtyard: 0, track_mm: last.length ?? 0, vias: last.vias_n ?? 0,
+      acute_corners: 0, right_corners: 0, board_w: scene.bbox[2] - scene.bbox[0], board_h: scene.bbox[3] - scene.bbox[1], seconds,
+    };
+    points.push({ id: points.length + 1, time: new Date().toISOString(), stage, note: 'replay', metrics: { ...scene.metrics } });
+    scene.points = points;
+    scene.airwires = [];
+    emit('done', scene);
+  };
+  const replay = async (name, stage, ms, apply) => {
+    const lines = await load(name);
+    const t0 = performance.now();
+    stop = false;
+    if (apply) scene = { ...lines[0], file: 'demo', roles: scene?.roles, can_optimize: false };
+    let last = {};
+    for (const ev of lines.slice(1)) {
+      if (stop) break;
+      await sleep(ms);
+      emit('progress', ev);
+      last = ev;
+    }
+    if (last.tracks) Object.assign(scene, { tracks: last.tracks, vias: last.vias });
+    if (last.positions) last.positions.forEach((p, i) => Object.assign(scene.parts[i], { x: p[0], y: p[1], rot: p[2] }));
+    if (last.bbox) scene.bbox = last.bbox;
+    finish(stage, last, (performance.now() - t0) / 1000);
+  };
+  return {
+    demo: true,
+    listen: (ev, fn) => (handlers[ev] ||= []).push(fn),
+    call: async (cmd) => {
+      if (cmd === 'open_board') {
+        scene = { ...(await load('place'))[0], file: 'demo: recorded run', points, airwires: [], metrics: {}, can_optimize: false };
+        scene.roles = scene.layers.map((_, i) => (i === 0 ? 'h' : i === scene.layers.length - 1 ? 'v' : i % 2 ? '45' : '135'));
+        return JSON.stringify(scene);
+      }
+      if (cmd === 'run_place') replay('place', 'place', 25, false).then(async () => {
+        const placed = (await load('route'))[0];
+        Object.assign(scene, { edges: placed.edges, outline: placed.outline, bbox: placed.bbox, parts: placed.parts, tracks: [], vias: [] });
+        emit('done', scene);
+      });
+      if (cmd === 'run_route' || cmd === 'run_optimize') replay('route', 'route', 420, false);
+      if (cmd === 'stop_run') stop = true;
+      if (cmd === 'propose_size') return JSON.stringify({ width: 90, height: 65 });
+      if (cmd === 'startup_path') return 'demo';
+      return JSON.stringify(scene);
+    },
+  };
+}
+
+const backend = tauri
+  ? {
+      call: (cmd, args) => tauri.core.invoke(cmd, args),
+      listen: (ev, fn) => tauri.event.listen(ev, (e) => fn(typeof e.payload === 'string' ? JSON.parse(e.payload || 'null') : e.payload)),
+    }
+  : demoBackend();
+
+const view = new BoardView($('view'));
+if (tauri) view.readModel = (path) => tauri.core.invoke('read_model', { path });
+const flat = new LayerPanels($('panels'));
+window.pcbcraft = { view, flat }; // for the browser console
+let board = null;
+let busy = false;
+let series = [];
+let chartKind = '';
+let runStart = 0;
+let boxKey = '';
+let onDone = null;
+let partLines = [];
+
+const STYLES = {
+  balanced: { util: 0.3, spacing: 0.5, group: 0.5 },
+  compact: { util: 0.42, spacing: 0.3, group: 0.3 },
+  roomy: { util: 0.2, spacing: 1.0, group: 0.5 },
+  grouped: { util: 0.3, spacing: 0.5, group: 3 },
+  grid: { util: 0.25, spacing: 0.8, group: 0.5 },
+};
+
+function status(html, err = false) {
+  $('status').innerHTML = err ? `<span class="err">${html}</span>` : html;
+}
+
+function setBusy(b) {
+  busy = b;
+  view.editable = !b;
+  const has = !!board;
+  for (const id of ['place', 'route', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
+  $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
+  if (backend.demo) $('parts').disabled = true;
+  if (backend.demo) $('fab').disabled = true;
+  $('stop').disabled = !b;
+  $('kicad').disabled = !has || backend.demo;
+  $('save').disabled = b || !board?.dirty;
+  $('lock').disabled = b || view.selected < 0;
+  $('b_layers_set').disabled = b || !has || backend.demo;
+  $('b_like').disabled = b || !has || backend.demo;
+}
+
+const fmt = (v, d = 0) => (v === undefined || v === null ? '–' : Number(v).toFixed(d));
+
+function show(data, keepCamera = false) {
+  if (!data || data.error) {
+    status(data?.error || 'no board', true);
+    return;
+  }
+  const sameBox = boxKey === JSON.stringify(data.bbox);
+  boxKey = JSON.stringify(data.bbox);
+  board = data;
+  $('drop').style.display = 'none';
+  $('file').textContent = data.file;
+  view.setRegion(null);
+  view.setScene(data, keepCamera && sameBox);
+  flat.setScene(data);
+  const m = data.metrics || {};
+  const pads = data.parts.reduce((n, p) => n + p.pads.length, 0);
+  const r = data.rules;
+  $('info').innerHTML = [
+    ['size', `${fmt(data.bbox[2] - data.bbox[0], 1)} × ${fmt(data.bbox[3] - data.bbox[1], 1)} mm${data.outline ? '' : ' (no outline yet)'}`],
+    ['layers', data.layers.join(' ')],
+    ['parts', `${data.parts.length} (${data.parts.filter((p) => p.locked).length} locked), ${pads} pads`],
+    ['nets', `${m.nets ?? '–'}${data.zones.length ? `, planes/pours: ${data.zones.join(' ')}` : ''}`],
+    ['rules', `track ${r.track_width}, clearance ${r.clearance}, via ${r.via_dia}/${r.via_drill}`],
+    ...data.classes.map((c) => [c.name, `track ${c.track_width}, clearance ${c.clearance}`]),
+  ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+
+  // One direction choice and one visibility button per copper layer.
+  const roles = data.roles || [];
+  if ($('r_layers').dataset.n !== String(data.layers.length)) {
+    $('r_layers').dataset.n = data.layers.length;
+    $('r_layers').innerHTML = data.layers
+      .map((l, i) => `<label>${l} <select data-layer="${i}">${['h', 'v', '45', '135', 'x', 'any', 'plane'].map((o) => `<option ${o === roles[i] ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`)
+      .join('');
+    $('layerbtns').innerHTML = data.layers
+      .map((l, i) => `<button data-l="${i}" class="on" style="border-bottom:2px solid #${layerColor(i, data.layers.length).toString(16).padStart(6, '0')}">${l.replace('.Cu', '')}</button>`)
+      .join('');
+    $('layerbtns').querySelectorAll('button').forEach((b) =>
+      b.addEventListener('click', () => {
+        b.classList.toggle('on');
+        view.layerOn[+b.dataset.l] = b.classList.contains('on');
+        view.set('layerOn', view.layerOn);
+      }),
+    );
+    $('p_board').value = data.outline ? 'keep' : 'size';
+    propose();
+  }
+  const counts = [...new Set([2, 4, 6, 8, ...(data.maker_layers || []), data.layers.length])].sort((a, b) => a - b);
+  $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
+  stackupChoices();
+  $('b_maker').innerHTML = data.maker
+    ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
+    : '';
+  metrics(m);
+  points(data.points || []);
+  $('optimize').title = data.can_optimize ? '' : 'Runs both stages: there is no routing from this session to continue from';
+  select(-1);
+  setBusy(false);
+}
+
+// The maker's build-ups for the chosen layer count, the usual one first.
+function stackupChoices() {
+  const n = +$('b_layers').value;
+  const list = (board?.maker_stackups || []).filter((s) => s.layers === n);
+  $('b_stackup').innerHTML = list.length
+    ? list.map((s, i) => `<option value="${i}">${s.name} · ${s.thickness} mm · ${s.outer_oz}/${s.inner_oz} oz${s.default ? ' · default' : ''}</option>`).join('')
+    : '<option value="">none in the maker profile</option>';
+  $('b_stackup').dataset.n = n;
+}
+
+function metrics(m) {
+  const errors = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0);
+  const tile = (v, label, cls = '') => `<div class="${cls}"><b>${v}</b><span>${label}</span></div>`;
+  $('big').innerHTML =
+    tile(fmt(m.unconnected_links), 'open links', m.unconnected_links ? 'no' : 'ok') +
+    tile(fmt(errors), 'rule errors', errors ? 'no' : 'ok') +
+    tile(fmt(m.vias), 'vias') +
+    tile(fmt(m.track_mm, 0), 'track mm') +
+    tile(fmt(m.airwire_mm, 0), 'airwire mm') +
+    tile(`${fmt(m.acute_corners)} / ${fmt(m.right_corners)}`, 'sharp / 90° corners', m.acute_corners ? 'no' : '');
+}
+
+function points(list) {
+  const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));
+  const score = (p) => (p.metrics.unconnected_links ?? 0) * 1e6 + ((p.metrics.clearance ?? 0) + (p.metrics.edge ?? 0)) * 1e5 + (p.metrics.vias ?? 0) * 5 + (p.metrics.track_mm ?? 0);
+  const best = routed.length ? routed.reduce((a, b) => (score(b) < score(a) ? b : a)) : null;
+  $('points').innerHTML = [...list]
+    .reverse()
+    .map((p) => {
+      const m = p.metrics || {};
+      const err = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0);
+      const tip = `${p.time}\n${p.note || ''}\n${JSON.stringify(p.params || {})}`.replace(/"/g, '&quot;');
+      return `<tr class="${best && p.id === best.id ? 'best' : ''}" title="${tip}"><td>${p.id}</td><td>${p.stage}</td><td>${fmt(m.unconnected_links)}</td><td>${fmt(err)}</td><td>${fmt(m.track_mm)}</td><td>${fmt(m.vias)}</td><td>${fmt(m.seconds, 1)}</td><td><button data-id="${p.id}">Back</button></td></tr>`;
+    })
+    .join('');
+  $('points').querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (busy) return;
+      try {
+        show(JSON.parse(await backend.call('restore_point', { id: +b.dataset.id })), true);
+        status(`Back at restore point <b>#${b.dataset.id}</b>.`);
+      } catch (e) {
+        status(String(e), true);
+      }
+    }),
+  );
+}
+
+function chart() {
+  const c = $('chart');
+  const g = c.getContext('2d');
+  const [w, h] = [c.width, c.height];
+  g.clearRect(0, 0, w, h);
+  if (!series.length) return;
+  const names = chartKind === 'place' ? ['wiring mm', 'overlap mm²'] : ['overlaps', 'track mm'];
+  const colors = ['#35d6ee', '#d9b45a'];
+  g.font = '22px system-ui';
+  [0, 1].forEach((k) => {
+    const vals = series.map((s) => s[k]);
+    const max = Math.max(...vals, 1e-9);
+    g.strokeStyle = colors[k];
+    g.fillStyle = colors[k];
+    g.lineWidth = 3;
+    g.beginPath();
+    vals.forEach((v, i) => {
+      const x = 16 + (i / Math.max(vals.length - 1, 1)) * (w - 32);
+      const y = h - 18 - (v / max) * (h - 70);
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+      if (vals.length < 60) g.fillRect(x - 3, y - 3, 6, 6);
+    });
+    g.stroke();
+    g.fillText(`${names[k]}: ${fmt(vals[vals.length - 1], vals[vals.length - 1] < 100 ? 1 : 0)}`, 16 + k * (w / 2), 30);
+  });
+  // Where stage two starts.
+  const split = series.findIndex((s) => s.stage === 'optimize');
+  if (split > 0) {
+    const x = 16 + (split / Math.max(series.length - 1, 1)) * (w - 32);
+    g.strokeStyle = '#263042';
+    g.setLineDash([6, 6]);
+    g.beginPath();
+    g.moveTo(x, 44);
+    g.lineTo(x, h - 10);
+    g.stroke();
+    g.setLineDash([]);
+  }
+}
+
+function placeParams() {
+  const mode = $('p_board').value;
+  return {
+    style: $('p_style').value,
+    seed: +$('p_seed').value,
+    effort: +$('p_effort').value,
+    spacing: +$('p_spacing').value,
+    utilization: +$('p_util').value,
+    group: +$('p_group').value,
+    rotate: $('p_rotate').checked,
+    fit: mode === 'fit',
+    ...(mode === 'size' ? { width: +$('p_w').value, height: +$('p_h').value } : {}),
+  };
+}
+
+function routeParams(passes) {
+  return {
+    grid: +$('r_grid').value,
+    max_iter: +$('r_iter').value,
+    via_cost: +$('r_via').value,
+    dir_penalty: +$('r_dir').value,
+    patience: +$('r_patience').value,
+    planes: $('r_planes').checked,
+    layers: [...$('r_layers').querySelectorAll('select')].map((s) => s.value),
+    passes,
+    opt_via_cost: +$('o_via').value,
+    opt_dir_penalty: +$('o_dir').value,
+  };
+}
+
+async function propose() {
+  $('p_util_v').textContent = `${Math.round(+$('p_util').value * 100)} %`;
+  $('r_dir_v').textContent = (+$('r_dir').value).toFixed(1);
+  if (!board) return;
+  try {
+    const s = JSON.parse(await backend.call('propose_size', { params: JSON.stringify({ ...placeParams(), width: 0, height: 0 }) }));
+    $('p_w').value = s.width;
+    $('p_h').value = s.height;
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+async function run(cmd, params, kind) {
+  if (!board || busy) return;
+  series = [];
+  chartKind = kind;
+  runStart = performance.now();
+  $('warn').innerHTML = '';
+  view.setConflicts([]);
+  flat.setConflicts([]);
+  flat.setRoles(routeParams(0).layers);
+  if (kind === 'place') {
+    view.setCopper([], []);
+    view.setAirwires([]);
+    flat.setCopper([], []);
+  }
+  setBusy(true);
+  status(`${cmd.replace('run_', '')} started…`);
+  try {
+    await backend.call(cmd, { params: JSON.stringify(params) });
+  } catch (e) {
+    setBusy(false);
+    status(String(e), true);
+  }
+}
+
+function partRow(l) {
+  const c = l.found[0];
+  const refs = l.refs.length > 3 ? `${l.refs.slice(0, 3).join(' ')} +${l.refs.length - 3}` : l.refs.join(' ');
+  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
+  const tip = `${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
+  return `<tr title="${tip}"><td>${refs}</td><td>${l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
+}
+
+let onParts = null;
+backend.listen('parts', (r) => {
+  setTimeout(() => onParts && onParts(), 50);
+  partLines = r.lines || [];
+  $('partlist').innerHTML = partLines.map(partRow).join('');
+  setBusy(false);
+  const found = partLines.filter((l) => l.sure).length;
+  if (r.error) status(r.error, true);
+  else status(`Parts: <b>${found}</b> of <b>${partLines.length}</b> found and in stock (${r.policy}); the rest are for you to choose. “Write to board” puts the sure ones into the board file.`);
+});
+
+backend.listen('progress', (ev) => {
+  if (!ev) return;
+  if (ev.kind === 'parts') {
+    $('partsbox').style.display = '';
+    if (ev.n === 1) $('partlist').innerHTML = '';
+    $('partlist').insertAdjacentHTML('beforeend', partRow(ev));
+    status(`finding parts <b>${ev.n}/${ev.total}</b> · ${ev.query} → ${ev.found[0] ? `<b>${ev.found[0].code}</b> ${ev.found[0].mpn}` : 'nothing'}`);
+    return;
+  }
+  if (ev.kind === 'place') {
+    view.setPositions(ev.positions);
+    flat.setPositions(ev.positions);
+    if (JSON.stringify(ev.bbox) !== boxKey) {
+      // The placer works in another area than the board was drawn in: follow it.
+      boxKey = JSON.stringify(ev.bbox);
+      view.board.visible = false;
+      view.setRegion(ev.bbox);
+      view.frameBox(ev.bbox);
+    }
+    series.push([ev.wire, ev.overlap]);
+    status(`placing <b>${ev.step}/${ev.steps}</b> · wiring <b>${fmt(ev.wire, 0)} mm</b> · overlap <b>${fmt(ev.overlap, 1)} mm²</b> · accepted ${fmt(ev.accepted * 100)} %`);
+  } else {
+    view.setCopper(ev.tracks, ev.vias);
+    view.setConflicts(ev.conflicts);
+    flat.setCopper(ev.tracks, ev.vias);
+    flat.setConflicts(ev.conflicts);
+    series.push(Object.assign([ev.overlaps, ev.length], { stage: ev.stage }));
+    status(
+      `${ev.stage} <b>${ev.iter}</b> · re-routed <b>${ev.rerouted}</b> nets · overlaps <b>${ev.overlaps}</b> in ${ev.overlap_nets} nets · open ${ev.open} · <b>${fmt(ev.length, 0)} mm</b> · ${ev.vias_n} vias · ${ev.ms} ms`,
+    );
+  }
+  chart();
+});
+
+backend.listen('warnings', (list) => {
+  $('warn').innerHTML = (list || []).slice(0, 12).map((w) => `<li>${w}</li>`).join('');
+});
+
+backend.listen('done', (data) => {
+  setTimeout(() => onDone && onDone(), 50);
+  if (data?.error) {
+    setBusy(false);
+    status(data.error, true);
+    return;
+  }
+  show(data, true);
+  const m = data.metrics || {};
+  const p = (data.points || []).at(-1);
+  status(
+    `Done in <b>${fmt((performance.now() - runStart) / 1000, 1)} s</b> · open links <b>${fmt(m.unconnected_links)}</b> · rule errors <b>${fmt((m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0))}</b> · saved to the board file${p ? ` as restore point <b>#${p.id}</b>` : ''}.`,
+  );
+});
+
+async function openBoard(path) {
+  try {
+    let note = 'Board loaded. Place the parts, or route the layout as it is.';
+    if (path.endsWith('.kicad_sch')) {
+      status('Reading the schematic…');
+      const r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2 }));
+      path = r.board;
+      if (r.made) {
+        note = `Board made from the schematic: <b>${r.parts}</b> parts, <b>${r.nets}</b> nets. Next: place.`;
+        $('warn').innerHTML = [...r.missing, ...r.unassigned].map((w) => `<li>${w}</li>`).join('');
+      }
+    }
+    $('r_layers').dataset.n = '';
+    show(JSON.parse(await backend.call('open_board', { path })));
+    status(note);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+function select(i) {
+  const p = board?.parts[i];
+  $('sel').innerHTML = p
+    ? [['part', `${p.ref} ${p.value}`], ['footprint', p.footprint], ['at', `${fmt(p.x, 2)}, ${fmt(p.y, 2)} mm, ${fmt(p.rot)}°`], ['sheet', p.sheet || '–'], ['state', p.locked ? 'locked' : 'free']]
+        .map(([k, v]) => `<span>${k}</span><span>${v}</span>`)
+        .join('')
+    : '<span>—</span><span>nothing selected</span>';
+  $('lock').textContent = p?.locked ? 'Unlock' : 'Lock';
+  $('lock').disabled = busy || !p;
+}
+
+async function edited(i) {
+  const p = board.parts[i];
+  try {
+    await backend.call('edit_part', { index: i, x: p.x, y: p.y, rot: p.rot, locked: p.locked });
+    board.dirty = true;
+    $('save').disabled = false;
+    select(i);
+    status('Edited by hand. “Save edits” writes the board file and makes a restore point; moved parts need routing again.');
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+view.onSelect = select;
+view.onMove = (i) => {
+  view.setCopper([], []);
+  view.setAirwires([]);
+  flat.setCopper([], []);
+  edited(i);
+};
+
+function toggleLock() {
+  const p = board?.parts[view.selected];
+  if (!p || busy) return;
+  p.locked = !p.locked;
+  view.markParts();
+  edited(view.selected);
+}
+
+$('open').addEventListener('click', async () => {
+  if (backend.demo) return openBoard('demo');
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board or schematic', extensions: ['kicad_pcb', 'kicad_sch'] }] });
+  if (path) openBoard(path);
+});
+$('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
+$('place').addEventListener('click', () => run('run_place', placeParams(), 'place'));
+$('route').addEventListener('click', () => run('run_route', routeParams(0), 'route'));
+$('optimize').addEventListener('click', () => {
+  const p = routeParams(+$('o_passes').value);
+  run(board.can_optimize ? 'run_optimize' : 'run_route', p, 'route');
+});
+$('stop').addEventListener('click', () => backend.call('stop_run'));
+$('lock').addEventListener('click', toggleLock);
+$('save').addEventListener('click', async () => {
+  try {
+    show(JSON.parse(await backend.call('save_edits', { note: 'hand edits' })), true);
+    status('Edits saved as a restore point.');
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('parts').addEventListener('click', async () => {
+  if (!board || busy) return;
+  partLines = [];
+  setBusy(true);
+  status('Finding parts…');
+  try {
+    await backend.call('run_parts', { params: JSON.stringify({ policy: $('q_policy').value, passive_size: $('q_size').value }) });
+  } catch (e) {
+    setBusy(false);
+    status(String(e), true);
+  }
+});
+$('parts_apply').addEventListener('click', async () => {
+  try {
+    const data = JSON.parse(await backend.call('apply_parts'));
+    partLines = [];
+    show(data, true);
+    $('warn').innerHTML = (data.notes || []).map((w) => `<li>${w}</li>`).join('');
+    status(`Written to the board: ${data.note}.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('fab').addEventListener('click', async () => {
+  status('Plotting the manufacturing files…');
+  try {
+    const r = JSON.parse(await backend.call('make_fab'));
+    $('warn').innerHTML = [...r.warnings, ...(r.no_part_number.length ? [`${r.no_part_number.length} parts have no LCSC part number: ${r.no_part_number.slice(0, 20).join(' ')}${r.no_part_number.length > 20 ? ' …' : ''}`] : [])]
+      .map((w) => `<li>${w}</li>`)
+      .join('');
+    status(`Manufacturing files written to <b>${r.dir}</b>: ${r.bom_lines} lines in the bill of materials, ${r.placed} parts in the placement list.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('b_like').addEventListener('click', async () => {
+  if (!board || busy) return;
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board', extensions: ['kicad_pcb'] }] });
+  if (!path) return;
+  try {
+    const data = JSON.parse(await backend.call('take_after', { path }));
+    $('r_layers').dataset.n = '';
+    show(data);
+    status(`Taken ${data.note}. Place and route again.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('b_layers').addEventListener('change', stackupChoices);
+$('b_layers_set').addEventListener('click', async () => {
+  const n = +$('b_layers').value;
+  if (!board || busy) return;
+  const pick = (board.maker_stackups || []).filter((s) => s.layers === n)[+$('b_stackup').value];
+  try {
+    show(JSON.parse(await backend.call('set_layers', { layers: n, stackup: pick?.name ?? null, thickness: pick?.thickness ?? null })), true);
+    status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('p_propose').addEventListener('click', propose);
+$('p_style').addEventListener('change', () => {
+  const s = STYLES[$('p_style').value];
+  $('p_util').value = s.util;
+  $('p_spacing').value = s.spacing;
+  $('p_group').value = s.group;
+  propose();
+});
+for (const id of ['p_util', 'p_spacing', 'r_dir']) $(id).addEventListener('input', propose);
+
+document.querySelectorAll('[data-mode]').forEach((b) =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
+    const is2d = b.dataset.mode === 'flat';
+    $('panels').style.display = is2d ? 'grid' : 'none';
+    $('view').style.visibility = is2d ? 'hidden' : 'visible';
+    if (is2d) flat.layout();
+    else view.set('mode', b.dataset.mode);
+  }),
+);
+$('t_parts').addEventListener('click', (e) => view.set('showParts', e.target.classList.toggle('on')));
+$('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
+$('t_flip').addEventListener('click', () => view.flip());
+$('t_fit').addEventListener('click', () => view.frame());
+$('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
+
+window.addEventListener('keydown', (e) => {
+  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || busy || !board) return;
+  if (e.key === 'r' || e.key === 'R') view.rotateSelected();
+  if (e.key === 'l' || e.key === 'L') toggleLock();
+  if (e.key === 'Escape') view.select(-1);
+});
+
+if (tauri) {
+  tauri.event.listen('tauri://drag-drop', (e) => {
+    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch'));
+    if (path && !busy) openBoard(path);
+  });
+}
+
+// Unattended run: stages one after the other, a picture after each, then close.
+async function script(s) {
+  const done = () => new Promise((resolve) => (onDone = resolve));
+  const shot = async (tag) => {
+    if (!s.snapshot) return;
+    await sleep(600);
+    const path = tag ? s.snapshot.replace(/\.png$/, `-${tag}.png`) : s.snapshot;
+    const is2d = $('panels').style.display === 'grid';
+    await backend.call('save_png', { path, data: is2d ? flat.snapshot() : view.snapshot() });
+  };
+  if (s.view) document.querySelector(`[data-mode="${s.view}"]`)?.click();
+  await shot(s.auto.length ? 'start' : '');
+  for (const stage of s.auto) {
+    const wait = done();
+    if (stage === 'parts') {
+      // Find the parts, then write the sure ones into the board.
+      const found = new Promise((resolve) => (onParts = resolve));
+      $('parts').click();
+      await found;
+      await sleep(200);
+      if (!$('parts_apply').disabled) {
+        $('parts_apply').click();
+        await sleep(1500);
+      }
+      await shot('parts');
+      continue;
+    }
+    if (stage === 'place') await run('run_place', placeParams(), 'place');
+    else if (stage === 'route') await run('run_route', routeParams(0), 'route');
+    else if (stage === 'optimize') await run(board.can_optimize ? 'run_optimize' : 'run_route', routeParams(+$('o_passes').value), 'route');
+    else continue;
+    await wait;
+    await shot(stage);
+    view.set('showParts', false);
+    await shot(`${stage}-copper`);
+    view.set('showParts', true);
+  }
+  if (s.quit) backend.call('quit');
+}
+
+setBusy(false);
+propose();
+backend.call('startup_path').then(async (p) => {
+  if (!p) return;
+  await openBoard(p);
+  if (!backend.demo) script(JSON.parse(await backend.call('startup_script')));
+});

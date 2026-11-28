@@ -1,0 +1,75 @@
+name: build
+
+on:
+  push:
+    branches: [main, "wip/**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: pcbcraft
+          - os: macos-latest
+            name: macos-arm64
+            exe: pcbcraft
+          - os: windows-latest
+            name: windows-x86_64
+            exe: pcbcraft.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: cargo test --release
+      - name: clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --release -- -D warnings
+      - name: a made-up board through the whole chain
+        shell: bash
+        run: |
+          mkdir -p ../out && cd ../out
+          ../engine/target/release/${{ matrix.exe }} synth -o demo.kicad_pcb --parts 80
+          ../engine/target/release/${{ matrix.exe }} place demo.kicad_pcb -o placed.kicad_pcb --quiet
+          ../engine/target/release/${{ matrix.exe }} route placed.kicad_pcb -o routed.kicad_pcb --quiet --svg routed.svg
+          ../engine/target/release/${{ matrix.exe }} check routed.kicad_pcb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcbcraft-${{ matrix.name }}
+          path: |
+            engine/target/release/${{ matrix.exe }}
+            out/routed.svg
+
+  app:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci || npm install
+      - name: viewer libraries next to the page
+        run: |
+          mkdir -p dist/vendor
+          cp node_modules/three/build/three.module.js node_modules/three/build/three.core.js dist/vendor/
+          cp node_modules/three/examples/jsm/controls/OrbitControls.js node_modules/three/examples/jsm/environments/RoomEnvironment.js dist/vendor/
+          mkdir -p dist/vendor/loaders dist/vendor/libs
+          cp node_modules/three/examples/jsm/loaders/VRMLLoader.js dist/vendor/loaders/
+          cp node_modules/three/examples/jsm/libs/chevrotain.module.min.js dist/vendor/libs/
+      - run: npx tauri build --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcbcraft-app-macos
+          path: app/src-tauri/target/release/bundle/dmg/*.dmg

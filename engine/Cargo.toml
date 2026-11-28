@@ -1,0 +1,21 @@
+[package]
+name = "pcbcraft"
+version = "0.0.1"
+edition = "2021"
+description = "Automatic placement and routing for printed circuit boards, with KiCad files in and out"
+license = "Apache-2.0"
+repository = "https://github.com/hardcraft-ai/pcbcraft"
+
+[lib]
+name = "pcbcraft"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pcbcraft"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = 1

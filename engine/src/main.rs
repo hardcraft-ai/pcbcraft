@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Command line front end of the PCBCraft engine.
+
+use pcbcraft::board::Board;
+use pcbcraft::place::{self, PlaceParams};
+use pcbcraft::json::Json;
+use pcbcraft::project::{self, Project};
+use pcbcraft::route::{self, LayerRole, RouteParams};
+use pcbcraft::{drc, kicad, svg};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+pcbcraft: automatic placement and routing for KiCad boards
+
+  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD]
+                                           board file from a KiCad schematic: every footprint and net,
+                                           ready for placing (needs KiCad installed)
+  pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
+                                           find a part to buy for every part, from JLCPCB's part search
+                                           (asked slowly, answers kept on disk); --apply writes the part
+                                           numbers, and footprints of a new passive size, into the board
+  pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
+                                           net classes, mounting holes and zones from an earlier board
+  pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
+                                           change the number of copper layers (2, 4, 6 …) and write the
+                                           maker's layer build-up into the board; route again afterwards
+  pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
+  pcbcraft info   BOARD                    what is on the board
+  pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
+  pcbcraft render BOARD -o FILE.svg        picture of the board
+  pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
+  pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
+      --fit                choose the board size: a rectangle drawn around the result
+                           (always when the board has no outline)
+      --size WxH           board size in mm, when you have decided it
+      --utilization X      share of a chosen board covered by parts, default 0.3
+      --aspect X           width to height ratio of a chosen board, default 1.4
+      --spacing MM         free space between courtyards, default 0.5
+      --style NAME         balanced (default), compact, roomy, grouped, grid
+      --group X            how strongly the parts of one schematic sheet hold together, default 0.5
+      --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
+      --seed N --effort X --no-rotate
+      --svg FILE           picture of the result
+  pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
+      --grid MM            routing grid, default 0.1
+      --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
+                           diagonals (default: front h, back v, inner layers 45, 135, then v and h in
+                           turn, so the layers cover every direction; inner layers with a zone are planes)
+      --plane NET          net carried by a plane: surface pads only get a via
+                           (default: nets with a zone on an inner plane layer)
+      --no-planes          route plane nets as tracks too
+      --skip NET           leave a net alone
+      --width MM --clearance MM --via DIA/DRILL   override the design rules
+      --max-iter N         negotiation rounds, default 40
+      --via-cost MM --dir-penalty X --turn-cost MM
+      --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
+      --svg FILE           picture of the result
+
+  place and route take --record FILE: the run as JSON lines (the board first, then one event per
+  round), for replaying in the viewer.
+
+  pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM]
+                                           add a test pad to every named net (with --all also to
+                                           nets without a name of their own); route again afterwards
+  pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
+                                           bill of materials, placement list (default DIR: fab)
+  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
+                                           a made-up board for trying things out
+
+  pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
+  pcbcraft points  BOARD                   list the restore points with their numbers
+  pcbcraft restore BOARD N                 bring back restore point N
+
+BOARD is a .kicad_pcb file. Design rules and net classes come from the .kicad_pro next to it.
+--maker NAME picks the board manufacturer whose limits and layer build-ups are used (default and
+for now the only one: jlcpcb; none turns the checks off).
+Without -o, place and route write the board file itself and save a restore point: the board's
+directory is a git repository (made on first use) and every point is a commit in it.
+";
+
+struct Args {
+    pos: Vec<String>,
+    opts: HashMap<String, Vec<String>>,
+}
+
+impl Args {
+    /// Options listed in `flags` take no value; every other option takes one.
+    fn parse(argv: &[String], flags: &[&str]) -> Result<Args, String> {
+        let mut a = Args { pos: Vec::new(), opts: HashMap::new() };
+        let mut i = 0;
+        while i < argv.len() {
+            let s = &argv[i];
+            if let Some(name) = s.strip_prefix("--").or_else(|| s.strip_prefix('-').filter(|n| n.len() == 1)) {
+                if flags.contains(&name) {
+                    a.opts.entry(name.to_string()).or_default().push(String::new());
+                } else {
+                    i += 1;
+                    let v = argv.get(i).ok_or_else(|| format!("option {s} needs a value"))?;
+                    a.opts.entry(name.to_string()).or_default().push(v.clone());
+                }
+            } else {
+                a.pos.push(s.clone());
+            }
+            i += 1;
+        }
+        Ok(a)
+    }
+    fn has(&self, name: &str) -> bool {
+        self.opts.contains_key(name)
+    }
+    fn get(&self, name: &str) -> Option<&str> {
+        self.opts.get(name).and_then(|v| v.last()).map(|s| s.as_str())
+    }
+    fn all(&self, name: &str) -> Vec<String> {
+        self.opts.get(name).cloned().unwrap_or_default()
+    }
+    fn num(&self, name: &str) -> Result<Option<f64>, String> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(v) => v.parse().map(Some).map_err(|_| format!("--{name}: '{v}' is not a number")),
+        }
+    }
+    fn board(&self) -> Result<PathBuf, String> {
+        self.pos.first().map(PathBuf::from).ok_or_else(|| "board file missing".to_string())
+    }
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = argv.first() else {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    };
+    let r = match cmd.as_str() {
+        "info" => info(&argv[1..]),
+        "check" | "drc" => check(&argv[1..]),
+        "render" => render(&argv[1..]),
+        "scene" => scene_cmd(&argv[1..]),
+        "synth" => synth_cmd(&argv[1..]),
+        "new" | "import" => new_cmd(&argv[1..]),
+        "fab" => fab_cmd(&argv[1..]),
+        "testpoints" => testpoints_cmd(&argv[1..]),
+        "layers" => layers_cmd(&argv[1..]),
+        "like" => like_cmd(&argv[1..]),
+        "stackups" => stackups_cmd(&argv[1..]),
+        "parts" => parts_cmd(&argv[1..]),
+        "route" => route_cmd(&argv[1..]),
+        "place" => place_cmd(&argv[1..]),
+        "point" => point_cmd(&argv[1..]),
+        "points" => points_cmd(&argv[1..]),
+        "restore" => restore_cmd(&argv[1..]),
+        "help" | "--help" | "-h" => {
+            print!("{USAGE}");
+            Ok(true)
+        }
+        other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
+    };
+    match r {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("pcbcraft: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_info(b: &Board) {
+    let bb = b.bbox();
+    let pads: usize = b.parts.iter().map(|p| p.pads.len()).sum();
+    let nets = b.net_pads().iter().filter(|p| p.len() >= 2).count();
+    println!("board      {:.1} x {:.1} mm, layers {}", bb.w(), bb.h(), b.layers.join(" "));
+    println!(
+        "parts      {} ({} locked), pads {}, nets {}",
+        b.parts.len(),
+        b.parts.iter().filter(|p| p.locked).count(),
+        pads,
+        nets
+    );
+    println!("copper     {} tracks {:.1} mm, {} vias, airwires {:.1} mm", b.tracks.len(), b.track_length(), b.vias.len(), b.airwire_length());
+    let r = &b.rules;
+    println!(
+        "rules      clearance {} track {} via {}/{} edge {}",
+        r.clearance, r.track_width, r.via_dia, r.via_drill, r.edge_clearance
+    );
+    let zone_nets = b.zone_nets();
+    if !zone_nets.is_empty() {
+        let names: Vec<&str> = zone_nets.iter().map(|&n| b.net_name(n)).collect();
+        println!("zones      {}", names.join(" "));
+    }
+}
+
+fn info(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    print_info(&b);
+    Ok(true)
+}
+
+fn print_check(b: &Board, rep: &drc::Report) {
+    println!(
+        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}",
+        rep.nets_total,
+        rep.missing_links(),
+        rep.unconnected.len(),
+        rep.count("clearance"),
+        rep.count("edge"),
+        rep.count("courtyard")
+    );
+    println!(
+        "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
+        rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
+    );
+    for v in rep.violations.iter().take(15) {
+        println!("  {:<10} {} at ({:.2}, {:.2}): {:.3} mm, needs {:.3}", v.kind, v.what, v.at.x, v.at.y, v.actual, v.required);
+    }
+    if rep.violations.len() > 15 {
+        println!("  … {} more", rep.violations.len() - 15);
+    }
+    for (n, k) in rep.unconnected.iter().take(15) {
+        let zone = if b.zone_layers(*n) != 0 { " (has a zone: fill it in KiCad and check again)" } else { "" };
+        println!("  open       {} needs {} more link(s){}", b.net_name(*n), k, zone);
+    }
+    if rep.unconnected.len() > 15 {
+        println!("  … {} more", rep.unconnected.len() - 15);
+    }
+}
+
+/// The maker named on the command line: JLCPCB unless told otherwise, none with `--maker none`.
+fn maker_of(a: &Args) -> Result<Option<pcbcraft::maker::Maker>, String> {
+    match a.get("maker").unwrap_or("jlcpcb") {
+        "none" => Ok(None),
+        name => pcbcraft::maker::Maker::load(name).map(Some),
+    }
+}
+
+fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
+    if let Some(m) = maker_of(a)? {
+        for w in m.check(b) {
+            println!("  maker      {w}");
+        }
+    }
+    Ok(())
+}
+
+fn check(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let rep = drc::check(&b);
+    if a.has("json") {
+        println!("{}", rep.to_json(&b).pretty());
+    } else {
+        print_check(&b, &rep);
+        print_maker(&b, &a)?;
+    }
+    Ok(rep.clean())
+}
+
+fn write_svg(b: &Board, path: &Path) -> Result<(), String> {
+    let rep = drc::check(b);
+    std::fs::write(path, svg::render(b, &rep.airwires)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn render(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let out = a.get("o").ok_or("-o FILE.svg missing")?;
+    write_svg(&b, Path::new(out))?;
+    println!("wrote {out}");
+    Ok(true)
+}
+
+fn net_list(b: &Board, names: &[String]) -> Result<Vec<usize>, String> {
+    names.iter().map(|n| b.net_id(n).ok_or_else(|| format!("no net named '{n}'"))).collect()
+}
+
+fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
+    if let Some(v) = a.num("width")? {
+        b.rules.track_width = v;
+    }
+    if let Some(v) = a.num("clearance")? {
+        b.rules.clearance = v;
+    }
+    if let Some(v) = a.get("via") {
+        let (d, h) = v.split_once('/').ok_or("--via wants DIA/DRILL, for example 0.6/0.3")?;
+        b.rules.via_dia = d.parse().map_err(|_| "--via: bad diameter")?;
+        b.rules.via_drill = h.parse().map_err(|_| "--via: bad drill")?;
+    }
+    Ok(())
+}
+
+fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
+    let mut p = RouteParams::default();
+    if let Some(v) = a.num("grid")? {
+        p.grid = v;
+    }
+    if let Some(v) = a.num("max-iter")? {
+        p.max_iter = v as usize;
+    }
+    if let Some(v) = a.num("via-cost")? {
+        p.via_cost = v;
+    }
+    if let Some(v) = a.num("dir-penalty")? {
+        p.dir_penalty = v;
+    }
+    if let Some(v) = a.num("turn-cost")? {
+        p.turn_cost = v;
+    }
+    if let Some(v) = a.num("passes")? {
+        p.optimize_passes = v as usize;
+    }
+    if let Some(v) = a.get("layers") {
+        p.roles = v.split(',').map(|s| LayerRole::parse(s).ok_or_else(|| format!("--layers: unknown role '{s}'"))).collect::<Result<_, _>>()?;
+        if p.roles.len() != b.layers.len() {
+            return Err(format!("--layers: the board has {} copper layers", b.layers.len()));
+        }
+    }
+    p.auto_planes = !a.has("no-planes");
+    p.plane_nets = net_list(b, &a.all("plane"))?;
+    p.skip_nets = net_list(b, &a.all("skip"))?;
+    Ok(p)
+}
+
+fn route_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["no-planes", "quiet"])?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
+    apply_rules(&mut b, &a)?;
+    let p = route_params(&b, &a)?;
+    let board_path = a.board()?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
+    b.tracks.clear();
+    b.vias.clear();
+    print_info(&b);
+    print_maker(&b, &a)?;
+    let quiet = a.has("quiet");
+    let t0 = std::time::Instant::now();
+    let mut rec = Recorder::new(a.get("record"), &b)?;
+    let r = route::route(&mut b, &p, &mut |r, st| {
+        rec.event(|| pcbcraft::scene::route_event(r, st));
+        if !quiet {
+            println!(
+                "  {:<9} {:>2}: rerouted {:>4}, overlaps {:>5} in {:>3} nets, open {:>3}, {:>8.1} mm, {:>4} vias, {} ms",
+                st.stage, st.iter, st.rerouted, st.conflict_cells, st.conflict_nets, st.missing, st.length, st.vias, st.ms
+            );
+        }
+        true
+    });
+    let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
+    println!(
+        "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+        p.grid,
+        r.nx,
+        r.ny,
+        r.nl,
+        roles.join(","),
+        r.net_count(),
+        t0.elapsed().as_secs_f64()
+    );
+    for w in &r.warnings {
+        println!("  warning: {w}");
+    }
+    let planes: Vec<&str> = r.plane_nets().iter().map(|&n| b.net_name(n)).collect();
+    if !planes.is_empty() {
+        println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
+    }
+    for (n, k) in r.failed() {
+        println!("  failed     {} ({} link(s))", b.net_name(n), k);
+    }
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let mut m = project::characterize(&b, &rep);
+        m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
+        m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
+        save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
+    }
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0)
+}
+
+fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
+    let mut p = match a.get("style") {
+        Some(s) => PlaceParams::style(s).ok_or_else(|| format!("--style: one of {}", place::STYLES.join(", ")))?,
+        None => PlaceParams::default(),
+    };
+    if let Some(v) = a.num("group")? {
+        p.group_weight = v;
+    }
+    if let Some(v) = a.num("align")? {
+        p.align_weight = v;
+    }
+    if let Some(v) = a.num("seed")? {
+        p.seed = v as u64;
+    }
+    if let Some(v) = a.num("effort")? {
+        p.effort = v;
+    }
+    if let Some(v) = a.num("spacing")? {
+        p.spacing = v;
+    }
+    if let Some(v) = a.num("utilization")? {
+        p.utilization = v;
+    }
+    if let Some(v) = a.num("aspect")? {
+        p.aspect = v;
+    }
+    if let Some(v) = a.get("size") {
+        let (w, h) = v.split_once('x').ok_or("--size wants WxH in mm, for example 80x50")?;
+        p.size = Some((w.parse().map_err(|_| "--size: bad width")?, h.parse().map_err(|_| "--size: bad height")?));
+    }
+    p.rotate = !a.has("no-rotate");
+    p.fit = a.has("fit");
+    p.weak_nets = b.zone_nets();
+    Ok(p)
+}
+
+fn place_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet"])?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
+    let p = place_params(&b, &a)?;
+    let board_path = a.board()?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
+    b.tracks.clear();
+    b.vias.clear();
+    let had_outline = !b.edges.is_empty();
+    print_info(&b);
+    let quiet = a.has("quiet");
+    let mut rec = Recorder::new(a.get("record"), &b)?;
+    let rep = place::place(&mut b, &p, &mut |pb, st| {
+        rec.event(|| pcbcraft::scene::place_event(pb, st));
+        if !quiet && st.step % 20 == 0 {
+            println!(
+                "  anneal   {:>3}/{}: wiring {:>8.1} mm, overlap {:>8.1} mm2, accepted {:>3.0} %",
+                st.step,
+                st.steps,
+                st.wire,
+                st.overlap,
+                st.accepted * 100.0
+            );
+        }
+        true
+    });
+    println!(
+        "place      {} parts placed, {} fixed, wiring {:.1} -> {:.1} mm, overlap {:.2} mm2, board {:.1} x {:.1} mm, {:.1} s",
+        rep.movable,
+        rep.fixed,
+        rep.wire_before,
+        rep.wire_after,
+        rep.overlap,
+        rep.region.w(),
+        rep.region.h(),
+        rep.ms as f64 / 1000.0
+    );
+    if rep.small > 0 {
+        println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
+    }
+    let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
+    kicad::save(&b, &doc, &out, &opts)?;
+    let chk = drc::check(&b);
+    println!("check      courtyard overlaps {}, airwires {:.1} mm", chk.count("courtyard"), b.airwire_length());
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let mut m = project::characterize(&b, &chk);
+        m.set("seconds", ((rep.ms as f64 / 100.0).round() / 10.0).into());
+        save_point(&out, "place", a.get("m").unwrap_or(""), place_params_json(&p), m)?;
+    }
+    Ok(rep.overlap < 1e-6)
+}
+
+fn route_params_json(p: &RouteParams) -> Json {
+    Json::obj(vec![
+        ("grid", p.grid.into()),
+        ("max_iter", p.max_iter.into()),
+        ("via_cost", p.via_cost.into()),
+        ("turn_cost", p.turn_cost.into()),
+        ("dir_penalty", p.dir_penalty.into()),
+        ("passes", p.optimize_passes.into()),
+        ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
+    ])
+}
+
+fn place_params_json(p: &PlaceParams) -> Json {
+    Json::obj(vec![
+        ("seed", (p.seed as usize).into()),
+        ("effort", p.effort.into()),
+        ("spacing", p.spacing.into()),
+        ("pin_space", p.pin_space.into()),
+        ("utilization", p.utilization.into()),
+        ("aspect", p.aspect.into()),
+        ("group", p.group_weight.into()),
+        ("align", p.align_weight.into()),
+        ("rotate", p.rotate.into()),
+    ])
+}
+
+fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
+    let pt = Project::of(board).save_point(stage, note, params, metrics)?;
+    println!("point      #{} saved ({})", pt.id, pt.stage);
+    Ok(())
+}
+
+fn point_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    save_point(&path, "manual", a.get("m").unwrap_or(""), Json::Null, project::characterize(&b, &rep))?;
+    Ok(true)
+}
+
+fn points_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let pts = Project::of(&a.board()?).points();
+    if a.has("json") {
+        println!("{}", Json::Arr(pts.iter().map(|p| p.to_json()).collect()).pretty());
+        return Ok(true);
+    }
+    println!("  #  time                  stage     open  errors  track mm  vias  board mm      note");
+    for p in &pts {
+        let n = |k: &str| p.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        println!(
+            "{:>3}  {}  {:<8} {:>5} {:>7} {:>9.1} {:>5}  {:>5.1} x {:<5.1} {}",
+            p.id,
+            p.time,
+            p.stage,
+            n("unconnected_links"),
+            n("clearance") + n("edge") + n("courtyard"),
+            n("track_mm"),
+            n("vias"),
+            n("board_w"),
+            n("board_h"),
+            p.note
+        );
+    }
+    Ok(true)
+}
+
+fn restore_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let id: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("restore point number missing")?;
+    let pt = Project::of(&a.board()?).restore(id)?;
+    println!("point      #{} saved: {}", pt.id, pt.note);
+    Ok(true)
+}
+
+fn scene_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    println!("{}", pcbcraft::scene::scene(&b).write());
+    Ok(true)
+}
+
+/// Writes a run as JSON lines: the starting board, then one event per round.
+struct Recorder(Option<std::fs::File>);
+
+impl Recorder {
+    fn new(path: Option<&str>, b: &Board) -> Result<Recorder, String> {
+        use std::io::Write;
+        let Some(path) = path else { return Ok(Recorder(None)) };
+        let mut f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut s = pcbcraft::scene::scene(b);
+        s.set("kind", "scene".into());
+        writeln!(f, "{}", s.write()).map_err(|e| e.to_string())?;
+        Ok(Recorder(Some(f)))
+    }
+
+    fn event(&mut self, make: impl FnOnce() -> Json) {
+        use std::io::Write;
+        if let Some(f) = &mut self.0 {
+            let _ = writeln!(f, "{}", make().write());
+        }
+    }
+}
+
+fn synth_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["placed"])?;
+    let mut p = pcbcraft::synth::SynthParams::default();
+    if let Some(v) = a.num("parts")? {
+        p.parts = v as usize;
+    }
+    if let Some(v) = a.num("seed")? {
+        p.seed = v as u64;
+    }
+    if let Some(v) = a.num("layers")? {
+        p.layers = v as usize;
+    }
+    p.placed = a.has("placed");
+    let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;
+    std::fs::write(out, pcbcraft::synth::board(&p)).map_err(|e| format!("{out}: {e}"))?;
+    println!("wrote {out}");
+    Ok(true)
+}
+
+fn new_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["force"])?;
+    let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| sch.with_extension("kicad_pcb"));
+    if out.exists() && !a.has("force") {
+        return Err(format!("{} exists already: pass --force to replace it", out.display()));
+    }
+    let layers = a.num("layers")?.unwrap_or(2.0) as usize;
+    let rep = pcbcraft::import::import(&sch, &out, layers)?;
+    println!("new        {} parts, {} nets, {} copper layers", rep.parts, rep.nets, layers.max(2));
+    for (r, f) in &rep.missing {
+        println!("  missing    {r}: footprint {f} not found in the libraries");
+    }
+    for r in &rep.unassigned {
+        println!("  no footprint  {r}: assign one in the schematic");
+    }
+    let (b, mut doc) = kicad::load(&out)?;
+    if let Some(m) = maker_of(&a)? {
+        match m.stackup(b.layers.len()) {
+            Some(st) => {
+                pcbcraft::maker::set_stackup(&mut doc, &st)?;
+                kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+                println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
+            }
+            None => println!("  maker      {} has no standard build-up for {} layers in its profile", m.name, b.layers.len()),
+        }
+    }
+    println!("wrote {}", out.display());
+    if let Some(old) = a.get("like") {
+        adopt(&out, Path::new(old), &out)?;
+    }
+    let (b, _) = kicad::load(&out)?;
+    print_info(&b);
+    print_maker(&b, &a)?;
+    Ok(rep.missing.is_empty() && rep.unassigned.is_empty())
+}
+
+fn fab_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let dir = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).join("fab"));
+    let (b, _) = kicad::load(&path)?;
+    let chk = drc::check(&b);
+    print_check(&b, &chk);
+    let rep = pcbcraft::fab::fab(&path, &dir)?;
+    println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
+    if !rep.no_part_number.is_empty() {
+        println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
+    }
+    for w in &rep.warnings {
+        println!("  warning: {w}");
+    }
+    for f in &rep.files {
+        println!("wrote {}", f.display());
+    }
+    Ok(rep.warnings.is_empty())
+}
+
+fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["all", "front"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let mut p = pcbcraft::testpoints::TestPointParams { all: a.has("all"), back: !a.has("front"), nets: net_list(&b, &a.all("net"))?, ..Default::default() };
+    if let Some(v) = a.num("size")? {
+        p.size = v;
+    }
+    let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
+    // The new pads take room: tracks are dropped and the board must be routed again.
+    b.tracks.clear();
+    b.vias.clear();
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
+    for (r, net, at) in rep.added.iter().take(12) {
+        println!("  {:<6} {} at ({:.1}, {:.1})", r, b.net_name(*net), at.x, at.y);
+    }
+    if rep.added.len() > 12 {
+        println!("  … {} more", rep.added.len() - 12);
+    }
+    println!("wrote {} (route it again)", out.display());
+    if !a.has("o") && !rep.added.is_empty() {
+        let (nb, _) = kicad::load(&out)?;
+        save_point(&out, "testpoints", "", Json::obj(vec![("size", p.size.into()), ("back", p.back.into()), ("all", p.all.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+fn layers_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let n: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("number of copper layers missing")?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+    if let Some(m) = maker_of(&a)? {
+        let st = match a.get("stackup") {
+            Some(name) => Some(m.stackup_named(n, name, a.num("thickness")?).ok_or_else(|| format!("{} has no {n}-layer build-up named '{name}': see pcbcraft stackups {n}", m.name))?),
+            None => match a.num("thickness")? {
+                Some(t) => m.stackups(n).into_iter().find(|s| (s.nominal - t).abs() < 1e-6).cloned(),
+                None => m.stackup(n),
+            },
+        };
+        match st {
+            Some(st) => {
+                pcbcraft::maker::set_stackup(&mut doc, &st)?;
+                println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
+            }
+            None => println!("  maker      {} has no build-up for {n} layers in its profile", m.name),
+        }
+    }
+    // Tracks were made for the old layers.
+    b.tracks.clear();
+    b.vias.clear();
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    let (nb, _) = kicad::load(&out)?;
+    print_info(&nb);
+    print_maker(&nb, &a)?;
+    println!("wrote {} (route it again)", out.display());
+    if !a.has("o") {
+        save_point(&out, "layers", &format!("{n} layers"), Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// Take over what an earlier board shares with this one, and report what came along.
+fn adopt(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
+    let (mut b, mut doc) = kicad::load(board)?;
+    let old_txt = std::fs::read_to_string(old).map_err(|e| format!("{}: {e}", old.display()))?;
+    let rep = pcbcraft::template::apply(&mut doc, &pcbcraft::sexpr::Sx::parse(&old_txt)?)?;
+    b.tracks.clear();
+    b.vias.clear();
+    kicad::save(&b, &doc, out, &kicad::SaveOptions::default())?;
+    let rules = pcbcraft::template::adopt_rules(&out.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+    println!(
+        "like       {}: outline {} pieces, {} copper layers{}, {} fixed parts, {} zones{}",
+        old.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        rep.outline,
+        rep.copper_layers,
+        if rep.stackup { " with build-up" } else { "" },
+        rep.fixtures.len(),
+        rep.zones.len(),
+        if rules { ", design rules and net classes" } else { "" }
+    );
+    if !rep.fixtures.is_empty() {
+        println!("  fixed      {}", rep.fixtures.join(" "));
+    }
+    if !rep.zones.is_empty() {
+        println!("  zones      {}", rep.zones.join(" "));
+    }
+    if !rep.zones_skipped.is_empty() {
+        println!("  no such net here, zone left behind: {}", rep.zones_skipped.join(" "));
+    }
+    for n in &rep.notes {
+        println!("  note       {n}");
+    }
+    Ok(())
+}
+
+fn like_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let old = a.pos.get(1).map(PathBuf::from).ok_or("the earlier board to take after is missing")?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    adopt(&path, &old, &out)?;
+    let (nb, _) = kicad::load(&out)?;
+    print_info(&nb);
+    println!("wrote {} (place and route it again)", out.display());
+    if !a.has("o") {
+        save_point(&out, "like", &old.to_string_lossy(), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let m = maker_of(&a)?.ok_or("no maker")?;
+    let counts = match a.pos.first().and_then(|s| s.parse::<usize>().ok()) {
+        Some(n) => vec![n],
+        None => m.layer_counts(),
+    };
+    println!("{}: layer build-ups", m.name);
+    for n in counts {
+        let list = m.stackups(n);
+        println!("{n} layers ({})", list.len());
+        for s in list {
+            let diel: Vec<String> = s.layers.iter().filter(|l| l.kind != "copper").map(|l| format!("{} {:.4}", if l.material.is_empty() { &l.kind } else { &l.material }, l.thickness)).collect();
+            println!(
+                "  {:<34} {:>4} mm  {}/{} oz {} {}",
+                s.name,
+                s.nominal,
+                s.outer_oz,
+                s.inner_oz,
+                if s.default { "default " } else { "        " },
+                diel.join(" | ")
+            );
+        }
+    }
+    Ok(true)
+}
+
+fn parts_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::parts::{self, PartsParams, Policy};
+    let a = Args::parse(argv, &["apply", "json"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let mut p = PartsParams::default();
+    if let Some(v) = a.get("policy") {
+        p.policy = Policy::parse(v).ok_or("--policy: cheapest, stocked or best")?;
+    }
+    if let Some(v) = a.num("interval")? {
+        p.interval = v.max(1.0);
+    }
+    p.passive_size = a.get("passive-size").map(String::from);
+    p.only = a.get("only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default();
+    let mut lines = parts::lines(&b, &p);
+    println!("parts      {} different parts to find, policy {}; asking at most once every {} s", lines.len(), p.policy.name(), p.interval);
+    let total = lines.len();
+    for (n, line) in lines.iter_mut().enumerate() {
+        let asked = parts::find(line, &p)?;
+        if a.has("json") {
+            continue;
+        }
+        let refs = if line.refs.len() > 4 { format!("{} +{}", line.refs[..3].join(","), line.refs.len() - 3) } else { line.refs.join(",") };
+        match line.found.first() {
+            Some(c) => println!(
+                "  {:>3}/{} {:<18} {:<14} -> {}{:<10} {:<24} {:<6} {:>9.4}  stock {:>9}  {}{}{}",
+                n + 1,
+                total,
+                refs,
+                line.query,
+                if line.sure { "" } else { "? " },
+                c.code,
+                c.mpn.chars().take(24).collect::<String>(),
+                if c.basic { "basic" } else { "ext" },
+                c.price,
+                c.stock,
+                if asked { "" } else { "(kept) " },
+                if line.have.is_empty() || line.have == c.code { String::new() } else { format!("board has {} ", line.have) },
+                line.note
+            ),
+            None => println!("  {:>3}/{} {:<18} {:<14} -> nothing  {}", n + 1, total, refs, line.query, line.note),
+        }
+    }
+    if a.has("json") {
+        println!("{}", Json::Arr(lines.iter().map(|l| l.to_json()).collect()).pretty());
+    }
+    let found = lines.iter().filter(|l| l.sure).count();
+    let by_hand = lines.iter().filter(|l| !l.sure).count();
+    println!("parts      {found} of {total} found and in stock, {by_hand} to choose by hand (marked ? or nothing)");
+    if a.has("apply") {
+        let project = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let done = parts::apply(&b, &mut doc, &lines, &project);
+        if !done.resized.is_empty() {
+            // New footprints: the old tracks no longer meet the pads.
+            b.tracks.clear();
+            b.vias.clear();
+        }
+        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+        println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size: place and route again", done.resized.len()) });
+        for n in &done.notes {
+            println!("  note       {n}");
+        }
+        println!("wrote {}", out.display());
+        if !a.has("o") {
+            let (nb, _) = kicad::load(&out)?;
+            save_point(&out, "parts", p.policy.name(), Json::obj(vec![("policy", p.policy.name().into())]), project::characterize(&nb, &drc::check(&nb)))?;
+        }
+    }
+    Ok(found == total)
+}

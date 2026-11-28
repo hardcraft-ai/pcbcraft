@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- PCBCraft: two routed tracks with 45 degree bends, pads and vias. Hardcraft family: black tile, one green line emblem. -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#111"/>
+  <g fill="none" stroke="#37c47a" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 340 352 H 584 L 744 512 V 600"/>
+    <circle cx="280" cy="352" r="60"/>
+    <circle cx="744" cy="660" r="60"/>
+    <path d="M 300 520 H 420 L 580 680"/>
+    <circle cx="280" cy="520" r="26" fill="#37c47a"/>
+    <circle cx="580" cy="680" r="26" fill="#37c47a"/>
+    <circle cx="744" cy="352" r="26" fill="#37c47a"/>
+  </g>
+</svg>

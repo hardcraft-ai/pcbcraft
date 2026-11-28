@@ -1,0 +1,37 @@
+{
+  "name": "JLCPCB",
+  "checked": "2026-11-28",
+  "service": "standard FR-4, 1.6 mm, 1 oz outer copper, sizes without surcharge",
+  "sources": [
+    "https://jlcpcb.com/capabilities/pcb-capabilities",
+    "https://jlcpcb.com/impedance",
+    "https://cart.jlcpcb.com/quote",
+    "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
+    "https://jlcpcb.com/pcb-impedance-calculator"
+  ],
+  "notes": [
+    "Via without surcharge: drill 0.3 mm or more. The pad is drill + 0.15 mm, the maker's preferred ring.",
+    "Smaller vias exist (down to 0.15 mm drill) at extra cost and are not used as limits here.",
+    "Limits for 4 layers hold for more layers too: the maker gives one value for all multilayer boards.",
+    "Build-ups (jlcpcb-stackups.json): all published ones for 4 and 6 layers at 1.6 mm with 1 oz outer and 0.5 oz inner copper; one of eighteen for 8 layers; other thicknesses, copper weights and layer counts are not in the catalogue yet.",
+    "The 2-layer core thickness is not published: it is the finished 1.6 mm less the copper."
+  ],
+  "limits": {
+    "2": {
+      "track": 0.1,
+      "space": 0.1,
+      "via_drill": 0.3,
+      "via_dia": 0.45,
+      "edge": 0.2,
+      "hole_to_hole": 0.2
+    },
+    "4": {
+      "track": 0.09,
+      "space": 0.09,
+      "via_drill": 0.3,
+      "via_dia": 0.45,
+      "edge": 0.2,
+      "hole_to_hole": 0.2
+    }
+  }
+}

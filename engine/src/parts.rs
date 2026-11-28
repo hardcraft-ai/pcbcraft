@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Finding a part to buy for every part on the board, from the maker's public part search.
+//!
+//! The search is the one the maker's own web page uses. It is asked slowly (one question every few
+//! seconds) and every answer is kept on disk, so a board is looked up once and the maker's site is
+//! not burdened. An official interface with a key replaces this when one is at hand.
+
+use crate::board::*;
+use crate::json::Json;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+const SEARCH_URL: &str = "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList/v2";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    /// Lowest cost: a part from the maker's basic library when one fits (no set-up fee per part
+    /// type), then the lowest price.
+    Cheapest,
+    /// Only parts that are plentiful in stock, basic library first: the ones least likely to
+    /// run out or be withdrawn.
+    Stocked,
+    /// The best part: tightest tolerance and steadiest over temperature, then price.
+    Best,
+}
+
+impl Policy {
+    pub fn parse(s: &str) -> Option<Policy> {
+        Some(match s {
+            "cheapest" => Policy::Cheapest,
+            "stocked" | "no-obsolete" => Policy::Stocked,
+            "best" => Policy::Best,
+            _ => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Policy::Cheapest => "cheapest",
+            Policy::Stocked => "stocked",
+            Policy::Best => "best",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PartsParams {
+    pub policy: Policy,
+    /// Seconds between two questions to the maker.
+    pub interval: f64,
+    /// Days an answer on disk stays good.
+    pub cache_days: f64,
+    /// Stock below this many pieces does not count as "in stock" for the stocked policy.
+    pub min_stock: f64,
+    /// Only these references, when not empty.
+    pub only: Vec<String>,
+    /// Look for small resistors, capacitors and inductors in this package (for example "0402")
+    /// instead of the one on the board. Low-value resistors, large capacitors and parts already
+    /// in a big package are left as they are.
+    pub passive_size: Option<String>,
+}
+
+impl Default for PartsParams {
+    fn default() -> PartsParams {
+        PartsParams { policy: Policy::Cheapest, interval: 3.0, cache_days: 7.0, min_stock: 1000.0, only: Vec::new(), passive_size: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Resistor,
+    Capacitor,
+    Inductor,
+    Other,
+}
+
+/// A part the maker stocks.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub code: String,
+    pub mpn: String,
+    pub brand: String,
+    pub package: String,
+    pub description: String,
+    pub stock: f64,
+    /// In the maker's basic or preferred library: no set-up fee per part type.
+    pub basic: bool,
+    /// Unit price for a small quantity, in the maker's currency.
+    pub price: f64,
+    pub datasheet: String,
+    pub tolerance: Option<f64>,
+    pub tempco_ppm: Option<f64>,
+    pub dielectric: String,
+    pub volts: Option<f64>,
+    /// Resistance in ohms, capacitance in farads or inductance in henries read from the description.
+    pub value: Option<f64>,
+}
+
+/// The parts of the board that are the same thing to buy, and what was found for them.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub refs: Vec<String>,
+    pub value: String,
+    pub package: String,
+    pub kind: Kind,
+    pub query: String,
+    /// Part number the board already carries.
+    pub have: String,
+    /// Best first. Empty when nothing fits.
+    pub found: Vec<Candidate>,
+    /// The first candidate is surely this part and can be bought: the value and package were
+    /// checked, or the part number matches, and the maker has it in stock.
+    pub sure: bool,
+    pub note: String,
+}
+
+impl Line {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("refs", Json::Arr(self.refs.iter().map(|r| r.as_str().into()).collect())),
+            ("value", self.value.as_str().into()),
+            ("package", self.package.as_str().into()),
+            ("query", self.query.as_str().into()),
+            ("have", self.have.as_str().into()),
+            ("note", self.note.as_str().into()),
+            ("sure", self.sure.into()),
+            (
+                "found",
+                Json::Arr(
+                    self.found
+                        .iter()
+                        .take(5)
+                        .map(|c| {
+                            Json::obj(vec![
+                                ("code", c.code.as_str().into()),
+                                ("mpn", c.mpn.as_str().into()),
+                                ("brand", c.brand.as_str().into()),
+                                ("package", c.package.as_str().into()),
+                                ("description", c.description.as_str().into()),
+                                ("stock", c.stock.into()),
+                                ("basic", c.basic.into()),
+                                ("price", c.price.into()),
+                                ("datasheet", c.datasheet.as_str().into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+}
+
+/// A value written the way engineers write it: "10k", "4k7", "4R7", "100n", "4u7", "22pF", "0.1uF",
+/// "10mR". Returns the number in base units (ohm, farad, henry).
+pub fn parse_value(text: &str, kind: Kind) -> Option<f64> {
+    let t: String = text.trim().chars().take_while(|c| !matches!(c, ' ' | '/' | ',' | '(')).collect();
+    let t = t.replace(['µ', 'μ'], "u").replace('Ω', "R");
+    let t = t.strip_suffix("ohm").or_else(|| t.strip_suffix("Ohm")).map(|x| format!("{x}R")).unwrap_or(t);
+    let t = t.trim_end_matches(['F', 'H']).to_string();
+    let mult = |c: char| -> Option<f64> {
+        Some(match c {
+            'p' => 1e-12,
+            'n' => 1e-9,
+            'u' => 1e-6,
+            'm' => 1e-3,
+            'R' | 'r' => 1.0,
+            'k' | 'K' => 1e3,
+            'M' => 1e6,
+            'G' => 1e9,
+            _ => return None,
+        })
+    };
+    let (mut digits, mut frac, mut scale) = (String::new(), String::new(), None);
+    let mut after = false;
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            if after { frac.push(c) } else { digits.push(c) }
+        } else if c == '.' && !after && scale.is_none() {
+            after = true;
+        } else {
+            // "10mR" and "4k7R": the letter that scales comes first, a trailing R only says "resistor".
+            let m = mult(c)?;
+            if scale.is_none() || (scale == Some(1.0) && !matches!(c, 'R' | 'r')) {
+                scale = Some(m);
+            }
+            after = true;
+        }
+    }
+    if digits.is_empty() && frac.is_empty() {
+        return None;
+    }
+    let n: f64 = format!("{}.{}", if digits.is_empty() { "0" } else { &digits }, if frac.is_empty() { "0" } else { &frac }).parse().ok()?;
+    let default = match kind {
+        // A bare number on a capacitor is not a value anyone can trust.
+        Kind::Capacitor | Kind::Inductor => return scale.map(|s| n * s),
+        _ => 1.0,
+    };
+    Some(n * scale.unwrap_or(default))
+}
+
+/// The value the way the maker's descriptions write it: "10kΩ", "100nF", "4.7uH".
+pub fn format_value(v: f64, kind: Kind) -> String {
+    let unit = match kind {
+        Kind::Resistor => "Ω",
+        Kind::Capacitor => "F",
+        Kind::Inductor => "H",
+        Kind::Other => "",
+    };
+    if v == 0.0 {
+        return format!("0{unit}");
+    }
+    let steps: [(f64, &str); 7] = [(1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "u"), (1e-9, "n"), (1e-12, "p")];
+    for (m, p) in steps {
+        if v >= m * 0.9999 || m == 1e-12 {
+            let x = v / m;
+            let s = format!("{:.3}", x);
+            let s = s.trim_end_matches('0').trim_end_matches('.');
+            return format!("{s}{p}{unit}");
+        }
+    }
+    String::new()
+}
+
+/// Imperial chip size in a footprint name: "R_0603_1608Metric" gives "0603".
+pub fn chip_size(footprint: &str) -> Option<String> {
+    let name = footprint.rsplit(':').next().unwrap_or(footprint);
+    name.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 4 && matches!(*s, "0201" | "0402" | "0603" | "0805" | "1206" | "1210" | "1812" | "2010" | "2512")).map(String::from)
+}
+
+pub fn kind_of(part: &Part) -> Kind {
+    let prefix: String = part.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    match prefix.as_str() {
+        "R" => Kind::Resistor,
+        "C" => Kind::Capacitor,
+        "L" | "FB" => Kind::Inductor,
+        _ => Kind::Other,
+    }
+}
+
+/// A number followed by a unit in free text: `10kΩ`, `±1%`, `100ppm`, `50V`.
+fn number_before(text: &str, unit: &str, prefixes: &str) -> Option<(f64, char)> {
+    let chars: Vec<char> = text.chars().collect();
+    let u: Vec<char> = unit.chars().collect();
+    let mut i = 0;
+    while i + u.len() <= chars.len() {
+        if chars[i..i + u.len()] == u[..] {
+            let mut j = i;
+            let mut pre = ' ';
+            if j > 0 && prefixes.contains(chars[j - 1]) {
+                pre = chars[j - 1];
+                j -= 1;
+            }
+            let end = j;
+            while j > 0 && (chars[j - 1].is_ascii_digit() || chars[j - 1] == '.') {
+                j -= 1;
+            }
+            if j < end {
+                if let Ok(n) = chars[j..end].iter().collect::<String>().parse::<f64>() {
+                    return Some((n, pre));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scale(prefix: char) -> f64 {
+    match prefix {
+        'p' => 1e-12,
+        'n' => 1e-9,
+        'u' | 'µ' | 'μ' => 1e-6,
+        'm' => 1e-3,
+        'k' | 'K' => 1e3,
+        'M' => 1e6,
+        _ => 1.0,
+    }
+}
+
+fn candidate(c: &Json, kind: Kind) -> Option<Candidate> {
+    let s = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let description = s("describe");
+    let prices = c.get("componentPrices").map(|p| p.as_arr()).unwrap_or(&[]);
+    let price = prices.iter().filter_map(|p| p.get("productPrice").and_then(|v| v.as_f64())).fold(f64::NAN, f64::max);
+    let library = s("componentLibraryType");
+    let value = match kind {
+        Kind::Resistor => number_before(&description, "Ω", "mkMG").map(|(n, p)| n * scale(p)),
+        Kind::Capacitor => number_before(&description, "F", "pnuµμm").map(|(n, p)| n * scale(p)),
+        Kind::Inductor => number_before(&description, "H", "pnuµμm").map(|(n, p)| n * scale(p)),
+        Kind::Other => None,
+    };
+    let dielectric = ["C0G", "NP0", "X8R", "X7R", "X7S", "X6S", "X5R", "Y5V", "Z5U"].iter().find(|d| description.contains(*d)).map(|d| d.to_string()).unwrap_or_default();
+    Some(Candidate {
+        code: s("componentCode"),
+        mpn: s("componentModelEn"),
+        brand: s("componentBrandEn"),
+        package: s("componentSpecificationEn"),
+        stock: c.get("stockCount").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        basic: library == "base" || c.get("preferredComponentFlag").and_then(|v| v.as_bool()).unwrap_or(false),
+        price: if price.is_nan() { return None } else { price },
+        datasheet: s("dataManualUrl"),
+        tolerance: number_before(&description, "%", "").map(|x| x.0),
+        tempco_ppm: number_before(&description, "ppm", "").map(|x| x.0),
+        dielectric,
+        volts: number_before(&description, "V", "k").map(|(n, p)| n * scale(p)),
+        value,
+        description,
+    })
+    .filter(|c| !c.code.is_empty())
+}
+
+fn cache_dir() -> PathBuf {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("LOCALAPPDATA")).unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".cache").join("pcbcraft").join("jlcpcb")
+}
+
+fn hash(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Ask the maker's search, or the answer kept from an earlier question. The second value says
+/// whether the maker was asked now.
+pub fn search(keyword: &str, p: &PartsParams) -> Result<(Json, bool), String> {
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dir.join(format!("{}.json", hash(keyword)));
+    let fresh = |f: &PathBuf, max: Duration| std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|age| age < max).unwrap_or(false);
+    if fresh(&file, Duration::from_secs_f64(p.cache_days * 86400.0)) {
+        if let Ok(j) = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| Json::parse(&t)) {
+            return Ok((j, false));
+        }
+    }
+    // Keep our distance from the previous question, whoever asked it.
+    let stamp = dir.join("last-request");
+    if let Some(age) = std::fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()) {
+        let wait = p.interval.max(1.0) - age.as_secs_f64();
+        if wait > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(wait));
+        }
+    }
+    let _ = std::fs::write(&stamp, keyword);
+    let body = Json::obj(vec![("keyword", keyword.into()), ("currentPage", 1usize.into()), ("pageSize", 25usize.into())]).write();
+    let out = Command::new("curl")
+        .args(["-s", "-m", "40", "-X", "POST", SEARCH_URL, "-H", "Content-Type: application/json", "-H", "Accept: application/json"])
+        .args(["-A", concat!("pcbcraft/", env!("CARGO_PKG_VERSION"), " (part lookup, one request every few seconds)"), "-d", &body])
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let j = Json::parse(&text).map_err(|_| "the maker's part search did not answer as expected: stop and try later".to_string())?;
+    if j.get("code").and_then(|c| c.as_f64()) != Some(200.0) {
+        return Err(format!("the maker's part search refused: {}", j.get("message").and_then(|m| m.as_str()).unwrap_or("no reason given")));
+    }
+    let _ = std::fs::write(&file, &text);
+    Ok((j, true))
+}
+
+/// Is the part one whose size was chosen for a reason? A current-sense resistor, a part in a
+/// large package or a bulk capacitor is left in the package it has.
+fn keep_size(kind: Kind, value: Option<f64>, package: &str) -> Option<&'static str> {
+    if matches!(package, "1206" | "1210" | "1812" | "2010" | "2512") {
+        return Some("large package kept: chosen for power or voltage");
+    }
+    match (kind, value) {
+        (Kind::Resistor, Some(v)) if v < 1.0 => Some("low-value resistor kept: likely a current shunt"),
+        (Kind::Capacitor, Some(v)) if v >= 4.7e-6 => Some("large capacitor kept: needs its package"),
+        (Kind::Inductor, _) => Some("inductor kept: current rating depends on its size"),
+        _ => None,
+    }
+}
+
+fn rank(found: &mut Vec<Candidate>, kind: Kind, p: &PartsParams) {
+    if p.policy == Policy::Stocked {
+        found.retain(|c| c.stock >= p.min_stock);
+    }
+    let dielectric_rank = |d: &str| match d {
+        "C0G" | "NP0" => 0,
+        "X8R" => 1,
+        "X7R" => 2,
+        "X7S" | "X6S" => 3,
+        "X5R" => 4,
+        "" => 5,
+        _ => 6,
+    };
+    found.sort_by(|a, b| {
+        let key = |c: &Candidate| -> (f64, f64, f64, f64) {
+            // A part is no use when the maker has only a handful of it.
+            let no_stock = if c.stock >= 100.0 { 0.0 } else { 1.0 };
+            let ext = if c.basic { 0.0 } else { 1.0 };
+            match p.policy {
+                Policy::Cheapest | Policy::Stocked => (no_stock, ext, c.price, -c.stock),
+                Policy::Best => {
+                    let stability = if kind == Kind::Capacitor { dielectric_rank(&c.dielectric) as f64 } else { c.tempco_ppm.unwrap_or(1e6) };
+                    (no_stock, c.tolerance.unwrap_or(100.0), stability, c.price)
+                }
+            }
+        };
+        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal).then(a.code.cmp(&b.code))
+    });
+}
+
+/// The board's parts grouped into what has to be bought, without asking anyone yet.
+pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    for part in &board.parts {
+        if part.pads.is_empty() || part.has_attr("exclude_from_bom") || part.has_attr("dnp") || part.has_attr("board_only") {
+            continue;
+        }
+        if !p.only.is_empty() && !p.only.contains(&part.refdes) {
+            continue;
+        }
+        let kind = kind_of(part);
+        let mut package = chip_size(&part.footprint).unwrap_or_default();
+        let value = if kind == Kind::Other { None } else { parse_value(&part.value, kind) };
+        let mut note = String::new();
+        if let (Some(size), false) = (&p.passive_size, package.is_empty() || kind == Kind::Other) {
+            match keep_size(kind, value, &package) {
+                Some(why) => note = why.to_string(),
+                None if *size != package => {
+                    note = format!("package {package} -> {size}");
+                    package = size.clone();
+                }
+                None => {}
+            }
+        }
+        let query = match (kind, value) {
+            (Kind::Other, _) | (_, None) => part.value.clone(),
+            (k, Some(v)) => format!("{} {}", format_value(v, k), package).trim().to_string(),
+        };
+        let have = crate::fab::part_number(part).unwrap_or("").to_string();
+        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have) {
+            Some(l) => l.refs.push(part.refdes.clone()),
+            None => out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, query, have, found: Vec::new(), sure: false, note }),
+        }
+    }
+    out
+}
+
+/// Look up one line. Returns whether the maker was asked (rather than the disk).
+pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
+    if line.query.trim().is_empty() || line.query == "~" {
+        line.note = "no value to search with".into();
+        return Ok(false);
+    }
+    if line.kind == Kind::Other {
+        // A search is only worth making with something that looks like a part number.
+        let prefix: String = line.refs[0].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        if matches!(prefix.as_str(), "J" | "P" | "CN" | "CON" | "H" | "MH" | "TP" | "FID" | "SW" | "S" | "BT" | "G" | "LOGO") {
+            line.note = "connector, switch or mechanical part: choose by hand".into();
+            return Ok(false);
+        }
+        let v = line.value.trim();
+        if v.len() < 4 || !v.chars().any(|c| c.is_ascii_digit()) || v.contains(' ') {
+            line.note = "the value is not a part number: choose by hand".into();
+            return Ok(false);
+        }
+    }
+    let (mut j, mut asked) = search(&line.query, p)?;
+    let empty = |j: &Json| j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr().is_empty()).unwrap_or(true);
+    // KiCad symbol names end in a lower-case x where the part number has a variable letter.
+    let trimmed = line.query.trim_end_matches('x');
+    if empty(&j) && line.kind == Kind::Other && trimmed.len() >= 5 && trimmed != line.query {
+        let (j2, asked2) = search(trimmed, p)?;
+        j = j2;
+        asked |= asked2;
+    }
+    let list = j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr()).unwrap_or(&[]);
+    let want = if line.kind == Kind::Other { None } else { parse_value(&line.value, line.kind) };
+    let mut found: Vec<Candidate> = list.iter().filter_map(|c| candidate(c, line.kind)).collect();
+    // Only what really is this part: the same value and the same package.
+    found.retain(|c| {
+        let value_ok = match (want, c.value) {
+            (Some(w), Some(v)) => (v - w).abs() <= w * 0.011,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let package_ok = line.package.is_empty() || c.package.contains(&line.package);
+        value_ok && package_ok
+    });
+    if line.kind == Kind::Other {
+        // A named part: the maker's own order of relevance, exact part number first.
+        // A named part: only what carries that name, the best stocked first.
+        let v = line.value.trim_end_matches('x').to_lowercase();
+        let wildcard = v.len() != line.value.len();
+        // The very part number, or the symbol's variable letters filled in. A longer name is a
+        // variant (another package, a latching relay, another maker's copy) and needs a look.
+        let exact = |c: &Candidate| {
+            let m = c.mpn.to_lowercase();
+            m == v || (wildcard && m.starts_with(&v) && m.len() <= v.len() + 2)
+        };
+        found.retain(|c| c.mpn.to_lowercase().starts_with(&v));
+        found.sort_by(|a, b| exact(b).cmp(&exact(a)).then(b.stock.total_cmp(&a.stock)).then(a.code.cmp(&b.code)));
+        if p.policy == Policy::Stocked {
+            found.retain(|c| c.stock > 0.0);
+        }
+        match found.first() {
+            Some(c) if exact(c) && c.stock >= 1.0 => line.sure = true,
+            Some(c) if exact(c) => line.note = "out of stock at the maker".into(),
+            Some(_) => line.note = "a variant of the name: check that it is the same part".into(),
+            None => {}
+        }
+    } else {
+        rank(&mut found, line.kind, p);
+        line.sure = found.first().is_some_and(|c| c.stock >= 100.0);
+        if found.first().is_some_and(|c| c.stock < 100.0) && line.note.is_empty() {
+            line.note = "hardly any in stock: consider another value or package".into();
+        }
+    }
+    if found.is_empty() && line.note.is_empty() {
+        line.note = "nothing found that fits".into();
+    }
+    line.found = found;
+    Ok(asked)
+}
+
+/// Metric name of an imperial chip size, as KiCad's library footprints carry both.
+fn metric(size: &str) -> Option<&'static str> {
+    Some(match size {
+        "0201" => "0603",
+        "0402" => "1005",
+        "0603" => "1608",
+        "0805" => "2012",
+        "1206" => "3216",
+        "1210" => "3225",
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// Parts that got a part number.
+    pub numbered: usize,
+    /// Parts whose footprint was exchanged for another size.
+    pub resized: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// Write the chosen parts into the board file: the part number as the `LCSC` field, and a new
+/// footprint where the line asks for another package. After a change of footprints the board has
+/// to be placed and routed again.
+pub fn apply(board: &Board, doc: &mut crate::kicad::Doc, lines: &[Line], project: &std::path::Path) -> Applied {
+    use crate::sexpr::Sx;
+    let mut out = Applied::default();
+    for line in lines.iter().filter(|l| l.sure) {
+        let Some(best) = line.found.first() else { continue };
+        for r in &line.refs {
+            let Some(i) = board.parts.iter().position(|p| &p.refdes == r) else { continue };
+            let part = &board.parts[i];
+            let old_size = chip_size(&part.footprint).unwrap_or_default();
+            if !line.package.is_empty() && !old_size.is_empty() && old_size != line.package {
+                // Another package: the library footprint of the same family in the new size.
+                let (Some(m_old), Some(m_new)) = (metric(&old_size), metric(&line.package)) else {
+                    out.notes.push(format!("{r}: no footprint rule for {} -> {}", old_size, line.package));
+                    continue;
+                };
+                let id = part.footprint.replace(&format!("{old_size}_{m_old}Metric"), &format!("{}_{m_new}Metric", line.package));
+                let lib = if id != part.footprint && !part.back { crate::import::library_footprint(&id, project) } else { None };
+                let (Some(mut new), Some(old)) = (lib, doc.part_node(i).cloned()) else {
+                    out.notes.push(format!("{r}: footprint {id} not available (or the part is on the back): size kept, no number written"));
+                    continue;
+                };
+                let rot = old.child("at").and_then(|a| a.f64(3)).unwrap_or(0.0);
+                let net_of = |pad: &str| old.children("pad").find(|p| p.text(1) == Some(pad)).and_then(|p| p.child("net")).cloned();
+                let text_of = |name: &str| old.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2)).unwrap_or("").to_string();
+                if let Some(v) = new.items_mut() {
+                    v[0] = Sx::atom("footprint");
+                    v[1] = Sx::str(id.clone());
+                    v.retain(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "at" | "uuid"));
+                    let at = v.iter().position(|c| c.head() == "layer").map(|k| k + 1).unwrap_or(2);
+                    for keep in ["at", "uuid"] {
+                        if let Some(c) = old.child(keep) {
+                            v.insert(at, c.clone());
+                        }
+                    }
+                    for c in v.iter_mut() {
+                        let head = c.head().to_string();
+                        if head == "property" {
+                            let name = c.text(1).unwrap_or("").to_string();
+                            if matches!(name.as_str(), "Reference" | "Value") {
+                                if let Some(list) = c.items_mut() {
+                                    list[2] = Sx::str(text_of(&name));
+                                }
+                            }
+                        }
+                        if head == "pad" {
+                            let pad = c.text(1).unwrap_or("").to_string();
+                            if let (Some(net), Some(list)) = (net_of(&pad), c.items_mut()) {
+                                list.push(net);
+                            }
+                        }
+                        // Pads and texts carry their rotation on the board.
+                        if matches!(head.as_str(), "pad" | "property" | "fp_text") && rot != 0.0 {
+                            if let Some(a) = c.child_mut("at") {
+                                let (x, y, own) = (a.f64(1).unwrap_or(0.0), a.f64(2).unwrap_or(0.0), a.f64(3).unwrap_or(0.0));
+                                *a = Sx::list("at", vec![Sx::num(x), Sx::num(y), Sx::num(crate::geom::norm_angle(own + rot))]);
+                            }
+                        }
+                    }
+                    // What ties the part to the schematic, and its own fields, come along.
+                    for c in old.items() {
+                        let extra = c.head() == "property" && !v.iter().any(|n| n.head() == "property" && n.text(1) == c.text(1));
+                        if matches!(c.head(), "path" | "sheetname" | "sheetfile") || extra {
+                            v.push(c.clone());
+                        }
+                    }
+                }
+                if let Some(node) = doc.part_node_mut(i) {
+                    *node = new;
+                }
+                out.resized.push(r.clone());
+            }
+            doc.set_field(i, "LCSC", &best.code);
+            out.numbered += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values() {
+        let r = |t| parse_value(t, Kind::Resistor);
+        assert_eq!(r("10k"), Some(10_000.0));
+        assert_eq!(r("4k7"), Some(4_700.0));
+        assert_eq!(r("4R7"), Some(4.7));
+        assert_eq!(r("100"), Some(100.0));
+        assert_eq!(r("1M"), Some(1e6));
+        assert!((r("10mR").unwrap() - 0.01).abs() < 1e-12);
+        assert_eq!(r("0R"), Some(0.0));
+        let c = |t| parse_value(t, Kind::Capacitor);
+        assert!((c("100n").unwrap() - 100e-9).abs() < 1e-15);
+        assert!((c("4u7").unwrap() - 4.7e-6).abs() < 1e-12);
+        assert!((c("22pF").unwrap() - 22e-12).abs() < 1e-18);
+        assert!((c("0.1uF").unwrap() - 100e-9).abs() < 1e-15);
+        assert!((c("10uF/16V").unwrap() - 10e-6).abs() < 1e-12);
+        assert_eq!(c("100"), None);
+        assert_eq!(format_value(10_000.0, Kind::Resistor), "10kΩ");
+        assert_eq!(format_value(100e-9, Kind::Capacitor), "100nF");
+        assert_eq!(format_value(4.7e-6, Kind::Capacitor), "4.7uF");
+        assert_eq!(format_value(4.7, Kind::Resistor), "4.7Ω");
+    }
+
+    #[test]
+    fn sizes_and_text() {
+        assert_eq!(chip_size("Resistor_SMD:R_0603_1608Metric").as_deref(), Some("0603"));
+        assert_eq!(chip_size("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"), None);
+        assert_eq!(number_before("100mW 10kΩ 75V Thick Film Resistor ±1% ±100ppm/℃", "Ω", "mkMG"), Some((10.0, 'k')));
+        assert_eq!(number_before("±1% ±100ppm/℃", "%", ""), Some((1.0, ' ')));
+        assert_eq!(number_before("±1% ±100ppm/℃", "ppm", ""), Some((100.0, ' ')));
+        assert!(keep_size(Kind::Resistor, Some(0.01), "0603").is_some());
+        assert!(keep_size(Kind::Capacitor, Some(100e-9), "0603").is_none());
+    }
+}

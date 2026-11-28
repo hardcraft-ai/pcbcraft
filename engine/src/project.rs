@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Board project: a directory under git where every result is a restore point.
+//!
+//! A restore point is a commit of the board file together with one line in `pcbcraft-log.jsonl`
+//! that says which stage made it, with which parameters, and how the result measures up. Going
+//! back to a point brings its board file back and records that as a new point, so history only
+//! grows. Only the board, the log and the settings are committed; other files in the repository
+//! are left alone.
+
+use crate::board::Board;
+use crate::drc;
+use crate::json::Json;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const LOG_FILE: &str = "pcbcraft-log.jsonl";
+
+#[derive(Clone, Debug)]
+pub struct Point {
+    pub id: usize,
+    pub time: String,
+    pub stage: String,
+    pub note: String,
+    pub params: Json,
+    pub metrics: Json,
+}
+
+impl Point {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("id", self.id.into()),
+            ("time", self.time.clone().into()),
+            ("stage", self.stage.clone().into()),
+            ("note", self.note.clone().into()),
+            ("params", self.params.clone()),
+            ("metrics", self.metrics.clone()),
+        ])
+    }
+
+    fn from_json(j: &Json) -> Option<Point> {
+        Some(Point {
+            id: j.get("id")?.as_f64()? as usize,
+            time: j.get("time")?.as_str()?.to_string(),
+            stage: j.get("stage")?.as_str()?.to_string(),
+            note: j.get("note").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+            params: j.get("params").cloned().unwrap_or(Json::Null),
+            metrics: j.get("metrics").cloned().unwrap_or(Json::Null),
+        })
+    }
+}
+
+pub struct Project {
+    pub dir: PathBuf,
+    pub board_file: PathBuf,
+}
+
+impl Project {
+    /// The project of a board file is the directory the file lives in.
+    pub fn of(board_file: &Path) -> Project {
+        let abs = std::fs::canonicalize(board_file).unwrap_or_else(|_| board_file.to_path_buf());
+        Project { dir: abs.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")), board_file: abs }
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let out = Command::new("git").arg("-C").arg(&self.dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    pub fn is_repo(&self) -> bool {
+        self.git(&["rev-parse", "--is-inside-work-tree"]).map(|s| s == "true").unwrap_or(false)
+    }
+
+    /// Make the directory a git repository when it is not inside one yet.
+    pub fn ensure_repo(&self) -> Result<(), String> {
+        if self.is_repo() {
+            return Ok(());
+        }
+        self.git(&["init", "-q", "-b", "main"])?;
+        let ignore = self.dir.join(".gitignore");
+        if !ignore.exists() {
+            let _ = std::fs::write(&ignore, "*-backups/\n*.kicad_prl\nfp-info-cache\n*.lck\n~*\n/fab/\n.DS_Store\n");
+            self.git(&["add", ".gitignore"])?;
+        }
+        Ok(())
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join(LOG_FILE)
+    }
+
+    pub fn points(&self) -> Vec<Point> {
+        let txt = std::fs::read_to_string(self.log_path()).unwrap_or_default();
+        txt.lines().filter_map(|l| Json::parse(l).ok()).filter_map(|j| Point::from_json(&j)).collect()
+    }
+
+    /// Record the board file as it is now as a new restore point.
+    pub fn save_point(&self, stage: &str, note: &str, params: Json, metrics: Json) -> Result<Point, String> {
+        self.ensure_repo()?;
+        let mut points = self.points();
+        let id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
+        points.push(point.clone());
+        let log: String = points.iter().map(|p| p.to_json().write() + "\n").collect();
+        std::fs::write(self.log_path(), log).map_err(|e| format!("{}: {e}", self.log_path().display()))?;
+
+        let board = self.board_file.to_string_lossy().to_string();
+        let mut files = vec![board.clone(), LOG_FILE.to_string()];
+        // The project file carries the design rules the result was made with.
+        for ext in ["kicad_pro", "kicad_sch"] {
+            let f = self.board_file.with_extension(ext);
+            if f.exists() {
+                files.push(f.to_string_lossy().to_string());
+            }
+        }
+        let mut add = vec!["add", "--"];
+        add.extend(files.iter().map(|s| s.as_str()));
+        self.git(&add)?;
+        let m = &point.metrics;
+        let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let subject = format!(
+            "pcbcraft #{id} {stage}: {} open, {} errors, {:.0} mm, {} vias{}",
+            n("unconnected_links"),
+            n("clearance") + n("edge") + n("courtyard"),
+            n("track_mm"),
+            n("vias"),
+            if note.is_empty() { String::new() } else { format!(" ({note})") }
+        );
+        let trailer = format!("PCBCraft-Point: {id}");
+        let mut commit = vec!["commit", "-q", "--allow-empty", "-m", subject.as_str(), "-m", trailer.as_str(), "--"];
+        commit.extend(files.iter().map(|s| s.as_str()));
+        self.git(&commit)?;
+        Ok(point)
+    }
+
+    fn commit_of(&self, id: usize) -> Result<String, String> {
+        let pat = format!("^PCBCraft-Point: {id}$");
+        let h = self.git(&["log", "--format=%H", "-n", "1", "--grep", &pat])?;
+        if h.is_empty() {
+            return Err(format!("no restore point #{id} in the git history"));
+        }
+        Ok(h)
+    }
+
+    /// Bring back the board file of a restore point. The return itself becomes a new point.
+    pub fn restore(&self, id: usize) -> Result<Point, String> {
+        let old = self.points().into_iter().find(|p| p.id == id).ok_or_else(|| format!("no restore point #{id}"))?;
+        let hash = self.commit_of(id)?;
+        let board = self.board_file.to_string_lossy().to_string();
+        self.git(&["checkout", &hash, "--", &board])?;
+        self.save_point("restore", &format!("back to #{id} {}", old.stage), old.params.clone(), old.metrics.clone())
+    }
+}
+
+/// The numbers a result is judged by.
+pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
+    let bb = board.bbox();
+    let mut j = rep.to_json(board);
+    if let Json::Obj(v) = &mut j {
+        v.retain(|(k, _)| k != "violations" && k != "unconnected");
+    }
+    j.set("parts", board.parts.len().into());
+    j.set("layers", board.layers.len().into());
+    j.set("board_w", ((bb.w() * 100.0).round() / 100.0).into());
+    j.set("board_h", ((bb.h() * 100.0).round() / 100.0).into());
+    j.set("airwire_mm", ((board.airwire_length() * 10.0).round() / 10.0).into());
+    // Tidiness: small two-pad parts that share a row or a column exactly with a near neighbour.
+    let small: Vec<&crate::board::Part> = board.parts.iter().filter(|p| crate::place::is_small(p)).collect();
+    let lined = small
+        .iter()
+        .filter(|a| {
+            small.iter().any(|b| {
+                let (p, q) = (a.center(), b.center());
+                let (dx, dy) = ((p.x - q.x).abs(), (p.y - q.y).abs());
+                a.back == b.back && dx.max(dy) > 1e-9 && dx.max(dy) < crate::place::ALIGN_REACH && dx.min(dy) < 1e-4
+            })
+        })
+        .count();
+    j.set("small_parts", small.len().into());
+    j.set("small_in_line", lined.into());
+    j
+}
+
+/// UTC time as `2026-11-28T14:05:09Z`.
+pub fn now_iso() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // Civil date from the day count (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}

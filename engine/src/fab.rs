@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Manufacturing files in the form JLCPCB takes them: Gerbers and drill files in a zip, a bill of
+//! materials and a placement list. Gerbers and drill files are plotted by KiCad itself.
+
+use crate::board::*;
+use crate::kicad;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Default)]
+pub struct FabReport {
+    pub files: Vec<PathBuf>,
+    pub bom_lines: usize,
+    pub placed: usize,
+    /// Parts in the bill of materials without a supplier part number.
+    pub no_part_number: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// KiCad's own Python, which carries the board editor's library.
+fn kicad_python() -> Option<PathBuf> {
+    let mut tries: Vec<PathBuf> = Vec::new();
+    if let Ok(v) = std::env::var("KICAD_PYTHON") {
+        tries.push(v.into());
+    }
+    tries.push("/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3".into());
+    tries.push("python3".into());
+    tries.into_iter().find(|p| Command::new(p).args(["-c", "import pcbnew"]).output().map(|o| o.status.success()).unwrap_or(false))
+}
+
+const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[2], b)\n";
+
+/// Fill the zones of a board file into a copy. Routing leaves zones unfilled, because only KiCad
+/// knows how to pour them.
+pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
+    let py = kicad_python().ok_or("KiCad's Python was not found: fill the zones in KiCad (press B) and save")?;
+    let o = Command::new(py).args(["-c", FILL]).arg(board_file).arg(out).output().map_err(|e| e.to_string())?;
+    if !o.status.success() || !out.exists() {
+        return Err(format!("zone fill failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(())
+}
+
+fn csv(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// The supplier part number of a part, whatever the schematic calls the field.
+pub fn part_number(p: &Part) -> Option<&str> {
+    ["LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB", "JLC"].iter().find_map(|f| p.field(f))
+}
+
+fn in_bom(p: &Part) -> bool {
+    !p.pads.is_empty() && !p.has_attr("exclude_from_bom") && !p.has_attr("dnp") && !p.has_attr("board_only")
+}
+
+pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
+    // Group by value, footprint and part number; references in natural order.
+    let mut groups: Vec<(String, String, String, Vec<&str>)> = Vec::new();
+    let mut none = Vec::new();
+    for p in board.parts.iter().filter(|p| in_bom(p)) {
+        let pn = part_number(p).unwrap_or("").to_string();
+        if pn.is_empty() {
+            none.push(p.refdes.clone());
+        }
+        let fp = p.footprint.rsplit(':').next().unwrap_or("").to_string();
+        match groups.iter_mut().find(|g| g.0 == p.value && g.1 == fp && g.2 == pn) {
+            Some(g) => g.3.push(&p.refdes),
+            None => groups.push((p.value.clone(), fp, pn, vec![&p.refdes])),
+        }
+    }
+    let key = |r: &str| (r.trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), r.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0));
+    for g in groups.iter_mut() {
+        g.3.sort_by_key(|r| key(r));
+    }
+    groups.sort_by_key(|g| key(g.3[0]));
+    let mut s = String::from("Comment,Designator,Footprint,LCSC Part #\n");
+    for g in &groups {
+        s.push_str(&format!("{},{},{},{}\n", csv(&g.0), csv(&g.3.join(",")), csv(&g.1), csv(&g.2)));
+    }
+    (s, groups.len(), none)
+}
+
+/// Placement list. Y runs upwards, as in KiCad's own position files.
+pub fn placement(board: &Board) -> (String, usize) {
+    let mut s = String::from("Designator,Val,Package,Mid X,Mid Y,Rotation,Layer\n");
+    let mut n = 0;
+    for p in board.parts.iter().filter(|p| in_bom(p) && !p.has_attr("exclude_from_pos_files")) {
+        let fp = p.footprint.rsplit(':').next().unwrap_or("");
+        s.push_str(&format!(
+            "{},{},{},{:.4},{:.4},{:.2},{}\n",
+            csv(&p.refdes),
+            csv(&p.value),
+            csv(fp),
+            p.pos.x,
+            -p.pos.y,
+            p.rot.rem_euclid(360.0),
+            if p.back { "Bottom" } else { "Top" }
+        ));
+        n += 1;
+    }
+    (s, n)
+}
+
+/// Write everything a board house and an assembly line need into `out_dir`.
+pub fn fab(board_file: &Path, out_dir: &Path) -> Result<FabReport, String> {
+    let (board, _) = kicad::load(board_file)?;
+    let name = board_file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "board".into());
+    let gerber_dir = out_dir.join("gerber");
+    std::fs::create_dir_all(&gerber_dir).map_err(|e| format!("{}: {e}", gerber_dir.display()))?;
+    let mut rep = FabReport::default();
+
+    // Plot from a copy with filled zones, with the project file next to it for the settings.
+    let mut plot_from = board_file.to_path_buf();
+    let work = out_dir.join(format!("{name}-filled.kicad_pcb"));
+    if !board.zones.is_empty() {
+        match fill_zones(board_file, &work) {
+            Ok(()) => {
+                let pro = board_file.with_extension("kicad_pro");
+                if pro.exists() {
+                    let _ = std::fs::copy(&pro, work.with_extension("kicad_pro"));
+                }
+                plot_from = work.clone();
+            }
+            Err(e) => rep.warnings.push(e),
+        }
+    }
+
+    let mut layers: Vec<String> = board.layers.clone();
+    for l in ["F.SilkS", "B.SilkS", "F.Mask", "B.Mask", "F.Paste", "B.Paste", "Edge.Cuts"] {
+        layers.push(l.to_string());
+    }
+    let gd = format!("{}/", gerber_dir.to_string_lossy());
+    let src = plot_from.to_string_lossy().to_string();
+    kicad::run_cli(&["pcb", "export", "gerbers", "-o", &gd, "-l", &layers.join(","), "--no-x2", "--subtract-soldermask", &src])?;
+    kicad::run_cli(&["pcb", "export", "drill", "-o", &gd, "--format", "excellon", "--drill-origin", "absolute", "--excellon-separate-th", &src])?;
+    for f in [work.clone(), work.with_extension("kicad_pro"), work.with_extension("kicad_prl")] {
+        let _ = std::fs::remove_file(f);
+    }
+
+    let zip = out_dir.join(format!("{name}-gerbers.zip"));
+    let _ = std::fs::remove_file(&zip);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&gerber_dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    files.sort();
+    let zipped = Command::new("zip").arg("-j").arg("-q").arg(&zip).args(&files).status().map(|s| s.success()).unwrap_or(false);
+    if zipped {
+        rep.files.push(zip);
+    } else {
+        rep.warnings.push("no zip tool found: the Gerber files are in the gerber folder, zip them by hand".into());
+        rep.files.extend(files);
+    }
+
+    let (bom_csv, lines, none) = bom(&board);
+    let bom_file = out_dir.join(format!("{name}-bom.csv"));
+    std::fs::write(&bom_file, bom_csv).map_err(|e| e.to_string())?;
+    let (cpl_csv, placed) = placement(&board);
+    let cpl_file = out_dir.join(format!("{name}-cpl.csv"));
+    std::fs::write(&cpl_file, cpl_csv).map_err(|e| e.to_string())?;
+    rep.files.push(bom_file);
+    rep.files.push(cpl_file);
+    rep.bom_lines = lines;
+    rep.placed = placed;
+    rep.no_part_number = none;
+    Ok(rep)
+}

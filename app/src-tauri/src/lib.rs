@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: Apache-2.0
+//! PCBCraft app: the engine behind a window. The page asks for work with commands and watches it
+//! happen through events; every finished stage is written to the KiCad board file and saved as a
+//! restore point.
+
+use pcbcraft::board::Board;
+use pcbcraft::json::Json;
+use pcbcraft::place::PlaceParams;
+use pcbcraft::project::{self, Project};
+use pcbcraft::route::{LayerRole, RouteParams, Router};
+use pcbcraft::{drc, kicad, place, scene};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+struct Session {
+    path: PathBuf,
+    board: Board,
+    doc: kicad::Doc,
+    /// Board outline chosen by the placer, not yet in the file.
+    outline: Option<pcbcraft::geom::Aabb>,
+    /// Router kept after stage one, so that stage two can carry on from it.
+    router: Option<Router>,
+    /// Hand edits not yet written to the file.
+    dirty: bool,
+    /// Parts found by the last part search, waiting to be written to the board.
+    parts: Vec<pcbcraft::parts::Line>,
+}
+
+#[derive(Default)]
+struct App {
+    session: Arc<Mutex<Option<Session>>>,
+    stop: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
+}
+
+fn load(path: PathBuf) -> Result<Session, String> {
+    let (board, doc) = kicad::load(&path)?;
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new() })
+}
+
+/// Everything the page needs to draw the board and judge it.
+fn view(s: &Session) -> Json {
+    let rep = drc::check(&s.board);
+    let mut j = scene::scene(&s.board);
+    j.set("file", s.path.to_string_lossy().to_string().into());
+    j.set("metrics", project::characterize(&s.board, &rep));
+    j.set("airwires", scene::lines(&rep.airwires));
+    j.set("points", Json::Arr(Project::of(&s.path).points().iter().map(|p| p.to_json()).collect()));
+    j.set("roles", Json::Arr(pcbcraft::route::default_roles(&s.board).iter().map(|r| r.name().into()).collect()));
+    j.set("can_optimize", s.router.is_some().into());
+    if let Ok(m) = pcbcraft::maker::Maker::load("jlcpcb") {
+        j.set("maker", m.name.as_str().into());
+        j.set("maker_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
+        j.set(
+            "maker_stackups",
+            Json::Arr(
+                m.layer_counts()
+                    .into_iter()
+                    .flat_map(|n| m.stackups(n).into_iter().map(move |st| (n, st)))
+                    .map(|(n, st)| {
+                        Json::obj(vec![
+                            ("layers", n.into()),
+                            ("name", st.name.as_str().into()),
+                            ("thickness", st.nominal.into()),
+                            ("outer_oz", st.outer_oz.into()),
+                            ("inner_oz", st.inner_oz.into()),
+                            ("default", st.default.into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
+    }
+    j.set("dirty", s.dirty.into());
+    j
+}
+
+fn with<T>(state: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
+    let mut g = state.session.lock().map_err(|e| e.to_string())?;
+    f(g.as_mut().ok_or("open a board first")?)
+}
+
+/// Write the board file, read it back so model and file agree, and save a restore point.
+fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&str, Json)>) -> Result<(), String> {
+    kicad::save(&s.board, &s.doc, &s.path, &kicad::SaveOptions { outline: s.outline.take() })?;
+    let router = s.router.take();
+    *s = load(s.path.clone())?;
+    s.router = router;
+    let rep = drc::check(&s.board);
+    let mut m = project::characterize(&s.board, &rep);
+    for (k, v) in extra {
+        m.set(k, v);
+    }
+    Project::of(&s.path).save_point(stage, note, params, m)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn startup_path() -> Option<String> {
+    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch"))
+}
+
+/// Unattended run from the command line:
+/// `PCBCraft BOARD.kicad_pcb --auto place,route,optimize --snapshot OUT.png --view layers --quit`
+/// runs the stages with their default parameters, saves pictures of the 3D view and closes.
+#[tauri::command]
+fn startup_script() -> String {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let val = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    Json::obj(vec![
+        ("auto", Json::Arr(val("--auto").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(|s| s.into()).collect())),
+        ("snapshot", val("--snapshot").unwrap_or_default().into()),
+        ("view", val("--view").unwrap_or_default().into()),
+        ("quit", args.iter().any(|a| a == "--quit").into()),
+    ])
+    .write()
+}
+
+fn base64(text: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return Err("bad base64".into()),
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Save a picture the page made of its 3D view (a PNG data URL).
+#[tauri::command]
+fn save_png(path: String, data: String) -> Result<(), String> {
+    let b64 = data.split_once(',').map(|x| x.1).unwrap_or(&data);
+    std::fs::write(&path, base64(b64)?).map_err(|e| format!("{path}: {e}"))
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn open_board(path: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let s = load(PathBuf::from(path))?;
+    let j = view(&s);
+    *state.session.lock().map_err(|e| e.to_string())? = Some(s);
+    Ok(j.write())
+}
+
+/// Board file for a schematic: the one next to it, or a new one made from the schematic.
+#[tauri::command]
+fn board_from_schematic(path: String, layers: usize) -> Result<String, String> {
+    let sch = PathBuf::from(&path);
+    let out = sch.with_extension("kicad_pcb");
+    if out.exists() {
+        return Ok(Json::obj(vec![("board", out.to_string_lossy().to_string().into()), ("made", false.into())]).write());
+    }
+    let rep = pcbcraft::import::import(&sch, &out, layers)?;
+    Ok(Json::obj(vec![
+        ("board", out.to_string_lossy().to_string().into()),
+        ("made", true.into()),
+        ("parts", rep.parts.into()),
+        ("nets", rep.nets.into()),
+        ("missing", Json::Arr(rep.missing.iter().map(|(r, f)| format!("{r}: footprint {f} not found").into()).collect())),
+        ("unassigned", Json::Arr(rep.unassigned.iter().map(|r| format!("{r}: no footprint in the schematic").into()).collect())),
+    ])
+    .write())
+}
+
+/// Take the size, layers, build-up, rules, fixed parts and zones from an earlier board.
+#[tauri::command]
+fn take_after(path: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let old = PathBuf::from(&path);
+        let txt = std::fs::read_to_string(&old).map_err(|e| format!("{path}: {e}"))?;
+        let rep = pcbcraft::template::apply(&mut s.doc, &pcbcraft::sexpr::Sx::parse(&txt)?)?;
+        pcbcraft::template::adopt_rules(&s.path.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+        s.board.tracks.clear();
+        s.board.vias.clear();
+        s.router = None;
+        let note = format!(
+            "after {}: outline {} pieces, {} layers, {} fixed parts, {} zones",
+            old.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            rep.outline,
+            rep.copper_layers,
+            rep.fixtures.len(),
+            rep.zones.len()
+        );
+        commit(s, "like", &note, Json::Null, Vec::new())?;
+        let mut j = view(s);
+        j.set("note", note.into());
+        Ok(j.write())
+    })
+}
+
+/// Where KiCad keeps the 3D models of its libraries.
+fn model_dir() -> Option<PathBuf> {
+    let mut tries: Vec<PathBuf> = Vec::new();
+    for v in ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KISYS3DMOD"] {
+        if let Ok(d) = std::env::var(v) {
+            tries.push(d.into());
+        }
+    }
+    tries.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels".into());
+    tries.push("/usr/share/kicad/3dmodels".into());
+    for v in ["9.0", "10.0", "8.0"] {
+        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels").into());
+    }
+    tries.into_iter().find(|d| d.is_dir())
+}
+
+/// The VRML text of a footprint's 3D model, read from the libraries installed with KiCad or from
+/// the project. Footprints usually name the STEP file; the VRML file of the same name is drawn.
+#[tauri::command]
+fn read_model(path: String, state: State<App>) -> Result<String, String> {
+    let project = with(&state, |s| Ok(s.path.parent().map(|p| p.to_path_buf()).unwrap_or_default()))?;
+    let mut resolved = String::new();
+    let mut rest = path.as_str();
+    while let Some(i) = rest.find("${") {
+        resolved.push_str(&rest[..i]);
+        let Some(j) = rest[i..].find('}') else { break };
+        let var = &rest[i + 2..i + j];
+        let val = if var == "KIPRJMOD" {
+            project.to_string_lossy().to_string()
+        } else if var.ends_with("3DMODEL_DIR") || var == "KISYS3DMOD" {
+            model_dir().map(|d| d.to_string_lossy().to_string()).ok_or("KiCad's 3D model libraries are not installed")?
+        } else {
+            std::env::var(var).unwrap_or_default()
+        };
+        resolved.push_str(&val);
+        rest = &rest[i + j + 1..];
+    }
+    resolved.push_str(rest);
+    let mut file = PathBuf::from(resolved);
+    if !file.is_absolute() {
+        file = project.join(file);
+    }
+    // Only model files are handed to the page, whatever a board file asks for.
+    let file = file.with_extension("wrl");
+    std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn parts_params(j: &Json) -> pcbcraft::parts::PartsParams {
+    let mut p = pcbcraft::parts::PartsParams::default();
+    if let Some(v) = j.get("policy").and_then(|v| v.as_str()).and_then(pcbcraft::parts::Policy::parse) {
+        p.policy = v;
+    }
+    p.passive_size = j.get("passive_size").and_then(|v| v.as_str()).filter(|s| !s.is_empty() && *s != "keep").map(String::from);
+    p
+}
+
+/// Find a part to buy for every part on the board. The maker's search is asked slowly, one line
+/// at a time; each answer reaches the page as an event, and the whole list at the end.
+#[tauri::command]
+fn run_parts(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    let j = Json::parse(&params)?;
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    state.stop.store(false, Ordering::SeqCst);
+    let (session, stop, busy) = (state.session.clone(), state.stop.clone(), state.busy.clone());
+    std::thread::spawn(move || {
+        let p = parts_params(&j);
+        let board = session.lock().ok().and_then(|g| g.as_ref().map(|s| s.board.clone()));
+        let mut lines = board.map(|b| pcbcraft::parts::lines(&b, &p)).unwrap_or_default();
+        let total = lines.len();
+        let mut error = None;
+        for n in 0..total {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Err(e) = pcbcraft::parts::find(&mut lines[n], &p) {
+                error = Some(e);
+                break;
+            }
+            let mut ev = lines[n].to_json();
+            ev.set("kind", "parts".into());
+            ev.set("n", (n + 1).into());
+            ev.set("total", total.into());
+            let _ = app.emit("progress", ev.write());
+        }
+        let list = Json::Arr(lines.iter().map(|l| l.to_json()).collect());
+        if let Ok(mut g) = session.lock() {
+            if let Some(s) = g.as_mut() {
+                s.parts = lines;
+            }
+        }
+        busy.store(false, Ordering::SeqCst);
+        let mut out = Json::obj(vec![("lines", list), ("policy", p.policy.name().into())]);
+        if let Some(e) = error {
+            out.set("error", e.into());
+        }
+        let _ = app.emit("parts", out.write());
+    });
+    Ok(())
+}
+
+/// Write the parts found into the board: part numbers, and new footprints where the size changed.
+#[tauri::command]
+fn apply_parts(state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        if s.parts.is_empty() {
+            return Err("find the parts first".into());
+        }
+        let project = s.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let lines = std::mem::take(&mut s.parts);
+        let done = pcbcraft::parts::apply(&s.board, &mut s.doc, &lines, &project);
+        if !done.resized.is_empty() {
+            s.board.tracks.clear();
+            s.board.vias.clear();
+            s.router = None;
+        }
+        let note = format!("{} parts numbered, {} footprints resized", done.numbered, done.resized.len());
+        commit(s, "parts", &note, Json::Null, Vec::new())?;
+        let mut j = view(s);
+        j.set("note", note.into());
+        j.set("notes", Json::Arr(done.notes.iter().map(|n| n.as_str().into()).collect()));
+        Ok(j.write())
+    })
+}
+
+/// Change the number of copper layers and write the maker's layer build-up into the board.
+#[tauri::command]
+fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        pcbcraft::maker::set_copper_layers(&mut s.doc, layers)?;
+        let maker = pcbcraft::maker::Maker::load("jlcpcb")?;
+        let st = match stackup.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => maker.stackup_named(layers, name, thickness),
+            None => maker.stackup(layers),
+        };
+        if let Some(st) = st {
+            pcbcraft::maker::set_stackup(&mut s.doc, &st)?;
+        }
+        s.board.tracks.clear();
+        s.board.vias.clear();
+        s.router = None;
+        commit(s, "layers", &format!("{layers} layers"), Json::obj(vec![("layers", layers.into())]), Vec::new())?;
+        Ok(view(s).write())
+    })
+}
+
+/// Manufacturing files into the `fab` folder next to the board.
+#[tauri::command]
+fn make_fab(state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        if s.dirty {
+            return Err("save the hand edits first".into());
+        }
+        let dir = s.path.parent().unwrap_or(std::path::Path::new(".")).join("fab");
+        let rep = pcbcraft::fab::fab(&s.path, &dir)?;
+        Ok(Json::obj(vec![
+            ("dir", dir.to_string_lossy().to_string().into()),
+            ("files", Json::Arr(rep.files.iter().map(|f| f.to_string_lossy().to_string().into()).collect())),
+            ("bom_lines", rep.bom_lines.into()),
+            ("placed", rep.placed.into()),
+            ("no_part_number", Json::Arr(rep.no_part_number.iter().map(|r| r.as_str().into()).collect())),
+            ("warnings", Json::Arr(rep.warnings.iter().map(|w| w.as_str().into()).collect())),
+        ])
+        .write())
+    })
+}
+
+#[tauri::command]
+fn board_view(state: State<App>) -> Result<String, String> {
+    with(&state, |s| Ok(view(s).write()))
+}
+
+fn num(j: &Json, k: &str) -> Option<f64> {
+    j.get(k).and_then(|v| v.as_f64())
+}
+
+fn place_params(board: &Board, j: &Json) -> PlaceParams {
+    let mut p = j.get("style").and_then(|s| s.as_str()).and_then(PlaceParams::style).unwrap_or_default();
+    if let Some(v) = num(j, "seed") {
+        p.seed = v as u64;
+    }
+    if let Some(v) = num(j, "effort") {
+        p.effort = v;
+    }
+    if let Some(v) = num(j, "spacing") {
+        p.spacing = v;
+    }
+    if let Some(v) = num(j, "utilization") {
+        p.utilization = v;
+    }
+    if let Some(v) = num(j, "aspect") {
+        p.aspect = v;
+    }
+    if let Some(v) = num(j, "group") {
+        p.group_weight = v;
+    }
+    if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
+        p.rotate = v;
+    }
+    if let (Some(w), Some(h)) = (num(j, "width"), num(j, "height")) {
+        if w > 0.0 && h > 0.0 {
+            p.size = Some((w, h));
+        }
+    }
+    p.fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(false);
+    p.weak_nets = board.zone_nets();
+    p
+}
+
+fn route_params(board: &Board, j: &Json) -> RouteParams {
+    let mut p = RouteParams::default();
+    if let Some(v) = num(j, "grid") {
+        p.grid = v.clamp(0.02, 1.0);
+    }
+    if let Some(v) = num(j, "max_iter") {
+        p.max_iter = v as usize;
+    }
+    if let Some(v) = num(j, "via_cost") {
+        p.via_cost = v;
+    }
+    if let Some(v) = num(j, "dir_penalty") {
+        p.dir_penalty = v;
+    }
+    if let Some(v) = num(j, "turn_cost") {
+        p.turn_cost = v;
+    }
+    if let Some(v) = num(j, "patience") {
+        p.patience = v as usize;
+    }
+    if let Some(v) = num(j, "passes") {
+        p.optimize_passes = v as usize;
+    }
+    if let Some(v) = num(j, "opt_via_cost") {
+        p.opt_via_cost = v;
+    }
+    if let Some(v) = num(j, "opt_dir_penalty") {
+        p.opt_dir_penalty = v;
+    }
+    let roles: Vec<LayerRole> = j
+        .get("layers")
+        .map(|l| l.as_arr().iter().filter_map(|r| r.as_str().and_then(LayerRole::parse)).collect())
+        .unwrap_or_default();
+    if roles.len() == board.layers.len() {
+        p.roles = roles;
+    }
+    p.auto_planes = j.get("planes").and_then(|v| v.as_bool()).unwrap_or(true);
+    p
+}
+
+/// Board size the placer would pick with these parameters: "the proposal".
+#[tauri::command]
+fn propose_size(params: String, state: State<App>) -> Result<String, String> {
+    let j = Json::parse(&params)?;
+    with(&state, |s| {
+        let (w, h) = place::propose_size(&s.board, &place_params(&s.board, &j));
+        Ok(Json::obj(vec![("width", w.into()), ("height", h.into())]).write())
+    })
+}
+
+/// Run a stage on its own thread. Progress and the end of the run reach the page as events.
+fn spawn_run(app: AppHandle, state: &App, work: impl FnOnce(&AppHandle, &Arc<Mutex<Option<Session>>>, &AtomicBool) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    state.stop.store(false, Ordering::SeqCst);
+    let (session, stop, busy) = (state.session.clone(), state.stop.clone(), state.busy.clone());
+    std::thread::spawn(move || {
+        let r = work(&app, &session, &stop);
+        busy.store(false, Ordering::SeqCst);
+        let payload = match (r, session.lock()) {
+            (Ok(()), Ok(g)) => g.as_ref().map(|s| view(s).write()).unwrap_or_default(),
+            (Err(e), _) => Json::obj(vec![("error", e.into())]).write(),
+            (_, Err(e)) => Json::obj(vec![("error", e.to_string().into())]).write(),
+        };
+        let _ = app.emit("done", payload);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    let j = Json::parse(&params)?;
+    spawn_run(app, &state, move |app, session, stop| {
+        let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
+        let p = place_params(&board, &j);
+        board.tracks.clear();
+        board.vias.clear();
+        let had_outline = !board.edges.is_empty();
+        let rep = place::place(&mut board, &p, &mut |b, st| {
+            if st.step % 2 == 0 || st.step == st.steps {
+                let _ = app.emit("progress", scene::place_event(b, st).write());
+            }
+            !stop.load(Ordering::SeqCst)
+        });
+        let mut g = session.lock().map_err(|e| e.to_string())?;
+        let s = g.as_mut().ok_or("open a board first")?;
+        s.board = board;
+        s.router = None;
+        s.outline = if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None };
+        commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), j.clone(), vec![("seconds", (rep.ms as f64 / 1000.0).into())])
+    })
+}
+
+/// Stage one (and, with passes above zero, stage two right after it).
+#[tauri::command]
+fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    let j = Json::parse(&params)?;
+    spawn_run(app, &state, move |app, session, stop| {
+        let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
+        let p = route_params(&board, &j);
+        board.tracks.clear();
+        board.vias.clear();
+        let t0 = Instant::now();
+        let mut cb = |r: &Router, st: &pcbcraft::route::IterStat| {
+            let _ = app.emit("progress", scene::route_event(r, st).write());
+            !stop.load(Ordering::SeqCst)
+        };
+        let mut r = Router::new(&board, &p);
+        r.negotiate(&mut cb);
+        if p.optimize_passes > 0 && !stop.load(Ordering::SeqCst) {
+            r.optimize(&mut cb);
+        }
+        let (tracks, vias) = r.emit();
+        board.tracks = tracks;
+        board.vias = vias;
+        let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
+        let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
+        let _ = app.emit("warnings", warnings.write());
+        let mut g = session.lock().map_err(|e| e.to_string())?;
+        let s = g.as_mut().ok_or("open a board first")?;
+        s.board = board;
+        s.router = Some(r);
+        commit(
+            s,
+            "route",
+            j.get("note").and_then(|n| n.as_str()).unwrap_or(""),
+            j.clone(),
+            vec![("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into()), ("rounds", rounds.into())],
+        )
+    })
+}
+
+/// Stage two on its own, continuing from the routing held in memory.
+#[tauri::command]
+fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    let j = Json::parse(&params)?;
+    spawn_run(app, &state, move |app, session, stop| {
+        let (mut r, mut board) = {
+            let mut g = session.lock().map_err(|e| e.to_string())?;
+            let s = g.as_mut().ok_or("open a board first")?;
+            (s.router.take().ok_or("route the board first: optimising continues from a routing made in this session")?, s.board.clone())
+        };
+        let p = route_params(&board, &j);
+        r.set_optimize(p.optimize_passes.max(1), p.opt_dir_penalty, p.opt_via_cost);
+        let t0 = Instant::now();
+        r.optimize(&mut |r, st| {
+            let _ = app.emit("progress", scene::route_event(r, st).write());
+            !stop.load(Ordering::SeqCst)
+        });
+        let (tracks, vias) = r.emit();
+        board.tracks = tracks;
+        board.vias = vias;
+        let mut g = session.lock().map_err(|e| e.to_string())?;
+        let s = g.as_mut().ok_or("open a board first")?;
+        s.board = board;
+        s.router = Some(r);
+        commit(s, "optimize", "", j.clone(), vec![("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into())])
+    })
+}
+
+#[tauri::command]
+fn stop_run(state: State<App>) {
+    state.stop.store(true, Ordering::SeqCst);
+}
+
+/// A part moved, turned or locked by hand. Kept in memory until `save_edits`.
+#[tauri::command]
+fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<App>) -> Result<(), String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let part = s.board.parts.get_mut(index).ok_or("no such part")?;
+        let moved = part.pos.x != x || part.pos.y != y || part.rot != rot;
+        part.pos = pcbcraft::geom::Pt::new(x, y);
+        part.rot = rot;
+        part.locked = locked;
+        if moved {
+            // Tracks no longer meet the pads: the routing has to be made again.
+            s.board.tracks.clear();
+            s.board.vias.clear();
+            s.router = None;
+        }
+        s.dirty = true;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn save_edits(note: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        commit(s, "manual", &note, Json::Null, Vec::new())?;
+        Ok(view(s).write())
+    })
+}
+
+#[tauri::command]
+fn restore_point(id: usize, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        Project::of(&s.path).restore(id)?;
+        *s = load(s.path.clone())?;
+        Ok(view(s).write())
+    })
+}
+
+/// Open the board in KiCad for a closer look or hand work.
+#[tauri::command]
+fn open_in_kicad(state: State<App>) -> Result<(), String> {
+    with(&state, |s| {
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut c = std::process::Command::new("open");
+            c.arg("-a").arg("KiCad");
+            c
+        } else if cfg!(target_os = "windows") {
+            let mut c = std::process::Command::new("cmd");
+            c.arg("/C").arg("start").arg("");
+            c
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        cmd.arg(&s.path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(App::default())
+        .invoke_handler(tauri::generate_handler![
+            startup_path,
+            startup_script,
+            save_png,
+            quit,
+            open_board,
+            board_from_schematic,
+            make_fab,
+            set_layers,
+            run_parts,
+            apply_parts,
+            take_after,
+            read_model,
+            board_view,
+            propose_size,
+            run_place,
+            run_route,
+            run_optimize,
+            stop_run,
+            edit_part,
+            save_edits,
+            restore_point,
+            open_in_kicad
+        ])
+        .setup(|app| {
+            let _ = app.get_webview_window("main");
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("PCBCraft could not start");
+}

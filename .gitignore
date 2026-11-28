@@ -1,6 +1,10 @@
 /engine/target/
 .DS_Store
 /app/node_modules/
-/app/dist/
+/app/dist/vendor/
+/app/dist/demo/
 /app/src-tauri/target/
 /app/src-tauri/gen/
+/app/art/icon.png
+__pycache__/
+*.pyc
