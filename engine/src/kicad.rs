@@ -127,11 +127,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                     board.zones.push(Zone { net, layers });
                 }
             }
-            h if h.starts_with("gr_") => {
-                if layer_name(node) == Some("Edge.Cuts") {
-                    outline(node, &mut board.edges);
-                }
-            }
+            h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
             _ => {}
         }
     }

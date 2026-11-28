@@ -94,7 +94,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
                     let q = Pt::new(home.x + dx as f64 * 0.5, home.y + dy as f64 * 0.5);
                     if free(q) {
                         let d = pads[net].iter().map(|a| a.dist(q)).fold(f64::INFINITY, f64::min);
-                        if best.map_or(true, |b| d < b.0) {
+                        if best.is_none_or(|b| d < b.0) {
                             best = Some((d, q));
                         }
                     }

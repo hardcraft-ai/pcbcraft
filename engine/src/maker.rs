@@ -120,7 +120,7 @@ impl Maker {
 
     /// A build-up by name (and thickness, when the name is used for several).
     pub fn stackup_named(&self, layers: usize, name: &str, thickness: Option<f64>) -> Option<Stackup> {
-        self.stackups(layers).into_iter().find(|s| s.name.eq_ignore_ascii_case(name) && thickness.map_or(true, |t| (s.nominal - t).abs() < 1e-6)).cloned()
+        self.stackups(layers).into_iter().find(|s| s.name.eq_ignore_ascii_case(name) && thickness.is_none_or(|t| (s.nominal - t).abs() < 1e-6)).cloned()
     }
 
     pub fn limits(&self, layers: usize) -> Option<Limits> {
@@ -186,7 +186,7 @@ impl Maker {
 /// Give the board file `n` copper layers. Inner layers that go take their zones with them;
 /// tracks have to be routed again by the caller.
 pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<(), String> {
-    if n < 2 || n % 2 != 0 || n > 16 {
+    if n < 2 || !n.is_multiple_of(2) || n > 16 {
         return Err("copper layers: an even number from 2 to 16".into());
     }
     let inner = |name: &str| name.starts_with("In") && name.ends_with(".Cu");

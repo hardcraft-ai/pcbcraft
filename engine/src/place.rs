@@ -768,7 +768,7 @@ fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
                         if st.penalty(i) <= 1e-9 {
                             let nets = st.items[i].nets.clone();
                             let w: f64 = nets.iter().map(|&n| st.nets[n].w * st.net_len(n)).sum();
-                            if best.map_or(true, |b| w < b.0) {
+                            if best.is_none_or(|b| w < b.0) {
                                 best = Some((w, st.items[i].pos));
                             }
                         }
