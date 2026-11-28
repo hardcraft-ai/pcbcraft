@@ -216,9 +216,6 @@ near copper of another net, too near the edge or in a keep-out area: making room
 app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
 parts moved at once still mean routing again.
 
-The same machinery is `route --keep`-style routing in general: the router can take the copper a board has as fixed
-and route only the nets it is told to.
-
 ## 7. Routing, stage two
 
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new
