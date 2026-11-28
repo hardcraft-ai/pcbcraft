@@ -23,6 +23,11 @@ policy you choose:
 - `--passive-size 0402`: one package size for small resistors and capacitors. Current shunts (below 1 Ω), bulk
   capacitors (4.7 µF and up), inductors and parts already in 1206 or larger keep their package.
 
+A part the maker does not have, or has none of in stock, is looked up at DigiKey: by the DigiKey number the schematic
+carries (`DK_PN`), by the manufacturer's part number, or by the value when that is a part number. This needs your own
+DigiKey API key; without one a DigiKey number from the schematic is passed on unchecked. The supplier is written into
+the board (`Supplier`) and into the bill of materials.
+
 The search is asked slowly, one part every few seconds, and the answers are kept on disk for a week. `--apply` writes
 the sure matches into the board as the `LCSC` field, and exchanges footprints where the size changed. Lines marked
 `?` are for you: out of stock, or a part whose name only resembles the one asked for. Connectors, switches and

@@ -19,8 +19,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            ready for placing (needs KiCad installed)
   pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
                                            find a part to buy for every part, from JLCPCB's part search
-                                           (asked slowly, answers kept on disk); --apply writes the part
-                                           numbers, and footprints of a new passive size, into the board
+                                           (asked slowly, answers kept on disk); what JLCPCB does not have
+                                           is looked up at DigiKey (DIGIKEY_CLIENT_ID and
+                                           DIGIKEY_CLIENT_SECRET in the environment). --apply writes the
+                                           part numbers, the supplier, and footprints of a new passive
+                                           size, into the board
   pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
@@ -858,7 +861,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
                 refs,
                 if line.mpn.is_empty() { &line.query } else { &line.mpn },
                 if line.sure { "" } else { "? " },
-                c.code,
+                if c.supplier == "DigiKey" { format!("DK {}", c.code) } else { c.code.clone() },
                 c.mpn.chars().take(24).collect::<String>(),
                 if c.basic { "basic" } else { "ext" },
                 c.price,

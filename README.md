@@ -99,6 +99,11 @@ mechanical parts are left for you, and so is anything out of stock or only simil
 (`--passive-size 0402`), small passives move to that package, footprint included; current shunts, bulk capacitors,
 inductors and parts already in large packages keep theirs.
 
+What the maker does not have is looked up at DigiKey, through DigiKey's official product interface with your own key
+(`DIGIKEY_CLIENT_ID` and `DIGIKEY_CLIENT_SECRET` in the environment, or on macOS the keychain items `digikey-api`).
+The bill of materials names the supplier of every line: the first four columns are what JLCPCB reads, followed by
+supplier, supplier's part number and manufacturer's part number.
+
 **Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
 both for the moment and for good, until the nets have settled who goes where. Stage two takes that legal result and
