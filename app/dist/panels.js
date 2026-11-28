@@ -3,6 +3,7 @@
 // still unrouted, then one panel per copper layer.
 
 import { layerColor } from './view.js';
+import { pullOf, pullLines, pullHeat } from './pull.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
@@ -303,8 +304,34 @@ export class LayerPanels {
   }
 
   // Parts only: bodies to pick and drag, the front on top of the back.
+  // What pulls the parts being dragged, worked out once when the drag starts (and again when
+  // they are turned): the map does not change while they move, the lines do.
+  startPull() {
+    const moving = this.drag.moving.map((m) => m.k);
+    this.drag.pull = pullOf(this.data, moving);
+    this.drag.heat = pullHeat(this.drag.pull, this.data, moving);
+  }
+
+  // Turn the parts in hand a quarter, each about its own origin.
+  turnDragged() {
+    if (!this.drag) return false;
+    for (const m of this.drag.moving) this.data.parts[m.k].rot = (this.data.parts[m.k].rot + 90) % 360;
+    this.drag.moved = true;
+    this.startPull();
+    this.draw(0);
+    return true;
+  }
+
   drawPlacement(g, p, s, dpr) {
     const data = this.data;
+    if (this.drag?.heat) {
+      const [x0, y0, x1, y1] = data.bbox;
+      g.save();
+      g.imageSmoothingEnabled = true;
+      g.globalAlpha = 0.9;
+      g.drawImage(this.drag.heat, x0, y0, x1 - x0, y1 - y0);
+      g.restore();
+    }
     const order = data.parts.map((part, i) => i).sort((a, b) => (data.parts[b].back ? 1 : 0) - (data.parts[a].back ? 1 : 0));
     for (const i of order) {
       const part = data.parts[i];
@@ -322,6 +349,16 @@ export class LayerPanels {
       this.text(g, part, s, dpr, true);
       this.pin1(g, part);
       this.lockMark(g, part);
+    }
+    if (this.drag?.pull) {
+      g.strokeStyle = '#f4f7ff';
+      g.lineWidth = 0.12;
+      g.beginPath();
+      for (const l of pullLines(this.drag.pull, data)) {
+        g.moveTo(l[0], l[1]);
+        g.lineTo(l[2], l[3]);
+      }
+      g.stroke();
     }
     const locked = data.parts.filter((q) => q.locked).length;
     p.label.innerHTML = `<b style="color:#d9b45a">Placement</b> · ${data.parts.length} parts, ${locked} locked`;
@@ -554,6 +591,7 @@ export class LayerPanels {
       const at = this.point(e);
       const moving = [...this.selection].filter((k) => !this.data.parts[k].locked).map((k) => ({ k, x: this.data.parts[k].x, y: this.data.parts[k].y }));
       this.drag = { at, moving, moved: false };
+      this.startPull();
       this.panels[0].canvas.setPointerCapture(e.pointerId);
       this.panels[0].canvas.style.cursor = 'grabbing';
     }

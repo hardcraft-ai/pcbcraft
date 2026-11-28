@@ -749,8 +749,14 @@ $('t_fit').addEventListener('click', () => view.frame());
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
 
 window.addEventListener('keydown', (e) => {
-  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || busy || !board) return;
-  if (e.key === 'r' || e.key === 'R') view.rotateSelected();
+  // Keys belong to a field only while something is typed there: a tick box that was clicked
+  // last does not take the R away.
+  const typing = e.target.matches?.('input:not([type=checkbox]):not([type=range]), select, textarea');
+  if (typing || busy || !board || e.metaKey || e.ctrlKey) return;
+  if (e.key === 'r' || e.key === 'R') {
+    // In the placement panel a part in hand turns there; otherwise what is picked turns.
+    if (!flat.turnDragged()) view.rotateSelected();
+  }
   if (e.key === 'l' || e.key === 'L') toggleLock();
   if (e.key === 'Escape') view.select(-1);
 });
@@ -798,6 +804,29 @@ async function script(s) {
     view.set('showParts', false);
     await shot(`${stage}-copper`);
     view.set('showParts', true);
+  }
+  if (s.drag) {
+    // --drag REF: the picture of a part in hand (the lines to its nets and the map of where its
+    // wiring would be shorter or longer), in whichever view is showing.
+    const k = board.parts.findIndex((p) => p.ref === s.drag);
+    if (k >= 0) {
+      view.select(k, false);
+      const p = board.parts[k];
+      const is2d = $('panels').style.display === 'grid';
+      if (is2d) {
+        flat.drag = { at: [p.x, p.y], moving: [{ k, x: p.x, y: p.y }], moved: false };
+        flat.startPull();
+        flat.draw(0);
+      } else {
+        view.drag = { moving: [{ k, x: p.x, z: p.y }], moved: false };
+        view.startPull();
+      }
+      await shot('drag');
+      flat.drag = null;
+      view.drag = null;
+      view.endPull();
+      flat.draw(0);
+    }
   }
   if (s.move) {
     // --move REF:DX,DY: a part moved by hand, for trying the move without a hand.
