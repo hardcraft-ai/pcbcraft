@@ -38,6 +38,10 @@ pub struct Part {
     pub footprint: String,
     /// Schematic sheet the part comes from, for example "/POWER/".
     pub sheet: String,
+    /// Named fields from the schematic: datasheet, supplier part numbers and so on.
+    pub fields: Vec<(String, String)>,
+    /// Footprint attributes such as `smd`, `dnp`, `exclude_from_bom`.
+    pub attrs: Vec<String>,
     pub pos: Pt,
     pub rot: f64,
     pub back: bool,
@@ -63,6 +67,14 @@ impl Part {
 
     pub fn is_through(&self) -> bool {
         self.pads.iter().any(|p| p.kind != PadKind::Smd)
+    }
+
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|f| f.0.eq_ignore_ascii_case(name)).map(|f| f.1.as_str()).filter(|v| !v.is_empty())
+    }
+
+    pub fn has_attr(&self, name: &str) -> bool {
+        self.attrs.iter().any(|a| a == name)
     }
 
     /// Parts without any net stay where they are: mounting holes, fiducials, logos.
@@ -259,7 +271,7 @@ impl Board {
     }
 
     pub fn track_length(&self) -> f64 {
-        self.tracks.iter().map(|t| t.a.dist(t.b)).sum()
+        self.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>() + 0.0
     }
 
     /// Pad positions per net.

@@ -98,7 +98,8 @@ function setBusy(b) {
   busy = b;
   view.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'optimize', 'open']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'optimize', 'open', 'fab']) $(id).disabled = b || (id !== 'open' && !has);
+  if (backend.demo) $('fab').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
@@ -344,9 +345,19 @@ backend.listen('done', (data) => {
 
 async function openBoard(path) {
   try {
+    let note = 'Board loaded. Place the parts, or route the layout as it is.';
+    if (path.endsWith('.kicad_sch')) {
+      status('Reading the schematic…');
+      const r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2 }));
+      path = r.board;
+      if (r.made) {
+        note = `Board made from the schematic: <b>${r.parts}</b> parts, <b>${r.nets}</b> nets. Next: place.`;
+        $('warn').innerHTML = [...r.missing, ...r.unassigned].map((w) => `<li>${w}</li>`).join('');
+      }
+    }
     $('r_layers').dataset.n = '';
     show(JSON.parse(await backend.call('open_board', { path })));
-    status('Board loaded. Place the parts, or route the layout as it is.');
+    status(note);
   } catch (e) {
     status(String(e), true);
   }
@@ -393,7 +404,7 @@ function toggleLock() {
 
 $('open').addEventListener('click', async () => {
   if (backend.demo) return openBoard('demo');
-  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board', extensions: ['kicad_pcb'] }] });
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board or schematic', extensions: ['kicad_pcb', 'kicad_sch'] }] });
   if (path) openBoard(path);
 });
 $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
@@ -409,6 +420,18 @@ $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'hand edits' })), true);
     status('Edits saved as a restore point.');
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('fab').addEventListener('click', async () => {
+  status('Plotting the manufacturing files…');
+  try {
+    const r = JSON.parse(await backend.call('make_fab'));
+    $('warn').innerHTML = [...r.warnings, ...(r.no_part_number.length ? [`${r.no_part_number.length} parts have no LCSC part number: ${r.no_part_number.slice(0, 20).join(' ')}${r.no_part_number.length > 20 ? ' …' : ''}`] : [])]
+      .map((w) => `<li>${w}</li>`)
+      .join('');
+    status(`Manufacturing files written to <b>${r.dir}</b>: ${r.bom_lines} lines in the bill of materials, ${r.placed} parts in the placement list.`);
   } catch (e) {
     status(String(e), true);
   }
@@ -444,7 +467,7 @@ window.addEventListener('keydown', (e) => {
 
 if (tauri) {
   tauri.event.listen('tauri://drag-drop', (e) => {
-    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb'));
+    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch'));
     if (path && !busy) openBoard(path);
   });
 }

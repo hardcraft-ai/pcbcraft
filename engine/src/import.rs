@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+//! From a KiCad schematic to a board file with every footprint and net in place, without opening
+//! the board editor: the netlist comes from kicad-cli, the footprints from the libraries installed
+//! with KiCad and those named in the footprint library tables.
+
+use crate::kicad;
+use crate::rng::Rng;
+use crate::sexpr::Sx;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub parts: usize,
+    pub nets: usize,
+    /// Parts whose footprint was not found: (reference, footprint).
+    pub missing: Vec<(String, String)>,
+    /// Parts without a footprint in the schematic.
+    pub unassigned: Vec<String>,
+}
+
+fn home() -> PathBuf {
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default().into()
+}
+
+/// The footprint libraries that come with KiCad.
+fn stock_dir() -> Option<PathBuf> {
+    let mut tries: Vec<PathBuf> = Vec::new();
+    for v in ["KICAD10_FOOTPRINT_DIR", "KICAD9_FOOTPRINT_DIR", "KICAD8_FOOTPRINT_DIR"] {
+        if let Ok(d) = std::env::var(v) {
+            tries.push(d.into());
+        }
+    }
+    tries.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints".into());
+    tries.push("/usr/share/kicad/footprints".into());
+    tries.push("/usr/local/share/kicad/footprints".into());
+    for v in ["9.0", "10.0", "8.0"] {
+        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\footprints").into());
+    }
+    tries.into_iter().find(|d| d.is_dir())
+}
+
+/// Library nickname -> directory, from the project's and the user's footprint library tables.
+fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
+    let stock = stock_dir();
+    let mut tables = vec![project.join("fp-lib-table")];
+    for base in [home().join("Library/Preferences/kicad"), home().join(".config/kicad"), home().join("AppData/Roaming/kicad")] {
+        let mut versions: Vec<PathBuf> = std::fs::read_dir(&base).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+        versions.sort();
+        if let Some(v) = versions.last() {
+            tables.push(v.join("fp-lib-table"));
+        }
+    }
+    let mut map = HashMap::new();
+    for t in tables {
+        let Ok(txt) = std::fs::read_to_string(&t) else { continue };
+        let Ok(sx) = Sx::parse(&txt) else { continue };
+        for lib in sx.children("lib") {
+            let (Some(name), Some(uri)) = (lib.child("name").and_then(|n| n.text(1)), lib.child("uri").and_then(|n| n.text(1))) else { continue };
+            // ${KIPRJMOD} is the project, ${KICADn_FOOTPRINT_DIR} the stock libraries, anything else the environment.
+            let mut path = String::new();
+            let mut rest = uri;
+            while let Some(i) = rest.find("${") {
+                path.push_str(&rest[..i]);
+                let Some(j) = rest[i..].find('}') else { break };
+                let var = &rest[i + 2..i + j];
+                let val = if var == "KIPRJMOD" {
+                    project.to_string_lossy().to_string()
+                } else if var.starts_with("KICAD") && var.ends_with("_FOOTPRINT_DIR") {
+                    stock.as_ref().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+                } else {
+                    std::env::var(var).unwrap_or_default()
+                };
+                path.push_str(&val);
+                rest = &rest[i + j + 1..];
+            }
+            path.push_str(rest);
+            map.entry(name.to_string()).or_insert_with(|| PathBuf::from(path));
+        }
+    }
+    map
+}
+
+fn find_footprint(id: &str, libs: &HashMap<String, PathBuf>) -> Option<Sx> {
+    let (lib, name) = id.split_once(':')?;
+    let mut tries = Vec::new();
+    if let Some(d) = libs.get(lib) {
+        tries.push(d.join(format!("{name}.kicad_mod")));
+    }
+    if let Some(s) = stock_dir() {
+        tries.push(s.join(format!("{lib}.pretty")).join(format!("{name}.kicad_mod")));
+    }
+    tries.iter().find_map(|p| std::fs::read_to_string(p).ok()).and_then(|t| Sx::parse(&t).ok())
+}
+
+fn text_property(name: &str, value: &str) -> Sx {
+    Sx::list(
+        "property",
+        vec![
+            Sx::str(name),
+            Sx::str(value),
+            Sx::list("at", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]),
+            Sx::list("layer", vec![Sx::str("F.Fab")]),
+            Sx::list("hide", vec![Sx::atom("yes")]),
+            Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(1.0), Sx::num(1.0)]), Sx::list("thickness", vec![Sx::num(0.15)])])]),
+        ],
+    )
+}
+
+fn layer_table(copper: usize) -> Sx {
+    let mut v = vec![Sx::List(vec![Sx::atom("0"), Sx::str("F.Cu"), Sx::atom("signal")])];
+    for i in 1..copper.saturating_sub(1) {
+        v.push(Sx::List(vec![Sx::atom((2 + 2 * i).to_string()), Sx::str(format!("In{i}.Cu")), Sx::atom("signal")]));
+    }
+    v.push(Sx::List(vec![Sx::atom("2"), Sx::str("B.Cu"), Sx::atom("signal")]));
+    for (num, name) in [
+        (9, "F.Adhes"), (11, "B.Adhes"), (13, "F.Paste"), (15, "B.Paste"), (5, "F.SilkS"), (7, "B.SilkS"), (1, "F.Mask"), (3, "B.Mask"),
+        (17, "Dwgs.User"), (19, "Cmts.User"), (21, "Eco1.User"), (23, "Eco2.User"), (25, "Edge.Cuts"), (27, "Margin"), (31, "F.CrtYd"),
+        (29, "B.CrtYd"), (35, "F.Fab"), (33, "B.Fab"),
+    ] {
+        v.push(Sx::List(vec![Sx::atom(num.to_string()), Sx::str(name), Sx::atom("user")]));
+    }
+    Sx::list("layers", v)
+}
+
+/// Make a board file from a schematic. The parts land in a heap in the middle of the sheet:
+/// placing them is the next step.
+pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<ImportReport, String> {
+    let project = schematic.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-{}.net", std::process::id()));
+    kicad::run_cli(&["sch", "export", "netlist", "--format", "kicadsexpr", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
+    let net_txt = std::fs::read_to_string(&tmp).map_err(|e| format!("netlist: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    let netlist = Sx::parse(&net_txt)?;
+
+    // (reference, pad number) -> net.
+    let mut names = vec![String::new()];
+    let mut pin_net: HashMap<(String, String), usize> = HashMap::new();
+    if let Some(nets) = netlist.child("nets") {
+        for n in nets.children("net") {
+            let name = n.child("name").and_then(|x| x.text(1)).unwrap_or("").to_string();
+            let id = names.len();
+            names.push(name);
+            for node in n.children("node") {
+                if let (Some(r), Some(p)) = (node.child("ref").and_then(|x| x.text(1)), node.child("pin").and_then(|x| x.text(1))) {
+                    pin_net.insert((r.to_string(), p.to_string()), id);
+                }
+            }
+        }
+    }
+
+    let libs = library_dirs(&project);
+    let mut rng = Rng::new(0x494D_5052);
+    let mut rep = ImportReport { nets: names.len() - 1, ..Default::default() };
+    let mut items = vec![
+        Sx::list("version", vec![Sx::atom("20241229")]),
+        Sx::list("generator", vec![Sx::str("pcbcraft")]),
+        Sx::list("generator_version", vec![Sx::str(env!("CARGO_PKG_VERSION"))]),
+        Sx::list("general", vec![Sx::list("thickness", vec![Sx::num(1.6)])]),
+        Sx::list("paper", vec![Sx::str("A4")]),
+        layer_table(copper_layers.max(2)),
+        Sx::list("setup", vec![Sx::list("pad_to_mask_clearance", vec![Sx::num(0.0)])]),
+    ];
+    for (i, n) in names.iter().enumerate() {
+        items.push(Sx::list("net", vec![Sx::num(i as f64), Sx::str(n.clone())]));
+    }
+
+    let comps = netlist.child("components").map(|c| c.children("comp").collect::<Vec<_>>()).unwrap_or_default();
+    for comp in comps {
+        let refdes = comp.child("ref").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        let value = comp.child("value").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        let fp_id = comp.child("footprint").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        if fp_id.is_empty() {
+            rep.unassigned.push(refdes);
+            continue;
+        }
+        let Some(mut fp) = find_footprint(&fp_id, &libs) else {
+            rep.missing.push((refdes, fp_id));
+            continue;
+        };
+        let v = fp.items_mut().ok_or("bad footprint file")?;
+        if v.len() < 2 {
+            return Err(format!("{fp_id}: bad footprint file"));
+        }
+        v[0] = Sx::atom("footprint");
+        v[1] = Sx::str(fp_id.clone());
+        v.retain(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "at" | "uuid" | "path" | "sheetname" | "sheetfile"));
+        let after_layer = v.iter().position(|c| c.head() == "layer").map(|i| i + 1).unwrap_or(2);
+        v.insert(after_layer, Sx::list("at", vec![Sx::num(148.5), Sx::num(105.0)]));
+        v.insert(after_layer, Sx::list("uuid", vec![Sx::str(rng.uuid())]));
+
+        let mut have: Vec<String> = Vec::new();
+        for c in v.iter_mut() {
+            match c.head() {
+                "property" => {
+                    let name = c.text(1).unwrap_or("").to_string();
+                    let new = match name.as_str() {
+                        "Reference" => Some(refdes.clone()),
+                        "Value" => Some(value.clone()),
+                        _ => None,
+                    };
+                    if let (Some(val), Some(list)) = (new, c.items_mut()) {
+                        list[2] = Sx::str(val);
+                    }
+                    have.push(name);
+                }
+                "fp_text" => {
+                    let new = match c.text(1) {
+                        Some("reference") => Some(refdes.clone()),
+                        Some("value") => Some(value.clone()),
+                        _ => None,
+                    };
+                    if let (Some(val), Some(list)) = (new, c.items_mut()) {
+                        list[2] = Sx::str(val);
+                    }
+                }
+                "pad" => {
+                    let pad = c.text(1).unwrap_or("").to_string();
+                    if let Some(list) = c.items_mut() {
+                        list.retain(|x| x.head() != "net");
+                        if let Some(&net) = pin_net.get(&(refdes.clone(), pad)) {
+                            list.push(Sx::list("net", vec![Sx::num(net as f64), Sx::str(names[net].clone())]));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Schematic fields travel with the part: supplier numbers, datasheets.
+        if let Some(fields) = comp.child("fields") {
+            for f in fields.children("field") {
+                let name = f.child("name").and_then(|n| n.text(1)).unwrap_or("");
+                let val = f.text(2).unwrap_or("");
+                if !name.is_empty() && !val.is_empty() && !have.iter().any(|h| h == name) && name != "Footprint" {
+                    v.push(text_property(name, val));
+                }
+            }
+        }
+        // The link back to the schematic symbol, so KiCad can keep board and schematic in step.
+        let sheet = comp.child("sheetpath");
+        let stamps = sheet.and_then(|s| s.child("tstamps")).and_then(|t| t.text(1)).unwrap_or("/");
+        let stamp = comp.child("tstamps").and_then(|t| t.text(1)).unwrap_or("");
+        v.push(Sx::list("path", vec![Sx::str(format!("{stamps}{stamp}"))]));
+        v.push(Sx::list("sheetname", vec![Sx::str(sheet.and_then(|s| s.child("names")).and_then(|t| t.text(1)).unwrap_or("/"))]));
+        let sheetfile = comp.children("property").find(|p| p.child("name").and_then(|n| n.text(1)) == Some("Sheetfile"));
+        if let Some(f) = sheetfile.and_then(|p| p.child("value")).and_then(|x| x.text(1)) {
+            v.push(Sx::list("sheetfile", vec![Sx::str(f)]));
+        }
+        items.push(fp);
+        rep.parts += 1;
+    }
+
+    let root = Sx::list("kicad_pcb", items);
+    std::fs::write(out, root.write()).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(rep)
+}

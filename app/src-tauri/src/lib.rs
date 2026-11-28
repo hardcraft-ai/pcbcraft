@@ -75,7 +75,7 @@ fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&s
 
 #[tauri::command]
 fn startup_path() -> Option<String> {
-    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb"))
+    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch"))
 }
 
 /// Unattended run from the command line:
@@ -138,6 +138,47 @@ fn open_board(path: String, state: State<App>) -> Result<String, String> {
     let j = view(&s);
     *state.session.lock().map_err(|e| e.to_string())? = Some(s);
     Ok(j.write())
+}
+
+/// Board file for a schematic: the one next to it, or a new one made from the schematic.
+#[tauri::command]
+fn board_from_schematic(path: String, layers: usize) -> Result<String, String> {
+    let sch = PathBuf::from(&path);
+    let out = sch.with_extension("kicad_pcb");
+    if out.exists() {
+        return Ok(Json::obj(vec![("board", out.to_string_lossy().to_string().into()), ("made", false.into())]).write());
+    }
+    let rep = pcbcraft::import::import(&sch, &out, layers)?;
+    Ok(Json::obj(vec![
+        ("board", out.to_string_lossy().to_string().into()),
+        ("made", true.into()),
+        ("parts", rep.parts.into()),
+        ("nets", rep.nets.into()),
+        ("missing", Json::Arr(rep.missing.iter().map(|(r, f)| format!("{r}: footprint {f} not found").into()).collect())),
+        ("unassigned", Json::Arr(rep.unassigned.iter().map(|r| format!("{r}: no footprint in the schematic").into()).collect())),
+    ])
+    .write())
+}
+
+/// Manufacturing files into the `fab` folder next to the board.
+#[tauri::command]
+fn make_fab(state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        if s.dirty {
+            return Err("save the hand edits first".into());
+        }
+        let dir = s.path.parent().unwrap_or(std::path::Path::new(".")).join("fab");
+        let rep = pcbcraft::fab::fab(&s.path, &dir)?;
+        Ok(Json::obj(vec![
+            ("dir", dir.to_string_lossy().to_string().into()),
+            ("files", Json::Arr(rep.files.iter().map(|f| f.to_string_lossy().to_string().into()).collect())),
+            ("bom_lines", rep.bom_lines.into()),
+            ("placed", rep.placed.into()),
+            ("no_part_number", Json::Arr(rep.no_part_number.iter().map(|r| r.as_str().into()).collect())),
+            ("warnings", Json::Arr(rep.warnings.iter().map(|w| w.as_str().into()).collect())),
+        ])
+        .write())
+    })
 }
 
 #[tauri::command]
@@ -424,6 +465,8 @@ pub fn run() {
             save_png,
             quit,
             open_board,
+            board_from_schematic,
+            make_fab,
             board_view,
             propose_size,
             run_place,

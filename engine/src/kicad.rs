@@ -226,13 +226,16 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     let back = layer_name(fp) == Some("B.Cu");
     let mut refdes = String::new();
     let mut value = String::new();
+    let mut fields = Vec::new();
     for p in fp.children("property") {
         match p.text(1) {
             Some("Reference") => refdes = p.text(2).unwrap_or("").to_string(),
             Some("Value") => value = p.text(2).unwrap_or("").to_string(),
-            _ => {}
+            Some(name) => fields.push((name.to_string(), p.text(2).unwrap_or("").to_string())),
+            None => {}
         }
     }
+    let attrs: Vec<String> = fp.child("attr").map(|a| (1..a.items().len()).filter_map(|i| a.text(i)).map(String::from).collect()).unwrap_or_default();
     for t in fp.children("fp_text") {
         match t.text(1) {
             Some("reference") if refdes.is_empty() => refdes = t.text(2).unwrap_or("").to_string(),
@@ -318,6 +321,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         value,
         footprint: fp.text(1).unwrap_or("").to_string(),
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
+        fields,
+        attrs,
         pos,
         rot: prot,
         back,
@@ -533,4 +538,34 @@ fn at_node(p: Pt, rot: f64) -> Sx {
         v.push(Sx::num(rot));
     }
     Sx::list("at", v)
+}
+
+/// Where KiCad's command line tool is on this machine.
+pub fn cli() -> Result<std::path::PathBuf, String> {
+    let mut tries: Vec<std::path::PathBuf> = Vec::new();
+    for var in ["PCBCRAFT_KICAD_CLI", "KICAD_CLI"] {
+        if let Ok(v) = std::env::var(var) {
+            tries.push(v.into());
+        }
+    }
+    tries.push("kicad-cli".into());
+    tries.push("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli".into());
+    for v in ["9.0", "10.0", "8.0"] {
+        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\bin\\kicad-cli.exe").into());
+    }
+    for t in tries {
+        if std::process::Command::new(&t).arg("version").output().map(|o| o.status.success()).unwrap_or(false) {
+            return Ok(t);
+        }
+    }
+    Err("KiCad's kicad-cli was not found: install KiCad 9 or set KICAD_CLI to its path".into())
+}
+
+/// Run kicad-cli and return what it printed.
+pub fn run_cli(args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(cli()?).args(args).output().map_err(|e| format!("kicad-cli: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("kicad-cli {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }

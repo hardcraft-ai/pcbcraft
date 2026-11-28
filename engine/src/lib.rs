@@ -6,7 +6,9 @@
 
 pub mod board;
 pub mod drc;
+pub mod fab;
 pub mod geom;
+pub mod import;
 pub mod json;
 pub mod kicad;
 pub mod place;
@@ -16,3 +18,4 @@ pub mod route;
 pub mod scene;
 pub mod sexpr;
 pub mod svg;
+pub mod synth;

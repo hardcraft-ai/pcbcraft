@@ -14,6 +14,9 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
+  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N]
+                                           board file from a KiCad schematic: every footprint and net,
+                                           ready for placing (needs KiCad installed)
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
@@ -45,6 +48,11 @@ pcbcraft: automatic placement and routing for KiCad boards
 
   place and route take --record FILE: the run as JSON lines (the board first, then one event per
   round), for replaying in the viewer.
+
+  pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
+                                           bill of materials, placement list (default DIR: fab)
+  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
+                                           a made-up board for trying things out
 
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
@@ -113,6 +121,9 @@ fn main() -> ExitCode {
         "check" | "drc" => check(&argv[1..]),
         "render" => render(&argv[1..]),
         "scene" => scene_cmd(&argv[1..]),
+        "synth" => synth_cmd(&argv[1..]),
+        "new" | "import" => new_cmd(&argv[1..]),
+        "fab" => fab_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -521,4 +532,66 @@ impl Recorder {
             let _ = writeln!(f, "{}", make().write());
         }
     }
+}
+
+fn synth_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["placed"])?;
+    let mut p = pcbcraft::synth::SynthParams::default();
+    if let Some(v) = a.num("parts")? {
+        p.parts = v as usize;
+    }
+    if let Some(v) = a.num("seed")? {
+        p.seed = v as u64;
+    }
+    if let Some(v) = a.num("layers")? {
+        p.layers = v as usize;
+    }
+    p.placed = a.has("placed");
+    let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;
+    std::fs::write(out, pcbcraft::synth::board(&p)).map_err(|e| format!("{out}: {e}"))?;
+    println!("wrote {out}");
+    Ok(true)
+}
+
+fn new_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["force"])?;
+    let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| sch.with_extension("kicad_pcb"));
+    if out.exists() && !a.has("force") {
+        return Err(format!("{} exists already: pass --force to replace it", out.display()));
+    }
+    let layers = a.num("layers")?.unwrap_or(2.0) as usize;
+    let rep = pcbcraft::import::import(&sch, &out, layers)?;
+    println!("new        {} parts, {} nets, {} copper layers", rep.parts, rep.nets, layers.max(2));
+    for (r, f) in &rep.missing {
+        println!("  missing    {r}: footprint {f} not found in the libraries");
+    }
+    for r in &rep.unassigned {
+        println!("  no footprint  {r}: assign one in the schematic");
+    }
+    println!("wrote {}", out.display());
+    let (b, _) = kicad::load(&out)?;
+    print_info(&b);
+    Ok(rep.missing.is_empty() && rep.unassigned.is_empty())
+}
+
+fn fab_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let dir = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).join("fab"));
+    let (b, _) = kicad::load(&path)?;
+    let chk = drc::check(&b);
+    print_check(&b, &chk);
+    let rep = pcbcraft::fab::fab(&path, &dir)?;
+    println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
+    if !rep.no_part_number.is_empty() {
+        println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
+    }
+    for w in &rep.warnings {
+        println!("  warning: {w}");
+    }
+    for f in &rep.files {
+        println!("wrote {}", f.display());
+    }
+    Ok(rep.warnings.is_empty())
 }

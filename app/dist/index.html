@@ -76,7 +76,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 <aside class="left">
   <h1><b>PCB</b>Craft</h1>
   <div class="file" id="file"></div>
-  <div class="row" style="margin-top:0"><button id="open" class="go">Open board…</button><button id="kicad" disabled>Open in KiCad</button></div>
+  <div class="row" style="margin-top:0"><button id="open" class="go">Open…</button><button id="kicad" disabled>Open in KiCad</button></div>
 
   <section><h2><i>1</i>Board</h2><div class="kv" id="info"><span>—</span><span>open a .kicad_pcb file</span></div></section>
 
@@ -117,12 +117,16 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="row"><button id="optimize" class="go" disabled>Optimise</button></div>
     <div class="hint">Re-routes net after net around the others: shorter tracks, fewer vias, no sharp corners.</div>
   </div></section>
+  <section><h2><i>6</i>Manufacture</h2><div>
+    <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB, into the <b>fab</b> folder next to the board.</div>
+    <div class="row"><button id="fab" disabled>Make fab files</button></div>
+  </div></section>
   <div class="row"><button id="stop" class="stop" disabled>Stop</button></div>
 </aside>
 
 <main>
   <canvas id="view"></canvas>
-  <div id="drop"><div><b>Open a KiCad board</b>Drop a .kicad_pcb file here or use “Open board…”.</div></div>
+  <div id="drop"><div><b>Open a KiCad board or schematic</b>Drop a .kicad_pcb or .kicad_sch file here or use “Open…”.<br>A schematic without a board gets one made from it.</div></div>
   <div class="bar">
     <div class="seg"><button data-mode="real" class="on">Realistic</button><button data-mode="layers">Layers</button></div>
     <div class="seg" id="layerbtns"></div>
