@@ -197,7 +197,15 @@ placement list in the form JLCPCB takes them.
 
 ## Restore points
 
-Every stage commits the board file with one line in `pcbcraft-log.jsonl`: stage, parameters, figures. The figures are
-what a result is judged by: open connections, rule errors, track length, vias, sharp and right-angle corners, airwire
-length, board size, time. Going back to a point is itself a new point, so history only grows. Git branches work as
-usual for trying two directions side by side.
+Every stage is kept with one line in `pcbcraft-log.jsonl`: stage, parameters, figures. The figures are what a result
+is judged by: open connections, rule errors, track length, vias, sharp and right-angle corners, airwire length, board
+size, time. Going back to a point is itself a new point, so history only grows. Git branches work as usual for trying
+two directions side by side.
+
+**Your file stays yours.** In the app a stage does not write the board file. Its result lives in the app and as a
+restore point in git (on a line of commits of its own, `refs/pcbcraft/points`, outside your branches). The file
+changes when you press *Save to file*, or when you make the manufacturing files. Close the app without saving and the
+file is as you left it; the results of the session are still there as restore points. On the command line a command
+without `-o` writes the board file, because that is what was asked for; but before any file is written over, what it
+held is kept as a restore point of its own (`before`), unless a point holds it already. A run with poor settings costs
+nothing: `pcbcraft points` shows the way back.

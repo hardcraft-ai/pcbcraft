@@ -23,7 +23,9 @@ struct Session {
     outline: Option<pcbcraft::geom::Aabb>,
     /// Router kept after stage one, so that stage two can carry on from it.
     router: Option<Router>,
-    /// Hand edits not yet written to the file.
+    /// The board in memory is not what the file holds: stages have run or parts were moved by
+    /// hand since the last save. The file is written only when the person saves, or when the
+    /// manufacturing files are made.
     dirty: bool,
     /// Parts found by the last part search, waiting to be written to the board.
     parts: Vec<pcbcraft::parts::Line>,
@@ -39,6 +41,29 @@ struct App {
 fn load(path: PathBuf) -> Result<Session, String> {
     let (board, doc) = kicad::load(&path)?;
     Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new() })
+}
+
+/// A session from a board given as text: the file at `path` is not read, only the project
+/// settings next to it.
+fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
+    let (mut board, doc) = kicad::parse(text)?;
+    if let Some(j) = std::fs::read_to_string(path.with_extension("kicad_pro")).ok().and_then(|t| Json::parse(&t).ok()) {
+        kicad::rules_from_project(&j, &mut board);
+    }
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new() })
+}
+
+/// Write the board in memory to its file. What the file held is kept as a restore point first.
+fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
+    let project = Project::of(&s.path);
+    project.keep_before_change()?;
+    kicad::save(&s.board, &s.doc, &s.path, &kicad::SaveOptions { outline: s.outline.take() })?;
+    let router = s.router.take();
+    *s = load(s.path.clone())?;
+    s.router = router;
+    let rep = drc::check(&s.board);
+    project.save_point(stage, note, Json::Null, project::characterize(&s.board, &rep))?;
+    Ok(())
 }
 
 /// Everything the page needs to draw the board and judge it.
@@ -84,18 +109,22 @@ fn with<T>(state: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Re
     f(g.as_mut().ok_or("open a board first")?)
 }
 
-/// Write the board file, read it back so model and file agree, and save a restore point.
+/// Take the result of a stage into the session and keep it as a restore point. The board file
+/// is not written: that happens when the person saves.
 fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&str, Json)>) -> Result<(), String> {
-    kicad::save(&s.board, &s.doc, &s.path, &kicad::SaveOptions { outline: s.outline.take() })?;
+    let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline.take() });
     let router = s.router.take();
-    *s = load(s.path.clone())?;
+    let parts = std::mem::take(&mut s.parts);
+    // Through the text, as a file would go: model and document agree again.
+    *s = from_text(s.path.clone(), &text)?;
     s.router = router;
+    s.parts = parts;
     let rep = drc::check(&s.board);
     let mut m = project::characterize(&s.board, &rep);
     for (k, v) in extra {
         m.set(k, v);
     }
-    Project::of(&s.path).save_point(stage, note, params, m)?;
+    Project::of(&s.path).save_draft(stage, note, params, m, &text)?;
     Ok(())
 }
 
@@ -385,8 +414,9 @@ fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, st
 #[tauri::command]
 fn make_fab(state: State<App>) -> Result<String, String> {
     with(&state, |s| {
+        // The manufacturing files are made from the file: finishing the board saves it.
         if s.dirty {
-            return Err("save the hand edits first".into());
+            write_file(s, "saved", "saved for the manufacturing files")?;
         }
         let dir = s.path.parent().unwrap_or(std::path::Path::new(".")).join("fab");
         let rep = pcbcraft::fab::fab(&s.path, &dir)?;
@@ -526,16 +556,18 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             // the placement that follows is saved as the restore point.
             let mut g = session.lock().map_err(|e| e.to_string())?;
             let s = g.as_mut().ok_or("open a board first")?;
-            if s.dirty {
-                return Err("save the hand edits first".into());
+            // KiCad turns the parts in a copy; the copy is read into the session and removed.
+            let from = s.path.with_extension("turn-in.kicad_pcb");
+            let tmp = s.path.with_extension("turn-out.kicad_pcb");
+            kicad::save(&s.board, &s.doc, &from, &kicad::SaveOptions { outline: s.outline })?;
+            let turned = pcbcraft::fab::parts_to_front(&from, &tmp);
+            let text = std::fs::read_to_string(&tmp);
+            for f in [&from, &tmp] {
+                let _ = std::fs::remove_file(f);
+                let _ = std::fs::remove_file(f.with_extension("kicad_prl"));
             }
-            let tmp = s.path.with_extension("front.kicad_pcb");
-            let n = pcbcraft::fab::parts_to_front(&s.path, &tmp)?;
-            if n > 0 {
-                std::fs::rename(&tmp, &s.path).map_err(|e| e.to_string())?;
-                *s = load(s.path.clone())?;
-            } else {
-                let _ = std::fs::remove_file(&tmp);
+            if turned? > 0 {
+                *s = from_text(s.path.clone(), &text.map_err(|e| e.to_string())?)?;
             }
         }
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
@@ -660,7 +692,7 @@ fn save_edits(note: String, state: State<App>) -> Result<String, String> {
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
-        commit(s, "manual", &note, Json::Null, Vec::new())?;
+        write_file(s, "saved", &note)?;
         Ok(view(s).write())
     })
 }
@@ -671,8 +703,9 @@ fn restore_point(id: usize, state: State<App>) -> Result<String, String> {
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
-        Project::of(&s.path).restore(id)?;
-        *s = load(s.path.clone())?;
+        // Into the session, not onto the file: the person saves when it is the one they want.
+        let text = Project::of(&s.path).point_text(id)?;
+        *s = from_text(s.path.clone(), &text)?;
         Ok(view(s).write())
     })
 }
@@ -681,6 +714,9 @@ fn restore_point(id: usize, state: State<App>) -> Result<String, String> {
 #[tauri::command]
 fn open_in_kicad(state: State<App>) -> Result<(), String> {
     with(&state, |s| {
+        if s.dirty {
+            return Err("KiCad opens the file, and the board here has changes that are not in it yet: save first".into());
+        }
         let mut cmd = if cfg!(target_os = "macos") {
             let mut c = std::process::Command::new("open");
             c.arg("-a").arg("KiCad");

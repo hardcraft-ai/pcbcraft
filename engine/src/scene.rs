@@ -32,8 +32,32 @@ pub fn lines(l: &[(Pt, Pt, usize)]) -> Json {
     Json::Arr(l.iter().map(|(a, b, _)| arr(&[a.x, a.y, b.x, b.y])).collect())
 }
 
+/// For each part, how many smaller parts on its side of the board stand inside its outline: a
+/// shield can, a module or a socket with parts under it. Viewers draw such a part as glass.
+fn holds(board: &Board) -> Vec<usize> {
+    let parts = &board.parts;
+    let middles: Vec<crate::geom::Pt> = parts.iter().map(|p| p.to_abs(p.body.center())).collect();
+    parts
+        .iter()
+        .map(|a| {
+            let b = a.body;
+            if b.w() < 4.0 || b.h() < 4.0 {
+                return 0;
+            }
+            let ring = [b.lo, crate::geom::Pt::new(b.hi.x, b.lo.y), b.hi, crate::geom::Pt::new(b.lo.x, b.hi.y)].map(|q| a.to_abs(q));
+            (0..parts.len())
+                .filter(|&j| {
+                    let c = &parts[j];
+                    !std::ptr::eq(a, c) && c.back == a.back && c.body.area() < 0.5 * b.area() && crate::geom::point_in_poly(middles[j], &ring)
+                })
+                .count()
+        })
+        .collect()
+}
+
 pub fn scene(board: &Board) -> Json {
     let bb = board.bbox();
+    let holds = holds(board);
     let (tracks, vias) = copper(&board.tracks, &board.vias);
     let r = &board.rules;
     Json::obj(vec![
@@ -48,9 +72,11 @@ pub fn scene(board: &Board) -> Json {
                 board
                     .parts
                     .iter()
-                    .map(|p| {
+                    .zip(&holds)
+                    .map(|(p, &held)| {
                         Json::obj(vec![
                             ("ref", p.refdes.as_str().into()),
+                            ("holds", held.into()),
                             ("value", p.value.as_str().into()),
                             ("footprint", p.footprint.as_str().into()),
                             ("sheet", p.sheet.as_str().into()),

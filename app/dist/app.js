@@ -126,7 +126,8 @@ function show(data, keepCamera = false) {
   boxKey = JSON.stringify(data.bbox);
   board = data;
   $('drop').style.display = 'none';
-  $('file').textContent = data.file;
+  // Stages and hand edits live here and in the restore points; the file changes only on Save.
+  $('file').textContent = data.file + (data.dirty ? '  ·  not saved to the file' : '');
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
@@ -215,7 +216,7 @@ function points(list) {
       if (busy) return;
       try {
         show(JSON.parse(await backend.call('restore_point', { id: +b.dataset.id })), true);
-        status(`Back at restore point <b>#${b.dataset.id}</b>.`);
+        status(`Restore point <b>#${b.dataset.id}</b> is on the screen. The board file is as it was: Save to file when this is the one you want.`);
       } catch (e) {
         status(String(e), true);
       }
@@ -526,8 +527,8 @@ $('stop').addEventListener('click', () => backend.call('stop_run'));
 $('lock').addEventListener('click', toggleLock);
 $('save').addEventListener('click', async () => {
   try {
-    show(JSON.parse(await backend.call('save_edits', { note: 'hand edits' })), true);
-    status('Edits saved as a restore point.');
+    show(JSON.parse(await backend.call('save_edits', { note: 'saved from the app' })), true);
+    status('Saved to the board file. What the file held before is kept as a restore point.');
   } catch (e) {
     status(String(e), true);
   }

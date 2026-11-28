@@ -32,7 +32,8 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 
 Every stage that changes the board saves a **restore point**: the board's folder is a git repository and each point is
 a commit with the parameters used and the figures of the result (open connections, rule errors, track length, vias,
-corners, time). `pcbcraft points` lists them, `pcbcraft restore N` brings one back.
+corners, time). `pcbcraft points` lists them, `pcbcraft restore N` brings one back. The app writes the board file only
+when you save; and before any board file is written over, what it held becomes a restore point too.
 
 ## Quick start
 
