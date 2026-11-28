@@ -217,22 +217,40 @@ pub fn set_stackup(doc: &mut Doc, st: &Stackup) -> Result<(), String> {
     let mut v = vec![plain("F.SilkS", "Top Silk Screen"), plain("F.Paste", "Top Solder Paste"), mask("F.Mask", "Top Solder Mask")];
     let coppers = st.copper_layers();
     let (mut cu, mut diel) = (0, 0);
-    for l in &st.layers {
+    let mut k = 0;
+    while k < st.layers.len() {
+        let l = &st.layers[k];
         if l.kind == "copper" {
             let name = if cu == 0 { "F.Cu".to_string() } else if cu == coppers - 1 { "B.Cu".to_string() } else { format!("In{cu}.Cu") };
             cu += 1;
             v.push(Sx::list("layer", vec![Sx::str(name), Sx::list("type", vec![Sx::str("copper")]), Sx::list("thickness", vec![Sx::num(l.thickness)])]));
-        } else {
-            diel += 1;
-            let mut items = vec![Sx::str(format!("dielectric {diel}")), Sx::list("type", vec![Sx::str(l.kind.clone())]), Sx::list("thickness", vec![Sx::num(l.thickness)])];
-            if !l.material.is_empty() {
-                items.push(Sx::list("material", vec![Sx::str(l.material.clone())]));
-            }
-            if l.epsilon_r > 0.0 {
-                items.push(Sx::list("epsilon_r", vec![Sx::num(l.epsilon_r)]));
-            }
-            v.push(Sx::list("layer", items));
+            k += 1;
+            continue;
         }
+        // Everything between two copper layers is one dielectric in KiCad; several plies are its
+        // sublayers.
+        let mut end = k;
+        while end < st.layers.len() && st.layers[end].kind != "copper" {
+            end += 1;
+        }
+        let plies = &st.layers[k..end];
+        diel += 1;
+        let kind = if plies.iter().any(|p| p.kind == "core") { "core" } else { "prepreg" };
+        let mut items = vec![Sx::str(format!("dielectric {diel}")), Sx::list("type", vec![Sx::str(kind)])];
+        for (n, ply) in plies.iter().enumerate() {
+            if n > 0 {
+                items.push(Sx::atom("addsublayer"));
+            }
+            items.push(Sx::list("thickness", vec![Sx::num(ply.thickness)]));
+            if !ply.material.is_empty() {
+                items.push(Sx::list("material", vec![Sx::str(ply.material.clone())]));
+            }
+            if ply.epsilon_r > 0.0 {
+                items.push(Sx::list("epsilon_r", vec![Sx::num(ply.epsilon_r)]));
+            }
+        }
+        v.push(Sx::list("layer", items));
+        k = end;
     }
     v.extend([mask("B.Mask", "Bottom Solder Mask"), plain("B.Paste", "Bottom Solder Paste"), plain("B.SilkS", "Bottom Silk Screen")]);
     v.push(Sx::list("copper_finish", vec![Sx::str("None")]));

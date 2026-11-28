@@ -6,13 +6,15 @@
     "https://jlcpcb.com/capabilities/pcb-capabilities",
     "https://jlcpcb.com/impedance",
     "https://cart.jlcpcb.com/quote",
-    "https://jlcpcb.com/help/article/jlcpcb-copper-weight"
+    "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
+    "https://jlcpcb.com/pcb-impedance-calculator"
   ],
   "notes": [
     "Via without surcharge: drill 0.3 mm or more. The pad is drill + 0.15 mm, the maker's preferred ring.",
     "Smaller vias exist (down to 0.15 mm drill) at extra cost and are not used as limits here.",
-    "The 2-layer core thickness is not published: it is the finished 1.6 mm less the copper.",
-    "The 6-layer build-up is the one made when no stackup is asked for."
+    "Limits for 4 layers hold for more layers too: the maker gives one value for all multilayer boards.",
+    "Build-ups (jlcpcb-stackups.json): all published ones for 4 and 6 layers at 1.6 mm with 1 oz outer and 0.5 oz inner copper; one of eighteen for 8 layers; other thicknesses, copper weights and layer counts are not in the catalogue yet.",
+    "The 2-layer core thickness is not published: it is the finished 1.6 mm less the copper."
   ],
   "limits": {
     "2": {

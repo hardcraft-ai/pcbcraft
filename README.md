@@ -83,8 +83,9 @@ Small two-pad parts (resistors, capacitors) pull into rows: neighbours share a l
 same way round. How many stand in line is one of the figures saved with each result.
 
 **Manufacturers** are data: a profile (`engine/makers/*.json`) holds what a maker produces without surcharge and its
-layer build-up for each layer count. JLCPCB is the first one, with the numbers read from its own pages and the date
-they were read. `pcbcraft check` says where a board's rules ask for more than the standard service.
+layer build-ups. JLCPCB is the first one, with the numbers read from its own pages and the date they were read:
+all of its published build-ups for 4 and 6 layers at 1.6 mm, and one for 8 layers so far (`pcbcraft stackups`).
+`pcbcraft check` says where a board's rules ask for more than the standard service.
 
 **Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
