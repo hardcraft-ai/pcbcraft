@@ -51,8 +51,10 @@ stay.
 
 ## 6. Routing, stage one
 
-Every layer has a direction: front horizontal, back vertical, inner signal layers at 45° and 135° and after those
-vertical and horizontal in turn, so that the layers together cover every direction. An inner layer with a zone is a plane: nothing is routed on it and the plane's nets only get vias.
+Every layer has a direction: front horizontal, back vertical, and the inner signal layers in turn 45°, 135°, free,
+horizontal and vertical, starting over after the fifth. An inner layer whose zones cover the board is a plane: nothing
+is routed on it, and a net whose zone covers at least half of the board there only gets vias. Local zones stay in the
+file, but their nets are routed as tracks: a local zone only fits the placement it was drawn for.
 `--layers h,plane,plane,v` sets the roles by hand.
 
 ## 7. Routing, stage two

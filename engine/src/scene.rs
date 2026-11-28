@@ -61,6 +61,15 @@ pub fn scene(board: &Board) -> Json {
                             ("locked", p.locked.into()),
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
+                            ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),
+                            (
+                                "pin1",
+                                // Where pin 1 is, in the part's own frame, for marking it.
+                                match p.pads.iter().find(|d| d.name == "1" || d.name == "A1") {
+                                    Some(d) => arr(&[d.pos.x, d.pos.y]),
+                                    None => Json::Null,
+                                },
+                            ),
                             (
                                 "model",
                                 match &p.model {

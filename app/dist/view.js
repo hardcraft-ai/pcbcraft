@@ -140,10 +140,14 @@ export class BoardView {
     this.layerOn = [];
     this.parts = [];
     this.selected = -1;
+    // Every part picked, the last one being `selected`. Shift-click adds and removes.
+    this.selection = new Set();
+    this.onLock = () => {};
     // Reads a footprint's 3D model as VRML text; set by the app, absent in the browser demo.
     this.readModel = null;
     this.models = new Map();
     this.showModels = true;
+    this.showLabels = true;
     this.onSelect = () => {};
     this.onMove = () => {};
     this.editable = true;
@@ -151,6 +155,7 @@ export class BoardView {
     this.drag = null;
     canvas.addEventListener('pointerdown', (e) => this.pointerDown(e));
     canvas.addEventListener('pointermove', (e) => this.pointerMove(e));
+    canvas.addEventListener('dblclick', (e) => this.doubleClick(e));
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
     this.resize();
@@ -288,6 +293,7 @@ export class BoardView {
     const silk = new THREE.LineBasicMaterial({ color: real ? look.silk : 0x5b6b8c, transparent: true, opacity: real ? 0.9 : 0.5 });
     const padGeo = new Map();
     this.parts = [];
+    this.selection = new Set([...this.selection].filter((k) => k < data.parts.length));
     this.partGroup = new THREE.Group();
     this.root.add(this.partGroup);
     data.parts.forEach((part, index) => {
@@ -341,6 +347,28 @@ export class BoardView {
         silk,
       );
       g.add(frame);
+      // A solid frame around the part: brass when it is locked, blue when it is picked.
+      const border = (color, grow, lift) => {
+        const b = new THREE.Group();
+        const mat = new THREE.MeshBasicMaterial({ color });
+        const t = Math.max(0.16, Math.min(w, d) * 0.05);
+        const [fx0, fy0, fx1, fy1] = [bx0 - grow, by0 - grow, bx1 + grow, by1 + grow];
+        for (const [cx, cz, sx, sz] of [
+          [(fx0 + fx1) / 2, fy0, fx1 - fx0 + t, t],
+          [(fx0 + fx1) / 2, fy1, fx1 - fx0 + t, t],
+          [fx0, (fy0 + fy1) / 2, t, fy1 - fy0 + t],
+          [fx1, (fy0 + fy1) / 2, t, fy1 - fy0 + t],
+        ]) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(sx, 0.06, sz), mat);
+          m.position.set(cx, yFace + side * lift, cz);
+          b.add(m);
+        }
+        b.visible = false;
+        g.add(b);
+        return b;
+      };
+      const lockFrame = border(0xe0b040, 0.12, 0.09);
+      const pickFrame = border(0x35b8ff, 0.34, 0.1);
       const lookB = bodyLook(part, w, d);
       let body = null;
       if (lookB && w > 0.3 && d > 0.3) {
@@ -370,7 +398,20 @@ export class BoardView {
       hit.userData.index = index;
       g.add(hit);
       this.partGroup.add(g);
-      const item = { group: g, body, hit, frame, part, model: null };
+      // Reference, part number and the pin 1 mark on top of the part.
+      const label = this.makeLabel(part, bx0, by0, bx1, by1);
+      if (label) {
+        // A holder at the part's middle carries the text and the pin 1 dot; the dot does not turn with the text.
+        const holder = new THREE.Group();
+        holder.position.set((bx0 + bx1) / 2, yFace + (lookB ? lookB.h + 0.09 : 0.12), (by0 + by1) / 2);
+        holder.add(label);
+        if (label.userData.dot) holder.add(label.userData.dot);
+        holder.visible = this.showLabels;
+        g.add(holder);
+        label.userData.holder = holder;
+      }
+      const item = { group: g, body, hit, frame, part, model: null, lockFrame, pickFrame, label };
+      this.orientLabel(item);
       this.parts.push(item);
       if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
     });
@@ -385,6 +426,80 @@ export class BoardView {
       new THREE.PointsMaterial({ color: 0xff2a2a, size: this.size * 0.012, transparent: true, depthTest: false, blending: THREE.AdditiveBlending }),
     );
     this.root.add(this.conflicts);
+  }
+
+  // Text and the pin 1 mark for the top of a part, as a picture laid on it. Front side only.
+  makeLabel(part, bx0, by0, bx1, by1) {
+    const [w, d] = [bx1 - bx0, by1 - by0];
+    if (part.back || !part.ref || Math.min(w, d) < 0.45 || /^(H|MH|FID|G|LOGO|REF)/.test(part.ref)) return null;
+    const upright = d > w * 1.15;
+    const [long, short] = upright ? [d, w] : [w, d];
+    const ppm = Math.min(72, Math.max(20, 560 / long)); // pixels per millimetre
+    const [cw, ch] = [Math.ceil(long * ppm), Math.ceil(short * ppm)];
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const g = canvas.getContext('2d');
+    const fit = (text, share) => Math.min(ch * share, (cw * 0.88) / (text.length * 0.62));
+    // The part number goes under the reference when it can be read at 0.3 mm or more.
+    let mpn = part.mpn || '';
+    let fsRef = fit(part.ref, 0.5);
+    let fsMpn = mpn ? fit(mpn, 0.24) : 0;
+    if (fsMpn / ppm < 0.3) mpn = '';
+    if (mpn) fsRef = fit(part.ref, 0.36);
+    if (fsRef / ppm < 0.22) return null;
+    const write = (text, size, y) => {
+      g.font = `600 ${size}px -apple-system, "Segoe UI", system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.lineJoin = 'round';
+      g.lineWidth = size * 0.2;
+      g.strokeStyle = 'rgba(8, 10, 14, 0.8)';
+      g.strokeText(text, cw / 2, y);
+      g.fillStyle = '#f5f2e8';
+      g.fillText(text, cw / 2, y);
+    };
+    if (mpn) {
+      write(part.ref, fsRef, ch * 0.36);
+      write(mpn, fsMpn, ch * 0.72);
+    } else {
+      write(part.ref, fsRef, ch * 0.5);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const geo = new THREE.PlaneGeometry(long, short);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+    mesh.userData.upright = upright;
+    mesh.renderOrder = 2;
+    // Pin 1: a dot where it is, as on a real package. Its own mesh, so it stays put when the
+    // text is turned to stay readable.
+    if (part.pin1 && (part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref))) {
+      const r = Math.max(0.14, Math.min(short * 0.07, 0.5));
+      const cg = new THREE.CircleGeometry(r, 18);
+      cg.rotateX(-Math.PI / 2);
+      const dot = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0xf5f2e8, toneMapped: false, depthWrite: false }));
+      const m = r * 2.2;
+      dot.position.set(
+        Math.min(bx1 - m, Math.max(bx0 + m, part.pin1[0])) - (bx0 + bx1) / 2,
+        0.005,
+        Math.min(by1 - m, Math.max(by0 + m, part.pin1[1])) - (by0 + by1) / 2,
+      );
+      dot.renderOrder = 3;
+      mesh.userData.dot = dot;
+    }
+    return mesh;
+  }
+
+  // Turn a part's text so that it reads from the front or from the right, never upside down.
+  orientLabel(it) {
+    const label = it.label;
+    if (!label) return;
+    const upright = label.userData.upright;
+    const a = (((it.part.rot + (upright ? 90 : 0)) % 360) + 360) % 360;
+    const flip = a > 90.5 && a < 270.5;
+    label.rotation.y = (upright ? Math.PI / 2 : 0) + (flip ? Math.PI : 0);
   }
 
   // A library model, parsed once and shared by every part that uses it.
@@ -428,6 +543,12 @@ export class BoardView {
     seat.visible = this.showParts;
     item.group.add(seat);
     item.model = seat;
+    if (item.label) {
+      // The label lies on top of the model, whatever its height.
+      item.group.updateWorldMatrix(true, true);
+      const top = new THREE.Box3().setFromObject(seat).max.y;
+      if (Number.isFinite(top)) item.label.userData.holder.position.y = top + 0.04;
+    }
     if (item.body) item.body.visible = false;
   }
 
@@ -510,6 +631,7 @@ export class BoardView {
       it.group.position.set(p[0], 0, p[1]);
       it.group.rotation.y = rad(p[2]);
       Object.assign(it.part, { x: p[0], y: p[1], rot: p[2] });
+      this.orientLabel(it);
     });
   }
 
@@ -562,7 +684,9 @@ export class BoardView {
       this.parts.forEach((p) => {
         if (p.model) p.model.visible = value;
         else if (p.body) p.body.visible = value;
+        if (p.label) p.label.userData.holder.visible = value && this.showLabels;
       });
+    else if (option === 'showLabels') this.parts.forEach((p) => p.label && (p.label.userData.holder.visible = value && this.showParts));
     else if (option === 'showAir') this.air.visible = value;
     else if (option === 'layerOn') this.setCopper(this.data.tracks, this.data.vias);
     else this.build();
@@ -570,9 +694,11 @@ export class BoardView {
 
   markParts() {
     this.parts.forEach((it, i) => {
+      const chosen = this.selection.has(i);
+      it.lockFrame.visible = !!it.part.locked;
+      it.pickFrame.visible = chosen;
       if (!it.body) return;
       const m = it.body.material;
-      const chosen = i === this.selected;
       m.emissive.setHex(chosen ? 0x1d6fa8 : it.part.locked ? 0x4a3500 : 0x000000);
       m.emissiveIntensity = chosen ? 0.9 : 0.6;
       if (it.model) {
@@ -584,10 +710,27 @@ export class BoardView {
     });
   }
 
-  select(index) {
-    this.selected = index;
+  // Pick one part, or with `add` put it into or take it out of what is picked already.
+  select(index, add = false) {
+    if (!add) this.selection.clear();
+    if (index >= 0) {
+      if (add && this.selection.has(index)) this.selection.delete(index);
+      else this.selection.add(index);
+    }
+    this.selected = this.selection.has(index) ? index : this.selection.size ? [...this.selection].pop() : -1;
     this.markParts();
-    this.onSelect(index);
+    this.onSelect(this.selected);
+  }
+
+  hitPart(e) {
+    const hits = this.pick(e).intersectObjects(this.parts.flatMap((p) => (p.body && p.body.visible ? [p.body, p.hit] : [p.hit])), false);
+    return hits.length ? hits[0].object.userData.index : -1;
+  }
+
+  doubleClick(e) {
+    if (!this.data || !this.editable) return;
+    const i = this.hitPart(e);
+    if (i >= 0) this.onLock(i);
   }
 
   pick(e) {
@@ -599,17 +742,15 @@ export class BoardView {
 
   pointerDown(e) {
     if (!this.data || e.button !== 0) return;
-    const ray = this.pick(e);
-    const hits = ray.intersectObjects(this.parts.flatMap((p) => (p.body && p.body.visible ? [p.body, p.hit] : [p.hit])), false);
-    this.down = { x: e.clientX, y: e.clientY, index: hits.length ? hits[0].object.userData.index : -1 };
-    const i = this.down.index;
-    if (this.editable && i >= 0 && i === this.selected && !this.parts[i].part.locked) {
-      // Dragging the selected part moves it; anything else turns the view.
+    const i = this.hitPart(e);
+    this.down = { x: e.clientX, y: e.clientY, index: i, add: e.shiftKey || e.metaKey || e.ctrlKey };
+    if (this.editable && !this.down.add && i >= 0 && this.selection.has(i) && !this.parts[i].part.locked) {
+      // Dragging a picked part moves everything picked that is not locked; anything else turns the view.
       const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -T);
       const at = new THREE.Vector3();
-      ray.ray.intersectPlane(plane, at);
-      const g = this.parts[i].group;
-      this.drag = { index: i, plane, dx: g.position.x - at.x, dz: g.position.z - at.z, moved: false };
+      this.pick(e).ray.intersectPlane(plane, at);
+      const moving = [...this.selection].filter((k) => !this.parts[k].part.locked).map((k) => ({ k, x: this.parts[k].group.position.x, z: this.parts[k].group.position.z }));
+      this.drag = { plane, x: at.x, z: at.z, moving, moved: false };
       this.controls.enabled = false;
     }
   }
@@ -619,38 +760,44 @@ export class BoardView {
     const at = new THREE.Vector3();
     if (!this.pick(e).ray.intersectPlane(this.drag.plane, at)) return;
     const step = e.shiftKey ? 0.1 : 0.5;
-    const g = this.parts[this.drag.index].group;
-    g.position.x = Math.round((at.x + this.drag.dx) / step) * step;
-    g.position.z = Math.round((at.z + this.drag.dz) / step) * step;
-    this.drag.moved = true;
+    const dx = Math.round((at.x - this.drag.x) / step) * step;
+    const dz = Math.round((at.z - this.drag.z) / step) * step;
+    for (const m of this.drag.moving) this.parts[m.k].group.position.set(m.x + dx, 0, m.z + dz);
+    this.drag.moved = dx !== 0 || dz !== 0;
   }
 
   pointerUp(e) {
     if (this.drag) {
-      const it = this.parts[this.drag.index];
-      this.controls.enabled = true;
-      if (this.drag.moved) {
-        it.part.x = it.group.position.x;
-        it.part.y = it.group.position.z;
-        this.onMove(this.drag.index);
-      }
+      const drag = this.drag;
       this.drag = null;
       this.down = null;
+      this.controls.enabled = true;
+      if (drag.moved) {
+        for (const m of drag.moving) {
+          const it = this.parts[m.k];
+          it.part.x = it.group.position.x;
+          it.part.y = it.group.position.z;
+          this.onMove(m.k);
+        }
+      }
       return;
     }
     if (this.down) {
       const d = this.down;
       this.down = null;
-      // A click selects; a drag only turned the view.
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && d.index !== this.selected) this.select(d.index);
+      // A click picks; a drag only turned the view.
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && (d.add || d.index !== this.selected || this.selection.size > 1)) this.select(d.index, d.add);
     }
   }
 
   rotateSelected() {
-    const it = this.parts[this.selected];
-    if (!it || it.part.locked) return;
-    it.part.rot = (it.part.rot + 90) % 360;
-    it.group.rotation.y = rad(it.part.rot);
-    this.onMove(this.selected);
+    for (const k of this.selection) {
+      const it = this.parts[k];
+      if (!it || it.part.locked) continue;
+      it.part.rot = (it.part.rot + 90) % 360;
+      it.group.rotation.y = rad(it.part.rot);
+      this.orientLabel(it);
+      this.onMove(k);
+    }
   }
 }

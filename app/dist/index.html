@@ -108,6 +108,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="size"><input id="p_w" type="number" step="0.5" min="5"><span>×</span><input id="p_h" type="number" step="0.5" min="5"><button id="p_propose" title="Ask the placer for a size">Propose</button></div>
     <label>Fill <small id="p_util_v"></small><input id="p_util" type="range" min="0.1" max="0.6" step="0.01" value="0.3" style="grid-column:1/3"></label>
     <label>Spacing mm <input id="p_spacing" type="number" step="0.1" min="0" value="0.5"></label>
+    <label>Sides <select id="p_sides"><option value="keep">as on the board</option><option value="front">front only</option></select></label>
     <label>Sheet grouping <input id="p_group" type="number" step="0.1" min="0" value="0.5"></label>
     <label>Effort <input id="p_effort" type="number" step="0.5" min="0.2" value="1"></label>
     <label>Seed <input id="p_seed" type="number" step="1" min="1" value="1"></label>
@@ -116,7 +117,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   </div></section>
 
   <section><h2><i>4</i>Check and lock</h2><div>
-    <div class="hint">Click a part to select it. Drag the selected part to move it (Shift: fine steps), <b>R</b> turns it, <b>L</b> locks it. Locked parts stay put when you place again.</div>
+    <div class="hint">Click a part to pick it, <b>Shift</b>-click to pick several. Drag what is picked to move it, <b>R</b> turns it, <b>L</b> or a <b>double-click</b> locks and unlocks. Locked parts wear a brass frame and stay put when you place again.</div>
     <div class="kv" id="sel"><span>—</span><span>nothing selected</span></div>
     <div class="row"><button id="lock" disabled>Lock</button><button id="save" disabled>Save edits</button></div>
   </div></section>
@@ -153,7 +154,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   <div class="bar">
     <div class="seg"><button data-mode="real" class="on">Realistic</button><button data-mode="layers">Layers</button><button data-mode="flat">2D</button></div>
     <div class="seg" id="layerbtns"></div>
-    <div class="seg"><button id="t_parts" class="on">Parts</button><button id="t_air" class="on">Missing links</button></div>
+    <div class="seg"><button id="t_parts" class="on">Parts</button><button id="t_labels" class="on">Labels</button><button id="t_air" class="on">Missing links</button></div>
     <div class="seg"><button id="t_flip">Flip</button><button id="t_fit">Fit</button></div>
     <select id="t_mask" title="Solder mask"><option>green</option><option>black</option><option>blue</option><option>red</option><option>purple</option><option>white</option></select>
   </div>

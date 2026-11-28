@@ -155,8 +155,13 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                     layers |= 1 << k;
                 }
                 if net != NO_NET && layers != 0 {
-                    board.zones.push(Zone { net, layers });
+                    let area = zone_polys(node)
+                        .iter()
+                        .map(|p| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0)
+                        .fold(0.0, f64::max);
+                    board.zones.push(Zone { net, layers, area });
                 }
+                board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
             _ => {}
@@ -224,6 +229,29 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
         }
         _ => {}
     }
+}
+
+/// Outlines of a zone, as the file gives them.
+fn zone_polys(zone: &Sx) -> Vec<Vec<Pt>> {
+    zone.children("polygon")
+        .filter_map(|pg| pg.child("pts"))
+        .map(|pts| pts.children("xy").filter_map(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?))).collect())
+        .collect()
+}
+
+/// The keep-out areas a zone stands for, with its outline passed through `frame`.
+fn keepouts_of(zone: &Sx, layers: u32, frame: impl Fn(Pt) -> Pt) -> Vec<Keepout> {
+    let Some(k) = zone.child("keepout") else { return Vec::new() };
+    let not = |what: &str| k.child(what).and_then(|c| c.text(1)) == Some("not_allowed");
+    let (no_tracks, no_vias) = (not("tracks"), not("vias"));
+    if layers == 0 || !(no_tracks || no_vias) {
+        return Vec::new();
+    }
+    zone_polys(zone)
+        .into_iter()
+        .filter(|p| p.len() >= 3)
+        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias })
+        .collect()
 }
 
 fn layer_mask(node: &Sx, copper: &[String]) -> u32 {
@@ -317,31 +345,101 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         });
     }
 
-    // Courtyard, or the pads with a small margin when the footprint has none.
-    let mut body = Aabb::empty();
+    // Copper drawn into the footprint (a shield land, an antenna, a ring around a microphone
+    // port) is copper like a pad. It takes the net of a pad it lies on, otherwise it has none.
+    let real = pads.len();
     for g in fp.items() {
-        let h = g.head();
-        if !h.starts_with("fp_") || !matches!(layer_name(g), Some("F.CrtYd") | Some("B.CrtYd")) {
+        if !matches!(g.head(), "fp_rect" | "fp_poly" | "fp_line" | "fp_circle" | "fp_arc") {
+            continue;
+        }
+        let mut layers = layer_mask(g, copper);
+        if let Some(k) = layer_name(g).and_then(|n| copper.iter().position(|c| c == n)) {
+            layers |= 1 << k;
+        }
+        if layers == 0 {
             continue;
         }
         let mut segs = Vec::new();
         outline(g, &mut segs);
-        for (a, b) in segs {
-            body.add(a);
-            body.add(b);
+        let mut b = Aabb::empty();
+        for (p, q) in segs {
+            b.add(p);
+            b.add(q);
         }
+        if b.is_empty() {
+            continue;
+        }
+        let b = b.grow(g.child("stroke").map(|st| num(st, "width", 0.0)).unwrap_or(0.0) / 2.0);
+        let net = pads[..real]
+            .iter()
+            .find(|p| p.net != NO_NET && p.layers & layers != 0 && RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb().overlap(&b) > 0.0)
+            .map(|p| p.net)
+            .unwrap_or(NO_NET);
+        pads.push(Pad {
+            name: String::new(),
+            net,
+            pos: b.center(),
+            rot: 0.0,
+            hx: (b.w() / 2.0).max(0.01),
+            hy: (b.h() / 2.0).max(0.01),
+            r: 0.0,
+            kind: PadKind::Smd,
+            layers,
+            drill: 0.0,
+        });
+    }
+
+    // Zones inside the footprint are stored in board coordinates: here they are kept in the
+    // part's own frame, so that they follow it.
+    let local = |p: Pt| unrot(p - pos, prot);
+    let mut keepouts = Vec::new();
+    let mut zone_outlines = Vec::new();
+    for z in fp.children("zone") {
+        let mut layers = layer_mask(z, copper);
+        if let Some(k) = layer_name(z).and_then(|n| copper.iter().position(|c| c == n)) {
+            layers |= 1 << k;
+        }
+        keepouts.extend(keepouts_of(z, layers, local));
+        zone_outlines.push(zone_polys(z).into_iter().map(|poly| poly.into_iter().map(local).collect()).collect());
+    }
+
+    // What the part occupies: its courtyard, or the outline on the fabrication layer when the
+    // footprint has no usable courtyard. The pads are always inside it, whatever the footprint
+    // draws: a part must never be placed onto another part's pads.
+    let extent = |layers: [&str; 2]| {
+        let mut b = Aabb::empty();
+        for g in fp.items() {
+            if !g.head().starts_with("fp_") || g.head() == "fp_text" || !layers.contains(&layer_name(g).unwrap_or("")) {
+                continue;
+            }
+            let mut segs = Vec::new();
+            outline(g, &mut segs);
+            for (p, q) in segs {
+                b.add(p);
+                b.add(q);
+            }
+        }
+        b
+    };
+    let mut body = extent(["F.CrtYd", "B.CrtYd"]);
+    let mut margin = 0.0;
+    if body.is_empty() || body.area() < 0.01 {
+        body = extent(["F.Fab", "B.Fab"]);
+        margin = 0.25;
+        if body.area() < 0.01 {
+            body = Aabb::empty();
+        }
+    }
+    for p in &pads {
+        let a = RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb();
+        body.add(a.lo);
+        body.add(a.hi);
     }
     if body.is_empty() {
-        for p in &pads {
-            let e = p.hx.max(p.hy);
-            body.add(Pt::new(p.pos.x - e, p.pos.y - e));
-            body.add(Pt::new(p.pos.x + e, p.pos.y + e));
-        }
-        if body.is_empty() {
-            body.add(Pt::new(0.0, 0.0));
-        }
-        body = body.grow(0.25);
+        body.add(Pt::new(0.0, 0.0));
+        margin = 0.25;
     }
+    let body = body.grow(margin);
 
     Part {
         refdes,
@@ -350,6 +448,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         fields,
         attrs,
+        keepouts,
+        zone_polys: zone_outlines,
         model: fp.children("model").find(|m| !m.flag("hide")).and_then(|m| {
             let xyz = |name: &str, d: f64| {
                 let v = m.child(name).and_then(|c| c.child("xyz"));
@@ -389,19 +489,27 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
         via_drill: r.via_drill,
     };
     let mut classes: Vec<NetClass> = Vec::new();
-    let mut default = defaults.clone();
     let mut members: Vec<(String, String)> = Vec::new(); // (pattern, class)
     let list = j.path(&["net_settings", "classes"]).map(|c| c.as_arr()).unwrap_or(&[]);
-    for c in list {
+    let read = |c: &Json, name: &str, from: &NetClass| {
         let g = |k: &str, d: f64, min: f64| c.get(k).and_then(|v| v.as_f64()).filter(|v| *v > 0.0).unwrap_or(d).max(min);
+        NetClass {
+            name: name.to_string(),
+            clearance: g("clearance", from.clearance, min_cl),
+            track_width: g("track_width", from.track_width, min_w),
+            via_dia: g("via_diameter", from.via_dia, min_via),
+            via_drill: g("via_drill", from.via_drill, min_drill),
+        }
+    };
+    // What a class leaves open it takes from the Default class, so that one is read first.
+    let is_default = |c: &&Json| c.get("name").and_then(|n| n.as_str()).unwrap_or("Default") == "Default";
+    let mut default = match list.iter().find(is_default) {
+        Some(c) => read(c, "Default", &defaults),
+        None => defaults.clone(),
+    };
+    for c in list {
         let name = c.get("name").and_then(|n| n.as_str()).unwrap_or("Default").to_string();
-        let nc = NetClass {
-            name: name.clone(),
-            clearance: g("clearance", defaults.clearance, min_cl),
-            track_width: g("track_width", defaults.track_width, min_w),
-            via_dia: g("via_diameter", defaults.via_dia, min_via),
-            via_drill: g("via_drill", defaults.via_drill, min_drill),
-        };
+        let nc = read(c, &name, &default.clone());
         // KiCad 6 lists the nets inside the class.
         for n in c.get("nets").map(|n| n.as_arr()).unwrap_or(&[]) {
             if let Some(n) = n.as_str() {
@@ -491,6 +599,18 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         let d = part.rot - old_rot;
         if let Some(at) = node.child_mut("at") {
             *at = at_node(part.pos, part.rot);
+        }
+        // Zones inside the footprint are written in board coordinates: they go where the part went.
+        for (zi, c) in node.items_mut().unwrap().iter_mut().filter(|c| c.head() == "zone").enumerate() {
+            if let (Some(polys), Some(list)) = (part.zone_polys.get(zi), c.items_mut()) {
+                for (k, pg) in list.iter_mut().filter(|x| x.head() == "polygon").enumerate() {
+                    if let Some(poly) = polys.get(k) {
+                        let pts: Vec<Sx> = poly.iter().map(|p| part.to_abs(*p)).map(|p| Sx::list("xy", vec![Sx::num(p.x), Sx::num(p.y)])).collect();
+                        *pg = Sx::list("polygon", vec![Sx::list("pts", pts)]);
+                    }
+                }
+                list.retain(|x| !matches!(x.head(), "filled_polygon" | "fill_segments"));
+            }
         }
         if part.locked != node.flag("locked") {
             let v = node.items_mut().unwrap();

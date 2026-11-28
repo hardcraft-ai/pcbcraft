@@ -41,6 +41,34 @@ pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const TO_FRONT: &str = "import pcbnew, sys
+b = pcbnew.LoadBoard(sys.argv[1])
+n = 0
+for f in b.GetFootprints():
+    if f.IsFlipped() and not f.IsLocked() and not (f.GetAttributes() & pcbnew.FP_BOARD_ONLY):
+        try:
+            f.Flip(f.GetPosition(), pcbnew.FLIP_DIRECTION_LEFT_RIGHT)
+        except Exception:
+            f.Flip(f.GetPosition(), True)
+        n += 1
+pcbnew.SaveBoard(sys.argv[2], b)
+print('flipped', n)
+";
+
+/// Bring the unlocked parts on the back of the board to the front, for a board that is to be
+/// assembled from one side. KiCad does the mirroring of each footprint. Parts that exist only on
+/// the board (test points, logos) stay where they are. Returns how many parts were turned.
+pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
+    let py = kicad_python().ok_or("KiCad's Python was not found: flip the parts in KiCad")?;
+    let o = Command::new(py).args(["-c", TO_FRONT]).arg(board_file).arg(out).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    let n = text.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
+    match n {
+        Some(n) if out.exists() => Ok(n),
+        _ => Err(format!("turning the parts to the front failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),
+    }
+}
+
 fn csv(s: &str) -> String {
     if s.contains([',', '"', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))

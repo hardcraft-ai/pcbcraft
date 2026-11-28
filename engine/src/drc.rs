@@ -55,6 +55,7 @@ impl Report {
             ("clearance", self.count("clearance").into()),
             ("edge", self.count("edge").into()),
             ("courtyard", self.count("courtyard").into()),
+            ("keepout", self.count("keepout").into()),
             ("track_mm", ((self.track_length * 10.0).round() / 10.0).into()),
             ("vias", self.vias.into()),
             ("acute_corners", self.acute_corners.into()),
@@ -297,6 +298,35 @@ pub fn check(board: &Board) -> Report {
                 required: rules.edge_clearance,
                 what: format!("{} – board edge", ctx.name(it)),
             });
+        }
+    }
+
+    // Tracks and vias in areas that are to stay free of them.
+    for k in board.abs_keepouts() {
+        let mut kbb = Aabb::empty();
+        for p in &k.poly {
+            kbb.add(*p);
+        }
+        let n = k.poly.len();
+        for it in &items {
+            if it.bb.overlap(&kbb) <= 0.0 {
+                continue;
+            }
+            let hit = match it.kind {
+                Kind::Seg(i) if k.no_tracks && it.layers & k.layers != 0 => {
+                    let t = &board.tracks[i];
+                    let d = (0..n).map(|e| dist_seg_seg(t.a, t.b, k.poly[e], k.poly[(e + 1) % n])).fold(f64::INFINITY, f64::min);
+                    (point_in_poly(t.a, &k.poly) || point_in_poly(t.b, &k.poly) || d < t.width / 2.0 - 1e-6).then_some(t.a)
+                }
+                Kind::Via(i) if k.no_vias => {
+                    let v = &board.vias[i];
+                    (poly_sdf(v.pos, &k.poly) < v.dia / 2.0 - 1e-6).then_some(v.pos)
+                }
+                _ => None,
+            };
+            if let Some(at) = hit {
+                rep.violations.push(Violation { kind: "keepout", nets: (it.net, NO_NET), at, actual: 0.0, required: 0.0, what: format!("{} in a keep-out area", ctx.name(it)) });
+            }
         }
     }
 

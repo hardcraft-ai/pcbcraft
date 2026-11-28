@@ -505,6 +505,23 @@ fn spawn_run(app: AppHandle, state: &App, work: impl FnOnce(&AppHandle, &Arc<Mut
 fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
     let j = Json::parse(&params)?;
     spawn_run(app, &state, move |app, session, stop| {
+        if j.get("sides").and_then(|v| v.as_str()) == Some("front") {
+            // KiCad turns the unlocked parts on the back to the front, in the board file itself;
+            // the placement that follows is saved as the restore point.
+            let mut g = session.lock().map_err(|e| e.to_string())?;
+            let s = g.as_mut().ok_or("open a board first")?;
+            if s.dirty {
+                return Err("save the hand edits first".into());
+            }
+            let tmp = s.path.with_extension("front.kicad_pcb");
+            let n = pcbcraft::fab::parts_to_front(&s.path, &tmp)?;
+            if n > 0 {
+                std::fs::rename(&tmp, &s.path).map_err(|e| e.to_string())?;
+                *s = load(s.path.clone())?;
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
         let p = place_params(&board, &j);
         board.tracks.clear();

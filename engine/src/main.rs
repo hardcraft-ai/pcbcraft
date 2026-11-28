@@ -38,6 +38,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --utilization X      share of a chosen board covered by parts, default 0.3
       --aspect X           width to height ratio of a chosen board, default 1.4
       --spacing MM         free space between courtyards, default 0.5
+      --sides front        bring the unlocked parts on the back to the front first (needs KiCad);
+                           without it every part stays on the side it is on
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
       --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
@@ -46,10 +48,10 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
-                           diagonals (default: front h, back v, inner layers 45, 135, then v and h in
-                           turn, so the layers cover every direction; inner layers with a zone are planes)
+                           diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
+                           and round again; inner layers whose zones cover the board are planes)
       --plane NET          net carried by a plane: surface pads only get a via
-                           (default: nets with a zone on an inner plane layer)
+                           (default: nets with a zone covering half the board on an inner plane layer)
       --no-planes          route plane nets as tracks too
       --skip NET           leave a net alone
       --width MM --clearance MM --via DIA/DRILL   override the design rules
@@ -201,13 +203,14 @@ fn info(argv: &[String]) -> Result<bool, String> {
 
 fn print_check(b: &Board, rep: &drc::Report) {
     println!(
-        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}",
+        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}",
         rep.nets_total,
         rep.missing_links(),
         rep.unconnected.len(),
         rep.count("clearance"),
         rep.count("edge"),
-        rep.count("courtyard")
+        rep.count("courtyard"),
+        rep.count("keepout")
     );
     println!(
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
@@ -381,7 +384,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0)
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
 }
 
 fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
@@ -422,7 +425,30 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["fit", "no-rotate", "quiet"])?;
-    let (mut b, doc) = kicad::load(&a.board()?)?;
+    let source = a.board()?;
+    let mut turned = None;
+    let (mut b, doc) = match a.get("sides") {
+        Some("front") => {
+            // KiCad turns the parts into a copy next to the board; the copy is what gets placed.
+            let tmp = source.with_extension("front.kicad_pcb");
+            let n = pcbcraft::fab::parts_to_front(&source, &tmp)?;
+            let pro = source.with_extension("kicad_pro");
+            if pro.exists() {
+                let _ = std::fs::copy(&pro, tmp.with_extension("kicad_pro"));
+            }
+            let loaded = kicad::load(&tmp);
+            for f in [tmp.clone(), tmp.with_extension("kicad_pro"), tmp.with_extension("kicad_prl")] {
+                let _ = std::fs::remove_file(f);
+            }
+            turned = Some(n);
+            loaded?
+        }
+        Some("keep") | None => kicad::load(&source)?,
+        Some(other) => return Err(format!("--sides: front or keep, not '{other}'")),
+    };
+    if let Some(n) = turned {
+        println!("sides      {n} parts brought from the back to the front");
+    }
     let p = place_params(&b, &a)?;
     let board_path = a.board()?;
     let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
