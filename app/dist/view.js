@@ -753,7 +753,18 @@ export class BoardView {
 
   hitPart(e) {
     const hits = this.pick(e).intersectObjects(this.parts.flatMap((p) => (p.body && p.body.visible ? [p.body, p.hit] : [p.hit])), false);
-    return hits.length ? hits[0].object.userData.index : -1;
+    if (!hits.length) return -1;
+    // A glass part is looked through: when the pointer is over something inside it, that is
+    // what is meant, the nearest such thing. With only glass under the pointer the smallest wins.
+    const under = [...new Set(hits.map((h) => h.object.userData.index))];
+    const glass = (k) => this.parts[k].part.holds >= HOLDS && !this.parts[k].part.huge;
+    const area = (k) => {
+      const [x0, y0, x1, y1] = this.parts[k].part.body;
+      return (x1 - x0) * (y1 - y0);
+    };
+    const solid = under.find((k) => !glass(k));
+    if (solid !== undefined) return solid;
+    return under.reduce((best, k) => (area(k) < area(best) ? k : best), under[0]);
   }
 
   doubleClick(e) {
