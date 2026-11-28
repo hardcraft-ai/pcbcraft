@@ -1865,7 +1865,9 @@ impl Router {
                             after += self.nets[nj].missing;
                         }
                     }
-                    if after < before {
+                    // Only a net that got through and whose blockers all came back counts. (One
+                    // that did not get through still lies across the others: it must go back.)
+                    if through && after < before {
                         gained = true;
                         break;
                     }
@@ -1895,6 +1897,8 @@ impl Router {
         }
         self.pres = pres;
         self.hist_w = hist_w;
+        // Whatever happened above, nothing leaves here lying across another net.
+        self.legalize(cb);
         if tried > 0 {
             let st = self.stat("rescue", 1, won, 0, 0, t0);
             self.stats.push(st.clone());
