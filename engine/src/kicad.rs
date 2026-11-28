@@ -453,6 +453,13 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         if let Some(at) = node.child_mut("at") {
             *at = at_node(part.pos, part.rot);
         }
+        if part.locked != node.flag("locked") {
+            let v = node.items_mut().unwrap();
+            v.retain(|c| !(c.head() == "locked" || matches!(c, Sx::Atom(a) if a == "locked")));
+            if part.locked {
+                v.insert(2.min(v.len()), Sx::list("locked", vec![Sx::atom("yes")]));
+            }
+        }
         if d.abs() > 1e-9 {
             // Pads and texts carry their rotation on the board, so they turn with the part.
             for c in node.items_mut().unwrap().iter_mut() {

@@ -13,5 +13,6 @@ pub mod place;
 pub mod project;
 pub mod rng;
 pub mod route;
+pub mod scene;
 pub mod sexpr;
 pub mod svg;

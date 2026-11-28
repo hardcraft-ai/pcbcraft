@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The board as plain JSON for viewers: shapes in millimetres, no CAD concepts needed to draw it.
+
+use crate::board::*;
+use crate::geom::Pt;
+use crate::json::Json;
+use crate::place::PlaceStat;
+use crate::route::{IterStat, Router};
+
+fn n(v: f64) -> Json {
+    Json::Num((v * 1e4).round() / 1e4)
+}
+
+fn arr(v: &[f64]) -> Json {
+    Json::Arr(v.iter().map(|x| n(*x)).collect())
+}
+
+/// Tracks as `[x1, y1, x2, y2, width, layer, net]` and vias as `[x, y, diameter, drill, net]`.
+pub fn copper(tracks: &[Track], vias: &[Via]) -> (Json, Json) {
+    (
+        Json::Arr(tracks.iter().map(|t| arr(&[t.a.x, t.a.y, t.b.x, t.b.y, t.width, t.layer as f64, t.net as f64])).collect()),
+        Json::Arr(vias.iter().map(|v| arr(&[v.pos.x, v.pos.y, v.dia, v.drill, v.net as f64])).collect()),
+    )
+}
+
+/// Part positions as `[x, y, rotation]`, in board order.
+pub fn positions(board: &Board) -> Json {
+    Json::Arr(board.parts.iter().map(|p| arr(&[p.pos.x, p.pos.y, p.rot])).collect())
+}
+
+pub fn lines(l: &[(Pt, Pt, usize)]) -> Json {
+    Json::Arr(l.iter().map(|(a, b, _)| arr(&[a.x, a.y, b.x, b.y])).collect())
+}
+
+pub fn scene(board: &Board) -> Json {
+    let bb = board.bbox();
+    let (tracks, vias) = copper(&board.tracks, &board.vias);
+    let r = &board.rules;
+    Json::obj(vec![
+        ("layers", Json::Arr(board.layers.iter().map(|l| l.as_str().into()).collect())),
+        ("bbox", arr(&[bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y])),
+        ("outline", (!board.edges.is_empty()).into()),
+        ("edges", Json::Arr(board.edges.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
+        ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
+        (
+            "parts",
+            Json::Arr(
+                board
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        Json::obj(vec![
+                            ("ref", p.refdes.as_str().into()),
+                            ("value", p.value.as_str().into()),
+                            ("footprint", p.footprint.as_str().into()),
+                            ("sheet", p.sheet.as_str().into()),
+                            ("x", n(p.pos.x)),
+                            ("y", n(p.pos.y)),
+                            ("rot", n(p.rot)),
+                            ("back", p.back.into()),
+                            ("locked", p.locked.into()),
+                            ("through", p.is_through().into()),
+                            ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
+                            (
+                                "pads",
+                                Json::Arr(
+                                    p.pads
+                                        .iter()
+                                        .map(|d| {
+                                            // [x, y, half width, half height, corner radius, rotation, layer mask, kind, net, drill]
+                                            arr(&[
+                                                d.pos.x,
+                                                d.pos.y,
+                                                d.hx,
+                                                d.hy,
+                                                d.r,
+                                                d.rot,
+                                                (if d.kind == PadKind::Smd { d.layers } else { board.all_layers() }) as f64,
+                                                match d.kind {
+                                                    PadKind::Smd => 0.0,
+                                                    PadKind::Thru => 1.0,
+                                                    PadKind::NpThru => 2.0,
+                                                },
+                                                d.net as f64,
+                                                d.drill,
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("tracks", tracks),
+        ("vias", vias),
+        (
+            "rules",
+            Json::obj(vec![
+                ("clearance", r.clearance.into()),
+                ("track_width", r.track_width.into()),
+                ("via_dia", r.via_dia.into()),
+                ("via_drill", r.via_drill.into()),
+                ("edge_clearance", r.edge_clearance.into()),
+            ]),
+        ),
+        (
+            "classes",
+            Json::Arr(
+                board
+                    .classes
+                    .iter()
+                    .map(|c| {
+                        Json::obj(vec![
+                            ("name", c.name.as_str().into()),
+                            ("clearance", c.clearance.into()),
+                            ("track_width", c.track_width.into()),
+                            ("via_dia", c.via_dia.into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
+    ])
+}
+
+/// One routing round as an event for a viewer: the figures and the copper as it stands.
+pub fn route_event(r: &Router, st: &IterStat) -> Json {
+    let (t, v) = r.emit();
+    let (tracks, vias) = copper(&t, &v);
+    Json::obj(vec![
+        ("kind", "route".into()),
+        ("stage", st.stage.into()),
+        ("iter", st.iter.into()),
+        ("rerouted", st.rerouted.into()),
+        ("overlaps", st.conflict_cells.into()),
+        ("overlap_nets", st.conflict_nets.into()),
+        ("open", st.missing.into()),
+        ("length", n(st.length)),
+        ("vias_n", st.vias.into()),
+        ("ms", (st.ms as usize).into()),
+        ("tracks", tracks),
+        ("vias", vias),
+        ("conflicts", Json::Arr(r.conflict_points().iter().map(|(l, p)| arr(&[p.x, p.y, *l as f64])).collect())),
+    ])
+}
+
+/// One annealing step as an event for a viewer.
+pub fn place_event(board: &Board, st: &PlaceStat) -> Json {
+    let bb = st.region;
+    Json::obj(vec![
+        ("kind", "place".into()),
+        ("step", st.step.into()),
+        ("steps", st.steps.into()),
+        ("temperature", n(st.temperature)),
+        ("wire", n(st.wire)),
+        ("overlap", n(st.overlap)),
+        ("accepted", n(st.accepted)),
+        ("positions", positions(board)),
+        ("bbox", arr(&[bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y])),
+    ])
+}

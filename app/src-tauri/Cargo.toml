@@ -1,0 +1,24 @@
+[package]
+name = "pcbcraft-app"
+version = "0.0.1"
+description = "PCBCraft desktop app"
+license = "Apache-2.0"
+edition = "2021"
+
+[lib]
+name = "pcbcraft_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+tauri = { version = "2.12", features = [] }
+tauri-plugin-dialog = "2"
+pcbcraft = { path = "../../engine" }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = 3

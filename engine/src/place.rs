@@ -98,6 +98,8 @@ pub struct PlaceStat {
     /// Courtyard overlap and overhang, mm².
     pub overlap: f64,
     pub accepted: f64,
+    /// Area the parts are being placed in.
+    pub region: Aabb,
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +306,22 @@ impl State {
     fn snap(&self, v: f64, grid: f64) -> f64 {
         (v / grid).round() * grid
     }
+}
+
+/// Board size the placer would choose for these parts and parameters: (width, height) in mm.
+/// The finished board comes out a little smaller, drawn tight around the placed parts.
+pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
+    let mut total = 0.0;
+    let mut widest: f64 = 0.0;
+    for part in &board.parts {
+        let b = part.abs_body().grow(p.spacing / 2.0 + p.pin_space * (part.pads.len() as f64).sqrt());
+        total += b.area();
+        widest = widest.max(b.w().max(b.h()));
+    }
+    let area = total / p.utilization.clamp(0.05, 0.9);
+    let w = (area * p.aspect).sqrt().max(widest + 2.0 * p.edge_margin);
+    let h = (area / w).max((widest + 2.0 * p.edge_margin) / p.aspect.max(1.0));
+    ((w / p.grid).ceil() * p.grid, (h / p.grid).ceil() * p.grid)
 }
 
 /// Place the unlocked parts of the board. The callback sees the board at every temperature step
@@ -591,7 +609,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 ov_w *= ov_growth;
             }
             write_back(&st, board);
-            let stat = PlaceStat { step, steps, temperature: temp, wire: st.wire(), overlap: st.total_penalty(), accepted: accepted as f64 / n_moves.max(1) as f64 };
+            let stat = PlaceStat { step, steps, temperature: temp, wire: st.wire(), overlap: st.total_penalty(), accepted: accepted as f64 / n_moves.max(1) as f64, region: st.region };
             if !cb(board, &stat) {
                 break;
             }

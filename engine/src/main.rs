@@ -17,6 +17,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
+  pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
@@ -41,6 +42,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --via-cost MM --dir-penalty X --turn-cost MM
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --svg FILE           picture of the result
+
+  place and route take --record FILE: the run as JSON lines (the board first, then one event per
+  round), for replaying in the viewer.
 
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
@@ -108,6 +112,7 @@ fn main() -> ExitCode {
         "info" => info(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
         "render" => render(&argv[1..]),
+        "scene" => scene_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -279,7 +284,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     print_info(&b);
     let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
-    let r = route::route(&mut b, &p, &mut |_, st| {
+    let mut rec = Recorder::new(a.get("record"), &b)?;
+    let r = route::route(&mut b, &p, &mut |r, st| {
+        rec.event(|| pcbcraft::scene::route_event(r, st));
         if !quiet {
             println!(
                 "  {:<9} {:>2}: rerouted {:>4}, overlaps {:>5} in {:>3} nets, open {:>3}, {:>8.1} mm, {:>4} vias, {} ms",
@@ -369,7 +376,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let had_outline = !b.edges.is_empty();
     print_info(&b);
     let quiet = a.has("quiet");
-    let rep = place::place(&mut b, &p, &mut |_, st| {
+    let mut rec = Recorder::new(a.get("record"), &b)?;
+    let rep = place::place(&mut b, &p, &mut |pb, st| {
+        rec.event(|| pcbcraft::scene::place_event(pb, st));
         if !quiet && st.step % 20 == 0 {
             println!(
                 "  anneal   {:>3}/{}: wiring {:>8.1} mm, overlap {:>8.1} mm2, accepted {:>3.0} %",
@@ -483,4 +492,33 @@ fn restore_cmd(argv: &[String]) -> Result<bool, String> {
     let pt = Project::of(&a.board()?).restore(id)?;
     println!("point      #{} saved: {}", pt.id, pt.note);
     Ok(true)
+}
+
+fn scene_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    println!("{}", pcbcraft::scene::scene(&b).write());
+    Ok(true)
+}
+
+/// Writes a run as JSON lines: the starting board, then one event per round.
+struct Recorder(Option<std::fs::File>);
+
+impl Recorder {
+    fn new(path: Option<&str>, b: &Board) -> Result<Recorder, String> {
+        use std::io::Write;
+        let Some(path) = path else { return Ok(Recorder(None)) };
+        let mut f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut s = pcbcraft::scene::scene(b);
+        s.set("kind", "scene".into());
+        writeln!(f, "{}", s.write()).map_err(|e| e.to_string())?;
+        Ok(Recorder(Some(f)))
+    }
+
+    fn event(&mut self, make: impl FnOnce() -> Json) {
+        use std::io::Write;
+        if let Some(f) = &mut self.0 {
+            let _ = writeln!(f, "{}", make().write());
+        }
+    }
 }

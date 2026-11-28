@@ -1201,6 +1201,13 @@ impl Router {
         v
     }
 
+    /// Change what stage two works with before calling [`Router::optimize`] again.
+    pub fn set_optimize(&mut self, passes: usize, dir_penalty: f64, via_cost: f64) {
+        self.p.optimize_passes = passes;
+        self.p.opt_dir_penalty = dir_penalty;
+        self.p.opt_via_cost = via_cost;
+    }
+
     /// Nets that were handed to a plane.
     pub fn plane_nets(&self) -> Vec<usize> {
         self.nets.iter().filter(|n| n.plane).map(|n| n.net).collect()
