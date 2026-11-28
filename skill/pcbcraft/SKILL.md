@@ -22,6 +22,19 @@ pcbcraft fab board.kicad_pcb          # fab/: gerber zip, BOM, placement list
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
 
+## How much effort: ask, do not assume
+
+Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its
+difficulty, its reasons and the effort table with the waiting times. Let the user choose a level (look, normal,
+thorough, relentless) and whether they are in a hurry; then run exactly that with
+`pcbcraft explore board.kicad_pcb --effort NAME [--hurry]`, or `pcbcraft route` for look. Do not raise the level on
+your own when the result disappoints: report what stayed open and offer the next level.
+
+The table also gives a number of assistants per level. That is the most helper agents you may start to look into
+the nets that stay open afterwards (`stubborn` and `failed` lines in the output): none for look and normal, one for
+thorough, two for relentless, three for relentless in a hurry. In a hurry they may work side by side; otherwise one
+at a time. `pcbcraft probe --json` gives the same as data.
+
 ## When the result is not good
 
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower

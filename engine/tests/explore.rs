@@ -56,6 +56,22 @@ fn children_stay_near_their_parents() {
     assert_eq!(placed.iter().map(|j| j.board).collect::<Vec<_>>(), vec![0, 1, 0, 1]);
 }
 
+/// The quick look: figures, a grade, and levels of effort that grow.
+#[test]
+fn probe_and_levels() {
+    use pcbcraft::{kicad, probe};
+    let (b, _) = kicad::parse(&board()).unwrap();
+    let pr = probe::probe(&b, &RouteParams::default());
+    assert_eq!(pr.signal_layers, 2);
+    assert!(pr.links > 0 && pr.wiring_mm > 0.0 && pr.run_s > 0.0);
+    assert!(["easy", "moderate", "hard", "very hard"].contains(&pr.grade()));
+    let levels = probe::levels(10.0, 8, false);
+    assert_eq!(levels.iter().map(|l| l.name).collect::<Vec<_>>(), vec!["look", "normal", "thorough", "relentless"]);
+    assert!(levels.windows(2).all(|w| w[0].seconds < w[1].seconds && w[0].agents <= w[1].agents));
+    assert_eq!(probe::level("thorough", 8), Some((8, 4)));
+    assert_eq!(probe::level("everything", 8), None);
+}
+
 /// Side by side gives what one after the other gives.
 #[test]
 fn local_branches() {

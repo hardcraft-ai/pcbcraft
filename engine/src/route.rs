@@ -1304,6 +1304,30 @@ impl Router {
         (len, vias)
     }
 
+    /// One round only: every net takes its cheapest path, overlapping the others where it wants
+    /// to. What it leaves tells how hard the board is before any real work is spent on it: the
+    /// overlaps are the crowding, and a link missing here is missing for good, because not even
+    /// crossing other nets gets it through.
+    pub fn sample(&mut self) -> IterStat {
+        let t0 = Instant::now();
+        self.set_costs(self.p.dir_penalty, self.p.via_cost);
+        self.hist_w = 1.0;
+        self.pres = self.p.pres_start as f32;
+        let mut order: Vec<usize> = (0..self.nets.len()).collect();
+        order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+        for &ni in &order {
+            self.route_net(ni, false);
+            self.stamp(ni);
+        }
+        let (mut cells, mut nets) = (0, 0);
+        for ni in 0..self.nets.len() {
+            let c = self.conflicts(ni, false);
+            cells += c;
+            nets += (c > 0) as usize;
+        }
+        self.stat("sample", 1, order.len(), nets, cells, t0)
+    }
+
     /// Stage one: negotiate until no two nets overlap, then settle what is left by force.
     /// The callback sees every round and may stop the run by returning false.
     pub fn negotiate(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {

@@ -19,6 +19,7 @@ pub mod kicad;
 pub mod maker;
 pub mod parts;
 pub mod place;
+pub mod probe;
 pub mod project;
 pub mod rng;
 pub mod route;

@@ -70,6 +70,31 @@ other pad. The router then starts from the pad, the stub or the via, whichever s
 gives its room back after the first routing, and is not written to the board. On a plane net the escape is the
 connection to the plane.
 
+### How much effort
+
+Before spending work on a board, take a quick look:
+
+```sh
+pcbcraft probe board.kicad_pcb
+```
+
+The probe runs one round of routing and tells how hard the board looks and why (how much of the routing area the
+wiring needs, how badly the nets overlap after one round, links that no amount of rerouting can get through the
+fixed copper, pads too fine for the grid), how long one run takes on this machine, and what each amount of effort
+would run and how long you would wait:
+
+| Effort | What runs | Assistants afterwards |
+|---|---|---|
+| look | one run | none |
+| normal | one generation of branches, one per core | none |
+| thorough | four generations, the best breeding the next | one |
+| relentless | eight generations of twice the branches | two, three in a hurry |
+
+`pcbcraft explore board.kicad_pcb --effort thorough` runs that level; `--hurry` uses every core instead of leaving
+two free. The assistants are a suggestion to whoever drives the tool, a person or an AI assistant: that many may be
+set on the nets that are still open afterwards. The tool starts none itself. The difficulty is an estimate from one
+round, not a promise, and the choice is yours: you get what you order, no more and no less.
+
 ### Many branches at once
 
 One routing run uses one processor core. `pcbcraft explore` uses the others for more attempts at the same board and
