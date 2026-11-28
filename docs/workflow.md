@@ -201,6 +201,24 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
   placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
   (nothing but a change to the board will help).
 
+### Moving a part after routing
+
+A routed board does not have to be routed again because one part should sit elsewhere:
+
+```sh
+pcbcraft move board.kicad_pcb U8 --by 0.5,0.3      # or --to X,Y, and --rot DEG to turn it
+```
+
+The tracks that went to the part are taken up, the part goes to its new place, and only its nets are routed again,
+around everything that stays: every other track is where it was. Of a plane net only the copper on the part's own
+pads is redone. The move is refused, and the board left as it was, when the part would lie on another part, too
+near copper of another net, too near the edge or in a keep-out area: making room there is yours to decide. In the
+app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
+parts moved at once still mean routing again.
+
+The same machinery is `route --keep`-style routing in general: the router can take the copper a board has as fixed
+and route only the nets it is told to.
+
 ## 7. Routing, stage two
 
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new

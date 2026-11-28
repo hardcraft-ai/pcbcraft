@@ -806,8 +806,9 @@ export class BoardView {
           const it = this.parts[m.k];
           it.part.x = it.group.position.x;
           it.part.y = it.group.position.z;
-          this.onMove(m.k);
         }
+        // All of them at once: one part moved alone is handled differently from several.
+        this.onMove(drag.moving.map((m) => m.k));
       }
       return;
     }
@@ -820,13 +821,15 @@ export class BoardView {
   }
 
   rotateSelected() {
+    const turned = [];
     for (const k of this.selection) {
       const it = this.parts[k];
       if (!it || it.part.locked) continue;
       it.part.rot = (it.part.rot + 90) % 360;
       it.group.rotation.y = rad(it.part.rot);
       this.orientLabel(it);
-      this.onMove(k);
+      turned.push(k);
     }
+    if (turned.length) this.onMove(turned);
   }
 }

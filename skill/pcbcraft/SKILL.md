@@ -36,6 +36,12 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+## A small change to a routed board
+
+When the user wants one part elsewhere on a board that is routed, do not route the board again:
+`pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
+only its nets again. A refusal names what the part would lie on; tell the user, do not force it.
+
 ## How much effort: ask, do not assume
 
 Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its

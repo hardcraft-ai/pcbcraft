@@ -470,23 +470,44 @@ view.onSelect = select;
 // The placement panel of the 2D view picks, locks and moves the same parts as the 3D view.
 flat.onPick = (i, add) => view.select(i, add);
 flat.onLock = (i) => view.onLock(i);
-flat.onMoved = (list) => {
-  for (const k of list) {
-    const it = view.parts[k];
-    if (it) it.group.position.set(it.part.x, 0, it.part.y);
+// One part moved on a routed board takes its tracks along; anything else means routing again.
+async function moved(list) {
+  const routed = (board.tracks || []).length > 0;
+  if (routed && list.length === 1 && $('m_reroute').checked && !backend.demo) {
+    const p = board.parts[list[0]];
+    status(`Moving <b>${p.ref}</b> and routing its nets again…`);
+    try {
+      const r = JSON.parse(await backend.call('move_part', { index: list[0], x: p.x, y: p.y, rot: p.rot, params: JSON.stringify(routeParams(+$('o_passes').value)) }));
+      show(r, true);
+      select(list[0]);
+      const m = r.moved;
+      status(
+        m.open
+          ? `<b>${m.ref}</b> moved, ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s, but <b>${m.open}</b> connection(s) did not get through: another place, or the restore point before this one.`
+          : `<b>${m.ref}</b> moved and its ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s. The rest of the board is as it was.`,
+        !!m.open,
+      );
+    } catch (e) {
+      // Refused: the part goes back to where it was.
+      show(JSON.parse(await backend.call('board_view')), true);
+      status(`${String(e)}: it is back where it was.`, true);
+    }
+    return;
   }
   view.setCopper([], []);
   view.setAirwires([]);
   board.airwires = [];
   flat.setCopper([], []);
-  list.forEach((k) => edited(k));
+  for (const k of list) await edited(k);
+}
+flat.onMoved = (list) => {
+  for (const k of list) {
+    const it = view.parts[k];
+    if (it) it.group.position.set(it.part.x, 0, it.part.y);
+  }
+  moved(list);
 };
-view.onMove = (i) => {
-  view.setCopper([], []);
-  view.setAirwires([]);
-  flat.setCopper([], []);
-  edited(i);
-};
+view.onMove = (list) => moved(list);
 
 async function setLock(indices, locked) {
   for (const k of indices) {
@@ -687,6 +708,19 @@ async function script(s) {
     view.set('showParts', false);
     await shot(`${stage}-copper`);
     view.set('showParts', true);
+  }
+  if (s.move) {
+    // --move REF:DX,DY: a part moved by hand, for trying the move without a hand.
+    const [ref, by] = s.move.split(':');
+    const [dx, dy] = (by || '0,0').split(',').map(Number);
+    const k = board.parts.findIndex((p) => p.ref === ref);
+    if (k >= 0) {
+      board.parts[k].x += dx;
+      board.parts[k].y += dy;
+      await moved([k]);
+      await sleep(400);
+      await shot('move');
+    }
   }
   if (s.quit) backend.call('quit');
 }

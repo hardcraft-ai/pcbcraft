@@ -144,6 +144,7 @@ fn startup_script() -> String {
         ("auto", Json::Arr(val("--auto").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(|s| s.into()).collect())),
         ("snapshot", val("--snapshot").unwrap_or_default().into()),
         ("view", val("--view").unwrap_or_default().into()),
+        ("move", val("--move").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
     .write()
@@ -713,6 +714,31 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
     })
 }
 
+/// A part moved by hand on a routed board: it takes its tracks along. The tracks that went to it
+/// are taken up and its nets routed again around everything that stays. Refused, with the board
+/// as it was, when the part would lie on something.
+#[tauri::command]
+fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let j = Json::parse(&params)?;
+    with(&state, |s| {
+        let p = route_params(&s.board, &j);
+        let name = s.board.parts.get(index).map(|q| q.refdes.clone()).ok_or("no such part")?;
+        let rep = pcbcraft::rework::move_part(&mut s.board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
+        s.router = None;
+        let open: usize = rep.open.iter().map(|o| o.1).sum();
+        commit(s, "move", &format!("{name} moved"), Json::Null, vec![("seconds", (rep.ms as f64 / 1000.0).into())])?;
+        let mut v = view(s);
+        v.set(
+            "moved",
+            Json::obj(vec![("ref", name.as_str().into()), ("nets", rep.nets.len().into()), ("open", open.into()), ("seconds", (rep.ms as f64 / 1000.0).into())]),
+        );
+        Ok(v.write())
+    })
+}
+
 #[tauri::command]
 fn save_edits(note: String, state: State<App>) -> Result<String, String> {
     if state.busy.load(Ordering::SeqCst) {
@@ -785,6 +811,7 @@ pub fn run() {
             run_optimize,
             stop_run,
             edit_part,
+            move_part,
             save_edits,
             restore_point,
             open_in_kicad
