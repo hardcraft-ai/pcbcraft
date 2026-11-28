@@ -9,7 +9,9 @@
 //!
 //! Spacing is exact at the grid points: a cell is closed to a net when a track centred there would
 //! come too close to foreign copper. Distances carry a small margin for what can happen between
-//! two grid points, so the finished tracks pass an exact design rule check.
+//! two grid points, so the finished tracks pass an exact design rule check. A pad too small or
+//! too hemmed in for a grid point of its own is entered through a short stub from its middle to a
+//! grid point beside it; the stub is checked against the exact shapes, without the margin.
 
 use crate::board::*;
 use crate::geom::*;
@@ -163,13 +165,19 @@ pub struct IterStat {
 
 struct Term {
     center: Pt,
-    /// Where a track of the net may start or end: first the cells on the pad itself, then those
-    /// of the pad's escape (its stub and via), when it has one.
+    /// Where a track of the net may start or end: first the cells on the pad itself (for a small
+    /// pad the grid ends of its entry stubs), then those of the pad's escape (its stub and via),
+    /// when it has one.
     cells: Vec<u32>,
     pad_cells: usize,
     /// Index of the pad among the board's pads.
     pad: usize,
     fan: Option<Fan>,
+    /// The pad is too small for a grid point of its own: its cells lie next to it, and the stub
+    /// from the pad's middle to each of them is fixed copper.
+    entry: bool,
+    /// A through-hole pad of a plane net that stands in its plane.
+    on_plane: bool,
 }
 
 /// The escape of a pad on a dense part: a short stub straight out of the pad and a via, set
@@ -217,8 +225,8 @@ struct Size {
 
 enum Goal<'a> {
     Cells(&'a [u32]),
-    /// Any place where the net may drop a via.
-    Via,
+    /// Any place where the net may drop a via, or one of these cells.
+    Via(&'a [u32]),
 }
 
 pub struct Router {
@@ -256,6 +264,9 @@ pub struct Router {
     /// On the stub of an escape: 1 + the direction back towards the pad. A track that joins or
     /// leaves the stub pays for its turn as if it came along the stub from the pad.
     fdir: Vec<u8>,
+    /// At the grid end of an entry stub: the directions, one bit each, in which a track would
+    /// make an acute corner with the stub.
+    sharp: HashMap<u32, u8>,
     vblock: Vec<u32>,
     vgen: u32,
     /// Keep-out discs `[from class][against class]`: track or via of one class against the
@@ -279,6 +290,18 @@ pub struct Router {
     pub fans: usize,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
+    /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
+    /// allowed to yield.
+    pub walled: Vec<(usize, usize)>,
+    /// Small pads that are entered through a stub from their middle to a grid point next to them.
+    pub entries: usize,
+    /// Per plane layer: the net whose zone has the copper at each grid point (FREE: nobody's).
+    plane_owner: Vec<Vec<u16>>,
+    /// Plane nets without a zone, named by hand: their plane is taken to be everywhere.
+    plane_anywhere: Vec<u16>,
+    /// The net of each piece of plane copper, and the pieces a search is not to land on.
+    piece_net: Vec<u16>,
+    plane_skip: Vec<bool>,
     /// The hard maps as they were before the escapes, for taking unused escapes away.
     base: Option<HardMaps>,
     hole_to_hole: f64,
@@ -287,20 +310,31 @@ pub struct Router {
 /// Hard maps of every routing class: track centre lines, via centres.
 type HardMaps = (Vec<Vec<u16>>, Vec<Vec<u16>>);
 
-/// Make the escape of a pad fixed copper of its net in the maps of every routing class.
-fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], (nl, plane): (usize, usize), (k, owner, layer): (usize, u16, usize), (a, v): (Pt, Pt), hole_to_hole: f64) {
+/// Make a straight piece of track fixed copper of its net in the maps of every routing class.
+fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (k, owner, layer): (usize, u16, usize), (a, e): (Pt, Pt)) {
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
     let sz = sizes[k];
     let mut bb = Aabb::empty();
     bb.add(a);
-    bb.add(v);
+    bb.add(e);
+    for (k2, s2) in sizes.iter().enumerate() {
+        let c2 = sz.cl.max(s2.cl);
+        grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(sz.w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_v[k2], bb, m(sz.w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+    }
+}
+
+/// Make the escape of a pad fixed copper of its net in the maps of every routing class.
+fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], (nl, plane): (usize, usize), (k, owner, layer): (usize, u16, usize), (a, v): (Pt, Pt), hole_to_hole: f64) {
+    let g = grid.g;
+    let m = |d: f64| (d * d + g * g / 2.0).sqrt();
+    let sz = sizes[k];
+    stamp_track(grid, hard_t, hard_v, sizes, plane, (k, owner, layer), (a, v));
     let mut vb = Aabb::empty();
     vb.add(v);
     for (k2, s2) in sizes.iter().enumerate() {
         let c2 = sz.cl.max(s2.cl);
-        grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(sz.w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, v));
-        grid.stamp(&mut hard_v[k2], bb, m(sz.w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, v));
         for l in 0..nl {
             grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(sz.vd / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(v));
         }
@@ -309,6 +343,53 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     }
     // No second via of the same net on top of this one.
     grid.stamp(&mut hard_v[k], vb, m(sz.drill + hole_to_hole), ALL, |p| p.dist(v));
+}
+
+/// The keep-out between two things that both sit on grid points and move in grid steps: the
+/// offsets at which one may not be from the other. An offset is closed when it is nearer than
+/// `r`, or when a single step from it to another open offset would pass nearer than `r` on the
+/// way. Nothing else is: at exactly `r` two tracks run side by side. (The blanket margin used
+/// against pads, whose edges lie anywhere, would close one more cell all round, and cost a board
+/// whose track pitch is a whole number of cells a third of its room.)
+fn disc_exact(r: f64, g: f64, nx: usize) -> Vec<i64> {
+    let rc = r / g - 1e-7;
+    let n = rc.ceil() as i64 + 1;
+    let norm = |x: f64, y: f64| (x * x + y * y).sqrt();
+    let mut v = Vec::new();
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let (fx, fy) = (dx as f64, dy as f64);
+            let mut closed = norm(fx, fy) < rc;
+            for (mx, my) in MOVES {
+                if closed {
+                    break;
+                }
+                let (ux, uy) = (mx as f64, my as f64);
+                if norm(fx + ux, fy + uy) < rc {
+                    continue; // a step into the keep-out is not taken
+                }
+                let t = (-(fx * ux + fy * uy) / (ux * ux + uy * uy)).clamp(0.0, 1.0);
+                closed = norm(fx + t * ux, fy + t * uy) < rc;
+            }
+            if closed {
+                v.push(dy * nx as i64 + dx);
+            }
+        }
+    }
+    v
+}
+
+/// The grid directions, one bit each, that make an acute corner with a track leaving the same
+/// point towards `along`.
+fn acute_dirs(along: Pt) -> u8 {
+    let mut bits = 0;
+    for (d, mv) in MOVES.iter().enumerate() {
+        let step = Pt::new(mv.0 as f64, mv.1 as f64);
+        if along.len() > 1e-6 && step.dot(along) > 0.01 * step.len() * along.len() {
+            bits |= 1 << d;
+        }
+    }
+    bits
 }
 
 fn disc(r: f64, g: f64, nx: usize) -> Vec<i64> {
@@ -334,6 +415,37 @@ struct Grid {
 }
 
 impl Grid {
+    /// Mark the cells inside a polygon.
+    fn fill(&self, map: &mut [u16], poly: &[Pt], value: u16) {
+        let n = poly.len();
+        if n < 3 {
+            return;
+        }
+        let mut xs: Vec<f64> = Vec::new();
+        for iy in 0..self.ny {
+            let y = self.y0 + iy as f64 * self.g;
+            xs.clear();
+            for i in 0..n {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                if (a.y <= y) != (b.y <= y) {
+                    xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            for pair in 0..xs.len() / 2 {
+                let (from, to) = (xs[2 * pair], xs[2 * pair + 1]);
+                let i0 = (((from - self.x0) / self.g).ceil().max(0.0) as usize).min(self.nx);
+                let i1 = ((to - self.x0) / self.g).floor();
+                if i1 < 0.0 {
+                    continue;
+                }
+                for ix in i0..=(i1 as usize).min(self.nx - 1) {
+                    map[iy * self.nx + ix] = value;
+                }
+            }
+        }
+    }
+
     /// Mark the cells closer than `radius` to a shape. A cell reached by two different owners is
     /// closed to everyone.
     fn stamp<F: Fn(Pt) -> f64>(&self, map: &mut [u16], bb: Aabb, radius: f64, owner: u16, f: F) {
@@ -553,21 +665,96 @@ impl Router {
             }
         }
         let plane_mask = (0..nl).filter(|&l| roles[l] == LayerRole::Plane).fold(0u32, |m, l| m | (1 << l));
-        let mut nets = Vec::new();
+        // Whose copper each plane layer has at each grid point: the zones as drawn, the higher
+        // priority on top, nothing where pouring is forbidden. A via of a net meets its plane
+        // only where the plane is; a little inside the outline, so that the whole via lands on it.
+        // Zones of one net that overlap on a plane layer are one piece of copper; the maps hold
+        // the piece (its number plus one), since two pieces of a net are not connected by being
+        // of the same net.
+        let nz = b.zones.len().min(ALL as usize - 1);
+        let mut piece: Vec<usize> = (0..nz).collect();
+        for a in 0..nz {
+            for c in a + 1..nz {
+                let (za, zc) = (&b.zones[a], &b.zones[c]);
+                let inside = |x: &Zone, y: &Zone| x.polys.iter().flatten().any(|p| y.polys.iter().any(|poly| point_in_poly(*p, poly)));
+                if za.net == zc.net && za.layers & zc.layers & plane_mask != 0 && (inside(za, zc) || inside(zc, za)) {
+                    let (mut ra, mut rc) = (a, c);
+                    while piece[ra] != ra {
+                        ra = piece[ra];
+                    }
+                    while piece[rc] != rc {
+                        rc = piece[rc];
+                    }
+                    piece[ra.max(rc)] = ra.min(rc);
+                }
+            }
+        }
+        for z in 0..nz {
+            let mut r = z;
+            while piece[r] != r {
+                r = piece[r];
+            }
+            piece[z] = r;
+        }
+        let piece_net: Vec<u16> = (0..nz).map(|z| b.zones[z].net.min(ALL as usize) as u16).collect();
+        let mut plane_owner: Vec<Vec<u16>> = Vec::new();
+        for l in (0..nl).filter(|l| plane_mask & (1 << l) != 0) {
+            let mut own = vec![FREE; plane];
+            let mut order: Vec<usize> = (0..nz).filter(|&z| b.zones[z].layers & (1 << l) != 0 && b.zones[z].net < ALL as usize).collect();
+            order.sort_by(|&a, &c| b.zones[a].priority.cmp(&b.zones[c].priority).then(b.zones[c].area.total_cmp(&b.zones[a].area)));
+            for z in order {
+                for poly in &b.zones[z].polys {
+                    grid.fill(&mut own, poly, piece[z] as u16 + 1);
+                }
+            }
+            for ko in keepouts.iter().filter(|k| k.no_pour && k.layers & (1 << l) != 0) {
+                grid.fill(&mut own, &ko.poly, FREE);
+            }
+            let inset = ((sizes[0].vd / 2.0 + rules.clearance) / g).ceil() as usize;
+            let mut safe = vec![FREE; plane];
+            for iy in inset..ny.saturating_sub(inset) {
+                for ix in inset..nx.saturating_sub(inset) {
+                    let c = iy * nx + ix;
+                    let o = own[c];
+                    if o != FREE && own[c - inset] == o && own[c + inset] == o && own[c - inset * nx] == o && own[c + inset * nx] == o {
+                        safe[c] = o;
+                    }
+                }
+            }
+            plane_owner.push(safe);
+        }
+        // A net named a plane net by hand, without a zone, is taken at its word everywhere.
+        let plane_anywhere: Vec<u16> = params.plane_nets.iter().filter(|&&n| b.plane_layers(n) & plane_mask == 0).map(|&n| n as u16).collect();
+        let on_plane = |net: usize, p: Pt| -> bool {
+            if plane_anywhere.contains(&(net as u16)) {
+                return true;
+            }
+            let (ix, iy) = (((p.x - x0) / g).round(), ((p.y - y0) / g).round());
+            if ix < 0.0 || iy < 0.0 || ix as usize >= nx || iy as usize >= ny {
+                return false;
+            }
+            plane_owner.iter().any(|own| {
+                let o = own[iy as usize * nx + ix as usize];
+                o != FREE && piece_net[o as usize - 1] == net as u16
+            })
+        };
+        let no_point = |pi: usize, net: usize| {
+            let part = &b.parts[pads[pi].part];
+            format!("pad {}.{} ({}) has no free grid point: use a finer grid or a narrower track", part.refdes, part.pads[pads[pi].pad].name, b.net_name(net))
+        };
+        let mut nets: Vec<NetState> = Vec::new();
+        let mut no_cell: Vec<(usize, usize)> = Vec::new(); // (net state, term)
         for (net, list) in by_net.iter().enumerate() {
             if params.skip_nets.contains(&net) {
                 continue;
             }
-            let zone_layers = b.plane_layers(net) & plane_mask;
+            let zone_layers = b.zone_layers(net) & plane_mask;
             let is_plane = params.plane_nets.contains(&net) || (params.auto_planes && zone_layers != 0);
             let term_cells = |k: usize| -> Vec<(usize, Vec<u32>)> {
                 let w = sizes[k].w;
                 let mut out = Vec::new();
                 for &pi in list {
                     let ap = &pads[pi];
-                    if is_plane && (ap.kind == PadKind::Thru || ap.layers & zone_layers != 0) {
-                        continue; // the plane reaches a through-hole pad directly
-                    }
                     let sh = ap.shape;
                     let bbx = sh.aabb();
                     let mut cells = Vec::new();
@@ -621,23 +808,20 @@ impl Router {
                     tc = narrow;
                 }
             }
-            let mut terms = Vec::new();
+            let mut terms: Vec<Term> = Vec::new();
             for (pi, cells) in tc {
+                // The plane reaches a through-hole pad that stands in it: it needs no via.
                 let ap = &pads[pi];
-                if cells.is_empty() {
-                    let part = &b.parts[ap.part];
-                    warnings.push(format!(
-                        "pad {}.{} ({}) has no free grid point: use a finer grid or a narrower track",
-                        part.refdes,
-                        part.pads[ap.pad].name,
-                        b.net_name(net)
-                    ));
-                }
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None });
+                let stands = is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c);
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands });
             }
+            // Pads without a grid point. In a net that is routed they get one more chance below.
+            let bare = (0..terms.len()).filter(|&ti| terms[ti].cells.is_empty() && !terms[ti].on_plane);
             if (is_plane && terms.is_empty()) || (!is_plane && terms.len() < 2) {
+                warnings.extend(bare.map(|ti| no_point(terms[ti].pad, net)));
                 continue;
             }
+            no_cell.extend(bare.map(|ti| (nets.len(), ti)));
             let centers: Vec<Pt> = terms.iter().map(|t| t.center).collect();
             nets.push(NetState {
                 net,
@@ -650,6 +834,102 @@ impl Router {
                 claims_v: vec![Vec::new(); nk],
                 missing: 0,
             });
+        }
+
+        // Ways into small pads. A pad without a grid point of its own (narrower than the track
+        // needs, or its nearest point too close to a neighbour by the margin alone) is entered
+        // through a short stub from its middle to a grid point next to it. That point obeys the
+        // usual rule, so a track goes on from it as from any other. The stub runs between grid
+        // points, where the margin is of no use, and is checked against the exact shapes instead:
+        // other nets' pads, keep-outs, the board edge and the stubs made before it. From here on
+        // it is fixed copper of its net, like the pad. Of grid points next to each other only the
+        // nearest gets a stub, since the others are a step away from it. Points apart from each
+        // other are different ways out: each gets its stub, and the search takes its pick.
+        let reach = 1.5 * g;
+        let cell_pos = |c: usize| Pt::new(x0 + (c % nx) as f64 * g, y0 + (c / nx) as f64 * g);
+        let mut stubs: Vec<(usize, usize, usize, Pt, Pt)> = Vec::new(); // (net, class, layer, pad end, grid end)
+        let mut sharp: HashMap<u32, u8> = HashMap::new();
+        let mut entered: Vec<(usize, usize)> = Vec::new();
+        for (ni, ti) in no_cell {
+            let (net, k) = (nets[ni].net, nets[ni].k);
+            let sz = sizes[k];
+            let half = sz.w / 2.0;
+            let ap = &pads[nets[ni].terms[ti].pad];
+            let (sh, a) = (ap.shape, ap.shape.c);
+            let bbx = sh.aabb().grow(reach);
+            let ix0 = ((bbx.lo.x - x0) / g).floor().max(0.0) as usize;
+            let ix1 = (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1);
+            let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
+            let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
+            let mut found: Vec<u32> = Vec::new();
+            for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
+                let mut cand: Vec<(f64, usize)> = Vec::new(); // (length of the stub, grid point)
+                for iy in iy0..=iy1 {
+                    for ix in ix0..=ix1 {
+                        let c = iy * nx + ix;
+                        if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
+                            cand.push((cell_pos(c).dist(a), c));
+                        }
+                    }
+                }
+                cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+                let mut served: Vec<usize> = Vec::new();
+                for &(len, c) in &cand {
+                    if served.contains(&c) {
+                        continue;
+                    }
+                    let e = cell_pos(c);
+                    // A shape far from one end of the stub is far from all of it.
+                    let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
+                        let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.cl.max(size_of(o.net).cl) };
+                        o.shape.sdf(a) > len + half + cl || o.shape.dist_seg(a, e) - half >= cl - 1e-9
+                    });
+                    let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
+                        let n = ko.poly.len();
+                        !point_in_poly(a, &ko.poly) && !point_in_poly(e, &ko.poly) && (0..n).all(|i| dist_seg_seg(a, e, ko.poly[i], ko.poly[(i + 1) % n]) >= half)
+                    });
+                    let clear_of_edge = b.edges.iter().all(|&(p, q)| dist_seg_seg(a, e, p, q) - half >= rules.edge_clearance - 1e-9);
+                    let clear_of_stubs = stubs.iter().all(|&(n2, k2, l2, p, q)| n2 == net || l2 != l || dist_seg_seg(a, e, p, q) >= half + sizes[k2].w / 2.0 + pair(&sz, &sizes[k2]) - 1e-9);
+                    // The stub may not close a grid point where a track of another net ends on
+                    // its pad: such a point is a place to start from whatever the maps say.
+                    let spares_ends = nets.iter().filter(|o| o.net != net).all(|o| {
+                        let r = m(half + sizes[o.k].w / 2.0 + pair(&sz, &sizes[o.k]));
+                        o.terms.iter().all(|t| {
+                            pads[t.pad].shape.sdf(a) > len + r + reach + g || t.cells.iter().all(|&n| n as usize / plane != l || dist_pt_seg(cell_pos(n as usize % plane), a, e) >= r)
+                        })
+                    });
+                    if !(clear_of_pads && clear_of_keepouts && clear_of_edge && clear_of_stubs && spares_ends) {
+                        continue;
+                    }
+                    // Everything that hangs together with this point is served by its stub.
+                    let mut stack = vec![c];
+                    served.push(c);
+                    while let Some(s) = stack.pop() {
+                        for &(_, q) in &cand {
+                            let next = (q % nx).abs_diff(s % nx) <= 1 && (q / nx).abs_diff(s / nx) <= 1;
+                            if next && !served.contains(&q) {
+                                served.push(q);
+                                stack.push(q);
+                            }
+                        }
+                    }
+                    stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (k, net as u16, l), (a, e));
+                    stubs.push((net, k, l, a, e));
+                    found.push((l * plane + c) as u32);
+                    // A track that leaves the point back towards the pad would meet the stub at
+                    // an acute angle, and here no pad copper covers the corner.
+                    sharp.insert((l * plane + c) as u32, acute_dirs(a - e));
+                }
+            }
+            if found.is_empty() {
+                warnings.push(no_point(nets[ni].terms[ti].pad, net));
+                continue;
+            }
+            let term = &mut nets[ni].terms[ti];
+            term.pad_cells = found.len();
+            term.cells = found;
+            term.entry = true;
+            entered.push((ni, ti));
         }
 
         // Escapes for dense parts. Each pin goes straight out (or in, under the part) to a via;
@@ -717,6 +997,11 @@ impl Router {
                     rank = if n > 0 && (sides[n].0, sides[n].1) == (sides[n - 1].0, sides[n - 1].1) { rank + 1 } else { 0 };
                     let (sx, sy, _, i) = sides[n];
                     let Some(&(ni, ti)) = term_of.get(&i) else { continue };
+                    if nets[ni].terms[ti].entry {
+                        // Where pads are small and close enough to need an entry stub, a via in
+                        // front of one closes the way out of the next: the search finds the way.
+                        continue;
+                    }
                     let ap = &pads[i];
                     let net = nets[ni].net;
                     let k = nets[ni].k;
@@ -730,7 +1015,6 @@ impl Router {
                     }
                     let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
                     let on_pad: Vec<u32> = nets[ni].terms[ti].cells.iter().cloned().filter(|&c| c as usize / plane == layer).collect();
-                    let cell_pos = |c: usize| Pt::new(x0 + (c % nx) as f64 * g, y0 + (c / nx) as f64 * g);
                     let Some(&start) = on_pad.iter().min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else { continue };
                     // How far the pad reaches along the way out.
                     let ex = rot(Pt::new(1.0, 0.0), ap.shape.rot);
@@ -788,9 +1072,20 @@ impl Router {
                 }
             }
         }
+        // An escape set next to the grid point of an entry can leave it too little room for a
+        // track to go on from there in every direction. Such a point is given up.
+        for &(ni, ti) in &entered {
+            let (net, k) = (nets[ni].net, nets[ni].k);
+            let term = &mut nets[ni].terms[ti];
+            term.cells.retain(|&c| allowed(hard_t[k][c as usize], net));
+            term.pad_cells = term.cells.len();
+            if term.cells.is_empty() {
+                warnings.push(no_point(term.pad, net));
+            }
+        }
 
         let discs = |f: &dyn Fn(&Size, &Size) -> f64| -> Vec<Vec<Vec<i64>>> {
-            sizes.iter().map(|a| sizes.iter().map(|c| disc(m(f(a, c)), g, nx)).collect()).collect()
+            sizes.iter().map(|a| sizes.iter().map(|c| disc_exact(f(a, c), g, nx)).collect()).collect()
         };
         let disc_tt = discs(&|a, c| a.w / 2.0 + c.w / 2.0 + pair(a, c));
         let disc_tv = discs(&|a, c| a.w / 2.0 + c.vd / 2.0 + pair(a, c));
@@ -832,6 +1127,11 @@ impl Router {
             tgen: 0,
             tdir: vec![0; plane * nl],
             fdir,
+            sharp,
+            plane_owner,
+            plane_anywhere,
+            plane_skip: vec![false; piece_net.len()],
+            piece_net,
             vblock: vec![0; plane],
             vgen: 0,
             disc_tt,
@@ -851,6 +1151,8 @@ impl Router {
             warnings,
             fans,
             fans_used: fans,
+            walled: Vec::new(),
+            entries: entered.len(),
             base: if fans > 0 { Some(base) } else { None },
             hole_to_hole: rules.hole_to_hole,
         };
@@ -922,11 +1224,14 @@ impl Router {
     fn search(&mut self, net: u16, k: usize, sources: &[u32], goal: Goal, target: Pt, hard: bool, win: [i32; 4]) -> Result<Vec<u32>, usize> {
         self.sgen += 1;
         let sg = self.sgen;
-        let via_goal = matches!(goal, Goal::Via);
-        if let Goal::Cells(cells) = goal {
-            for &c in cells {
-                self.goal[c as usize] = sg;
-            }
+        let via_goal = matches!(goal, Goal::Via(_));
+        let (Goal::Cells(cells) | Goal::Via(cells)) = goal;
+        // Goals off the pads, where the angle of arrival shows: the grid end of an entry stub,
+        // or the net's own track.
+        let mut exposed = via_goal && !cells.is_empty();
+        for &c in cells {
+            self.goal[c as usize] = sg;
+            exposed |= !self.sharp.is_empty() && self.sharp.contains_key(&c);
         }
         let tx = ((target.x - self.x0) / self.g) as f32;
         let ty = ((target.y - self.y0) / self.g) as f32;
@@ -956,7 +1261,7 @@ impl Router {
             }
             self.closed[n] = sg;
             let pd = self.parent[n];
-            let done = if via_goal { pd >= 8 && pd != SRC } else { self.goal[n] == sg };
+            let done = self.goal[n] == sg || (via_goal && pd >= 8 && pd != SRC && self.on_plane(net, n % plane));
             if done {
                 return Ok(self.backtrack(n));
             }
@@ -966,6 +1271,8 @@ impl Router {
             let (ix, iy) = ((c % nx) as i32, (c / nx) as i32);
             let gn = self.gcost[n];
             let mc = self.mcost[l];
+            // Leaving the grid end of an entry stub: not back along the stub.
+            let ban = if pd == SRC && !self.sharp.is_empty() { self.sharp.get(&n32).copied().unwrap_or(0) } else { 0 };
             for d in 0..8usize {
                 let nn = (n as i64 + self.off[d]) as usize;
                 let hd = self.hard_t[k][nn];
@@ -998,6 +1305,17 @@ impl Router {
                 if self.fdir[nn] != 0 && self.goal[nn] == sg {
                     let diff = (d as i32 - (self.fdir[nn] as i32 - 1)).rem_euclid(8);
                     cost += self.turn[diff.min(8 - diff) as usize];
+                }
+                if ban & (1 << d) != 0 {
+                    cost += self.turn[3];
+                }
+                if exposed && self.goal[nn] == sg {
+                    // The new track leaves the goal the way it came.
+                    let back = (d + 4) % 8;
+                    let fork = (1u8 << ((back + 1) % 8)) | (1u8 << ((back + 7) % 8));
+                    if self.sharp.get(&(nn as u32)).is_some_and(|bits| bits & (1 << back) != 0) || (self.intree[nn] == self.tgen && self.tdir[nn] & fork != 0) {
+                        cost += self.turn[3];
+                    }
                 }
                 let ng = gn + cost;
                 if self.seen[nn] != sg || ng < self.gcost[nn] {
@@ -1050,6 +1368,54 @@ impl Router {
         }
     }
 
+    /// Take a path into the net's tree, with the directions in which it leaves each of its cells.
+    /// Does a via of the net at this grid point land on the net's plane?
+    fn on_plane(&self, net: u16, c: usize) -> bool {
+        self.plane_anywhere.contains(&net) || self.pieces_at(net, c).any(|p| !self.plane_skip[p])
+    }
+
+    /// The pieces of the net's plane copper that a via at this grid point lands on.
+    fn pieces_at(&self, net: u16, c: usize) -> impl Iterator<Item = usize> + '_ {
+        self.plane_owner.iter().map(move |own| own[c]).filter(move |&o| o != FREE && self.piece_net[o as usize - 1] == net).map(|o| o as usize - 1)
+    }
+
+    /// The escape via of a pad stands on its net's plane: the pad needs nothing more.
+    fn fan_on_plane(&self, net: u16, fan: &Fan) -> bool {
+        self.on_plane(net, *fan.stub.last().unwrap() as usize % self.plane)
+    }
+
+    /// Enter a path into a lump of its net's copper, with the grid points where its vias land on
+    /// plane copper.
+    fn add_to_lump(&self, net: u16, nodes: &[u32], lump: usize, lumps: &mut [(Vec<u32>, Vec<usize>)], lump_of: &mut HashMap<u32, usize>) {
+        for w in nodes.windows(2) {
+            let c = w[1] as usize % self.plane;
+            if w[0] as usize % self.plane == c && self.pieces_at(net, c).next().is_some() {
+                lumps[lump].1.push(c);
+            }
+        }
+        for &n in nodes {
+            lump_of.entry(n).or_insert(lump);
+        }
+        lumps[lump].0.extend(nodes);
+    }
+
+    fn grow_tree(&mut self, nodes: &[u32], tree: &mut Vec<u32>) {
+        for &n in nodes {
+            if self.intree[n as usize] != self.tgen {
+                self.intree[n as usize] = self.tgen;
+                self.tdir[n as usize] = 0;
+                tree.push(n);
+            }
+        }
+        for w in nodes.windows(2) {
+            let step = w[1] as i64 - w[0] as i64;
+            if let Some(d) = self.off.iter().position(|&o| o == step) {
+                self.tdir[w[0] as usize] |= 1 << d;
+                self.tdir[w[1] as usize] |= 1 << ((d + 4) % 8);
+            }
+        }
+    }
+
     /// Keep later vias of the same net a hole spacing away from the vias on this path.
     fn block_own_vias(&mut self, k: usize, nodes: &[u32]) {
         for w in nodes.windows(2) {
@@ -1071,29 +1437,115 @@ impl Router {
         let is_plane = self.nets[ni].plane;
         let full = [0, 0, self.nx as i32 - 1, self.ny as i32 - 1];
         let mut paths: Vec<Path>;
+        let mut bridges_open = 0;
         'restart: loop {
             paths = Vec::new();
             self.vgen += 1;
             self.tgen += 1;
             if is_plane {
+                // A pad of a plane net needs a via that lands on the plane, which is only where
+                // the net's zone is; a pad outside it runs a track there first. Or it joins copper
+                // of the net that has such a via already: the escapes that stand on the plane and
+                // the tracks laid so far. That is how an inner ball of a small package goes out
+                // through its neighbour, and how pads far from their plane share one way to it.
+                //
+                // The copper of the net is kept in lumps: what hangs together, and where it lands
+                // on the plane. Plane copper may come in pieces (zones of one net that do not
+                // touch); lumps that land on different pieces are not connected by that.
+                let (x0, y0, g, nx) = (self.x0, self.y0, self.g, self.nx);
+                let cell_at = |p: Pt| ((p.y - y0) / g).round().max(0.0) as usize * nx + ((p.x - x0) / g).round().max(0.0) as usize;
+                let mut joined: Vec<u32> = Vec::new();
+                let mut lump_of: HashMap<u32, usize> = HashMap::new();
+                let mut lumps: Vec<(Vec<u32>, Vec<usize>)> = Vec::new(); // (cells, grid points of landings)
+                bridges_open = 0;
+                for t in &terms {
+                    let (cells, landing) = match &t.fan {
+                        _ if t.on_plane => (t.cells.clone(), cell_at(t.center)),
+                        Some(fan) if self.fan_on_plane(net, fan) => (fan.stub.clone(), *fan.stub.last().unwrap() as usize % self.plane),
+                        _ => continue,
+                    };
+                    for &c in &cells {
+                        lump_of.insert(c, lumps.len());
+                    }
+                    joined.extend(&cells);
+                    lumps.push((cells, vec![landing]));
+                }
                 for t in 0..terms.len() {
-                    if terms[t].cells.is_empty() || terms[t].fan.is_some() {
-                        continue; // unreachable, or it has its via to the plane already
+                    if terms[t].cells.is_empty() || terms[t].on_plane || terms[t].fan.as_ref().is_some_and(|f| self.fan_on_plane(net, f)) {
+                        continue; // unreachable, or it stands on the plane or has its via to it already
                     }
                     let c = terms[t].center;
                     let win = self.window(&[c], 5.0);
-                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via, c, hard, win);
+                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, win);
                     if r.is_err() && win != full {
-                        r = self.search(net, k, &terms[t].cells, Goal::Via, c, hard, full);
+                        r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, full);
                     }
                     match r {
                         Ok(nodes) => {
                             self.block_own_vias(k, &nodes);
+                            self.grow_tree(&nodes, &mut joined);
+                            let lump = *lump_of.get(nodes.last().unwrap()).unwrap_or(&lumps.len());
+                            if lump == lumps.len() {
+                                lumps.push((Vec::new(), Vec::new()));
+                            }
+                            self.add_to_lump(net, &nodes, lump, &mut lumps, &mut lump_of);
                             paths.push(Path { nodes, from: Some(t), to: None });
                         }
                         Err(_) if !hard => terms[t].cells.clear(),
                         Err(_) => {}
                     }
+                }
+                // Pieces of plane copper that only this net's lumps can join: a track from what
+                // lands on one piece to a via on another.
+                let np = self.piece_net.len();
+                let mut group: Vec<usize> = (0..np).collect();
+                let root = |group: &[usize], mut p: usize| {
+                    while group[p] != p {
+                        p = group[p];
+                    }
+                    p
+                };
+                let landed = |r: &Router, lump: &(Vec<u32>, Vec<usize>)| -> Vec<usize> { lump.1.iter().flat_map(|&c| r.pieces_at(net, c)).collect() };
+                for lump in &lumps {
+                    let ps = landed(self, lump);
+                    for w in ps.windows(2) {
+                        let (a, c) = (root(&group, w[0]), root(&group, w[1]));
+                        group[a.max(c)] = a.min(c);
+                    }
+                }
+                loop {
+                    let mut roots: Vec<usize> = lumps.iter().flat_map(|l| landed(self, l)).map(|p| root(&group, p)).collect();
+                    roots.sort();
+                    roots.dedup();
+                    if roots.len() < 2 {
+                        break;
+                    }
+                    let home = roots[0];
+                    let mut sources: Vec<u32> = Vec::new();
+                    let mut home_lump = 0;
+                    for (li, lump) in lumps.iter().enumerate().rev() {
+                        if landed(self, lump).iter().any(|&p| root(&group, p) == home) {
+                            sources.extend(&lump.0);
+                            home_lump = li;
+                        }
+                    }
+                    for p in 0..np {
+                        self.plane_skip[p] = root(&group, p) == home;
+                    }
+                    let r = if sources.is_empty() { Err(0) } else { self.search(net, k, &sources, Goal::Via(&[]), terms[0].center, hard, full) };
+                    self.plane_skip.iter_mut().for_each(|s| *s = false);
+                    let Ok(nodes) = r else {
+                        bridges_open = roots.len() - 1;
+                        break;
+                    };
+                    self.block_own_vias(k, &nodes);
+                    self.grow_tree(&nodes, &mut joined);
+                    self.add_to_lump(net, &nodes, home_lump, &mut lumps, &mut lump_of);
+                    for p in landed(self, &lumps[home_lump]) {
+                        let (a, c) = (root(&group, p), root(&group, home));
+                        group[a.max(c)] = a.min(c);
+                    }
+                    paths.push(Path { nodes, from: None, to: None });
                 }
                 break;
             }
@@ -1115,20 +1567,7 @@ impl Router {
                 match r {
                     Ok(nodes) => {
                         let from = pad_of.get(&nodes[0]).copied();
-                        for &n in &nodes {
-                            if self.intree[n as usize] != self.tgen {
-                                self.intree[n as usize] = self.tgen;
-                                self.tdir[n as usize] = 0;
-                                tree.push(n);
-                            }
-                        }
-                        for w in nodes.windows(2) {
-                            let step = w[1] as i64 - w[0] as i64;
-                            if let Some(d) = self.off.iter().position(|&o| o == step) {
-                                self.tdir[w[0] as usize] |= 1 << d;
-                                self.tdir[w[1] as usize] |= 1 << ((d + 4) % 8);
-                            }
-                        }
+                        self.grow_tree(&nodes, &mut tree);
                         self.block_own_vias(k, &nodes);
                         self.add_term(&terms[t], t, &mut tree, &mut pad_of);
                         paths.push(Path { nodes, from, to: Some(t) });
@@ -1147,9 +1586,10 @@ impl Router {
             }
             break;
         }
+        let settled = terms.iter().filter(|t| is_plane && (t.on_plane || t.fan.as_ref().is_some_and(|f| self.fan_on_plane(net, f)))).count();
+        let reached = paths.iter().filter(|p| p.from.is_some()).count();
         let ns = &mut self.nets[ni];
-        let fanned = terms.iter().filter(|t| t.fan.is_some()).count();
-        ns.missing = if is_plane { terms.len() - fanned - paths.len() } else { terms.len().saturating_sub(1 + paths.len()) };
+        ns.missing = if is_plane { terms.len() - settled - reached + bridges_open } else { terms.len().saturating_sub(1 + paths.len()) };
         ns.terms = terms;
         ns.paths = paths;
     }
@@ -1300,6 +1740,30 @@ impl Router {
         (len, vias)
     }
 
+    /// One round only: every net takes its cheapest path, overlapping the others where it wants
+    /// to. What it leaves tells how hard the board is before any real work is spent on it: the
+    /// overlaps are the crowding, and a link missing here is missing for good, because not even
+    /// crossing other nets gets it through.
+    pub fn sample(&mut self) -> IterStat {
+        let t0 = Instant::now();
+        self.set_costs(self.p.dir_penalty, self.p.via_cost);
+        self.hist_w = 1.0;
+        self.pres = self.p.pres_start as f32;
+        let mut order: Vec<usize> = (0..self.nets.len()).collect();
+        order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+        for &ni in &order {
+            self.route_net(ni, false);
+            self.stamp(ni);
+        }
+        let (mut cells, mut nets) = (0, 0);
+        for ni in 0..self.nets.len() {
+            let c = self.conflicts(ni, false);
+            cells += c;
+            nets += (c > 0) as usize;
+        }
+        self.stat("sample", 1, order.len(), nets, cells, t0)
+    }
+
     /// Stage one: negotiate until no two nets overlap, then settle what is left by force.
     /// The callback sees every round and may stop the run by returning false.
     pub fn negotiate(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
@@ -1344,12 +1808,104 @@ impl Router {
         }
         self.legalize(cb);
         self.release_fans(cb);
+        self.rescue(cb);
+    }
+
+    /// Make room for the nets that are still open. An open net is routed once more with the
+    /// other nets merely in its way, not blocking it; the nets it then crosses are taken out and
+    /// put back around it. The exchange is kept when fewer connections are open after it than
+    /// before, and undone otherwise. A net that stays open even with every other net allowed to
+    /// yield is held up by fixed copper, and is reported as such.
+    fn rescue(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
+        let t0 = Instant::now();
+        let (pres, hist_w) = (self.pres, self.hist_w);
+        self.hist_w = 0.0;
+        let mut won = 0;
+        let mut tried = 0;
+        for _round in 0..3 {
+            let mut open: Vec<usize> = (0..self.nets.len()).filter(|&ni| self.nets[ni].missing > 0).collect();
+            open.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+            let mut progress = false;
+            for &ni in &open {
+                tried += 1;
+                // A few ways of asking: how dear crossing another net is decides which nets are
+                // crossed, and the order in which they come back decides who gets the room.
+                let mut gained = false;
+                for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
+                    let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing);
+                    self.ripup(ni);
+                    self.pres = cross;
+                    self.route_net(ni, false);
+                    self.stamp(ni);
+                    if attempt == 0 {
+                        let walled = self.nets[ni].missing;
+                        let name = self.nets[ni].net;
+                        self.walled.retain(|w| w.0 != name);
+                        if walled > 0 {
+                            self.walled.push((name, walled));
+                        }
+                    }
+                    let blockers: Vec<usize> = (0..self.nets.len()).filter(|&nj| nj != ni && self.conflicts(nj, false) > 0).collect();
+                    let theirs: Vec<(Vec<Path>, usize)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing)).collect();
+                    let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
+                    let mut after = self.nets[ni].missing;
+                    let through = after < mine.1;
+                    if through {
+                        for &nj in &blockers {
+                            self.ripup(nj);
+                        }
+                        let mut order = blockers.clone();
+                        order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+                        if long_first {
+                            order.reverse();
+                        }
+                        for &nj in &order {
+                            self.route_net(nj, true);
+                            self.stamp(nj);
+                            after += self.nets[nj].missing;
+                        }
+                    }
+                    if after < before {
+                        gained = true;
+                        break;
+                    }
+                    // No gain: everything back as it was.
+                    self.ripup(ni);
+                    self.nets[ni].paths = mine.0;
+                    self.nets[ni].missing = mine.1;
+                    self.stamp(ni);
+                    for (&nj, (paths, missing)) in blockers.iter().zip(theirs) {
+                        self.ripup(nj);
+                        self.nets[nj].paths = paths;
+                        self.nets[nj].missing = missing;
+                        self.stamp(nj);
+                    }
+                    if !through {
+                        break; // fixed copper: asking differently changes nothing
+                    }
+                }
+                if gained {
+                    won += 1;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        self.pres = pres;
+        self.hist_w = hist_w;
+        if tried > 0 {
+            let st = self.stat("rescue", 1, won, 0, 0, t0);
+            self.stats.push(st.clone());
+            cb(self, &st);
+        }
     }
 
     /// How far the escape of a pad is in use: the via, and the stub up to this cell.
     fn fan_use(&self, ns: &NetState, fan: &Fan, used: &std::collections::HashSet<u32>) -> (bool, usize) {
         let via_cell = *fan.stub.last().unwrap() as usize % self.plane;
-        let via = ns.plane || (0..self.nl).any(|l| l != fan.layer && used.contains(&((l * self.plane + via_cell) as u32)));
+        let via = (ns.plane && self.fan_on_plane(ns.net as u16, fan)) || (0..self.nl).any(|l| l != fan.layer && used.contains(&((l * self.plane + via_cell) as u32)));
         let upto = if via { fan.stub.len() - 1 } else { (0..fan.stub.len()).rev().find(|&i| used.contains(&fan.stub[i])).unwrap_or(0) };
         (via, upto)
     }
@@ -1485,6 +2041,7 @@ impl Router {
                 break;
             }
         }
+        self.rescue(cb);
     }
 
     fn pos(&self, node: u32) -> (usize, Pt) {
@@ -1502,6 +2059,9 @@ impl Router {
             // Escapes: the stub as far as it is used, the via when a track leaves from it on
             // another layer (always for a plane net, whose via is the connection).
             let used: std::collections::HashSet<u32> = ns.paths.iter().flat_map(|p| p.nodes.iter().cloned()).collect();
+            // Entry stubs drawn so far. Off the pad a stub drawn twice would show: no pad copper
+            // covers it.
+            let mut drawn: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
             for term in &ns.terms {
                 let Some(fan) = &term.fan else { continue };
                 let (via_used, upto) = self.fan_use(ns, fan, &used);
@@ -1526,7 +2086,7 @@ impl Router {
                         // A track that ends on the pad itself is led to the pad's middle; one that
                         // ends on the pad's escape is connected already.
                         let term = &ns.terms[t];
-                        if !term.cells[..term.pad_cells].contains(&node) {
+                        if !term.cells[..term.pad_cells].contains(&node) || (term.entry && !drawn.insert((t, node))) {
                             return;
                         }
                         let (l, p) = self.pos(node);

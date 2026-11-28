@@ -154,12 +154,11 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 if let Some(k) = layer_name(node).and_then(layer_of) {
                     layers |= 1 << k;
                 }
-                if net != NO_NET && layers != 0 {
-                    let area = zone_polys(node)
-                        .iter()
-                        .map(|p| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0)
-                        .fold(0.0, f64::max);
-                    board.zones.push(Zone { net, layers, area });
+                // A teardrop belongs to the track it was made for, and goes with it.
+                if net != NO_NET && layers != 0 && !is_teardrop(node) {
+                    let polys = zone_polys(node);
+                    let area = polys.iter().map(|p| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0).fold(0.0, f64::max);
+                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64 });
                 }
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
@@ -231,6 +230,10 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
     }
 }
 
+fn is_teardrop(zone: &Sx) -> bool {
+    zone.child("attr").is_some_and(|a| a.child("teardrop").is_some())
+}
+
 /// Outlines of a zone, as the file gives them.
 fn zone_polys(zone: &Sx) -> Vec<Vec<Pt>> {
     zone.children("polygon")
@@ -243,14 +246,14 @@ fn zone_polys(zone: &Sx) -> Vec<Vec<Pt>> {
 fn keepouts_of(zone: &Sx, layers: u32, frame: impl Fn(Pt) -> Pt) -> Vec<Keepout> {
     let Some(k) = zone.child("keepout") else { return Vec::new() };
     let not = |what: &str| k.child(what).and_then(|c| c.text(1)) == Some("not_allowed");
-    let (no_tracks, no_vias) = (not("tracks"), not("vias"));
-    if layers == 0 || !(no_tracks || no_vias) {
+    let (no_tracks, no_vias, no_pour) = (not("tracks"), not("vias"), not("copperpour"));
+    if layers == 0 || !(no_tracks || no_vias || no_pour) {
         return Vec::new();
     }
     zone_polys(zone)
         .into_iter()
         .filter(|p| p.len() >= 3)
-        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias })
+        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias, no_pour })
         .collect()
 }
 
@@ -633,8 +636,8 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         }
     }
 
-    // Old routing and stale fills go; new routing is appended.
-    items.retain(|n| !matches!(n.head(), "segment" | "via" | "arc"));
+    // Old routing, its teardrops and stale fills go; new routing is appended.
+    items.retain(|n| !matches!(n.head(), "segment" | "via" | "arc") && !(n.head() == "zone" && is_teardrop(n)));
     for n in items.iter_mut() {
         if n.head() == "zone" {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));

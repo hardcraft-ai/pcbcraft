@@ -80,6 +80,11 @@ pcbcraft: automatic placement and routing for KiCad boards
       --jobs J             branches run side by side here (default: all cores but two)
       --share REMOTE       put the branches in a queue at a git remote (a name such as origin, a URL
                            or a path) so that other machines can take some: see worker
+      --effort NAME        look, normal, thorough or relentless: the branches and generations that
+                           `pcbcraft probe` lists for that name. --hurry uses every core.
+  pcbcraft probe  BOARD [--hurry] [--json] a quick look before work is spent: one round of routing, an
+                                           estimate of how hard the board is and why, how long a run takes
+                                           here, and what each amount of effort would run and cost in time
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
@@ -179,6 +184,7 @@ fn main() -> ExitCode {
         "parts" => parts_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "explore" => explore_cmd(&argv[1..]),
+        "probe" => probe_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -406,7 +412,13 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
     }
     for (n, k) in r.failed() {
-        println!("  failed     {} ({} link(s))", b.net_name(n), k);
+        let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
+        let why = match walled {
+            0 => "other nets are in the way",
+            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
+            _ => "partly fixed copper, partly other nets in the way",
+        };
+        println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
     }
     kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
@@ -458,18 +470,24 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry"])?;
     let path = a.board()?;
     let board_src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     let (b, _) = kicad::load(&path)?;
     let rp = route_params(&b, &a)?;
     let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
-    let count = a.num("branches")?.map(|v| v as usize).unwrap_or(8).max(1);
-    let generations = a.num("generations")?.map(|v| v as usize).unwrap_or(1).max(1);
+    let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let threads = a.num("jobs")?.map(|v| v as usize).unwrap_or(if a.has("hurry") { all } else { explore::default_threads() });
+    // An amount of effort by name sets the branches and generations; either can still be given.
+    let ordered = match a.get("effort") {
+        None => None,
+        Some(name) => Some(pcbcraft::probe::level(name, threads.max(1)).ok_or_else(|| format!("--effort: look, normal, thorough or relentless, not '{name}'"))?),
+    };
+    let count = a.num("branches")?.map(|v| v as usize).or(ordered.map(|o| o.0)).unwrap_or(8).max(1);
+    let generations = a.num("generations")?.map(|v| v as usize).or(ordered.map(|o| o.1)).unwrap_or(1).max(1);
     let keep = a.num("keep")?.map(|v| v as usize).unwrap_or(3).max(1);
     let seed = a.num("seed")?.unwrap_or(0.0) as u64;
-    let threads = a.num("jobs")?.map(|v| v as usize).unwrap_or_else(explore::default_threads);
     let stale = a.num("stale")?.unwrap_or(900.0) as u64;
     print_info(&b);
     println!(
@@ -662,6 +680,76 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let done = kept.iter().filter(|r| finished(&r.metrics)).count();
     println!("explore    {done} of the {} boards kept have nothing left to settle", kept.len());
     Ok(kept.first().is_some_and(|r| metric(&r.metrics, "clearance") + metric(&r.metrics, "edge") + metric(&r.metrics, "keepout") == 0.0))
+}
+
+fn clock(seconds: f64) -> String {
+    match seconds {
+        s if s < 90.0 => format!("{s:.0} s"),
+        s if s < 5400.0 => format!("{:.0} min", s / 60.0),
+        s => format!("{:.1} h", s / 3600.0),
+    }
+}
+
+fn probe_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["no-planes", "json", "hurry"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let p = route_params(&b, &a)?;
+    let pr = pcbcraft::probe::probe(&b, &p);
+    let hurry = a.has("hurry");
+    let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let cores = a.num("jobs")?.map(|v| v as usize).unwrap_or(if hurry { all } else { explore::default_threads() });
+    let levels = pcbcraft::probe::levels(pr.run_s, cores, hurry);
+    if a.has("json") {
+        let mut j = pr.to_json();
+        j.set("cores", cores.into());
+        j.set("hurry", hurry.into());
+        j.set(
+            "levels",
+            Json::Arr(
+                levels
+                    .iter()
+                    .map(|l| {
+                        Json::obj(vec![
+                            ("name", l.name.into()),
+                            ("what", l.what.into()),
+                            ("branches", l.branches.into()),
+                            ("generations", l.generations.into()),
+                            ("agents", l.agents.into()),
+                            ("seconds", l.seconds.round().into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    print_info(&b);
+    println!("probe      {} links, {} of {} layers for signals, wiring at best {:.0} mm", pr.links, pr.signal_layers, pr.layers, pr.wiring_mm);
+    println!(
+        "           demand {:.1} %, crowding {:.1} cells per net, walled links {}, finest pitch {:.2} mm ({} fine parts)",
+        pr.demand * 100.0,
+        pr.crowding,
+        pr.walled,
+        pr.finest_pitch,
+        pr.fine_parts
+    );
+    println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    println!("difficulty {} ({:.2}): an estimate from one round, not a promise", pr.grade(), pr.difficulty);
+    for r in &pr.reasons {
+        println!("  because  {r}");
+    }
+    println!("effort     what you can order, on {cores} cores of this machine{}:", if hurry { ", in a hurry" } else { "" });
+    let name = path.display();
+    for l in &levels {
+        let cmd = if l.branches == 1 { format!("pcbcraft route {name}") } else { format!("pcbcraft explore {name} --effort {}{}", l.name, if hurry { " --hurry" } else { "" }) };
+        println!("  {:<10} about {:>7}  {:>3} branches x {} generation(s), {} assistant(s) on what stays open: {}", l.name, clock(l.seconds), l.branches, l.generations, l.agents, l.what);
+        println!("             {cmd}");
+    }
+    println!("           add --place to vary the placement too (each branch then also places: longer). Every other");
+    println!("           machine running `pcbcraft worker` on a shared queue (--share) shortens the wait.");
+    Ok(true)
 }
 
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {
