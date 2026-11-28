@@ -29,6 +29,9 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 - **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.
 - **"routed at the default width"**: a wide net class did not fit a small pad. Tell the user; narrowing a track at the
   pad is not there yet.
+- **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
+  before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
+  turns it off; compare the open connections of both.
 - **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
   brings one back. Try a few seeds (`place --seed N`) and keep the best.

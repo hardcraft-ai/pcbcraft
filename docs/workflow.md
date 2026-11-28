@@ -62,6 +62,14 @@ is routed on it, and a net whose zone covers at least half of the board there on
 file, but their nets are routed as tracks: a local zone only fits the placement it was drawn for.
 `--layers h,plane,plane,v` sets the roles by hand.
 
+Dense parts get their escapes first. A part with at least eight surface pads at a pitch of 0.8 mm or less
+(`--fanout-pitch`, 0 turns it off) gets a short stub and a via next to each pin before any net is routed: straight
+out of the pad, or inwards under the part when the outside is taken, neighbours in turn near and far. A via is set
+only where it leaves the way out of every other pin free; a pin that cannot have one that way is routed like any
+other pad. The router then starts from the pad, the stub or the via, whichever suits. An escape no track came to use
+gives its room back after the first routing, and is not written to the board. On a plane net the escape is the
+connection to the plane.
+
 ## 7. Routing, stage two
 
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new

@@ -60,6 +60,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --width MM --clearance MM --via DIA/DRILL   override the design rules
       --max-iter N         negotiation rounds, default 40
       --via-cost MM --dir-penalty X --turn-cost MM
+      --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
+                           routing, neighbours in turn near and far (default 0.8, 0 = off)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --svg FILE           picture of the result
 
@@ -317,6 +319,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("passes")? {
         p.optimize_passes = v as usize;
     }
+    if let Some(v) = a.num("fanout-pitch")? {
+        p.fanout_pitch = v;
+    }
     if let Some(v) = a.get("layers") {
         p.roles = v.split(',').map(|s| LayerRole::parse(s).ok_or_else(|| format!("--layers: unknown role '{s}'"))).collect::<Result<_, _>>()?;
         if p.roles.len() != b.layers.len() {
@@ -353,6 +358,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         }
         true
     });
+    if r.fans > 0 {
+        println!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used);
+    }
     let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
     println!(
         "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
@@ -385,6 +393,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         let mut m = project::characterize(&b, &rep);
         m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
         m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
+        m.set("escapes", r.fans_used.into());
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
@@ -513,6 +522,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("turn_cost", p.turn_cost.into()),
         ("dir_penalty", p.dir_penalty.into()),
         ("passes", p.optimize_passes.into()),
+        ("fanout_pitch", p.fanout_pitch.into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
     ])
 }

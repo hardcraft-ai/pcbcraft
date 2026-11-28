@@ -285,6 +285,7 @@ function routeParams(passes) {
     via_cost: +$('r_via').value,
     dir_penalty: +$('r_dir').value,
     patience: +$('r_patience').value,
+    fanout_pitch: +$('r_fanout').value,
     planes: $('r_planes').checked,
     layers: [...$('r_layers').querySelectorAll('select')].map((s) => s.value),
     passes,

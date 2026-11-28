@@ -129,6 +129,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Via cost mm <input id="r_via" type="number" step="0.5" min="0" value="2"></label>
     <label>Rounds at most <input id="r_iter" type="number" step="1" min="1" value="40"></label>
     <label>Patience <input id="r_patience" type="number" step="1" min="1" value="6"></label>
+    <label title="Parts with pads closer together than this get a via next to every pin before routing, set so that no via stands in the way of the pin beside it. 0 turns it off.">Escape vias, pitch up to <input id="r_fanout" type="number" step="0.05" min="0" value="0.8"> mm</label>
     <label class="check"><input id="r_planes" type="checkbox" checked><span>plane nets only get vias</span></label>
     <div class="row"><button id="route" class="go" disabled>Route</button></div>
   </div></section>
