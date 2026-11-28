@@ -7,6 +7,47 @@ import { layerColor } from './view.js';
 const rad = (d) => (d * Math.PI) / 180;
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
 
+// The board outline as closed rings, chained from its segments end to end; cut-outs come out as
+// rings of their own. Null when the segments do not close.
+function outlinePath(edges) {
+  const key = (x, y) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
+  const at = new Map();
+  edges.forEach((e, i) => {
+    for (const k of [key(e[0], e[1]), key(e[2], e[3])]) {
+      if (!at.has(k)) at.set(k, []);
+      at.get(k).push(i);
+    }
+  });
+  const used = new Array(edges.length).fill(false);
+  const path = new Path2D();
+  let rings = 0;
+  for (let start = 0; start < edges.length; start++) {
+    if (used[start]) continue;
+    used[start] = true;
+    const first = key(edges[start][0], edges[start][1]);
+    const pts = [[edges[start][0], edges[start][1]]];
+    let [x, y] = [edges[start][2], edges[start][3]];
+    let closed = false;
+    for (let guard = 0; guard <= edges.length; guard++) {
+      pts.push([x, y]);
+      if (key(x, y) === first) {
+        closed = true;
+        break;
+      }
+      const next = (at.get(key(x, y)) || []).find((i) => !used[i]);
+      if (next === undefined) break;
+      used[next] = true;
+      const e = edges[next];
+      [x, y] = key(e[0], e[1]) === key(x, y) ? [e[2], e[3]] : [e[0], e[1]];
+    }
+    if (!closed || pts.length < 4) continue;
+    pts.forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1])));
+    path.closePath();
+    rings++;
+  }
+  return rings ? path : null;
+}
+
 export class LayerPanels {
   constructor(root) {
     this.root = root;
@@ -25,6 +66,7 @@ export class LayerPanels {
   setScene(data) {
     this.data = data;
     this.open = null;
+    this.board = outlinePath(data.edges || []);
     const wanted = data.layers.length + 2;
     if (this.panels.length !== wanted) {
       this.root.innerHTML = '';
@@ -323,6 +365,7 @@ export class LayerPanels {
     const l = p.layer;
     const color = hex(layerColor(l, n));
     const bit = 1 << l;
+    this.pours(g, l);
     // Part outlines on the outer layers, pads wherever they have copper.
     for (let i = 0; i < data.parts.length; i++) {
       const part = data.parts[i];
@@ -375,7 +418,99 @@ export class LayerPanels {
       g.fill();
     }
     const role = (this.roles || data.roles || [])[l];
-    p.label.innerHTML = `<b style="color:${color}">${p.name}</b>${role ? ` · ${role}` : ''} · ${length.toFixed(0)} mm`;
+    // Which nets have copper poured on this layer: on a plane layer, what the plane is bound to.
+    const poured = [...new Set((data.pours || []).filter((z) => z.layers.includes(l)).map((z) => z.name))];
+    const bound = poured.length ? ` · <b>${poured.slice(0, 4).join(', ')}</b>${poured.length > 4 ? ' …' : ''}` : '';
+    p.label.innerHTML = `<b style="color:${color}">${p.name}</b>${role ? ` · ${role}` : ''}${bound} · ${length.toFixed(0)} mm`;
+  }
+
+  // The poured copper of a layer, as it will be once the zones are filled: each zone's outline,
+  // less a clearance around everything of another net. A sketch for the eye; the fill that is
+  // manufactured is KiCad's.
+  pours(g, l) {
+    const data = this.data;
+    const zones = (data.pours || []).filter((z) => z.layers.includes(l)).sort((a, b) => a.priority - b.priority);
+    if (!zones.length) return;
+    const c = data.rules?.clearance ?? 0.2;
+    const bit = 1 << l;
+    const w = g.canvas.width;
+    const h = g.canvas.height;
+    if (!this.scratch) this.scratch = document.createElement('canvas');
+    const off = this.scratch;
+    if (off.width !== w || off.height !== h) {
+      off.width = w;
+      off.height = h;
+    }
+    const o = off.getContext('2d');
+    const ring = (poly) => {
+      o.beginPath();
+      poly.forEach((q, i) => (i ? o.lineTo(q[0], q[1]) : o.moveTo(q[0], q[1])));
+      o.closePath();
+    };
+    zones.forEach((z, zi) => {
+      o.setTransform(1, 0, 0, 1, 0, 0);
+      o.clearRect(0, 0, w, h);
+      o.setTransform(g.getTransform());
+      o.globalCompositeOperation = 'source-over';
+      o.fillStyle = hex(layerColor(l, data.layers.length));
+      // Copper ends where the board does.
+      o.save();
+      if (this.board) o.clip(this.board, 'evenodd');
+      for (const poly of z.polys) {
+        ring(poly);
+        o.fill();
+      }
+      o.restore();
+      // Everything of another net keeps its distance from the pour.
+      o.globalCompositeOperation = 'destination-out';
+      o.fillStyle = '#000';
+      o.strokeStyle = '#000';
+      o.lineCap = 'round';
+      for (const t of data.tracks) {
+        if (t[5] !== l || t[6] === z.net) continue;
+        o.lineWidth = t[4] + 2 * c;
+        o.beginPath();
+        o.moveTo(t[0], t[1]);
+        o.lineTo(t[2], t[3]);
+        o.stroke();
+      }
+      for (const v of data.vias) {
+        if (v[4] === z.net) continue;
+        o.beginPath();
+        o.arc(v[0], v[1], v[2] / 2 + c, 0, Math.PI * 2);
+        o.fill();
+      }
+      for (const part of data.parts) {
+        for (const d of part.pads) {
+          const [px, py, hx, hy, r, prot, mask, kind, net, drill] = d;
+          const through = kind === 1 || kind === 2;
+          if (net === z.net || !(through || mask & bit)) continue;
+          const q = this.abs(part, px, py);
+          o.save();
+          o.translate(q[0], q[1]);
+          o.rotate(-rad(part.rot + prot));
+          o.beginPath();
+          if (kind === 2) o.arc(0, 0, drill / 2 + c, 0, Math.PI * 2);
+          else o.roundRect(-hx - c, -hy - c, 2 * (hx + c), 2 * (hy + c), Math.min(r, hx, hy) + c);
+          o.fill();
+          o.restore();
+        }
+      }
+      // A zone of higher priority takes the ground from this one.
+      for (const above of zones.slice(zi + 1)) {
+        if (above.net === z.net) continue;
+        for (const poly of above.polys) {
+          ring(poly);
+          o.fill();
+        }
+      }
+      o.globalCompositeOperation = 'source-over';
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalAlpha = 0.3;
+      g.drawImage(off, 0, 0);
+      g.restore();
+    });
   }
 
   // Board coordinates under the pointer, in the placement panel.

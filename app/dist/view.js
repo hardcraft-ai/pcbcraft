@@ -374,7 +374,11 @@ export class BoardView {
       };
       const lockFrame = border(0xe0b040, 0.12, 0.09);
       const pickFrame = border(0x35b8ff, 0.34, 0.1);
-      const lookB = bodyLook(part, w, d);
+      // A footprint as large as the board (an edge connector drawn with the outline) is the
+      // board itself: it gets no box, and is no glass either.
+      const bb = data.bbox || [0, 0, 0, 0];
+      part.huge = w * d > 0.5 * (bb[2] - bb[0]) * (bb[3] - bb[1]);
+      const lookB = part.huge ? null : bodyLook(part, w, d);
       let body = null;
       if (lookB && w > 0.3 && d > 0.3) {
         const inset = Math.min(0.25, w * 0.15, d * 0.15);
@@ -407,10 +411,10 @@ export class BoardView {
       g.add(hit);
       this.partGroup.add(g);
       // Reference, part number and the pin 1 mark on top of the part.
-      const label = this.makeLabel(part, bx0, by0, bx1, by1);
+      const label = part.huge ? null : this.makeLabel(part, bx0, by0, bx1, by1);
       if (label) {
         // The name of a glass part is written faintly, so that the names under it can be read.
-        if (part.holds >= HOLDS) label.material.opacity = 0.45;
+        if (part.holds >= HOLDS && !part.huge) label.material.opacity = 0.45;
         // A holder at the part's middle carries the text and the pin 1 dot; the dot does not turn with the text.
         const holder = new THREE.Group();
         holder.position.set((bx0 + bx1) / 2, yFace + (lookB ? lookB.h + 0.09 : 0.12), (by0 + by1) / 2);
@@ -550,7 +554,7 @@ export class BoardView {
         o.receiveShadow = true;
       }
     });
-    if (item.part.holds >= HOLDS) {
+    if (item.part.holds >= HOLDS && !item.part.huge) {
       // A library model of a part that holds others turns to glass like its box would.
       seat.traverse((o) => {
         if (!o.isMesh) return;
@@ -802,8 +806,9 @@ export class BoardView {
           const it = this.parts[m.k];
           it.part.x = it.group.position.x;
           it.part.y = it.group.position.z;
-          this.onMove(m.k);
         }
+        // All of them at once: one part moved alone is handled differently from several.
+        this.onMove(drag.moving.map((m) => m.k));
       }
       return;
     }
@@ -816,13 +821,15 @@ export class BoardView {
   }
 
   rotateSelected() {
+    const turned = [];
     for (const k of this.selection) {
       const it = this.parts[k];
       if (!it || it.part.locked) continue;
       it.part.rot = (it.part.rot + 90) % 360;
       it.group.rotation.y = rad(it.part.rot);
       this.orientLabel(it);
-      this.onMove(k);
+      turned.push(k);
     }
+    if (turned.length) this.onMove(turned);
   }
 }

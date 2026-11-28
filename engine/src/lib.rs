@@ -21,6 +21,7 @@ pub mod parts;
 pub mod place;
 pub mod planes;
 pub mod probe;
+pub mod rework;
 pub mod project;
 pub mod rng;
 pub mod route;

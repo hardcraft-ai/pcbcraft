@@ -117,6 +117,12 @@ pub struct RouteParams {
     pub auto_planes: bool,
     /// Nets left alone.
     pub skip_nets: Vec<usize>,
+    /// Keep the tracks and vias the board has: they stay where they are, as fixed copper, and only
+    /// the nets in `only_nets` are routed. For a plane net among them, a pad that still has copper
+    /// of its net on it is taken as connected. This is how a moved part gets its tracks back
+    /// without the rest of the board being touched.
+    pub keep: bool,
+    pub only_nets: Vec<usize>,
     /// Parts whose pads lie closer together than this (mm, centre to centre) get an escape via
     /// for every pin before routing. 0 turns it off.
     pub fanout_pitch: f64,
@@ -142,6 +148,8 @@ impl Default for RouteParams {
             plane_nets: Vec::new(),
             auto_planes: true,
             skip_nets: Vec::new(),
+            keep: false,
+            only_nets: Vec::new(),
             fanout_pitch: 0.8,
             optimize_passes: 3,
             opt_dir_penalty: 0.1,
@@ -176,7 +184,8 @@ struct Term {
     /// The pad is too small for a grid point of its own: its cells lie next to it, and the stub
     /// from the pad's middle to each of them is fixed copper.
     entry: bool,
-    /// A through-hole pad of a plane net that stands in its plane.
+    /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
+    /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
 }
 
@@ -322,6 +331,38 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
         let c2 = sz.cl.max(s2.cl);
         grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(sz.w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         grid.stamp(&mut hard_v[k2], bb, m(sz.w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+    }
+}
+
+/// Copper kept from an earlier routing: a track of its own width, fixed in the maps of every class.
+fn stamp_kept_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, cl, w, layer): (u16, f64, f64, usize), (a, e): (Pt, Pt)) {
+    let g = grid.g;
+    let m = |d: f64| (d * d + g * g / 2.0).sqrt();
+    let mut bb = Aabb::empty();
+    bb.add(a);
+    bb.add(e);
+    for (k2, s2) in sizes.iter().enumerate() {
+        let c2 = cl.max(s2.cl);
+        grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_v[k2], bb, m(w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+    }
+}
+
+/// The same for a kept via: copper on every layer, and a hole to keep other holes away from.
+fn stamp_kept_via(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], (nl, plane): (usize, usize), (owner, cl, dia, drill): (u16, f64, f64, f64), at: Pt, hole_to_hole: f64) {
+    let g = grid.g;
+    let m = |d: f64| (d * d + g * g / 2.0).sqrt();
+    let mut vb = Aabb::empty();
+    vb.add(at);
+    for (k2, s2) in sizes.iter().enumerate() {
+        let c2 = cl.max(s2.cl);
+        for l in 0..nl {
+            grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(dia / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(at));
+        }
+        let apart = (dia / 2.0 + s2.vd / 2.0 + c2).max(drill / 2.0 + s2.drill / 2.0 + hole_to_hole);
+        // A hole next to this one is too near whatever its net.
+        grid.stamp(&mut hard_v[k2], vb, m(drill / 2.0 + s2.drill / 2.0 + hole_to_hole), ALL, |p| p.dist(at));
+        grid.stamp(&mut hard_v[k2], vb, m(apart), owner, |p| p.dist(at));
     }
 }
 
@@ -656,6 +697,20 @@ impl Router {
             hard_v.push(hv);
         }
 
+        // Copper that stays from an earlier routing, and where it ends: a pad of a plane net with
+        // such an end on it has its connection already.
+        let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
+        if params.keep {
+            for t in b.tracks.iter().filter(|t| t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
+                stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net).cl, t.width, t.layer), (t.a, t.b));
+                kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
+            }
+            for v in b.vias.iter().filter(|v| v.net < ALL as usize && v.net != NO_NET) {
+                stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, (nl, plane), (v.net as u16, size_of(v.net).cl, v.dia, v.drill), v.pos, rules.hole_to_hole);
+                kept_ends.entry(v.net).or_default().push((v.pos, u32::MAX));
+            }
+        }
+
         // Nets and the cells where a track may end on each pad.
         let allowed = |h: u16, net: usize| h == FREE || h as usize == net;
         let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); b.nets.len()];
@@ -745,7 +800,7 @@ impl Router {
         let mut nets: Vec<NetState> = Vec::new();
         let mut no_cell: Vec<(usize, usize)> = Vec::new(); // (net state, term)
         for (net, list) in by_net.iter().enumerate() {
-            if params.skip_nets.contains(&net) {
+            if params.skip_nets.contains(&net) || (params.keep && !params.only_nets.contains(&net)) {
                 continue;
             }
             let zone_layers = b.zone_layers(net) & plane_mask;
@@ -812,7 +867,8 @@ impl Router {
             for (pi, cells) in tc {
                 // The plane reaches a through-hole pad that stands in it: it needs no via.
                 let ap = &pads[pi];
-                let stands = is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c);
+                let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
+                let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
                 terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands });
             }
             // Pads without a grid point. In a net that is routed they get one more chance below.
@@ -997,6 +1053,9 @@ impl Router {
                     rank = if n > 0 && (sides[n].0, sides[n].1) == (sides[n - 1].0, sides[n - 1].1) { rank + 1 } else { 0 };
                     let (sx, sy, _, i) = sides[n];
                     let Some(&(ni, ti)) = term_of.get(&i) else { continue };
+                    if nets[ni].terms[ti].on_plane {
+                        continue; // connected already: it needs no way out
+                    }
                     if nets[ni].terms[ti].entry {
                         // Where pads are small and close enough to need an entry stub, a via in
                         // front of one closes the way out of the next: the search finds the way.
@@ -1476,7 +1535,12 @@ impl Router {
                     }
                     let c = terms[t].center;
                     let win = self.window(&[c], 5.0);
-                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, win);
+                    // Straight to the plane whenever there is a place for the via nearby: that is
+                    // what the plane is for. Only a pad that finds none goes to copper of its net.
+                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via(&[]), c, hard, win);
+                    if r.is_err() {
+                        r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, win);
+                    }
                     if r.is_err() && win != full {
                         r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, full);
                     }
@@ -2194,7 +2258,13 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
-    board.tracks = tracks;
-    board.vias = vias;
+    if params.keep {
+        // What was there stays; the new copper joins it.
+        board.tracks.extend(tracks);
+        board.vias.extend(vias);
+    } else {
+        board.tracks = tracks;
+        board.vias = vias;
+    }
     r
 }

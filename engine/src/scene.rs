@@ -165,6 +165,25 @@ pub fn scene(board: &Board) -> Json {
             ),
         ),
         ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
+        (
+            // Zones as drawn: where copper is poured, for which net, on which layers.
+            "pours",
+            Json::Arr(
+                board
+                    .zones
+                    .iter()
+                    .map(|z| {
+                        Json::obj(vec![
+                            ("net", z.net.into()),
+                            ("name", board.net_name(z.net).into()),
+                            ("layers", Json::Arr((0..board.layers.len()).filter(|l| z.layers & (1 << l) != 0).map(|l| l.into()).collect())),
+                            ("priority", (z.priority as f64).into()),
+                            ("polys", Json::Arr(z.polys.iter().map(|poly| Json::Arr(poly.iter().map(|p| arr(&[p.x, p.y])).collect())).collect())),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
     ])
 }
 

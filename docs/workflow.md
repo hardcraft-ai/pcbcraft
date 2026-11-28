@@ -68,7 +68,12 @@ pads are supply pins of their parts, or by its name (`+3V3`, `VDD`, `VBAT` …).
 
 Each plane is a zone over the whole board on its layer; it follows the board when the placement gives it a new size.
 Layers that have zones already are left alone. The router then treats the layer as a plane and gives the pads of its
-net a via each; KiCad fills the copper (`pcbcraft fab` does it too).
+net a via each, straight to the plane wherever there is room for the via; only a pad that finds none goes to copper
+of its net instead. KiCad fills the copper (`pcbcraft fab` does it too).
+
+The app's 2D view names the nets poured on each layer in the panel's title and sketches the fill: each zone's
+outline within the board, less a clearance around everything of another net. It is a picture for the eye; the fill
+that is manufactured is KiCad's.
 
 ## 4. Placement and board size
 
@@ -195,6 +200,24 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
 - **Why.** For every net that stays open `route` says which it is: other nets in the way (more room, another
   placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
   (nothing but a change to the board will help).
+
+### Moving a part after routing
+
+A routed board does not have to be routed again because one part should sit elsewhere:
+
+```sh
+pcbcraft move board.kicad_pcb U8 --by 0.5,0.3      # or --to X,Y, and --rot DEG to turn it
+```
+
+The tracks that went to the part are taken up, the part goes to its new place, and only its nets are routed again,
+around everything that stays: every other track is where it was. Of a plane net only the copper on the part's own
+pads is redone. The move is refused, and the board left as it was, when the part would lie on another part, too
+near copper of another net, too near the edge or in a keep-out area: making room there is yours to decide. In the
+app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
+parts moved at once still mean routing again.
+
+The same machinery is `route --keep`-style routing in general: the router can take the copper a board has as fixed
+and route only the nets it is told to.
 
 ## 7. Routing, stage two
 

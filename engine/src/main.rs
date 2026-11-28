@@ -39,6 +39,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            inwards; --net names the nets by hand, in order; --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
+  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY) [--rot DEG] [-o OUT]
+                                           move one part on a routed board and give it its tracks back:
+                                           the tracks that went to it are taken up and only its nets are
+                                           routed again, around everything that stays. Refused when the
+                                           part would lie on another part or too near other copper.
+                                           Takes the options of route
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
@@ -196,6 +202,7 @@ fn main() -> ExitCode {
         "explore" => explore_cmd(&argv[1..]),
         "probe" => probe_cmd(&argv[1..]),
         "planes" => planes_cmd(&argv[1..]),
+        "move" => move_cmd(&argv[1..]),
         "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
@@ -796,6 +803,52 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
         print_erc(&erc, usize::MAX);
     }
     Ok(erc.errors.is_empty())
+}
+
+fn move_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["no-planes", "quiet"])?;
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
+    let index = b.parts.iter().position(|p| &p.refdes == name).ok_or_else(|| format!("no part named {name}"))?;
+    let pair = |v: &str, what: &str| -> Result<pcbcraft::geom::Pt, String> {
+        let (x, y) = v.split_once(',').ok_or_else(|| format!("{what} wants X,Y in mm"))?;
+        Ok(pcbcraft::geom::Pt::new(x.trim().parse().map_err(|_| format!("{what}: bad X"))?, y.trim().parse().map_err(|_| format!("{what}: bad Y"))?))
+    };
+    let from = b.parts[index].pos;
+    let to = match (a.get("to"), a.get("by")) {
+        (Some(v), _) => pair(v, "--to")?,
+        (None, Some(v)) => from + pair(v, "--by")?,
+        (None, None) => from,
+    };
+    let rot = a.num("rot")?.unwrap_or(b.parts[index].rot);
+    let p = route_params(&b, &a)?;
+    let rep = pcbcraft::rework::move_part(&mut b, index, to, rot, &p, &mut |_, _| true)?;
+    println!(
+        "move       {name} from ({:.2}, {:.2}) to ({:.2}, {:.2}): {} net(s) routed again, {} tracks and {} vias taken up, {} and {} laid, {:.1} s",
+        from.x,
+        from.y,
+        to.x,
+        to.y,
+        rep.nets.len(),
+        rep.tracks_removed,
+        rep.vias_removed,
+        rep.tracks_added,
+        rep.vias_added,
+        rep.ms as f64 / 1000.0
+    );
+    for (n, k) in &rep.open {
+        println!("  failed     {} ({} link(s))", b.net_name(*n), k);
+    }
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let chk = drc::check(&b);
+    print_check(&b, &chk);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        save_point(&out, "move", &format!("{name} moved"), Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(rep.open.is_empty())
 }
 
 fn planes_cmd(argv: &[String]) -> Result<bool, String> {
