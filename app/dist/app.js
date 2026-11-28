@@ -336,7 +336,9 @@ function partRow(l) {
   return `<tr title="${tip}"><td>${refs}</td><td>${l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
 }
 
+let onParts = null;
 backend.listen('parts', (r) => {
+  setTimeout(() => onParts && onParts(), 50);
   partLines = r.lines || [];
   $('partlist').innerHTML = partLines.map(partRow).join('');
   setBusy(false);
@@ -594,6 +596,19 @@ async function script(s) {
   await shot(s.auto.length ? 'start' : '');
   for (const stage of s.auto) {
     const wait = done();
+    if (stage === 'parts') {
+      // Find the parts, then write the sure ones into the board.
+      const found = new Promise((resolve) => (onParts = resolve));
+      $('parts').click();
+      await found;
+      await sleep(200);
+      if (!$('parts_apply').disabled) {
+        $('parts_apply').click();
+        await sleep(1500);
+      }
+      await shot('parts');
+      continue;
+    }
     if (stage === 'place') await run('run_place', placeParams(), 'place');
     else if (stage === 'route') await run('run_route', routeParams(0), 'route');
     else if (stage === 'optimize') await run(board.can_optimize ? 'run_optimize' : 'run_route', routeParams(+$('o_passes').value), 'route');
