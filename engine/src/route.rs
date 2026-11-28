@@ -314,6 +314,40 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     grid.stamp(&mut hard_v[k], vb, m(sz.drill + hole_to_hole), ALL, |p| p.dist(v));
 }
 
+/// The keep-out between two things that both sit on grid points and move in grid steps: the
+/// offsets at which one may not be from the other. An offset is closed when it is nearer than
+/// `r`, or when a single step from it to another open offset would pass nearer than `r` on the
+/// way. Nothing else is: at exactly `r` two tracks run side by side. (The blanket margin used
+/// against pads, whose edges lie anywhere, would close one more cell all round, and cost a board
+/// whose track pitch is a whole number of cells a third of its room.)
+fn disc_exact(r: f64, g: f64, nx: usize) -> Vec<i64> {
+    let rc = r / g - 1e-7;
+    let n = rc.ceil() as i64 + 1;
+    let norm = |x: f64, y: f64| (x * x + y * y).sqrt();
+    let mut v = Vec::new();
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let (fx, fy) = (dx as f64, dy as f64);
+            let mut closed = norm(fx, fy) < rc;
+            for (mx, my) in MOVES {
+                if closed {
+                    break;
+                }
+                let (ux, uy) = (mx as f64, my as f64);
+                if norm(fx + ux, fy + uy) < rc {
+                    continue; // a step into the keep-out is not taken
+                }
+                let t = (-(fx * ux + fy * uy) / (ux * ux + uy * uy)).clamp(0.0, 1.0);
+                closed = norm(fx + t * ux, fy + t * uy) < rc;
+            }
+            if closed {
+                v.push(dy * nx as i64 + dx);
+            }
+        }
+    }
+    v
+}
+
 fn disc(r: f64, g: f64, nx: usize) -> Vec<i64> {
     let rc = r / g;
     let n = rc.ceil() as i64;
@@ -793,7 +827,7 @@ impl Router {
         }
 
         let discs = |f: &dyn Fn(&Size, &Size) -> f64| -> Vec<Vec<Vec<i64>>> {
-            sizes.iter().map(|a| sizes.iter().map(|c| disc(m(f(a, c)), g, nx)).collect()).collect()
+            sizes.iter().map(|a| sizes.iter().map(|c| disc_exact(f(a, c), g, nx)).collect()).collect()
         };
         let disc_tt = discs(&|a, c| a.w / 2.0 + c.w / 2.0 + pair(a, c));
         let disc_tv = discs(&|a, c| a.w / 2.0 + c.vd / 2.0 + pair(a, c));
