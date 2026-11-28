@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Board model: parts with pads, nets, outline, tracks and design rules. Lengths in millimetres.
+
+use crate::geom::*;
+
+pub const NO_NET: usize = 0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PadKind {
+    Smd,
+    Thru,
+    /// Hole without copper.
+    NpThru,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pad {
+    pub name: String,
+    pub net: usize,
+    /// Position in the part's own frame.
+    pub pos: Pt,
+    /// Rotation relative to the part.
+    pub rot: f64,
+    pub hx: f64,
+    pub hy: f64,
+    /// Corner radius.
+    pub r: f64,
+    pub kind: PadKind,
+    /// Bit per copper layer, bit 0 is the front.
+    pub layers: u32,
+    pub drill: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub refdes: String,
+    pub value: String,
+    pub footprint: String,
+    pub pos: Pt,
+    pub rot: f64,
+    pub back: bool,
+    pub locked: bool,
+    pub pads: Vec<Pad>,
+    /// Courtyard in the part's own frame.
+    pub body: Aabb,
+}
+
+impl Part {
+    pub fn to_abs(&self, local: Pt) -> Pt {
+        self.pos + rot(local, self.rot)
+    }
+
+    /// Courtyard on the board as an axis aligned box.
+    pub fn abs_body(&self) -> Aabb {
+        let mut b = Aabb::empty();
+        for p in [self.body.lo, self.body.hi, Pt::new(self.body.lo.x, self.body.hi.y), Pt::new(self.body.hi.x, self.body.lo.y)] {
+            b.add(self.to_abs(p));
+        }
+        b
+    }
+
+    pub fn is_through(&self) -> bool {
+        self.pads.iter().any(|p| p.kind != PadKind::Smd)
+    }
+
+    /// Parts without any net stay where they are: mounting holes, fiducials, logos.
+    pub fn has_nets(&self) -> bool {
+        self.pads.iter().any(|p| p.net != NO_NET)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub a: Pt,
+    pub b: Pt,
+    pub width: f64,
+    pub layer: usize,
+    pub net: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Via {
+    pub pos: Pt,
+    pub dia: f64,
+    pub drill: f64,
+    pub net: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rules {
+    pub clearance: f64,
+    pub track_width: f64,
+    pub via_dia: f64,
+    pub via_drill: f64,
+    pub edge_clearance: f64,
+    pub hole_clearance: f64,
+    pub hole_to_hole: f64,
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules {
+            clearance: 0.2,
+            track_width: 0.2,
+            via_dia: 0.6,
+            via_drill: 0.3,
+            edge_clearance: 0.5,
+            hole_clearance: 0.25,
+            hole_to_hole: 0.25,
+        }
+    }
+}
+
+/// Net class: how the nets in it are drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetClass {
+    pub name: String,
+    pub clearance: f64,
+    pub track_width: f64,
+    pub via_dia: f64,
+    pub via_drill: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Zone {
+    pub net: usize,
+    /// Bit per copper layer.
+    pub layers: u32,
+}
+
+/// Pad placed on the board.
+#[derive(Clone, Debug)]
+pub struct AbsPad {
+    pub part: usize,
+    pub pad: usize,
+    pub net: usize,
+    pub shape: RBox,
+    pub layers: u32,
+    pub kind: PadKind,
+    pub drill: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    /// Copper layers from front to back.
+    pub layers: Vec<String>,
+    /// Net names, index is the net number, 0 is "no net".
+    pub nets: Vec<String>,
+    pub parts: Vec<Part>,
+    pub tracks: Vec<Track>,
+    pub vias: Vec<Via>,
+    /// Board outline as line segments.
+    pub edges: Vec<(Pt, Pt)>,
+    pub rules: Rules,
+    /// Copper zones: net and the layers it fills.
+    pub zones: Vec<Zone>,
+    /// Net classes besides the default one, which lives in `rules`.
+    pub classes: Vec<NetClass>,
+    /// Class per net: 0 is the default, k > 0 is `classes[k - 1]`.
+    pub net_class: Vec<usize>,
+}
+
+impl Board {
+    pub fn abs_pads(&self) -> Vec<AbsPad> {
+        let all = self.all_layers();
+        let mut v = Vec::new();
+        for (pi, part) in self.parts.iter().enumerate() {
+            for (di, pad) in part.pads.iter().enumerate() {
+                let shape = RBox { c: part.to_abs(pad.pos), hx: pad.hx, hy: pad.hy, r: pad.r, rot: part.rot + pad.rot };
+                let layers = if pad.kind == PadKind::Smd { pad.layers } else { all };
+                v.push(AbsPad { part: pi, pad: di, net: pad.net, shape, layers, kind: pad.kind, drill: pad.drill });
+            }
+        }
+        v
+    }
+
+    pub fn all_layers(&self) -> u32 {
+        (1u32 << self.layers.len()) - 1
+    }
+
+    /// Outline box, or the box around the parts when the board has no outline yet.
+    pub fn bbox(&self) -> Aabb {
+        let mut b = Aabb::empty();
+        for (p, q) in &self.edges {
+            b.add(*p);
+            b.add(*q);
+        }
+        if b.is_empty() {
+            for part in &self.parts {
+                let a = part.abs_body();
+                b.add(a.lo);
+                b.add(a.hi);
+            }
+            for t in &self.tracks {
+                b.add(t.a);
+                b.add(t.b);
+            }
+            if b.is_empty() {
+                b.add(Pt::new(0.0, 0.0));
+            }
+            b = b.grow(2.0);
+        }
+        b
+    }
+
+    /// Width, clearance and via size of a net, from its class.
+    pub fn class_of(&self, net: usize) -> NetClass {
+        match self.net_class.get(net) {
+            Some(&k) if k > 0 && k <= self.classes.len() => self.classes[k - 1].clone(),
+            _ => NetClass {
+                name: "Default".into(),
+                clearance: self.rules.clearance,
+                track_width: self.rules.track_width,
+                via_dia: self.rules.via_dia,
+                via_drill: self.rules.via_drill,
+            },
+        }
+    }
+
+    /// Clearance between copper of two nets: the larger of the two classes' values.
+    pub fn pair_clearance(&self, a: usize, b: usize) -> f64 {
+        if self.classes.is_empty() {
+            return self.rules.clearance;
+        }
+        self.class_of(a).clearance.max(self.class_of(b).clearance)
+    }
+
+    /// Layers on which the net has a zone.
+    pub fn zone_layers(&self, net: usize) -> u32 {
+        self.zones.iter().filter(|z| z.net == net).fold(0, |m, z| m | z.layers)
+    }
+
+    /// Inner layers on which the net has a zone: a plane, which reaches every via and through-hole
+    /// pad of the net. A pour on an outer layer gets cut up by tracks and is not trusted to connect.
+    pub fn plane_layers(&self, net: usize) -> u32 {
+        let n = self.layers.len();
+        if n < 3 {
+            return 0;
+        }
+        self.zone_layers(net) & !(1 | (1 << (n - 1)))
+    }
+
+    /// Nets that have a zone.
+    pub fn zone_nets(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.zones.iter().map(|z| z.net).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn net_id(&self, name: &str) -> Option<usize> {
+        self.nets.iter().position(|n| n == name).filter(|&i| i != NO_NET)
+    }
+
+    pub fn net_name(&self, net: usize) -> &str {
+        self.nets.get(net).map(|s| s.as_str()).unwrap_or("?")
+    }
+
+    pub fn track_length(&self) -> f64 {
+        self.tracks.iter().map(|t| t.a.dist(t.b)).sum()
+    }
+
+    /// Pad positions per net.
+    pub fn net_pads(&self) -> Vec<Vec<Pt>> {
+        let mut v = vec![Vec::new(); self.nets.len()];
+        for part in &self.parts {
+            for pad in &part.pads {
+                if pad.net != NO_NET && pad.kind != PadKind::NpThru && pad.net < v.len() {
+                    v[pad.net].push(part.to_abs(pad.pos));
+                }
+            }
+        }
+        v
+    }
+
+    /// Total length of the shortest straight connections between the pads of every net:
+    /// the wiring a placement asks for, before any routing.
+    pub fn airwire_length(&self) -> f64 {
+        self.net_pads().iter().map(|p| mst_length(p, false)).sum()
+    }
+}
+
+/// Length of the minimum spanning tree over the points.
+pub fn mst_length(pts: &[Pt], manhattan: bool) -> f64 {
+    let n = pts.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let d = |a: Pt, b: Pt| if manhattan { a.manhattan(b) } else { a.dist(b) };
+    let mut best = vec![f64::INFINITY; n];
+    let mut used = vec![false; n];
+    let mut cur = 0;
+    let mut total = 0.0;
+    used[0] = true;
+    for _ in 1..n {
+        let mut next = usize::MAX;
+        let mut nd = f64::INFINITY;
+        for j in 0..n {
+            if used[j] {
+                continue;
+            }
+            let dj = d(pts[cur], pts[j]);
+            if dj < best[j] {
+                best[j] = dj;
+            }
+            if best[j] < nd {
+                nd = best[j];
+                next = j;
+            }
+        }
+        used[next] = true;
+        total += nd;
+        cur = next;
+    }
+    total
+}

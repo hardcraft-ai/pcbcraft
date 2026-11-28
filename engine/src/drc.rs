@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Design rule check on the finished geometry: clearances, board edge, connectivity and courtyards.
+//!
+//! The check works on exact shapes and shares no code with the router's grid, so it is an
+//! independent judge of what the router produced.
+
+use crate::board::*;
+use crate::geom::*;
+use crate::json::Json;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+pub struct Violation {
+    pub kind: &'static str,
+    pub nets: (usize, usize),
+    pub at: Pt,
+    pub actual: f64,
+    pub required: f64,
+    pub what: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub violations: Vec<Violation>,
+    /// Missing connections: (net, number of links still needed).
+    pub unconnected: Vec<(usize, usize)>,
+    /// One line per missing link, for drawing.
+    pub airwires: Vec<(Pt, Pt, usize)>,
+    pub nets_total: usize,
+    pub track_length: f64,
+    pub vias: usize,
+    /// Corners sharper than a right angle within a net.
+    pub acute_corners: usize,
+    pub right_corners: usize,
+}
+
+impl Report {
+    pub fn missing_links(&self) -> usize {
+        self.unconnected.iter().map(|u| u.1).sum()
+    }
+
+    pub fn count(&self, kind: &str) -> usize {
+        self.violations.iter().filter(|v| v.kind == kind).count()
+    }
+
+    pub fn clean(&self) -> bool {
+        self.violations.is_empty() && self.unconnected.is_empty()
+    }
+
+    pub fn to_json(&self, board: &Board) -> Json {
+        Json::obj(vec![
+            ("nets", self.nets_total.into()),
+            ("unconnected_links", self.missing_links().into()),
+            ("unconnected_nets", self.unconnected.len().into()),
+            ("clearance", self.count("clearance").into()),
+            ("edge", self.count("edge").into()),
+            ("courtyard", self.count("courtyard").into()),
+            ("track_mm", ((self.track_length * 10.0).round() / 10.0).into()),
+            ("vias", self.vias.into()),
+            ("acute_corners", self.acute_corners.into()),
+            ("right_corners", self.right_corners.into()),
+            (
+                "violations",
+                Json::Arr(
+                    self.violations
+                        .iter()
+                        .take(200)
+                        .map(|v| {
+                            Json::obj(vec![
+                                ("kind", v.kind.into()),
+                                ("what", v.what.clone().into()),
+                                ("x", v.at.x.into()),
+                                ("y", v.at.y.into()),
+                                ("actual", ((v.actual * 1e4).round() / 1e4).into()),
+                                ("required", v.required.into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "unconnected",
+                Json::Arr(
+                    self.unconnected
+                        .iter()
+                        .map(|(n, k)| Json::obj(vec![("net", board.net_name(*n).into()), ("links", (*k).into())]))
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Kind {
+    Pad(usize),
+    Seg(usize),
+    Via(usize),
+}
+
+struct Item {
+    kind: Kind,
+    net: usize,
+    layers: u32,
+    bb: Aabb,
+}
+
+struct Ctx<'a> {
+    b: &'a Board,
+    pads: Vec<AbsPad>,
+}
+
+impl Ctx<'_> {
+    /// Copper to copper distance; negative when the shapes overlap.
+    fn gap(&self, a: &Item, b: &Item) -> f64 {
+        let (a, b) = if a.kind <= b.kind { (a, b) } else { (b, a) };
+        match (a.kind, b.kind) {
+            (Kind::Pad(i), Kind::Pad(j)) => {
+                let (p, q) = (&self.pads[i], &self.pads[j]);
+                p.shape.sdf(q.shape.c) - q.shape.hx.min(q.shape.hy)
+            }
+            (Kind::Pad(i), Kind::Seg(j)) => {
+                let t = &self.b.tracks[j];
+                self.pads[i].shape.dist_seg(t.a, t.b) - t.width / 2.0
+            }
+            (Kind::Pad(i), Kind::Via(j)) => {
+                let v = &self.b.vias[j];
+                self.pads[i].shape.sdf(v.pos) - v.dia / 2.0
+            }
+            (Kind::Seg(i), Kind::Seg(j)) => {
+                let (t, u) = (&self.b.tracks[i], &self.b.tracks[j]);
+                dist_seg_seg(t.a, t.b, u.a, u.b) - (t.width + u.width) / 2.0
+            }
+            (Kind::Seg(i), Kind::Via(j)) => {
+                let (t, v) = (&self.b.tracks[i], &self.b.vias[j]);
+                dist_pt_seg(v.pos, t.a, t.b) - t.width / 2.0 - v.dia / 2.0
+            }
+            (Kind::Via(i), Kind::Via(j)) => {
+                let (v, w) = (&self.b.vias[i], &self.b.vias[j]);
+                v.pos.dist(w.pos) - (v.dia + w.dia) / 2.0
+            }
+            _ => f64::INFINITY,
+        }
+    }
+
+    fn name(&self, it: &Item) -> String {
+        match it.kind {
+            Kind::Pad(i) => {
+                let p = &self.pads[i];
+                format!("pad {}.{}", self.b.parts[p.part].refdes, self.b.parts[p.part].pads[p.pad].name)
+            }
+            Kind::Seg(_) => format!("track {}", self.b.net_name(it.net)),
+            Kind::Via(_) => format!("via {}", self.b.net_name(it.net)),
+        }
+    }
+}
+
+fn find(uf: &mut [usize], mut i: usize) -> usize {
+    while uf[i] != i {
+        uf[i] = uf[uf[i]];
+        i = uf[i];
+    }
+    i
+}
+
+pub fn check(board: &Board) -> Report {
+    let rules = &board.rules;
+    let ctx = Ctx { b: board, pads: board.abs_pads() };
+    let all = board.all_layers();
+    let mut items: Vec<Item> = Vec::new();
+    for (i, p) in ctx.pads.iter().enumerate() {
+        items.push(Item { kind: Kind::Pad(i), net: p.net, layers: p.layers, bb: p.shape.aabb() });
+    }
+    for (i, t) in board.tracks.iter().enumerate() {
+        let mut bb = Aabb::empty();
+        bb.add(t.a);
+        bb.add(t.b);
+        items.push(Item { kind: Kind::Seg(i), net: t.net, layers: 1 << t.layer, bb: bb.grow(t.width / 2.0) });
+    }
+    for (i, v) in board.vias.iter().enumerate() {
+        let mut bb = Aabb::empty();
+        bb.add(v.pos);
+        items.push(Item { kind: Kind::Via(i), net: v.net, layers: all, bb: bb.grow(v.dia / 2.0) });
+    }
+
+    let mut rep = Report { track_length: board.track_length(), vias: board.vias.len(), ..Default::default() };
+    let reach = board.classes.iter().map(|c| c.clearance).fold(rules.clearance.max(rules.hole_clearance), f64::max);
+    const CELL: f64 = 2.0;
+    let cell = |v: f64| (v / CELL).floor() as i64;
+    let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        let bb = it.bb.grow(reach / 2.0 + 1e-6);
+        for cy in cell(bb.lo.y)..=cell(bb.hi.y) {
+            for cx in cell(bb.lo.x)..=cell(bb.hi.x) {
+                buckets.entry((cx, cy)).or_default().push(i);
+            }
+        }
+    }
+    let mut keys: Vec<(i64, i64)> = buckets.keys().cloned().collect();
+    keys.sort();
+
+    let mut uf: Vec<usize> = (0..items.len()).collect();
+    for key in keys {
+        let list = &buckets[&key];
+        for (k, &i) in list.iter().enumerate() {
+            for &j in &list[k + 1..] {
+                let (a, b) = (&items[i], &items[j]);
+                if a.layers & b.layers == 0 {
+                    continue;
+                }
+                let (ga, gb) = (a.bb.grow(reach / 2.0 + 1e-6), b.bb.grow(reach / 2.0 + 1e-6));
+                let (ox, oy) = (ga.lo.x.max(gb.lo.x), ga.lo.y.max(gb.lo.y));
+                if ox > ga.hi.x.min(gb.hi.x) || oy > ga.hi.y.min(gb.hi.y) {
+                    continue;
+                }
+                // A pair that spans several buckets is handled in one of them only.
+                if (cell(ox), cell(oy)) != key {
+                    continue;
+                }
+                let same_net = a.net == b.net && a.net != NO_NET;
+                let both_pads = matches!((a.kind, b.kind), (Kind::Pad(_), Kind::Pad(_)));
+                if both_pads && !same_net {
+                    continue; // pad to pad spacing belongs to the footprints
+                }
+                let gap = ctx.gap(a, b);
+                if same_net {
+                    if gap <= 1e-6 {
+                        let (ri, rj) = (find(&mut uf, i), find(&mut uf, j));
+                        uf[ri] = rj;
+                    }
+                    continue;
+                }
+                let hole = |it: &Item| matches!(it.kind, Kind::Pad(p) if ctx.pads[p].kind == PadKind::NpThru);
+                let need = if hole(a) || hole(b) { rules.hole_clearance } else { board.pair_clearance(a.net, b.net) };
+                if gap < need - 1e-6 {
+                    rep.violations.push(Violation {
+                        kind: "clearance",
+                        nets: (a.net, b.net),
+                        at: Pt::new(ox, oy),
+                        actual: gap,
+                        required: need,
+                        what: format!("{} – {}", ctx.name(a), ctx.name(b)),
+                    });
+                }
+            }
+        }
+    }
+
+    // A plane on an inner layer joins the net's vias and through-hole pads.
+    // This trusts the fill to be in one piece; KiCad's own check has the last word after filling.
+    let mut zone_root: HashMap<usize, usize> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        let zl = board.plane_layers(it.net);
+        if it.net == NO_NET || zl == 0 {
+            continue;
+        }
+        let touches = match it.kind {
+            Kind::Via(_) => true,
+            Kind::Pad(p) => ctx.pads[p].kind == PadKind::Thru || it.layers & zl != 0,
+            Kind::Seg(_) => false,
+        };
+        if touches {
+            let ri = find(&mut uf, i);
+            match zone_root.get(&it.net) {
+                Some(&r) => {
+                    let rr = find(&mut uf, r);
+                    uf[ri] = rr;
+                }
+                None => {
+                    zone_root.insert(it.net, ri);
+                }
+            }
+        }
+    }
+
+    // Copper against the board edge.
+    for it in &items {
+        let (d, at) = match it.kind {
+            Kind::Seg(i) => {
+                let t = &board.tracks[i];
+                let d = board.edges.iter().map(|e| dist_seg_seg(t.a, t.b, e.0, e.1)).fold(f64::INFINITY, f64::min);
+                (d - t.width / 2.0, t.a)
+            }
+            Kind::Via(i) => {
+                let v = &board.vias[i];
+                let d = board.edges.iter().map(|e| dist_pt_seg(v.pos, e.0, e.1)).fold(f64::INFINITY, f64::min);
+                (d - v.dia / 2.0, v.pos)
+            }
+            Kind::Pad(_) => continue,
+        };
+        if d < rules.edge_clearance - 1e-6 {
+            rep.violations.push(Violation {
+                kind: "edge",
+                nets: (it.net, NO_NET),
+                at,
+                actual: d,
+                required: rules.edge_clearance,
+                what: format!("{} – board edge", ctx.name(it)),
+            });
+        }
+    }
+
+    // Connectivity: every net's pads must end up in one piece of copper.
+    let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); board.nets.len()];
+    for (i, it) in items.iter().enumerate() {
+        if let Kind::Pad(p) = it.kind {
+            if it.net != NO_NET && it.net < by_net.len() && ctx.pads[p].kind != PadKind::NpThru {
+                by_net[it.net].push(i);
+            }
+        }
+    }
+    for (net, pads) in by_net.iter().enumerate() {
+        if pads.len() < 2 {
+            continue;
+        }
+        rep.nets_total += 1;
+        let mut groups: Vec<(usize, Vec<Pt>)> = Vec::new();
+        for &i in pads {
+            let root = find(&mut uf, i);
+            let c = match items[i].kind {
+                Kind::Pad(p) => ctx.pads[p].shape.c,
+                _ => unreachable!(),
+            };
+            match groups.iter_mut().find(|g| g.0 == root) {
+                Some(g) => g.1.push(c),
+                None => groups.push((root, vec![c])),
+            }
+        }
+        if groups.len() > 1 {
+            rep.unconnected.push((net, groups.len() - 1));
+            // Join the pieces greedily, nearest first, to show what is missing.
+            let mut joined: Vec<Pt> = groups[0].1.clone();
+            let mut rest: Vec<Vec<Pt>> = groups[1..].iter().map(|g| g.1.clone()).collect();
+            while !rest.is_empty() {
+                let mut best = (f64::INFINITY, 0, Pt::default(), Pt::default());
+                for (gi, g) in rest.iter().enumerate() {
+                    for &p in g {
+                        for &q in &joined {
+                            let d = p.dist(q);
+                            if d < best.0 {
+                                best = (d, gi, q, p);
+                            }
+                        }
+                    }
+                }
+                rep.airwires.push((best.2, best.3, net));
+                joined.extend(rest.remove(best.1));
+            }
+        }
+    }
+
+    // Courtyards of parts on the same side must not overlap.
+    for i in 0..board.parts.len() {
+        for j in i + 1..board.parts.len() {
+            let (p, q) = (&board.parts[i], &board.parts[j]);
+            if p.back != q.back && !p.is_through() && !q.is_through() {
+                continue;
+            }
+            let (a, b) = (p.abs_body(), q.abs_body());
+            let ov = a.grow(-0.005).overlap(&b.grow(-0.005));
+            if ov > 0.0 {
+                rep.violations.push(Violation {
+                    kind: "courtyard",
+                    nets: (NO_NET, NO_NET),
+                    at: Pt::new(a.lo.x.max(b.lo.x), a.lo.y.max(b.lo.y)),
+                    actual: -ov,
+                    required: 0.0,
+                    what: format!("{} – {}", p.refdes, q.refdes),
+                });
+            }
+        }
+    }
+
+    corners(board, &ctx.pads, &mut rep);
+    rep
+}
+
+/// Count the corners where two tracks of a net meet end to end.
+fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
+    let key = |p: Pt, l: usize, n: usize| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64, l, n);
+    let mut ends: HashMap<(i64, i64, usize, usize), Vec<Pt>> = HashMap::new();
+    for t in &board.tracks {
+        if t.a.dist(t.b) < 1e-6 {
+            continue;
+        }
+        ends.entry(key(t.a, t.layer, t.net)).or_default().push(t.b - t.a);
+        ends.entry(key(t.b, t.layer, t.net)).or_default().push(t.a - t.b);
+    }
+    for (k, dirs) in &ends {
+        // Track ends meeting on a pad are covered by the pad.
+        let p = Pt::new(k.0 as f64 / 1e4, k.1 as f64 / 1e4);
+        if dirs.len() < 2 || pads.iter().any(|ap| ap.net == k.3 && ap.layers & (1 << k.2) != 0 && ap.shape.sdf(p) <= 0.0) {
+            continue;
+        }
+        for i in 0..dirs.len() {
+            for j in i + 1..dirs.len() {
+                let cos = dirs[i].dot(dirs[j]) / (dirs[i].len() * dirs[j].len());
+                if cos > 0.01 {
+                    rep.acute_corners += 1;
+                } else if cos > -0.01 {
+                    rep.right_corners += 1;
+                }
+            }
+        }
+    }
+}
