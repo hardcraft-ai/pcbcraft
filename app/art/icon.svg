@@ -1,14 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect x="64" y="64" width="896" height="896" rx="190" fill="#0f1420"/>
-  <rect x="64" y="64" width="896" height="896" rx="190" fill="none" stroke="#d9b45a" stroke-width="22"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="54">
-    <path d="M250 330 H520 L650 460 H780" stroke="#d9b45a"/>
-    <path d="M250 512 H430 L560 642 H780" stroke="#35d6ee"/>
-    <path d="M250 694 H380 L470 784 H780" stroke="#d9b45a"/>
-  </g>
-  <g fill="#0f1420" stroke="#f3ead0" stroke-width="30">
-    <circle cx="250" cy="330" r="48"/><circle cx="780" cy="460" r="48"/>
-    <circle cx="250" cy="512" r="48"/><circle cx="780" cy="642" r="48"/>
-    <circle cx="250" cy="694" r="48"/><circle cx="780" cy="784" r="48"/>
+  <!-- PCBCraft: two routed tracks with 45 degree bends, pads and vias. Hardcraft family: black tile, one green line emblem. -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#111"/>
+  <g fill="none" stroke="#37c47a" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 340 352 H 584 L 744 512 V 600"/>
+    <circle cx="280" cy="352" r="60"/>
+    <circle cx="744" cy="660" r="60"/>
+    <path d="M 300 520 H 420 L 580 680"/>
+    <circle cx="280" cy="520" r="26" fill="#37c47a"/>
+    <circle cx="580" cy="680" r="26" fill="#37c47a"/>
+    <circle cx="744" cy="352" r="26" fill="#37c47a"/>
   </g>
 </svg>

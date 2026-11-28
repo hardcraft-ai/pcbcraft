@@ -1,3 +1,5 @@
+<img src="app/art/icon.svg" width="96" align="right" alt="PCBCraft icon">
+
 # PCBCraft
 
 Automatic placement and routing for printed circuit boards. You draw the schematic in KiCad; PCBCraft places the
