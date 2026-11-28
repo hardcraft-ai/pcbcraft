@@ -145,6 +145,7 @@ fn startup_script() -> String {
         ("snapshot", val("--snapshot").unwrap_or_default().into()),
         ("view", val("--view").unwrap_or_default().into()),
         ("move", val("--move").unwrap_or_default().into()),
+        ("drag", val("--drag").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
     .write()

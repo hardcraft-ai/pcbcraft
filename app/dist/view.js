@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import { pullOf, pullLines, pullHeat } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 
@@ -172,7 +173,7 @@ export class BoardView {
       { capture: true, passive: false },
     );
     window.addEventListener('keydown', (e) => {
-      if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '') || e.metaKey || e.ctrlKey) return;
+      if (e.target?.matches?.('input:not([type=checkbox]):not([type=range]), select, textarea') || e.metaKey || e.ctrlKey) return;
       const step = e.shiftKey ? 12 : 48;
       const by = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
       if (!by || !this.data) return;
@@ -828,6 +829,7 @@ export class BoardView {
       const moving = [...this.selection].filter((k) => !this.parts[k].part.locked).map((k) => ({ k, x: this.parts[k].group.position.x, z: this.parts[k].group.position.z }));
       this.drag = { plane, x: at.x, z: at.z, moving, moved: false };
       this.controls.enabled = false;
+      this.startPull();
     }
   }
 
@@ -849,8 +851,64 @@ export class BoardView {
     const step = e.shiftKey ? 0.1 : 0.5;
     const dx = Math.round((at.x - this.drag.x) / step) * step;
     const dz = Math.round((at.z - this.drag.z) / step) * step;
-    for (const m of this.drag.moving) this.parts[m.k].group.position.set(m.x + dx, 0, m.z + dz);
-    this.drag.moved = dx !== 0 || dz !== 0;
+    for (const m of this.drag.moving) {
+      const it = this.parts[m.k];
+      it.group.position.set(m.x + dx, 0, m.z + dz);
+      it.part.x = m.x + dx;
+      it.part.y = m.z + dz;
+    }
+    this.drag.moved = this.drag.moved || dx !== 0 || dz !== 0;
+    this.drawPull();
+  }
+
+  // What pulls the parts in hand: a map over the board of where their wiring would be shorter
+  // (green) or longer (red), worked out when the drag starts, and lines to where their nets go,
+  // drawn anew as they move.
+  startPull() {
+    this.endPull();
+    const moving = this.drag.moving.map((m) => m.k);
+    const pull = pullOf(this.data, moving);
+    const y = this.layerY(0) + 0.07;
+    const group = new THREE.Group();
+    const picture = pullHeat(pull, this.data, moving);
+    if (picture) {
+      const [x0, y0, x1, y1] = this.data.bbox;
+      const tex = new THREE.CanvasTexture(picture);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      const geo = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+      geo.rotateX(-Math.PI / 2);
+      const heat = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+      heat.position.set((x0 + x1) / 2, y, (y0 + y1) / 2);
+      heat.renderOrder = 3;
+      group.add(heat);
+    }
+    const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf4f7ff, transparent: true, opacity: 0.95, depthTest: false }));
+    lines.renderOrder = 4;
+    group.add(lines);
+    this.root.add(group);
+    this.pull = { pull, group, lines, y: y + 0.6 };
+    this.drawPull();
+  }
+
+  drawPull() {
+    if (!this.pull) return;
+    const pts = [];
+    for (const l of pullLines(this.pull.pull, this.data)) pts.push(l[0], this.pull.y, l[1], l[2], this.pull.y, l[3]);
+    this.pull.lines.geometry.dispose();
+    this.pull.lines.geometry = new THREE.BufferGeometry();
+    this.pull.lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  }
+
+  endPull() {
+    if (!this.pull) return;
+    this.pull.group.traverse((o) => {
+      o.geometry?.dispose();
+      o.material?.map?.dispose();
+      o.material?.dispose();
+    });
+    this.root.remove(this.pull.group);
+    this.pull = null;
   }
 
   pointerUp(e) {
@@ -866,6 +924,7 @@ export class BoardView {
       this.drag = null;
       this.down = null;
       this.controls.enabled = true;
+      this.endPull();
       if (drag.moved) {
         for (const m of drag.moving) {
           const it = this.parts[m.k];
@@ -895,6 +954,13 @@ export class BoardView {
       this.orientLabel(it);
       turned.push(k);
     }
-    if (turned.length) this.onMove(turned);
+    if (!turned.length) return;
+    if (this.drag) {
+      // Turned while in hand: it is put down when the button is let go.
+      this.drag.moved = true;
+      this.startPull();
+      return;
+    }
+    this.onMove(turned);
   }
 }
