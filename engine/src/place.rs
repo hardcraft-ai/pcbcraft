@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Automatic placement by simulated annealing.
+//!
+//! Parts move, swap and turn at random. A change that shortens the wiring or reduces overlap is
+//! kept; a change for the worse is kept with a probability that falls as the "temperature" drops,
+//! so the layout first finds its overall shape and then settles into detail. Locked parts stay
+//! where they are and pull the parts connected to them. Wiring is measured as the minimum spanning
+//! tree of each net's pads, the same quantity the router later has to realise.
+
+use crate::board::*;
+use crate::geom::*;
+use crate::rng::Rng;
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct PlaceParams {
+    pub seed: u64,
+    /// Work per part; 1.0 is the default, more gives better results more slowly.
+    pub effort: f64,
+    /// Free space kept between courtyards, mm.
+    pub spacing: f64,
+    /// Extra space per side for parts with many pins (mm per square root of the pin count):
+    /// room for the tracks that have to get out.
+    pub pin_space: f64,
+    /// Placement grid, mm.
+    pub grid: f64,
+    /// Allow turning parts in 90 degree steps.
+    pub rotate: bool,
+    /// Choose the board size: lay out a rectangle and shrink it around the result.
+    pub fit: bool,
+    /// Board size given by the user (width, height in mm): used as it is, not shrunk.
+    pub size: Option<(f64, f64)>,
+    /// Share of the board area covered by parts when the size is chosen.
+    pub utilization: f64,
+    /// Width to height ratio of a chosen board.
+    pub aspect: f64,
+    /// Distance from parts to the board edge, mm.
+    pub edge_margin: f64,
+    /// Nets that pull only weakly: power and ground that go to a plane.
+    pub weak_nets: Vec<usize>,
+    /// How strongly the parts of one schematic sheet hold together (0 = not at all).
+    pub group_weight: f64,
+    /// Cost in mm of wiring for a part that lies across the board's main direction:
+    /// above zero the parts line up the same way round.
+    pub orient_weight: f64,
+}
+
+pub const STYLES: [&str; 5] = ["balanced", "compact", "roomy", "grouped", "grid"];
+
+impl PlaceParams {
+    /// Placement styles: ready-made parameter sets to start from.
+    pub fn style(name: &str) -> Option<PlaceParams> {
+        let d = PlaceParams::default();
+        Some(match name {
+            "balanced" => d,
+            // Small board, parts close together: harder to route.
+            "compact" => PlaceParams { utilization: 0.42, spacing: 0.3, pin_space: 0.08, group_weight: 0.3, ..d },
+            // Room for tracks, test points and rework.
+            "roomy" => PlaceParams { utilization: 0.2, spacing: 1.0, pin_space: 0.18, ..d },
+            // Functional blocks first: each schematic sheet becomes an island.
+            "grouped" => PlaceParams { group_weight: 3.0, ..d },
+            // Rows and columns on a coarse grid, parts the same way round: the look of a
+            // classic instrument board.
+            "grid" => PlaceParams { grid: 1.27, orient_weight: 4.0, spacing: 0.8, utilization: 0.25, ..d },
+            _ => return None,
+        })
+    }
+}
+
+impl Default for PlaceParams {
+    fn default() -> PlaceParams {
+        PlaceParams {
+            seed: 1,
+            effort: 1.0,
+            spacing: 0.5,
+            pin_space: 0.12,
+            grid: 0.5,
+            rotate: true,
+            fit: false,
+            size: None,
+            utilization: 0.3,
+            aspect: 1.4,
+            edge_margin: 1.5,
+            weak_nets: Vec::new(),
+            group_weight: 0.5,
+            orient_weight: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaceStat {
+    pub step: usize,
+    pub steps: usize,
+    pub temperature: f64,
+    /// Weighted wiring length, mm.
+    pub wire: f64,
+    /// Courtyard overlap and overhang, mm².
+    pub overlap: f64,
+    pub accepted: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaceReport {
+    pub movable: usize,
+    pub fixed: usize,
+    pub wire_before: f64,
+    pub wire_after: f64,
+    pub overlap: f64,
+    pub region: Aabb,
+    pub moves: u64,
+    pub ms: u128,
+}
+
+struct Item {
+    movable: bool,
+    pos: Pt,
+    rot: f64,
+    /// 1 front, 2 back, 3 both (through-hole).
+    side: u8,
+    body: Aabb,
+    halo: f64,
+    bb: Aabb,
+    area: f64,
+    pins: Vec<(Pt, usize)>,
+    pin_abs: Vec<Pt>,
+    nets: Vec<usize>,
+}
+
+impl Item {
+    fn update(&mut self) {
+        let mut b = Aabb::empty();
+        for c in [self.body.lo, self.body.hi, Pt::new(self.body.lo.x, self.body.hi.y), Pt::new(self.body.hi.x, self.body.lo.y)] {
+            b.add(self.pos + rot(c, self.rot));
+        }
+        self.bb = b.grow(self.halo);
+        for (k, (p, _)) in self.pins.iter().enumerate() {
+            self.pin_abs[k] = self.pos + rot(*p, self.rot);
+        }
+    }
+}
+
+struct NetP {
+    pins: Vec<(usize, usize)>,
+    w: f64,
+    len: f64,
+}
+
+/// Where a part may lie on a board that is not a plain rectangle: inside the outline and
+/// away from every edge, cut-outs included.
+struct Mask {
+    x0: f64,
+    y0: f64,
+    step: f64,
+    nx: usize,
+    ny: usize,
+    blocked: Vec<bool>,
+}
+
+impl Mask {
+    fn build(edges: &[(Pt, Pt)], bb: Aabb, margin: f64) -> Mask {
+        let step = 0.25;
+        let (x0, y0) = (bb.lo.x - 2.0, bb.lo.y - 2.0);
+        let nx = ((bb.w() + 4.0) / step).ceil() as usize + 1;
+        let ny = ((bb.h() + 4.0) / step).ceil() as usize + 1;
+        let mut near = vec![false; nx * ny];
+        let mut wall = vec![false; nx * ny];
+        let idx = |v: f64, o: f64, n: usize| (((v - o) / step).max(0.0) as usize).min(n - 1);
+        for &(a, b) in edges {
+            let r = margin.max(step * 1.5);
+            let (ix0, ix1) = (idx(a.x.min(b.x) - r, x0, nx), idx(a.x.max(b.x) + r + step, x0, nx));
+            let (iy0, iy1) = (idx(a.y.min(b.y) - r, y0, ny), idx(a.y.max(b.y) + r + step, y0, ny));
+            for iy in iy0..=iy1 {
+                for ix in ix0..=ix1 {
+                    let d = dist_pt_seg(Pt::new(x0 + ix as f64 * step, y0 + iy as f64 * step), a, b);
+                    if d < margin {
+                        near[iy * nx + ix] = true;
+                    }
+                    if d < step * 1.5 {
+                        wall[iy * nx + ix] = true;
+                    }
+                }
+            }
+        }
+        // Everything reached from a corner without crossing the outline is outside.
+        let mut blocked = near;
+        let mut seen = vec![false; nx * ny];
+        let mut stack = vec![0usize];
+        seen[0] = true;
+        while let Some(c) = stack.pop() {
+            blocked[c] = true;
+            let (ix, iy) = (c % nx, c / nx);
+            let mut go = |n: usize| {
+                if !seen[n] && !wall[n] {
+                    seen[n] = true;
+                    stack.push(n);
+                }
+            };
+            if ix > 0 {
+                go(c - 1);
+            }
+            if ix + 1 < nx {
+                go(c + 1);
+            }
+            if iy > 0 {
+                go(c - nx);
+            }
+            if iy + 1 < ny {
+                go(c + nx);
+            }
+        }
+        Mask { x0, y0, step, nx, ny, blocked }
+    }
+
+    fn blocked(&self, p: Pt) -> bool {
+        let ix = ((p.x - self.x0) / self.step).round();
+        let iy = ((p.y - self.y0) / self.step).round();
+        if ix < 0.0 || iy < 0.0 || ix as usize >= self.nx || iy as usize >= self.ny {
+            return true;
+        }
+        self.blocked[iy as usize * self.nx + ix as usize]
+    }
+
+    /// Share of the box that lies where parts may not be, from nine sample points.
+    fn share(&self, b: &Aabb) -> f64 {
+        let c = b.center();
+        let mut n = 0;
+        for x in [b.lo.x, c.x, b.hi.x] {
+            for y in [b.lo.y, c.y, b.hi.y] {
+                n += self.blocked(Pt::new(x, y)) as usize;
+            }
+        }
+        n as f64 / 9.0
+    }
+}
+
+struct State {
+    items: Vec<Item>,
+    nets: Vec<NetP>,
+    region: Aabb,
+    inner: Aabb,
+    mask: Option<Mask>,
+    scratch: Vec<Pt>,
+}
+
+impl State {
+    fn net_len(&mut self, n: usize) -> f64 {
+        self.scratch.clear();
+        for &(i, k) in &self.nets[n].pins {
+            self.scratch.push(self.items[i].pin_abs[k]);
+        }
+        if self.scratch.len() > 48 {
+            let mut b = Aabb::empty();
+            for p in &self.scratch {
+                b.add(*p);
+            }
+            return b.w() + b.h();
+        }
+        mst_length(&self.scratch, true)
+    }
+
+    /// Overlap of one part with the others plus what hangs over the placement area, mm².
+    fn penalty(&self, i: usize) -> f64 {
+        let a = &self.items[i];
+        let mut p = 0.0;
+        for (j, b) in self.items.iter().enumerate() {
+            if j != i && a.side & b.side != 0 {
+                p += a.bb.overlap(&b.bb);
+            }
+        }
+        p + self.overhang(a)
+    }
+
+    /// Area of a part that hangs over the placement area or sits on the board edge, mm².
+    fn overhang(&self, a: &Item) -> f64 {
+        let body = a.bb.grow(-a.halo);
+        let mut p = (body.area() - body.overlap(&self.inner)).max(0.0);
+        if let Some(m) = &self.mask {
+            p += m.share(&body) * body.area().max(1.0);
+        }
+        p
+    }
+
+    fn total_penalty(&self) -> f64 {
+        let mut p = 0.0;
+        for i in 0..self.items.len() {
+            let a = &self.items[i];
+            for b in &self.items[i + 1..] {
+                if a.side & b.side != 0 && (a.movable || b.movable) {
+                    p += a.bb.overlap(&b.bb);
+                }
+            }
+            if a.movable {
+                p += self.overhang(a);
+            }
+        }
+        p
+    }
+
+    fn wire(&self) -> f64 {
+        self.nets.iter().map(|n| n.w * n.len).sum()
+    }
+
+    fn snap(&self, v: f64, grid: f64) -> f64 {
+        (v / grid).round() * grid
+    }
+}
+
+/// Place the unlocked parts of the board. The callback sees the board at every temperature step
+/// and may stop the run by returning false.
+pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &PlaceStat) -> bool) -> PlaceReport {
+    let t0 = Instant::now();
+    let mut rng = Rng::new(p.seed ^ 0x504C_4143);
+    let mut items: Vec<Item> = board
+        .parts
+        .iter()
+        .map(|part| {
+            let pins: Vec<(Pt, usize)> = part.pads.iter().filter(|d| d.net != NO_NET).map(|d| (d.pos, d.net)).collect();
+            let mut nets: Vec<usize> = pins.iter().map(|x| x.1).collect();
+            nets.sort();
+            nets.dedup();
+            let movable = !part.locked && (p.fit || !pins.is_empty());
+            let mut it = Item {
+                movable,
+                pos: part.pos,
+                rot: part.rot,
+                side: if part.is_through() { 3 } else if part.back { 2 } else { 1 },
+                body: part.body,
+                halo: p.spacing / 2.0 + p.pin_space * (part.pads.len() as f64).sqrt(),
+                bb: Aabb::empty(),
+                area: 0.0,
+                pin_abs: vec![Pt::default(); pins.len()],
+                pins,
+                nets,
+            };
+            it.update();
+            it.area = it.bb.area();
+            it
+        })
+        .collect();
+
+    // A fixed part the size of the board (an outline or edge connector footprint) is no obstacle
+    // as a whole: its pads are.
+    let board_area = if board.edges.is_empty() { f64::INFINITY } else { board.bbox().area() };
+    let n_parts = items.len();
+    for i in 0..n_parts {
+        if items[i].movable || items[i].bb.area() < 0.4 * board_area {
+            continue;
+        }
+        items[i].side = 0;
+        let part = &board.parts[i];
+        for pad in &part.pads {
+            let e = pad.hx.max(pad.hy) + 0.5;
+            let c = part.to_abs(pad.pos);
+            items.push(Item {
+                movable: false,
+                pos: c,
+                rot: 0.0,
+                side: if pad.kind == PadKind::Smd { if part.back { 2 } else { 1 } } else { 3 },
+                body: Aabb { lo: Pt::new(-e, -e), hi: Pt::new(e, e) },
+                halo: 0.0,
+                bb: Aabb { lo: Pt::new(c.x - e, c.y - e), hi: Pt::new(c.x + e, c.y + e) },
+                area: 0.0,
+                pins: Vec::new(),
+                pin_abs: Vec::new(),
+                nets: Vec::new(),
+            });
+        }
+    }
+
+    // Nets as lists of pins; map net number -> index.
+    let mut net_idx = vec![usize::MAX; board.nets.len()];
+    let mut nets: Vec<NetP> = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        for (k, (_, net)) in it.pins.iter().enumerate() {
+            if net_idx[*net] == usize::MAX {
+                net_idx[*net] = nets.len();
+                nets.push(NetP { pins: Vec::new(), w: if p.weak_nets.contains(net) { 0.2 } else { 1.0 }, len: 0.0 });
+            }
+            nets[net_idx[*net]].pins.push((i, k));
+        }
+    }
+    for it in items.iter_mut() {
+        for n in it.nets.iter_mut() {
+            *n = net_idx[*n];
+        }
+    }
+
+    // Parts of one schematic sheet hold together like a net between their centres.
+    if p.group_weight > 0.0 {
+        let mut sheets: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (i, part) in board.parts.iter().enumerate() {
+            if part.sheet.is_empty() || !part.has_nets() {
+                continue;
+            }
+            match sheets.iter_mut().find(|s| s.0 == part.sheet) {
+                Some(s) => s.1.push(i),
+                None => sheets.push((&part.sheet, vec![i])),
+            }
+        }
+        let with_nets = board.parts.iter().filter(|p| p.has_nets()).count();
+        for (_, members) in sheets {
+            // A sheet that holds most of the design says nothing about grouping.
+            if members.len() < 2 || members.len() * 10 > with_nets * 6 {
+                continue;
+            }
+            let n = nets.len();
+            nets.push(NetP { pins: Vec::new(), w: p.group_weight, len: 0.0 });
+            for i in members {
+                let it = &mut items[i];
+                nets[n].pins.push((i, it.pins.len()));
+                it.pins.push((Pt::default(), NO_NET));
+                it.pin_abs.push(it.pos);
+                it.nets.push(n);
+            }
+        }
+    }
+
+    // Placement area: the outline, or a rectangle sized for the parts.
+    let fit = p.fit || p.size.is_some() || board.edges.is_empty();
+    let region = if fit {
+        let total: f64 = items.iter().map(|i| i.area).sum();
+        let area = total / p.utilization.clamp(0.05, 0.9);
+        let mut w = (area * p.aspect).sqrt();
+        let mut h = area / w;
+        let widest = items.iter().map(|i| i.bb.w().max(i.bb.h())).fold(0.0, f64::max) + 2.0 * p.edge_margin;
+        w = w.max(widest);
+        h = h.max(widest / p.aspect.max(1.0));
+        if let Some((sw, sh)) = p.size {
+            w = sw;
+            h = sh;
+        }
+        let mut fixed = Aabb::empty();
+        for it in items.iter().filter(|i| !i.movable) {
+            fixed.add(it.bb.lo);
+            fixed.add(it.bb.hi);
+        }
+        let c = if fixed.is_empty() { Pt::new(148.5, 105.0) } else { fixed.center() };
+        let snap = |v: f64| (v / p.grid).round() * p.grid;
+        let mut r = Aabb { lo: Pt::new(snap(c.x - w / 2.0), snap(c.y - h / 2.0)), hi: Pt::new(snap(c.x + w / 2.0), snap(c.y + h / 2.0)) };
+        if !fixed.is_empty() {
+            let f = fixed.grow(p.edge_margin);
+            r.add(f.lo);
+            r.add(f.hi);
+        }
+        r
+    } else {
+        board.bbox()
+    };
+    let mask = if fit || board.edges.len() <= 4 { None } else { Some(Mask::build(&board.edges, region, p.edge_margin)) };
+    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new() };
+    for n in 0..st.nets.len() {
+        st.nets[n].len = st.net_len(n);
+    }
+    let wire_before = st.wire();
+    let movable: Vec<usize> = (0..st.items.len()).filter(|&i| st.items[i].movable).collect();
+    let fixed = n_parts - movable.len();
+    let mut moves = 0u64;
+
+    let write_back = |st: &State, board: &mut Board| {
+        for (it, part) in st.items.iter().zip(board.parts.iter_mut()) {
+            part.pos = it.pos;
+            part.rot = norm_angle(it.rot);
+        }
+    };
+
+    if !movable.is_empty() {
+        // Start from a random scatter: the result must not depend on where the parts happened to lie.
+        for &i in &movable {
+            let it = &mut st.items[i];
+            it.pos = Pt::new(
+                (rng.range(st.inner.lo.x, st.inner.hi.x) / p.grid).round() * p.grid,
+                (rng.range(st.inner.lo.y, st.inner.hi.y) / p.grid).round() * p.grid,
+            );
+            it.update();
+        }
+        for n in 0..st.nets.len() {
+            st.nets[n].len = st.net_len(n);
+        }
+
+        let span = st.region.w().max(st.region.h());
+        let steps = 140usize;
+        let per_step = ((60.0 * p.effort) as usize).max(4) * movable.len();
+        let mut ov_w = 0.5;
+        let ov_growth = (200.0f64).powf(1.0 / steps as f64);
+        let mut temp = 0.0;
+        let mut touched: Vec<usize> = Vec::new();
+        let mut old_len: Vec<f64> = Vec::new();
+
+        for step in 0..=steps {
+            let frac = step as f64 / steps as f64;
+            let range = (span * 0.5 * (1.0 - frac).powi(2)).max(2.0 * p.grid);
+            let mut accepted = 0usize;
+            let mut sum_up = 0.0;
+            let mut n_up = 0usize;
+            // The first step only measures how much a typical move costs, to set the temperature.
+            let measure = step == 0;
+            let n_moves = if measure { 20 * movable.len() } else { per_step };
+            for _ in 0..n_moves {
+                moves += 1;
+                let i = movable[rng.below(movable.len())];
+                let kind = rng.f64();
+                let mut j = usize::MAX;
+                let (old_i, mut old_j) = ((st.items[i].pos, st.items[i].rot), (Pt::default(), 0.0));
+                if kind < 0.2 && movable.len() > 1 {
+                    j = movable[rng.below(movable.len())];
+                    if j == i || st.items[i].side != st.items[j].side {
+                        continue;
+                    }
+                    old_j = (st.items[j].pos, st.items[j].rot);
+                }
+                touched.clear();
+                touched.extend_from_slice(&st.items[i].nets);
+                if j != usize::MAX {
+                    for &n in &st.items[j].nets {
+                        if !touched.contains(&n) {
+                            touched.push(n);
+                        }
+                    }
+                }
+                let pen_pair = |st: &State| {
+                    if j == usize::MAX {
+                        st.penalty(i)
+                    } else {
+                        st.penalty(i) + st.penalty(j) - st.items[i].bb.overlap(&st.items[j].bb)
+                    }
+                };
+                let across = |st: &State| if st.items[i].rot.rem_euclid(180.0) != 0.0 { p.orient_weight } else { 0.0 };
+                let orient0 = across(&st);
+                let pen0 = pen_pair(&st);
+                let mut wire0 = 0.0;
+                old_len.clear();
+                for &n in &touched {
+                    wire0 += st.nets[n].w * st.nets[n].len;
+                    old_len.push(st.nets[n].len);
+                }
+
+                if j != usize::MAX {
+                    st.items[i].pos = old_j.0;
+                    st.items[j].pos = old_i.0;
+                    st.items[j].update();
+                } else if kind < 0.35 && p.rotate {
+                    st.items[i].rot += 90.0 * (1 + rng.below(3)) as f64;
+                } else {
+                    let it = &st.items[i];
+                    let half = Pt::new(it.bb.w() / 2.0 - it.halo, it.bb.h() / 2.0 - it.halo);
+                    let c = it.bb.center() - it.pos;
+                    let nx = (it.pos.x + rng.range(-range, range)).clamp(st.inner.lo.x + half.x - c.x, (st.inner.hi.x - half.x - c.x).max(st.inner.lo.x + half.x - c.x));
+                    let ny = (it.pos.y + rng.range(-range, range)).clamp(st.inner.lo.y + half.y - c.y, (st.inner.hi.y - half.y - c.y).max(st.inner.lo.y + half.y - c.y));
+                    let (sx, sy) = (st.snap(nx, p.grid), st.snap(ny, p.grid));
+                    st.items[i].pos = Pt::new(sx, sy);
+                }
+                st.items[i].update();
+
+                let mut wire1 = 0.0;
+                for k in 0..touched.len() {
+                    let n = touched[k];
+                    let l = st.net_len(n);
+                    st.nets[n].len = l;
+                    wire1 += st.nets[n].w * l;
+                }
+                let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0;
+                if measure {
+                    if delta > 0.0 {
+                        sum_up += delta;
+                        n_up += 1;
+                    }
+                    accepted += 1;
+                    continue;
+                }
+                if delta <= 0.0 || rng.f64() < (-delta / temp).exp() {
+                    accepted += 1;
+                } else {
+                    st.items[i].pos = old_i.0;
+                    st.items[i].rot = old_i.1;
+                    st.items[i].update();
+                    if j != usize::MAX {
+                        st.items[j].pos = old_j.0;
+                        st.items[j].update();
+                    }
+                    for (k, &n) in touched.iter().enumerate() {
+                        st.nets[n].len = old_len[k];
+                    }
+                }
+            }
+            if measure {
+                // Hot enough that a typical bad move passes about every other time.
+                temp = if n_up > 0 { sum_up / n_up as f64 / 0.7 } else { 1.0 };
+            } else {
+                temp *= 0.955;
+                ov_w *= ov_growth;
+            }
+            write_back(&st, board);
+            let stat = PlaceStat { step, steps, temperature: temp, wire: st.wire(), overlap: st.total_penalty(), accepted: accepted as f64 / n_moves.max(1) as f64 };
+            if !cb(board, &stat) {
+                break;
+            }
+        }
+        legalize(&mut st, &movable, p);
+    }
+
+    // A chosen board is drawn tight around the result.
+    let mut region = st.region;
+    if fit {
+        let mut b = Aabb::empty();
+        for it in &st.items {
+            let body = it.bb.grow(-it.halo);
+            b.add(body.lo);
+            b.add(body.hi);
+        }
+        if !b.is_empty() && p.size.is_none() {
+            let b = b.grow(p.edge_margin);
+            let up = |v: f64| (v / p.grid).ceil() * p.grid;
+            let down = |v: f64| (v / p.grid).floor() * p.grid;
+            region = Aabb { lo: Pt::new(down(b.lo.x), down(b.lo.y)), hi: Pt::new(up(b.hi.x), up(b.hi.y)) };
+        }
+        board.edges = vec![
+            (region.lo, Pt::new(region.hi.x, region.lo.y)),
+            (Pt::new(region.hi.x, region.lo.y), region.hi),
+            (region.hi, Pt::new(region.lo.x, region.hi.y)),
+            (Pt::new(region.lo.x, region.hi.y), region.lo),
+        ];
+    }
+    write_back(&st, board);
+    PlaceReport {
+        movable: movable.len(),
+        fixed,
+        wire_before,
+        wire_after: st.wire(),
+        overlap: st.total_penalty(),
+        region,
+        moves,
+        ms: t0.elapsed().as_millis(),
+    }
+}
+
+/// Remove the last overlaps: each part still in trouble goes to the nearest free spot,
+/// and among equally near spots to the one with the shortest wiring.
+fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
+    let max_r = (st.region.w().max(st.region.h()) / p.grid).ceil() as i64;
+    for _ in 0..8 {
+        let mut bad: Vec<usize> = movable.iter().cloned().filter(|&i| st.penalty(i) > 1e-9).collect();
+        if bad.is_empty() {
+            break;
+        }
+        bad.sort_by(|&a, &b| st.items[b].area.total_cmp(&st.items[a].area).then(a.cmp(&b)));
+        for &i in &bad {
+            if st.penalty(i) <= 1e-9 {
+                continue;
+            }
+            let home = st.items[i].pos;
+            let mut best: Option<(f64, Pt)> = None;
+            'rings: for r in 1..=max_r {
+                for k in -r..=r {
+                    for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {
+                        st.items[i].pos = Pt::new(home.x + dx as f64 * p.grid, home.y + dy as f64 * p.grid);
+                        st.items[i].update();
+                        if st.penalty(i) <= 1e-9 {
+                            let nets = st.items[i].nets.clone();
+                            let w: f64 = nets.iter().map(|&n| st.nets[n].w * st.net_len(n)).sum();
+                            if best.map_or(true, |b| w < b.0) {
+                                best = Some((w, st.items[i].pos));
+                            }
+                        }
+                    }
+                }
+                if best.is_some() {
+                    break 'rings;
+                }
+            }
+            st.items[i].pos = best.map_or(home, |b| b.1);
+            st.items[i].update();
+            for n in st.items[i].nets.clone() {
+                st.nets[n].len = st.net_len(n);
+            }
+        }
+    }
+}

@@ -2,6 +2,9 @@
 //! Command line front end of the PCBCraft engine.
 
 use pcbcraft::board::Board;
+use pcbcraft::place::{self, PlaceParams};
+use pcbcraft::json::Json;
+use pcbcraft::project::{self, Project};
 use pcbcraft::route::{self, LayerRole, RouteParams};
 use pcbcraft::{drc, kicad, svg};
 use std::collections::HashMap;
@@ -14,6 +17,17 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
+  pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
+      --fit                choose the board size: a rectangle drawn around the result
+                           (always when the board has no outline)
+      --size WxH           board size in mm, when you have decided it
+      --utilization X      share of a chosen board covered by parts, default 0.3
+      --aspect X           width to height ratio of a chosen board, default 1.4
+      --spacing MM         free space between courtyards, default 0.5
+      --style NAME         balanced (default), compact, roomy, grouped, grid
+      --group X            how strongly the parts of one schematic sheet hold together, default 0.5
+      --seed N --effort X --no-rotate
+      --svg FILE           picture of the result
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,any,plane   direction per copper layer, front first (default: front h, back v,
@@ -28,7 +42,13 @@ pcbcraft: automatic placement and routing for KiCad boards
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --svg FILE           picture of the result
 
-BOARD is a .kicad_pcb file. Design rules come from the .kicad_pro next to it when there is one.
+  pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
+  pcbcraft points  BOARD                   list the restore points with their numbers
+  pcbcraft restore BOARD N                 bring back restore point N
+
+BOARD is a .kicad_pcb file. Design rules and net classes come from the .kicad_pro next to it.
+Without -o, place and route write the board file itself and save a restore point: the board's
+directory is a git repository (made on first use) and every point is a commit in it.
 ";
 
 struct Args {
@@ -89,6 +109,10 @@ fn main() -> ExitCode {
         "check" | "drc" => check(&argv[1..]),
         "render" => render(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
+        "place" => place_cmd(&argv[1..]),
+        "point" => point_cmd(&argv[1..]),
+        "points" => points_cmd(&argv[1..]),
+        "restore" => restore_cmd(&argv[1..]),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(true)
@@ -248,7 +272,8 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, doc) = kicad::load(&a.board()?)?;
     apply_rules(&mut b, &a)?;
     let p = route_params(&b, &a)?;
-    let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;
+    let board_path = a.board()?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
     b.tracks.clear();
     b.vias.clear();
     print_info(&b);
@@ -284,12 +309,178 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     for (n, k) in r.failed() {
         println!("  failed     {} ({} link(s))", b.net_name(n), k);
     }
-    kicad::save(&b, &doc, Path::new(out), &kicad::SaveOptions::default())?;
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
     if let Some(f) = a.get("svg") {
         std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
-    println!("wrote {out}");
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let mut m = project::characterize(&b, &rep);
+        m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
+        m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
+        save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
+    }
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0)
+}
+
+fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
+    let mut p = match a.get("style") {
+        Some(s) => PlaceParams::style(s).ok_or_else(|| format!("--style: one of {}", place::STYLES.join(", ")))?,
+        None => PlaceParams::default(),
+    };
+    if let Some(v) = a.num("group")? {
+        p.group_weight = v;
+    }
+    if let Some(v) = a.num("seed")? {
+        p.seed = v as u64;
+    }
+    if let Some(v) = a.num("effort")? {
+        p.effort = v;
+    }
+    if let Some(v) = a.num("spacing")? {
+        p.spacing = v;
+    }
+    if let Some(v) = a.num("utilization")? {
+        p.utilization = v;
+    }
+    if let Some(v) = a.num("aspect")? {
+        p.aspect = v;
+    }
+    if let Some(v) = a.get("size") {
+        let (w, h) = v.split_once('x').ok_or("--size wants WxH in mm, for example 80x50")?;
+        p.size = Some((w.parse().map_err(|_| "--size: bad width")?, h.parse().map_err(|_| "--size: bad height")?));
+    }
+    p.rotate = !a.has("no-rotate");
+    p.fit = a.has("fit");
+    p.weak_nets = b.zone_nets();
+    Ok(p)
+}
+
+fn place_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet"])?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
+    let p = place_params(&b, &a)?;
+    let board_path = a.board()?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
+    b.tracks.clear();
+    b.vias.clear();
+    let had_outline = !b.edges.is_empty();
+    print_info(&b);
+    let quiet = a.has("quiet");
+    let rep = place::place(&mut b, &p, &mut |_, st| {
+        if !quiet && st.step % 20 == 0 {
+            println!(
+                "  anneal   {:>3}/{}: wiring {:>8.1} mm, overlap {:>8.1} mm2, accepted {:>3.0} %",
+                st.step,
+                st.steps,
+                st.wire,
+                st.overlap,
+                st.accepted * 100.0
+            );
+        }
+        true
+    });
+    println!(
+        "place      {} parts placed, {} fixed, wiring {:.1} -> {:.1} mm, overlap {:.2} mm2, board {:.1} x {:.1} mm, {:.1} s",
+        rep.movable,
+        rep.fixed,
+        rep.wire_before,
+        rep.wire_after,
+        rep.overlap,
+        rep.region.w(),
+        rep.region.h(),
+        rep.ms as f64 / 1000.0
+    );
+    let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
+    kicad::save(&b, &doc, &out, &opts)?;
+    let chk = drc::check(&b);
+    println!("check      courtyard overlaps {}, airwires {:.1} mm", chk.count("courtyard"), b.airwire_length());
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let mut m = project::characterize(&b, &chk);
+        m.set("seconds", ((rep.ms as f64 / 100.0).round() / 10.0).into());
+        save_point(&out, "place", a.get("m").unwrap_or(""), place_params_json(&p), m)?;
+    }
+    Ok(rep.overlap < 1e-6)
+}
+
+fn route_params_json(p: &RouteParams) -> Json {
+    Json::obj(vec![
+        ("grid", p.grid.into()),
+        ("max_iter", p.max_iter.into()),
+        ("via_cost", p.via_cost.into()),
+        ("turn_cost", p.turn_cost.into()),
+        ("dir_penalty", p.dir_penalty.into()),
+        ("passes", p.optimize_passes.into()),
+        ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
+    ])
+}
+
+fn place_params_json(p: &PlaceParams) -> Json {
+    Json::obj(vec![
+        ("seed", (p.seed as usize).into()),
+        ("effort", p.effort.into()),
+        ("spacing", p.spacing.into()),
+        ("pin_space", p.pin_space.into()),
+        ("utilization", p.utilization.into()),
+        ("aspect", p.aspect.into()),
+        ("group", p.group_weight.into()),
+        ("rotate", p.rotate.into()),
+    ])
+}
+
+fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
+    let pt = Project::of(board).save_point(stage, note, params, metrics)?;
+    println!("point      #{} saved ({})", pt.id, pt.stage);
+    Ok(())
+}
+
+fn point_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    save_point(&path, "manual", a.get("m").unwrap_or(""), Json::Null, project::characterize(&b, &rep))?;
+    Ok(true)
+}
+
+fn points_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let pts = Project::of(&a.board()?).points();
+    if a.has("json") {
+        println!("{}", Json::Arr(pts.iter().map(|p| p.to_json()).collect()).pretty());
+        return Ok(true);
+    }
+    println!("  #  time                  stage     open  errors  track mm  vias  board mm      note");
+    for p in &pts {
+        let n = |k: &str| p.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        println!(
+            "{:>3}  {}  {:<8} {:>5} {:>7} {:>9.1} {:>5}  {:>5.1} x {:<5.1} {}",
+            p.id,
+            p.time,
+            p.stage,
+            n("unconnected_links"),
+            n("clearance") + n("edge") + n("courtyard"),
+            n("track_mm"),
+            n("vias"),
+            n("board_w"),
+            n("board_h"),
+            p.note
+        );
+    }
+    Ok(true)
+}
+
+fn restore_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let id: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("restore point number missing")?;
+    let pt = Project::of(&a.board()?).restore(id)?;
+    println!("point      #{} saved: {}", pt.id, pt.note);
+    Ok(true)
 }

@@ -36,6 +36,8 @@ pub struct Part {
     pub refdes: String,
     pub value: String,
     pub footprint: String,
+    /// Schematic sheet the part comes from, for example "/POWER/".
+    pub sheet: String,
     pub pos: Pt,
     pub rot: f64,
     pub back: bool,

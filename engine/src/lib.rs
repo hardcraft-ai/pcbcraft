@@ -9,6 +9,8 @@ pub mod drc;
 pub mod geom;
 pub mod json;
 pub mod kicad;
+pub mod place;
+pub mod project;
 pub mod rng;
 pub mod route;
 pub mod sexpr;

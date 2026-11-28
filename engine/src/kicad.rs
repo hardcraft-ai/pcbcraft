@@ -317,6 +317,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         refdes,
         value,
         footprint: fp.text(1).unwrap_or("").to_string(),
+        sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         pos,
         rot: prot,
         back,
