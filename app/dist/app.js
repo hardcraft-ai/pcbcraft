@@ -329,8 +329,46 @@ function routeParams(passes) {
     passes,
     opt_via_cost: +$('o_via').value,
     opt_dir_penalty: +$('o_dir').value,
+    live: $('r_live').checked,
   };
 }
+
+// The copper net by net while a routing runs, for drawing every track as it is laid.
+let live = null;
+let liveDue = false;
+function liveFrom(tracks, vias) {
+  live = new Map();
+  const of = (net) => {
+    if (!live.has(net)) live.set(net, [[], []]);
+    return live.get(net);
+  };
+  for (const t of tracks) of(t[6])[0].push(t);
+  for (const v of vias) of(v[4])[1].push(v);
+}
+function liveDraw() {
+  liveDue = false;
+  if (!live) return;
+  const tracks = [];
+  const vias = [];
+  for (const [t, v] of live.values()) {
+    tracks.push(...t);
+    vias.push(...v);
+  }
+  view.setCopper(tracks, vias);
+  flat.setCopper(tracks, vias);
+}
+backend.listen('live', (changes) => {
+  if (!live || !busy) return;
+  for (const [net, t, v] of changes) {
+    if (t.length || v.length) live.set(net, [t, v]);
+    else live.delete(net);
+  }
+  // One picture per screen refresh, however fast the nets come.
+  if (!liveDue) {
+    liveDue = true;
+    requestAnimationFrame(liveDraw);
+  }
+});
 
 async function propose() {
   $('p_util_v').textContent = `${Math.round(+$('p_util').value * 100)} %`;
@@ -359,6 +397,13 @@ async function run(cmd, params, kind) {
     view.setAirwires([]);
     flat.setCopper([], []);
   }
+  // A new routing starts from bare pads; stage two carries on from the copper that is there.
+  if (cmd === 'run_route') {
+    liveFrom([], []);
+    view.setCopper([], []);
+    flat.setCopper([], []);
+  } else if (cmd === 'run_optimize') liveFrom(board.tracks || [], board.vias || []);
+  else live = null;
   setBusy(true);
   status(`${cmd.replace('run_', '')} started…`);
   try {
@@ -412,6 +457,8 @@ backend.listen('progress', (ev) => {
   } else {
     view.setCopper(ev.tracks, ev.vias);
     view.setConflicts(ev.conflicts);
+    // The whole board as it stands after the round: the track-by-track picture starts over from it.
+    if (live) liveFrom(ev.tracks, ev.vias);
     flat.setCopper(ev.tracks, ev.vias);
     flat.setConflicts(ev.conflicts);
     flat.setOpen(ev.open);

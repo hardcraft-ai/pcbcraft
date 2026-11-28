@@ -304,6 +304,7 @@ pub struct Router {
     pub walled: Vec<(usize, usize)>,
     /// Small pads that are entered through a stub from their middle to a grid point next to them.
     pub entries: usize,
+    tap: Option<Tap>,
     /// Per plane layer: the net whose zone has the copper at each grid point (FREE: nobody's).
     plane_owner: Vec<Vec<u16>>,
     /// Plane nets without a zone, named by hand: their plane is taken to be everywhere.
@@ -315,6 +316,9 @@ pub struct Router {
     base: Option<HardMaps>,
     hole_to_hole: f64,
 }
+
+/// A listener for the copper of single nets: the net, its tracks and its vias.
+pub type Tap = Box<dyn FnMut(usize, Vec<Track>, Vec<Via>) + Send>;
 
 /// Hard maps of every routing class: track centre lines, via centres.
 type HardMaps = (Vec<Vec<u16>>, Vec<Vec<u16>>);
@@ -1187,6 +1191,7 @@ impl Router {
             tdir: vec![0; plane * nl],
             fdir,
             sharp,
+            tap: None,
             plane_owner,
             plane_anywhere,
             plane_skip: vec![false; piece_net.len()],
@@ -1716,6 +1721,7 @@ impl Router {
             self.nets[ni].claims_v[kb] = cv;
         }
         self.nets[ni].paths = paths;
+        self.tell(ni);
     }
 
     fn ripup(&mut self, ni: usize) {
@@ -1730,6 +1736,7 @@ impl Router {
             }
         }
         self.nets[ni].paths.clear();
+        self.tell(ni);
     }
 
     /// Cells where the net runs into another net. With `learn` set they also gain history cost.
@@ -2123,6 +2130,14 @@ impl Router {
         let mut tracks = Vec::new();
         let mut vias = Vec::new();
         for ns in &self.nets {
+            self.emit_net(ns, &mut tracks, &mut vias);
+        }
+        (tracks, vias)
+    }
+
+    /// The copper of one net as it stands.
+    fn emit_net(&self, ns: &NetState, tracks: &mut Vec<Track>, vias: &mut Vec<Via>) {
+        {
             let Size { w, vd, drill, .. } = self.sizes[ns.k];
             // Escapes: the stub as far as it is used, the via when a track leaves from it on
             // another layer (always for a plane net, whose via is the connection).
@@ -2184,7 +2199,20 @@ impl Router {
                 }
             }
         }
-        (tracks, vias)
+    }
+
+    /// Hear of every net as its copper changes: laid, laid anew or taken up (then with nothing).
+    /// For showing the routing as it happens, track by track.
+    pub fn set_tap(&mut self, tap: Option<Tap>) {
+        self.tap = tap;
+    }
+
+    fn tell(&mut self, ni: usize) {
+        let Some(mut tap) = self.tap.take() else { return };
+        let (mut tracks, mut vias) = (Vec::new(), Vec::new());
+        self.emit_net(&self.nets[ni], &mut tracks, &mut vias);
+        tap(self.nets[ni].net, tracks, vias);
+        self.tap = Some(tap);
     }
 
     /// Cells where two nets currently overlap, as board positions with their layer.

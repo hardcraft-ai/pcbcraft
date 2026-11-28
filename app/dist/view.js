@@ -158,6 +158,28 @@ export class BoardView {
     this.editable = true;
     this.ray = new THREE.Raycaster();
     this.drag = null;
+    // Ways to move the view sideways besides the right button: both buttons at once, the arrow
+    // keys, a sideways swipe on a trackpad, and the wheel with Shift. (Shift-drag does it too.)
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+        if (!e.shiftKey && !sideways) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.panBy(-(sideways ? e.deltaX : e.deltaY), 0);
+      },
+      { capture: true, passive: false },
+    );
+    window.addEventListener('keydown', (e) => {
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '') || e.metaKey || e.ctrlKey) return;
+      const step = e.shiftKey ? 12 : 48;
+      const by = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+      if (!by || !this.data) return;
+      e.preventDefault();
+      this.panBy(by[0], by[1]);
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('pointerdown', (e) => this.pointerDown(e));
     canvas.addEventListener('pointermove', (e) => this.pointerMove(e));
     canvas.addEventListener('dblclick', (e) => this.doubleClick(e));
@@ -780,8 +802,22 @@ export class BoardView {
     return this.ray;
   }
 
+  // Move the view sideways by a distance on the screen, in pixels.
+  panBy(dx, dy) {
+    const cam = this.camera;
+    const target = this.controls.target;
+    const h = this.renderer.domElement.clientHeight || 1;
+    const scale = (2 * cam.position.distanceTo(target) * Math.tan((cam.fov * Math.PI) / 360)) / h;
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrix, 0).multiplyScalar(-dx * scale);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrix, 1).multiplyScalar(dy * scale);
+    const move = right.add(up);
+    cam.position.add(move);
+    target.add(move);
+    this.controls.update();
+  }
+
   pointerDown(e) {
-    if (!this.data || e.button !== 0) return;
+    if (!this.data || e.button !== 0 || this.pan) return;
     const i = this.hitPart(e);
     this.down = { x: e.clientX, y: e.clientY, index: i, add: e.shiftKey || e.metaKey || e.ctrlKey };
     if (this.editable && !this.down.add && i >= 0 && this.selection.has(i) && !this.parts[i].part.locked) {
@@ -796,6 +832,17 @@ export class BoardView {
   }
 
   pointerMove(e) {
+    // Both buttons held: the view goes where the hand goes. (The second button going down
+    // arrives as a move, not as a press.) It ends when both are let go.
+    if ((e.buttons & 3) === 3) {
+      if (this.pan) this.panBy(e.clientX - this.pan.x, e.clientY - this.pan.y);
+      this.pan = { x: e.clientX, y: e.clientY };
+      this.drag = null;
+      this.down = null;
+      this.controls.enabled = false;
+      return;
+    }
+    if (this.pan) return;
     if (!this.drag) return;
     const at = new THREE.Vector3();
     if (!this.pick(e).ray.intersectPlane(this.drag.plane, at)) return;
@@ -807,6 +854,13 @@ export class BoardView {
   }
 
   pointerUp(e) {
+    if (this.pan) {
+      if (e.buttons === 0) {
+        this.pan = null;
+        this.controls.enabled = true;
+      }
+      return;
+    }
     if (this.drag) {
       const drag = this.drag;
       this.drag = null;
