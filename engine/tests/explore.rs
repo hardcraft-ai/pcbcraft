@@ -86,7 +86,7 @@ fn shared_queue() {
         let done = &results[&job.n];
         assert!(done.metrics.get("error").is_none(), "{:?}", done.metrics.write());
         let alone = explore::run(&src, None, job, &stop).unwrap();
-        assert_eq!(owner.result_board(done).unwrap().trim(), alone.board.trim());
+        assert_eq!(owner.result_board(done).unwrap(), alone.board);
     }
 
     // A machine that claims and never delivers does not hold the run up: the owner helps.

@@ -150,8 +150,10 @@ impl Queue {
         self.git(&["push", "-q", &lease, &self.remote, &spec], None).is_ok()
     }
 
+    /// A file of a commit, byte for byte.
     fn read(&self, commit: &str, file: &str) -> Result<String, String> {
-        self.text(&["cat-file", "-p", &format!("{commit}:{file}")], None)
+        let bytes = self.git(&["cat-file", "-p", &format!("{commit}:{file}")], None)?;
+        String::from_utf8(bytes).map_err(|_| format!("{file}: not text"))
     }
 
     fn age(&self, commit: &str) -> u64 {
