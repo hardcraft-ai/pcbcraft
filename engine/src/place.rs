@@ -43,6 +43,9 @@ pub struct PlaceParams {
     /// Cost in mm of wiring for a part that lies across the board's main direction:
     /// above zero the parts line up the same way round.
     pub orient_weight: f64,
+    /// How much two small parts next to each other gain from standing in one line, in mm of
+    /// wiring: resistors and capacitors form rows instead of lying about.
+    pub align_weight: f64,
 }
 
 pub const STYLES: [&str; 5] = ["balanced", "compact", "roomy", "grouped", "grid"];
@@ -54,14 +57,14 @@ impl PlaceParams {
         Some(match name {
             "balanced" => d,
             // Small board, parts close together: harder to route.
-            "compact" => PlaceParams { utilization: 0.42, spacing: 0.3, pin_space: 0.08, group_weight: 0.3, ..d },
+            "compact" => PlaceParams { utilization: 0.42, spacing: 0.3, pin_space: 0.08, group_weight: 0.3, align_weight: 1.5, ..d },
             // Room for tracks, test points and rework.
             "roomy" => PlaceParams { utilization: 0.2, spacing: 1.0, pin_space: 0.18, ..d },
             // Functional blocks first: each schematic sheet becomes an island.
             "grouped" => PlaceParams { group_weight: 3.0, ..d },
             // Rows and columns on a coarse grid, parts the same way round: the look of a
             // classic instrument board.
-            "grid" => PlaceParams { grid: 1.27, orient_weight: 4.0, spacing: 0.8, utilization: 0.25, ..d },
+            "grid" => PlaceParams { grid: 1.27, orient_weight: 4.0, align_weight: 5.0, spacing: 0.8, utilization: 0.25, ..d },
             _ => return None,
         })
     }
@@ -84,6 +87,7 @@ impl Default for PlaceParams {
             weak_nets: Vec::new(),
             group_weight: 0.5,
             orient_weight: 0.0,
+            align_weight: 2.5,
         }
     }
 }
@@ -112,6 +116,9 @@ pub struct PlaceReport {
     pub region: Aabb,
     pub moves: u64,
     pub ms: u128,
+    /// Small two-pad parts, and how many of them stand in line with a neighbour.
+    pub small: usize,
+    pub in_line: usize,
 }
 
 struct Item {
@@ -127,15 +134,37 @@ struct Item {
     pins: Vec<(Pt, usize)>,
     pin_abs: Vec<Pt>,
     nets: Vec<usize>,
+    /// Small two-pad part: lines up with its like.
+    small: bool,
+    /// Middle of the part, in its own frame and on the board. Parts are put on the grid, turned
+    /// and lined up by their middle, not by the footprint's origin.
+    mid_local: Pt,
+    mid: Pt,
+}
+
+/// Small parts further apart than this do not care about each other's line, mm.
+pub const ALIGN_REACH: f64 = 7.0;
+/// Within this offset two parts pull into line, mm.
+const ALIGN_CATCH: f64 = 1.5;
+
+/// A two-pad part with a small body: resistors, capacitors, ferrites, LEDs, small diodes.
+pub fn is_small(part: &Part) -> bool {
+    part.pads.len() == 2 && part.body.area() <= 16.0
 }
 
 impl Item {
+    /// Put the middle of the part at `mid`.
+    fn set_mid(&mut self, mid: Pt) {
+        self.pos = mid - rot(self.mid_local, self.rot);
+    }
+
     fn update(&mut self) {
         let mut b = Aabb::empty();
         for c in [self.body.lo, self.body.hi, Pt::new(self.body.lo.x, self.body.hi.y), Pt::new(self.body.hi.x, self.body.lo.y)] {
             b.add(self.pos + rot(c, self.rot));
         }
         self.bb = b.grow(self.halo);
+        self.mid = self.pos + rot(self.mid_local, self.rot);
         for (k, (p, _)) in self.pins.iter().enumerate() {
             self.pin_abs[k] = self.pos + rot(*p, self.rot);
         }
@@ -283,6 +312,44 @@ impl State {
         p
     }
 
+    /// What two small parts gain from standing in one line: 1 when they share a row or a column
+    /// exactly, falling to 0 as they drift apart; less when they lie crosswise to each other,
+    /// and less the further apart they are.
+    fn in_line(a: &Item, b: &Item) -> f64 {
+        let (dx, dy) = ((a.mid.x - b.mid.x).abs(), (a.mid.y - b.mid.y).abs());
+        let far = dx.max(dy);
+        let off = dx.min(dy);
+        if far >= ALIGN_REACH || off >= ALIGN_CATCH || far < 1e-9 {
+            return 0.0;
+        }
+        let same_way = (a.rot - b.rot).rem_euclid(180.0) == 0.0;
+        (1.0 - off / ALIGN_CATCH) * (1.0 - far / ALIGN_REACH) * if same_way { 1.0 } else { 0.35 }
+    }
+
+    /// Line-up gain of one small part with all the others.
+    fn align(&self, i: usize) -> f64 {
+        let a = &self.items[i];
+        if !a.small {
+            return 0.0;
+        }
+        self.items.iter().enumerate().filter(|(j, b)| *j != i && b.small && a.side & b.side != 0).map(|(_, b)| State::in_line(a, b)).sum()
+    }
+
+    /// Small parts, and how many of them share a row or column exactly with a near neighbour.
+    fn lined_up(&self) -> (usize, usize) {
+        let small: Vec<&Item> = self.items.iter().filter(|i| i.small).collect();
+        let lined = small
+            .iter()
+            .filter(|a| {
+                small.iter().any(|b| {
+                    let (dx, dy) = ((a.mid.x - b.mid.x).abs(), (a.mid.y - b.mid.y).abs());
+                    dx.max(dy) > 1e-9 && dx.max(dy) < ALIGN_REACH && dx.min(dy) < 1e-4 && a.side & b.side != 0
+                })
+            })
+            .count();
+        (small.len(), lined)
+    }
+
     fn total_penalty(&self) -> f64 {
         let mut p = 0.0;
         for i in 0..self.items.len() {
@@ -350,6 +417,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 pin_abs: vec![Pt::default(); pins.len()],
                 pins,
                 nets,
+                small: is_small(part),
+                mid_local: part.center_local(),
+                mid: Pt::default(),
             };
             it.update();
             it.area = it.bb.area();
@@ -382,6 +452,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 pins: Vec::new(),
                 pin_abs: Vec::new(),
                 nets: Vec::new(),
+                small: false,
+                mid_local: Pt::default(),
+                mid: c,
             });
         }
     }
@@ -486,10 +559,10 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         // Start from a random scatter: the result must not depend on where the parts happened to lie.
         for &i in &movable {
             let it = &mut st.items[i];
-            it.pos = Pt::new(
+            it.set_mid(Pt::new(
                 (rng.range(st.inner.lo.x, st.inner.hi.x) / p.grid).round() * p.grid,
                 (rng.range(st.inner.lo.y, st.inner.hi.y) / p.grid).round() * p.grid,
-            );
+            ));
             it.update();
         }
         for n in 0..st.nets.len() {
@@ -545,6 +618,16 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 };
                 let across = |st: &State| if st.items[i].rot.rem_euclid(180.0) != 0.0 { p.orient_weight } else { 0.0 };
                 let orient0 = across(&st);
+                let lined = |st: &State| {
+                    if p.align_weight <= 0.0 {
+                        0.0
+                    } else if j == usize::MAX {
+                        st.align(i)
+                    } else {
+                        st.align(i) + st.align(j) - if st.items[i].small && st.items[j].small { State::in_line(&st.items[i], &st.items[j]) } else { 0.0 }
+                    }
+                };
+                let lined0 = lined(&st);
                 let pen0 = pen_pair(&st);
                 let mut wire0 = 0.0;
                 old_len.clear();
@@ -554,19 +637,25 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 }
 
                 if j != usize::MAX {
-                    st.items[i].pos = old_j.0;
-                    st.items[j].pos = old_i.0;
+                    let (mi, mj) = (st.items[i].mid, st.items[j].mid);
+                    st.items[i].set_mid(mj);
+                    st.items[j].set_mid(mi);
                     st.items[j].update();
                 } else if kind < 0.35 && p.rotate {
+                    // Turn about the middle.
+                    let mid = st.items[i].mid;
                     st.items[i].rot += 90.0 * (1 + rng.below(3)) as f64;
+                    st.items[i].set_mid(mid);
                 } else {
                     let it = &st.items[i];
                     let half = Pt::new(it.bb.w() / 2.0 - it.halo, it.bb.h() / 2.0 - it.halo);
                     let c = it.bb.center() - it.pos;
                     let nx = (it.pos.x + rng.range(-range, range)).clamp(st.inner.lo.x + half.x - c.x, (st.inner.hi.x - half.x - c.x).max(st.inner.lo.x + half.x - c.x));
                     let ny = (it.pos.y + rng.range(-range, range)).clamp(st.inner.lo.y + half.y - c.y, (st.inner.hi.y - half.y - c.y).max(st.inner.lo.y + half.y - c.y));
-                    let (sx, sy) = (st.snap(nx, p.grid), st.snap(ny, p.grid));
-                    st.items[i].pos = Pt::new(sx, sy);
+                    // The middle goes on the grid, so that parts with different origins still line up.
+                    let off = st.items[i].mid - st.items[i].pos;
+                    let (sx, sy) = (st.snap(nx + off.x, p.grid), st.snap(ny + off.y, p.grid));
+                    st.items[i].set_mid(Pt::new(sx, sy));
                 }
                 st.items[i].update();
 
@@ -577,7 +666,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     st.nets[n].len = l;
                     wire1 += st.nets[n].w * l;
                 }
-                let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0;
+                let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0 - p.align_weight * (lined(&st) - lined0);
                 if measure {
                     if delta > 0.0 {
                         sum_up += delta;
@@ -640,7 +729,10 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         ];
     }
     write_back(&st, board);
+    let (small, in_line) = st.lined_up();
     PlaceReport {
+        small,
+        in_line,
         movable: movable.len(),
         fixed,
         wire_before,

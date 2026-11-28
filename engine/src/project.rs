@@ -166,6 +166,20 @@ pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
     j.set("board_w", ((bb.w() * 100.0).round() / 100.0).into());
     j.set("board_h", ((bb.h() * 100.0).round() / 100.0).into());
     j.set("airwire_mm", ((board.airwire_length() * 10.0).round() / 10.0).into());
+    // Tidiness: small two-pad parts that share a row or a column exactly with a near neighbour.
+    let small: Vec<&crate::board::Part> = board.parts.iter().filter(|p| crate::place::is_small(p)).collect();
+    let lined = small
+        .iter()
+        .filter(|a| {
+            small.iter().any(|b| {
+                let (p, q) = (a.center(), b.center());
+                let (dx, dy) = ((p.x - q.x).abs(), (p.y - q.y).abs());
+                a.back == b.back && dx.max(dy) > 1e-9 && dx.max(dy) < crate::place::ALIGN_REACH && dx.min(dy) < 1e-4
+            })
+        })
+        .count();
+    j.set("small_parts", small.len().into());
+    j.set("small_in_line", lined.into());
     j
 }
 

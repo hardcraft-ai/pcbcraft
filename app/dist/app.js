@@ -48,7 +48,7 @@ function demoBackend() {
     call: async (cmd) => {
       if (cmd === 'open_board') {
         scene = { ...(await load('place'))[0], file: 'demo: recorded run', points, airwires: [], metrics: {}, can_optimize: false };
-        scene.roles = scene.layers.map((_, i) => (i === 0 ? 'h' : i === scene.layers.length - 1 ? 'v' : '45'));
+        scene.roles = scene.layers.map((_, i) => (i === 0 ? 'h' : i === scene.layers.length - 1 ? 'v' : i % 2 ? '45' : '135'));
         return JSON.stringify(scene);
       }
       if (cmd === 'run_place') replay('place', 'place', 25, false).then(async () => {
@@ -137,7 +137,7 @@ function show(data, keepCamera = false) {
   if ($('r_layers').dataset.n !== String(data.layers.length)) {
     $('r_layers').dataset.n = data.layers.length;
     $('r_layers').innerHTML = data.layers
-      .map((l, i) => `<label>${l} <select data-layer="${i}">${['h', 'v', '45', 'any', 'plane'].map((o) => `<option ${o === roles[i] ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`)
+      .map((l, i) => `<label>${l} <select data-layer="${i}">${['h', 'v', '45', '135', 'x', 'any', 'plane'].map((o) => `<option ${o === roles[i] ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`)
       .join('');
     $('layerbtns').innerHTML = data.layers
       .map((l, i) => `<button data-l="${i}" class="on" style="border-bottom:2px solid #${layerColor(i, data.layers.length).toString(16).padStart(6, '0')}">${l.replace('.Cu', '')}</button>`)

@@ -45,8 +45,8 @@ stay.
 
 ## 6. Routing, stage one
 
-Every layer has a direction: front horizontal, back vertical, the first two inner signal layers at 45°, further ones
-alternating. An inner layer with a zone is a plane: nothing is routed on it and the plane's nets only get vias.
+Every layer has a direction: front horizontal, back vertical, inner signal layers at 45° and 135° and after those
+vertical and horizontal in turn, so that the layers together cover every direction. An inner layer with a zone is a plane: nothing is routed on it and the plane's nets only get vias.
 `--layers h,plane,plane,v` sets the roles by hand.
 
 ## 7. Routing, stage two

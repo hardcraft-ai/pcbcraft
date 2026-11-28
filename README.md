@@ -18,7 +18,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style; board size proposed, you confirm it. |
 | 4. Check and lock | you | Move what matters (connectors, mounting holes), lock it. |
 | 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
-| 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers at 45°, planes left alone. |
+| 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers at 45° and 135°, planes left alone. |
 | 7. Check | you | Look at the result, in the app or in KiCad. |
 | 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |

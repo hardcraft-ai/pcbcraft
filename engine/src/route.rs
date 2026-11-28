@@ -26,7 +26,11 @@ const MOVES: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -
 pub enum LayerRole {
     Horizontal,
     Vertical,
-    /// Both 45 degree directions.
+    /// Rising diagonal: up to the right.
+    Diag45,
+    /// Falling diagonal: down to the right.
+    Diag135,
+    /// Both diagonals.
     Diagonal,
     Any,
     /// Plane layer: no tracks, vias pass through.
@@ -38,7 +42,9 @@ impl LayerRole {
         Some(match s {
             "h" | "horizontal" => LayerRole::Horizontal,
             "v" | "vertical" => LayerRole::Vertical,
-            "d" | "45" | "diagonal" => LayerRole::Diagonal,
+            "45" => LayerRole::Diag45,
+            "135" => LayerRole::Diag135,
+            "x" | "d" | "diagonal" => LayerRole::Diagonal,
             "any" | "a" => LayerRole::Any,
             "plane" | "p" => LayerRole::Plane,
             _ => return None,
@@ -49,15 +55,18 @@ impl LayerRole {
         match self {
             LayerRole::Horizontal => "h",
             LayerRole::Vertical => "v",
-            LayerRole::Diagonal => "45",
+            LayerRole::Diag45 => "45",
+            LayerRole::Diag135 => "135",
+            LayerRole::Diagonal => "x",
             LayerRole::Any => "any",
             LayerRole::Plane => "plane",
         }
     }
 }
 
-/// Front horizontal, back vertical, the first two inner signal layers diagonal, further ones
-/// alternating vertical and horizontal. Inner layers that carry a zone are planes.
+/// Front horizontal, back vertical, inner signal layers 45 and 135 degrees and after those
+/// vertical and horizontal in turn, so that the layers together cover every direction.
+/// Inner layers that carry a zone are planes.
 pub fn default_roles(board: &Board) -> Vec<LayerRole> {
     let n = board.layers.len();
     let zone_mask = board.zones.iter().fold(0, |m, z| m | z.layers);
@@ -73,7 +82,8 @@ pub fn default_roles(board: &Board) -> Vec<LayerRole> {
             } else {
                 inner += 1;
                 match inner {
-                    1 | 2 => LayerRole::Diagonal,
+                    1 => LayerRole::Diag45,
+                    2 => LayerRole::Diag135,
                     k if k % 2 == 1 => LayerRole::Vertical,
                     _ => LayerRole::Horizontal,
                 }
@@ -220,6 +230,8 @@ pub struct Router {
     sgen: u32,
     intree: Vec<u32>,
     tgen: u32,
+    /// Directions in which the net's tree leaves each of its cells, one bit per direction.
+    tdir: Vec<u8>,
     vblock: Vec<u32>,
     vgen: u32,
     /// Keep-out discs `[from class][against class]`: track or via of one class against the
@@ -589,6 +601,7 @@ impl Router {
             sgen: 0,
             intree: vec![0; plane * nl],
             tgen: 0,
+            tdir: vec![0; plane * nl],
             vblock: vec![0; plane],
             vgen: 0,
             disc_tt,
@@ -624,6 +637,9 @@ impl Router {
                     let cross = match role {
                         LayerRole::Horizontal => if horizontal { 0.0 } else if diag { 0.5 } else { 1.0 },
                         LayerRole::Vertical => if horizontal { 1.0 } else if diag { 0.5 } else { 0.0 },
+                        // The grid's y axis points down: moves 3 and 7 rise to the right, 1 and 5 fall.
+                        LayerRole::Diag45 => if d == 3 || d == 7 { 0.0 } else if diag { 1.0 } else { 0.5 },
+                        LayerRole::Diag135 => if d == 1 || d == 5 { 0.0 } else if diag { 1.0 } else { 0.5 },
                         LayerRole::Diagonal => if diag { 0.0 } else { 0.5 },
                         _ => 0.0,
                     };
@@ -734,6 +750,12 @@ impl Router {
                 if pd < 8 {
                     let diff = (d as i32 - pd as i32).rem_euclid(8);
                     cost += self.turn[diff.min(8 - diff) as usize];
+                } else if pd == SRC && self.intree[n] == self.tgen {
+                    // A branch must not leave the net's own track at a sharp angle either.
+                    let sharp = (1u8 << ((d + 1) % 8)) | (1u8 << ((d + 7) % 8));
+                    if self.tdir[n] & sharp != 0 {
+                        cost += self.turn[3];
+                    }
                 }
                 let ng = gn + cost;
                 if self.seen[nn] != sg || ng < self.gcost[nn] {
@@ -779,6 +801,7 @@ impl Router {
         for &c in &term.cells {
             if self.intree[c as usize] != self.tgen {
                 self.intree[c as usize] = self.tgen;
+                self.tdir[c as usize] = 0;
                 tree.push(c);
             }
             pad_of.entry(c).or_insert(t);
@@ -853,7 +876,15 @@ impl Router {
                         for &n in &nodes {
                             if self.intree[n as usize] != self.tgen {
                                 self.intree[n as usize] = self.tgen;
+                                self.tdir[n as usize] = 0;
                                 tree.push(n);
+                            }
+                        }
+                        for w in nodes.windows(2) {
+                            let step = w[1] as i64 - w[0] as i64;
+                            if let Some(d) = self.off.iter().position(|&o| o == step) {
+                                self.tdir[w[0] as usize] |= 1 << d;
+                                self.tdir[w[1] as usize] |= 1 << ((d + 4) % 8);
                             }
                         }
                         self.block_own_vias(k, &nodes);

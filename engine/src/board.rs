@@ -65,6 +65,23 @@ impl Part {
         b
     }
 
+    /// Middle of the part in its own frame: the middle of its pads, which is what the eye lines
+    /// up, wherever the footprint's origin happens to be.
+    pub fn center_local(&self) -> Pt {
+        if self.pads.is_empty() {
+            return self.body.center();
+        }
+        let mut b = Aabb::empty();
+        for p in &self.pads {
+            b.add(p.pos);
+        }
+        b.center()
+    }
+
+    pub fn center(&self) -> Pt {
+        self.to_abs(self.center_local())
+    }
+
     pub fn is_through(&self) -> bool {
         self.pads.iter().any(|p| p.kind != PadKind::Smd)
     }

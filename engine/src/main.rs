@@ -30,12 +30,14 @@ pcbcraft: automatic placement and routing for KiCad boards
       --spacing MM         free space between courtyards, default 0.5
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
+      --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
-      --layers h,v,45,any,plane   direction per copper layer, front first (default: front h, back v,
-                           inner layers 45, inner layers with a zone are planes)
+      --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
+                           diagonals (default: front h, back v, inner layers 45, 135, then v and h in
+                           turn, so the layers cover every direction; inner layers with a zone are planes)
       --plane NET          net carried by a plane: surface pads only get a via
                            (default: nets with a zone on an inner plane layer)
       --no-planes          route plane nets as tracks too
@@ -355,6 +357,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     if let Some(v) = a.num("group")? {
         p.group_weight = v;
     }
+    if let Some(v) = a.num("align")? {
+        p.align_weight = v;
+    }
     if let Some(v) = a.num("seed")? {
         p.seed = v as u64;
     }
@@ -417,6 +422,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         rep.region.h(),
         rep.ms as f64 / 1000.0
     );
+    if rep.small > 0 {
+        println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
+    }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
     kicad::save(&b, &doc, &out, &opts)?;
     let chk = drc::check(&b);
@@ -454,6 +462,7 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("utilization", p.utilization.into()),
         ("aspect", p.aspect.into()),
         ("group", p.group_weight.into()),
+        ("align", p.align_weight.into()),
         ("rotate", p.rotate.into()),
     ])
 }
