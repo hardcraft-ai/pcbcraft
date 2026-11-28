@@ -22,6 +22,13 @@ pcbcraft fab board.kicad_pcb          # fab/: gerber zip, BOM, placement list
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
 
+## The schematic first
+
+`pcbcraft new` checks the schematic with KiCad's electrical rules check and stops on errors. Show the user the errors
+(`pcbcraft erc board.kicad_sch` lists all of them, `--json` as data) and let them fix the schematic. Pass
+`--accept-erc` only when the user has seen the errors and says they are intended. Do not place, route or start
+helper agents on a board whose schematic the user has not accepted.
+
 ## How much effort: ask, do not assume
 
 Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its

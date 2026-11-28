@@ -4,7 +4,18 @@ This is the path PCBCraft is built around: what the tool does, what you decide, 
 
 ## 1. Schematic in KiCad
 
-Draw the schematic as usual. What PCBCraft takes from it:
+Draw the schematic as usual, and let KiCad's electrical rules check pass before going on:
+
+```sh
+pcbcraft erc board.kicad_sch
+```
+
+`pcbcraft new` runs the same check and makes no board from a schematic with errors. An open pin or a net that nothing
+drives is not found again by placing and routing; it only costs the work. A pin that is meant to stay open takes a
+no-connect flag in the schematic. When you have looked at the errors and they are as you want them, `--accept-erc`
+makes the board all the same; the app asks instead.
+
+What PCBCraft takes from the schematic:
 
 - **Footprints** of every symbol.
 - **Net classes**: each class gives its nets a track width, a clearance and a via size (power, RF, and so on).

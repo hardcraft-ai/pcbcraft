@@ -168,11 +168,24 @@ fn open_board(path: String, state: State<App>) -> Result<String, String> {
 
 /// Board file for a schematic: the one next to it, or a new one made from the schematic.
 #[tauri::command]
-fn board_from_schematic(path: String, layers: usize) -> Result<String, String> {
+fn board_from_schematic(path: String, layers: usize, accept_erc: Option<bool>) -> Result<String, String> {
     let sch = PathBuf::from(&path);
     let out = sch.with_extension("kicad_pcb");
     if out.exists() {
         return Ok(Json::obj(vec![("board", out.to_string_lossy().to_string().into()), ("made", false.into())]).write());
+    }
+    // The schematic is checked first. With errors the board is made only when the person says so.
+    if !accept_erc.unwrap_or(false) {
+        if let Ok(erc) = pcbcraft::import::erc(&sch) {
+            if !erc.errors.is_empty() {
+                return Ok(Json::obj(vec![
+                    ("made", false.into()),
+                    ("erc_errors", erc.errors.len().into()),
+                    ("erc", Json::Arr(erc.errors.iter().take(12).map(|e| e.as_str().into()).collect())),
+                ])
+                .write());
+            }
+        }
     }
     let rep = pcbcraft::import::import(&sch, &out, layers)?;
     Ok(Json::obj(vec![
