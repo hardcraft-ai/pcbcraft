@@ -112,7 +112,8 @@ clearance and via size. Nets with a plane on an inner layer only get vias. The p
 via each before routing, staggered so that none stands in the way of the pin beside it.
 
 **Branches** make use of the other cores: `pcbcraft explore` routes the same board with several sets of parameters, or
-places it with several seeds and routes each, side by side, and ranks the results. With `--share` the branches go to a
+places it with several seeds and routes each, side by side, and ranks the results. With `--generations` the best
+ones breed the next round, until as many finished boards as you asked for are there. With `--share` the branches go to a
 queue in a git repository, and any machine that runs `pcbcraft worker` on that repository takes its share: a team's
 idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
 

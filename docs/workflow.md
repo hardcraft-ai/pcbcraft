@@ -84,7 +84,23 @@ The first branch is always the board with the parameters as given; the others ch
 rule, the pressure of the negotiation, the turn cost and the escapes. With `--place` the branches differ by seed
 only, so that the placements compare fairly. The ranking is: rule errors in the copper, then what is left for you to
 settle (open connections, overlapping courtyards), then copper. The best three become restore points, the best one
-last, so it is the board on disk (`--keep K`); with `-o DIR` every result is written to a directory instead.
+last, so it is the board on disk (`--keep K`); with `-o DIR` they are written to a directory instead.
+
+**Generations.** `--generations G` lets the results breed. You say how many boards you want in the end (`--keep K`);
+the best K of each generation are the parents of the next. With `--place` a child is its parent's placement shaken a
+little, parts moving a short way and swapping with neighbours, and routed again; without it, a child is its parent's
+routing parameters with a knob or two turned, and no set of parameters is run twice. Parents stay in the running, so
+a generation never loses what the one before had. It stops when all K boards have nothing left to settle, or after
+G generations.
+
+```sh
+pcbcraft explore board.kicad_pcb --place --branches 16 --generations 6 --keep 3
+```
+
+At the end `explore` names the nets that stayed open in at least half of the branches. Such a net is not bad luck:
+it is hard on this board whatever the placement or the parameters, and no amount of trying will route it. Look at
+it yourself: a pad that cannot be reached, a rule too tight for the pitch, a plane that is missing.
+
 A branch takes about half a gigabyte for a 150 × 110 mm six layer board on the 0.1 mm grid.
 
 **Other machines** can take branches. The queue is a git repository that all of them may push to: the board's own

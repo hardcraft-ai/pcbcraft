@@ -65,14 +65,18 @@ pcbcraft: automatic placement and routing for KiCad boards
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --svg FILE           picture of the result
 
-  pcbcraft explore BOARD [--branches N] [--place] [--jobs J] [--keep K] [-o DIR] [--share REMOTE]
+  pcbcraft explore BOARD [--branches N] [--place] [--generations G] [--keep K] [--jobs J] [-o DIR]
                                            many branches at once, each on its own processor core, and
                                            the results ranked. The branches route the board as it is
                                            placed, each with other routing parameters; with --place each
                                            branch places with its own seed first (place options apply).
                                            Takes the options of route. The best K (default 3) become
-                                           restore points, the best one last; with -o DIR every result
-                                           is written there instead.
+                                           restore points, the best one last; with -o DIR they are
+                                           written there instead.
+      --generations G      breed: the best K of each generation are the parents of the next, whose
+                           branches are their placements shaken a little (with --place) or their
+                           routing parameters with a knob or two turned. Stops early when all K
+                           have nothing left to settle. K is how many boards you want in the end.
       --jobs J             branches run side by side here (default: all cores but two)
       --share REMOTE       put the branches in a queue at a git remote (a name such as origin, a URL
                            or a path) so that other machines can take some: see worker
@@ -421,16 +425,21 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
 }
 
-/// One result of a branch: where it is and how it measures.
+/// One result of a branch: the job that made it, how it measures, and its board once we hold it.
 struct Branch {
-    n: usize,
+    job: explore::Job,
+    generation: usize,
     metrics: Json,
     board: Option<String>,
     shared: Option<pcbcraft::share::Done>,
 }
 
+fn metric(m: &Json, k: &str) -> f64 {
+    m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+}
+
 fn branch_line(job: &explore::Job, m: &Json) {
-    let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let n = |k: &str| metric(m, k);
     let who = m.get("worker").and_then(|w| w.as_str()).map(|w| format!(" [{w}]")).unwrap_or_default();
     match m.get("error").and_then(|e| e.as_str()) {
         Some(e) => println!("  branch {:>3}: failed: {e}{who}  ({})", job.n, job.label),
@@ -457,31 +466,22 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let rp = route_params(&b, &a)?;
     let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
     let count = a.num("branches")?.map(|v| v as usize).unwrap_or(8).max(1);
-    let jobs = explore::variants(count, &rp, pp.as_ref(), a.num("seed")?.unwrap_or(0.0) as u64);
+    let generations = a.num("generations")?.map(|v| v as usize).unwrap_or(1).max(1);
+    let keep = a.num("keep")?.map(|v| v as usize).unwrap_or(3).max(1);
+    let seed = a.num("seed")?.unwrap_or(0.0) as u64;
     let threads = a.num("jobs")?.map(|v| v as usize).unwrap_or_else(explore::default_threads);
+    let stale = a.num("stale")?.unwrap_or(900.0) as u64;
     print_info(&b);
     println!(
-        "explore    {} branches, {}",
-        jobs.len(),
+        "explore    {count} branches{}, {}",
+        if generations > 1 { format!(" in each of up to {generations} generations, the best {keep} breed the next") } else { String::new() },
         if pp.is_some() { "each placed with its own seed and then routed" } else { "each routed with its own parameters" }
     );
     let t0 = std::time::Instant::now();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut branches: Vec<Branch> = Vec::new();
-    let mut queue = None;
-    match a.get("share") {
-        None => {
-            let results = explore::run_local(&board_src, project_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
-                Ok(o) => branch_line(job, &o.metrics),
-                Err(e) => branch_line(job, &Json::obj(vec![("error", e.as_str().into())])),
-            });
-            for (job, r) in jobs.iter().zip(results) {
-                branches.push(match r {
-                    Ok(o) => Branch { n: job.n, metrics: o.metrics, board: Some(o.board), shared: None },
-                    Err(e) => Branch { n: job.n, metrics: Json::obj(vec![("error", e.into())]), board: None, shared: None },
-                });
-            }
-        }
+
+    let queue = match a.get("share") {
+        None => None,
         Some(remote) => {
             // A remote of the board's own repository by name, or any git URL or path.
             let dir = Project::of(&path).dir;
@@ -491,102 +491,177 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
                 _ => remote.to_string(),
             };
             let q = pcbcraft::share::Queue::open(&url)?;
-            let run = format!("{}-{}", project::now_iso().replace([':', '-'], "").to_lowercase(), std::process::id());
-            q.publish(&run, &board_src, project_src.as_deref(), &jobs)?;
-            println!("shared     run {run} queued at {url}");
+            println!("shared     runs are queued at {url}");
             println!("           other machines join with: pcbcraft worker {url}");
-            let q = std::sync::Mutex::new(q);
-            let opts = pcbcraft::share::WorkOptions {
-                threads,
-                poll: 2,
-                idle: None,
-                only: Some(run.clone()),
-                once: false,
-                help: true,
-                stale: a.num("stale")?.unwrap_or(900.0) as u64,
-            };
-            let mut seen: HashMap<usize, pcbcraft::share::Done> = HashMap::new();
-            std::thread::scope(|s| {
-                s.spawn(|| pcbcraft::share::work(&q, &opts, &stop, &|_| {}));
-                while seen.len() < jobs.len() {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    let q = q.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = q.sync();
-                    for (n, done) in q.results(&run) {
-                        if let (false, Some(job)) = (seen.contains_key(&n), jobs.get(n)) {
-                            branch_line(job, &done.metrics);
-                            seen.insert(n, done);
+            Some(std::sync::Mutex::new(q))
+        }
+    };
+
+    // Everything made so far, best first. Survivors hold their boards.
+    let mut pool: Vec<Branch> = Vec::new();
+    let mut total = 0;
+    let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // What is left for a person to settle. Overlapping courtyards count only when we place: on a
+    // board placed by hand they are the designer's choice.
+    let left = |m: &Json| metric(m, "unconnected_links") + if pp.is_some() { metric(m, "courtyard") } else { 0.0 };
+    let finished = |m: &Json| m.get("error").is_none() && left(m) + metric(m, "clearance") + metric(m, "edge") + metric(m, "keepout") == 0.0;
+    for generation in 1..=generations {
+        let (boards, jobs) = if generation == 1 {
+            (vec![board_src.clone()], explore::variants(count, &rp, pp.as_ref(), seed))
+        } else {
+            let parents: Vec<&Branch> = pool.iter().filter(|r| r.board.is_some()).take(keep).collect();
+            let boards: Vec<String> = if pp.is_some() { parents.iter().map(|r| r.board.clone().unwrap_or_default()).collect() } else { vec![board_src.clone()] };
+            let list: Vec<(usize, &explore::Job)> = parents.iter().enumerate().map(|(i, r)| (i, &r.job)).collect();
+            (boards, explore::children(count, &list, pp.as_ref(), generation, total, seed, &mut tried))
+        };
+        if generation == 1 {
+            tried.extend(jobs.iter().map(|j| explore::route_to_json(&j.route).write()));
+        }
+        if jobs.is_empty() {
+            break;
+        }
+        total += jobs.len();
+        if generations > 1 {
+            println!("generation {generation}");
+        }
+        let mut fresh: Vec<Branch> = Vec::new();
+        let mut run_name = None;
+        match &queue {
+            None => {
+                let results = explore::run_local(&boards, project_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
+                    Ok(o) => branch_line(job, &o.metrics),
+                    Err(e) => branch_line(job, &Json::obj(vec![("error", e.as_str().into())])),
+                });
+                for (job, r) in jobs.iter().zip(results) {
+                    fresh.push(match r {
+                        Ok(o) => Branch { job: job.clone(), generation, metrics: o.metrics, board: Some(o.board), shared: None },
+                        Err(e) => Branch { job: job.clone(), generation, metrics: Json::obj(vec![("error", e.into())]), board: None, shared: None },
+                    });
+                }
+            }
+            Some(q) => {
+                let run = format!("{}-{}-g{generation}", project::now_iso().replace([':', '-'], "").to_lowercase(), std::process::id());
+                q.lock().unwrap_or_else(|e| e.into_inner()).publish(&run, &boards, project_src.as_deref(), &jobs)?;
+                let opts = pcbcraft::share::WorkOptions { threads, poll: 2, idle: None, only: Some(run.clone()), once: false, help: true, stale };
+                let mut seen: HashMap<usize, pcbcraft::share::Done> = HashMap::new();
+                let done = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|s| {
+                    s.spawn(|| pcbcraft::share::work(q, &opts, &done, &|_| {}));
+                    while seen.len() < jobs.len() {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        let q = q.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = q.sync();
+                        for (n, d) in q.results(&run) {
+                            if let (false, Some(job)) = (seen.contains_key(&n), jobs.iter().find(|j| j.n == n)) {
+                                branch_line(job, &d.metrics);
+                                seen.insert(n, d);
+                            }
                         }
                     }
+                    done.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+                for job in &jobs {
+                    if let Some(d) = seen.remove(&job.n) {
+                        fresh.push(Branch { job: job.clone(), generation, metrics: d.metrics.clone(), board: None, shared: Some(d) });
+                    }
                 }
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            });
-            for (n, done) in seen {
-                branches.push(Branch { n, metrics: done.metrics.clone(), board: None, shared: Some(done) });
-            }
-            queue = Some((q.into_inner().unwrap_or_else(|e| e.into_inner()), run));
-        }
-    }
-    branches.sort_by(|x, y| explore::better(&x.metrics, &y.metrics).then(x.n.cmp(&y.n)));
-    let good: Vec<&Branch> = branches.iter().filter(|r| r.metrics.get("error").is_none()).collect();
-    println!("explore    {} of {} branches finished in {:.1} s; best first:", good.len(), jobs.len(), t0.elapsed().as_secs_f64());
-    for r in &branches {
-        branch_line(&jobs[r.n], &r.metrics);
-    }
-    let board_of = |r: &Branch| -> Result<String, String> {
-        match (&r.board, &r.shared, &queue) {
-            (Some(text), _, _) => Ok(text.clone()),
-            (None, Some(done), Some((q, _))) => q.result_board(done),
-            _ => Err("result without a board".into()),
-        }
-    };
-    // A board from another machine is measured here before it is kept.
-    let checked = |r: &Branch| -> Option<(String, Json)> {
-        let text = board_of(r).map_err(|e| println!("  branch {:>3}: left out: {e}", r.n)).ok()?;
-        if r.shared.is_none() {
-            return Some((text, r.metrics.clone()));
-        }
-        let mut m = explore::measure(&text, project_src.as_deref()).map_err(|e| println!("  branch {:>3}: left out: {e}", r.n)).ok()?;
-        let n = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        if ["unconnected_links", "clearance", "edge", "keepout", "courtyard", "vias"].iter().any(|k| n(&m, k) != n(&r.metrics, k)) {
-            println!("  branch {:>3}: left out: the figures sent with it do not match its board", r.n);
-            return None;
-        }
-        for k in ["seconds", "escapes", "worker"] {
-            if let Some(v) = r.metrics.get(k) {
-                m.set(k, v.clone());
+                run_name = Some(run);
             }
         }
-        Some((text, m))
-    };
+        pool.append(&mut fresh);
+        pool.sort_by(|x, y| explore::better(&x.metrics, &y.metrics).then(x.job.n.cmp(&y.job.n)));
+
+        // The survivors' boards are fetched and, when they came from elsewhere, measured here:
+        // the board is the evidence, not the figures sent with it.
+        let mut held = 0;
+        let mut i = 0;
+        while i < pool.len() && held < keep {
+            let r = &mut pool[i];
+            i += 1;
+            if r.metrics.get("error").is_some() {
+                continue;
+            }
+            if r.board.is_none() {
+                let (Some(q), Some(d)) = (&queue, &r.shared) else { continue };
+                let fetched = q.lock().unwrap_or_else(|e| e.into_inner()).result_board(d);
+                let measured = fetched.and_then(|text| explore::measure(&text, project_src.as_deref()).map(|m| (text, m)));
+                match measured {
+                    Ok((text, m)) if ["unconnected_links", "clearance", "edge", "keepout", "courtyard", "vias"].iter().all(|k| metric(&m, k) == metric(&r.metrics, k)) => r.board = Some(text),
+                    Ok(_) => {
+                        println!("  branch {:>3}: left out: the figures sent with it do not match its board", r.job.n);
+                        r.metrics = Json::obj(vec![("error", "figures do not match the board".into())]);
+                        continue;
+                    }
+                    Err(e) => {
+                        println!("  branch {:>3}: left out: {e}", r.job.n);
+                        r.metrics = Json::obj(vec![("error", e.into())]);
+                        continue;
+                    }
+                }
+            }
+            held += 1;
+        }
+        pool.sort_by(|x, y| explore::better(&x.metrics, &y.metrics).then(x.job.n.cmp(&y.job.n)));
+        if let (Some(q), Some(run)) = (&queue, &run_name) {
+            let _ = q.lock().unwrap_or_else(|e| e.into_inner()).remove(Some(run));
+        }
+        let top: Vec<&Branch> = pool.iter().filter(|r| r.board.is_some()).take(keep).collect();
+        if generations > 1 {
+            let line: Vec<String> = top.iter().map(|r| format!("{} ({} left)", r.job.n, left(&r.metrics))).collect();
+            println!("  survivors  {}", line.join(", "));
+        }
+        if top.len() >= keep && top.iter().all(|r| finished(&r.metrics)) {
+            if generation < generations {
+                println!("  all {keep} survivors are finished boards: no further generation needed");
+            }
+            break;
+        }
+    }
+
+    let good = pool.iter().filter(|r| r.metrics.get("error").is_none()).count();
+    println!("explore    {good} of {total} branches finished in {:.1} s; best first:", t0.elapsed().as_secs_f64());
+    for r in pool.iter().take(keep.max(8)) {
+        branch_line(&r.job, &r.metrics);
+    }
+    if pool.len() > keep.max(8) {
+        println!("  … {} more", pool.len() - keep.max(8));
+    }
+    // A net open in most branches is not bad luck: it is hard on this board whatever the placement
+    // or the parameters, and worth a look by a person.
+    let mut open_in: HashMap<String, usize> = HashMap::new();
+    for r in pool.iter().filter(|r| r.metrics.get("error").is_none()) {
+        for n in r.metrics.get("open_nets").map(|n| n.as_arr()).unwrap_or(&[]) {
+            *open_in.entry(n.as_str().unwrap_or("").to_string()).or_default() += 1;
+        }
+    }
+    let mut stubborn: Vec<(String, usize)> = open_in.into_iter().filter(|(_, c)| good >= 4 && *c * 2 >= good).collect();
+    stubborn.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    for (net, c) in &stubborn {
+        println!("  stubborn   {net} stayed open in {c} of {good} branches");
+    }
+    let kept: Vec<&Branch> = pool.iter().filter(|r| r.board.is_some() && r.metrics.get("error").is_none()).take(keep).collect();
     if let Some(dir) = a.get("o") {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut wrote = 0;
-        for (r, (text, _)) in good.iter().filter_map(|r| checked(r).map(|c| (r, c))) {
-            let f = dir.join(format!("branch-{:02}.kicad_pcb", r.n));
-            std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
+        for r in &kept {
+            let f = dir.join(format!("branch-{:02}.kicad_pcb", r.job.n));
+            std::fs::write(&f, r.board.as_deref().unwrap_or_default()).map_err(|e| format!("{}: {e}", f.display()))?;
             if let Some(p) = &project_src {
                 let _ = std::fs::write(f.with_extension("kicad_pro"), p);
             }
-            wrote += 1;
         }
-        println!("wrote {wrote} boards to {}", dir.display());
+        println!("wrote {} boards to {}", kept.len(), dir.display());
     } else {
         // The best ones become restore points, the best of all last: it is the board on disk.
-        let keep = a.num("keep")?.map(|v| v as usize).unwrap_or(3).max(1);
-        let kept: Vec<(&Branch, (String, Json))> = good.iter().filter_map(|r| checked(r).map(|c| (*r, c))).take(keep).collect();
-        for (r, (text, metrics)) in kept.into_iter().rev() {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            let job = &jobs[r.n];
-            save_point(&path, "explore", &format!("branch {} of {}: {}", r.n, jobs.len(), job.label), job.to_json(), metrics)?;
+        for r in kept.iter().rev() {
+            std::fs::write(&path, r.board.as_deref().unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
+            let note = format!("branch {} of {total}{}: {}", r.job.n, if generations > 1 { format!(", generation {}", r.generation) } else { String::new() }, r.job.label);
+            save_point(&path, "explore", &note, r.job.to_json(), r.metrics.clone())?;
         }
     }
-    if let Some((q, run)) = &queue {
-        let _ = q.remove(Some(run));
-    }
-    let n = |r: &Branch, k: &str| r.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    Ok(good.first().is_some_and(|r| n(r, "clearance") + n(r, "edge") + n(r, "keepout") == 0.0))
+    let done = kept.iter().filter(|r| finished(&r.metrics)).count();
+    println!("explore    {done} of the {} boards kept have nothing left to settle", kept.len());
+    Ok(kept.first().is_some_and(|r| metric(&r.metrics, "clearance") + metric(&r.metrics, "edge") + metric(&r.metrics, "keepout") == 0.0))
 }
 
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {

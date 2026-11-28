@@ -162,9 +162,13 @@ impl Queue {
     }
 
     /// Put a run in the queue: the board, its project settings and the jobs.
-    pub fn publish(&self, run: &str, board: &str, project: Option<&str>, jobs: &[Job]) -> Result<(), String> {
+    pub fn publish(&self, run: &str, boards: &[String], project: Option<&str>, jobs: &[Job]) -> Result<(), String> {
         let list = Json::obj(vec![("engine", ENGINE.into()), ("jobs", Json::Arr(jobs.iter().map(|j| j.to_json()).collect()))]).write();
-        let mut files: Vec<(&str, &[u8])> = vec![("board.kicad_pcb", board.as_bytes()), ("jobs.json", list.as_bytes())];
+        let names: Vec<String> = (0..boards.len()).map(|i| format!("board-{i}.kicad_pcb")).collect();
+        let mut files: Vec<(&str, &[u8])> = vec![("jobs.json", list.as_bytes())];
+        for (name, board) in names.iter().zip(boards) {
+            files.push((name.as_str(), board.as_bytes()));
+        }
         if let Some(p) = project {
             files.push(("board.kicad_pro", p.as_bytes()));
         }
@@ -237,7 +241,7 @@ impl Queue {
 
     /// The board and project settings of a task.
     pub fn input(&self, task: &Task) -> Result<(String, Option<String>), String> {
-        Ok((self.read(&task.commit, "board.kicad_pcb")?, self.read(&task.commit, "board.kicad_pro").ok()))
+        Ok((self.read(&task.commit, &format!("board-{}.kicad_pcb", task.job.board))?, self.read(&task.commit, "board.kicad_pro").ok()))
     }
 
     /// Hand in a result. When another worker was faster, theirs stays.
