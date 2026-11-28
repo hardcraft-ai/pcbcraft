@@ -90,3 +90,61 @@ export function pullHeat(pull, data, moving, cells = 64) {
   g.putImageData(img, 0, 0);
   return canvas;
 }
+
+// The middle of a part's outline on the board: what parts are lined up by.
+function middle(part) {
+  const [x0, y0, x1, y1] = part.body;
+  return abs(part, (x0 + x1) / 2, (y0 + y1) / 2);
+}
+
+// The parts a part in hand could line up with: those staying put on its side of the board.
+export function guidesOf(data, moving) {
+  const set = new Set(moving);
+  const lead = data.parts[moving[0]];
+  const [bx0, by0, bx1, by1] = data.bbox;
+  const board = (bx1 - bx0) * (by1 - by0);
+  const list = [];
+  data.parts.forEach((part, i) => {
+    const [x0, y0, x1, y1] = part.body;
+    if (set.has(i) || part.back !== lead.back || (x1 - x0) * (y1 - y0) > 0.5 * board) return;
+    const m = middle(part);
+    list.push({ x: m[0], y: m[1] });
+  });
+  return list;
+}
+
+// Where the part in hand would fall into line with a neighbour. `dx`, `dy`: how far to shift it
+// so that its middle lies on a neighbour's middle line (zero when none is within `grab`).
+// `lines`: the lines to draw, [x1, y1, x2, y2, on]: every line of a neighbour that passes close
+// by, and `on` for the ones the part now sits on.
+export function snapTo(guides, data, moving, reach = 16, grab = 0.7, show = 3) {
+  const m = middle(data.parts[moving[0]]);
+  let bx = null;
+  let by = null;
+  for (const g of guides) {
+    const [ax, ay] = [Math.abs(g.x - m[0]), Math.abs(g.y - m[1])];
+    if (ay <= reach && ax < grab && (!bx || ax < Math.abs(bx.x - m[0]))) bx = g;
+    if (ax <= reach && ay < grab && (!by || ay < Math.abs(by.y - m[1]))) by = g;
+  }
+  const dx = bx ? bx.x - m[0] : 0;
+  const dy = by ? by.y - m[1] : 0;
+  const [cx, cy] = [m[0] + dx, m[1] + dy];
+  const lines = [];
+  const seen = new Set();
+  for (const g of guides) {
+    const [ax, ay] = [Math.abs(g.x - cx), Math.abs(g.y - cy)];
+    if (ay <= reach && ax < show) {
+      const key = `x${g.x.toFixed(2)}`;
+      const on = ax < 1e-6;
+      if (!seen.has(key) || on) lines.push([g.x, Math.min(g.y, cy) - 1.5, g.x, Math.max(g.y, cy) + 1.5, on]);
+      seen.add(key);
+    }
+    if (ax <= reach && ay < show) {
+      const key = `y${g.y.toFixed(2)}`;
+      const on = ay < 1e-6;
+      if (!seen.has(key) || on) lines.push([Math.min(g.x, cx) - 1.5, g.y, Math.max(g.x, cx) + 1.5, g.y, on]);
+      seen.add(key);
+    }
+  }
+  return { dx, dy, lines, on: (bx ? 1 : 0) + (by ? 2 : 0) };
+}

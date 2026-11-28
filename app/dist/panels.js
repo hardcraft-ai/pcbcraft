@@ -3,7 +3,7 @@
 // still unrouted, then one panel per copper layer.
 
 import { layerColor } from './view.js';
-import { pullOf, pullLines, pullHeat } from './pull.js';
+import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
@@ -60,6 +60,7 @@ export class LayerPanels {
     this.onPick = () => {};
     this.onLock = () => {};
     this.onMoved = () => {};
+    this.onSnap = () => {};
     new ResizeObserver(() => this.layout()).observe(root);
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
   }
@@ -310,6 +311,8 @@ export class LayerPanels {
     const moving = this.drag.moving.map((m) => m.k);
     this.drag.pull = pullOf(this.data, moving);
     this.drag.heat = pullHeat(this.drag.pull, this.data, moving);
+    this.drag.guides = guidesOf(this.data, moving);
+    this.drag.snap = snapTo(this.drag.guides, this.data, moving);
   }
 
   // Turn the parts in hand a quarter, each about its own origin.
@@ -350,6 +353,17 @@ export class LayerPanels {
       this.pin1(g, part);
       this.lockMark(g, part);
     }
+    for (const l of this.drag?.snap?.lines || []) {
+      // The lines of the neighbours: grey, and bright where the part sits on one.
+      g.strokeStyle = l[4] ? 'rgba(235, 240, 250, 0.95)' : 'rgba(150, 160, 178, 0.55)';
+      g.lineWidth = l[4] ? 0.16 : 0.08;
+      g.setLineDash(l[4] ? [] : [0.6, 0.4]);
+      g.beginPath();
+      g.moveTo(l[0], l[1]);
+      g.lineTo(l[2], l[3]);
+      g.stroke();
+    }
+    g.setLineDash([]);
     if (this.drag?.pull) {
       g.strokeStyle = '#f4f7ff';
       g.lineWidth = 0.12;
@@ -604,7 +618,13 @@ export class LayerPanels {
     const dx = Math.round((at[0] - this.drag.at[0]) / step) * step;
     const dy = Math.round((at[1] - this.drag.at[1]) / step) * step;
     for (const m of this.drag.moving) Object.assign(this.data.parts[m.k], { x: m.x + dx, y: m.y + dy });
-    this.drag.moved = dx !== 0 || dy !== 0;
+    // Close to a neighbour's line the part falls into it. Shift moves in fine steps, freely.
+    const was = this.drag.snap?.on || 0;
+    const snap = snapTo(this.drag.guides || [], this.data, this.drag.moving.map((m) => m.k), 16, e.shiftKey ? 0 : 0.7);
+    for (const m of this.drag.moving) Object.assign(this.data.parts[m.k], { x: this.data.parts[m.k].x + snap.dx, y: this.data.parts[m.k].y + snap.dy });
+    this.drag.snap = snap;
+    if (snap.on & ~was) this.onSnap();
+    this.drag.moved = this.drag.moved || dx !== 0 || dy !== 0 || snap.dx !== 0 || snap.dy !== 0;
     this.draw(0);
   }
 
