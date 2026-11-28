@@ -424,7 +424,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         };
         println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
     }
-    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
     if let Some(f) = a.get("svg") {
@@ -675,6 +675,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {} boards to {}", kept.len(), dir.display());
     } else {
         // The best ones become restore points, the best of all last: it is the board on disk.
+        keep_original(&path, &path)?;
         for r in kept.iter().rev() {
             std::fs::write(&path, r.board.as_deref().unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
             let note = format!("branch {} of {total}{}: {}", r.job.n, if generations > 1 { format!(", generation {}", r.generation) } else { String::new() }, r.job.label);
@@ -918,7 +919,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
     }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
-    kicad::save(&b, &doc, &out, &opts)?;
+    save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
     println!("check      courtyard overlaps {}, airwires {:.1} mm", chk.count("courtyard"), b.airwire_length());
     if let Some(f) = a.get("svg") {
@@ -958,6 +959,26 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("align", p.align_weight.into()),
         ("rotate", p.rotate.into()),
     ])
+}
+
+/// Write a board. When that goes over the board it was read from, what is on disk is kept as a
+/// restore point first, unless a point holds it already.
+fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad::SaveOptions) -> Result<(), String> {
+    keep_original(from, out)?;
+    kicad::save(b, doc, out, opts)
+}
+
+fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
+    let same = match (std::fs::canonicalize(from), std::fs::canonicalize(out)) {
+        (Ok(a), Ok(c)) => a == c,
+        _ => false,
+    };
+    if same {
+        if let Some(pt) = Project::of(out).keep_before_change()? {
+            println!("point      #{} saved (the board as it was before this run)", pt.id);
+        }
+    }
+    Ok(())
 }
 
 fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
@@ -1143,7 +1164,7 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     b.tracks.clear();
     b.vias.clear();
     let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
-    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
     for (r, net, at) in rep.added.iter().take(12) {
         println!("  {:<6} {} at ({:.1}, {:.1})", r, b.net_name(*net), at.x, at.y);
@@ -1185,7 +1206,7 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     b.tracks.clear();
     b.vias.clear();
     let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
-    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let (nb, _) = kicad::load(&out)?;
     print_info(&nb);
     print_maker(&nb, &a)?;
@@ -1330,7 +1351,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
             b.vias.clear();
         }
         let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
-        kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+        save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size: place and route again", done.resized.len()) });
         for n in &done.notes {
             println!("  note       {n}");

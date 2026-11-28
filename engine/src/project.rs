@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const LOG_FILE: &str = "pcbcraft-log.jsonl";
+/// Where restore points that were not saved to the board file are kept, and the name the board
+/// has in them.
+const DRAFT_REF: &str = "refs/pcbcraft/points";
+const DRAFT_FILE: &str = "board.kicad_pcb";
 
 #[derive(Clone, Debug)]
 pub struct Point {
@@ -62,11 +66,28 @@ impl Project {
     }
 
     fn git(&self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("git").arg("-C").arg(&self.dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+        Ok(String::from_utf8_lossy(&self.git_raw(args, None)?).trim().to_string())
+    }
+
+    /// Git with bytes in and bytes out, nothing trimmed.
+    fn git_raw(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.dir).args(args);
+        cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("git: {e}"))?;
+        if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            let data = data.to_vec();
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&data);
+            });
+        }
+        let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
         if !out.status.success() {
             return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out.stdout)
     }
 
     pub fn is_repo(&self) -> bool {
@@ -135,9 +156,68 @@ impl Project {
         Ok(point)
     }
 
+    /// Call before the board file is written over. What is in the file now, when no restore
+    /// point holds it yet (a board never touched by PCBCraft, or edited by hand since), becomes a
+    /// point first: nothing a person made is lost to a run that went wrong.
+    pub fn keep_before_change(&self) -> Result<Option<Point>, String> {
+        if !self.board_file.exists() {
+            return Ok(None);
+        }
+        self.ensure_repo()?;
+        let board = self.board_file.to_string_lossy().to_string();
+        if self.git(&["status", "--porcelain", "--", &board])?.is_empty() {
+            return Ok(None);
+        }
+        let (b, _) = crate::kicad::load(&self.board_file)?;
+        let rep = drc::check(&b);
+        self.save_point("before", "the board as it was before PCBCraft changed it", Json::Null, characterize(&b, &rep)).map(Some)
+    }
+
+    /// Record a result as a restore point without touching the board file. The board goes into
+    /// git as it is given here, on a line of commits of its own (`refs/pcbcraft/points`), outside
+    /// the branches: the file on disk stays the person's until they save.
+    pub fn save_draft(&self, stage: &str, note: &str, params: Json, metrics: Json, board_text: &str) -> Result<Point, String> {
+        self.ensure_repo()?;
+        let mut points = self.points();
+        let id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
+        let blob = String::from_utf8_lossy(&self.git_raw(&["hash-object", "-w", "--stdin"], Some(board_text.as_bytes()))?).trim().to_string();
+        let tree = String::from_utf8_lossy(&self.git_raw(&["mktree"], Some(format!("100644 blob {blob}\t{DRAFT_FILE}\n").as_bytes()))?).trim().to_string();
+        let n = |k: &str| point.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let subject = format!("pcbcraft #{id} {stage}: {} open, {:.0} mm, {} vias (not saved to the board file)", n("unconnected_links"), n("track_mm"), n("vias"));
+        let trailer = format!("PCBCraft-Point: {id}");
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", subject.as_str(), "-m", trailer.as_str()];
+        let parent = self.git(&["rev-parse", "-q", "--verify", DRAFT_REF]).ok().filter(|p| !p.is_empty());
+        if let Some(p) = &parent {
+            args.extend(["-p", p.as_str()]);
+        }
+        let commit = self.git(&args)?;
+        self.git(&["update-ref", DRAFT_REF, &commit])?;
+        points.push(point.clone());
+        let log: String = points.iter().map(|p| p.to_json().write() + "\n").collect();
+        std::fs::write(self.log_path(), log).map_err(|e| format!("{}: {e}", self.log_path().display()))?;
+        Ok(point)
+    }
+
+    /// The board of a restore point, as text.
+    pub fn point_text(&self, id: usize) -> Result<String, String> {
+        let hash = self.commit_of(id)?;
+        let draft = self.git_raw(&["show", &format!("{hash}:{DRAFT_FILE}")], None);
+        let bytes = match draft {
+            Ok(b) => b,
+            Err(_) => {
+                // A point saved with the board file: the file is where it lies in the repository.
+                let prefix = self.git(&["rev-parse", "--show-prefix"])?;
+                let name = self.board_file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.git_raw(&["show", &format!("{hash}:{prefix}{name}")], None)?
+            }
+        };
+        String::from_utf8(bytes).map_err(|_| "the restore point does not hold a board".to_string())
+    }
+
     fn commit_of(&self, id: usize) -> Result<String, String> {
         let pat = format!("^PCBCraft-Point: {id}$");
-        let h = self.git(&["log", "--format=%H", "-n", "1", "--grep", &pat])?;
+        let h = self.git(&["log", "--all", "--format=%H", "-n", "1", "--grep", &pat])?;
         if h.is_empty() {
             return Err(format!("no restore point #{id} in the git history"));
         }
@@ -147,9 +227,9 @@ impl Project {
     /// Bring back the board file of a restore point. The return itself becomes a new point.
     pub fn restore(&self, id: usize) -> Result<Point, String> {
         let old = self.points().into_iter().find(|p| p.id == id).ok_or_else(|| format!("no restore point #{id}"))?;
-        let hash = self.commit_of(id)?;
-        let board = self.board_file.to_string_lossy().to_string();
-        self.git(&["checkout", &hash, "--", &board])?;
+        let text = self.point_text(id)?;
+        self.keep_before_change()?;
+        std::fs::write(&self.board_file, text).map_err(|e| format!("{}: {e}", self.board_file.display()))?;
         self.save_point("restore", &format!("back to #{id} {}", old.stage), old.params.clone(), old.metrics.clone())
     }
 }
