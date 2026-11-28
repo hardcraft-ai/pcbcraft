@@ -32,6 +32,9 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 - **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
   before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
   turns it off; compare the open connections of both.
+- **Not sure which parameters or which placement**: let the machine try several at once.
+  `pcbcraft explore board.kicad_pcb --branches 8` varies the routing parameters, `--place` varies the placement seed;
+  the best three become restore points and the best is the board on disk. Read the ranked table to the user.
 - **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
   brings one back. Try a few seeds (`place --seed N`) and keep the best.

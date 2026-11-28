@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Many branches of one board at once: the same board placed with different seeds, or routed with
+//! different parameters, each branch on its own processor core, and the results ranked.
+//!
+//! A branch is a job: the board, the project settings and the parameters go in, the finished board
+//! and its figures come out. A job depends on nothing else, so it can as well run on another
+//! machine (see `share`).
+
+use crate::json::Json;
+use crate::place::{self, PlaceParams};
+use crate::rng::Rng;
+use crate::route::{self, LayerRole, RouteParams};
+use crate::{drc, kicad, project};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Instant;
+
+/// Boards with more grid cells than this are not taken: a guard for machines that lend their time.
+pub const MAX_CELLS: f64 = 150e6;
+
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub n: usize,
+    /// What sets this branch apart, for people.
+    pub label: String,
+    /// Place first, with these parameters. Without it the placement on the board stays.
+    pub place: Option<PlaceParams>,
+    pub route: RouteParams,
+}
+
+pub struct Outcome {
+    /// The finished board as a KiCad file.
+    pub board: String,
+    pub metrics: Json,
+}
+
+fn nums(v: &[usize]) -> Json {
+    Json::Arr(v.iter().map(|&n| n.into()).collect())
+}
+
+pub fn route_to_json(p: &RouteParams) -> Json {
+    Json::obj(vec![
+        ("grid", p.grid.into()),
+        ("max_iter", p.max_iter.into()),
+        ("via_cost", p.via_cost.into()),
+        ("turn_cost", p.turn_cost.into()),
+        ("dir_penalty", p.dir_penalty.into()),
+        ("pres_start", p.pres_start.into()),
+        ("pres_mul", p.pres_mul.into()),
+        ("hist_inc", p.hist_inc.into()),
+        ("patience", p.patience.into()),
+        ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
+        ("plane_nets", nums(&p.plane_nets)),
+        ("auto_planes", p.auto_planes.into()),
+        ("skip_nets", nums(&p.skip_nets)),
+        ("passes", p.optimize_passes.into()),
+        ("opt_dir_penalty", p.opt_dir_penalty.into()),
+        ("opt_via_cost", p.opt_via_cost.into()),
+        ("fanout_pitch", p.fanout_pitch.into()),
+    ])
+}
+
+pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
+    let mut p = RouteParams::default();
+    let num = |k: &str| j.get(k).and_then(|v| v.as_f64());
+    let ids = |k: &str| j.get(k).map(|v| v.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as usize).collect::<Vec<_>>());
+    macro_rules! take {
+        ($field:ident, $key:expr) => {
+            if let Some(v) = num($key) {
+                p.$field = v as _;
+            }
+        };
+    }
+    take!(grid, "grid");
+    take!(max_iter, "max_iter");
+    take!(via_cost, "via_cost");
+    take!(turn_cost, "turn_cost");
+    take!(dir_penalty, "dir_penalty");
+    take!(pres_start, "pres_start");
+    take!(pres_mul, "pres_mul");
+    take!(hist_inc, "hist_inc");
+    take!(patience, "patience");
+    take!(optimize_passes, "passes");
+    take!(opt_dir_penalty, "opt_dir_penalty");
+    take!(opt_via_cost, "opt_via_cost");
+    take!(fanout_pitch, "fanout_pitch");
+    if let Some(l) = j.get("layers") {
+        p.roles = l
+            .as_arr()
+            .iter()
+            .map(|r| r.as_str().and_then(LayerRole::parse).ok_or_else(|| "job: unknown layer role".to_string()))
+            .collect::<Result<_, _>>()?;
+    }
+    if let Some(v) = ids("plane_nets") {
+        p.plane_nets = v;
+    }
+    if let Some(v) = ids("skip_nets") {
+        p.skip_nets = v;
+    }
+    if let Some(v) = j.get("auto_planes").and_then(|v| v.as_bool()) {
+        p.auto_planes = v;
+    }
+    if p.grid.is_nan() || p.grid < 0.01 {
+        return Err("job: grid too fine".into());
+    }
+    Ok(p)
+}
+
+pub fn place_to_json(p: &PlaceParams) -> Json {
+    Json::obj(vec![
+        ("seed", (p.seed as usize).into()),
+        ("effort", p.effort.into()),
+        ("spacing", p.spacing.into()),
+        ("pin_space", p.pin_space.into()),
+        ("grid", p.grid.into()),
+        ("rotate", p.rotate.into()),
+        ("fit", p.fit.into()),
+        ("size", p.size.map_or(Json::Null, |(w, h)| Json::Arr(vec![w.into(), h.into()]))),
+        ("utilization", p.utilization.into()),
+        ("aspect", p.aspect.into()),
+        ("edge_margin", p.edge_margin.into()),
+        ("group", p.group_weight.into()),
+        ("orient", p.orient_weight.into()),
+        ("align", p.align_weight.into()),
+    ])
+}
+
+pub fn place_from_json(j: &Json) -> PlaceParams {
+    let mut p = PlaceParams::default();
+    let num = |k: &str| j.get(k).and_then(|v| v.as_f64());
+    macro_rules! take {
+        ($field:ident, $key:expr) => {
+            if let Some(v) = num($key) {
+                p.$field = v as _;
+            }
+        };
+    }
+    take!(seed, "seed");
+    take!(effort, "effort");
+    take!(spacing, "spacing");
+    take!(pin_space, "pin_space");
+    take!(grid, "grid");
+    take!(utilization, "utilization");
+    take!(aspect, "aspect");
+    take!(edge_margin, "edge_margin");
+    take!(group_weight, "group");
+    take!(orient_weight, "orient");
+    take!(align_weight, "align");
+    if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
+        p.rotate = v;
+    }
+    if let Some(v) = j.get("fit").and_then(|v| v.as_bool()) {
+        p.fit = v;
+    }
+    if let Some([w, h]) = j.get("size").map(|s| s.as_arr()).and_then(|a| <&[Json; 2]>::try_from(a).ok()) {
+        if let (Some(w), Some(h)) = (w.as_f64(), h.as_f64()) {
+            p.size = Some((w, h));
+        }
+    }
+    p
+}
+
+impl Job {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("n", self.n.into()),
+            ("label", self.label.clone().into()),
+            ("place", self.place.as_ref().map_or(Json::Null, place_to_json)),
+            ("route", route_to_json(&self.route)),
+        ])
+    }
+
+    pub fn from_json(j: &Json) -> Result<Job, String> {
+        Ok(Job {
+            n: j.get("n").and_then(|v| v.as_f64()).ok_or("job: no number")? as usize,
+            label: j.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            place: j.get("place").filter(|p| p.get("seed").is_some()).map(place_from_json),
+            route: route_from_json(j.get("route").ok_or("job: no routing parameters")?)?,
+        })
+    }
+}
+
+fn short(v: f64) -> String {
+    crate::sexpr::fmt_num((v * 1000.0).round() / 1000.0)
+}
+
+/// `n` branches from one starting point. With placement the branches differ by seed: every seed
+/// gives another placement, and the routing parameters stay the same so that the placements can
+/// be compared. Without it the placement stays and the routing parameters vary. The first branch
+/// is always the starting point itself.
+pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed: u64) -> Vec<Job> {
+    let mut jobs = Vec::new();
+    if let Some(pp) = place {
+        for i in 0..n {
+            let mut p = pp.clone();
+            p.seed = pp.seed + i as u64;
+            jobs.push(Job { n: i, label: format!("seed {}", p.seed), place: Some(p), route: route.clone() });
+        }
+        return jobs;
+    }
+    jobs.push(Job { n: 0, label: "as given".into(), place: None, route: route.clone() });
+    let other_fanout = if route.fanout_pitch > 0.0 { 0.0 } else { 0.8 };
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(String::new());
+    let mut rng = Rng::new(seed ^ 0x4252_414E_4348);
+    let mut tries = 0;
+    while jobs.len() < n && tries < n * 50 {
+        tries += 1;
+        let mut r = route.clone();
+        let mut what = Vec::new();
+        let mut pick = |name: &str, base: f64, choices: &[f64], rng: &mut Rng| -> f64 {
+            let v = choices[rng.below(choices.len())];
+            if (v - base).abs() > 1e-9 {
+                what.push(format!("{name} {}", short(v)));
+            }
+            v
+        };
+        r.via_cost = pick("via", route.via_cost, &[route.via_cost, 1.0, 2.0, 3.0, 4.0], &mut rng);
+        r.dir_penalty = pick("direction", route.dir_penalty, &[route.dir_penalty, 0.25, 0.5, 1.0, 1.5, 2.0], &mut rng);
+        r.pres_mul = pick("pressure", route.pres_mul, &[route.pres_mul, 1.3, 1.5, 1.8], &mut rng);
+        r.turn_cost = pick("turn", route.turn_cost, &[route.turn_cost, route.turn_cost * 0.5, route.turn_cost * 2.0], &mut rng);
+        r.fanout_pitch = pick("escapes up to pitch", route.fanout_pitch, &[route.fanout_pitch, other_fanout], &mut rng);
+        let label = what.join(", ").replace("escapes up to pitch 0", "no escapes");
+        if seen.insert(label.clone()) {
+            jobs.push(Job { n: jobs.len(), label, place: None, route: r });
+        }
+    }
+    jobs
+}
+
+/// Run one branch. `stop` ends it early; what it has by then is still returned.
+pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicBool) -> Result<Outcome, String> {
+    let t0 = Instant::now();
+    let rules = project_src.and_then(|t| Json::parse(t).ok());
+    let load = |src: &str| -> Result<_, String> {
+        let (mut board, doc) = kicad::parse(src)?;
+        if let Some(j) = &rules {
+            kicad::rules_from_project(j, &mut board);
+        }
+        Ok((board, doc))
+    };
+    let (mut board, mut doc) = load(board_src)?;
+    board.tracks.clear();
+    board.vias.clear();
+    if let Some(pp) = &job.place {
+        let had_outline = !board.edges.is_empty();
+        let mut pp = pp.clone();
+        pp.weak_nets = board.zone_nets();
+        let rep = place::place(&mut board, &pp, &mut |_, _| !stop.load(Ordering::Relaxed));
+        let opts = kicad::SaveOptions { outline: if pp.fit || pp.size.is_some() || !had_outline { Some(rep.region) } else { None } };
+        // Through the file, as the separate commands do: the outline may have changed.
+        let placed = kicad::to_string(&board, &doc, &opts);
+        (board, doc) = load(&placed)?;
+    }
+    let bb = board.bbox();
+    let g = job.route.grid;
+    let cells = (bb.w() / g) * (bb.h() / g) * board.layers.len() as f64;
+    if cells > MAX_CELLS {
+        return Err(format!("the board is too large for this grid ({:.0} million cells)", cells / 1e6));
+    }
+    if job.route.roles.len() != board.layers.len() && !job.route.roles.is_empty() {
+        return Err("job: layer roles do not match the board".into());
+    }
+    let router = route::route(&mut board, &job.route, &mut |_, _| !stop.load(Ordering::Relaxed));
+    let rep = drc::check(&board);
+    let mut m = project::characterize(&board, &rep);
+    m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
+    m.set("escapes", router.fans_used.into());
+    Ok(Outcome { board: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()), metrics: m })
+}
+
+/// The figures of a finished board, counted here. A result that came from another machine is
+/// measured again before it is kept: the board is the evidence, not the figures sent with it.
+pub fn measure(board_src: &str, project_src: Option<&str>) -> Result<Json, String> {
+    let (mut board, _) = kicad::parse(board_src)?;
+    if let Some(j) = project_src.and_then(|t| Json::parse(t).ok()) {
+        kicad::rules_from_project(&j, &mut board);
+    }
+    Ok(project::characterize(&board, &drc::check(&board)))
+}
+
+/// The same, with a failure inside the engine turned into an error: one bad board must not take a
+/// worker down.
+pub fn run_guarded(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicBool) -> Result<Outcome, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(board_src, project_src, job, stop)))
+        .unwrap_or_else(|_| Err("the engine failed on this branch".into()))
+}
+
+/// What a result is ranked by, smaller first: rule errors in the copper, then what is left for a
+/// person to settle (open connections and overlapping courtyards), then copper (a via counted as
+/// 2 mm of track).
+pub fn score(m: &Json) -> (f64, f64, f64) {
+    let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if m.get("error").is_some() {
+        return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    }
+    (n("clearance") + n("edge") + n("keepout"), n("unconnected_links") + n("courtyard"), n("track_mm") + 2.0 * n("vias"))
+}
+
+pub fn better(a: &Json, b: &Json) -> std::cmp::Ordering {
+    let (x, y) = (score(a), score(b));
+    x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.total_cmp(&y.2))
+}
+
+/// Run the jobs on `threads` cores of this machine. `done` hears of every branch as it finishes.
+pub fn run_local(
+    board_src: &str,
+    project_src: Option<&str>,
+    jobs: &[Job],
+    threads: usize,
+    stop: &AtomicBool,
+    done: &mut dyn FnMut(&Job, &Result<Outcome, String>),
+) -> Vec<Result<Outcome, String>> {
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<Outcome, String>>> = jobs.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..threads.clamp(1, jobs.len().max(1)) {
+            let tx = tx.clone();
+            let next = &next;
+            s.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= jobs.len() || stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let r = run_guarded(board_src, project_src, &jobs[i], stop);
+                if tx.send((i, r)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        for (i, r) in rx {
+            done(&jobs[i], &r);
+            results[i] = Some(r);
+        }
+    });
+    results.into_iter().map(|r| r.unwrap_or_else(|| Err("stopped".into()))).collect()
+}
+
+/// Cores to use when nobody said: all but two, so the machine stays usable.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(2).max(1)
+}

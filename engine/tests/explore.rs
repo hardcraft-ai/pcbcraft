@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Branches side by side: on the cores of one machine, and through a queue in a git repository.
+
+use pcbcraft::explore::{self, Job};
+use pcbcraft::place::PlaceParams;
+use pcbcraft::route::RouteParams;
+use pcbcraft::synth::{self, SynthParams};
+use std::sync::atomic::AtomicBool;
+
+fn board() -> String {
+    synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })
+}
+
+#[test]
+fn jobs_survive_the_trip() {
+    let jobs = explore::variants(6, &RouteParams::default(), None, 1);
+    assert_eq!(jobs.len(), 6);
+    assert_eq!(jobs[0].label, "as given");
+    for job in &jobs {
+        let back = Job::from_json(&pcbcraft::json::Json::parse(&job.to_json().write()).unwrap()).unwrap();
+        assert_eq!(back.to_json().write(), job.to_json().write());
+    }
+    let placed = explore::variants(3, &RouteParams::default(), Some(&PlaceParams::default()), 1);
+    let seeds: Vec<u64> = placed.iter().map(|j| j.place.as_ref().unwrap().seed).collect();
+    assert_eq!(seeds, vec![1, 2, 3]);
+    let back = Job::from_json(&pcbcraft::json::Json::parse(&placed[2].to_json().write()).unwrap()).unwrap();
+    assert_eq!(back.place.unwrap().seed, 3);
+}
+
+/// Side by side gives what one after the other gives.
+#[test]
+fn local_branches() {
+    let src = board();
+    let jobs = explore::variants(4, &RouteParams::default(), None, 1);
+    let stop = AtomicBool::new(false);
+    let mut heard = 0;
+    let results = explore::run_local(&src, None, &jobs, 4, &stop, &mut |_, _| heard += 1);
+    assert_eq!(heard, 4);
+    for (job, r) in jobs.iter().zip(&results) {
+        let alone = explore::run(&src, None, job, &stop).unwrap();
+        assert_eq!(r.as_ref().unwrap().board, alone.board, "branch {} differs", job.n);
+    }
+    let best = results.iter().map(|r| &r.as_ref().unwrap().metrics).min_by(|a, b| explore::better(a, b)).unwrap();
+    assert_eq!(explore::score(best).0, 0.0);
+}
+
+/// Two workers on one queue: every job is done once, by either, and the queue is empty afterwards.
+#[cfg(unix)]
+#[test]
+fn shared_queue() {
+    use pcbcraft::share::{self, Queue, WorkOptions};
+    use std::sync::Mutex;
+
+    let dir = std::env::temp_dir().join(format!("pcbcraft-queue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let remote = dir.join("queue.git");
+    let made = std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&remote).status().unwrap();
+    assert!(made.success());
+    // A cache of its own, so that the test leaves the user's alone.
+    std::env::set_var("HOME", &dir);
+    let remote = remote.to_string_lossy().to_string();
+
+    let src = board();
+    let jobs = explore::variants(4, &RouteParams::default(), None, 1);
+    let owner = Queue::open(&remote).unwrap();
+    owner.publish("test", &src, None, &jobs).unwrap();
+
+    let options = || WorkOptions { threads: 2, poll: 1, idle: None, only: None, once: true, help: false, stale: 900 };
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for name in ["one", "two"] {
+            let (remote, stop) = (&remote, &stop);
+            s.spawn(move || {
+                let mut q = Queue::open(remote).unwrap();
+                q.id = name.to_string();
+                share::work(&Mutex::new(q), &options(), stop, &|_| {});
+            });
+        }
+    });
+
+    owner.sync().unwrap();
+    let results = owner.results("test");
+    assert_eq!(results.len(), 4);
+    for job in &jobs {
+        let done = &results[&job.n];
+        assert!(done.metrics.get("error").is_none(), "{:?}", done.metrics.write());
+        let alone = explore::run(&src, None, job, &stop).unwrap();
+        assert_eq!(owner.result_board(done).unwrap(), alone.board);
+    }
+
+    // A machine that claims and never delivers does not hold the run up: the owner helps.
+    owner.publish("slow", &src, None, &jobs[..2]).unwrap();
+    let mut gone = Queue::open(&remote).unwrap();
+    gone.id = "gone".to_string();
+    gone.sync().unwrap();
+    assert!(gone.take(Some("slow"), 900, false).is_some());
+    assert!(gone.take(Some("slow"), 900, false).is_some());
+    assert!(gone.take(Some("slow"), 900, false).is_none());
+    let helper = Mutex::new(Queue::open(&remote).unwrap());
+    let help = WorkOptions { threads: 2, poll: 1, idle: None, only: Some("slow".into()), once: true, help: true, stale: 900 };
+    share::work(&helper, &help, &stop, &|_| {});
+    owner.sync().unwrap();
+    assert_eq!(owner.results("slow").len(), 2);
+    assert!(owner.remove(Some("slow")).unwrap() >= 5);
+
+    assert!(owner.remove(Some("test")).unwrap() >= 9);
+    owner.sync().unwrap();
+    assert!(owner.results("test").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
