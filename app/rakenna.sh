@@ -19,6 +19,9 @@ export PATH=/opt/homebrew/bin:$PATH
 mkdir -p dist/vendor
 cp node_modules/three/build/three.module.js node_modules/three/build/three.core.js dist/vendor/
 cp node_modules/three/examples/jsm/controls/OrbitControls.js node_modules/three/examples/jsm/environments/RoomEnvironment.js dist/vendor/
+mkdir -p dist/vendor/loaders dist/vendor/libs
+cp node_modules/three/examples/jsm/loaders/VRMLLoader.js dist/vendor/loaders/
+cp node_modules/three/examples/jsm/libs/chevrotain.module.min.js dist/vendor/libs/
 T=${CARGO_TARGET_DIR:-src-tauri/target}
 case "${1:-app}" in
   vendor) ;;

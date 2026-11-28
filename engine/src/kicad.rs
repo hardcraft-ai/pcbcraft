@@ -323,6 +323,13 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         fields,
         attrs,
+        model: fp.children("model").find(|m| !m.flag("hide")).and_then(|m| {
+            let xyz = |name: &str, d: f64| {
+                let v = m.child(name).and_then(|c| c.child("xyz"));
+                [0, 1, 2].map(|i| v.and_then(|v| v.f64(i + 1)).unwrap_or(d))
+            };
+            Some(Model3d { path: m.text(1)?.to_string(), offset: xyz("offset", 0.0), scale: xyz("scale", 1.0), rotate: xyz("rotate", 0.0) })
+        }),
         pos,
         rot: prot,
         back,

@@ -11,6 +11,7 @@ pub mod geom;
 pub mod import;
 pub mod json;
 pub mod kicad;
+pub mod maker;
 pub mod place;
 pub mod project;
 pub mod rng;

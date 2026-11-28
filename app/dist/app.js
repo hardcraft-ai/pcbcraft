@@ -2,6 +2,7 @@
 // PCBCraft page: parameters on the left, the board in the middle, the run and its history on the right.
 
 import { BoardView, layerColor } from './view.js';
+import { LayerPanels } from './panels.js';
 
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__;
@@ -73,7 +74,9 @@ const backend = tauri
   : demoBackend();
 
 const view = new BoardView($('view'));
-window.pcbcraft = { view }; // for the browser console
+if (tauri) view.readModel = (path) => tauri.core.invoke('read_model', { path });
+const flat = new LayerPanels($('panels'));
+window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
 let busy = false;
 let series = [];
@@ -104,6 +107,7 @@ function setBusy(b) {
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
   $('lock').disabled = b || view.selected < 0;
+  $('b_layers_set').disabled = b || !has || backend.demo;
 }
 
 const fmt = (v, d = 0) => (v === undefined || v === null ? '–' : Number(v).toFixed(d));
@@ -120,6 +124,7 @@ function show(data, keepCamera = false) {
   $('file').textContent = data.file;
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
+  flat.setScene(data);
   const m = data.metrics || {};
   const pads = data.parts.reduce((n, p) => n + p.pads.length, 0);
   const r = data.rules;
@@ -152,6 +157,11 @@ function show(data, keepCamera = false) {
     $('p_board').value = data.outline ? 'keep' : 'size';
     propose();
   }
+  const counts = [...new Set([2, 4, 6, 8, ...(data.maker_layers || []), data.layers.length])].sort((a, b) => a - b);
+  $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
+  $('b_maker').innerHTML = data.maker
+    ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
+    : '';
   metrics(m);
   points(data.points || []);
   $('optimize').title = data.can_optimize ? '' : 'Runs both stages: there is no routing from this session to continue from';
@@ -286,9 +296,12 @@ async function run(cmd, params, kind) {
   runStart = performance.now();
   $('warn').innerHTML = '';
   view.setConflicts([]);
+  flat.setConflicts([]);
+  flat.setRoles(routeParams(0).layers);
   if (kind === 'place') {
     view.setCopper([], []);
     view.setAirwires([]);
+    flat.setCopper([], []);
   }
   setBusy(true);
   status(`${cmd.replace('run_', '')} started…`);
@@ -304,6 +317,7 @@ backend.listen('progress', (ev) => {
   if (!ev) return;
   if (ev.kind === 'place') {
     view.setPositions(ev.positions);
+    flat.setPositions(ev.positions);
     if (JSON.stringify(ev.bbox) !== boxKey) {
       // The placer works in another area than the board was drawn in: follow it.
       boxKey = JSON.stringify(ev.bbox);
@@ -316,6 +330,8 @@ backend.listen('progress', (ev) => {
   } else {
     view.setCopper(ev.tracks, ev.vias);
     view.setConflicts(ev.conflicts);
+    flat.setCopper(ev.tracks, ev.vias);
+    flat.setConflicts(ev.conflicts);
     series.push(Object.assign([ev.overlaps, ev.length], { stage: ev.stage }));
     status(
       `${ev.stage} <b>${ev.iter}</b> · re-routed <b>${ev.rerouted}</b> nets · overlaps <b>${ev.overlaps}</b> in ${ev.overlap_nets} nets · open ${ev.open} · <b>${fmt(ev.length, 0)} mm</b> · ${ev.vias_n} vias · ${ev.ms} ms`,
@@ -391,6 +407,7 @@ view.onSelect = select;
 view.onMove = (i) => {
   view.setCopper([], []);
   view.setAirwires([]);
+  flat.setCopper([], []);
   edited(i);
 };
 
@@ -436,6 +453,16 @@ $('fab').addEventListener('click', async () => {
     status(String(e), true);
   }
 });
+$('b_layers_set').addEventListener('click', async () => {
+  const n = +$('b_layers').value;
+  if (!board || busy || n === board.layers.length) return;
+  try {
+    show(JSON.parse(await backend.call('set_layers', { layers: n })), true);
+    status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
 $('p_propose').addEventListener('click', propose);
 $('p_style').addEventListener('change', () => {
   const s = STYLES[$('p_style').value];
@@ -449,7 +476,11 @@ for (const id of ['p_util', 'p_spacing', 'r_dir']) $(id).addEventListener('input
 document.querySelectorAll('[data-mode]').forEach((b) =>
   b.addEventListener('click', () => {
     document.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
-    view.set('mode', b.dataset.mode);
+    const is2d = b.dataset.mode === 'flat';
+    $('panels').style.display = is2d ? 'grid' : 'none';
+    $('view').style.visibility = is2d ? 'hidden' : 'visible';
+    if (is2d) flat.layout();
+    else view.set('mode', b.dataset.mode);
   }),
 );
 $('t_parts').addEventListener('click', (e) => view.set('showParts', e.target.classList.toggle('on')));
@@ -479,9 +510,10 @@ async function script(s) {
     if (!s.snapshot) return;
     await sleep(600);
     const path = tag ? s.snapshot.replace(/\.png$/, `-${tag}.png`) : s.snapshot;
-    await backend.call('save_png', { path, data: view.snapshot() });
+    const is2d = $('panels').style.display === 'grid';
+    await backend.call('save_png', { path, data: is2d ? flat.snapshot() : view.snapshot() });
   };
-  if (s.view) view.set('mode', s.view);
+  if (s.view) document.querySelector(`[data-mode="${s.view}"]`)?.click();
   await shot(s.auto.length ? 'start' : '');
   for (const stage of s.auto) {
     const wait = done();

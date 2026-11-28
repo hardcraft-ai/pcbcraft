@@ -62,6 +62,13 @@ pub fn scene(board: &Board) -> Json {
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
                             (
+                                "model",
+                                match &p.model {
+                                    Some(m) => Json::obj(vec![("path", m.path.as_str().into()), ("offset", arr(&m.offset)), ("scale", arr(&m.scale)), ("rotate", arr(&m.rotate))]),
+                                    None => Json::Null,
+                                },
+                            ),
+                            (
                                 "pads",
                                 Json::Arr(
                                     p.pads

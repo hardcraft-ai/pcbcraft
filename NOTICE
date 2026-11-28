@@ -11,9 +11,14 @@ Engine and command line tool (engine/)
 Desktop app (app/)
   Rust crates from crates.io            see the SBOM; mainly MIT and Apache-2.0
   Tauri 2 and tauri-plugin-dialog       MIT or Apache-2.0
-  three.js 0.187                        MIT
+  three.js 0.187                        MIT (its VRML loader uses Chevrotain, Apache-2.0, bundled with three.js)
 
 Used on the user's machine, not distributed
   KiCad 9 (kicad-cli and its Python)    GPL-3.0-or-later; called as a separate program for netlists, zone fills
                                         and plotting. Footprints come from the libraries installed with KiCad.
   git                                   GPL-2.0; called as a separate program for restore points.
+  KiCad 3D model libraries              CC-BY-SA 4.0 with the KiCad library exception; read from the user's KiCad
+                                        installation to draw parts in the app.
+
+Manufacturer profiles (engine/makers/)
+  Limits and layer build-ups are facts read from each maker's public pages, listed with the date in the profile.

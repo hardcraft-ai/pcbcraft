@@ -49,6 +49,11 @@ fn view(s: &Session) -> Json {
     j.set("points", Json::Arr(Project::of(&s.path).points().iter().map(|p| p.to_json()).collect()));
     j.set("roles", Json::Arr(pcbcraft::route::default_roles(&s.board).iter().map(|r| r.name().into()).collect()));
     j.set("can_optimize", s.router.is_some().into());
+    if let Ok(m) = pcbcraft::maker::Maker::load("jlcpcb") {
+        j.set("maker", m.name.as_str().into());
+        j.set("maker_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
+        j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
+    }
     j.set("dirty", s.dirty.into());
     j
 }
@@ -158,6 +163,73 @@ fn board_from_schematic(path: String, layers: usize) -> Result<String, String> {
         ("unassigned", Json::Arr(rep.unassigned.iter().map(|r| format!("{r}: no footprint in the schematic").into()).collect())),
     ])
     .write())
+}
+
+/// Where KiCad keeps the 3D models of its libraries.
+fn model_dir() -> Option<PathBuf> {
+    let mut tries: Vec<PathBuf> = Vec::new();
+    for v in ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KISYS3DMOD"] {
+        if let Ok(d) = std::env::var(v) {
+            tries.push(d.into());
+        }
+    }
+    tries.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels".into());
+    tries.push("/usr/share/kicad/3dmodels".into());
+    for v in ["9.0", "10.0", "8.0"] {
+        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels").into());
+    }
+    tries.into_iter().find(|d| d.is_dir())
+}
+
+/// The VRML text of a footprint's 3D model, read from the libraries installed with KiCad or from
+/// the project. Footprints usually name the STEP file; the VRML file of the same name is drawn.
+#[tauri::command]
+fn read_model(path: String, state: State<App>) -> Result<String, String> {
+    let project = with(&state, |s| Ok(s.path.parent().map(|p| p.to_path_buf()).unwrap_or_default()))?;
+    let mut resolved = String::new();
+    let mut rest = path.as_str();
+    while let Some(i) = rest.find("${") {
+        resolved.push_str(&rest[..i]);
+        let Some(j) = rest[i..].find('}') else { break };
+        let var = &rest[i + 2..i + j];
+        let val = if var == "KIPRJMOD" {
+            project.to_string_lossy().to_string()
+        } else if var.ends_with("3DMODEL_DIR") || var == "KISYS3DMOD" {
+            model_dir().map(|d| d.to_string_lossy().to_string()).ok_or("KiCad's 3D model libraries are not installed")?
+        } else {
+            std::env::var(var).unwrap_or_default()
+        };
+        resolved.push_str(&val);
+        rest = &rest[i + j + 1..];
+    }
+    resolved.push_str(rest);
+    let mut file = PathBuf::from(resolved);
+    if !file.is_absolute() {
+        file = project.join(file);
+    }
+    // Only model files are handed to the page, whatever a board file asks for.
+    let file = file.with_extension("wrl");
+    std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Change the number of copper layers and write the maker's layer build-up into the board.
+#[tauri::command]
+fn set_layers(layers: usize, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        pcbcraft::maker::set_copper_layers(&mut s.doc, layers)?;
+        let maker = pcbcraft::maker::Maker::load("jlcpcb")?;
+        if let Some(st) = maker.stackup(layers) {
+            pcbcraft::maker::set_stackup(&mut s.doc, &st)?;
+        }
+        s.board.tracks.clear();
+        s.board.vias.clear();
+        s.router = None;
+        commit(s, "layers", &format!("{layers} layers"), Json::obj(vec![("layers", layers.into())]), Vec::new())?;
+        Ok(view(s).write())
+    })
 }
 
 /// Manufacturing files into the `fab` folder next to the board.
@@ -467,6 +539,8 @@ pub fn run() {
             open_board,
             board_from_schematic,
             make_fab,
+            set_layers,
+            read_model,
             board_view,
             propose_size,
             run_place,

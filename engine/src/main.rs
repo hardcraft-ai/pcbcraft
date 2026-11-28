@@ -17,6 +17,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft new    SCHEMATIC [-o BOARD] [--layers N]
                                            board file from a KiCad schematic: every footprint and net,
                                            ready for placing (needs KiCad installed)
+  pcbcraft layers BOARD N [-o OUT]         change the number of copper layers (2, 4, 6 …) and write the
+                                           maker's layer build-up into the board; route again afterwards
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
@@ -64,6 +66,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft restore BOARD N                 bring back restore point N
 
 BOARD is a .kicad_pcb file. Design rules and net classes come from the .kicad_pro next to it.
+--maker NAME picks the board manufacturer whose limits and layer build-ups are used (default and
+for now the only one: jlcpcb; none turns the checks off).
 Without -o, place and route write the board file itself and save a restore point: the board's
 directory is a git repository (made on first use) and every point is a commit in it.
 ";
@@ -130,6 +134,7 @@ fn main() -> ExitCode {
         "new" | "import" => new_cmd(&argv[1..]),
         "fab" => fab_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
+        "layers" => layers_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -212,6 +217,23 @@ fn print_check(b: &Board, rep: &drc::Report) {
     }
 }
 
+/// The maker named on the command line: JLCPCB unless told otherwise, none with `--maker none`.
+fn maker_of(a: &Args) -> Result<Option<pcbcraft::maker::Maker>, String> {
+    match a.get("maker").unwrap_or("jlcpcb") {
+        "none" => Ok(None),
+        name => pcbcraft::maker::Maker::load(name).map(Some),
+    }
+}
+
+fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
+    if let Some(m) = maker_of(a)? {
+        for w in m.check(b) {
+            println!("  maker      {w}");
+        }
+    }
+    Ok(())
+}
+
 fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let (b, _) = kicad::load(&a.board()?)?;
@@ -220,6 +242,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         println!("{}", rep.to_json(&b).pretty());
     } else {
         print_check(&b, &rep);
+        print_maker(&b, &a)?;
     }
     Ok(rep.clean())
 }
@@ -299,6 +322,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     b.tracks.clear();
     b.vias.clear();
     print_info(&b);
+    print_maker(&b, &a)?;
     let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
     let mut rec = Recorder::new(a.get("record"), &b)?;
@@ -582,9 +606,20 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
     for r in &rep.unassigned {
         println!("  no footprint  {r}: assign one in the schematic");
     }
+    let (b, mut doc) = kicad::load(&out)?;
+    if let Some(m) = maker_of(&a)? {
+        match m.stackup(b.layers.len()) {
+            Some(st) => {
+                pcbcraft::maker::set_stackup(&mut doc, &st)?;
+                kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+                println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
+            }
+            None => println!("  maker      {} has no standard build-up for {} layers in its profile", m.name, b.layers.len()),
+        }
+    }
     println!("wrote {}", out.display());
-    let (b, _) = kicad::load(&out)?;
     print_info(&b);
+    print_maker(&b, &a)?;
     Ok(rep.missing.is_empty() && rep.unassigned.is_empty())
 }
 
@@ -634,6 +669,36 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     if !a.has("o") && !rep.added.is_empty() {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, "testpoints", "", Json::obj(vec![("size", p.size.into()), ("back", p.back.into()), ("all", p.all.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+fn layers_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let n: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("number of copper layers missing")?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+    if let Some(m) = maker_of(&a)? {
+        match m.stackup(n) {
+            Some(st) => {
+                pcbcraft::maker::set_stackup(&mut doc, &st)?;
+                println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
+            }
+            None => println!("  maker      {} has no standard build-up for {n} layers in its profile", m.name),
+        }
+    }
+    // Tracks were made for the old layers.
+    b.tracks.clear();
+    b.vias.clear();
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    let (nb, _) = kicad::load(&out)?;
+    print_info(&nb);
+    print_maker(&nb, &a)?;
+    println!("wrote {} (route it again)", out.display());
+    if !a.has("o") {
+        save_point(&out, "layers", &format!("{n} layers"), Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }

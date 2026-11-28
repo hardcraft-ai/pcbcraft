@@ -15,7 +15,8 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 |---|---|---|
 | 1. Schematic | you, in KiCad | Symbols, footprints, net classes. |
 | 2. Board from the schematic | `pcbcraft new` | A board file with every footprint and net, no board editor needed. |
-| 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style; board size proposed, you confirm it. |
+| 3. Layers | `pcbcraft layers` | The number of copper layers, with the manufacturer's layer build-up written into the board. |
+| 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style, small parts in rows; board size proposed, you confirm it. |
 | 4. Check and lock | you | Move what matters (connectors, mounting holes), lock it. |
 | 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
 | 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers at 45° and 135°, planes left alone. |
@@ -56,6 +57,10 @@ pcbcraft fab   myboard.kicad_pcb
 placement and the routing happening live, the parameters as controls, the run as a chart and the restore points as a
 table to go back to. Parts can be selected, moved, turned and locked by hand.
 
+Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
+footprint names one), *Layers* (the copper layers pulled apart in space) and *2D* (every copper layer in its own
+panel).
+
 ```sh
 cd app && npm install && sh rakenna.sh
 ```
@@ -72,6 +77,13 @@ PCBCraft myboard.kicad_pcb --auto place,route,optimize --snapshot shot.png --qui
 wiring or reduces overlap, or, early on, sometimes even when it does not. Wiring is measured as the minimum spanning
 tree of each net's pads. Parts from the same schematic sheet hold together. Styles are parameter sets: `balanced`,
 `compact`, `roomy`, `grouped`, `grid`.
+
+Small two-pad parts (resistors, capacitors) pull into rows: neighbours share a line through their middles and lie the
+same way round. How many stand in line is one of the figures saved with each result.
+
+**Manufacturers** are data: a profile (`engine/makers/*.json`) holds what a maker produces without surcharge and its
+layer build-up for each layer count. JLCPCB is the first one, with the numbers read from its own pages and the date
+they were read. `pcbcraft check` says where a board's rules ask for more than the standard service.
 
 **Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,

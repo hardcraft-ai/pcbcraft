@@ -31,6 +31,16 @@ pub struct Pad {
     pub drill: f64,
 }
 
+/// A footprint's 3D model: the file as the footprint names it (library variables unresolved)
+/// and how the model sits on the footprint.
+#[derive(Clone, Debug)]
+pub struct Model3d {
+    pub path: String,
+    pub offset: [f64; 3],
+    pub scale: [f64; 3],
+    pub rotate: [f64; 3],
+}
+
 #[derive(Clone, Debug)]
 pub struct Part {
     pub refdes: String,
@@ -42,6 +52,8 @@ pub struct Part {
     pub fields: Vec<(String, String)>,
     /// Footprint attributes such as `smd`, `dnp`, `exclude_from_bom`.
     pub attrs: Vec<String>,
+    /// 3D model named by the footprint, when it has one.
+    pub model: Option<Model3d>,
     pub pos: Pt,
     pub rot: f64,
     pub back: bool,

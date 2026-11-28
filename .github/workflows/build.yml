@@ -65,6 +65,9 @@ jobs:
           mkdir -p dist/vendor
           cp node_modules/three/build/three.module.js node_modules/three/build/three.core.js dist/vendor/
           cp node_modules/three/examples/jsm/controls/OrbitControls.js node_modules/three/examples/jsm/environments/RoomEnvironment.js dist/vendor/
+          mkdir -p dist/vendor/loaders dist/vendor/libs
+          cp node_modules/three/examples/jsm/loaders/VRMLLoader.js dist/vendor/loaders/
+          cp node_modules/three/examples/jsm/libs/chevrotain.module.min.js dist/vendor/libs/
       - run: npx tauri build --bundles app,dmg
       - uses: actions/upload-artifact@v4
         with:

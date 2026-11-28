@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
+import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 
 const T = 1.6; // board thickness, mm
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
@@ -139,6 +140,10 @@ export class BoardView {
     this.layerOn = [];
     this.parts = [];
     this.selected = -1;
+    // Reads a footprint's 3D model as VRML text; set by the app, absent in the browser demo.
+    this.readModel = null;
+    this.models = new Map();
+    this.showModels = true;
     this.onSelect = () => {};
     this.onMove = () => {};
     this.editable = true;
@@ -365,7 +370,9 @@ export class BoardView {
       hit.userData.index = index;
       g.add(hit);
       this.partGroup.add(g);
-      this.parts.push({ group: g, body, hit, frame, part });
+      const item = { group: g, body, hit, frame, part, model: null };
+      this.parts.push(item);
+      if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
     });
     this.markParts();
 
@@ -378,6 +385,50 @@ export class BoardView {
       new THREE.PointsMaterial({ color: 0xff2a2a, size: this.size * 0.012, transparent: true, depthTest: false, blending: THREE.AdditiveBlending }),
     );
     this.root.add(this.conflicts);
+  }
+
+  // A library model, parsed once and shared by every part that uses it.
+  loadModel(path) {
+    if (!this.models.has(path)) {
+      this.models.set(
+        path,
+        this.readModel(path)
+          .then((text) => new VRMLLoader().parse(text, ''))
+          .catch(() => null),
+      );
+    }
+    return this.models.get(path);
+  }
+
+  async addModel(item, yFace, back) {
+    const m = item.part.model;
+    const proto = await this.loadModel(m.path);
+    // The scene may have been rebuilt while the file was read.
+    if (!proto || !this.parts.includes(item)) return;
+    // KiCad's model space: x right, y to the far edge of the board, z up, in units of 0.1 inch.
+    const inner = proto.clone(true);
+    const fit = new THREE.Group();
+    fit.add(inner);
+    fit.scale.set(m.scale[0] * 2.54, m.scale[1] * 2.54, m.scale[2] * 2.54);
+    fit.rotation.set(-rad(m.rotate[0]), -rad(m.rotate[1]), -rad(m.rotate[2]), 'ZYX');
+    fit.position.set(m.offset[0], m.offset[1], m.offset[2]);
+    const up = new THREE.Group(); // z up becomes y up
+    up.rotation.x = -Math.PI / 2;
+    up.add(fit);
+    const seat = new THREE.Group();
+    seat.position.y = yFace;
+    if (back) seat.rotation.z = Math.PI;
+    seat.add(up);
+    seat.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+    seat.visible = this.showParts;
+    item.group.add(seat);
+    item.model = seat;
+    if (item.body) item.body.visible = false;
   }
 
   instanced(geo, mat, count) {
@@ -507,7 +558,11 @@ export class BoardView {
   set(option, value) {
     this[option] = value;
     if (!this.data) return;
-    if (option === 'showParts') this.parts.forEach((p) => p.body && (p.body.visible = value));
+    if (option === 'showParts')
+      this.parts.forEach((p) => {
+        if (p.model) p.model.visible = value;
+        else if (p.body) p.body.visible = value;
+      });
     else if (option === 'showAir') this.air.visible = value;
     else if (option === 'layerOn') this.setCopper(this.data.tracks, this.data.vias);
     else this.build();
@@ -517,8 +572,15 @@ export class BoardView {
     this.parts.forEach((it, i) => {
       if (!it.body) return;
       const m = it.body.material;
-      m.emissive.setHex(i === this.selected ? 0x1d6fa8 : it.part.locked ? 0x4a3500 : 0x000000);
-      m.emissiveIntensity = i === this.selected ? 0.9 : 0.6;
+      const chosen = i === this.selected;
+      m.emissive.setHex(chosen ? 0x1d6fa8 : it.part.locked ? 0x4a3500 : 0x000000);
+      m.emissiveIntensity = chosen ? 0.9 : 0.6;
+      if (it.model) {
+        // A part drawn from its library model shows its box only as the selection glow.
+        it.body.visible = chosen && this.showParts;
+        m.opacity = 0.4;
+        m.depthWrite = false;
+      }
     });
   }
 
