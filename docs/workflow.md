@@ -70,6 +70,43 @@ other pad. The router then starts from the pad, the stub or the via, whichever s
 gives its room back after the first routing, and is not written to the board. On a plane net the escape is the
 connection to the plane.
 
+### Many branches at once
+
+One routing run uses one processor core. `pcbcraft explore` uses the others for more attempts at the same board and
+ranks what comes out:
+
+```sh
+pcbcraft explore board.kicad_pcb --branches 8            # the placement stays, routing parameters vary
+pcbcraft explore board.kicad_pcb --branches 8 --place    # each branch places with its own seed, then routes
+```
+
+The first branch is always the board with the parameters as given; the others change the via cost, the direction
+rule, the pressure of the negotiation, the turn cost and the escapes. With `--place` the branches differ by seed
+only, so that the placements compare fairly. The ranking is: rule errors in the copper, then what is left for you to
+settle (open connections, overlapping courtyards), then copper. The best three become restore points, the best one
+last, so it is the board on disk (`--keep K`); with `-o DIR` every result is written to a directory instead.
+A branch takes about half a gigabyte for a 150 × 110 mm six layer board on the 0.1 mm grid.
+
+**Other machines** can take branches. The queue is a git repository that all of them may push to: the board's own
+remote, or a repository made for the purpose.
+
+```sh
+pcbcraft explore board.kicad_pcb --branches 32 --share origin       # here: queue the run, work on it, collect
+pcbcraft worker git@example.org:team/boards.git --idle 1            # there: lend the machine while it is idle
+```
+
+A worker claims a job by pushing a ref, which only one can win, runs it and pushes the result. Everything lives
+under `refs/pcbcraft/` of the remote, outside its branches and tags, and the run is taken out when it is collected.
+A claim without a result is taken over after 15 minutes (`--stale S`), so a worker that goes away costs time, not
+the run. What to know before lending or borrowing time:
+
+- A worker runs nothing it receives. A job is a board file and numbers, read by the same parser as any board. A
+  board too large for the grid is refused, and a failure inside the engine fails the job, not the worker.
+- Whoever can read the repository can read the boards queued in it. Share only with those who may see the board.
+- A result is measured again where it is collected, from the board itself, before it is kept. Figures that do not
+  match their board are left out.
+- Workers and the one who started the run must be the same version of PCBCraft; others skip the run.
+
 ## 7. Routing, stage two
 
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new

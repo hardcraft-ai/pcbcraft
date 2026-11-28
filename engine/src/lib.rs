@@ -10,6 +10,7 @@
 
 pub mod board;
 pub mod drc;
+pub mod explore;
 pub mod fab;
 pub mod geom;
 pub mod import;
@@ -22,6 +23,7 @@ pub mod project;
 pub mod rng;
 pub mod route;
 pub mod scene;
+pub mod share;
 pub mod sexpr;
 pub mod svg;
 pub mod synth;

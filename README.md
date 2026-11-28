@@ -111,6 +111,11 @@ re-routes each net around the others with the direction rule relaxed. Net classe
 clearance and via size. Nets with a plane on an inner layer only get vias. The pins of fine-pitch parts get an escape
 via each before routing, staggered so that none stands in the way of the pin beside it.
 
+**Branches** make use of the other cores: `pcbcraft explore` routes the same board with several sets of parameters, or
+places it with several seeds and routes each, side by side, and ranks the results. With `--share` the branches go to a
+queue in a git repository, and any machine that runs `pcbcraft worker` on that repository takes its share: a team's
+idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
+
 The grid decides only where a track's centre line may run. Obstacles and clearances are computed from the exact pad
 shapes, with a margin for what can happen between two grid points.
 

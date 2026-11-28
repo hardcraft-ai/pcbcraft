@@ -6,7 +6,7 @@ use pcbcraft::place::{self, PlaceParams};
 use pcbcraft::json::Json;
 use pcbcraft::project::{self, Project};
 use pcbcraft::route::{self, LayerRole, RouteParams};
-use pcbcraft::{drc, kicad, svg};
+use pcbcraft::{drc, explore, kicad, svg};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,6 +64,26 @@ pcbcraft: automatic placement and routing for KiCad boards
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --svg FILE           picture of the result
+
+  pcbcraft explore BOARD [--branches N] [--place] [--jobs J] [--keep K] [-o DIR] [--share REMOTE]
+                                           many branches at once, each on its own processor core, and
+                                           the results ranked. The branches route the board as it is
+                                           placed, each with other routing parameters; with --place each
+                                           branch places with its own seed first (place options apply).
+                                           Takes the options of route. The best K (default 3) become
+                                           restore points, the best one last; with -o DIR every result
+                                           is written there instead.
+      --jobs J             branches run side by side here (default: all cores but two)
+      --share REMOTE       put the branches in a queue at a git remote (a name such as origin, a URL
+                           or a path) so that other machines can take some: see worker
+  pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--once]
+                                           lend this machine to the runs queued at a git remote you may
+                                           push to. Runs until stopped. A worker runs nothing it
+                                           receives: a job is a board file and numbers.
+      --idle LOAD          take jobs only while everything else on the machine keeps fewer than
+                           LOAD cores busy (for example 1)
+      --once               stop when the queue is empty
+      --clean              take every run out of the queue and stop
 
   place and route take --record FILE: the run as JSON lines (the board first, then one event per
   round), for replaying in the viewer.
@@ -154,6 +174,8 @@ fn main() -> ExitCode {
         "stackups" => stackups_cmd(&argv[1..]),
         "parts" => parts_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
+        "explore" => explore_cmd(&argv[1..]),
+        "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "points" => points_cmd(&argv[1..]),
@@ -397,6 +419,201 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
+}
+
+/// One result of a branch: where it is and how it measures.
+struct Branch {
+    n: usize,
+    metrics: Json,
+    board: Option<String>,
+    shared: Option<pcbcraft::share::Done>,
+}
+
+fn branch_line(job: &explore::Job, m: &Json) {
+    let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let who = m.get("worker").and_then(|w| w.as_str()).map(|w| format!(" [{w}]")).unwrap_or_default();
+    match m.get("error").and_then(|e| e.as_str()) {
+        Some(e) => println!("  branch {:>3}: failed: {e}{who}  ({})", job.n, job.label),
+        None => println!(
+            "  branch {:>3}: {:>3} open, {:>2} errors,{} {:>8.1} mm, {:>4} vias, {:>5.1} s{who}  ({})",
+            job.n,
+            n("unconnected_links"),
+            n("clearance") + n("edge") + n("keepout"),
+            if job.place.is_some() { format!(" {:>2} overlaps,", n("courtyard")) } else { String::new() },
+            n("track_mm"),
+            n("vias"),
+            n("seconds"),
+            job.label
+        ),
+    }
+}
+
+fn explore_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place"])?;
+    let path = a.board()?;
+    let board_src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
+    let (b, _) = kicad::load(&path)?;
+    let rp = route_params(&b, &a)?;
+    let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
+    let count = a.num("branches")?.map(|v| v as usize).unwrap_or(8).max(1);
+    let jobs = explore::variants(count, &rp, pp.as_ref(), a.num("seed")?.unwrap_or(0.0) as u64);
+    let threads = a.num("jobs")?.map(|v| v as usize).unwrap_or_else(explore::default_threads);
+    print_info(&b);
+    println!(
+        "explore    {} branches, {}",
+        jobs.len(),
+        if pp.is_some() { "each placed with its own seed and then routed" } else { "each routed with its own parameters" }
+    );
+    let t0 = std::time::Instant::now();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut branches: Vec<Branch> = Vec::new();
+    let mut queue = None;
+    match a.get("share") {
+        None => {
+            let results = explore::run_local(&board_src, project_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
+                Ok(o) => branch_line(job, &o.metrics),
+                Err(e) => branch_line(job, &Json::obj(vec![("error", e.as_str().into())])),
+            });
+            for (job, r) in jobs.iter().zip(results) {
+                branches.push(match r {
+                    Ok(o) => Branch { n: job.n, metrics: o.metrics, board: Some(o.board), shared: None },
+                    Err(e) => Branch { n: job.n, metrics: Json::obj(vec![("error", e.into())]), board: None, shared: None },
+                });
+            }
+        }
+        Some(remote) => {
+            // A remote of the board's own repository by name, or any git URL or path.
+            let dir = Project::of(&path).dir;
+            let named = std::process::Command::new("git").arg("-C").arg(&dir).args(["remote", "get-url", remote]).output();
+            let url = match named {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+                _ => remote.to_string(),
+            };
+            let q = pcbcraft::share::Queue::open(&url)?;
+            let run = format!("{}-{}", project::now_iso().replace([':', '-'], "").to_lowercase(), std::process::id());
+            q.publish(&run, &board_src, project_src.as_deref(), &jobs)?;
+            println!("shared     run {run} queued at {url}");
+            println!("           other machines join with: pcbcraft worker {url}");
+            let q = std::sync::Mutex::new(q);
+            let opts = pcbcraft::share::WorkOptions {
+                threads,
+                poll: 2,
+                idle: None,
+                only: Some(run.clone()),
+                once: false,
+                stale: a.num("stale")?.unwrap_or(900.0) as u64,
+            };
+            let mut seen: HashMap<usize, pcbcraft::share::Done> = HashMap::new();
+            std::thread::scope(|s| {
+                s.spawn(|| pcbcraft::share::work(&q, &opts, &stop, &|_| {}));
+                while seen.len() < jobs.len() {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let q = q.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = q.sync();
+                    for (n, done) in q.results(&run) {
+                        if let (false, Some(job)) = (seen.contains_key(&n), jobs.get(n)) {
+                            branch_line(job, &done.metrics);
+                            seen.insert(n, done);
+                        }
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            for (n, done) in seen {
+                branches.push(Branch { n, metrics: done.metrics.clone(), board: None, shared: Some(done) });
+            }
+            queue = Some((q.into_inner().unwrap_or_else(|e| e.into_inner()), run));
+        }
+    }
+    branches.sort_by(|x, y| explore::better(&x.metrics, &y.metrics).then(x.n.cmp(&y.n)));
+    let good: Vec<&Branch> = branches.iter().filter(|r| r.metrics.get("error").is_none()).collect();
+    println!("explore    {} of {} branches finished in {:.1} s; best first:", good.len(), jobs.len(), t0.elapsed().as_secs_f64());
+    for r in &branches {
+        branch_line(&jobs[r.n], &r.metrics);
+    }
+    let board_of = |r: &Branch| -> Result<String, String> {
+        match (&r.board, &r.shared, &queue) {
+            (Some(text), _, _) => Ok(text.clone()),
+            (None, Some(done), Some((q, _))) => q.result_board(done),
+            _ => Err("result without a board".into()),
+        }
+    };
+    // A board from another machine is measured here before it is kept.
+    let checked = |r: &Branch| -> Option<(String, Json)> {
+        let text = board_of(r).map_err(|e| println!("  branch {:>3}: left out: {e}", r.n)).ok()?;
+        if r.shared.is_none() {
+            return Some((text, r.metrics.clone()));
+        }
+        let mut m = explore::measure(&text, project_src.as_deref()).map_err(|e| println!("  branch {:>3}: left out: {e}", r.n)).ok()?;
+        let n = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if ["unconnected_links", "clearance", "edge", "keepout", "courtyard", "vias"].iter().any(|k| n(&m, k) != n(&r.metrics, k)) {
+            println!("  branch {:>3}: left out: the figures sent with it do not match its board", r.n);
+            return None;
+        }
+        for k in ["seconds", "escapes", "worker"] {
+            if let Some(v) = r.metrics.get(k) {
+                m.set(k, v.clone());
+            }
+        }
+        Some((text, m))
+    };
+    if let Some(dir) = a.get("o") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut wrote = 0;
+        for (r, (text, _)) in good.iter().filter_map(|r| checked(r).map(|c| (r, c))) {
+            let f = dir.join(format!("branch-{:02}.kicad_pcb", r.n));
+            std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
+            if let Some(p) = &project_src {
+                let _ = std::fs::write(f.with_extension("kicad_pro"), p);
+            }
+            wrote += 1;
+        }
+        println!("wrote {wrote} boards to {}", dir.display());
+    } else {
+        // The best ones become restore points, the best of all last: it is the board on disk.
+        let keep = a.num("keep")?.map(|v| v as usize).unwrap_or(3).max(1);
+        let kept: Vec<(&Branch, (String, Json))> = good.iter().filter_map(|r| checked(r).map(|c| (*r, c))).take(keep).collect();
+        for (r, (text, metrics)) in kept.into_iter().rev() {
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let job = &jobs[r.n];
+            save_point(&path, "explore", &format!("branch {} of {}: {}", r.n, jobs.len(), job.label), job.to_json(), metrics)?;
+        }
+    }
+    if let Some((q, run)) = &queue {
+        let _ = q.remove(Some(run));
+    }
+    let n = |r: &Branch, k: &str| r.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    Ok(good.first().is_some_and(|r| n(r, "clearance") + n(r, "edge") + n(r, "keepout") == 0.0))
+}
+
+fn worker_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["once", "clean"])?;
+    let remote = a.pos.first().ok_or("worker: which git remote holds the queue?")?;
+    let q = pcbcraft::share::Queue::open(remote)?;
+    if a.has("clean") {
+        println!("worker     {} refs taken out of the queue at {remote}", q.remove(None)?);
+        return Ok(true);
+    }
+    q.sync()?;
+    let opts = pcbcraft::share::WorkOptions {
+        threads: a.num("jobs")?.map(|v| v as usize).unwrap_or_else(explore::default_threads).max(1),
+        poll: a.num("poll")?.unwrap_or(15.0).max(1.0) as u64,
+        idle: a.num("idle")?,
+        only: None,
+        once: a.has("once"),
+        stale: a.num("stale")?.unwrap_or(900.0) as u64,
+    };
+    println!(
+        "worker     {} on {remote}: {} job(s) at a time{}",
+        q.id,
+        opts.threads,
+        opts.idle.map(|l| format!(", only while the machine is otherwise under load {l}")).unwrap_or_default()
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    pcbcraft::share::work(&std::sync::Mutex::new(q), &opts, &stop, &|msg| println!("{} {msg}", project::now_iso()));
+    Ok(true)
 }
 
 fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
