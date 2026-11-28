@@ -24,6 +24,10 @@ pub struct PlaceParams {
     pub pin_space: f64,
     /// Placement grid, mm.
     pub grid: f64,
+    /// Start from the placement the board has and run only the end of the cooling: 0 places from
+    /// scratch, 0.7 keeps the placement and gives it the last 30 % of the schedule, in which
+    /// parts move a little and swap with their neighbours. A variation of a placement.
+    pub refine: f64,
     /// Allow turning parts in 90 degree steps.
     pub rotate: bool,
     /// Choose the board size: lay out a rectangle and shrink it around the result.
@@ -75,6 +79,7 @@ impl Default for PlaceParams {
         PlaceParams {
             seed: 1,
             effort: 1.0,
+            refine: 0.0,
             spacing: 0.5,
             pin_space: 0.12,
             grid: 0.5,
@@ -555,9 +560,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         }
     };
 
+    let refining = p.refine > 0.0;
     if !movable.is_empty() {
         // Start from a random scatter: the result must not depend on where the parts happened to lie.
-        for &i in &movable {
+        // A variation starts from the placement as it is.
+        for &i in movable.iter().filter(|_| !refining) {
             let it = &mut st.items[i];
             it.set_mid(Pt::new(
                 (rng.range(st.inner.lo.x, st.inner.hi.x) / p.grid).round() * p.grid,
@@ -578,7 +585,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         let mut touched: Vec<usize> = Vec::new();
         let mut old_len: Vec<f64> = Vec::new();
 
+        let first = if refining { ((p.refine.min(0.98) * steps as f64) as usize).max(1) } else { 1 };
         for step in 0..=steps {
+            if step > 0 && step < first {
+                continue;
+            }
             let frac = step as f64 / steps as f64;
             let range = (span * 0.5 * (1.0 - frac).powi(2)).max(2.0 * p.grid);
             let mut accepted = 0usize;
@@ -667,15 +678,17 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     wire1 += st.nets[n].w * l;
                 }
                 let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0 - p.align_weight * (lined(&st) - lined0);
-                if measure {
+                let keep = if measure {
                     if delta > 0.0 {
                         sum_up += delta;
                         n_up += 1;
                     }
-                    accepted += 1;
-                    continue;
-                }
-                if delta <= 0.0 || rng.f64() < (-delta / temp).exp() {
+                    // Measuring stirs a fresh scatter further, but must leave a placement alone.
+                    !refining
+                } else {
+                    delta <= 0.0 || rng.f64() < (-delta / temp).exp()
+                };
+                if keep {
                     accepted += 1;
                 } else {
                     st.items[i].pos = old_i.0;
@@ -693,6 +706,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             if measure {
                 // Hot enough that a typical bad move passes about every other time.
                 temp = if n_up > 0 { sum_up / n_up as f64 / 0.7 } else { 1.0 };
+                if refining {
+                    // Where the full schedule would be by now.
+                    temp *= 0.955f64.powi(first as i32 - 1);
+                    ov_w *= ov_growth.powi(first as i32 - 1);
+                }
             } else {
                 temp *= 0.955;
                 ov_w *= ov_growth;

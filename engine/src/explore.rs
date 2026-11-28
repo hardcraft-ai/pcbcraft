@@ -22,6 +22,8 @@ pub const MAX_CELLS: f64 = 150e6;
 #[derive(Clone, Debug)]
 pub struct Job {
     pub n: usize,
+    /// Which of the run's boards the branch starts from.
+    pub board: usize,
     /// What sets this branch apart, for people.
     pub label: String,
     /// Place first, with these parameters. Without it the placement on the board stays.
@@ -111,6 +113,7 @@ pub fn place_to_json(p: &PlaceParams) -> Json {
     Json::obj(vec![
         ("seed", (p.seed as usize).into()),
         ("effort", p.effort.into()),
+        ("refine", p.refine.into()),
         ("spacing", p.spacing.into()),
         ("pin_space", p.pin_space.into()),
         ("grid", p.grid.into()),
@@ -138,6 +141,7 @@ pub fn place_from_json(j: &Json) -> PlaceParams {
     }
     take!(seed, "seed");
     take!(effort, "effort");
+    take!(refine, "refine");
     take!(spacing, "spacing");
     take!(pin_space, "pin_space");
     take!(grid, "grid");
@@ -165,6 +169,7 @@ impl Job {
     pub fn to_json(&self) -> Json {
         Json::obj(vec![
             ("n", self.n.into()),
+            ("board", self.board.into()),
             ("label", self.label.clone().into()),
             ("place", self.place.as_ref().map_or(Json::Null, place_to_json)),
             ("route", route_to_json(&self.route)),
@@ -174,6 +179,7 @@ impl Job {
     pub fn from_json(j: &Json) -> Result<Job, String> {
         Ok(Job {
             n: j.get("n").and_then(|v| v.as_f64()).ok_or("job: no number")? as usize,
+            board: j.get("board").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             label: j.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             place: j.get("place").filter(|p| p.get("seed").is_some()).map(place_from_json),
             route: route_from_json(j.get("route").ok_or("job: no routing parameters")?)?,
@@ -195,35 +201,96 @@ pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed
         for i in 0..n {
             let mut p = pp.clone();
             p.seed = pp.seed + i as u64;
-            jobs.push(Job { n: i, label: format!("seed {}", p.seed), place: Some(p), route: route.clone() });
+            jobs.push(Job { n: i, board: 0, label: format!("seed {}", p.seed), place: Some(p), route: route.clone() });
         }
         return jobs;
     }
-    jobs.push(Job { n: 0, label: "as given".into(), place: None, route: route.clone() });
-    let other_fanout = if route.fanout_pitch > 0.0 { 0.0 } else { 0.8 };
+    jobs.push(Job { n: 0, board: 0, label: "as given".into(), place: None, route: route.clone() });
     let mut seen: HashSet<String> = HashSet::new();
     seen.insert(String::new());
     let mut rng = Rng::new(seed ^ 0x4252_414E_4348);
     let mut tries = 0;
     while jobs.len() < n && tries < n * 50 {
         tries += 1;
-        let mut r = route.clone();
-        let mut what = Vec::new();
-        let mut pick = |name: &str, base: f64, choices: &[f64], rng: &mut Rng| -> f64 {
-            let v = choices[rng.below(choices.len())];
-            if (v - base).abs() > 1e-9 {
-                what.push(format!("{name} {}", short(v)));
-            }
-            v
-        };
-        r.via_cost = pick("via", route.via_cost, &[route.via_cost, 1.0, 2.0, 3.0, 4.0], &mut rng);
-        r.dir_penalty = pick("direction", route.dir_penalty, &[route.dir_penalty, 0.25, 0.5, 1.0, 1.5, 2.0], &mut rng);
-        r.pres_mul = pick("pressure", route.pres_mul, &[route.pres_mul, 1.3, 1.5, 1.8], &mut rng);
-        r.turn_cost = pick("turn", route.turn_cost, &[route.turn_cost, route.turn_cost * 0.5, route.turn_cost * 2.0], &mut rng);
-        r.fanout_pitch = pick("escapes up to pitch", route.fanout_pitch, &[route.fanout_pitch, other_fanout], &mut rng);
-        let label = what.join(", ").replace("escapes up to pitch 0", "no escapes");
+        let (r, label) = vary(route, &mut rng, 5);
         if seen.insert(label.clone()) {
-            jobs.push(Job { n: jobs.len(), label, place: None, route: r });
+            jobs.push(Job { n: jobs.len(), board: 0, label, place: None, route: r });
+        }
+    }
+    jobs
+}
+
+/// Routing parameters a few steps away: each of the first `count` knobs is drawn anew from its
+/// choices, which include the value it has. The label says what changed.
+fn vary(route: &RouteParams, rng: &mut Rng, count: usize) -> (RouteParams, String) {
+    let other_fanout = if route.fanout_pitch > 0.0 { 0.0 } else { 0.8 };
+    let mut r = route.clone();
+    let mut what = Vec::new();
+    let mut pick = |name: &str, base: f64, choices: &[f64], rng: &mut Rng| -> f64 {
+        let v = choices[rng.below(choices.len())];
+        if (v - base).abs() > 1e-9 {
+            what.push(format!("{name} {}", short(v)));
+        }
+        v
+    };
+    let mut knobs = [0usize, 1, 2, 3, 4];
+    for i in (1..knobs.len()).rev() {
+        knobs.swap(i, rng.below(i + 1));
+    }
+    if count >= knobs.len() {
+        knobs = [0, 1, 2, 3, 4]; // all of them: in the order the labels read best
+    }
+    for &k in knobs.iter().take(count) {
+        match k {
+            0 => r.via_cost = pick("via", route.via_cost, &[route.via_cost, 1.0, 2.0, 3.0, 4.0], rng),
+            1 => r.dir_penalty = pick("direction", route.dir_penalty, &[route.dir_penalty, 0.25, 0.5, 1.0, 1.5, 2.0], rng),
+            2 => r.pres_mul = pick("pressure", route.pres_mul, &[route.pres_mul, 1.3, 1.5, 1.8], rng),
+            3 => r.turn_cost = pick("turn", route.turn_cost, &[route.turn_cost, route.turn_cost * 0.5, route.turn_cost * 2.0], rng),
+            _ => r.fanout_pitch = pick("escapes up to pitch", route.fanout_pitch, &[route.fanout_pitch, other_fanout], rng),
+        }
+    }
+    (r, what.join(", ").replace("escapes up to pitch 0", "no escapes"))
+}
+
+/// The next generation: `count` branches bred from the survivors in turn. `parents` gives, for
+/// each survivor, its place among the run's boards and the job that made it. With placement a
+/// child is its parent's placement shaken a little and routed again; without it, its parent's
+/// routing parameters with a knob or two turned. `first` is the number of the first child. `tried`
+/// remembers every set of routing parameters used so far, so that none is run twice.
+pub fn children(
+    count: usize,
+    parents: &[(usize, &Job)],
+    placing: Option<&PlaceParams>,
+    generation: usize,
+    first: usize,
+    seed: u64,
+    tried: &mut HashSet<String>,
+) -> Vec<Job> {
+    let mut rng = Rng::new(seed ^ 0x4556_4F4C ^ ((generation as u64) << 32));
+    let mut jobs = Vec::new();
+    let mut tries = 0;
+    while jobs.len() < count && !parents.is_empty() && tries < count * 50 {
+        tries += 1;
+        let (board, parent) = parents[jobs.len() % parents.len()];
+        let n = first + jobs.len();
+        match placing {
+            Some(base) => {
+                let mut p = parent.place.clone().unwrap_or_else(|| base.clone());
+                // The parent's board has its outline; the child only moves parts within it.
+                p.fit = false;
+                p.size = None;
+                p.refine = [0.6, 0.7, 0.8, 0.9][rng.below(4)];
+                p.seed = rng.next_u64() >> 40;
+                let label = format!("from {}: shaken from {} %, seed {}", parent.n, (p.refine * 100.0).round(), p.seed);
+                jobs.push(Job { n, board, label, place: Some(p), route: parent.route.clone() });
+            }
+            None => {
+                let (r, what) = vary(&parent.route, &mut rng, 2);
+                if !tried.insert(route_to_json(&r).write()) {
+                    continue;
+                }
+                jobs.push(Job { n, board: 0, label: format!("from {}: {what}", parent.n), place: None, route: r });
+            }
         }
     }
     jobs
@@ -263,8 +330,7 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
         return Err("job: layer roles do not match the board".into());
     }
     let router = route::route(&mut board, &job.route, &mut |_, _| !stop.load(Ordering::Relaxed));
-    let rep = drc::check(&board);
-    let mut m = project::characterize(&board, &rep);
+    let mut m = figures(&board);
     m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
     m.set("escapes", router.fans_used.into());
     Ok(Outcome { board: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()), metrics: m })
@@ -277,7 +343,16 @@ pub fn measure(board_src: &str, project_src: Option<&str>) -> Result<Json, Strin
     if let Some(j) = project_src.and_then(|t| Json::parse(t).ok()) {
         kicad::rules_from_project(&j, &mut board);
     }
-    Ok(project::characterize(&board, &drc::check(&board)))
+    Ok(figures(&board))
+}
+
+/// The figures of a board, with the names of the nets that stayed open: across many branches they
+/// tell a net that is hard here from a net that was unlucky once.
+fn figures(board: &crate::board::Board) -> Json {
+    let rep = drc::check(board);
+    let mut m = project::characterize(board, &rep);
+    m.set("open_nets", Json::Arr(rep.unconnected.iter().map(|(n, _)| board.net_name(*n).into()).collect()));
+    m
 }
 
 /// The same, with a failure inside the engine turned into an error: one bad board must not take a
@@ -305,7 +380,7 @@ pub fn better(a: &Json, b: &Json) -> std::cmp::Ordering {
 
 /// Run the jobs on `threads` cores of this machine. `done` hears of every branch as it finishes.
 pub fn run_local(
-    board_src: &str,
+    boards: &[String],
     project_src: Option<&str>,
     jobs: &[Job],
     threads: usize,
@@ -324,7 +399,10 @@ pub fn run_local(
                 if i >= jobs.len() || stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let r = run_guarded(board_src, project_src, &jobs[i], stop);
+                let r = match boards.get(jobs[i].board) {
+                    Some(board) => run_guarded(board, project_src, &jobs[i], stop),
+                    None => Err("job: no such board".into()),
+                };
                 if tx.send((i, r)).is_err() {
                     break;
                 }

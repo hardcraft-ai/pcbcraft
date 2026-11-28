@@ -35,6 +35,7 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 - **Not sure which parameters or which placement**: let the machine try several at once.
   `pcbcraft explore board.kicad_pcb --branches 8` varies the routing parameters, `--place` varies the placement seed;
   the best three become restore points and the best is the board on disk. Read the ranked table to the user.
+  `--generations 4` breeds the best ones further; use it when the first round leaves connections open.
 - **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
   brings one back. Try a few seeds (`place --seed N`) and keep the best.
