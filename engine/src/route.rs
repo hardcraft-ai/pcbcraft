@@ -64,12 +64,15 @@ impl LayerRole {
     }
 }
 
-/// Front horizontal, back vertical, inner signal layers 45 and 135 degrees and after those
-/// vertical and horizontal in turn, so that the layers together cover every direction.
-/// Inner layers that carry a zone are planes.
+/// Directions the inner signal layers take in turn; after the last the list starts again.
+pub const INNER_PALETTE: [LayerRole; 5] = [LayerRole::Diag45, LayerRole::Diag135, LayerRole::Any, LayerRole::Horizontal, LayerRole::Vertical];
+
+/// Front horizontal, back vertical. The inner signal layers take their directions from
+/// [`INNER_PALETTE`] in order: 45 degrees, 135 degrees, free, horizontal, vertical, and round
+/// again. Inner layers whose zones cover the board are planes.
 pub fn default_roles(board: &Board) -> Vec<LayerRole> {
     let n = board.layers.len();
-    let zone_mask = board.zones.iter().fold(0, |m, z| m | z.layers);
+    let planes = board.plane_layer_mask();
     let mut inner = 0;
     (0..n)
         .map(|l| {
@@ -77,16 +80,11 @@ pub fn default_roles(board: &Board) -> Vec<LayerRole> {
                 LayerRole::Horizontal
             } else if l == n - 1 {
                 LayerRole::Vertical
-            } else if zone_mask & (1 << l) != 0 {
+            } else if planes & (1 << l) != 0 {
                 LayerRole::Plane
             } else {
                 inner += 1;
-                match inner {
-                    1 => LayerRole::Diag45,
-                    2 => LayerRole::Diag135,
-                    k if k % 2 == 1 => LayerRole::Vertical,
-                    _ => LayerRole::Horizontal,
-                }
+                INNER_PALETTE[(inner - 1) % INNER_PALETTE.len()]
             }
         })
         .collect()
@@ -317,6 +315,21 @@ impl Router {
                 sizes.len() - 1
             });
         }
+        // A class with a wide track gets a narrow twin: the default track and via with the class's
+        // own clearance. A net whose wide track cannot reach a pad falls back to the twin, and so
+        // keeps the spacing its class asks for.
+        let mut narrow_of = vec![0usize; sizes.len()];
+        for k in 1..narrow_of.len() {
+            let twin = Size { cl: sizes[k].cl, ..sizes[0] };
+            narrow_of[k] = if sizes[k].w <= sizes[0].w {
+                k
+            } else {
+                sizes.iter().position(|s| *s == twin).unwrap_or_else(|| {
+                    sizes.push(twin);
+                    sizes.len() - 1
+                })
+            };
+        }
         let nk = sizes.len();
         let pair = |a: &Size, c: &Size| a.cl.max(c.cl);
         let mut rmax: f64 = 0.0;
@@ -401,6 +414,7 @@ impl Router {
             }
         }
 
+        let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
         let mut hard_v: Vec<Vec<u16>> = Vec::new();
         for sz in &sizes {
@@ -431,6 +445,24 @@ impl Router {
                 grid.stamp(&mut edge_t, ebb, m(rules.edge_clearance + w / 2.0), ALL, |p| dist_pt_seg(p, a, c));
                 grid.stamp(&mut edge_v, ebb, m(rules.edge_clearance + vd / 2.0), ALL, |p| dist_pt_seg(p, a, c));
             }
+            // Keep-out areas: no track centre line where the track would reach in, no via likewise.
+            let mut keep_t = vec![FREE; plane * nl];
+            for k in &keepouts {
+                let mut kbb = Aabb::empty();
+                for p in &k.poly {
+                    kbb.add(*p);
+                }
+                if k.no_tracks {
+                    for l in 0..nl {
+                        if k.layers & (1 << l) != 0 {
+                            grid.stamp(&mut keep_t[l * plane..(l + 1) * plane], kbb, m(w / 2.0), ALL, |p| poly_sdf(p, &k.poly));
+                        }
+                    }
+                }
+                if k.no_vias {
+                    grid.stamp(&mut edge_v, kbb, m(vd / 2.0), ALL, |p| poly_sdf(p, &k.poly));
+                }
+            }
             for iy in 0..ny {
                 for ix in 0..nx {
                     let c = iy * nx + ix;
@@ -442,7 +474,7 @@ impl Router {
                     for l in 0..nl {
                         let n = l * plane + c;
                         // A pad at the board edge stays reachable inside its own copper.
-                        if band || roles[l] == LayerRole::Plane || ((edge_t[c] != FREE || outside[c]) && inpad[n] == FREE) {
+                        if band || roles[l] == LayerRole::Plane || ((edge_t[c] != FREE || outside[c] || keep_t[n] != FREE) && inpad[n] == FREE) {
                             ht[n] = ALL;
                         }
                     }
@@ -466,7 +498,7 @@ impl Router {
             if params.skip_nets.contains(&net) {
                 continue;
             }
-            let zone_layers = b.zone_layers(net) & plane_mask;
+            let zone_layers = b.plane_layers(net) & plane_mask;
             let is_plane = params.plane_nets.contains(&net) || (params.auto_planes && zone_layers != 0);
             let term_cells = |k: usize| -> Vec<(usize, Vec<u32>)> {
                 let w = sizes[k].w;
@@ -515,9 +547,9 @@ impl Router {
             };
             let mut k = net_k[net];
             let mut tc = term_cells(k);
-            if k != 0 && tc.iter().any(|t| t.1.is_empty()) {
-                // A wide class that cannot reach a pad: the net falls back to the default size.
-                let narrow = term_cells(0);
+            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+                // A wide class that cannot reach a pad: the net falls back to the default width.
+                let narrow = term_cells(narrow_of[k]);
                 if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
                     warnings.push(format!(
                         "net {} routed at the default width {} mm: its class width {} mm does not fit every pad",
@@ -525,7 +557,7 @@ impl Router {
                         sizes[0].w,
                         sizes[k].w
                     ));
-                    k = 0;
+                    k = narrow_of[k];
                     tc = narrow;
                 }
             }

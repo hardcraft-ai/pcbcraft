@@ -1,13 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- PCBCraft: two routed tracks with 45 degree bends, pads and vias. Hardcraft family: black tile, one green line emblem. -->
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#111"/>
-  <g fill="none" stroke="#37c47a" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 340 352 H 584 L 744 512 V 600"/>
-    <circle cx="280" cy="352" r="60"/>
-    <circle cx="744" cy="660" r="60"/>
-    <path d="M 300 520 H 420 L 580 680"/>
-    <circle cx="280" cy="520" r="26" fill="#37c47a"/>
-    <circle cx="580" cy="680" r="26" fill="#37c47a"/>
-    <circle cx="744" cy="352" r="26" fill="#37c47a"/>
-  </g>
+  <!-- PCBCraft: an octopus whose eight arms are routed tracks ending in pads. Drawn for Hardcraft. -->
+  <rect x="48" y="48" width="928" height="928" rx="210" fill="#1f9d5c"/>
+  <path d="M 372 560 L 300 632 L 214 632 L 168 678" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 372 560 L 300 632 L 214 632 L 168 678" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 652 560 L 724 632 L 810 632 L 856 678" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 652 560 L 724 632 L 810 632 L 856 678" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 410 585 L 410 636 L 242 804 L 242 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 410 585 L 410 636 L 242 804 L 242 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 614 585 L 614 636 L 782 804 L 782 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 614 585 L 614 636 L 782 804 L 782 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 456 600 L 456 688 L 350 794 L 350 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 456 600 L 456 688 L 350 794 L 350 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 568 600 L 568 688 L 674 794 L 674 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 568 600 L 568 688 L 674 794 L 674 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 494 606 L 494 754 L 458 790 L 458 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 494 606 L 494 754 L 458 790 L 458 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 530 606 L 530 754 L 566 790 L 566 852" fill="none" stroke="#151515" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 530 606 L 530 754 L 566 790 L 566 852" fill="none" stroke="#f4eedd" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="168" cy="678" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="168" cy="678" r="11" fill="#151515"/>
+  <circle cx="856" cy="678" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="856" cy="678" r="11" fill="#151515"/>
+  <circle cx="242" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="242" cy="852" r="11" fill="#151515"/>
+  <circle cx="782" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="782" cy="852" r="11" fill="#151515"/>
+  <circle cx="350" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="350" cy="852" r="11" fill="#151515"/>
+  <circle cx="674" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="674" cy="852" r="11" fill="#151515"/>
+  <circle cx="458" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="458" cy="852" r="11" fill="#151515"/>
+  <circle cx="566" cy="852" r="40" fill="#f4eedd" stroke="#151515" stroke-width="20"/><circle cx="566" cy="852" r="11" fill="#151515"/>
+  <ellipse cx="512" cy="400" rx="218" ry="212" fill="#f4eedd" stroke="#151515" stroke-width="24"/>
+  <path d="M 605 255 L 641 257" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 645 288 L 679 300" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 673 331 L 701 351" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 687 379 L 708 407" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 685 430 L 697 462" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 669 478 L 670 512" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 639 519 L 629 552" stroke="#151515" stroke-width="11" stroke-linecap="round"/>
+  <path d="M 345 339 L 342 307" stroke="#151515" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 368 295 L 374 264" stroke="#151515" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 402 260 L 417 231" stroke="#151515" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="432" cy="430" r="62" fill="#fffdf6" stroke="#151515" stroke-width="20"/><circle cx="442" cy="448" r="27" fill="#151515"/><circle cx="433" cy="438" r="8" fill="#fffdf6"/>
+  <circle cx="592" cy="430" r="62" fill="#fffdf6" stroke="#151515" stroke-width="20"/><circle cx="582" cy="448" r="27" fill="#151515"/><circle cx="573" cy="438" r="8" fill="#fffdf6"/>
+  <path d="M 482 530 Q 512 554 542 530" fill="none" stroke="#151515" stroke-width="14" stroke-linecap="round"/>
+
 </svg>

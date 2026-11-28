@@ -31,6 +31,17 @@ pub struct Pad {
     pub drill: f64,
 }
 
+/// An area where tracks or vias may not go.
+#[derive(Clone, Debug)]
+pub struct Keepout {
+    /// Outline: in the part's own frame for a part, in board coordinates for the board.
+    pub poly: Vec<Pt>,
+    /// Bit per copper layer.
+    pub layers: u32,
+    pub no_tracks: bool,
+    pub no_vias: bool,
+}
+
 /// A footprint's 3D model: the file as the footprint names it (library variables unresolved)
 /// and how the model sits on the footprint.
 #[derive(Clone, Debug)]
@@ -54,6 +65,11 @@ pub struct Part {
     pub attrs: Vec<String>,
     /// 3D model named by the footprint, when it has one.
     pub model: Option<Model3d>,
+    /// Areas the footprint keeps free of tracks or vias (under an antenna, around a mounting hole).
+    pub keepouts: Vec<Keepout>,
+    /// Outlines of every zone the footprint carries, in the part's own frame and in file order.
+    /// The file stores them in board coordinates, so they have to be moved with the part.
+    pub zone_polys: Vec<Vec<Vec<Pt>>>,
     pub pos: Pt,
     pub rot: f64,
     pub back: bool,
@@ -169,6 +185,8 @@ pub struct Zone {
     pub net: usize,
     /// Bit per copper layer.
     pub layers: u32,
+    /// Area inside the zone's outline, mm².
+    pub area: f64,
 }
 
 /// Pad placed on the board.
@@ -197,6 +215,8 @@ pub struct Board {
     pub rules: Rules,
     /// Copper zones: net and the layers it fills.
     pub zones: Vec<Zone>,
+    /// Keep-out areas drawn on the board itself.
+    pub keepouts: Vec<Keepout>,
     /// Net classes besides the default one, which lives in `rules`.
     pub classes: Vec<NetClass>,
     /// Class per net: 0 is the default, k > 0 is `classes[k - 1]`.
@@ -212,6 +232,17 @@ impl Board {
                 let shape = RBox { c: part.to_abs(pad.pos), hx: pad.hx, hy: pad.hy, r: pad.r, rot: part.rot + pad.rot };
                 let layers = if pad.kind == PadKind::Smd { pad.layers } else { all };
                 v.push(AbsPad { part: pi, pad: di, net: pad.net, shape, layers, kind: pad.kind, drill: pad.drill });
+            }
+        }
+        v
+    }
+
+    /// Every keep-out area in board coordinates: the board's own and those of the parts.
+    pub fn abs_keepouts(&self) -> Vec<Keepout> {
+        let mut v = self.keepouts.clone();
+        for part in &self.parts {
+            for k in &part.keepouts {
+                v.push(Keepout { poly: k.poly.iter().map(|p| part.to_abs(*p)).collect(), ..k.clone() });
             }
         }
         v
@@ -273,14 +304,24 @@ impl Board {
         self.zones.iter().filter(|z| z.net == net).fold(0, |m, z| m | z.layers)
     }
 
-    /// Inner layers on which the net has a zone: a plane, which reaches every via and through-hole
-    /// pad of the net. A pour on an outer layer gets cut up by tracks and is not trusted to connect.
+    /// Inner layers on which the net has a plane: a zone that covers at least half of the board.
+    /// A plane reaches every via and through-hole pad of the net. A pour on an outer layer gets cut
+    /// up by tracks, and a local zone only serves the placement it was drawn for; neither is
+    /// trusted to connect.
     pub fn plane_layers(&self, net: usize) -> u32 {
         let n = self.layers.len();
         if n < 3 {
             return 0;
         }
-        self.zone_layers(net) & !(1 | (1 << (n - 1)))
+        let half = self.bbox().area() * 0.5;
+        self.zones.iter().filter(|z| z.net == net && z.area >= half).fold(0, |m, z| m | z.layers) & !(1 | (1 << (n - 1)))
+    }
+
+    /// Layers given over to planes: inner layers whose zones together cover most of the board.
+    pub fn plane_layer_mask(&self) -> u32 {
+        let n = self.layers.len();
+        let most = self.bbox().area() * 0.7;
+        (1..n.saturating_sub(1)).filter(|&l| self.zones.iter().filter(|z| z.layers & (1 << l) != 0).map(|z| z.area).sum::<f64>() >= most).fold(0, |m, l| m | (1 << l))
     }
 
     /// Nets that have a zone.

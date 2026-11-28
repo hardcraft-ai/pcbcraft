@@ -77,6 +77,8 @@ pub enum Kind {
 /// A part the maker stocks.
 #[derive(Clone, Debug)]
 pub struct Candidate {
+    /// Who sells it: "JLCPCB" or "DigiKey".
+    pub supplier: String,
     pub code: String,
     pub mpn: String,
     pub brand: String,
@@ -103,6 +105,10 @@ pub struct Line {
     pub value: String,
     pub package: String,
     pub kind: Kind,
+    /// Manufacturer's part number from the schematic fields, when the part carries one.
+    pub mpn: String,
+    /// DigiKey's part number from the schematic fields, when the part carries one.
+    pub dk_pn: String,
     pub query: String,
     /// Part number the board already carries.
     pub have: String,
@@ -121,6 +127,7 @@ impl Line {
             ("value", self.value.as_str().into()),
             ("package", self.package.as_str().into()),
             ("query", self.query.as_str().into()),
+            ("mpn", self.mpn.as_str().into()),
             ("have", self.have.as_str().into()),
             ("note", self.note.as_str().into()),
             ("sure", self.sure.into()),
@@ -132,6 +139,7 @@ impl Line {
                         .take(5)
                         .map(|c| {
                             Json::obj(vec![
+                                ("supplier", c.supplier.as_str().into()),
                                 ("code", c.code.as_str().into()),
                                 ("mpn", c.mpn.as_str().into()),
                                 ("brand", c.brand.as_str().into()),
@@ -227,6 +235,22 @@ pub fn chip_size(footprint: &str) -> Option<String> {
     name.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 4 && matches!(*s, "0201" | "0402" | "0603" | "0805" | "1206" | "1210" | "1812" | "2010" | "2512")).map(String::from)
 }
 
+/// The manufacturer's part number among a part's fields, whatever the schematic calls it:
+/// MFG_PN, MPN, Manufacturer_Part_Number, "Mfr. Part No" and the like.
+pub fn manufacturer_number(part: &Part) -> Option<&str> {
+    const NAMES: [&str; 16] = [
+        "mfgpn", "mpn", "mfrpn", "mfpn", "manufacturerpartnumber", "manufacturerpn", "mfgpartnumber", "mfrpartnumber", "mfgpartno", "mfrpartno",
+        "manufacturerpartno", "partnumber", "partno", "manfpn", "mfgno", "mfrno",
+    ];
+    part.fields
+        .iter()
+        .find(|(name, value)| {
+            let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+            NAMES.contains(&key.as_str()) && value.trim().len() >= 4 && value.trim() != "~"
+        })
+        .map(|f| f.1.trim())
+}
+
 pub fn kind_of(part: &Part) -> Kind {
     let prefix: String = part.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
     match prefix.as_str() {
@@ -291,6 +315,7 @@ fn candidate(c: &Json, kind: Kind) -> Option<Candidate> {
     };
     let dielectric = ["C0G", "NP0", "X8R", "X7R", "X7S", "X6S", "X5R", "Y5V", "Z5U"].iter().find(|d| description.contains(*d)).map(|d| d.to_string()).unwrap_or_default();
     Some(Candidate {
+        supplier: "JLCPCB".into(),
         code: s("componentCode"),
         mpn: s("componentModelEn"),
         brand: s("componentBrandEn"),
@@ -431,19 +456,63 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
             (k, Some(v)) => format!("{} {}", format_value(v, k), package).trim().to_string(),
         };
         let have = crate::fab::part_number(part).unwrap_or("").to_string();
-        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have) {
+        // A manufacturer's part number says exactly which part is meant. It is used as it is,
+        // unless the part is being moved to another package, where it no longer applies.
+        let resized = note.starts_with("package ");
+        let mpn = if resized { String::new() } else { manufacturer_number(part).unwrap_or("").to_string() };
+        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have && l.mpn == mpn) {
             Some(l) => l.refs.push(part.refdes.clone()),
-            None => out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, query, have, found: Vec::new(), sure: false, note }),
+            None => {
+                let dk_pn = if resized { String::new() } else { digikey::number(part).unwrap_or("").to_string() };
+                out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, mpn, dk_pn, query, have, found: Vec::new(), sure: false, note })
+            }
         }
     }
     out
 }
 
-/// Look up one line. Returns whether the maker was asked (rather than the disk).
+/// Look up one line: at the maker first, and at DigiKey when the maker has no sure answer.
+/// Returns whether anyone was asked (rather than the disk).
 pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
+    let asked = find_at_maker(line, p)?;
+    if line.sure {
+        return Ok(asked);
+    }
+    Ok(digikey::fallback(line, p)? || asked)
+}
+
+fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
+    let mut asked_before = false;
+    if !line.mpn.is_empty() {
+        // By the manufacturer's part number first: the same number, or the maker's fuller form of it.
+        let (j, asked) = search(&line.mpn, p)?;
+        asked_before = asked;
+        let want = line.mpn.to_lowercase();
+        let list = j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr()).unwrap_or(&[]);
+        let mut found: Vec<Candidate> = list.iter().filter_map(|c| candidate(c, line.kind)).collect();
+        found.retain(|c| {
+            let m = c.mpn.to_lowercase();
+            m == want || (m.len() >= 6 && want.starts_with(&m)) || m.starts_with(&want)
+        });
+        found.sort_by(|a, b| (b.mpn.to_lowercase() == want).cmp(&(a.mpn.to_lowercase() == want)).then(b.stock.total_cmp(&a.stock)).then(a.code.cmp(&b.code)));
+        if let Some(c) = found.first() {
+            line.sure = c.stock >= 1.0;
+            if !line.sure {
+                line.note = format!("{} is out of stock at the maker", line.mpn);
+            }
+            line.found = found;
+            return Ok(asked);
+        }
+        line.note = format!("{} is not in the maker's catalogue", line.mpn);
+        if line.kind == Kind::Other {
+            line.note.push_str(": choose an alternative");
+            return Ok(asked);
+        }
+        line.note.push_str("; nearest by value and package instead");
+    }
     if line.query.trim().is_empty() || line.query == "~" {
         line.note = "no value to search with".into();
-        return Ok(false);
+        return Ok(asked_before);
     }
     if line.kind == Kind::Other {
         // A search is only worth making with something that looks like a part number.
@@ -512,8 +581,215 @@ pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     if found.is_empty() && line.note.is_empty() {
         line.note = "nothing found that fits".into();
     }
+    // A stand-in for a part named by its manufacturer's number is a suggestion, not a decision.
+    if !line.mpn.is_empty() {
+        line.sure = false;
+    }
     line.found = found;
-    Ok(asked)
+    Ok(asked || asked_before)
+}
+
+/// DigiKey as the second source: asked through its official product interface, with the user's
+/// own key, when the board maker has no sure answer for a part.
+pub mod digikey {
+    use super::*;
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// The field a DigiKey part number is written to.
+    pub const FIELD: &str = "DK_PN";
+    static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+    /// DigiKey's part number among a part's fields.
+    pub fn number(part: &Part) -> Option<&str> {
+        part.fields
+            .iter()
+            .find(|(name, value)| {
+                let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+                matches!(key.as_str(), "dkpn" | "digikey" | "digikeypn" | "digikeypartnumber" | "digikeypartno" | "dkpartnumber") && value.trim().len() >= 4
+            })
+            .map(|f| f.1.trim())
+    }
+
+    /// Client id and secret of the user's DigiKey API application: from the environment
+    /// (DIGIKEY_CLIENT_ID, DIGIKEY_CLIENT_SECRET), or on macOS from the keychain items
+    /// `digikey-api` with accounts `client_id` and `client_secret`.
+    fn credentials() -> Option<(String, String)> {
+        let one = |env: &str, account: &str| {
+            std::env::var(env).ok().filter(|v| !v.is_empty()).or_else(|| {
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let o = Command::new("security").args(["find-generic-password", "-s", "digikey-api", "-a", account, "-w"]).output().ok()?;
+                o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|v| !v.is_empty())
+            })
+        };
+        Some((one("DIGIKEY_CLIENT_ID", "client_id")?, one("DIGIKEY_CLIENT_SECRET", "client_secret")?))
+    }
+
+    fn base() -> &'static str {
+        if std::env::var("DIGIKEY_SANDBOX").is_ok() {
+            "https://sandbox-api.digikey.com"
+        } else {
+            "https://api.digikey.com"
+        }
+    }
+
+    /// Run curl with its options given on standard input, so that keys never show in a process list.
+    fn curl(config: &str) -> Result<(u16, String), String> {
+        let mut child = Command::new("curl").args(["-s", "-m", "30", "-w", "\n%{http_code}", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
+        child.stdin.take().ok_or("curl: no input")?.write_all(config.as_bytes()).map_err(|e| e.to_string())?;
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let (body, code) = text.rsplit_once('\n').unwrap_or((&text, "0"));
+        Ok((code.trim().parse().unwrap_or(0), body.to_string()))
+    }
+
+    fn token() -> Result<Option<String>, String> {
+        let Some((id, secret)) = credentials() else { return Ok(None) };
+        let mut held = TOKEN.lock().map_err(|e| e.to_string())?;
+        if let Some((t, since)) = held.as_ref() {
+            if since.elapsed() < Duration::from_secs(480) {
+                return Ok(Some(t.clone()));
+            }
+        }
+        let cfg = format!("url = \"{}/v1/oauth2/token\"\nrequest = \"POST\"\ndata = \"grant_type=client_credentials&client_id={id}&client_secret={secret}\"\n", base());
+        let (code, body) = curl(&cfg)?;
+        let t = Json::parse(&body).ok().and_then(|j| j.get("access_token").and_then(|t| t.as_str()).map(String::from));
+        match t {
+            Some(t) if code == 200 => {
+                *held = Some((t.clone(), Instant::now()));
+                Ok(Some(t))
+            }
+            _ => Err(format!("DigiKey did not give a token (HTTP {code}): check the client id and secret")),
+        }
+    }
+
+    /// One product by DigiKey or manufacturer part number, from disk when asked before.
+    fn product(code: &str, p: &PartsParams) -> Result<Option<(Json, bool)>, String> {
+        let dir = cache_dir().with_file_name("digikey");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let file = dir.join(format!("{}.json", hash(code)));
+        let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|age| age.as_secs_f64() < p.cache_days * 86400.0).unwrap_or(false);
+        if fresh {
+            if let Ok(j) = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| Json::parse(&t)) {
+                return Ok(Some((j, false)));
+            }
+        }
+        let Some(token) = token()? else { return Ok(None) };
+        let (id, _) = credentials().ok_or("DigiKey key missing")?;
+        let site = std::env::var("DIGIKEY_SITE").unwrap_or_else(|_| "US".into());
+        let currency = std::env::var("DIGIKEY_CURRENCY").unwrap_or_else(|_| "USD".into());
+        let escaped: String = code.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let cfg = format!(
+            "url = \"{}/products/v4/search/{escaped}/productdetails\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"X-DIGIKEY-Client-Id: {id}\"\nheader = \"X-DIGIKEY-Locale-Site: {site}\"\nheader = \"X-DIGIKEY-Locale-Language: en\"\nheader = \"X-DIGIKEY-Locale-Currency: {currency}\"\nheader = \"Accept: application/json\"\n",
+            base()
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        let (status, body) = curl(&cfg)?;
+        let j = match status {
+            200 => Json::parse(&body)?,
+            404 => Json::obj(vec![]),
+            other => return Err(format!("DigiKey answered HTTP {other}")),
+        };
+        let _ = std::fs::write(&file, j.write());
+        Ok(Some((j, true)))
+    }
+
+    fn candidate(j: &Json, wanted: &str) -> Option<Candidate> {
+        let prod = j.get("Product")?;
+        let s = |v: Option<&Json>| v.and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let n = |v: Option<&Json>| v.and_then(|x| x.as_f64()).unwrap_or(0.0);
+        // Packagings of the same part (cut tape, reel): the one asked for when it is in stock,
+        // otherwise the one in stock with the smallest minimum order.
+        let vars = prod.get("ProductVariations").map(|v| v.as_arr()).unwrap_or(&[]);
+        let stock = |v: &Json| n(v.get("QuantityAvailableforPackageType"));
+        let moq = |v: &Json| n(v.get("MinimumOrderQuantity")).max(1.0);
+        let asked = vars.iter().find(|v| s(v.get("DigiKeyProductNumber")).eq_ignore_ascii_case(wanted) && stock(v) > 0.0);
+        let mut stocked: Vec<&Json> = vars.iter().filter(|v| stock(v) > 0.0).collect();
+        stocked.sort_by(|a, b| moq(a).total_cmp(&moq(b)));
+        let var = asked.or(stocked.first().copied()).or(vars.first())?;
+        let price = var.get("StandardPricing").map(|p| p.as_arr()).unwrap_or(&[]).first().map(|p| n(p.get("UnitPrice"))).unwrap_or_else(|| n(prod.get("UnitPrice")));
+        let status = s(prod.path(&["ProductStatus", "Status"]));
+        let description = s(prod.path(&["Description", "DetailedDescription"]));
+        Some(Candidate {
+            supplier: "DigiKey".into(),
+            code: s(var.get("DigiKeyProductNumber")),
+            mpn: s(prod.get("ManufacturerProductNumber")),
+            brand: s(prod.path(&["Manufacturer", "Name"])),
+            package: s(prod.path(&["Description", "ProductDescription"])),
+            description: if status.is_empty() || status == "Active" { description } else { format!("{description} [{status}]") },
+            stock: stock(var).max(n(prod.get("QuantityAvailable"))),
+            basic: false,
+            price,
+            datasheet: s(prod.get("DatasheetUrl")),
+            tolerance: None,
+            tempco_ppm: None,
+            dielectric: String::new(),
+            volts: None,
+            value: None,
+        })
+        .filter(|c| !c.code.is_empty())
+    }
+
+    /// The second source for a line the maker could not settle: by the DigiKey number the
+    /// schematic carries, or by the manufacturer's part number. Without an API key a DigiKey
+    /// number from the schematic is still passed on, unchecked.
+    pub fn fallback(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
+        let key = if !line.dk_pn.is_empty() {
+            line.dk_pn.clone()
+        } else if !line.mpn.is_empty() {
+            line.mpn.clone()
+        } else if line.kind == Kind::Other && line.value.len() >= 5 && line.value.chars().any(|c| c.is_ascii_digit()) && !line.value.contains(' ') && !line.note.contains("by hand") {
+            // The value is the part number.
+            line.value.trim_end_matches('x').to_string()
+        } else {
+            return Ok(false);
+        };
+        let Some((j, asked)) = product(&key, p)? else {
+            if !line.dk_pn.is_empty() {
+                // No key to ask with: the number the designer wrote down stands as it is.
+                line.found.insert(
+                    0,
+                    Candidate {
+                        supplier: "DigiKey".into(),
+                        code: line.dk_pn.clone(),
+                        mpn: line.mpn.clone(),
+                        brand: String::new(),
+                        package: line.package.clone(),
+                        description: "from the schematic, not checked".into(),
+                        stock: 0.0,
+                        basic: false,
+                        price: 0.0,
+                        datasheet: String::new(),
+                        tolerance: None,
+                        tempco_ppm: None,
+                        dielectric: String::new(),
+                        volts: None,
+                        value: None,
+                    },
+                );
+                line.sure = true;
+                line.note = "not at JLCPCB; DigiKey number from the schematic, stock not checked (no DigiKey API key)".into();
+            }
+            return Ok(false);
+        };
+        match candidate(&j, &key) {
+            Some(c) if c.stock >= 1.0 => {
+                line.note = format!("not at JLCPCB: DigiKey has {}", c.stock);
+                line.found.insert(0, c);
+                line.sure = true;
+            }
+            Some(c) => {
+                line.note = format!("not at JLCPCB; at DigiKey {} is out of stock", c.code);
+                line.found.push(c);
+            }
+            None => line.note = format!("{}; not at DigiKey either", if line.note.is_empty() { "not at JLCPCB" } else { &line.note }),
+        }
+        Ok(asked)
+    }
 }
 
 /// Metric name of an imperial chip size, as KiCad's library footprints carry both.
@@ -612,7 +888,12 @@ pub fn apply(board: &Board, doc: &mut crate::kicad::Doc, lines: &[Line], project
                 }
                 out.resized.push(r.clone());
             }
-            doc.set_field(i, "LCSC", &best.code);
+            if best.supplier == "DigiKey" {
+                doc.set_field(i, digikey::FIELD, &best.code);
+            } else {
+                doc.set_field(i, "LCSC", &best.code);
+            }
+            doc.set_field(i, "Supplier", &best.supplier);
             out.numbered += 1;
         }
     }

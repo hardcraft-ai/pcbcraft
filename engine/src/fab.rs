@@ -41,6 +41,34 @@ pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const TO_FRONT: &str = "import pcbnew, sys
+b = pcbnew.LoadBoard(sys.argv[1])
+n = 0
+for f in b.GetFootprints():
+    if f.IsFlipped() and not f.IsLocked() and not (f.GetAttributes() & pcbnew.FP_BOARD_ONLY):
+        try:
+            f.Flip(f.GetPosition(), pcbnew.FLIP_DIRECTION_LEFT_RIGHT)
+        except Exception:
+            f.Flip(f.GetPosition(), True)
+        n += 1
+pcbnew.SaveBoard(sys.argv[2], b)
+print('flipped', n)
+";
+
+/// Bring the unlocked parts on the back of the board to the front, for a board that is to be
+/// assembled from one side. KiCad does the mirroring of each footprint. Parts that exist only on
+/// the board (test points, logos) stay where they are. Returns how many parts were turned.
+pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
+    let py = kicad_python().ok_or("KiCad's Python was not found: flip the parts in KiCad")?;
+    let o = Command::new(py).args(["-c", TO_FRONT]).arg(board_file).arg(out).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    let n = text.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
+    match n {
+        Some(n) if out.exists() => Ok(n),
+        _ => Err(format!("turning the parts to the front failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),
+    }
+}
+
 fn csv(s: &str) -> String {
     if s.contains([',', '"', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
@@ -58,29 +86,52 @@ fn in_bom(p: &Part) -> bool {
     !p.pads.is_empty() && !p.has_attr("exclude_from_bom") && !p.has_attr("dnp") && !p.has_attr("board_only")
 }
 
+/// Who a part is bought from and under which number: (supplier, supplier's part number).
+/// The maker's own number wins; a DigiKey number is the second source.
+pub fn source(p: &Part) -> (String, String) {
+    if let Some(n) = part_number(p) {
+        return ("JLCPCB".into(), n.to_string());
+    }
+    if let Some(n) = crate::parts::digikey::number(p) {
+        return ("DigiKey".into(), n.to_string());
+    }
+    (p.field("Supplier").unwrap_or("").to_string(), String::new())
+}
+
 pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
-    // Group by value, footprint and part number; references in natural order.
-    let mut groups: Vec<(String, String, String, Vec<&str>)> = Vec::new();
+    // Group by value, footprint and source; references in natural order.
+    struct Group<'a> {
+        value: String,
+        footprint: String,
+        supplier: String,
+        number: String,
+        mpn: String,
+        refs: Vec<&'a str>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
     let mut none = Vec::new();
     for p in board.parts.iter().filter(|p| in_bom(p)) {
-        let pn = part_number(p).unwrap_or("").to_string();
-        if pn.is_empty() {
+        let (supplier, number) = source(p);
+        if number.is_empty() {
             none.push(p.refdes.clone());
         }
         let fp = p.footprint.rsplit(':').next().unwrap_or("").to_string();
-        match groups.iter_mut().find(|g| g.0 == p.value && g.1 == fp && g.2 == pn) {
-            Some(g) => g.3.push(&p.refdes),
-            None => groups.push((p.value.clone(), fp, pn, vec![&p.refdes])),
+        let mpn = crate::parts::manufacturer_number(p).unwrap_or("").to_string();
+        match groups.iter_mut().find(|g| g.value == p.value && g.footprint == fp && g.number == number && g.mpn == mpn) {
+            Some(g) => g.refs.push(&p.refdes),
+            None => groups.push(Group { value: p.value.clone(), footprint: fp, supplier, number, mpn, refs: vec![&p.refdes] }),
         }
     }
     let key = |r: &str| (r.trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), r.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0));
     for g in groups.iter_mut() {
-        g.3.sort_by_key(|r| key(r));
+        g.refs.sort_by_key(|r| key(r));
     }
-    groups.sort_by_key(|g| key(g.3[0]));
-    let mut s = String::from("Comment,Designator,Footprint,LCSC Part #\n");
+    groups.sort_by_key(|g| key(g.refs[0]));
+    // The first four columns are what JLCPCB reads; the rest say where everything else comes from.
+    let mut s = String::from("Comment,Designator,Footprint,LCSC Part #,Supplier,Supplier Part #,Manufacturer Part #\n");
     for g in &groups {
-        s.push_str(&format!("{},{},{},{}\n", csv(&g.0), csv(&g.3.join(",")), csv(&g.1), csv(&g.2)));
+        let lcsc = if g.supplier == "JLCPCB" { g.number.as_str() } else { "" };
+        s.push_str(&format!("{},{},{},{},{},{},{}\n", csv(&g.value), csv(&g.refs.join(",")), csv(&g.footprint), csv(lcsc), csv(&g.supplier), csv(&g.number), csv(&g.mpn)));
     }
     (s, groups.len(), none)
 }

@@ -271,6 +271,7 @@ function placeParams() {
     utilization: +$('p_util').value,
     group: +$('p_group').value,
     rotate: $('p_rotate').checked,
+    sides: $('p_sides').value,
     fit: mode === 'fit',
     ...(mode === 'size' ? { width: +$('p_w').value, height: +$('p_h').value } : {}),
   };
@@ -331,9 +332,9 @@ async function run(cmd, params, kind) {
 function partRow(l) {
   const c = l.found[0];
   const refs = l.refs.length > 3 ? `${l.refs.slice(0, 3).join(' ')} +${l.refs.length - 3}` : l.refs.join(' ');
-  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
-  const tip = `${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
-  return `<tr title="${tip}"><td>${refs}</td><td>${l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
+  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.mpn || l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
+  const tip = `${c.supplier}: ${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
+  return `<tr title="${tip}"><td>${refs}</td><td>${l.mpn || l.query}</td><td>${c.supplier === 'DigiKey' ? '<span class="ext">DigiKey</span> ' : ''}${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
 }
 
 let onParts = null;
@@ -422,13 +423,19 @@ async function openBoard(path) {
 
 function select(i) {
   const p = board?.parts[i];
-  $('sel').innerHTML = p
-    ? [['part', `${p.ref} ${p.value}`], ['footprint', p.footprint], ['at', `${fmt(p.x, 2)}, ${fmt(p.y, 2)} mm, ${fmt(p.rot)}°`], ['sheet', p.sheet || '–'], ['state', p.locked ? 'locked' : 'free']]
-        .map(([k, v]) => `<span>${k}</span><span>${v}</span>`)
-        .join('')
-    : '<span>—</span><span>nothing selected</span>';
-  $('lock').textContent = p?.locked ? 'Unlock' : 'Lock';
-  $('lock').disabled = busy || !p;
+  const many = view.selection.size;
+  const picked = [...view.selection].map((k) => board.parts[k]).filter(Boolean);
+  $('sel').innerHTML = many > 1
+    ? `<span>picked</span><span>${many} parts: ${picked.slice(0, 8).map((q) => q.ref).join(' ')}${many > 8 ? ' …' : ''}</span><span>state</span><span>${picked.filter((q) => q.locked).length} locked</span>`
+    : p
+      ? [['part', `${p.ref} ${p.value}`], ['footprint', p.footprint], ['at', `${fmt(p.x, 2)}, ${fmt(p.y, 2)} mm, ${fmt(p.rot)}°`], ['sheet', p.sheet || '–'], ['state', p.locked ? 'locked' : 'free']]
+          .map(([k, v]) => `<span>${k}</span><span>${v}</span>`)
+          .join('')
+      : '<span>—</span><span>nothing selected</span>';
+  // One button for the whole pick: lock when anything in it is free, otherwise unlock.
+  $('lock').textContent = picked.length && picked.every((q) => q.locked) ? 'Unlock' : 'Lock';
+  $('lock').disabled = busy || !picked.length;
+  flat.setSelection(view.selection);
 }
 
 async function edited(i) {
@@ -452,13 +459,29 @@ view.onMove = (i) => {
   edited(i);
 };
 
-function toggleLock() {
-  const p = board?.parts[view.selected];
-  if (!p || busy) return;
-  p.locked = !p.locked;
+async function setLock(indices, locked) {
+  for (const k of indices) {
+    const p = board?.parts[k];
+    if (!p || p.locked === locked) continue;
+    p.locked = locked;
+    await edited(k);
+  }
   view.markParts();
-  edited(view.selected);
+  select(view.selected);
+  flat.draw();
 }
+
+function toggleLock() {
+  if (!board || busy || !view.selection.size) return;
+  const picked = [...view.selection];
+  setLock(picked, !picked.every((k) => board.parts[k].locked));
+}
+
+// Double-click: lock or unlock that one part.
+view.onLock = (i) => {
+  if (!board || busy) return;
+  setLock([i], !board.parts[i].locked);
+};
 
 $('open').addEventListener('click', async () => {
   if (backend.demo) return openBoard('demo');
@@ -563,6 +586,12 @@ document.querySelectorAll('[data-mode]').forEach((b) =>
   }),
 );
 $('t_parts').addEventListener('click', (e) => view.set('showParts', e.target.classList.toggle('on')));
+$('t_labels').addEventListener('click', (e) => {
+  const on = e.target.classList.toggle('on');
+  view.set('showLabels', on);
+  flat.labels = on;
+  flat.draw();
+});
 $('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
 $('t_flip').addEventListener('click', () => view.flip());
 $('t_fit').addEventListener('click', () => view.frame());

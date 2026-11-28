@@ -50,6 +50,11 @@ export class LayerPanels {
     this.draw();
   }
 
+  setSelection(selection) {
+    this.selection = selection;
+    this.draw();
+  }
+
   setRoles(roles) {
     this.roles = roles;
     this.draw();
@@ -139,8 +144,9 @@ export class LayerPanels {
         const abs = (x, y) => [part.x + x * c + y * sn, part.y - x * sn + y * c];
         if ((l === 0 && !part.back) || (l === n - 1 && part.back)) {
           const [bx0, by0, bx1, by1] = part.body;
-          g.strokeStyle = part.locked ? '#8a6d1c' : '#2c3a55';
-          g.lineWidth = 0.08;
+          const picked = this.selection && this.selection.has(data.parts.indexOf(part));
+          g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : '#2c3a55';
+          g.lineWidth = picked || part.locked ? 0.22 : 0.08;
           g.beginPath();
           [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]].forEach(([x, y], i) => {
             const q = abs(x, y);
@@ -148,6 +154,50 @@ export class LayerPanels {
           });
           g.closePath();
           g.stroke();
+          // Reference (and part number, when it fits) inside the outline, never upside down.
+          const [bw, bd] = [bx1 - bx0, by1 - by0];
+          const upright = bd > bw * 1.15;
+          const [long, short] = upright ? [bd, bw] : [bw, bd];
+          const size = (text, share) => Math.min(short * share, (long * 0.88) / (text.length * 0.62), 2.2);
+          let mpn = part.mpn || '';
+          if (mpn && size(mpn, 0.24) * s < 6 * dpr) mpn = '';
+          const fs = size(part.ref || '', mpn ? 0.36 : 0.5);
+          if (this.labels !== false && part.ref && fs * s >= 6 * dpr) {
+            const c0 = abs((bx0 + bx1) / 2, (by0 + by1) / 2);
+            let a = -rad(part.rot) + (upright ? -Math.PI / 2 : 0);
+            a = Math.atan2(Math.sin(a), Math.cos(a));
+            if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) a += Math.PI;
+            g.save();
+            g.translate(c0[0], c0[1]);
+            g.rotate(a);
+            g.scale(1 / s, 1 / s);
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.fillStyle = 'rgba(223, 230, 243, 0.62)';
+            g.font = `600 ${fs * s}px system-ui, sans-serif`;
+            g.fillText(part.ref, 0, mpn ? -short * 0.14 * s : 0);
+            if (mpn) {
+              g.fillStyle = 'rgba(139, 151, 173, 0.7)';
+              g.font = `${size(mpn, 0.24) * s}px system-ui, sans-serif`;
+              g.fillText(mpn, 0, short * 0.22 * s);
+            }
+            g.restore();
+          }
+          if (part.pin1 && (part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref || ''))) {
+            const q = abs(part.pin1[0], part.pin1[1]);
+            g.fillStyle = '#ffffff';
+            g.beginPath();
+            g.arc(q[0], q[1], Math.max(0.12, Math.min(short * 0.06, 0.35)), 0, Math.PI * 2);
+            g.fill();
+          }
+          if (part.locked) {
+            // A locked part carries a brass corner, like a pin through it.
+            const q = abs(bx0, by0);
+            g.fillStyle = '#e0b040';
+            g.beginPath();
+            g.arc(q[0], q[1], Math.min(0.45, (bx1 - bx0) * 0.2), 0, Math.PI * 2);
+            g.fill();
+          }
         }
         for (const d of part.pads) {
           const [px, py, hx, hy, r, prot, mask, kind, , drill] = d;

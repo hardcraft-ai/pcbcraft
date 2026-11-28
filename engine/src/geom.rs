@@ -110,6 +110,30 @@ pub fn dist_seg_seg(a: Pt, b: Pt, c: Pt, d: Pt) -> f64 {
         .min(dist_pt_seg(d, a, b))
 }
 
+/// Is the point inside the polygon? Even-odd rule, so holes drawn as inner loops work too.
+pub fn point_in_poly(p: Pt, poly: &[Pt]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Distance from a point to a polygon's area: negative inside, distance to the edge outside.
+pub fn poly_sdf(p: Pt, poly: &[Pt]) -> f64 {
+    let n = poly.len();
+    let d = (0..n).map(|i| dist_pt_seg(p, poly[i], poly[(i + 1) % n])).fold(f64::INFINITY, f64::min);
+    if point_in_poly(p, poly) {
+        -d
+    } else {
+        d
+    }
+}
+
 /// Axis aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {

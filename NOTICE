@@ -22,8 +22,9 @@ Used on the user's machine, not distributed
                                         installation to draw parts in the app.
 
 Part search
-  Parts are looked up in JLCPCB's public part search, one request every few seconds, answers cached on the
-  user's disk. No part data is included in this repository.
+  Parts are looked up in JLCPCB's public part search, one request every few seconds, and at DigiKey through its
+  Product Information API with the user's own key. Answers are cached on the user's disk. No part data and no
+  keys are included in this repository.
 
 Manufacturer profiles (engine/makers/)
   Limits and layer build-ups are facts read from each maker's public pages, listed with the date in the profile.

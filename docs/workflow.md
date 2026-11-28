@@ -9,7 +9,8 @@ Draw the schematic as usual. What PCBCraft takes from it:
 - **Footprints** of every symbol.
 - **Net classes**: each class gives its nets a track width, a clearance and a via size (power, RF, and so on).
 - **Hierarchical sheets**: parts of one sheet are kept together by the placer.
-- **Fields**: a field named `LCSC` carries the supplier part number into the bill of materials.
+- **Fields**: a field named `LCSC` carries the supplier part number into the bill of materials. A manufacturer's
+  part number (`MFG_PN`, `MPN`, `Manufacturer_Part_Number`) is what the part search looks for first.
 
 ## 2. Parts
 
@@ -21,6 +22,11 @@ policy you choose:
 - `--policy best`: the tightest tolerance and the best temperature stability (C0G before X7R before X5R),
 - `--passive-size 0402`: one package size for small resistors and capacitors. Current shunts (below 1 Ω), bulk
   capacitors (4.7 µF and up), inductors and parts already in 1206 or larger keep their package.
+
+A part the maker does not have, or has none of in stock, is looked up at DigiKey: by the DigiKey number the schematic
+carries (`DK_PN`), by the manufacturer's part number, or by the value when that is a part number. This needs your own
+DigiKey API key; without one a DigiKey number from the schematic is passed on unchecked. The supplier is written into
+the board (`Supplier`) and into the bill of materials.
 
 The search is asked slowly, one part every few seconds, and the answers are kept on disk for a week. `--apply` writes
 the sure matches into the board as the `LCSC` field, and exchanges footprints where the size changed. Lines marked
@@ -50,8 +56,10 @@ stay.
 
 ## 6. Routing, stage one
 
-Every layer has a direction: front horizontal, back vertical, inner signal layers at 45° and 135° and after those
-vertical and horizontal in turn, so that the layers together cover every direction. An inner layer with a zone is a plane: nothing is routed on it and the plane's nets only get vias.
+Every layer has a direction: front horizontal, back vertical, and the inner signal layers in turn 45°, 135°, free,
+horizontal and vertical, starting over after the fifth. An inner layer whose zones cover the board is a plane: nothing
+is routed on it, and a net whose zone covers at least half of the board there only gets vias. Local zones stay in the
+file, but their nets are routed as tracks: a local zone only fits the placement it was drawn for.
 `--layers h,plane,plane,v` sets the roles by hand.
 
 ## 7. Routing, stage two

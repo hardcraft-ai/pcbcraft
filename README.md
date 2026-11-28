@@ -23,7 +23,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style, small parts in rows; board size proposed, you confirm it. |
 | 4. Check and lock | you | Move what matters (connectors, mounting holes), lock it. |
 | 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
-| 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers at 45° and 135°, planes left alone. |
+| 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers in turn 45°, 135°, free, horizontal and vertical, planes left alone. |
 | 7. Check | you | Look at the result, in the app or in KiCad. |
 | 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
@@ -91,11 +91,18 @@ all of its published build-ups for 4 and 6 layers at 1.6 mm, and one for 8 layer
 `pcbcraft check` says where a board's rules ask for more than the standard service.
 
 **Parts** are looked up in the maker's public part search, the one its own web page uses: one question every few
-seconds, every answer kept on disk. A resistor or capacitor is accepted only when the value and package read from the
-candidate's description match; a named part only when the part number is the same. Connectors, switches and
+seconds, every answer kept on disk. A part that carries a manufacturer's part number in its fields (`MFG_PN`, `MPN`,
+`Manufacturer_Part_Number` and the like) is looked up by that number and nothing else is accepted for it. Otherwise a
+resistor or capacitor is accepted only when the value and package read from the candidate's description match, and a
+named part only when the part number is the same. Connectors, switches and
 mechanical parts are left for you, and so is anything out of stock or only similar in name. With a passive size given
 (`--passive-size 0402`), small passives move to that package, footprint included; current shunts, bulk capacitors,
 inductors and parts already in large packages keep theirs.
+
+What the maker does not have is looked up at DigiKey, through DigiKey's official product interface with your own key
+(`DIGIKEY_CLIENT_ID` and `DIGIKEY_CLIENT_SECRET` in the environment, or on macOS the keychain items `digikey-api`).
+The bill of materials names the supplier of every line: the first four columns are what JLCPCB reads, followed by
+supplier, supplier's part number and manufacturer's part number.
 
 **Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
