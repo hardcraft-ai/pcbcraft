@@ -94,8 +94,44 @@ const STYLES = {
   grid: { util: 0.25, spacing: 0.8, group: 0.5 },
 };
 
+// Small sounds, made here rather than played from files: a click for a part put down, a bright
+// pair of notes when the work came out whole, a low falling one with every red message.
+let audio = null;
+function sound(kind) {
+  if (!$('m_sound')?.checked) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+    const t = audio.currentTime;
+    const note = (freq, to, start, length, level, type = 'sine') => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t + start);
+      if (to !== freq) osc.frequency.exponentialRampToValueAtTime(to, t + start + length);
+      gain.gain.setValueAtTime(0.0001, t + start);
+      gain.gain.exponentialRampToValueAtTime(level, t + start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + start + length);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t + start);
+      osc.stop(t + start + length + 0.02);
+    };
+    if (kind === 'click') note(1800, 900, 0, 0.035, 0.12, 'square');
+    else if (kind === 'bling') {
+      note(1175, 1175, 0, 0.22, 0.14);
+      note(1760, 1760, 0.09, 0.42, 0.14);
+    } else if (kind === 'blong') {
+      note(233, 147, 0, 0.5, 0.2, 'triangle');
+      note(117, 73, 0, 0.5, 0.12);
+    }
+  } catch {
+    // No sound on this machine: the messages say the same.
+  }
+}
+
 function status(html, err = false) {
   $('status').innerHTML = err ? `<span class="err">${html}</span>` : html;
+  if (err) sound('blong');
 }
 
 function setBusy(b) {
@@ -401,9 +437,14 @@ backend.listen('done', (data) => {
   show(data, true);
   const m = data.metrics || {};
   const p = (data.points || []).at(-1);
+  const stage = p?.stage;
+  const routedNow = stage === 'route' || stage === 'optimize';
+  const whole = !m.unconnected_links && !((m.clearance ?? 0) + (m.edge ?? 0) + (m.keepout ?? 0));
   status(
-    `Done in <b>${fmt((performance.now() - runStart) / 1000, 1)} s</b> · open links <b>${fmt(m.unconnected_links)}</b> · rule errors <b>${fmt((m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0))}</b> · saved to the board file${p ? ` as restore point <b>#${p.id}</b>` : ''}.`,
+    `Done in <b>${fmt((performance.now() - runStart) / 1000, 1)} s</b> · open links <b>${fmt(m.unconnected_links)}</b> · rule errors <b>${fmt((m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0))}</b>${p ? ` · kept as restore point <b>#${p.id}</b>` : ''}. The board file is untouched until you save.`,
+    routedNow && !whole,
   );
+  if (routedNow && whole) sound('bling');
 });
 
 async function openBoard(path) {
@@ -472,6 +513,7 @@ flat.onPick = (i, add) => view.select(i, add);
 flat.onLock = (i) => view.onLock(i);
 // One part moved on a routed board takes its tracks along; anything else means routing again.
 async function moved(list) {
+  sound('click');
   const routed = (board.tracks || []).length > 0;
   if (routed && list.length === 1 && $('m_reroute').checked && !backend.demo) {
     const p = board.parts[list[0]];
@@ -487,6 +529,7 @@ async function moved(list) {
           : `<b>${m.ref}</b> moved and its ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s. The rest of the board is as it was.`,
         !!m.open,
       );
+      if (!m.open) sound('bling');
     } catch (e) {
       // Refused: the part goes back to where it was.
       show(JSON.parse(await backend.call('board_view')), true);

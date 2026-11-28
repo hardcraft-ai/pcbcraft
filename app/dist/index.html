@@ -119,6 +119,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 
   <section><h2><i>4</i>Check and lock</h2><div>
     <div class="hint">Click a part to pick it, <b>Shift</b>-click to pick several. Drag what is picked to move it, <b>R</b> turns it, <b>L</b> or a <b>double-click</b> locks and unlocks. Locked parts wear a brass frame and stay put when you place again. The same works in the Placement panel of the 2D view.</div>
+    <label class="check"><input id="m_sound" type="checkbox" checked><span title="A click when a part is dropped, a bright note when its tracks are back, a low one when something is refused or left open.">sounds</span></label>
     <label class="check"><input id="m_reroute" type="checkbox" checked><span title="On a routed board a part you move takes its tracks along: they are taken up and its nets routed again, around everything that stays. Refused when the part would lie on another part or too near other copper. Several parts moved at once still need routing again.">a moved part takes its tracks along</span></label>
     <div class="kv" id="sel"><span>—</span><span>nothing selected</span></div>
     <div class="row"><button id="lock" disabled>Lock</button><button id="save" disabled title="Write the board as it is here to its file. Until then the file is untouched: every stage is kept as a restore point instead.">Save to file</button></div>
