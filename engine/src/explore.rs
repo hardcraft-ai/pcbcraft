@@ -352,6 +352,11 @@ fn figures(board: &crate::board::Board) -> Json {
     let rep = drc::check(board);
     let mut m = project::characterize(board, &rep);
     m.set("open_nets", Json::Arr(rep.unconnected.iter().map(|(n, _)| board.net_name(*n).into()).collect()));
+    // Courtyards of two locked parts that overlap were put so by the designer: no branch can
+    // change them, and they are not held against any.
+    let locked: HashSet<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
+    let fixed = rep.violations.iter().filter(|v| v.kind == "courtyard" && v.what.split(" – ").all(|r| locked.contains(r))).count();
+    m.set("courtyard_fixed", fixed.into());
     m
 }
 
@@ -370,7 +375,7 @@ pub fn score(m: &Json) -> (f64, f64, f64) {
     if m.get("error").is_some() {
         return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
     }
-    (n("clearance") + n("edge") + n("keepout"), n("unconnected_links") + n("courtyard"), n("track_mm") + 2.0 * n("vias"))
+    (n("clearance") + n("edge") + n("keepout"), n("unconnected_links") + n("courtyard") - n("courtyard_fixed"), n("track_mm") + 2.0 * n("vias"))
 }
 
 pub fn better(a: &Json, b: &Json) -> std::cmp::Ordering {
