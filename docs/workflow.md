@@ -13,14 +13,19 @@ Draw the schematic as usual. What PCBCraft takes from it:
 
 ## 2. Parts
 
-Planned: looking up a part for every symbol, JLCPCB's catalogue first, with a policy you choose:
+`pcbcraft parts board.kicad_pcb` finds a part to buy for every part on the board from JLCPCB's part search, with a
+policy you choose:
 
-- *cheapest*: the lowest price that meets the value and the footprint,
-- *no obsolete*: only parts in active production,
-- *best*: the tightest tolerance and the best temperature stability,
-- *passive size*: one package size for resistors and capacitors (0402, 0603, and so on).
+- `--policy cheapest` (default): a part from the maker's basic library when one fits, then the lowest price,
+- `--policy stocked`: only parts that are plentiful in stock, the ones least likely to run out,
+- `--policy best`: the tightest tolerance and the best temperature stability (C0G before X7R before X5R),
+- `--passive-size 0402`: one package size for small resistors and capacitors. Current shunts (below 1 Ω), bulk
+  capacitors (4.7 µF and up), inductors and parts already in 1206 or larger keep their package.
 
-Today `pcbcraft fab` lists the parts that have no part number.
+The search is asked slowly, one part every few seconds, and the answers are kept on disk for a week. `--apply` writes
+the sure matches into the board as the `LCSC` field, and exchanges footprints where the size changed. Lines marked
+`?` are for you: out of stock, or a part whose name only resembles the one asked for. Connectors, switches and
+mechanical parts are not searched at all.
 
 ## 3. Board from the schematic
 

@@ -18,6 +18,37 @@ pub struct Doc {
     part_nodes: Vec<usize>,
 }
 
+impl Doc {
+    /// The footprint of part `i` in the file tree.
+    pub fn part_node(&self, i: usize) -> Option<&Sx> {
+        self.part_nodes.get(i).and_then(|&n| self.root.items().get(n))
+    }
+
+    pub fn part_node_mut(&mut self, i: usize) -> Option<&mut Sx> {
+        let n = *self.part_nodes.get(i)?;
+        self.root.items_mut()?.get_mut(n)
+    }
+
+    /// Set a named field of a part, adding it (hidden) when the footprint has none.
+    pub fn set_field(&mut self, i: usize, name: &str, value: &str) {
+        let Some(v) = self.part_node_mut(i).and_then(|n| n.items_mut()) else { return };
+        match v.iter_mut().find(|c| c.head() == "property" && c.text(1) == Some(name)).and_then(|c| c.items_mut()) {
+            Some(prop) => prop[2] = Sx::str(value),
+            None => v.push(Sx::list(
+                "property",
+                vec![
+                    Sx::str(name),
+                    Sx::str(value),
+                    Sx::list("at", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]),
+                    Sx::list("layer", vec![Sx::str("F.Fab")]),
+                    Sx::list("hide", vec![Sx::atom("yes")]),
+                    Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(1.0), Sx::num(1.0)]), Sx::list("thickness", vec![Sx::num(0.15)])])]),
+                ],
+            )),
+        }
+    }
+}
+
 pub fn load(path: &Path) -> Result<(Board, Doc), String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (mut board, doc) = parse(&src)?;

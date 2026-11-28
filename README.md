@@ -17,6 +17,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 |---|---|---|
 | 1. Schematic | you, in KiCad | Symbols, footprints, net classes. |
 | 2. Board from the schematic | `pcbcraft new` | A board file with every footprint and net, no board editor needed. |
+| 3. Parts | `pcbcraft parts` | A part to buy for every part on the board, from JLCPCB's part search: cheapest, well stocked or best; optionally all small passives in one package size. |
 | 3. Pattern | `pcbcraft like` | Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board. |
 | 3. Layers | `pcbcraft layers` | The number of copper layers, with the manufacturer's layer build-up written into the board. |
 | 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style, small parts in rows; board size proposed, you confirm it. |
@@ -89,6 +90,13 @@ layer build-ups. JLCPCB is the first one, with the numbers read from its own pag
 all of its published build-ups for 4 and 6 layers at 1.6 mm, and one for 8 layers so far (`pcbcraft stackups`).
 `pcbcraft check` says where a board's rules ask for more than the standard service.
 
+**Parts** are looked up in the maker's public part search, the one its own web page uses: one question every few
+seconds, every answer kept on disk. A resistor or capacitor is accepted only when the value and package read from the
+candidate's description match; a named part only when the part number is the same. Connectors, switches and
+mechanical parts are left for you, and so is anything out of stock or only similar in name. With a passive size given
+(`--passive-size 0402`), small passives move to that package, footprint included; current shunts, bulk capacitors,
+inductors and parts already in large packages keep theirs.
+
 **Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
 both for the moment and for good, until the nets have settled who goes where. Stage two takes that legal result and
@@ -110,7 +118,8 @@ Everything is deterministic: the same board, parameters and seed give the same r
 - Fine pitch below about 0.5 mm needs the 0.05 mm grid.
 - Zones are kept but not created or filled: fill them in KiCad (`pcbcraft fab` does it through KiCad).
 - Parts stay on the side they are on; the placer does not move parts to the back.
-- Looking up parts and filling in supplier part numbers.
+- Part numbers are written into the board file, not yet back into the schematic.
+- The part search uses the maker's public web search until an official interface with a key is in place.
 - Silkscreen layout.
 
 ## Repository layout

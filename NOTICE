@@ -17,8 +17,13 @@ Used on the user's machine, not distributed
   KiCad 9 (kicad-cli and its Python)    GPL-3.0-or-later; called as a separate program for netlists, zone fills
                                         and plotting. Footprints come from the libraries installed with KiCad.
   git                                   GPL-2.0; called as a separate program for restore points.
+  curl                                  curl licence; called as a separate program for the part search.
   KiCad 3D model libraries              CC-BY-SA 4.0 with the KiCad library exception; read from the user's KiCad
                                         installation to draw parts in the app.
+
+Part search
+  Parts are looked up in JLCPCB's public part search, one request every few seconds, answers cached on the
+  user's disk. No part data is included in this repository.
 
 Manufacturer profiles (engine/makers/)
   Limits and layer build-ups are facts read from each maker's public pages, listed with the date in the profile.

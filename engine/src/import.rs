@@ -81,6 +81,11 @@ fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
     map
 }
 
+/// A footprint from the libraries of the project at `project`, by its "Library:Name".
+pub fn library_footprint(id: &str, project: &Path) -> Option<Sx> {
+    find_footprint(id, &library_dirs(project))
+}
+
 fn find_footprint(id: &str, libs: &HashMap<String, PathBuf>) -> Option<Sx> {
     let (lib, name) = id.split_once(':')?;
     let mut tries = Vec::new();

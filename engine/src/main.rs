@@ -17,6 +17,10 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD]
                                            board file from a KiCad schematic: every footprint and net,
                                            ready for placing (needs KiCad installed)
+  pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
+                                           find a part to buy for every part, from JLCPCB's part search
+                                           (asked slowly, answers kept on disk); --apply writes the part
+                                           numbers, and footprints of a new passive size, into the board
   pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
@@ -141,6 +145,7 @@ fn main() -> ExitCode {
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
         "stackups" => stackups_cmd(&argv[1..]),
+        "parts" => parts_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -794,4 +799,76 @@ fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     Ok(true)
+}
+
+fn parts_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::parts::{self, PartsParams, Policy};
+    let a = Args::parse(argv, &["apply", "json"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let mut p = PartsParams::default();
+    if let Some(v) = a.get("policy") {
+        p.policy = Policy::parse(v).ok_or("--policy: cheapest, stocked or best")?;
+    }
+    if let Some(v) = a.num("interval")? {
+        p.interval = v.max(1.0);
+    }
+    p.passive_size = a.get("passive-size").map(String::from);
+    p.only = a.get("only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default();
+    let mut lines = parts::lines(&b, &p);
+    println!("parts      {} different parts to find, policy {}; asking at most once every {} s", lines.len(), p.policy.name(), p.interval);
+    let total = lines.len();
+    for (n, line) in lines.iter_mut().enumerate() {
+        let asked = parts::find(line, &p)?;
+        if a.has("json") {
+            continue;
+        }
+        let refs = if line.refs.len() > 4 { format!("{} +{}", line.refs[..3].join(","), line.refs.len() - 3) } else { line.refs.join(",") };
+        match line.found.first() {
+            Some(c) => println!(
+                "  {:>3}/{} {:<18} {:<14} -> {}{:<10} {:<24} {:<6} {:>9.4}  stock {:>9}  {}{}{}",
+                n + 1,
+                total,
+                refs,
+                line.query,
+                if line.sure { "" } else { "? " },
+                c.code,
+                c.mpn.chars().take(24).collect::<String>(),
+                if c.basic { "basic" } else { "ext" },
+                c.price,
+                c.stock,
+                if asked { "" } else { "(kept) " },
+                if line.have.is_empty() || line.have == c.code { String::new() } else { format!("board has {} ", line.have) },
+                line.note
+            ),
+            None => println!("  {:>3}/{} {:<18} {:<14} -> nothing  {}", n + 1, total, refs, line.query, line.note),
+        }
+    }
+    if a.has("json") {
+        println!("{}", Json::Arr(lines.iter().map(|l| l.to_json()).collect()).pretty());
+    }
+    let found = lines.iter().filter(|l| l.sure).count();
+    let by_hand = lines.iter().filter(|l| !l.sure).count();
+    println!("parts      {found} of {total} found and in stock, {by_hand} to choose by hand (marked ? or nothing)");
+    if a.has("apply") {
+        let project = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let done = parts::apply(&b, &mut doc, &lines, &project);
+        if !done.resized.is_empty() {
+            // New footprints: the old tracks no longer meet the pads.
+            b.tracks.clear();
+            b.vias.clear();
+        }
+        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+        println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size: place and route again", done.resized.len()) });
+        for n in &done.notes {
+            println!("  note       {n}");
+        }
+        println!("wrote {}", out.display());
+        if !a.has("o") {
+            let (nb, _) = kicad::load(&out)?;
+            save_point(&out, "parts", p.policy.name(), Json::obj(vec![("policy", p.policy.name().into())]), project::characterize(&nb, &drc::check(&nb)))?;
+        }
+    }
+    Ok(found == total)
 }

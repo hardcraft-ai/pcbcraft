@@ -13,6 +13,7 @@ board's folder), so nothing is lost by trying.
 
 ```sh
 pcbcraft new board.kicad_sch          # board from the schematic (KiCad 9 must be installed)
+pcbcraft parts board.kicad_pcb --apply  # part numbers from JLCPCB (slow on purpose: one question every 3 s)
 pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
 pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
@@ -31,6 +32,15 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 - **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
   brings one back. Try a few seeds (`place --seed N`) and keep the best.
+
+## Parts
+
+`pcbcraft parts` asks JLCPCB's public part search. Never speed it up or run several at once: the answers are cached
+on disk, so a second run costs nothing. Lines marked `?` or `nothing` are yours to settle with the user: read the
+schematic and the datasheet, check that a variant is electrically the same part (a suffix can mean another package, a
+latching relay, another voltage), and say what you chose and why. Special needs are yours to notice too: a current
+shunt, a part that sets a reference or a filter corner, a capacitor on a regulator output. Those want `--policy best`
+or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks up single parts.
 
 ## Things to know
 

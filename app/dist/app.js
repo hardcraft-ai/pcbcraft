@@ -84,6 +84,7 @@ let chartKind = '';
 let runStart = 0;
 let boxKey = '';
 let onDone = null;
+let partLines = [];
 
 const STYLES = {
   balanced: { util: 0.3, spacing: 0.5, group: 0.5 },
@@ -101,7 +102,9 @@ function setBusy(b) {
   busy = b;
   view.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'optimize', 'open', 'fab']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
+  $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
+  if (backend.demo) $('parts').disabled = true;
   if (backend.demo) $('fab').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
@@ -325,8 +328,32 @@ async function run(cmd, params, kind) {
   }
 }
 
+function partRow(l) {
+  const c = l.found[0];
+  const refs = l.refs.length > 3 ? `${l.refs.slice(0, 3).join(' ')} +${l.refs.length - 3}` : l.refs.join(' ');
+  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
+  const tip = `${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
+  return `<tr title="${tip}"><td>${refs}</td><td>${l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
+}
+
+backend.listen('parts', (r) => {
+  partLines = r.lines || [];
+  $('partlist').innerHTML = partLines.map(partRow).join('');
+  setBusy(false);
+  const found = partLines.filter((l) => l.sure).length;
+  if (r.error) status(r.error, true);
+  else status(`Parts: <b>${found}</b> of <b>${partLines.length}</b> found and in stock (${r.policy}); the rest are for you to choose. “Write to board” puts the sure ones into the board file.`);
+});
+
 backend.listen('progress', (ev) => {
   if (!ev) return;
+  if (ev.kind === 'parts') {
+    $('partsbox').style.display = '';
+    if (ev.n === 1) $('partlist').innerHTML = '';
+    $('partlist').insertAdjacentHTML('beforeend', partRow(ev));
+    status(`finding parts <b>${ev.n}/${ev.total}</b> · ${ev.query} → ${ev.found[0] ? `<b>${ev.found[0].code}</b> ${ev.found[0].mpn}` : 'nothing'}`);
+    return;
+  }
   if (ev.kind === 'place') {
     view.setPositions(ev.positions);
     flat.setPositions(ev.positions);
@@ -449,6 +476,29 @@ $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'hand edits' })), true);
     status('Edits saved as a restore point.');
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('parts').addEventListener('click', async () => {
+  if (!board || busy) return;
+  partLines = [];
+  setBusy(true);
+  status('Finding parts…');
+  try {
+    await backend.call('run_parts', { params: JSON.stringify({ policy: $('q_policy').value, passive_size: $('q_size').value }) });
+  } catch (e) {
+    setBusy(false);
+    status(String(e), true);
+  }
+});
+$('parts_apply').addEventListener('click', async () => {
+  try {
+    const data = JSON.parse(await backend.call('apply_parts'));
+    partLines = [];
+    show(data, true);
+    $('warn').innerHTML = (data.notes || []).map((w) => `<li>${w}</li>`).join('');
+    status(`Written to the board: ${data.note}.`);
   } catch (e) {
     status(String(e), true);
   }
