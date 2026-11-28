@@ -345,6 +345,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             kind,
             layers,
             drill,
+            power: p.child("pintype").and_then(|t| t.text(1)).is_some_and(|t| t.starts_with("power")),
         });
     }
 
@@ -389,6 +390,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             kind: PadKind::Smd,
             layers,
             drill: 0.0,
+            power: false,
         });
     }
 
@@ -644,6 +646,15 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         }
     }
     if let Some(b) = opts.outline {
+        // Planes drawn over the whole board follow it to its new size.
+        for z in items.iter_mut().filter(|n| n.head() == "zone" && n.child("name").and_then(|x| x.text(1)).is_some_and(|x| x.starts_with(crate::planes::PLANE_NAME))) {
+            let xy = |x: f64, y: f64| Sx::list("xy", vec![Sx::num(x), Sx::num(y)]);
+            let ring = Sx::list("polygon", vec![Sx::list("pts", vec![xy(b.lo.x, b.lo.y), xy(b.hi.x, b.lo.y), xy(b.hi.x, b.hi.y), xy(b.lo.x, b.hi.y)])]);
+            if let Some(list) = z.items_mut() {
+                list.retain(|c| c.head() != "polygon");
+                list.push(ring);
+            }
+        }
         items.retain(|n| !(n.head().starts_with("gr_") && layer_name(n) == Some("Edge.Cuts")));
         items.push(Sx::list(
             "gr_rect",

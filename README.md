@@ -109,7 +109,8 @@ supplier, supplier's part number and manufacturer's part number.
 first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
 both for the moment and for good, until the nets have settled who goes where. Stage two takes that legal result and
 re-routes each net around the others with the direction rule relaxed. Net classes give each net its own track width,
-clearance and via size. Nets with a plane on an inner layer only get vias. The pins of fine-pitch parts get an escape
+clearance and via size. Nets with a plane on an inner layer only get vias; `pcbcraft planes` makes the planes, ground
+first and then the supplies in the order of how many pads hang on them. The pins of fine-pitch parts get an escape
 via each before routing, staggered so that none stands in the way of the pin beside it.
 
 **Branches** make use of the other cores: `pcbcraft explore` routes the same board with several sets of parameters, or

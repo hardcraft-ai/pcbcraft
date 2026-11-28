@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Planes: ground first, then the supplies by how common they are, bound to inner layers.
+
+use pcbcraft::route::{self, LayerRole, RouteParams};
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::{drc, kicad, planes};
+
+#[test]
+fn layers_from_the_outside_in() {
+    let (four, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 4, placed: true })).unwrap();
+    assert_eq!(planes::plane_layers(&four, 2), vec![1, 2]);
+    assert_eq!(planes::plane_layers(&four, 9), vec![1, 2]);
+    let (two, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 2, placed: true })).unwrap();
+    assert!(planes::plane_layers(&two, 2).is_empty());
+}
+
+/// A board without zones gets its planes, and routes on them.
+#[test]
+fn planes_are_made_and_used() {
+    let src = synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true });
+    let (mut board, mut doc) = kicad::parse(&src).unwrap();
+    // Take the board's own zones away: the planes are to come from the ranking.
+    board.zones.clear();
+    doc.root.items_mut().unwrap().retain(|n| n.head() != "zone");
+    let ranked = planes::rank(&board);
+    assert!(ranked.first().is_some_and(|c| c.ground), "ground leads: {ranked:?}");
+    assert!(ranked.windows(2).skip(1).all(|w| w[0].pads >= w[1].pads));
+
+    let plan = planes::plan(&board, 2, &[]);
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].net, ranked[0].net);
+    let rep = planes::apply(&board, &mut doc, &plan).unwrap();
+    assert_eq!(rep.made.len(), 2);
+
+    let text = kicad::to_string(&board, &doc, &kicad::SaveOptions::default());
+    let (mut board, _) = kicad::parse(&text).unwrap();
+    assert_eq!(board.plane_layer_mask(), 0b0110);
+    // A second time leaves them alone.
+    let (again, mut doc2) = kicad::parse(&text).unwrap();
+    assert_eq!(planes::apply(&again, &mut doc2, &plan).unwrap().skipped.len(), 2);
+
+    let router = route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
+    assert_eq!(router.roles[1], LayerRole::Plane);
+    assert!(router.plane_nets().contains(&ranked[0].net));
+    let check = drc::check(&board);
+    assert_eq!(check.count("clearance"), 0);
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+}

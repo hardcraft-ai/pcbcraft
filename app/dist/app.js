@@ -112,6 +112,7 @@ function setBusy(b) {
   $('save').disabled = b || !board?.dirty;
   $('lock').disabled = b || view.selected < 0;
   $('b_layers_set').disabled = b || !has || backend.demo;
+  $('b_planes_set').disabled = b || !has || backend.demo || (board?.layers.length ?? 0) < 4;
   $('b_like').disabled = b || !has || backend.demo;
 }
 
@@ -589,6 +590,17 @@ $('b_layers_set').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('set_layers', { layers: n, stackup: pick?.name ?? null, thickness: pick?.thickness ?? null })), true);
     status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('b_planes_set').addEventListener('click', async () => {
+  if (!board || busy) return;
+  try {
+    const r = JSON.parse(await backend.call('set_planes', { count: +$('b_planes').value }));
+    show(r, true);
+    const kept = r.planes_kept.length ? ` Left as they were (zones there already): ${r.planes_kept.join(', ')}.` : '';
+    status(r.planes_made.length ? `Planes: <b>${r.planes_made.join('</b>, <b>')}</b>. Tracks were removed: route again.${kept}` : `No plane made.${kept}`);
   } catch (e) {
     status(String(e), true);
   }
