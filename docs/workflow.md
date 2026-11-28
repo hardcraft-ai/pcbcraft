@@ -58,8 +58,11 @@ stay.
 
 Every layer has a direction: front horizontal, back vertical, and the inner signal layers in turn 45°, 135°, free,
 horizontal and vertical, starting over after the fifth. An inner layer whose zones cover the board is a plane: nothing
-is routed on it, and a net whose zone covers at least half of the board there only gets vias. Local zones stay in the
-file, but their nets are routed as tracks: a local zone only fits the placement it was drawn for.
+is routed on it. A net with a zone on a plane layer is a plane net: each of its pads gets a via that lands on the
+zone. The plane is only where its zone is drawn: a pad outside the outline runs a track to it first, or joins copper
+of its net that already has its via. Where zones overlap, the one of higher priority has the copper, and nothing is
+poured where a rule area forbids it. Teardrops belong to the tracks they were made for and go with the old routing.
+Zones on layers that also carry tracks stay in the file, but are not trusted to connect: tracks cut them up.
 `--layers h,plane,plane,v` sets the roles by hand.
 
 Dense parts get their escapes first. A part with at least eight surface pads at a pitch of 0.8 mm or less
@@ -148,6 +151,19 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
 - A result is measured again where it is collected, from the board itself, before it is kept. Figures that do not
   match their board are left out.
 - Workers and the one who started the run must be the same version of PCBCraft; others skip the run.
+
+### What happens to a net that does not get through
+
+- **Tracks at their clearance.** Two tracks on the grid may run exactly their clearance apart. (Against pads, whose
+  edges lie anywhere, a margin for what happens between two grid points still applies.)
+- **Small pads.** A pad too small or too hemmed in for a grid point of its own is entered through a short stub from
+  its middle to a grid point beside it, checked against the exact shapes.
+- **Rescue.** A net still open after the negotiation is routed once more with the other nets merely in its way; the
+  nets it crosses are taken out and put back around it, and the exchange is kept when fewer connections are open
+  afterwards. This runs again after stage two.
+- **Why.** For every net that stays open `route` says which it is: other nets in the way (more room, another
+  placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
+  (nothing but a change to the board will help).
 
 ## 7. Routing, stage two
 

@@ -247,28 +247,46 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
-    // A plane on an inner layer joins the net's vias and through-hole pads.
-    // This trusts the fill to be in one piece; KiCad's own check has the last word after filling.
+    // A zone on a plane layer joins the vias and through-hole pads of its net that stand inside
+    // its outline, and no others. Zones of one net that overlap on a layer are one piece of
+    // copper. This trusts each fill to be in one piece; KiCad's own check has the last word
+    // after filling.
+    let plane_mask = board.plane_layer_mask();
+    let keepouts = board.abs_keepouts();
+    let nz = board.zones.len();
+    let mut piece: Vec<usize> = (0..nz).collect();
+    for a in 0..nz {
+        for b in a + 1..nz {
+            let (za, zb) = (&board.zones[a], &board.zones[b]);
+            let inside = |x: &Zone, y: &Zone| x.polys.iter().flatten().any(|p| y.polys.iter().any(|poly| point_in_poly(*p, poly)));
+            if za.net == zb.net && za.layers & zb.layers & plane_mask != 0 && (inside(za, zb) || inside(zb, za)) {
+                let (ra, rb) = (find(&mut piece, a), find(&mut piece, b));
+                piece[ra] = rb;
+            }
+        }
+    }
     let mut zone_root: HashMap<usize, usize> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
-        let zl = board.plane_layers(it.net);
-        if it.net == NO_NET || zl == 0 {
+        if it.net == NO_NET || board.plane_layers(it.net) == 0 {
             continue;
         }
-        let touches = match it.kind {
-            Kind::Via(_) => true,
-            Kind::Pad(p) => ctx.pads[p].kind == PadKind::Thru || it.layers & zl != 0,
-            Kind::Seg(_) => false,
+        let (at, layers) = match it.kind {
+            Kind::Via(v) => (board.vias[v].pos, plane_mask),
+            Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru => (ctx.pads[p].shape.c, plane_mask),
+            Kind::Pad(p) => (ctx.pads[p].shape.c, it.layers & plane_mask),
+            Kind::Seg(_) => continue,
         };
-        if touches {
+        for l in (0..board.layers.len()).filter(|l| layers & (1 << l) != 0) {
+            let Some(z) = board.zone_at(at, l, &keepouts).filter(|&z| board.zones[z].net == it.net) else { continue };
+            let z = find(&mut piece, z);
             let ri = find(&mut uf, i);
-            match zone_root.get(&it.net) {
+            match zone_root.get(&z) {
                 Some(&r) => {
                     let rr = find(&mut uf, r);
                     uf[ri] = rr;
                 }
                 None => {
-                    zone_root.insert(it.net, ri);
+                    zone_root.insert(z, ri);
                 }
             }
         }
@@ -417,9 +435,12 @@ fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
         ends.entry(key(t.b, t.layer, t.net)).or_default().push(t.a - t.b);
     }
     for (k, dirs) in &ends {
-        // Track ends meeting on a pad are covered by the pad.
+        // Track ends meeting on a pad or a via are covered by it.
         let p = Pt::new(k.0 as f64 / 1e4, k.1 as f64 / 1e4);
-        if dirs.len() < 2 || pads.iter().any(|ap| ap.net == k.3 && ap.layers & (1 << k.2) != 0 && ap.shape.sdf(p) <= 0.0) {
+        if dirs.len() < 2
+            || pads.iter().any(|ap| ap.net == k.3 && ap.layers & (1 << k.2) != 0 && ap.shape.sdf(p) <= 0.0)
+            || board.vias.iter().any(|v| v.net == k.3 && v.pos.dist(p) < 1e-4)
+        {
             continue;
         }
         for i in 0..dirs.len() {

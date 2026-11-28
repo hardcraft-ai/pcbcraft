@@ -40,6 +40,8 @@ pub struct Keepout {
     pub layers: u32,
     pub no_tracks: bool,
     pub no_vias: bool,
+    /// No zone copper is poured here.
+    pub no_pour: bool,
 }
 
 /// A footprint's 3D model: the file as the footprint names it (library variables unresolved)
@@ -187,6 +189,10 @@ pub struct Zone {
     pub layers: u32,
     /// Area inside the zone's outline, mm².
     pub area: f64,
+    /// The outlines, as drawn.
+    pub polys: Vec<Vec<Pt>>,
+    /// Where zones overlap, the one with the higher number gets the copper.
+    pub priority: i64,
 }
 
 /// Pad placed on the board.
@@ -304,17 +310,24 @@ impl Board {
         self.zones.iter().filter(|z| z.net == net).fold(0, |m, z| m | z.layers)
     }
 
-    /// Inner layers on which the net has a plane: a zone that covers at least half of the board.
-    /// A plane reaches every via and through-hole pad of the net. A pour on an outer layer gets cut
-    /// up by tracks, and a local zone only serves the placement it was drawn for; neither is
-    /// trusted to connect.
+    /// Plane layers on which the net has a zone. Such a zone connects the vias and through-hole
+    /// pads of its net that stand inside its outline, and only those: see `zone_at`. A pour on a
+    /// layer that also carries tracks gets cut up by them and is not trusted to connect.
     pub fn plane_layers(&self, net: usize) -> u32 {
-        let n = self.layers.len();
-        if n < 3 {
-            return 0;
+        self.zone_layers(net) & self.plane_layer_mask()
+    }
+
+    /// The zone whose copper is at a point of a layer: the one of highest priority, of the
+    /// smallest among equals, whose outline holds the point. None where nothing is poured.
+    /// `keepouts` are the board's, from `abs_keepouts`.
+    pub fn zone_at(&self, p: Pt, layer: usize, keepouts: &[Keepout]) -> Option<usize> {
+        let bit = 1u32 << layer;
+        if keepouts.iter().any(|k| k.no_pour && k.layers & bit != 0 && point_in_poly(p, &k.poly)) {
+            return None;
         }
-        let half = self.bbox().area() * 0.5;
-        self.zones.iter().filter(|z| z.net == net && z.area >= half).fold(0, |m, z| m | z.layers) & !(1 | (1 << (n - 1)))
+        (0..self.zones.len())
+            .filter(|&i| self.zones[i].layers & bit != 0 && self.zones[i].polys.iter().any(|poly| point_in_poly(p, poly)))
+            .max_by(|&a, &b| self.zones[a].priority.cmp(&self.zones[b].priority).then(self.zones[b].area.total_cmp(&self.zones[a].area)))
     }
 
     /// Layers given over to planes: inner layers whose zones together cover most of the board.
