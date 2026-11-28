@@ -29,6 +29,13 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 `--accept-erc` only when the user has seen the errors and says they are intended. Do not place, route or start
 helper agents on a board whose schematic the user has not accepted.
 
+## Planes
+
+On four layers or more, `pcbcraft planes board.kicad_pcb --list` shows which nets would get the inner planes: ground
+first, then the supplies by the number of pads on them. Show the user the ranking and the number of planes you
+propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
+wants it otherwise. Do it before routing: making planes removes the tracks.
+
 ## How much effort: ask, do not assume
 
 Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its

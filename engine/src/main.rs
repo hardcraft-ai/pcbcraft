@@ -32,6 +32,13 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
                                            change the number of copper layers (2, 4, 6 …) and write the
                                            maker's layer build-up into the board; route again afterwards
+  pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
+                                           give inner layers over to planes and bind nets to them: ground
+                                           first, then the supplies by how many pads hang on them. N planes
+                                           (default 2) go next to the front, next to the back, then
+                                           inwards; --net names the nets by hand, in order; --list only
+                                           shows the ranking. A zone over the whole board is drawn on each
+                                           layer (layers with zones are left alone); route again afterwards
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
@@ -188,6 +195,7 @@ fn main() -> ExitCode {
         "route" => route_cmd(&argv[1..]),
         "explore" => explore_cmd(&argv[1..]),
         "probe" => probe_cmd(&argv[1..]),
+        "planes" => planes_cmd(&argv[1..]),
         "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
@@ -788,6 +796,46 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
         print_erc(&erc, usize::MAX);
     }
     Ok(erc.errors.is_empty())
+}
+
+fn planes_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["list"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let ranked = pcbcraft::planes::rank(&b);
+    println!("planes     nets a plane could carry, the first plane's first:");
+    for (i, c) in ranked.iter().take(8).enumerate() {
+        println!("  {:>2}  {:<28} {:>4} pads, {:>3} supply pins{}", i + 1, c.name, c.pads, c.power_pins, if c.ground { "  (ground)" } else { "" });
+    }
+    if ranked.is_empty() {
+        println!("  none: no ground or supply net with three pads or more was found");
+    }
+    if a.has("list") {
+        return Ok(true);
+    }
+    let inner = b.layers.len().saturating_sub(2);
+    if inner == 0 {
+        return Err("a two layer board has no inner layer for a plane: pcbcraft layers BOARD 4 first".into());
+    }
+    let count = a.num("count")?.map(|v| v as usize).unwrap_or(2).min(inner);
+    let plan = pcbcraft::planes::plan(&b, count, &net_list(&b, &a.all("net"))?);
+    let rep = pcbcraft::planes::apply(&b, &mut doc, &plan)?;
+    for (layer, net, pads) in &rep.made {
+        println!("  plane    {layer}: {net} ({pads} pads)");
+    }
+    for layer in &rep.skipped {
+        println!("  kept     {layer} has zones already: left as it is");
+    }
+    if rep.made.is_empty() {
+        return Ok(true);
+    }
+    // Tracks may lie where the planes now are.
+    b.tracks.clear();
+    b.vias.clear();
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
+    Ok(true)
 }
 
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {

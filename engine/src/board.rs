@@ -29,6 +29,8 @@ pub struct Pad {
     /// Bit per copper layer, bit 0 is the front.
     pub layers: u32,
     pub drill: f64,
+    /// A supply pin of its part (a power input or output in the schematic symbol).
+    pub power: bool,
 }
 
 /// An area where tracks or vias may not go.

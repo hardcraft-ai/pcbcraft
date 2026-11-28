@@ -50,6 +50,26 @@ mechanical parts are not searched at all.
 installed with KiCad and those in the footprint library tables. Each footprint keeps its link to the schematic symbol,
 so KiCad's "Update PCB from Schematic" still works afterwards.
 
+### Planes
+
+On a board of four layers or more, inner layers can be given over to solid copper:
+
+```sh
+pcbcraft planes board.kicad_pcb              # two planes: ground, and the most common supply
+pcbcraft planes board.kicad_pcb --count 4    # four of them
+pcbcraft planes board.kicad_pcb --list       # only show which nets would get them
+```
+
+Ground gets the first plane, then the supplies in the order of how many pads hang on them: what most of the board
+needs gets the shortest way to it. The planes go next to the front, next to the back, then inwards, so that every
+signal layer has a plane beside it for as long as there are planes to give. With more planes than supplies the rest
+are ground again. `--net NAME` (several times, in order) binds the nets by hand. A net counts as a supply when its
+pads are supply pins of their parts, or by its name (`+3V3`, `VDD`, `VBAT` …).
+
+Each plane is a zone over the whole board on its layer; it follows the board when the placement gives it a new size.
+Layers that have zones already are left alone. The router then treats the layer as a plane and gives the pads of its
+net a via each; KiCad fills the copper (`pcbcraft fab` does it too).
+
 ## 4. Placement and board size
 
 `pcbcraft place` with `--fit` chooses the board size: a rectangle sized so that parts cover a given share of it, drawn

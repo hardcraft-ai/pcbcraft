@@ -410,6 +410,33 @@ fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, st
     })
 }
 
+/// Give inner layers over to planes: ground first, then the supplies by the number of pads on them.
+#[tauri::command]
+fn set_planes(count: usize, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let inner = s.board.layers.len().saturating_sub(2);
+        if inner == 0 {
+            return Err("a two layer board has no inner layer for a plane: give it four layers first".into());
+        }
+        let plan = pcbcraft::planes::plan(&s.board, count.min(inner), &[]);
+        let rep = pcbcraft::planes::apply(&s.board, &mut s.doc, &plan)?;
+        let made: Vec<String> = rep.made.iter().map(|(layer, net, pads)| format!("{layer}: {net} ({pads} pads)")).collect();
+        if !rep.made.is_empty() {
+            s.board.tracks.clear();
+            s.board.vias.clear();
+            s.router = None;
+            commit(s, "planes", &made.join(", "), Json::obj(vec![("count", count.into())]), Vec::new())?;
+        }
+        let mut v = view(s);
+        v.set("planes_made", Json::Arr(made.iter().map(|m| m.as_str().into()).collect()));
+        v.set("planes_kept", Json::Arr(rep.skipped.iter().map(|m| m.as_str().into()).collect()));
+        Ok(v.write())
+    })
+}
+
 /// Manufacturing files into the `fab` folder next to the board.
 #[tauri::command]
 fn make_fab(state: State<App>) -> Result<String, String> {
@@ -746,6 +773,7 @@ pub fn run() {
             board_from_schematic,
             make_fab,
             set_layers,
+            set_planes,
             run_parts,
             apply_parts,
             take_after,
