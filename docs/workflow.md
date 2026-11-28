@@ -97,8 +97,9 @@ pcbcraft worker git@example.org:team/boards.git --idle 1            # there: len
 
 A worker claims a job by pushing a ref, which only one can win, runs it and pushes the result. Everything lives
 under `refs/pcbcraft/` of the remote, outside its branches and tags, and the run is taken out when it is collected.
-A claim without a result is taken over after 15 minutes (`--stale S`), so a worker that goes away costs time, not
-the run. What to know before lending or borrowing time:
+The machine that started the run does not wait for slow ones: when nothing is free any more, it does the jobs
+others are still working on as well, and the first result counts. Among workers, a claim without a result is taken
+over after 15 minutes (`--stale S`). A worker that is slow or goes away costs nothing but its own time. What to know before lending or borrowing time:
 
 - A worker runs nothing it receives. A job is a board file and numbers, read by the same parser as any board. A
   board too large for the grid is refused, and a failure inside the engine fails the job, not the worker.

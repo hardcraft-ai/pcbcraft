@@ -502,6 +502,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
                 idle: None,
                 only: Some(run.clone()),
                 once: false,
+                help: true,
                 stale: a.num("stale")?.unwrap_or(900.0) as u64,
             };
             let mut seen: HashMap<usize, pcbcraft::share::Done> = HashMap::new();
@@ -603,6 +604,7 @@ fn worker_cmd(argv: &[String]) -> Result<bool, String> {
         idle: a.num("idle")?,
         only: None,
         once: a.has("once"),
+        help: false,
         stale: a.num("stale")?.unwrap_or(900.0) as u64,
     };
     println!(

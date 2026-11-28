@@ -14,7 +14,7 @@
 
 use crate::explore::{self, Job, Outcome};
 use crate::json::Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -31,6 +31,8 @@ pub struct Queue {
     remote: String,
     /// Name of this worker in claims and results.
     pub id: String,
+    /// Jobs this process has taken, so that it does not take one twice.
+    mine: HashSet<String>,
 }
 
 /// A job a worker has claimed.
@@ -79,7 +81,7 @@ impl Queue {
     pub fn open(remote: &str) -> Result<Queue, String> {
         let home = std::env::var("HOME").or_else(|_| std::env::var("LOCALAPPDATA")).unwrap_or_else(|_| ".".into());
         let dir = PathBuf::from(home).join(".cache").join("pcbcraft").join("queue").join(fnv(remote));
-        let q = Queue { dir, remote: remote.to_string(), id: format!("{}-{}", host(), std::process::id()) };
+        let q = Queue { dir, remote: remote.to_string(), id: format!("{}-{}", host(), std::process::id()), mine: HashSet::new() };
         if !q.dir.join("HEAD").exists() {
             std::fs::create_dir_all(&q.dir).map_err(|e| format!("{}: {e}", q.dir.display()))?;
             q.git(&["init", "-q", "--bare"], None)?;
@@ -190,30 +192,45 @@ impl Queue {
     }
 
     /// Claim a job nobody has done or is doing. A claim older than `stale` seconds without a
-    /// result counts as abandoned.
-    pub fn take(&self, only: Option<&str>, stale: u64) -> Option<Task> {
+    /// result counts as abandoned. With `help`, when nothing is free, a job that another machine
+    /// is still working on is done here as well: whichever result comes first counts, so a slow
+    /// machine never holds a run up.
+    pub fn take(&mut self, only: Option<&str>, stale: u64, help: bool) -> Option<Task> {
         let refs = self.refs();
+        let mut slow: Option<(u64, Task)> = None;
         for run in self.runs() {
             if only.is_some_and(|o| o != run.name) {
                 continue;
             }
             for job in &run.jobs {
                 let key = format!("{}/{}", run.name, job.n);
-                if refs.contains_key(&format!("results/{key}")) {
+                if refs.contains_key(&format!("results/{key}")) || self.mine.contains(&key) {
                     continue;
                 }
+                let task = || Task { run: run.name.clone(), job: job.clone(), commit: run.commit.clone() };
                 let expect = match refs.get(&format!("claims/{key}")) {
                     None => "",
-                    Some(old) if self.age(old) > stale => old.as_str(),
-                    Some(_) => continue,
+                    Some(old) => {
+                        let age = self.age(old);
+                        if age <= stale {
+                            if help && slow.as_ref().is_none_or(|(a, _)| age > *a) {
+                                slow = Some((age, task()));
+                            }
+                            continue;
+                        }
+                        old.as_str()
+                    }
                 };
                 let Ok(claim) = self.commit(&[], Some(&run.commit), &format!("claimed by {} at {}", self.id, now())) else { continue };
                 if self.push(&claim, &format!("claims/{key}"), expect) {
-                    return Some(Task { run: run.name.clone(), job: job.clone(), commit: run.commit.clone() });
+                    self.mine.insert(key);
+                    return Some(task());
                 }
             }
         }
-        None
+        let (_, task) = slow?;
+        self.mine.insert(format!("{}/{}", task.run, task.job.n));
+        Some(task)
     }
 
     /// The board and project settings of a task.
@@ -297,6 +314,8 @@ pub struct WorkOptions {
     pub only: Option<String>,
     /// Stop when the queue has nothing to take, instead of waiting for more.
     pub once: bool,
+    /// When nothing is free, also do jobs that other machines are still working on.
+    pub help: bool,
     pub stale: u64,
 }
 
@@ -325,9 +344,9 @@ pub fn work(queue: &Mutex<Queue>, o: &WorkOptions, stop: &AtomicBool, log: &(dyn
                         }
                     }
                     let taken = {
-                        let q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                         match q.sync() {
-                            Ok(()) => q.take(o.only.as_deref(), o.stale).and_then(|t| q.input(&t).ok().map(|i| (t, i))),
+                            Ok(()) => q.take(o.only.as_deref(), o.stale, o.help).and_then(|t| q.input(&t).ok().map(|i| (t, i))),
                             Err(e) => {
                                 log(format!("queue not reached: {e}"));
                                 None

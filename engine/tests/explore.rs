@@ -66,7 +66,7 @@ fn shared_queue() {
     let owner = Queue::open(&remote).unwrap();
     owner.publish("test", &src, None, &jobs).unwrap();
 
-    let options = || WorkOptions { threads: 2, poll: 1, idle: None, only: None, once: true, stale: 900 };
+    let options = || WorkOptions { threads: 2, poll: 1, idle: None, only: None, once: true, help: false, stale: 900 };
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         for name in ["one", "two"] {
@@ -88,6 +88,22 @@ fn shared_queue() {
         let alone = explore::run(&src, None, job, &stop).unwrap();
         assert_eq!(owner.result_board(done).unwrap().trim(), alone.board.trim());
     }
+
+    // A machine that claims and never delivers does not hold the run up: the owner helps.
+    owner.publish("slow", &src, None, &jobs[..2]).unwrap();
+    let mut gone = Queue::open(&remote).unwrap();
+    gone.id = "gone".to_string();
+    gone.sync().unwrap();
+    assert!(gone.take(Some("slow"), 900, false).is_some());
+    assert!(gone.take(Some("slow"), 900, false).is_some());
+    assert!(gone.take(Some("slow"), 900, false).is_none());
+    let helper = Mutex::new(Queue::open(&remote).unwrap());
+    let help = WorkOptions { threads: 2, poll: 1, idle: None, only: Some("slow".into()), once: true, help: true, stale: 900 };
+    share::work(&helper, &help, &stop, &|_| {});
+    owner.sync().unwrap();
+    assert_eq!(owner.results("slow").len(), 2);
+    assert!(owner.remove(Some("slow")).unwrap() >= 5);
+
     assert!(owner.remove(Some("test")).unwrap() >= 9);
     owner.sync().unwrap();
     assert!(owner.results("test").is_empty());
