@@ -62,8 +62,8 @@ placement and the routing happening live, the parameters as controls, the run as
 table to go back to. Parts can be selected, moved, turned and locked by hand.
 
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
-footprint names one), *Layers* (the copper layers pulled apart in space) and *2D* (every copper layer in its own
-panel).
+footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
+placement (parts only, to pick, drag and lock), then what is still unrouted, then every copper layer on its own.
 
 ```sh
 cd app && npm install && sh rakenna.sh

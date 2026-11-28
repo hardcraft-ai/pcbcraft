@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The board flat, one panel per copper layer: what is on each layer at a glance.
+// The board flat, in panels: first the placement (parts only, to be dragged about), then what is
+// still unrouted, then one panel per copper layer.
 
 import { layerColor } from './view.js';
 
@@ -11,14 +12,23 @@ export class LayerPanels {
     this.root = root;
     this.panels = [];
     this.conflicts = [];
+    this.selection = new Set();
+    this.editable = true;
+    this.open = null; // open links counted by a run in progress
+    this.onPick = () => {};
+    this.onLock = () => {};
+    this.onMoved = () => {};
     new ResizeObserver(() => this.layout()).observe(root);
+    window.addEventListener('pointerup', (e) => this.pointerUp(e));
   }
 
   setScene(data) {
     this.data = data;
-    if (this.panels.length !== data.layers.length) {
+    this.open = null;
+    const wanted = data.layers.length + 2;
+    if (this.panels.length !== wanted) {
       this.root.innerHTML = '';
-      this.panels = data.layers.map((name) => {
+      const make = (kind, layer, name) => {
         const box = document.createElement('div');
         box.className = 'panel';
         const label = document.createElement('div');
@@ -26,7 +36,16 @@ export class LayerPanels {
         const canvas = document.createElement('canvas');
         box.append(label, canvas);
         this.root.append(box);
-        return { name, box, label, canvas };
+        return { kind, layer, name, box, label, canvas, t: null };
+      };
+      this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), ...data.layers.map((name, l) => make('layer', l, name))];
+      const c = this.panels[0].canvas;
+      c.style.cursor = 'grab';
+      c.addEventListener('pointerdown', (e) => this.pointerDown(e));
+      c.addEventListener('pointermove', (e) => this.pointerMove(e));
+      c.addEventListener('dblclick', (e) => {
+        const i = this.partAt(e);
+        if (i >= 0 && this.editable) this.onLock(i);
       });
     }
     this.layout();
@@ -58,6 +77,12 @@ export class LayerPanels {
   setRoles(roles) {
     this.roles = roles;
     this.draw();
+  }
+
+  // Links still open according to the run in progress; the lines themselves come when it is done.
+  setOpen(n) {
+    this.open = n;
+    this.draw(1);
   }
 
   // All panels in one picture, as a PNG data URL.
@@ -103,13 +128,106 @@ export class LayerPanels {
     requestAnimationFrame(() => this.draw());
   }
 
-  draw() {
+  // A part's corner or pad in board coordinates.
+  abs(part, x, y) {
+    const [c, sn] = [Math.cos(rad(part.rot)), Math.sin(rad(part.rot))];
+    return [part.x + x * c + y * sn, part.y - x * sn + y * c];
+  }
+
+  outline(g, part) {
+    const [bx0, by0, bx1, by1] = part.body;
+    g.beginPath();
+    [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]].forEach(([x, y], i) => {
+      const q = this.abs(part, x, y);
+      i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]);
+    });
+    g.closePath();
+  }
+
+  pads(g, part, bit, fill) {
+    for (const d of part.pads) {
+      const [px, py, hx, hy, r, prot, mask, kind, , drill] = d;
+      if (bit && !(mask & bit)) continue;
+      const q = this.abs(part, px, py);
+      g.save();
+      g.translate(q[0], q[1]);
+      g.rotate(-rad(part.rot + prot));
+      g.fillStyle = kind === 2 ? '#1c2230' : fill;
+      g.beginPath();
+      g.roundRect(-hx, -hy, 2 * hx, 2 * hy, Math.min(r, hx, hy));
+      g.fill();
+      if (drill > 0 && kind !== 2) {
+        g.fillStyle = '#0b0e14';
+        g.beginPath();
+        g.arc(0, 0, drill / 2, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+  }
+
+  // Reference (and part number, when it fits) inside the outline, never upside down.
+  text(g, part, s, dpr, strong) {
+    const [bx0, by0, bx1, by1] = part.body;
+    const [bw, bd] = [bx1 - bx0, by1 - by0];
+    const upright = bd > bw * 1.15;
+    const [long, short] = upright ? [bd, bw] : [bw, bd];
+    const size = (text, share) => Math.min(short * share, (long * 0.88) / (text.length * 0.62), 2.2);
+    let mpn = part.mpn || '';
+    if (mpn && size(mpn, 0.24) * s < 6 * dpr) mpn = '';
+    const fs = size(part.ref || '', mpn ? 0.36 : 0.5);
+    if (this.labels === false || !part.ref || fs * s < 6 * dpr) return;
+    const c0 = this.abs(part, (bx0 + bx1) / 2, (by0 + by1) / 2);
+    let a = -rad(part.rot) + (upright ? -Math.PI / 2 : 0);
+    a = Math.atan2(Math.sin(a), Math.cos(a));
+    if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) a += Math.PI;
+    g.save();
+    g.translate(c0[0], c0[1]);
+    g.rotate(a);
+    g.scale(1 / s, 1 / s);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = strong ? '#eef2fa' : 'rgba(223, 230, 243, 0.62)';
+    g.font = `600 ${fs * s}px system-ui, sans-serif`;
+    g.fillText(part.ref, 0, mpn ? -short * 0.14 * s : 0);
+    if (mpn) {
+      g.fillStyle = strong ? '#a9b4c8' : 'rgba(139, 151, 173, 0.7)';
+      g.font = `${size(mpn, 0.24) * s}px system-ui, sans-serif`;
+      g.fillText(mpn, 0, short * 0.22 * s);
+    }
+    g.restore();
+  }
+
+  pin1(g, part) {
+    if (!part.pin1 || !(part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref || ''))) return;
+    const [bx0, by0, bx1, by1] = part.body;
+    const q = this.abs(part, part.pin1[0], part.pin1[1]);
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(q[0], q[1], Math.max(0.12, Math.min(Math.min(bx1 - bx0, by1 - by0) * 0.06, 0.35)), 0, Math.PI * 2);
+    g.fill();
+  }
+
+  lockMark(g, part) {
+    if (!part.locked) return;
+    // A locked part carries a brass corner, like a pin through it.
+    const [bx0, by0, bx1] = part.body;
+    const q = this.abs(part, bx0, by0);
+    g.fillStyle = '#e0b040';
+    g.beginPath();
+    g.arc(q[0], q[1], Math.min(0.45, (bx1 - bx0) * 0.2), 0, Math.PI * 2);
+    g.fill();
+  }
+
+  // Draw every panel, or only the one with the given index.
+  draw(only) {
     const data = this.data;
     if (!data || this.root.offsetParent === null) return;
     const n = data.layers.length;
     const [x0, y0, x1, y1] = data.bbox;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.panels.forEach((p, l) => {
+    this.panels.forEach((p, index) => {
+      if (only !== undefined && only !== index) return;
       const r = p.canvas.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) return;
       const [w, h] = [Math.round(r.width * dpr), Math.round(r.height * dpr)];
@@ -122,11 +240,10 @@ export class LayerPanels {
       g.clearRect(0, 0, w, h);
       const pad = 10 * dpr;
       const s = Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0));
-      g.translate((w - s * (x1 - x0)) / 2 - s * x0, (h - s * (y1 - y0)) / 2 - s * y0);
+      const [ox, oy] = [(w - s * (x1 - x0)) / 2 - s * x0, (h - s * (y1 - y0)) / 2 - s * y0];
+      p.t = { s, ox, oy, dpr };
+      g.translate(ox, oy);
       g.scale(s, s);
-      const color = hex(layerColor(l, n));
-      const bit = 1 << l;
-
       g.lineCap = 'round';
       g.lineJoin = 'round';
       g.strokeStyle = '#6f7f9c';
@@ -137,127 +254,200 @@ export class LayerPanels {
         g.lineTo(e[2], e[3]);
       }
       g.stroke();
-
-      // Part outlines on the outer layers, pads wherever they have copper.
-      for (const part of data.parts) {
-        const [c, sn] = [Math.cos(rad(part.rot)), Math.sin(rad(part.rot))];
-        const abs = (x, y) => [part.x + x * c + y * sn, part.y - x * sn + y * c];
-        if ((l === 0 && !part.back) || (l === n - 1 && part.back)) {
-          const [bx0, by0, bx1, by1] = part.body;
-          const picked = this.selection && this.selection.has(data.parts.indexOf(part));
-          g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : '#2c3a55';
-          g.lineWidth = picked || part.locked ? 0.22 : 0.08;
-          g.beginPath();
-          [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]].forEach(([x, y], i) => {
-            const q = abs(x, y);
-            i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]);
-          });
-          g.closePath();
-          g.stroke();
-          // Reference (and part number, when it fits) inside the outline, never upside down.
-          const [bw, bd] = [bx1 - bx0, by1 - by0];
-          const upright = bd > bw * 1.15;
-          const [long, short] = upright ? [bd, bw] : [bw, bd];
-          const size = (text, share) => Math.min(short * share, (long * 0.88) / (text.length * 0.62), 2.2);
-          let mpn = part.mpn || '';
-          if (mpn && size(mpn, 0.24) * s < 6 * dpr) mpn = '';
-          const fs = size(part.ref || '', mpn ? 0.36 : 0.5);
-          if (this.labels !== false && part.ref && fs * s >= 6 * dpr) {
-            const c0 = abs((bx0 + bx1) / 2, (by0 + by1) / 2);
-            let a = -rad(part.rot) + (upright ? -Math.PI / 2 : 0);
-            a = Math.atan2(Math.sin(a), Math.cos(a));
-            if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) a += Math.PI;
-            g.save();
-            g.translate(c0[0], c0[1]);
-            g.rotate(a);
-            g.scale(1 / s, 1 / s);
-            g.textAlign = 'center';
-            g.textBaseline = 'middle';
-            g.fillStyle = 'rgba(223, 230, 243, 0.62)';
-            g.font = `600 ${fs * s}px system-ui, sans-serif`;
-            g.fillText(part.ref, 0, mpn ? -short * 0.14 * s : 0);
-            if (mpn) {
-              g.fillStyle = 'rgba(139, 151, 173, 0.7)';
-              g.font = `${size(mpn, 0.24) * s}px system-ui, sans-serif`;
-              g.fillText(mpn, 0, short * 0.22 * s);
-            }
-            g.restore();
-          }
-          if (part.pin1 && (part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref || ''))) {
-            const q = abs(part.pin1[0], part.pin1[1]);
-            g.fillStyle = '#ffffff';
-            g.beginPath();
-            g.arc(q[0], q[1], Math.max(0.12, Math.min(short * 0.06, 0.35)), 0, Math.PI * 2);
-            g.fill();
-          }
-          if (part.locked) {
-            // A locked part carries a brass corner, like a pin through it.
-            const q = abs(bx0, by0);
-            g.fillStyle = '#e0b040';
-            g.beginPath();
-            g.arc(q[0], q[1], Math.min(0.45, (bx1 - bx0) * 0.2), 0, Math.PI * 2);
-            g.fill();
-          }
-        }
-        for (const d of part.pads) {
-          const [px, py, hx, hy, r, prot, mask, kind, , drill] = d;
-          if (!(mask & bit)) continue;
-          const q = abs(px, py);
-          g.save();
-          g.translate(q[0], q[1]);
-          g.rotate(-rad(part.rot + prot));
-          g.fillStyle = kind === 2 ? '#1c2230' : '#d9b45a';
-          g.beginPath();
-          g.roundRect(-hx, -hy, 2 * hx, 2 * hy, Math.min(r, hx, hy));
-          g.fill();
-          if (drill > 0 && kind !== 2) {
-            g.fillStyle = '#0b0e14';
-            g.beginPath();
-            g.arc(0, 0, drill / 2, 0, Math.PI * 2);
-            g.fill();
-          }
-          g.restore();
-        }
-      }
-
-      let length = 0;
-      g.strokeStyle = color;
-      // One path per width keeps thousands of segments fast.
-      const byWidth = new Map();
-      for (const t of data.tracks) {
-        if (t[5] !== l) continue;
-        if (!byWidth.has(t[4])) byWidth.set(t[4], []);
-        byWidth.get(t[4]).push(t);
-        length += Math.hypot(t[2] - t[0], t[3] - t[1]);
-      }
-      for (const [width, list] of byWidth) {
-        g.lineWidth = width;
-        g.beginPath();
-        for (const t of list) {
-          g.moveTo(t[0], t[1]);
-          g.lineTo(t[2], t[3]);
-        }
-        g.stroke();
-      }
-      for (const v of data.vias) {
-        g.fillStyle = '#e5e7eb';
-        g.beginPath();
-        g.arc(v[0], v[1], v[2] / 2, 0, Math.PI * 2);
-        g.fill();
-        g.fillStyle = '#0b0e14';
-        g.beginPath();
-        g.arc(v[0], v[1], v[3] / 2, 0, Math.PI * 2);
-        g.fill();
-      }
-      g.fillStyle = 'rgba(255, 60, 60, 0.85)';
-      for (const c of this.conflicts) {
-        if (c[2] !== l) continue;
-        g.beginPath();
-        g.arc(c[0], c[1], 0.35, 0, Math.PI * 2);
-        g.fill();
-      }
-      const role = (this.roles || data.roles || [])[l];
-      p.label.innerHTML = `<b style="color:${color}">${p.name}</b>${role ? ` · ${role}` : ''} · ${length.toFixed(0)} mm`;
+      if (p.kind === 'place') this.drawPlacement(g, p, s, dpr);
+      else if (p.kind === 'open') this.drawOpen(g, p);
+      else this.drawLayer(g, p, s, dpr, n);
     });
+  }
+
+  // Parts only: bodies to pick and drag, the front on top of the back.
+  drawPlacement(g, p, s, dpr) {
+    const data = this.data;
+    const order = data.parts.map((part, i) => i).sort((a, b) => (data.parts[b].back ? 1 : 0) - (data.parts[a].back ? 1 : 0));
+    for (const i of order) {
+      const part = data.parts[i];
+      const picked = this.selection.has(i);
+      this.outline(g, part);
+      g.fillStyle = picked ? 'rgba(53, 184, 255, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
+      g.fill();
+      this.pads(g, part, 0, part.back ? 'rgba(42, 165, 184, 0.55)' : 'rgba(217, 180, 90, 0.6)');
+      this.outline(g, part);
+      g.setLineDash(part.back ? [0.5, 0.35] : []);
+      g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
+      g.lineWidth = picked || part.locked ? 0.24 : 0.1;
+      g.stroke();
+      g.setLineDash([]);
+      this.text(g, part, s, dpr, true);
+      this.pin1(g, part);
+      this.lockMark(g, part);
+    }
+    const locked = data.parts.filter((q) => q.locked).length;
+    p.label.innerHTML = `<b style="color:#d9b45a">Placement</b> · ${data.parts.length} parts, ${locked} locked`;
+    p.canvas.title = 'Click to pick (Shift for several), drag to move, double-click to lock or unlock';
+  }
+
+  // Only what is still to be connected.
+  drawOpen(g, p) {
+    const data = this.data;
+    for (const part of data.parts) {
+      this.outline(g, part);
+      g.strokeStyle = '#232d42';
+      g.lineWidth = 0.07;
+      g.stroke();
+      this.pads(g, part, 0, 'rgba(139, 151, 173, 0.28)');
+    }
+    const air = data.airwires || [];
+    g.strokeStyle = '#ff4d8d';
+    g.lineWidth = Math.max(0.12, 1.4 / p.t.s);
+    g.beginPath();
+    for (const l of air) {
+      g.moveTo(l[0], l[1]);
+      g.lineTo(l[2], l[3]);
+    }
+    g.stroke();
+    g.fillStyle = '#ff4d8d';
+    for (const l of air) {
+      for (const [x, y] of [[l[0], l[1]], [l[2], l[3]]]) {
+        g.beginPath();
+        g.arc(x, y, Math.max(0.3, 3 / p.t.s), 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    const running = this.open !== null;
+    const count = running ? this.open : air.length;
+    p.label.innerHTML = `<b style="color:#ff4d8d">Unrouted</b> · ${count} link${count === 1 ? '' : 's'}${running ? ' (lines appear when the run is done)' : count ? '' : ' · everything is connected'}`;
+  }
+
+  drawLayer(g, p, s, dpr, n) {
+    const data = this.data;
+    const l = p.layer;
+    const color = hex(layerColor(l, n));
+    const bit = 1 << l;
+    // Part outlines on the outer layers, pads wherever they have copper.
+    for (let i = 0; i < data.parts.length; i++) {
+      const part = data.parts[i];
+      if ((l === 0 && !part.back) || (l === n - 1 && part.back)) {
+        const picked = this.selection.has(i);
+        this.outline(g, part);
+        g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : '#2c3a55';
+        g.lineWidth = picked || part.locked ? 0.22 : 0.08;
+        g.stroke();
+        this.text(g, part, s, dpr, false);
+        this.pin1(g, part);
+        this.lockMark(g, part);
+      }
+      this.pads(g, part, bit, '#d9b45a');
+    }
+    let length = 0;
+    g.strokeStyle = color;
+    // One path per width keeps thousands of segments fast.
+    const byWidth = new Map();
+    for (const t of data.tracks) {
+      if (t[5] !== l) continue;
+      if (!byWidth.has(t[4])) byWidth.set(t[4], []);
+      byWidth.get(t[4]).push(t);
+      length += Math.hypot(t[2] - t[0], t[3] - t[1]);
+    }
+    for (const [width, list] of byWidth) {
+      g.lineWidth = width;
+      g.beginPath();
+      for (const t of list) {
+        g.moveTo(t[0], t[1]);
+        g.lineTo(t[2], t[3]);
+      }
+      g.stroke();
+    }
+    for (const v of data.vias) {
+      g.fillStyle = '#e5e7eb';
+      g.beginPath();
+      g.arc(v[0], v[1], v[2] / 2, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#0b0e14';
+      g.beginPath();
+      g.arc(v[0], v[1], v[3] / 2, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = 'rgba(255, 60, 60, 0.85)';
+    for (const c of this.conflicts) {
+      if (c[2] !== l) continue;
+      g.beginPath();
+      g.arc(c[0], c[1], 0.35, 0, Math.PI * 2);
+      g.fill();
+    }
+    const role = (this.roles || data.roles || [])[l];
+    p.label.innerHTML = `<b style="color:${color}">${p.name}</b>${role ? ` · ${role}` : ''} · ${length.toFixed(0)} mm`;
+  }
+
+  // Board coordinates under the pointer, in the placement panel.
+  point(e) {
+    const p = this.panels[0];
+    if (!p || !p.t) return null;
+    const r = p.canvas.getBoundingClientRect();
+    return [((e.clientX - r.left) * p.t.dpr - p.t.ox) / p.t.s, ((e.clientY - r.top) * p.t.dpr - p.t.oy) / p.t.s];
+  }
+
+  // The part under the pointer: the smallest one whose body holds the point, front before back.
+  partAt(e) {
+    const q = this.point(e);
+    if (!q) return -1;
+    let best = -1;
+    let bestKey = Infinity;
+    this.data.parts.forEach((part, i) => {
+      const [c, sn] = [Math.cos(rad(part.rot)), Math.sin(rad(part.rot))];
+      const [dx, dy] = [q[0] - part.x, q[1] - part.y];
+      const [lx, ly] = [dx * c - dy * sn, dx * sn + dy * c];
+      const [bx0, by0, bx1, by1] = part.body;
+      const m = 0.15;
+      if (lx < bx0 - m || lx > bx1 + m || ly < by0 - m || ly > by1 + m) return;
+      const key = (bx1 - bx0) * (by1 - by0) + (part.back ? 1e6 : 0);
+      if (key < bestKey) {
+        bestKey = key;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  pointerDown(e) {
+    if (!this.data || e.button !== 0) return;
+    const i = this.partAt(e);
+    const add = e.shiftKey || e.metaKey || e.ctrlKey;
+    this.down = { x: e.clientX, y: e.clientY, index: i, add };
+    if (this.editable && !add && i >= 0 && !this.data.parts[i].locked) {
+      // Dragging a part moves it, and with it everything else that is picked and not locked.
+      if (!this.selection.has(i)) this.onPick(i, false);
+      const at = this.point(e);
+      const moving = [...this.selection].filter((k) => !this.data.parts[k].locked).map((k) => ({ k, x: this.data.parts[k].x, y: this.data.parts[k].y }));
+      this.drag = { at, moving, moved: false };
+      this.panels[0].canvas.setPointerCapture(e.pointerId);
+      this.panels[0].canvas.style.cursor = 'grabbing';
+    }
+  }
+
+  pointerMove(e) {
+    if (!this.drag) return;
+    const at = this.point(e);
+    const step = e.shiftKey ? 0.1 : 0.5;
+    const dx = Math.round((at[0] - this.drag.at[0]) / step) * step;
+    const dy = Math.round((at[1] - this.drag.at[1]) / step) * step;
+    for (const m of this.drag.moving) Object.assign(this.data.parts[m.k], { x: m.x + dx, y: m.y + dy });
+    this.drag.moved = dx !== 0 || dy !== 0;
+    this.draw(0);
+  }
+
+  pointerUp(e) {
+    if (this.drag) {
+      const drag = this.drag;
+      this.drag = null;
+      this.down = null;
+      this.panels[0].canvas.style.cursor = 'grab';
+      if (drag.moved) this.onMoved(drag.moving.map((m) => m.k));
+      return;
+    }
+    if (this.down) {
+      const d = this.down;
+      this.down = null;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && e.target === this.panels[0]?.canvas) this.onPick(d.index, d.add);
+    }
   }
 }
