@@ -101,6 +101,7 @@ function status(html, err = false) {
 function setBusy(b) {
   busy = b;
   view.editable = !b;
+  flat.editable = !b;
   const has = !!board;
   for (const id of ['place', 'route', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
   $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
@@ -374,6 +375,7 @@ backend.listen('progress', (ev) => {
     view.setConflicts(ev.conflicts);
     flat.setCopper(ev.tracks, ev.vias);
     flat.setConflicts(ev.conflicts);
+    flat.setOpen(ev.open);
     series.push(Object.assign([ev.overlaps, ev.length], { stage: ev.stage }));
     status(
       `${ev.stage} <b>${ev.iter}</b> · re-routed <b>${ev.rerouted}</b> nets · overlaps <b>${ev.overlaps}</b> in ${ev.overlap_nets} nets · open ${ev.open} · <b>${fmt(ev.length, 0)} mm</b> · ${ev.vias_n} vias · ${ev.ms} ms`,
@@ -452,6 +454,20 @@ async function edited(i) {
 }
 
 view.onSelect = select;
+// The placement panel of the 2D view picks, locks and moves the same parts as the 3D view.
+flat.onPick = (i, add) => view.select(i, add);
+flat.onLock = (i) => view.onLock(i);
+flat.onMoved = (list) => {
+  for (const k of list) {
+    const it = view.parts[k];
+    if (it) it.group.position.set(it.part.x, 0, it.part.y);
+  }
+  view.setCopper([], []);
+  view.setAirwires([]);
+  board.airwires = [];
+  flat.setCopper([], []);
+  list.forEach((k) => edited(k));
+};
 view.onMove = (i) => {
   view.setCopper([], []);
   view.setAirwires([]);
