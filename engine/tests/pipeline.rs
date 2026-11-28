@@ -7,6 +7,11 @@ use pcbcraft::synth::{self, SynthParams};
 use pcbcraft::{drc, kicad};
 
 fn run(parts: usize, seed: u64, layers: usize) -> String {
+    run_with(parts, seed, layers, &RouteParams::default()).0
+}
+
+/// The written board, and how many pads got an escape via.
+fn run_with(parts: usize, seed: u64, layers: usize, params: &RouteParams) -> (String, usize) {
     let src = synth::board(&SynthParams { parts, seed, layers, placed: false });
     let (mut board, doc) = kicad::parse(&src).expect("made-up board parses");
     assert_eq!(board.layers.len(), layers);
@@ -15,7 +20,7 @@ fn run(parts: usize, seed: u64, layers: usize) -> String {
     assert!(rep.wire_after < rep.wire_before, "placement did not shorten the wiring");
     assert_eq!(drc::check(&board).count("courtyard"), 0);
 
-    route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
+    let router = route::route(&mut board, params, &mut |_, _| true);
     let check = drc::check(&board);
     assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.first());
     assert_eq!(check.count("edge"), 0, "{:?}", check.violations.first());
@@ -28,7 +33,7 @@ fn run(parts: usize, seed: u64, layers: usize) -> String {
     assert_eq!(back.tracks.len(), board.tracks.len());
     assert_eq!(back.vias.len(), board.vias.len());
     assert!(drc::check(&back).clean());
-    out
+    (out, router.fans)
 }
 
 #[test]
@@ -39,6 +44,16 @@ fn two_layers() {
 #[test]
 fn four_layers() {
     run(60, 2, 4);
+}
+
+/// With the pitch limit above the pitch of the made-up chips, their pins get escape vias, and
+/// the board still comes out whole and clean.
+#[test]
+fn escapes_for_dense_parts() {
+    for layers in [2, 4] {
+        let (_, fans) = run_with(40, 5, layers, &RouteParams { fanout_pitch: 1.3, ..RouteParams::default() });
+        assert!(fans > 0, "no escapes on {layers} layers");
+    }
 }
 
 #[test]

@@ -451,6 +451,9 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
     if let Some(v) = num(j, "patience") {
         p.patience = v as usize;
     }
+    if let Some(v) = num(j, "fanout_pitch") {
+        p.fanout_pitch = v;
+    }
     if let Some(v) = num(j, "passes") {
         p.optimize_passes = v as usize;
     }
@@ -565,6 +568,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         board.tracks = tracks;
         board.vias = vias;
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
+        let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
         let _ = app.emit("warnings", warnings.write());
         let mut g = session.lock().map_err(|e| e.to_string())?;
@@ -576,7 +580,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             "route",
             j.get("note").and_then(|n| n.as_str()).unwrap_or(""),
             j.clone(),
-            vec![("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into()), ("rounds", rounds.into())],
+            vec![("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into()), ("rounds", rounds.into()), ("escapes", escapes.into())],
         )
     })
 }
