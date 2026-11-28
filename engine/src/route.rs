@@ -1476,7 +1476,12 @@ impl Router {
                     }
                     let c = terms[t].center;
                     let win = self.window(&[c], 5.0);
-                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, win);
+                    // Straight to the plane whenever there is a place for the via nearby: that is
+                    // what the plane is for. Only a pad that finds none goes to copper of its net.
+                    let mut r = self.search(net, k, &terms[t].cells, Goal::Via(&[]), c, hard, win);
+                    if r.is_err() {
+                        r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, win);
+                    }
                     if r.is_err() && win != full {
                         r = self.search(net, k, &terms[t].cells, Goal::Via(&joined), c, hard, full);
                     }

@@ -68,7 +68,12 @@ pads are supply pins of their parts, or by its name (`+3V3`, `VDD`, `VBAT` …).
 
 Each plane is a zone over the whole board on its layer; it follows the board when the placement gives it a new size.
 Layers that have zones already are left alone. The router then treats the layer as a plane and gives the pads of its
-net a via each; KiCad fills the copper (`pcbcraft fab` does it too).
+net a via each, straight to the plane wherever there is room for the via; only a pad that finds none goes to copper
+of its net instead. KiCad fills the copper (`pcbcraft fab` does it too).
+
+The app's 2D view names the nets poured on each layer in the panel's title and sketches the fill: each zone's
+outline within the board, less a clearance around everything of another net. It is a picture for the eye; the fill
+that is manufactured is KiCad's.
 
 ## 4. Placement and board size
 
