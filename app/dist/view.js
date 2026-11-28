@@ -88,6 +88,9 @@ function roundedRect(hx, hy, r) {
   return s;
 }
 
+// How much of a part that holds other parts is left to see.
+const GLASS = 0.16;
+
 // What a part probably is, from its reference: colour, finish and height of the body.
 function bodyLook(part, w, d) {
   const p = (part.ref.match(/^[A-Za-z]+/) || [''])[0].toUpperCase();
@@ -376,17 +379,20 @@ export class BoardView {
         const bw = w - 2 * inset;
         const bd = d - 2 * inset;
         const bgeo = lookB.round ? new THREE.CylinderGeometry(Math.min(bw, bd) / 2, Math.min(bw, bd) / 2, lookB.h, 28) : new THREE.BoxGeometry(bw, lookB.h, bd);
+        // A part with other parts inside its outline (a shield can, a module, a socket) is glass:
+        // what stands under it is the thing to see.
+        const glass = real && part.holds > 0;
         const bm = new THREE.MeshStandardMaterial({
           color: lookB.color,
-          roughness: lookB.rough,
+          roughness: glass ? 0.15 : lookB.rough,
           metalness: lookB.metal || 0,
           transparent: true,
-          opacity: real ? 1 : 0.05,
-          depthWrite: real,
+          opacity: glass ? GLASS : real ? 1 : 0.05,
+          depthWrite: real && !glass,
         });
         body = new THREE.Mesh(bgeo, bm);
         body.position.set((bx0 + bx1) / 2, yFace + side * (lookB.h / 2 + 0.06), (by0 + by1) / 2);
-        body.castShadow = real;
+        body.castShadow = real && !glass;
         body.receiveShadow = real;
         body.userData.index = index;
         body.visible = this.showParts;
@@ -401,6 +407,8 @@ export class BoardView {
       // Reference, part number and the pin 1 mark on top of the part.
       const label = this.makeLabel(part, bx0, by0, bx1, by1);
       if (label) {
+        // The name of a glass part is written faintly, so that the names under it can be read.
+        if (part.holds > 0) label.material.opacity = 0.45;
         // A holder at the part's middle carries the text and the pin 1 dot; the dot does not turn with the text.
         const holder = new THREE.Group();
         holder.position.set((bx0 + bx1) / 2, yFace + (lookB ? lookB.h + 0.09 : 0.12), (by0 + by1) / 2);
@@ -540,6 +548,21 @@ export class BoardView {
         o.receiveShadow = true;
       }
     });
+    if (item.part.holds > 0) {
+      // A library model of a part that holds others turns to glass like its box would.
+      seat.traverse((o) => {
+        if (!o.isMesh) return;
+        o.material = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => {
+          const c = m.clone();
+          c.transparent = true;
+          c.opacity = GLASS;
+          c.depthWrite = false;
+          return c;
+        });
+        if (o.material.length === 1) o.material = o.material[0];
+        o.castShadow = false;
+      });
+    }
     seat.visible = this.showParts;
     item.group.add(seat);
     item.model = seat;
