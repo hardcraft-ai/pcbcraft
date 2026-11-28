@@ -103,6 +103,8 @@ pub struct Line {
     pub value: String,
     pub package: String,
     pub kind: Kind,
+    /// Manufacturer's part number from the schematic fields, when the part carries one.
+    pub mpn: String,
     pub query: String,
     /// Part number the board already carries.
     pub have: String,
@@ -121,6 +123,7 @@ impl Line {
             ("value", self.value.as_str().into()),
             ("package", self.package.as_str().into()),
             ("query", self.query.as_str().into()),
+            ("mpn", self.mpn.as_str().into()),
             ("have", self.have.as_str().into()),
             ("note", self.note.as_str().into()),
             ("sure", self.sure.into()),
@@ -225,6 +228,22 @@ pub fn format_value(v: f64, kind: Kind) -> String {
 pub fn chip_size(footprint: &str) -> Option<String> {
     let name = footprint.rsplit(':').next().unwrap_or(footprint);
     name.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 4 && matches!(*s, "0201" | "0402" | "0603" | "0805" | "1206" | "1210" | "1812" | "2010" | "2512")).map(String::from)
+}
+
+/// The manufacturer's part number among a part's fields, whatever the schematic calls it:
+/// MFG_PN, MPN, Manufacturer_Part_Number, "Mfr. Part No" and the like.
+pub fn manufacturer_number(part: &Part) -> Option<&str> {
+    const NAMES: [&str; 16] = [
+        "mfgpn", "mpn", "mfrpn", "mfpn", "manufacturerpartnumber", "manufacturerpn", "mfgpartnumber", "mfrpartnumber", "mfgpartno", "mfrpartno",
+        "manufacturerpartno", "partnumber", "partno", "manfpn", "mfgno", "mfrno",
+    ];
+    part.fields
+        .iter()
+        .find(|(name, value)| {
+            let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+            NAMES.contains(&key.as_str()) && value.trim().len() >= 4 && value.trim() != "~"
+        })
+        .map(|f| f.1.trim())
 }
 
 pub fn kind_of(part: &Part) -> Kind {
@@ -431,9 +450,13 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
             (k, Some(v)) => format!("{} {}", format_value(v, k), package).trim().to_string(),
         };
         let have = crate::fab::part_number(part).unwrap_or("").to_string();
-        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have) {
+        // A manufacturer's part number says exactly which part is meant. It is used as it is,
+        // unless the part is being moved to another package, where it no longer applies.
+        let resized = note.starts_with("package ");
+        let mpn = if resized { String::new() } else { manufacturer_number(part).unwrap_or("").to_string() };
+        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have && l.mpn == mpn) {
             Some(l) => l.refs.push(part.refdes.clone()),
-            None => out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, query, have, found: Vec::new(), sure: false, note }),
+            None => out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, mpn, query, have, found: Vec::new(), sure: false, note }),
         }
     }
     out
@@ -441,9 +464,37 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
 
 /// Look up one line. Returns whether the maker was asked (rather than the disk).
 pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
+    let mut asked_before = false;
+    if !line.mpn.is_empty() {
+        // By the manufacturer's part number first: the same number, or the maker's fuller form of it.
+        let (j, asked) = search(&line.mpn, p)?;
+        asked_before = asked;
+        let want = line.mpn.to_lowercase();
+        let list = j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr()).unwrap_or(&[]);
+        let mut found: Vec<Candidate> = list.iter().filter_map(|c| candidate(c, line.kind)).collect();
+        found.retain(|c| {
+            let m = c.mpn.to_lowercase();
+            m == want || (m.len() >= 6 && want.starts_with(&m)) || m.starts_with(&want)
+        });
+        found.sort_by(|a, b| (b.mpn.to_lowercase() == want).cmp(&(a.mpn.to_lowercase() == want)).then(b.stock.total_cmp(&a.stock)).then(a.code.cmp(&b.code)));
+        if let Some(c) = found.first() {
+            line.sure = c.stock >= 1.0;
+            if !line.sure {
+                line.note = format!("{} is out of stock at the maker", line.mpn);
+            }
+            line.found = found;
+            return Ok(asked);
+        }
+        line.note = format!("{} is not in the maker's catalogue", line.mpn);
+        if line.kind == Kind::Other {
+            line.note.push_str(": choose an alternative");
+            return Ok(asked);
+        }
+        line.note.push_str("; nearest by value and package instead");
+    }
     if line.query.trim().is_empty() || line.query == "~" {
         line.note = "no value to search with".into();
-        return Ok(false);
+        return Ok(asked_before);
     }
     if line.kind == Kind::Other {
         // A search is only worth making with something that looks like a part number.
@@ -512,8 +563,12 @@ pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     if found.is_empty() && line.note.is_empty() {
         line.note = "nothing found that fits".into();
     }
+    // A stand-in for a part named by its manufacturer's number is a suggestion, not a decision.
+    if !line.mpn.is_empty() {
+        line.sure = false;
+    }
     line.found = found;
-    Ok(asked)
+    Ok(asked || asked_before)
 }
 
 /// Metric name of an imperial chip size, as KiCad's library footprints carry both.

@@ -830,7 +830,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
                 n + 1,
                 total,
                 refs,
-                line.query,
+                if line.mpn.is_empty() { &line.query } else { &line.mpn },
                 if line.sure { "" } else { "? " },
                 c.code,
                 c.mpn.chars().take(24).collect::<String>(),
@@ -841,7 +841,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
                 if line.have.is_empty() || line.have == c.code { String::new() } else { format!("board has {} ", line.have) },
                 line.note
             ),
-            None => println!("  {:>3}/{} {:<18} {:<14} -> nothing  {}", n + 1, total, refs, line.query, line.note),
+            None => println!("  {:>3}/{} {:<18} {:<14} -> nothing  {}", n + 1, total, refs, if line.mpn.is_empty() { &line.query } else { &line.mpn }, line.note),
         }
     }
     if a.has("json") {

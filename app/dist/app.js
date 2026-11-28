@@ -331,9 +331,9 @@ async function run(cmd, params, kind) {
 function partRow(l) {
   const c = l.found[0];
   const refs = l.refs.length > 3 ? `${l.refs.slice(0, 3).join(' ')} +${l.refs.length - 3}` : l.refs.join(' ');
-  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
+  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.mpn || l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
   const tip = `${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
-  return `<tr title="${tip}"><td>${refs}</td><td>${l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
+  return `<tr title="${tip}"><td>${refs}</td><td>${l.mpn || l.query}</td><td>${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
 }
 
 let onParts = null;

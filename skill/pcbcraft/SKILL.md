@@ -35,7 +35,8 @@ Read the output: `check` prints open connections and rule errors, `route` prints
 
 ## Parts
 
-`pcbcraft parts` asks JLCPCB's public part search. Never speed it up or run several at once: the answers are cached
+`pcbcraft parts` asks JLCPCB's public part search. A part with a manufacturer's part number in its fields is looked
+up by that number; the rest by value and package, or by the value when it is a part number. Never speed it up or run several at once: the answers are cached
 on disk, so a second run costs nothing. Lines marked `?` or `nothing` are yours to settle with the user: read the
 schematic and the datasheet, check that a variant is electrically the same part (a suffix can mean another package, a
 latching relay, another voltage), and say what you chose and why. Special needs are yours to notice too: a current

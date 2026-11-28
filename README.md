@@ -91,8 +91,10 @@ all of its published build-ups for 4 and 6 layers at 1.6 mm, and one for 8 layer
 `pcbcraft check` says where a board's rules ask for more than the standard service.
 
 **Parts** are looked up in the maker's public part search, the one its own web page uses: one question every few
-seconds, every answer kept on disk. A resistor or capacitor is accepted only when the value and package read from the
-candidate's description match; a named part only when the part number is the same. Connectors, switches and
+seconds, every answer kept on disk. A part that carries a manufacturer's part number in its fields (`MFG_PN`, `MPN`,
+`Manufacturer_Part_Number` and the like) is looked up by that number and nothing else is accepted for it. Otherwise a
+resistor or capacitor is accepted only when the value and package read from the candidate's description match, and a
+named part only when the part number is the same. Connectors, switches and
 mechanical parts are left for you, and so is anything out of stock or only similar in name. With a passive size given
 (`--passive-size 0402`), small passives move to that package, footprint included; current shunts, bulk capacitors,
 inductors and parts already in large packages keep theirs.

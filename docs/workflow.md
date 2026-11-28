@@ -9,7 +9,8 @@ Draw the schematic as usual. What PCBCraft takes from it:
 - **Footprints** of every symbol.
 - **Net classes**: each class gives its nets a track width, a clearance and a via size (power, RF, and so on).
 - **Hierarchical sheets**: parts of one sheet are kept together by the placer.
-- **Fields**: a field named `LCSC` carries the supplier part number into the bill of materials.
+- **Fields**: a field named `LCSC` carries the supplier part number into the bill of materials. A manufacturer's
+  part number (`MFG_PN`, `MPN`, `Manufacturer_Part_Number`) is what the part search looks for first.
 
 ## 2. Parts
 
