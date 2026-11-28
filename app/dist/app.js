@@ -409,7 +409,17 @@ async function openBoard(path) {
     let note = 'Board loaded. Place the parts, or route the layout as it is.';
     if (path.endsWith('.kicad_sch')) {
       status('Reading the schematic…');
-      const r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2 }));
+      let r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2 }));
+      if (r.erc_errors) {
+        // A schematic with electrical rule errors: the board is made only if the person says so.
+        $('warn').innerHTML = r.erc.map((w) => `<li>${w}</li>`).join('');
+        const go = window.confirm(`The schematic has ${r.erc_errors} electrical rule error(s):\n\n${r.erc.slice(0, 6).join('\n')}\n\nFix them in KiCad first (a pin meant to stay open takes a no-connect flag).\nMake the board all the same?`);
+        if (!go) {
+          status(`The schematic has <b>${r.erc_errors}</b> electrical rule errors. Fix them in KiCad and open it again.`, true);
+          return;
+        }
+        r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2, acceptErc: true }));
+      }
       path = r.board;
       if (r.made) {
         note = `Board made from the schematic: <b>${r.parts}</b> parts, <b>${r.nets}</b> nets. Next: place.`;

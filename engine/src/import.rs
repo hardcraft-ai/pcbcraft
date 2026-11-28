@@ -128,6 +128,46 @@ fn layer_table(copper: usize) -> Sx {
     Sx::list("layers", v)
 }
 
+/// What KiCad's electrical rules check says about a schematic.
+#[derive(Debug, Default)]
+pub struct Erc {
+    /// One line per error: what is wrong and with which items.
+    pub errors: Vec<String>,
+    /// Errors by kind, most frequent first.
+    pub kinds: Vec<(String, usize)>,
+    pub warnings: usize,
+}
+
+/// Run KiCad's electrical rules check on a schematic. A board made from a schematic with errors
+/// carries them along: an open pin or a net that nothing drives is not found again by placing and
+/// routing, only paid for.
+pub fn erc(schematic: &Path) -> Result<Erc, String> {
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-erc-{}.json", std::process::id()));
+    kicad::run_cli(&["sch", "erc", "--format", "json", "--severity-error", "--severity-warning", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
+    let txt = std::fs::read_to_string(&tmp).map_err(|e| format!("erc report: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    let j = crate::json::Json::parse(&txt)?;
+    let mut out = Erc::default();
+    let mut kinds: HashMap<String, usize> = HashMap::new();
+    for sheet in j.get("sheets").map(|s| s.as_arr()).unwrap_or(&[]) {
+        let path = sheet.get("path").and_then(|p| p.as_str()).unwrap_or("/");
+        for v in sheet.get("violations").map(|v| v.as_arr()).unwrap_or(&[]) {
+            let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+            if text("severity") != "error" {
+                out.warnings += 1;
+                continue;
+            }
+            let items: Vec<&str> = v.get("items").map(|i| i.as_arr()).unwrap_or(&[]).iter().filter_map(|i| i.get("description").and_then(|d| d.as_str())).collect();
+            let sheet_note = if path == "/" { String::new() } else { format!(" (sheet {path})") };
+            out.errors.push(format!("{}: {}{sheet_note}", text("description"), items.join("; ")));
+            *kinds.entry(text("type").to_string()).or_default() += 1;
+        }
+    }
+    out.kinds = kinds.into_iter().collect();
+    out.kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(out)
+}
+
 /// Make a board file from a schematic. The parts land in a heap in the middle of the sheet:
 /// placing them is the next step.
 pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<ImportReport, String> {

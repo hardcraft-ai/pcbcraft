@@ -14,9 +14,12 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
-  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD]
+  pcbcraft erc    SCHEMATIC [--json]       KiCad's electrical rules check on a schematic: every error listed
+  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD] [--accept-erc]
                                            board file from a KiCad schematic: every footprint and net,
-                                           ready for placing (needs KiCad installed)
+                                           ready for placing (needs KiCad installed). The schematic is
+                                           checked first, and no board is made from one with electrical
+                                           rule errors unless --accept-erc is given
   pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
                                            find a part to buy for every part, from JLCPCB's part search
                                            (asked slowly, answers kept on disk); what JLCPCB does not have
@@ -185,6 +188,7 @@ fn main() -> ExitCode {
         "route" => route_cmd(&argv[1..]),
         "explore" => explore_cmd(&argv[1..]),
         "probe" => probe_cmd(&argv[1..]),
+        "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -752,6 +756,39 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+fn print_erc(erc: &pcbcraft::import::Erc, most: usize) {
+    let kinds: Vec<String> = erc.kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    println!(
+        "erc        {} error(s), {} warning(s){}",
+        erc.errors.len(),
+        erc.warnings,
+        if kinds.is_empty() { String::new() } else { format!(": {}", kinds.join(", ")) }
+    );
+    for e in erc.errors.iter().take(most) {
+        println!("  error    {e}");
+    }
+    if erc.errors.len() > most {
+        println!("  … {} more: pcbcraft erc SCHEMATIC lists them all", erc.errors.len() - most);
+    }
+}
+
+fn erc_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
+    let erc = pcbcraft::import::erc(&sch)?;
+    if a.has("json") {
+        let j = Json::obj(vec![
+            ("errors", Json::Arr(erc.errors.iter().map(|e| e.as_str().into()).collect())),
+            ("kinds", Json::Arr(erc.kinds.iter().map(|(k, n)| Json::obj(vec![("kind", k.as_str().into()), ("count", (*n).into())])).collect())),
+            ("warnings", erc.warnings.into()),
+        ]);
+        println!("{}", j.pretty());
+    } else {
+        print_erc(&erc, usize::MAX);
+    }
+    Ok(erc.errors.is_empty())
+}
+
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["once", "clean"])?;
     let remote = a.pos.first().ok_or("worker: which git remote holds the queue?")?;
@@ -1023,11 +1060,24 @@ fn synth_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn new_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["force"])?;
+    let a = Args::parse(argv, &["force", "accept-erc"])?;
     let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
     let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| sch.with_extension("kicad_pcb"));
     if out.exists() && !a.has("force") {
         return Err(format!("{} exists already: pass --force to replace it", out.display()));
+    }
+    // The schematic is checked before any work goes into its board.
+    match pcbcraft::import::erc(&sch) {
+        Ok(erc) => {
+            print_erc(&erc, 10);
+            if !erc.errors.is_empty() && !a.has("accept-erc") {
+                return Err(format!(
+                    "the schematic has {} electrical rule error(s). Fix them in KiCad (a pin meant to stay open takes a no-connect flag), or pass --accept-erc to make the board all the same",
+                    erc.errors.len()
+                ));
+            }
+        }
+        Err(e) => println!("erc        not run: {e}"),
     }
     let layers = a.num("layers")?.unwrap_or(2.0) as usize;
     let rep = pcbcraft::import::import(&sch, &out, layers)?;
