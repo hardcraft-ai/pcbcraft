@@ -279,6 +279,9 @@ pub struct Router {
     pub fans: usize,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
+    /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
+    /// allowed to yield.
+    pub walled: Vec<(usize, usize)>,
     /// The hard maps as they were before the escapes, for taking unused escapes away.
     base: Option<HardMaps>,
     hole_to_hole: f64,
@@ -851,6 +854,7 @@ impl Router {
             warnings,
             fans,
             fans_used: fans,
+            walled: Vec::new(),
             base: if fans > 0 { Some(base) } else { None },
             hole_to_hole: rules.hole_to_hole,
         };
@@ -1344,6 +1348,82 @@ impl Router {
         }
         self.legalize(cb);
         self.release_fans(cb);
+        self.rescue(cb);
+    }
+
+    /// Make room for the nets that are still open. An open net is routed once more with the
+    /// other nets merely in its way, not blocking it; the nets it then crosses are taken out and
+    /// put back around it. The exchange is kept when fewer connections are open after it than
+    /// before, and undone otherwise. A net that stays open even with every other net allowed to
+    /// yield is held up by fixed copper, and is reported as such.
+    fn rescue(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
+        let t0 = Instant::now();
+        let (pres, hist_w) = (self.pres, self.hist_w);
+        self.hist_w = 0.0;
+        let mut won = 0;
+        let mut tried = 0;
+        for _round in 0..3 {
+            let mut open: Vec<usize> = (0..self.nets.len()).filter(|&ni| self.nets[ni].missing > 0).collect();
+            open.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+            let mut progress = false;
+            for &ni in &open {
+                tried += 1;
+                let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing);
+                self.ripup(ni);
+                // Crossing another net costs, so the way through the fewest of them is found.
+                self.pres = 3.0;
+                self.route_net(ni, false);
+                self.stamp(ni);
+                let walled = self.nets[ni].missing;
+                let name = self.nets[ni].net;
+                self.walled.retain(|w| w.0 != name);
+                if walled > 0 {
+                    self.walled.push((name, walled));
+                }
+                let blockers: Vec<usize> = (0..self.nets.len()).filter(|&nj| nj != ni && self.conflicts(nj, false) > 0).collect();
+                let theirs: Vec<(Vec<Path>, usize)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing)).collect();
+                let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
+                let mut after = self.nets[ni].missing;
+                if after < mine.1 {
+                    for &nj in &blockers {
+                        self.ripup(nj);
+                    }
+                    let mut order = blockers.clone();
+                    order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+                    for &nj in &order {
+                        self.route_net(nj, true);
+                        self.stamp(nj);
+                        after += self.nets[nj].missing;
+                    }
+                }
+                if after < before {
+                    won += 1;
+                    progress = true;
+                    continue;
+                }
+                // No gain: everything back as it was.
+                self.ripup(ni);
+                self.nets[ni].paths = mine.0;
+                self.nets[ni].missing = mine.1;
+                self.stamp(ni);
+                for (&nj, (paths, missing)) in blockers.iter().zip(theirs) {
+                    self.ripup(nj);
+                    self.nets[nj].paths = paths;
+                    self.nets[nj].missing = missing;
+                    self.stamp(nj);
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        self.pres = pres;
+        self.hist_w = hist_w;
+        if tried > 0 {
+            let st = self.stat("rescue", 1, won, 0, 0, t0);
+            self.stats.push(st.clone());
+            cb(self, &st);
+        }
     }
 
     /// How far the escape of a pad is in use: the via, and the stub up to this cell.
@@ -1485,6 +1565,7 @@ impl Router {
                 break;
             }
         }
+        self.rescue(cb);
     }
 
     fn pos(&self, node: u32) -> (usize, Pt) {

@@ -406,7 +406,13 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
     }
     for (n, k) in r.failed() {
-        println!("  failed     {} ({} link(s))", b.net_name(n), k);
+        let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
+        let why = match walled {
+            0 => "other nets are in the way",
+            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
+            _ => "partly fixed copper, partly other nets in the way",
+        };
+        println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
     }
     kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
