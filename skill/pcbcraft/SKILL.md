@@ -1,0 +1,45 @@
+---
+name: pcbcraft
+description: Place and route a KiCad circuit board automatically with the pcbcraft command - board from a schematic, part placement, board size, routing, design rule check, test points, manufacturing files for JLCPCB, and restore points to go back to. Use when the user wants a board laid out or routed, asks "place the parts", "route this board", "make the Gerbers", wants to compare routing results, or a route or placement went wrong.
+---
+
+# PCBCraft
+
+`pcbcraft` works on a `.kicad_pcb` file. Design rules and net classes come from the `.kicad_pro` next to it. Without
+`-o`, `place`, `route` and `testpoints` write the board file itself and save a restore point (a git commit in the
+board's folder), so nothing is lost by trying.
+
+## The usual run
+
+```sh
+pcbcraft new board.kicad_sch          # board from the schematic (KiCad 9 must be installed)
+pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
+pcbcraft route board.kicad_pcb        # both routing stages
+pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
+pcbcraft fab board.kicad_pcb          # fab/: gerber zip, BOM, placement list
+```
+
+Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
+
+## When the result is not good
+
+- **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
+  `--utilization`, or a larger `--size WxH`. Then route again.
+- **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.
+- **"routed at the default width"**: a wide net class did not fit a small pad. Tell the user; narrowing a track at the
+  pad is not there yet.
+- **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
+- **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
+  brings one back. Try a few seeds (`place --seed N`) and keep the best.
+
+## Things to know
+
+- Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.
+- Nets with a zone on an inner layer are planes: their pads get a via, no tracks. Zones are not filled by pcbcraft;
+  `fab` fills them through KiCad, and in KiCad the user presses B.
+- After `testpoints` the board must be routed again.
+- KiCad's own design rule check has the last word:
+  `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first).
+- `pcbcraft render board.kicad_pcb -o board.svg` makes a picture you can look at.
+- Differential pairs, length matching and moving parts to the back side are not supported yet. Say so rather than
+  work around it.

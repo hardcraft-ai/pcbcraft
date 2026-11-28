@@ -1,0 +1,116 @@
+# PCBCraft
+
+Automatic placement and routing for printed circuit boards. You draw the schematic in KiCad; PCBCraft places the
+parts, proposes a board size, routes the tracks and writes the result back as a KiCad board, with every step saved so
+you can go back, compare and try again with other settings.
+
+Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
+
+> **Status:** in development, first working version. It places and routes real two and four layer boards and the
+> results pass KiCad's design rule check. See [what is not there yet](#not-there-yet).
+
+## The work path
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. Schematic | you, in KiCad | Symbols, footprints, net classes. |
+| 2. Board from the schematic | `pcbcraft new` | A board file with every footprint and net, no board editor needed. |
+| 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style; board size proposed, you confirm it. |
+| 4. Check and lock | you | Move what matters (connectors, mounting holes), lock it. |
+| 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
+| 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers at 45°, planes left alone. |
+| 7. Check | you | Look at the result, in the app or in KiCad. |
+| 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
+| 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
+| 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
+| 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
+
+Every stage that changes the board saves a **restore point**: the board's folder is a git repository and each point is
+a commit with the parameters used and the figures of the result (open connections, rule errors, track length, vias,
+corners, time). `pcbcraft points` lists them, `pcbcraft restore N` brings one back.
+
+## Quick start
+
+```sh
+cd engine && cargo build --release          # the pcbcraft command; no dependencies
+pcbcraft synth -o demo/demo.kicad_pcb --parts 60    # a made-up board to try things on
+pcbcraft place demo/demo.kicad_pcb
+pcbcraft route demo/demo.kicad_pcb
+pcbcraft points demo/demo.kicad_pcb
+```
+
+With your own design:
+
+```sh
+pcbcraft new   myboard.kicad_sch            # needs KiCad 9 installed
+pcbcraft place myboard.kicad_pcb --fit      # choose the board size too
+pcbcraft route myboard.kicad_pcb
+pcbcraft fab   myboard.kicad_pcb
+```
+
+`pcbcraft help` lists every command and option.
+
+## The app
+
+`app/` is a desktop app (Tauri) on top of the same engine: the board in 3D with solder mask, pads and parts, the
+placement and the routing happening live, the parameters as controls, the run as a chart and the restore points as a
+table to go back to. Parts can be selected, moved, turned and locked by hand.
+
+```sh
+cd app && npm install && sh rakenna.sh
+```
+
+It also runs unattended and saves pictures of the view:
+
+```sh
+PCBCraft myboard.kicad_pcb --auto place,route,optimize --snapshot shot.png --quit
+```
+
+## How it works
+
+**Placement** is simulated annealing: parts move, swap and turn at random, and a change is kept when it shortens the
+wiring or reduces overlap, or, early on, sometimes even when it does not. Wiring is measured as the minimum spanning
+tree of each net's pads. Parts from the same schematic sheet hold together. Styles are parameter sets: `balanced`,
+`compact`, `roomy`, `grouped`, `grid`.
+
+**Routing** works on a fine grid (0.1 mm by default) with negotiated congestion, an idea from FPGA routers. In the
+first round every net takes its cheapest path and nets may overlap. Overlaps then get more expensive round by round,
+both for the moment and for good, until the nets have settled who goes where. Stage two takes that legal result and
+re-routes each net around the others with the direction rule relaxed. Net classes give each net its own track width,
+clearance and via size. Nets with a plane on an inner layer only get vias.
+
+The grid decides only where a track's centre line may run. Obstacles and clearances are computed from the exact pad
+shapes, with a margin for what can happen between two grid points.
+
+**Checking** is a separate piece of code on the finished geometry that shares nothing with the router's grid. On top
+of that, results are verified with KiCad's own design rule check.
+
+Everything is deterministic: the same board, parameters and seed give the same result.
+
+## Not there yet
+
+- Differential pairs, length matching and impedance control.
+- Narrowing a wide track where it meets a small pad: such a net falls back to the default width, with a warning.
+- Fine pitch below about 0.5 mm needs the 0.05 mm grid.
+- Zones are kept but not created or filled: fill them in KiCad (`pcbcraft fab` does it through KiCad).
+- Parts stay on the side they are on; the placer does not move parts to the back.
+- Looking up parts and filling in supplier part numbers.
+- Silkscreen layout.
+
+## Repository layout
+
+| Path | Contents | Licence |
+|---|---|---|
+| `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
+| `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
+| `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
+| `skill/` | AI assistant skill | Apache-2.0 |
+| `docs/` | Documentation | CC BY 4.0 |
+
+## Licences
+
+Code is licensed under the [Apache License 2.0](LICENSE). Documentation is licensed under [CC BY 4.0](docs/LICENSE).
+
+The repository contains original work only: no code, libraries or board files from other projects, not even in part.
+Ideas from the published literature on placement and routing are used; the code is our own. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
