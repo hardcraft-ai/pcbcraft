@@ -52,6 +52,25 @@ fn view(s: &Session) -> Json {
     if let Ok(m) = pcbcraft::maker::Maker::load("jlcpcb") {
         j.set("maker", m.name.as_str().into());
         j.set("maker_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
+        j.set(
+            "maker_stackups",
+            Json::Arr(
+                m.layer_counts()
+                    .into_iter()
+                    .flat_map(|n| m.stackups(n).into_iter().map(move |st| (n, st)))
+                    .map(|(n, st)| {
+                        Json::obj(vec![
+                            ("layers", n.into()),
+                            ("name", st.name.as_str().into()),
+                            ("thickness", st.nominal.into()),
+                            ("outer_oz", st.outer_oz.into()),
+                            ("inner_oz", st.inner_oz.into()),
+                            ("default", st.default.into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
         j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
     }
     j.set("dirty", s.dirty.into());
@@ -243,14 +262,18 @@ fn read_model(path: String, state: State<App>) -> Result<String, String> {
 
 /// Change the number of copper layers and write the maker's layer build-up into the board.
 #[tauri::command]
-fn set_layers(layers: usize, state: State<App>) -> Result<String, String> {
+fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, state: State<App>) -> Result<String, String> {
     if state.busy.load(Ordering::SeqCst) {
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
         pcbcraft::maker::set_copper_layers(&mut s.doc, layers)?;
         let maker = pcbcraft::maker::Maker::load("jlcpcb")?;
-        if let Some(st) = maker.stackup(layers) {
+        let st = match stackup.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => maker.stackup_named(layers, name, thickness),
+            None => maker.stackup(layers),
+        };
+        if let Some(st) = st {
             pcbcraft::maker::set_stackup(&mut s.doc, &st)?;
         }
         s.board.tracks.clear();

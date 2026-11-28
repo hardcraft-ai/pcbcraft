@@ -160,6 +160,7 @@ function show(data, keepCamera = false) {
   }
   const counts = [...new Set([2, 4, 6, 8, ...(data.maker_layers || []), data.layers.length])].sort((a, b) => a - b);
   $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
+  stackupChoices();
   $('b_maker').innerHTML = data.maker
     ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
     : '';
@@ -168,6 +169,16 @@ function show(data, keepCamera = false) {
   $('optimize').title = data.can_optimize ? '' : 'Runs both stages: there is no routing from this session to continue from';
   select(-1);
   setBusy(false);
+}
+
+// The maker's build-ups for the chosen layer count, the usual one first.
+function stackupChoices() {
+  const n = +$('b_layers').value;
+  const list = (board?.maker_stackups || []).filter((s) => s.layers === n);
+  $('b_stackup').innerHTML = list.length
+    ? list.map((s, i) => `<option value="${i}">${s.name} · ${s.thickness} mm · ${s.outer_oz}/${s.inner_oz} oz${s.default ? ' · default' : ''}</option>`).join('')
+    : '<option value="">none in the maker profile</option>';
+  $('b_stackup').dataset.n = n;
 }
 
 function metrics(m) {
@@ -467,11 +478,13 @@ $('b_like').addEventListener('click', async () => {
     status(String(e), true);
   }
 });
+$('b_layers').addEventListener('change', stackupChoices);
 $('b_layers_set').addEventListener('click', async () => {
   const n = +$('b_layers').value;
-  if (!board || busy || n === board.layers.length) return;
+  if (!board || busy) return;
+  const pick = (board.maker_stackups || []).filter((s) => s.layers === n)[+$('b_stackup').value];
   try {
-    show(JSON.parse(await backend.call('set_layers', { layers: n })), true);
+    show(JSON.parse(await backend.call('set_layers', { layers: n, stackup: pick?.name ?? null, thickness: pick?.thickness ?? null })), true);
     status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);
   } catch (e) {
     status(String(e), true);

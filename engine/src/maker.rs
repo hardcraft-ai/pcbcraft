@@ -7,7 +7,8 @@ use crate::json::Json;
 use crate::kicad::Doc;
 use crate::sexpr::Sx;
 
-const PROFILES: [(&str, &str); 1] = [("jlcpcb", include_str!("../makers/jlcpcb.json"))];
+/// Per maker: its limits, and its catalogue of layer build-ups.
+const PROFILES: [(&str, &str, &str); 1] = [("jlcpcb", include_str!("../makers/jlcpcb.json"), include_str!("../makers/jlcpcb-stackups.json"))];
 
 pub fn names() -> Vec<&'static str> {
     PROFILES.iter().map(|p| p.0).collect()
@@ -36,6 +37,12 @@ pub struct StackLayer {
 #[derive(Clone, Debug)]
 pub struct Stackup {
     pub name: String,
+    /// Finished board thickness the maker sells it as, mm.
+    pub nominal: f64,
+    pub outer_oz: f64,
+    pub inner_oz: f64,
+    /// The build-up made when none is asked for.
+    pub default: bool,
     pub layers: Vec<StackLayer>,
 }
 
@@ -52,21 +59,68 @@ impl Stackup {
 pub struct Maker {
     pub name: String,
     data: Json,
+    catalogue: Vec<Stackup>,
 }
 
 impl Maker {
     pub fn load(name: &str) -> Result<Maker, String> {
         let src = PROFILES.iter().find(|p| p.0.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no maker '{name}': one of {}", names().join(", ")))?;
         let data = Json::parse(src.1)?;
-        Ok(Maker { name: data.get("name").and_then(|n| n.as_str()).unwrap_or(name).to_string(), data })
+        let catalogue = Json::parse(src.2)?
+            .as_arr()
+            .iter()
+            .filter_map(|e| {
+                let f = |k: &str| e.get(k).and_then(|v| v.as_f64());
+                let layers: Vec<StackLayer> = e
+                    .get("stack")?
+                    .as_arr()
+                    .iter()
+                    .filter_map(|l| {
+                        Some(StackLayer {
+                            kind: l.get("type")?.as_str()?.to_string(),
+                            thickness: l.get("thickness")?.as_f64()?,
+                            material: l.get("material").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+                            epsilon_r: l.get("epsilon_r").and_then(|m| m.as_f64()).unwrap_or(0.0),
+                        })
+                    })
+                    .collect();
+                let st = Stackup {
+                    name: e.get("name")?.as_str()?.to_string(),
+                    nominal: f("thickness").unwrap_or(1.6),
+                    outer_oz: f("outer_oz").unwrap_or(1.0),
+                    inner_oz: f("inner_oz").unwrap_or(0.5),
+                    default: e.get("default").and_then(|d| d.as_bool()).unwrap_or(false),
+                    layers,
+                };
+                // An entry whose copper count does not match its layer count is a data slip.
+                (st.copper_layers() == f("layers")? as usize).then_some(st)
+            })
+            .collect();
+        Ok(Maker { name: data.get("name").and_then(|n| n.as_str()).unwrap_or(name).to_string(), data, catalogue })
     }
 
-    /// Layer counts the profile has a stackup for.
+    /// Layer counts the maker has a build-up for.
     pub fn layer_counts(&self) -> Vec<usize> {
-        match self.data.get("stackups") {
-            Some(Json::Obj(v)) => v.iter().filter_map(|(k, _)| k.parse().ok()).collect(),
-            _ => Vec::new(),
-        }
+        let mut v: Vec<usize> = self.catalogue.iter().map(|s| s.copper_layers()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Every build-up for a layer count, the usual one first: 1.6 mm before other thicknesses,
+    /// standard copper before heavy, the maker's default before the named alternatives.
+    pub fn stackups(&self, layers: usize) -> Vec<&Stackup> {
+        let mut v: Vec<&Stackup> = self.catalogue.iter().filter(|s| s.copper_layers() == layers).collect();
+        v.sort_by(|a, b| {
+            let key = |s: &Stackup| ((s.nominal - 1.6).abs(), s.outer_oz, s.inner_oz, !s.default);
+            key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        v
+    }
+
+    /// A build-up by name (and thickness, when the name is used for several).
+    pub fn stackup_named(&self, layers: usize, name: &str, thickness: Option<f64>) -> Option<Stackup> {
+        self.stackups(layers).into_iter().find(|s| s.name.eq_ignore_ascii_case(name) && thickness.map_or(true, |t| (s.nominal - t).abs() < 1e-6)).cloned()
     }
 
     pub fn limits(&self, layers: usize) -> Option<Limits> {
@@ -83,24 +137,9 @@ impl Maker {
         Some(Limits { track: f("track")?, space: f("space")?, via_drill: f("via_drill")?, via_dia: f("via_dia")?, edge: f("edge")?, hole_to_hole: f("hole_to_hole")? })
     }
 
+    /// The build-up a board of this layer count gets when nothing else is asked for.
     pub fn stackup(&self, layers: usize) -> Option<Stackup> {
-        let s = self.data.get("stackups")?.get(&layers.to_string())?;
-        Some(Stackup {
-            name: s.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
-            layers: s
-                .get("layers")?
-                .as_arr()
-                .iter()
-                .filter_map(|l| {
-                    Some(StackLayer {
-                        kind: l.get("type")?.as_str()?.to_string(),
-                        thickness: l.get("thickness")?.as_f64()?,
-                        material: l.get("material").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-                        epsilon_r: l.get("epsilon_r").and_then(|m| m.as_f64()).unwrap_or(0.0),
-                    })
-                })
-                .collect(),
-        })
+        self.stackups(layers).first().map(|s| (*s).clone())
     }
 
     /// Where the board's design rules ask for more than the maker's standard service delivers.

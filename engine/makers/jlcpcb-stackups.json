@@ -1,0 +1,137 @@
+[
+ {
+  "layers": 2,
+  "thickness": 1.6,
+  "outer_oz": 1,
+  "inner_oz": 0,
+  "name": "2 layers, 1.6 mm",
+  "default": true,
+  "source": "https://jlcpcb.com/capabilities/pcb-capabilities",
+  "stack": [
+   {
+    "type": "copper",
+    "thickness": 0.035
+   },
+   {
+    "type": "core",
+    "thickness": 1.53,
+    "material": "FR4",
+    "epsilon_r": 4.5
+   },
+   {
+    "type": "copper",
+    "thickness": 0.035
+   }
+  ]
+ },
+ {
+  "layers": 4,
+  "thickness": 1.6,
+  "outer_oz": 1,
+  "inner_oz": 0.5,
+  "name": "JLC04161H-7628",
+  "default": true,
+  "source": "https://jlcpcb.com/impedance",
+  "stack": [
+   {
+    "type": "copper",
+    "thickness": 0.035
+   },
+   {
+    "type": "prepreg",
+    "thickness": 0.2104,
+    "material": "7628",
+    "epsilon_r": 4.4
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "core",
+    "thickness": 1.065,
+    "material": "FR4",
+    "epsilon_r": 4.6
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "prepreg",
+    "thickness": 0.2104,
+    "material": "7628",
+    "epsilon_r": 4.4
+   },
+   {
+    "type": "copper",
+    "thickness": 0.035
+   }
+  ]
+ },
+ {
+  "layers": 6,
+  "thickness": 1.6,
+  "outer_oz": 1,
+  "inner_oz": 0.5,
+  "name": "6 layers, 1.6 mm, no stackup requirement (3313 prepreg)",
+  "default": true,
+  "source": "https://jlcpcb.com/impedance",
+  "stack": [
+   {
+    "type": "copper",
+    "thickness": 0.035
+   },
+   {
+    "type": "prepreg",
+    "thickness": 0.0994,
+    "material": "3313",
+    "epsilon_r": 4.1
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "core",
+    "thickness": 0.55,
+    "material": "FR4",
+    "epsilon_r": 4.6
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "prepreg",
+    "thickness": 0.1164,
+    "material": "2116",
+    "epsilon_r": 4.16
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "core",
+    "thickness": 0.55,
+    "material": "FR4",
+    "epsilon_r": 4.6
+   },
+   {
+    "type": "copper",
+    "thickness": 0.0152
+   },
+   {
+    "type": "prepreg",
+    "thickness": 0.0994,
+    "material": "3313",
+    "epsilon_r": 4.1
+   },
+   {
+    "type": "copper",
+    "thickness": 0.035
+   }
+  ]
+ }
+]

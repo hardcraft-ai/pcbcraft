@@ -19,8 +19,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            ready for placing (needs KiCad installed)
   pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
-  pcbcraft layers BOARD N [-o OUT]         change the number of copper layers (2, 4, 6 …) and write the
+  pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
+                                           change the number of copper layers (2, 4, 6 …) and write the
                                            maker's layer build-up into the board; route again afterwards
+  pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
@@ -138,6 +140,7 @@ fn main() -> ExitCode {
         "testpoints" => testpoints_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
+        "stackups" => stackups_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -687,12 +690,19 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, mut doc) = kicad::load(&path)?;
     pcbcraft::maker::set_copper_layers(&mut doc, n)?;
     if let Some(m) = maker_of(&a)? {
-        match m.stackup(n) {
+        let st = match a.get("stackup") {
+            Some(name) => Some(m.stackup_named(n, name, a.num("thickness")?).ok_or_else(|| format!("{} has no {n}-layer build-up named '{name}': see pcbcraft stackups {n}", m.name))?),
+            None => match a.num("thickness")? {
+                Some(t) => m.stackups(n).into_iter().find(|s| (s.nominal - t).abs() < 1e-6).cloned(),
+                None => m.stackup(n),
+            },
+        };
+        match st {
             Some(st) => {
                 pcbcraft::maker::set_stackup(&mut doc, &st)?;
                 println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
             }
-            None => println!("  maker      {} has no standard build-up for {n} layers in its profile", m.name),
+            None => println!("  maker      {} has no build-up for {n} layers in its profile", m.name),
         }
     }
     // Tracks were made for the old layers.
@@ -755,6 +765,33 @@ fn like_cmd(argv: &[String]) -> Result<bool, String> {
     println!("wrote {} (place and route it again)", out.display());
     if !a.has("o") {
         save_point(&out, "like", &old.to_string_lossy(), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let m = maker_of(&a)?.ok_or("no maker")?;
+    let counts = match a.pos.first().and_then(|s| s.parse::<usize>().ok()) {
+        Some(n) => vec![n],
+        None => m.layer_counts(),
+    };
+    println!("{}: layer build-ups", m.name);
+    for n in counts {
+        let list = m.stackups(n);
+        println!("{n} layers ({})", list.len());
+        for s in list {
+            let diel: Vec<String> = s.layers.iter().filter(|l| l.kind != "copper").map(|l| format!("{} {:.4}", if l.material.is_empty() { &l.kind } else { &l.material }, l.thickness)).collect();
+            println!(
+                "  {:<34} {:>4} mm  {}/{} oz {} {}",
+                s.name,
+                s.nominal,
+                s.outer_oz,
+                s.inner_oz,
+                if s.default { "default " } else { "        " },
+                diel.join(" | ")
+            );
+        }
     }
     Ok(true)
 }
