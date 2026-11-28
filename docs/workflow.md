@@ -209,10 +209,13 @@ A routed board does not have to be routed again because one part should sit else
 pcbcraft move board.kicad_pcb U8 --by 0.5,0.3      # or --to X,Y, and --rot DEG to turn it
 ```
 
-The tracks that went to the part are taken up, the part goes to its new place, and only its nets are routed again,
-around everything that stays: every other track is where it was. Of a plane net only the copper on the part's own
-pads is redone. The move is refused, and the board left as it was, when the part would lie on another part, too
-near copper of another net, too near the edge or in a keep-out area: making room there is yours to decide. In the
+The tracks that went to the part are taken up, the part goes to its new place, and its nets are routed again around
+everything that stays. Copper of other nets that lies where the part goes makes room: those nets are taken up and
+routed again too. When something still does not get through, the nets within 2 mm of the part are taken up as well,
+then within 6 mm, and the attempt that leaves the least open is kept; the report says how far it went. Every track
+further away is where it was. Of a plane net only the copper on the pads concerned is redone. The move is refused,
+and the board left as it was, when the part would lie on another part or its pads, too near the edge or in a
+keep-out area: making room there is yours to decide. In the
 app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
 parts moved at once still mean routing again.
 

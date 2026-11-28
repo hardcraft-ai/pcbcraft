@@ -777,7 +777,14 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
         let mut v = view(s);
         v.set(
             "moved",
-            Json::obj(vec![("ref", name.as_str().into()), ("nets", rep.nets.len().into()), ("open", open.into()), ("seconds", (rep.ms as f64 / 1000.0).into())]),
+            Json::obj(vec![
+                ("ref", name.as_str().into()),
+                ("nets", rep.nets.len().into()),
+                ("others", rep.others.into()),
+                ("widened", rep.widened.into()),
+                ("open", open.into()),
+                ("seconds", (rep.ms as f64 / 1000.0).into()),
+            ]),
         );
         Ok(v.write())
     })

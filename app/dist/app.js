@@ -577,7 +577,7 @@ async function moved(list) {
       status(
         m.open
           ? `<b>${m.ref}</b> moved, ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s, but <b>${m.open}</b> connection(s) did not get through: another place, or the restore point before this one.`
-          : `<b>${m.ref}</b> moved and its ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s. The rest of the board is as it was.`,
+          : `<b>${m.ref}</b> moved and ${m.nets} nets routed again in ${fmt(m.seconds, 1)} s${m.others ? ` (${m.others} of them not its own: ${m.widened ? `everything within ${m.widened} mm made room` : 'their copper lay in the way'})` : ''}. The rest of the board is as it was.`,
         !!m.open,
       );
       if (!m.open) sound('bling');

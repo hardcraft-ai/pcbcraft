@@ -837,6 +837,13 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
         rep.vias_added,
         rep.ms as f64 / 1000.0
     );
+    if rep.others > 0 {
+        println!(
+            "  room       {} net(s) not on {name} were taken up and routed again too{}",
+            rep.others,
+            if rep.widened > 0.0 { format!(": everything within {} mm of it", rep.widened) } else { ": their copper lay where it went".to_string() }
+        );
+    }
     for (n, k) in &rep.open {
         println!("  failed     {} ({} link(s))", b.net_name(*n), k);
     }
