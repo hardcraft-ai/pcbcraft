@@ -618,6 +618,36 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
     })
 }
 
+/// Show the routing track by track: every net whose copper changes is sent to the page, in
+/// batches a screen refresh apart so that the page keeps up at any speed. `flush` sends what is
+/// waiting; call it before the whole board is sent, so that nothing old arrives after it.
+type Flush = Box<dyn Fn() + Send>;
+fn live_tap(app: &AppHandle) -> (pcbcraft::route::Tap, Flush) {
+    let waiting: Arc<Mutex<(Vec<Json>, Instant)>> = Arc::new(Mutex::new((Vec::new(), Instant::now())));
+    let send = |app: &AppHandle, w: &mut (Vec<Json>, Instant)| {
+        if !w.0.is_empty() {
+            let _ = app.emit("live", Json::Arr(std::mem::take(&mut w.0)).write());
+        }
+        w.1 = Instant::now();
+    };
+    let (a1, w1) = (app.clone(), waiting.clone());
+    let tap: pcbcraft::route::Tap = Box::new(move |net, tracks, vias| {
+        let (t, v) = scene::copper(&tracks, &vias);
+        let Ok(mut w) = w1.lock() else { return };
+        w.0.push(Json::Arr(vec![net.into(), t, v]));
+        if w.1.elapsed().as_millis() >= 16 {
+            send(&a1, &mut w);
+        }
+    });
+    let (a2, w2) = (app.clone(), waiting);
+    let flush: Flush = Box::new(move || {
+        if let Ok(mut w) = w2.lock() {
+            send(&a2, &mut w);
+        }
+    });
+    (tap, flush)
+}
+
 /// Stage one (and, with passes above zero, stage two right after it).
 #[tauri::command]
 fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
@@ -628,15 +658,22 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         board.tracks.clear();
         board.vias.clear();
         let t0 = Instant::now();
+        let live = j.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
+        let (tap, flush) = live_tap(&app);
         let mut cb = |r: &Router, st: &pcbcraft::route::IterStat| {
+            flush();
             let _ = app.emit("progress", scene::route_event(r, st).write());
             !stop.load(Ordering::SeqCst)
         };
         let mut r = Router::new(&board, &p);
+        if live {
+            r.set_tap(Some(tap));
+        }
         r.negotiate(&mut cb);
         if p.optimize_passes > 0 && !stop.load(Ordering::SeqCst) {
             r.optimize(&mut cb);
         }
+        r.set_tap(None);
         let (tracks, vias) = r.emit();
         board.tracks = tracks;
         board.vias = vias;
@@ -671,10 +708,16 @@ fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(),
         let p = route_params(&board, &j);
         r.set_optimize(p.optimize_passes.max(1), p.opt_dir_penalty, p.opt_via_cost);
         let t0 = Instant::now();
+        let (tap, flush) = live_tap(&app);
+        if j.get("live").and_then(|v| v.as_bool()).unwrap_or(false) {
+            r.set_tap(Some(tap));
+        }
         r.optimize(&mut |r, st| {
+            flush();
             let _ = app.emit("progress", scene::route_event(r, st).write());
             !stop.load(Ordering::SeqCst)
         });
+        r.set_tap(None);
         let (tracks, vias) = r.emit();
         board.tracks = tracks;
         board.vias = vias;

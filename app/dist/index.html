@@ -118,6 +118,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   </div></section>
 
   <section><h2><i>4</i>Check and lock</h2><div>
+    <div class="hint">The view: drag turns it, the wheel zooms. To move it sideways drag with the <b>right button</b>, with <b>both buttons</b> or with <b>Shift</b> held; the <b>arrow keys</b>, a sideways swipe on a trackpad and <b>Shift</b> with the wheel do it too.</div>
     <div class="hint">Click a part to pick it, <b>Shift</b>-click to pick several. Drag what is picked to move it, <b>R</b> turns it, <b>L</b> or a <b>double-click</b> locks and unlocks. Locked parts wear a brass frame and stay put when you place again. The same works in the Placement panel of the 2D view.</div>
     <label class="check"><input id="m_sound" type="checkbox" checked><span title="A click when a part is dropped, a bright note when its tracks are back, a low one when something is refused or left open.">sounds</span></label>
     <label class="check"><input id="m_reroute" type="checkbox" checked><span title="On a routed board a part you move takes its tracks along: they are taken up and its nets routed again, around everything that stays. Refused when the part would lie on another part or too near other copper. Several parts moved at once still need routing again.">a moved part takes its tracks along</span></label>
@@ -134,6 +135,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Patience <input id="r_patience" type="number" step="1" min="1" value="6"></label>
     <label title="Parts with pads closer together than this get a via next to every pin before routing, set so that no via stands in the way of the pin beside it. 0 turns it off.">Escape vias, pitch up to <input id="r_fanout" type="number" step="0.05" min="0" value="0.8"> mm</label>
     <label class="check"><input id="r_planes" type="checkbox" checked><span>plane nets only get vias</span></label>
+    <label class="check"><input id="r_live" type="checkbox" checked><span title="Every net is drawn the moment it is laid, taken up or laid anew, at the speed the router works. Unticked, the picture changes once a round.">show every track as it is laid</span></label>
     <div class="row"><button id="route" class="go" disabled>Route</button></div>
   </div></section>
 
