@@ -460,7 +460,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
             job.n,
             n("unconnected_links"),
             n("clearance") + n("edge") + n("keepout"),
-            if job.place.is_some() { format!(" {:>2} overlaps,", n("courtyard")) } else { String::new() },
+            if job.place.is_some() { format!(" {:>2} overlaps,", n("courtyard") - n("courtyard_fixed")) } else { String::new() },
             n("track_mm"),
             n("vias"),
             n("seconds"),
@@ -521,7 +521,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
     // What is left for a person to settle. Overlapping courtyards count only when we place: on a
     // board placed by hand they are the designer's choice.
-    let left = |m: &Json| metric(m, "unconnected_links") + if pp.is_some() { metric(m, "courtyard") } else { 0.0 };
+    let left = |m: &Json| metric(m, "unconnected_links") + if pp.is_some() { metric(m, "courtyard") - metric(m, "courtyard_fixed") } else { 0.0 };
     let finished = |m: &Json| m.get("error").is_none() && left(m) + metric(m, "clearance") + metric(m, "edge") + metric(m, "keepout") == 0.0;
     for generation in 1..=generations {
         let (boards, jobs) = if generation == 1 {
