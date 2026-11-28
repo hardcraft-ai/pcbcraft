@@ -88,8 +88,10 @@ function roundedRect(hx, hy, r) {
   return s;
 }
 
-// How much of a part that holds other parts is left to see.
+// How much of a part that holds other parts is left to see, and how many parts it must hold: a
+// chip with a capacitor or two inside its outline stays a chip.
 const GLASS = 0.16;
+const HOLDS = 4;
 
 // What a part probably is, from its reference: colour, finish and height of the body.
 function bodyLook(part, w, d) {
@@ -381,7 +383,7 @@ export class BoardView {
         const bgeo = lookB.round ? new THREE.CylinderGeometry(Math.min(bw, bd) / 2, Math.min(bw, bd) / 2, lookB.h, 28) : new THREE.BoxGeometry(bw, lookB.h, bd);
         // A part with other parts inside its outline (a shield can, a module, a socket) is glass:
         // what stands under it is the thing to see.
-        const glass = real && part.holds > 0;
+        const glass = real && part.holds >= HOLDS;
         const bm = new THREE.MeshStandardMaterial({
           color: lookB.color,
           roughness: glass ? 0.15 : lookB.rough,
@@ -408,7 +410,7 @@ export class BoardView {
       const label = this.makeLabel(part, bx0, by0, bx1, by1);
       if (label) {
         // The name of a glass part is written faintly, so that the names under it can be read.
-        if (part.holds > 0) label.material.opacity = 0.45;
+        if (part.holds >= HOLDS) label.material.opacity = 0.45;
         // A holder at the part's middle carries the text and the pin 1 dot; the dot does not turn with the text.
         const holder = new THREE.Group();
         holder.position.set((bx0 + bx1) / 2, yFace + (lookB ? lookB.h + 0.09 : 0.12), (by0 + by1) / 2);
@@ -548,7 +550,7 @@ export class BoardView {
         o.receiveShadow = true;
       }
     });
-    if (item.part.holds > 0) {
+    if (item.part.holds >= HOLDS) {
       // A library model of a part that holds others turns to glass like its box would.
       seat.traverse((o) => {
         if (!o.isMesh) return;
