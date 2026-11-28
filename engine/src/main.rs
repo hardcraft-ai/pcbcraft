@@ -14,9 +14,11 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
-  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N]
+  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD]
                                            board file from a KiCad schematic: every footprint and net,
                                            ready for placing (needs KiCad installed)
+  pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
+                                           net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT]         change the number of copper layers (2, 4, 6 …) and write the
                                            maker's layer build-up into the board; route again afterwards
   pcbcraft info   BOARD                    what is on the board
@@ -135,6 +137,7 @@ fn main() -> ExitCode {
         "fab" => fab_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
+        "like" => like_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
@@ -618,6 +621,10 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     println!("wrote {}", out.display());
+    if let Some(old) = a.get("like") {
+        adopt(&out, Path::new(old), &out)?;
+    }
+    let (b, _) = kicad::load(&out)?;
     print_info(&b);
     print_maker(&b, &a)?;
     Ok(rep.missing.is_empty() && rep.unassigned.is_empty())
@@ -699,6 +706,55 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     println!("wrote {} (route it again)", out.display());
     if !a.has("o") {
         save_point(&out, "layers", &format!("{n} layers"), Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// Take over what an earlier board shares with this one, and report what came along.
+fn adopt(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
+    let (mut b, mut doc) = kicad::load(board)?;
+    let old_txt = std::fs::read_to_string(old).map_err(|e| format!("{}: {e}", old.display()))?;
+    let rep = pcbcraft::template::apply(&mut doc, &pcbcraft::sexpr::Sx::parse(&old_txt)?)?;
+    b.tracks.clear();
+    b.vias.clear();
+    kicad::save(&b, &doc, out, &kicad::SaveOptions::default())?;
+    let rules = pcbcraft::template::adopt_rules(&out.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+    println!(
+        "like       {}: outline {} pieces, {} copper layers{}, {} fixed parts, {} zones{}",
+        old.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        rep.outline,
+        rep.copper_layers,
+        if rep.stackup { " with build-up" } else { "" },
+        rep.fixtures.len(),
+        rep.zones.len(),
+        if rules { ", design rules and net classes" } else { "" }
+    );
+    if !rep.fixtures.is_empty() {
+        println!("  fixed      {}", rep.fixtures.join(" "));
+    }
+    if !rep.zones.is_empty() {
+        println!("  zones      {}", rep.zones.join(" "));
+    }
+    if !rep.zones_skipped.is_empty() {
+        println!("  no such net here, zone left behind: {}", rep.zones_skipped.join(" "));
+    }
+    for n in &rep.notes {
+        println!("  note       {n}");
+    }
+    Ok(())
+}
+
+fn like_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let old = a.pos.get(1).map(PathBuf::from).ok_or("the earlier board to take after is missing")?;
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    adopt(&path, &old, &out)?;
+    let (nb, _) = kicad::load(&out)?;
+    print_info(&nb);
+    println!("wrote {} (place and route it again)", out.display());
+    if !a.has("o") {
+        save_point(&out, "like", &old.to_string_lossy(), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }

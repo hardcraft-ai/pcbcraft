@@ -165,6 +165,35 @@ fn board_from_schematic(path: String, layers: usize) -> Result<String, String> {
     .write())
 }
 
+/// Take the size, layers, build-up, rules, fixed parts and zones from an earlier board.
+#[tauri::command]
+fn take_after(path: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let old = PathBuf::from(&path);
+        let txt = std::fs::read_to_string(&old).map_err(|e| format!("{path}: {e}"))?;
+        let rep = pcbcraft::template::apply(&mut s.doc, &pcbcraft::sexpr::Sx::parse(&txt)?)?;
+        pcbcraft::template::adopt_rules(&s.path.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+        s.board.tracks.clear();
+        s.board.vias.clear();
+        s.router = None;
+        let note = format!(
+            "after {}: outline {} pieces, {} layers, {} fixed parts, {} zones",
+            old.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            rep.outline,
+            rep.copper_layers,
+            rep.fixtures.len(),
+            rep.zones.len()
+        );
+        commit(s, "like", &note, Json::Null, Vec::new())?;
+        let mut j = view(s);
+        j.set("note", note.into());
+        Ok(j.write())
+    })
+}
+
 /// Where KiCad keeps the 3D models of its libraries.
 fn model_dir() -> Option<PathBuf> {
     let mut tries: Vec<PathBuf> = Vec::new();
@@ -540,6 +569,7 @@ pub fn run() {
             board_from_schematic,
             make_fab,
             set_layers,
+            take_after,
             read_model,
             board_view,
             propose_size,

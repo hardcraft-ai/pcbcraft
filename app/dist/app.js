@@ -108,6 +108,7 @@ function setBusy(b) {
   $('save').disabled = b || !board?.dirty;
   $('lock').disabled = b || view.selected < 0;
   $('b_layers_set').disabled = b || !has || backend.demo;
+  $('b_like').disabled = b || !has || backend.demo;
 }
 
 const fmt = (v, d = 0) => (v === undefined || v === null ? '–' : Number(v).toFixed(d));
@@ -449,6 +450,19 @@ $('fab').addEventListener('click', async () => {
       .map((w) => `<li>${w}</li>`)
       .join('');
     status(`Manufacturing files written to <b>${r.dir}</b>: ${r.bom_lines} lines in the bill of materials, ${r.placed} parts in the placement list.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('b_like').addEventListener('click', async () => {
+  if (!board || busy) return;
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board', extensions: ['kicad_pcb'] }] });
+  if (!path) return;
+  try {
+    const data = JSON.parse(await backend.call('take_after', { path }));
+    $('r_layers').dataset.n = '';
+    show(data);
+    status(`Taken ${data.note}. Place and route again.`);
   } catch (e) {
     status(String(e), true);
   }

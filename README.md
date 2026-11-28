@@ -15,6 +15,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 |---|---|---|
 | 1. Schematic | you, in KiCad | Symbols, footprints, net classes. |
 | 2. Board from the schematic | `pcbcraft new` | A board file with every footprint and net, no board editor needed. |
+| 3. Pattern | `pcbcraft like` | Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board. |
 | 3. Layers | `pcbcraft layers` | The number of copper layers, with the manufacturer's layer build-up written into the board. |
 | 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style, small parts in rows; board size proposed, you confirm it. |
 | 4. Check and lock | you | Move what matters (connectors, mounting holes), lock it. |
