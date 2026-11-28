@@ -117,6 +117,7 @@ function sound(kind) {
       osc.stop(t + start + length + 0.02);
     };
     if (kind === 'click') note(1800, 900, 0, 0.035, 0.12, 'square');
+    else if (kind === 'tick') note(2600, 2600, 0, 0.014, 0.05);
     else if (kind === 'bling') {
       note(1175, 1175, 0, 0.22, 0.14);
       note(1760, 1760, 0.09, 0.42, 0.14);
@@ -555,6 +556,9 @@ async function edited(i) {
 }
 
 view.onSelect = select;
+// A soft tick when a part in hand falls into line with a neighbour.
+view.onSnap = () => sound('tick');
+flat.onSnap = () => sound('tick');
 // The placement panel of the 2D view picks, locks and moves the same parts as the 3D view.
 flat.onPick = (i, add) => view.select(i, add);
 flat.onLock = (i) => view.onLock(i);

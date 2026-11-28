@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
-import { pullOf, pullLines, pullHeat } from './pull.js';
+import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 
@@ -156,6 +156,7 @@ export class BoardView {
     this.showLabels = true;
     this.onSelect = () => {};
     this.onMove = () => {};
+    this.onSnap = () => {};
     this.editable = true;
     this.ray = new THREE.Raycaster();
     this.drag = null;
@@ -852,12 +853,21 @@ export class BoardView {
     const dx = Math.round((at.x - this.drag.x) / step) * step;
     const dz = Math.round((at.z - this.drag.z) / step) * step;
     for (const m of this.drag.moving) {
-      const it = this.parts[m.k];
-      it.group.position.set(m.x + dx, 0, m.z + dz);
-      it.part.x = m.x + dx;
-      it.part.y = m.z + dz;
+      this.parts[m.k].part.x = m.x + dx;
+      this.parts[m.k].part.y = m.z + dz;
     }
-    this.drag.moved = this.drag.moved || dx !== 0 || dz !== 0;
+    // Close to a neighbour's line the part falls into it. Shift moves in fine steps, freely.
+    const was = this.pull?.snap?.on || 0;
+    const snap = snapTo(this.pull?.guides || [], this.data, this.drag.moving.map((m) => m.k), 16, e.shiftKey ? 0 : 0.7);
+    for (const m of this.drag.moving) {
+      const it = this.parts[m.k];
+      it.part.x += snap.dx;
+      it.part.y += snap.dy;
+      it.group.position.set(it.part.x, 0, it.part.y);
+    }
+    if (this.pull) this.pull.snap = snap;
+    if (snap.on & ~was) this.onSnap();
+    this.drag.moved = this.drag.moved || dx !== 0 || dz !== 0 || snap.dx !== 0 || snap.dy !== 0;
     this.drawPull();
   }
 
@@ -886,8 +896,15 @@ export class BoardView {
     const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf4f7ff, transparent: true, opacity: 0.95, depthTest: false }));
     lines.renderOrder = 4;
     group.add(lines);
+    // The lines of the neighbours the part could fall into: grey, and bright where it sits on one.
+    const dim = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x98a2b4, transparent: true, opacity: 0.6, depthTest: false }));
+    const lit = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xeef2fa, transparent: true, opacity: 1, depthTest: false }));
+    dim.renderOrder = 4;
+    lit.renderOrder = 5;
+    group.add(dim, lit);
     this.root.add(group);
-    this.pull = { pull, group, lines, y: y + 0.6 };
+    const guides = guidesOf(this.data, moving);
+    this.pull = { pull, group, lines, dim, lit, guides, snap: snapTo(guides, this.data, moving), y: y + 0.6 };
     this.drawPull();
   }
 
@@ -895,9 +912,16 @@ export class BoardView {
     if (!this.pull) return;
     const pts = [];
     for (const l of pullLines(this.pull.pull, this.data)) pts.push(l[0], this.pull.y, l[1], l[2], this.pull.y, l[3]);
-    this.pull.lines.geometry.dispose();
-    this.pull.lines.geometry = new THREE.BufferGeometry();
-    this.pull.lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const set = (mesh, list) => {
+      mesh.geometry.dispose();
+      mesh.geometry = new THREE.BufferGeometry();
+      mesh.geometry.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
+    };
+    set(this.pull.lines, pts);
+    const [dim, lit] = [[], []];
+    for (const l of this.pull.snap?.lines || []) (l[4] ? lit : dim).push(l[0], this.pull.y, l[1], l[2], this.pull.y, l[3]);
+    set(this.pull.dim, dim);
+    set(this.pull.lit, lit);
   }
 
   endPull() {
