@@ -8,8 +8,8 @@ you can go back, compare and try again with other settings.
 
 Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
 
-> **Status:** in development, usable. It places and routes real boards of two, four and six layers, and the results
-> pass KiCad's design rule check. See [what is not there yet](#not-there-yet).
+> **Status:** in development, usable. It places and routes real boards of two, four and six layers, and the copper it
+> lays passes KiCad's design rule check. See [what is not there yet](#not-there-yet).
 >
 > **With your own AI assistant.** This is one working implementation and a frame to build on. For a demanding
 > project, give your AI assistant this repository to read: it can take you through the work, fit the tool to your
