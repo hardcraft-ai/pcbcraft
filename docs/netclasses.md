@@ -168,7 +168,7 @@ The decision goes into the same file as the net classes:
 
 `--apply` writes the classes onto the footprints of the board, as KiCad's own component classes, and each wish
 into the `.kicad_dru` as a `courtyard_clearance` rule of severity `warning`. The board file is written only when a
-part's classes change; like every write of a board it drops the zone fills, which KiCad fills again. From there:
+part's classes change; the zone fills stay, since no copper moves. From there:
 
 - `pcbcraft place` pays for every millimetre missing between two parts that wish apart, as for that much wiring
   (`--shy`, default 1; 0 leaves the wishes out). Overlaps and the board's edge still come first. A board without
