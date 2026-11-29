@@ -6,6 +6,11 @@
 //! back to a point brings its board file back and records that as a new point, so history only
 //! grows. Only the board, the log and the settings are committed; other files in the repository
 //! are left alone.
+//!
+//! All of this happens only inside the workspace (see `workspace`): a board anywhere else is not
+//! PCBCraft's to keep history of. Branches of the repository hold different takes on one board:
+//! another layout, another outline. Leaving a branch commits everything as it stands, so nothing
+//! is lost by looking at another.
 
 use crate::board::Board;
 use crate::drc;
@@ -94,18 +99,34 @@ impl Project {
         self.git(&["rev-parse", "--is-inside-work-tree"]).map(|s| s == "true").unwrap_or(false)
     }
 
-    /// Make the directory a git repository when it is not inside one yet.
+    /// Make the directory a git repository when it is not inside one yet. Refused outside the
+    /// workspace: there PCBCraft neither starts a repository nor commits to one it finds.
     pub fn ensure_repo(&self) -> Result<(), String> {
+        crate::workspace::guard(&self.dir)?;
         if self.is_repo() {
             return Ok(());
         }
         self.git(&["init", "-q", "-b", "main"])?;
         let ignore = self.dir.join(".gitignore");
         if !ignore.exists() {
-            let _ = std::fs::write(&ignore, "*-backups/\n*.kicad_prl\nfp-info-cache\n*.lck\n~*\n/fab/\n.DS_Store\n");
+            let _ = std::fs::write(&ignore, crate::workspace::IGNORE);
             self.git(&["add", ".gitignore"])?;
         }
         Ok(())
+    }
+
+    /// The number of the next restore point: one more than any the repository has seen, on
+    /// whichever branch, so that a number names one point for good.
+    fn next_id(&self, points: &[Point]) -> usize {
+        let logged = points.iter().map(|p| p.id).max().unwrap_or(0);
+        let committed = self
+            .git(&["log", "--all", "--format=%b", "--grep", "^PCBCraft-Point: "])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("PCBCraft-Point: ").and_then(|n| n.trim().parse::<usize>().ok()))
+            .max()
+            .unwrap_or(0);
+        logged.max(committed) + 1
     }
 
     fn log_path(&self) -> PathBuf {
@@ -121,7 +142,7 @@ impl Project {
     pub fn save_point(&self, stage: &str, note: &str, params: Json, metrics: Json) -> Result<Point, String> {
         self.ensure_repo()?;
         let mut points = self.points();
-        let id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let id = self.next_id(&points);
         let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
         points.push(point.clone());
         let log: String = points.iter().map(|p| p.to_json().write() + "\n").collect();
@@ -179,7 +200,7 @@ impl Project {
     pub fn save_draft(&self, stage: &str, note: &str, params: Json, metrics: Json, board_text: &str) -> Result<Point, String> {
         self.ensure_repo()?;
         let mut points = self.points();
-        let id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let id = self.next_id(&points);
         let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
         let blob = String::from_utf8_lossy(&self.git_raw(&["hash-object", "-w", "--stdin"], Some(board_text.as_bytes()))?).trim().to_string();
         let tree = String::from_utf8_lossy(&self.git_raw(&["mktree"], Some(format!("100644 blob {blob}\t{DRAFT_FILE}\n").as_bytes()))?).trim().to_string();
@@ -232,6 +253,113 @@ impl Project {
         std::fs::write(&self.board_file, text).map_err(|e| format!("{}: {e}", self.board_file.display()))?;
         self.save_point("restore", &format!("back to #{id} {}", old.stage), old.params.clone(), old.metrics.clone())
     }
+
+    /// The branch the project is on.
+    pub fn branch(&self) -> Result<String, String> {
+        self.git(&["symbolic-ref", "--short", "HEAD"])
+    }
+
+    /// Every branch of the project, the one in use first, with the last restore point each holds.
+    pub fn branches(&self) -> Result<Vec<Branch>, String> {
+        let current = self.branch()?;
+        let prefix = self.git(&["rev-parse", "--show-prefix"]).unwrap_or_default();
+        let mut out = Vec::new();
+        for line in self.git(&["for-each-ref", "--format=%(refname:short)\t%(committerdate:iso-strict)", "refs/heads/"])?.lines() {
+            let (name, time) = line.split_once('\t').unwrap_or((line, ""));
+            // The branch in use shows its log as it is on disk, results not yet committed and all.
+            let log = if name == current { std::fs::read_to_string(self.log_path()).unwrap_or_default() } else { self.git(&["show", &format!("{name}:{prefix}{LOG_FILE}")]).unwrap_or_default() };
+            let points: Vec<Point> = log.lines().filter_map(|l| Json::parse(l).ok()).filter_map(|j| Point::from_json(&j)).collect();
+            out.push(Branch { name: name.to_string(), current: name == current, time: time.to_string(), points: points.len(), last: points.last().cloned() });
+        }
+        // A repository without a commit has its branch in name only.
+        if !out.iter().any(|b| b.current) {
+            out.push(Branch { name: current, current: true, time: String::new(), points: self.points().len(), last: self.points().last().cloned() });
+        }
+        out.sort_by(|a, b| b.current.cmp(&a.current).then(a.name.cmp(&b.name)));
+        Ok(out)
+    }
+
+    fn top(&self) -> Result<PathBuf, String> {
+        self.git(&["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+    }
+
+    /// Commit everything in the project as it stands, when anything differs from the last commit.
+    fn keep_all(&self, subject: &str) -> Result<bool, String> {
+        let top = self.top()?;
+        let top = top.to_string_lossy().to_string();
+        let born = self.git(&["rev-parse", "-q", "--verify", "HEAD"]).is_ok();
+        if born && self.git(&["-C", &top, "status", "--porcelain"])?.is_empty() {
+            return Ok(false);
+        }
+        self.git(&["-C", &top, "add", "-A"])?;
+        self.git(&["-C", &top, "commit", "-q", "--allow-empty", "-m", subject])?;
+        Ok(true)
+    }
+
+    /// Start a branch from where the project stands and go on working on it. What is on disk
+    /// comes along as it is; the branch left behind keeps its last commit.
+    pub fn branch_new(&self, name: &str) -> Result<(), String> {
+        self.ensure_repo()?;
+        if name.starts_with('-') || self.git(&["check-ref-format", "--branch", name]).is_err() {
+            return Err(format!("'{name}' is no name for a branch: letters, digits, - and / without spaces"));
+        }
+        if self.git(&["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")]).is_ok() {
+            return Err(format!("there is a branch {name} already"));
+        }
+        // The branch being left needs a commit to its name, or it would not exist.
+        if self.git(&["rev-parse", "-q", "--verify", "HEAD"]).is_err() {
+            self.keep_all("pcbcraft: the project as it stood")?;
+        }
+        self.git(&["switch", "-q", "-c", name]).map(|_| ())
+    }
+
+    /// Go over to another branch. Everything on disk is committed to the branch being left
+    /// first, so coming back finds it as it was. Returns whether such a commit was made.
+    pub fn branch_switch(&self, name: &str) -> Result<bool, String> {
+        self.ensure_repo()?;
+        let now = self.branch()?;
+        if now == name {
+            return Ok(false);
+        }
+        if self.git(&["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")]).is_err() {
+            return Err(format!("no branch {name}"));
+        }
+        let kept = self.keep_all(&format!("pcbcraft: {now} as it stood when {name} was taken up"))?;
+        self.git(&["switch", "-q", name])?;
+        Ok(kept)
+    }
+
+    /// Remove a branch that is not in use. Its restore points go with it.
+    pub fn branch_delete(&self, name: &str) -> Result<(), String> {
+        self.ensure_repo()?;
+        if self.branch()? == name {
+            return Err(format!("{name} is the branch in use: go over to another first"));
+        }
+        self.git(&["branch", "-q", "-D", "--", name]).map(|_| ())
+    }
+}
+
+/// One branch of a project: a take on the board with a history of its own.
+#[derive(Clone, Debug)]
+pub struct Branch {
+    pub name: String,
+    pub current: bool,
+    /// When it was last committed to.
+    pub time: String,
+    pub points: usize,
+    pub last: Option<Point>,
+}
+
+impl Branch {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("name", self.name.as_str().into()),
+            ("current", self.current.into()),
+            ("time", self.time.as_str().into()),
+            ("points", self.points.into()),
+            ("last", self.last.as_ref().map(|p| p.to_json()).unwrap_or(Json::Null)),
+        ])
+    }
 }
 
 /// The numbers a result is judged by.
@@ -265,7 +393,12 @@ pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
 
 /// UTC time as `2026-11-28T14:05:09Z`.
 pub fn now_iso() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    iso(std::time::SystemTime::now())
+}
+
+/// A moment as UTC time, `2026-11-28T14:05:09Z`.
+pub fn iso(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Civil date from the day count (proleptic Gregorian calendar).
     let z = days + 719_468;
