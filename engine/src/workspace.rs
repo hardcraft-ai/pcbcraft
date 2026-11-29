@@ -5,7 +5,9 @@
 //! PCBCraft changes files inside the workspace and nowhere else. A KiCad project from anywhere
 //! else is taken in first: its files are copied, sorted into `kicad/`, `doc/` and `fab-old/`, and
 //! committed as the first commit of a new repository, together with a record of where every file
-//! came from and when. The folder it was taken from is read and never written to.
+//! came from and when. The folder it was taken from is read and never written to. A board drawn in
+//! Eagle is taken in the same way, its files under `eagle/`, and converted to KiCad by KiCad as a
+//! second commit.
 
 use crate::json::Json;
 use crate::project;
@@ -215,11 +217,13 @@ pub struct AdoptParams {
     pub dry: bool,
     /// Take also what the repository the folder is in ignores.
     pub ignored: bool,
+    /// After converting an Eagle board, place the parts' names anew so that they can be read.
+    pub tidy: bool,
 }
 
 impl Default for AdoptParams {
     fn default() -> Self {
-        AdoptParams { name: None, max_bytes: 50 * 1024 * 1024, dry: false, ignored: false }
+        AdoptParams { name: None, max_bytes: 50 * 1024 * 1024, dry: false, ignored: false, tidy: true }
     }
 }
 
@@ -251,6 +255,14 @@ pub struct AdoptReport {
     pub netlist: String,
     pub remote: Option<String>,
     pub written: bool,
+    /// The project was drawn in Eagle: its files are under `eagle/`, the board under `kicad/` is
+    /// KiCad's conversion of it.
+    pub eagle: bool,
+    pub converted: Option<crate::eagle::Conversion>,
+    /// Names placed anew after a conversion: (readable before, shown before, readable now, shown now).
+    pub names: Option<(usize, usize, usize, usize)>,
+    /// Why the names were left as the conversion gave them, when placing them anew failed.
+    pub names_note: Option<String>,
 }
 
 impl AdoptReport {
@@ -285,6 +297,26 @@ impl AdoptReport {
             ("netlist", self.netlist.as_str().into()),
             ("remote", self.remote.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("written", self.written.into()),
+            ("eagle", self.eagle.into()),
+            ("names", self.names.map(|(a, b, c, d)| Json::Arr(vec![a.into(), b.into(), c.into(), d.into()])).unwrap_or(Json::Null)),
+            (
+                "converted",
+                self.converted
+                    .as_ref()
+                    .map(|c| {
+                        Json::obj(vec![
+                            ("with", c.tool.as_str().into()),
+                            ("parts", c.kicad.parts.into()),
+                            ("nets", c.kicad.nets.into()),
+                            ("eagle_parts", c.eagle.parts.into()),
+                            ("eagle_nets", c.eagle.nets.into()),
+                            ("tracks", c.tracks.into()),
+                            ("zones", c.zones.into()),
+                            ("stray", c.stray.into()),
+                        ])
+                    })
+                    .unwrap_or(Json::Null),
+            ),
         ])
     }
 }
@@ -311,6 +343,10 @@ fn skipped_file(name: &str) -> Option<&'static str> {
     if name == project::LOG_FILE {
         return Some("restore points of the old folder: their commits stay with it");
     }
+    // Eagle keeps the last saves as name.b#1, name.s#1, name.l#1 and so on.
+    if ext_of(name).split_once('#').is_some_and(|(kind, n)| matches!(kind, "b" | "s" | "l") && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return Some("backup copy");
+    }
     if name.starts_with("_autosave-") || lower.ends_with(".bak") || lower.ends_with("-bak") || (name.starts_with('#') && name.ends_with('#')) {
         return Some("backup copy");
     }
@@ -328,6 +364,17 @@ fn kicad_kind(name: &str) -> bool {
             ext_of(name).as_str(),
             "kicad_pro" | "kicad_sch" | "kicad_pcb" | "kicad_sym" | "kicad_mod" | "kicad_wks" | "kicad_dru" | "kicad_jobset" | "kicad_dbl" | "pro" | "sch" | "lib" | "dcm" | "net"
         )
+}
+
+/// Files Eagle reads as part of a design.
+fn eagle_kind(name: &str) -> bool {
+    matches!(ext_of(name).as_str(), "brd" | "sch" | "lbr" | "dru" | "cam" | "ulp" | "scr" | "epf")
+}
+
+/// Does a file carry the name of a board: `name.ext`, `name-top.pdf`, `name rev2.zip`?
+fn named_after(file: &str, board: &str) -> bool {
+    let (file, board) = (file.to_lowercase(), board.to_lowercase());
+    file.strip_prefix(&board).is_some_and(|rest| rest.starts_with(['.', '-', '_', ' ', '(']))
 }
 
 fn document(name: &str) -> bool {
@@ -411,13 +458,18 @@ struct Found {
     modified: SystemTime,
 }
 
-fn walk(dir: &Path, top: &Path, project_dir: &Path, max: u64, files: &mut Vec<Found>, left: &mut Vec<(String, String)>) {
+fn walk(dir: &Path, top: &Path, project_dir: &Path, only: Option<&str>, max: u64, files: &mut Vec<Found>, left: &mut Vec<(String, String)>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
     entries.sort();
+    let mut others = 0;
     for p in entries {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let rel = p.strip_prefix(top).unwrap_or(&p).to_path_buf();
         let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if only.is_some_and(|board| !named_after(&name, board)) {
+            others += 1;
+            continue;
+        }
         if meta.file_type().is_symlink() {
             left.push((slashed(&rel), "a link: what it points to is not followed".into()));
         } else if meta.is_dir() {
@@ -426,7 +478,7 @@ fn walk(dir: &Path, top: &Path, project_dir: &Path, max: u64, files: &mut Vec<Fo
             } else if p != project_dir && !project_dir.starts_with(&p) && !project_files(&p, 0).is_empty() {
                 left.push((slashed(&rel) + "/", "another KiCad project: take it in on its own".into()));
             } else {
-                walk(&p, top, project_dir, max, files, left);
+                walk(&p, top, project_dir, None, max, files, left);
             }
         } else if let Some(why) = skipped_file(&name) {
             left.push((slashed(&rel), why.into()));
@@ -435,6 +487,9 @@ fn walk(dir: &Path, top: &Path, project_dir: &Path, max: u64, files: &mut Vec<Fo
         } else {
             files.push(Found { rel, abs: p, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) });
         }
+    }
+    if others > 0 {
+        left.push((format!("{others} other files and folders"), "the folder holds several boards: only what is named after this one is taken".into()));
     }
 }
 
@@ -474,7 +529,8 @@ fn references(project_dir: &Path, files: &[Found]) -> (Vec<PathBuf>, Vec<String>
 }
 
 /// Where a file goes in the project.
-fn place_of(f: &Found, project_dir: &Path, referenced: &[PathBuf], at_top: bool) -> Result<(&'static str, PathBuf), String> {
+fn place_of(f: &Found, project_dir: &Path, referenced: &[PathBuf], at_top: bool, eagle: bool) -> Result<(&'static str, PathBuf), String> {
+    let home = if eagle { "eagle" } else { "kicad" };
     let name = f.abs.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let in_project = f.abs.strip_prefix(project_dir).ok().map(|p| p.to_path_buf());
     if at_top && top_file(&name) {
@@ -492,14 +548,14 @@ fn place_of(f: &Found, project_dir: &Path, referenced: &[PathBuf], at_top: bool)
     };
     // In the project's folder only what surely nothing reads by its place is moved: papers,
     // pictures and old output. Everything else keeps its place beside the project file.
-    if kicad_kind(&name) || referenced.iter().any(|r| f.abs.starts_with(r)) {
-        Ok(("kicad", inside))
+    if kicad_kind(&name) || (eagle && eagle_kind(&name)) || referenced.iter().any(|r| f.abs.starts_with(r)) {
+        Ok((home, inside))
     } else if old_output(&name) {
         Ok(("fab-old", rel))
     } else if document(&name) {
         Ok(("doc", rel))
     } else {
-        Ok(("kicad", inside))
+        Ok((home, inside))
     }
 }
 
@@ -522,13 +578,59 @@ fn under(top: &str, rel: &Path, whole: bool) -> String {
     }
 }
 
-/// The KiCad project to take, from a folder or one of the project's files:
-/// (folder taken from, the project's own folder, the project's name).
-fn pick(source: &Path) -> Result<(PathBuf, PathBuf, String), String> {
+/// What is to be taken in.
+struct Pick {
+    /// The folder taken from.
+    from: PathBuf,
+    /// The project's own folder, in it or the same.
+    project_dir: PathBuf,
+    name: String,
+    /// The file that stands for the project, under the folder taken from.
+    project: String,
+    /// An Eagle board instead of a KiCad project.
+    eagle: bool,
+    /// The folder holds other boards too: only the files named after this one belong to it.
+    named_only: bool,
+}
+
+/// The Eagle boards lying directly in a folder.
+fn eagle_boards(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| ext_of(&p.to_string_lossy()) == "brd" && p.is_file() && crate::eagle::is_eagle(p)).collect()).unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// The project to take, from a folder or one of the project's files: a KiCad project, or a board
+/// drawn in Eagle.
+fn pick(source: &Path) -> Result<Pick, String> {
     let src = std::fs::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let kicad = |from: PathBuf, project_dir: PathBuf, name: String| {
+        let project = slashed(project_dir.join(format!("{name}.kicad_pro")).strip_prefix(&from).unwrap_or(Path::new("")));
+        Pick { from, project_dir, name, project, eagle: false, named_only: false }
+    };
+    let eagle = |board: &Path| {
+        let dir = board.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let name = stem(board);
+        Pick { from: dir.clone(), named_only: eagle_boards(&dir).len() > 1, project_dir: dir, project: format!("{name}.brd"), name, eagle: true }
+    };
     if src.is_file() {
         let dir = src.parent().ok_or("no folder")?.to_path_buf();
+        if matches!(ext_of(&src.to_string_lossy()).as_str(), "brd" | "sch") && crate::eagle::is_eagle(&src) {
+            let board = src.with_extension("brd");
+            if !board.is_file() || !crate::eagle::is_eagle(&board) {
+                return Err(format!("{} is an Eagle schematic without its board. KiCad converts Eagle boards from the command line but not schematics alone: import it in KiCad (File, Import, Non-KiCad Project) and take the result in", source.display()));
+            }
+            return Ok(eagle(&board));
+        }
+        if crate::eagle::is_old_eagle(&src) {
+            return Err(format!("{} is an Eagle file from before version 6, in a form KiCad does not read. Open it in Eagle 6 or later and save it, then take it in", source.display()));
+        }
+        // A .brd that is neither: an old KiCad board says so in its first line, anything else is
+        // no board anyone here can read.
+        if ext_of(&src.to_string_lossy()) == "brd" && !std::fs::read(&src).is_ok_and(|b| b.starts_with(b"PCBNEW")) {
+            return Err(format!("{} is not a board that can be read: neither an Eagle board (version 6 or later) nor a KiCad one. The file may be empty or damaged", source.display()));
+        }
         let here = project_files(&dir, 0);
         // A sheet of a larger schematic names its project by the project file beside it.
         let name = match here.iter().find(|p| stem(p) == stem(&src)) {
@@ -536,20 +638,27 @@ fn pick(source: &Path) -> Result<(PathBuf, PathBuf, String), String> {
             None if here.len() == 1 => stem(&here[0]),
             None => stem(&src),
         };
-        return Ok((dir.clone(), dir, name));
+        return Ok(kicad(dir.clone(), dir, name));
     }
     let found = project_files(&src, 4);
     match found.len() {
-        1 => Ok((src, found[0].parent().unwrap_or(Path::new(".")).to_path_buf(), stem(&found[0]))),
+        1 => Ok(kicad(src, found[0].parent().unwrap_or(Path::new(".")).to_path_buf(), stem(&found[0]))),
         0 => {
             // An old project without a project file: one board or one schematic names it.
             let loose: Vec<PathBuf> = std::fs::read_dir(&src).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| matches!(ext_of(&p.to_string_lossy()).as_str(), "kicad_pcb" | "kicad_sch")).collect()).unwrap_or_default();
             let mut names: Vec<String> = loose.iter().map(|p| stem(p)).collect();
             names.sort();
             names.dedup();
-            match names.len() {
-                1 => Ok((src.clone(), src, names.remove(0))),
-                _ => Err(format!("no KiCad project found in {}", source.display())),
+            let boards = eagle_boards(&src);
+            match (names.len(), boards.len()) {
+                (1, _) => Ok(kicad(src.clone(), src, names.remove(0))),
+                (0, 1) => Ok(eagle(&boards[0])),
+                (0, n) if n > 1 => Err(format!(
+                    "{} holds several Eagle boards: name the one to take\n{}",
+                    source.display(),
+                    boards.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n")
+                )),
+                _ => Err(format!("no KiCad project and no Eagle board found in {}", source.display())),
             }
         }
         _ => Err(format!(
@@ -562,12 +671,11 @@ fn pick(source: &Path) -> Result<(PathBuf, PathBuf, String), String> {
 
 /// The project that was made from this folder and project earlier, if any.
 pub fn taken_from(source: &Path) -> Option<ProjectInfo> {
-    let (from, project_dir, name) = pick(source).ok()?;
-    let project = slashed(project_dir.join(format!("{name}.kicad_pro")).strip_prefix(&from).ok()?);
+    let pick = pick(source).ok()?;
     projects().into_iter().find(|p| {
         let o = std::fs::read_to_string(p.dir.join(ORIGIN_FILE)).ok().and_then(|t| Json::parse(&t).ok());
         let text = |k: &str| o.as_ref().and_then(|o| o.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        Path::new(&text("from")) == from && text("project") == project
+        Path::new(&text("from")) == pick.from && text("project") == pick.project
     })
 }
 
@@ -619,10 +727,25 @@ fn compare_netlists(files: &[(usize, String)], found: &[Found], project_dir: &Pa
     }
 }
 
+/// Give every part of a board its name on the silkscreen where it can be read, and keep the
+/// result as a restore point. Returns how many names stood clear before and after, of how many.
+fn place_names(board_file: &Path) -> Result<(usize, usize, usize, usize), String> {
+    use crate::{drc, kicad, silk};
+    let (b, mut doc) = kicad::load(board_file)?;
+    let before = silk::report(&b, silk::MIN_HEIGHT);
+    let plan = silk::plan(&b, &silk::SilkParams::default());
+    silk::apply(&b, &mut doc, &plan)?;
+    kicad::save(&b, &doc, board_file, &kicad::SaveOptions::default())?;
+    let (b, _) = kicad::load(board_file)?;
+    let after = silk::report(&b, silk::MIN_HEIGHT);
+    project::Project::of(board_file).save_point("silk", "names placed anew after the conversion from Eagle", Json::Null, project::characterize(&b, &drc::check(&b)))?;
+    Ok((before.clean, before.shown, after.clean, after.shown))
+}
+
 /// Take a KiCad project into the workspace: a copy of its files, sorted, as the first commit of a
 /// repository of its own. Nothing is written to the folder it is taken from.
 pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
-    let (from, project_dir, project_name) = pick(source)?;
+    let Pick { from, project_dir, name: project_name, project: project_rel, eagle, named_only } = pick(source)?;
     if holds(&from) {
         return Err(format!("{} is in the workspace already", source.display()));
     }
@@ -639,7 +762,7 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
 
     let mut found = Vec::new();
     let mut left = Vec::new();
-    walk(&from, &from, &project_dir, p.max_bytes, &mut found, &mut left);
+    walk(&from, &from, &project_dir, named_only.then_some(project_name.as_str()), p.max_bytes, &mut found, &mut left);
     // What the repository the folder is in was told to ignore (build output and the like) is not
     // worth more here than it was there.
     if let Some(list) = git(&from, &["ls-files", "-co", "--exclude-standard", "-z", "--", "."]).ok().filter(|_| !p.ignored) {
@@ -657,7 +780,7 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
     let mut moves: Vec<(usize, String)> = Vec::new();
     for (i, f) in found.iter().enumerate() {
         let at_top = f.rel.components().count() == 1;
-        match place_of(f, &project_dir, &referenced, at_top) {
+        match place_of(f, &project_dir, &referenced, at_top, eagle) {
             Err(why) => left.push((slashed(&f.rel), why)),
             Ok((top, rel)) => {
                 let mut to = under(top, &rel, false);
@@ -687,6 +810,9 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
         (boards.len() == 1).then(|| boards[0].1.clone())
     });
     let schematic_to = to_of(project_dir.join(format!("{project_name}.kicad_sch")));
+    // The board of an Eagle project is the one KiCad makes of it.
+    let eagle_board = to_of(project_dir.join(format!("{project_name}.brd"))).filter(|_| eagle);
+    let (board_to, schematic_to) = if eagle { (Some(format!("kicad/{project_name}.kicad_pcb")), None) } else { (board_to, schematic_to) };
     if board_to.is_none() && schematic_to.is_none() {
         return Err(format!("{} has neither a board nor a schematic named {project_name}", project_dir.display()));
     }
@@ -695,7 +821,6 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
     let remote = settings.remote.as_ref().map(|r| r.replace("{name}", &name));
     let taken = project::now_iso();
     let files: Vec<Taken> = moves.iter().map(|(i, to)| Taken { from: slashed(&found[*i].rel), to: to.clone(), bytes: found[*i].bytes, modified: project::iso(found[*i].modified) }).collect();
-    let project_rel = slashed(project_dir.join(format!("{project_name}.kicad_pro")).strip_prefix(&from).unwrap_or(Path::new("")));
     let mut rep = AdoptReport {
         name: name.clone(),
         dir: dir.clone(),
@@ -709,6 +834,10 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
         netlist: "not checked: nothing was written".into(),
         remote,
         written: false,
+        eagle,
+        converted: None,
+        names: None,
+        names_note: None,
     };
     if p.dry {
         return Ok(rep);
@@ -720,6 +849,7 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
             copy_kept(&found[*i].abs, &dir.join(to), found[*i].modified)?;
         }
         rep.netlist = match &rep.schematic {
+            _ if eagle => "not checked: an Eagle project has no KiCad schematic".into(),
             Some(s) => compare_netlists(&moves, &found, &project_dir, &project_name, s),
             None => "not checked: the project has no schematic".into(),
         };
@@ -737,7 +867,7 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
             ])
         });
         let rel = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.strip_prefix(&dir).ok()).map(|p| Json::from(slashed(p))).unwrap_or(Json::Null);
-        let origin = Json::obj(vec![
+        let mut origin = Json::obj(vec![
             ("taken", taken.as_str().into()),
             ("from", from.to_string_lossy().to_string().into()),
             ("project", rep.project.as_str().into()),
@@ -780,6 +910,59 @@ pub fn adopt(source: &Path, p: &AdoptParams) -> Result<AdoptReport, String> {
             rep.netlist
         );
         git(&dir, &["commit", "-q", "-m", &format!("Take in {project_name} from {}", from.display()), "-m", &body])?;
+
+        // An Eagle board becomes a KiCad board by KiCad's own hand, as a commit of its own: the
+        // first commit stays what the old folder held, byte for byte.
+        if let (Some(from_board), Some(to_board)) = (&eagle_board, &rep.board) {
+            // The message names the file the person knows, not the copy that is about to go.
+            let copy = dir.join(from_board);
+            let c = crate::eagle::convert(&copy, to_board).map_err(|e| e.replace(&*copy.to_string_lossy(), &project_dir.join(format!("{project_name}.brd")).to_string_lossy()))?;
+            origin.set(
+                "converted",
+                Json::obj(vec![
+                    ("from", from_board.as_str().into()),
+                    ("with", c.tool.as_str().into()),
+                    ("parts", c.kicad.parts.into()),
+                    ("nets", c.kicad.nets.into()),
+                    ("eagle_parts", c.eagle.parts.into()),
+                    ("eagle_nets", c.eagle.nets.into()),
+                    ("tracks", c.tracks.into()),
+                    ("zones", c.zones.into()),
+                    ("stray", c.stray.into()),
+                ]),
+            );
+            std::fs::write(dir.join(ORIGIN_FILE), origin.pretty() + "\n").map_err(|e| format!("{ORIGIN_FILE}: {e}"))?;
+            git(&dir, &["add", "-A"])?;
+            let body = format!(
+                "{} read {from_board} and wrote the board and its project file under kicad/.\n{} parts (the Eagle board has {} elements and holes), {} nets (Eagle: {} signals), {} track pieces, {} zones.\n{}The Eagle files stay under eagle/ as they were. The schematic is not converted.",
+                c.tool,
+                c.kicad.parts,
+                c.eagle.parts,
+                c.kicad.nets,
+                c.eagle.nets,
+                c.tracks,
+                c.zones,
+                if c.stray > 0 { format!("{} drawings on Eagle layers that KiCad has no counterpart for are on Eco2.User.\n", c.stray) } else { String::new() }
+            );
+            git(&dir, &["commit", "-q", "-m", &format!("Convert {project_name} from Eagle to KiCad"), "-m", &body])?;
+            rep.converted = Some(c);
+
+            // Eagle boards carry their names where the libraries put them, small and across each
+            // other. They are placed anew as a restore point of its own: the board as KiCad
+            // converted it is the commit before, one step back.
+            if p.tidy {
+                // A converted board may hold shapes nobody drew for this program: whatever goes
+                // wrong here costs the names only, never the take-in.
+                let placed = std::panic::catch_unwind(|| place_names(to_board)).unwrap_or_else(|_| Err("the board holds something the name placer cannot handle".into()));
+                match placed {
+                    Ok(n) => rep.names = Some(n),
+                    Err(e) => {
+                        let _ = git(&dir, &["checkout", "-q", "--", "."]);
+                        rep.names_note = Some(e);
+                    }
+                }
+            }
+        }
         if let Some(url) = &rep.remote {
             git(&dir, &["remote", "add", "origin", url])?;
         }

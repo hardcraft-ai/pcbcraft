@@ -194,7 +194,7 @@ fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&s
 
 #[tauri::command]
 fn startup_path() -> Option<String> {
-    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch") || a.ends_with(".kicad_pro"))
+    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch") || a.ends_with(".kicad_pro") || a.ends_with(".brd"))
 }
 
 /// Unattended run from the command line:
@@ -295,7 +295,17 @@ fn file_of(path: &std::path::Path) -> String {
 fn workspace_place(path: String) -> Result<String, String> {
     let p = PathBuf::from(&path);
     if workspace::holds(&p) {
-        return Ok(Json::obj(vec![("inside", true.into()), ("path", (if path.ends_with(".kicad_pro") { file_of(&p) } else { path }).into())]).write());
+        // Any file of a project stands for the project: its board, or its schematic when it has no board.
+        let path = if path.ends_with(".kicad_pcb") || path.ends_with(".kicad_sch") {
+            path
+        } else if path.ends_with(".kicad_pro") {
+            file_of(&p)
+        } else {
+            let name = workspace::project_root(&p).and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
+            let found = workspace::find(&name).and_then(|i| i.board.or(i.schematic)).ok_or_else(|| format!("{path} is not a board, and its project has none"))?;
+            found.to_string_lossy().to_string()
+        };
+        return Ok(Json::obj(vec![("inside", true.into()), ("path", path.into())]).write());
     }
     if let Some(known) = workspace::taken_from(&p) {
         return Ok(Json::obj(vec![("inside", false.into()), ("known", known.to_json())]).write());

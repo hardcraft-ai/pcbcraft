@@ -635,12 +635,14 @@ async function openBoard(path, sure = false) {
         const d = w.would;
         const counts = d.counts.map((c) => `${c.files} to ${esc(c.folder)}`).join(', ');
         const stay = d.left.length ? `\n${d.left.length} stay behind: backups, caches, what its old repository ignored.` : '';
-        const go = sure || (await ask(`<b>${esc(d.name)}</b> is outside your workspace.\n\nPCBCraft copies it to\n${esc(d.dir)}\nas a git repository of its own and works on the copy. The folder it is in now is read, never changed.\n\n${d.files} files: ${counts}.${stay}`, 'Take it in'));
+        const eagle = d.eagle ? '\n\nIt is an Eagle board: KiCad converts it to a KiCad board, the parts’ names are placed anew so that they can be read, and the Eagle files are kept beside it as they are.' : '';
+        const go = sure || (await ask(`<b>${esc(d.name)}</b> is outside your workspace.\n\nPCBCraft copies it to\n${esc(d.dir)}\nas a git repository of its own and works on the copy. The folder it is in now is read, never changed.${eagle}\n\n${d.files} files: ${counts}.${stay}`, 'Take it in'));
         if (!go) return;
         status('Taking the project into the workspace…');
         const r = JSON.parse(await backend.call('adopt_project', { path }));
         path = r.board || r.schematic;
         took = `Taken into the workspace as <b>${esc(r.name)}</b>, ${r.files} files; the folder it came from is as it was. `;
+        if (r.converted) took += `Converted from Eagle with ${esc(r.converted.with)}: ${r.converted.parts} parts, ${r.converted.nets} nets${r.names ? `; names placed anew, ${r.names[2]} of ${r.names[3]} readable (before: ${r.names[0]} of ${r.names[1]})` : ''}. `;
         odd = r.outside.map((o) => `The project refers to ${esc(o)}, outside its own folder: that was not taken.`);
         if (r.netlist === 'differs') odd.unshift('The netlist of the copy differs from the original’s: something the schematic reads did not come along.');
       }
@@ -834,7 +836,7 @@ view.onLock = (i) => {
 
 $('open').addEventListener('click', async () => {
   if (backend.demo) return openBoard('demo');
-  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board, schematic or project', extensions: ['kicad_pcb', 'kicad_sch', 'kicad_pro'] }] });
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board, schematic or project, or an Eagle board', extensions: ['kicad_pcb', 'kicad_sch', 'kicad_pro', 'brd'] }] });
   if (path) openBoard(path);
 });
 $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
@@ -1080,7 +1082,7 @@ window.addEventListener('keydown', (e) => {
 
 if (tauri) {
   tauri.event.listen('tauri://drag-drop', (e) => {
-    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch') || p.endsWith('.kicad_pro'));
+    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch') || p.endsWith('.kicad_pro') || p.endsWith('.brd'));
     if (path && !busy) openBoard(path);
   });
 }

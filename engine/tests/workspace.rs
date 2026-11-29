@@ -140,5 +140,41 @@ fn a_project_is_taken_in_and_the_old_folder_left_alone() {
     project.branch_delete("narrow").unwrap();
     assert_eq!(project.branches().unwrap().len(), 1);
 
+    // A board drawn in Eagle, in a folder that holds another one: only the files named after it
+    // are taken, its own files under eagle/, and the board is to be KiCad's conversion of it.
+    // (The conversion itself needs KiCad and is not run here.)
+    let eagle = base.join("archive/eagle");
+    let put = |rel: &str, text: &str| {
+        std::fs::create_dir_all(eagle.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(eagle.join(rel), text).unwrap();
+    };
+    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE eagle SYSTEM \"eagle.dtd\">\n<eagle version=\"6.1\"><drawing><board><plain><hole x=\"1\" y=\"1\" drill=\"3\"/></plain><elements><element name=\"R1\" library=\"x\" package=\"R0603\" x=\"0\" y=\"0\"/><element name=\"C1\" library=\"x\" package=\"C0603\" x=\"2\" y=\"0\"/></elements><signals><signal name=\"GND\"></signal></signals></board></drawing></eagle>\n";
+    put("lamp.brd", xml);
+    put("lamp.sch", xml);
+    put("lamp.b#1", xml);
+    put("lamp-rev2.pdf", "%PDF-1.4\n");
+    put("lamp.lbr", xml);
+    put("other.brd", xml);
+    put("other.sch", xml);
+    put("notes.txt", "about all of them\n");
+    std::fs::write(eagle.join("old.brd"), [0x10u8, 0x80, 0x5e, 0, 0, 0]).unwrap();
+    assert!(pcbcraft::eagle::is_eagle(&eagle.join("lamp.brd")) && !pcbcraft::eagle::is_eagle(&eagle.join("old.brd")));
+    assert!(pcbcraft::eagle::is_old_eagle(&eagle.join("old.brd")));
+    assert_eq!(pcbcraft::eagle::counts(&eagle.join("lamp.brd")), pcbcraft::eagle::Counts { parts: 3, nets: 1 });
+    let seen = snapshot(&eagle);
+    let plan = workspace::adopt(&eagle.join("lamp.brd"), &AdoptParams { dry: true, ..Default::default() }).unwrap();
+    assert!(plan.eagle);
+    let mut went: Vec<(&str, &str)> = plan.files.iter().map(|f| (f.from.as_str(), f.to.as_str())).collect();
+    went.sort();
+    assert_eq!(went, vec![("lamp-rev2.pdf", "doc/lamp-rev2.pdf"), ("lamp.brd", "eagle/lamp.brd"), ("lamp.lbr", "eagle/lamp.lbr"), ("lamp.sch", "eagle/lamp.sch")]);
+    assert!(plan.left.iter().any(|(f, _)| f == "lamp.b#1"));
+    assert!(plan.left.iter().any(|(f, why)| f.contains("other files") && why.contains("several boards")));
+    assert_eq!(plan.board.as_deref(), Some(home.join("lamp/kicad/lamp.kicad_pcb").as_path()));
+    // A folder of several boards does not say which one is meant; a board from before Eagle 6
+    // is named for what it is.
+    assert!(workspace::adopt(&eagle, &AdoptParams { dry: true, ..Default::default() }).unwrap_err().contains("several Eagle boards"));
+    assert!(workspace::adopt(&eagle.join("old.brd"), &AdoptParams { dry: true, ..Default::default() }).unwrap_err().contains("before version 6"));
+    assert_eq!(snapshot(&eagle), seen);
+
     let _ = std::fs::remove_dir_all(&base);
 }

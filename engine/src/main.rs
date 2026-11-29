@@ -21,8 +21,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and the projects in it. --remote sets where the repository of
                                            a new project is to be pushed, with {name} for the project:
                                            git@host:you/{name}.git
-  pcbcraft adopt  FOLDER|FILE [--name NAME] [--max-mb N] [--with-ignored] [--dry-run] [--json]
-                                           take a KiCad project into the workspace: its files are
+  pcbcraft adopt  FOLDER|FILE [--name NAME] [--max-mb N] [--with-ignored] [--as-converted] [--dry-run] [--json]
+                                           take a KiCad project, or a board drawn in Eagle (.brd), into
+                                           the workspace: its files are
                                            copied and become the first commit of a new repository. The
                                            project with everything that may be read by its place goes
                                            to kicad/ as it was laid out; papers and pictures go to
@@ -33,7 +34,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            read, never written to. Files over N MB (default 50),
                                            backups and git history stay behind, and so does what the
                                            repository the folder was in ignored (--with-ignored takes
-                                           that too). --dry-run shows where every file would go
+                                           that too). --dry-run shows where every file would go.
+                                           An Eagle board keeps its files under eagle/ and is converted
+                                           to a KiCad board by KiCad, as a second commit (needs KiCad);
+                                           from a folder of many boards only the files named after the
+                                           one given are taken. The parts' names are then placed anew
+                                           on the silkscreen so that they can be read, as a restore
+                                           point of its own (--as-converted leaves them as they came)
   pcbcraft branch BOARD [NAME] [--new NAME] [--delete NAME] [--json]
                                            the branches of the project's repository: other takes on
                                            the same board, each with its own history (another layout,
@@ -1416,9 +1423,9 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["dry-run", "json", "with-ignored"])?;
+    let a = Args::parse(argv, &["dry-run", "json", "with-ignored", "as-converted"])?;
     let source = a.pos.first().map(PathBuf::from).ok_or("the folder or file of a KiCad project is missing")?;
-    let mut p = workspace::AdoptParams { name: a.get("name").map(|n| n.to_string()), dry: a.has("dry-run"), ignored: a.has("with-ignored"), ..Default::default() };
+    let mut p = workspace::AdoptParams { name: a.get("name").map(|n| n.to_string()), dry: a.has("dry-run"), ignored: a.has("with-ignored"), tidy: !a.has("as-converted"), ..Default::default() };
     if let Some(mb) = a.num("max-mb")? {
         p.max_bytes = (mb * 1048576.0) as u64;
     }
@@ -1427,13 +1434,13 @@ fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
         println!("{}", rep.to_json().pretty());
         return Ok(rep.netlist != "differs");
     }
-    println!("{}  {} from {}", if rep.written { "adopted  " } else { "would take" }, rep.name, rep.from.display());
+    println!("{}  {} from {}{}", if rep.written { "adopted  " } else { "would take" }, rep.name, rep.from.display(), if rep.eagle { " (an Eagle board)" } else { "" });
     println!("  into       {}", rep.dir.display());
     for (top, n) in rep.counts() {
         println!("  {:<10} {n} file{}", top, if n == 1 { "" } else { "s" });
     }
     let rel = |f: &Option<PathBuf>| f.as_ref().and_then(|f| f.strip_prefix(&rep.dir).ok()).map(|f| f.display().to_string());
-    println!("  board      {}", rel(&rep.board).unwrap_or_else(|| "none yet: pcbcraft new makes one from the schematic".into()));
+    println!("  board      {}{}", rel(&rep.board).unwrap_or_else(|| "none yet: pcbcraft new makes one from the schematic".into()), if rep.eagle && !rep.written { " (KiCad's conversion of the Eagle board)" } else { "" });
     if !rep.left.is_empty() {
         println!("  left behind ({}):", rep.left.len());
         for (f, why) in rep.left.iter().take(if a.has("dry-run") { usize::MAX } else { 12 }) {
@@ -1452,7 +1459,23 @@ fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
         }
         return Ok(true);
     }
+    if let Some(c) = &rep.converted {
+        println!("  converted  the Eagle board to KiCad with {}: {} parts (Eagle: {} elements and holes), {} nets (Eagle: {} signals), {} track pieces, {} zones", c.tool, c.kicad.parts, c.eagle.parts, c.kicad.nets, c.eagle.nets, c.tracks, c.zones);
+        if c.stray > 0 {
+            println!("  note       {} drawings were on Eagle layers that KiCad has no counterpart for: they are on the layer Eco2.User", c.stray);
+        }
+        if c.kicad.parts != c.eagle.parts {
+            println!("  warning    the number of parts changed in the conversion: look at the board before trusting it");
+        }
+        match (rep.names, &rep.names_note) {
+            (Some((was, of, now, shown)), _) => println!("  names      placed anew on the silkscreen: {was} of {of} could be read, now {now} of {shown} (the board as KiCad converted it is one restore step back)"),
+            (None, Some(why)) => println!("  names      left as converted: {why}"),
+            _ => {}
+        }
+        println!("  note       the Eagle files are kept under eagle/. The schematic is not converted: KiCad does that only in its own window (File, Import, Non-KiCad Project)");
+    }
     match rep.netlist.as_str() {
+        _ if rep.eagle => {}
         "same" => println!("  netlist    the same as the original's"),
         "differs" => println!("  warning    the netlist of the copy differs from the original's: something the schematic reads did not come along"),
         other => println!("  netlist    {other}"),
