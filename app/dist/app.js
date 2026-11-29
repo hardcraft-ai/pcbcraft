@@ -84,7 +84,6 @@ let chartKind = '';
 let runStart = 0;
 let boxKey = '';
 let onDone = null;
-let partLines = [];
 
 const STYLES = {
   balanced: { util: 0.3, spacing: 0.5, group: 0.5 },
@@ -163,16 +162,18 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'parts', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
-  if (backend.demo) $('parts').disabled = true;
   if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
+  // The button that matters next wears the brass: Open until there is a board, Save while the
+  // board here is ahead of its file.
+  $('save').classList.toggle('go', !!board?.dirty);
+  $('open').classList.toggle('go', !has);
   $('undo').disabled = b || !board?.undo;
   $('redo').disabled = b || !board?.redo;
   $('lock').disabled = b || view.selected < 0;
@@ -285,7 +286,7 @@ function points(list) {
       if (busy) return;
       try {
         show(JSON.parse(await backend.call('restore_point', { id: +b.dataset.id })), true);
-        status(`Restore point <b>#${b.dataset.id}</b> is on the screen. The board file is as it was: Save to file when this is the one you want.`);
+        status(`Restore point <b>#${b.dataset.id}</b> is on the screen. The board file is as it was: <b>Save</b> when this is the one you want.`);
       } catch (e) {
         status(String(e), true);
       }
@@ -561,34 +562,8 @@ async function run(cmd, params, kind) {
   }
 }
 
-function partRow(l) {
-  const c = l.found[0];
-  const refs = l.refs.length > 3 ? `${l.refs.slice(0, 3).join(' ')} +${l.refs.length - 3}` : l.refs.join(' ');
-  if (!c || !l.sure) return `<tr class="none" title="${l.note}"><td>${refs}</td><td>${l.mpn || l.query}</td><td colspan="4">${c ? `${c.code}? ` : ''}${l.note || 'nothing found'}</td></tr>`;
-  const tip = `${c.supplier}: ${c.mpn} · ${c.brand}\n${c.description}\n${l.note}`.replace(/"/g, '&quot;');
-  return `<tr title="${tip}"><td>${refs}</td><td>${l.mpn || l.query}</td><td>${c.supplier === 'DigiKey' ? '<span class="ext">DigiKey</span> ' : ''}${c.code}</td><td>${c.price.toFixed(4)}</td><td>${c.stock >= 1e6 ? `${(c.stock / 1e6).toFixed(1)}M` : c.stock >= 1e3 ? `${Math.round(c.stock / 1e3)}k` : c.stock}</td><td class="${c.basic ? '' : 'ext'}">${c.basic ? 'basic' : 'ext'}</td></tr>`;
-}
-
-let onParts = null;
-backend.listen('parts', (r) => {
-  setTimeout(() => onParts && onParts(), 50);
-  partLines = r.lines || [];
-  $('partlist').innerHTML = partLines.map(partRow).join('');
-  setBusy(false);
-  const found = partLines.filter((l) => l.sure).length;
-  if (r.error) status(r.error, true);
-  else status(`Parts: <b>${found}</b> of <b>${partLines.length}</b> found and in stock (${r.policy}); the rest are for you to choose. “Write to board” puts the sure ones into the board file.`);
-});
-
 backend.listen('progress', (ev) => {
   if (!ev) return;
-  if (ev.kind === 'parts') {
-    $('partsbox').style.display = '';
-    if (ev.n === 1) $('partlist').innerHTML = '';
-    $('partlist').insertAdjacentHTML('beforeend', partRow(ev));
-    status(`finding parts <b>${ev.n}/${ev.total}</b> · ${ev.query} → ${ev.found[0] ? `<b>${ev.found[0].code}</b> ${ev.found[0].mpn}` : 'nothing'}`);
-    return;
-  }
   if (ev.kind === 'place') {
     view.setPositions(ev.positions);
     flat.setPositions(ev.positions);
@@ -720,9 +695,9 @@ async function edited(i) {
   try {
     await backend.call('edit_part', { index: i, x: p.x, y: p.y, rot: p.rot, locked: p.locked });
     board.dirty = true;
-    $('save').disabled = false;
+    setBusy(busy);
     select(i);
-    status('Edited by hand. “Save edits” writes the board file and makes a restore point; moved parts need routing again.');
+    status('Edited by hand. <b>Save</b> writes the board file and makes a restore point; moved parts need routing again.');
   } catch (e) {
     status(String(e), true);
   }
@@ -882,29 +857,6 @@ $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'saved from the app' })), true);
     status('Saved to the board file. What the file held before is kept as a restore point.');
-  } catch (e) {
-    status(String(e), true);
-  }
-});
-$('parts').addEventListener('click', async () => {
-  if (!board || busy) return;
-  partLines = [];
-  setBusy(true);
-  status('Finding parts…');
-  try {
-    await backend.call('run_parts', { params: JSON.stringify({ policy: $('q_policy').value, passive_size: $('q_size').value }) });
-  } catch (e) {
-    setBusy(false);
-    status(String(e), true);
-  }
-});
-$('parts_apply').addEventListener('click', async () => {
-  try {
-    const data = JSON.parse(await backend.call('apply_parts'));
-    partLines = [];
-    show(data, true);
-    $('warn').innerHTML = (data.notes || []).map((w) => `<li>${w}</li>`).join('');
-    status(`Written to the board: ${data.note}.`);
   } catch (e) {
     status(String(e), true);
   }
@@ -1097,6 +1049,12 @@ window.addEventListener('keydown', (e) => {
     stepBack(!(e.shiftKey || e.key === 'y'));
     return;
   }
+  // Cmd-S is the Save button.
+  if ((e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault();
+    if (!$('save').disabled) $('save').click();
+    return;
+  }
   // Cmd-R is the Route button (and never a reload of the page).
   if ((e.metaKey || e.ctrlKey) && (e.key === 'r' || e.key === 'R')) {
     e.preventDefault();
@@ -1149,19 +1107,6 @@ async function script(s) {
   await shot(s.auto.length ? 'start' : '');
   for (const stage of s.auto) {
     const wait = done();
-    if (stage === 'parts') {
-      // Find the parts, then write the sure ones into the board.
-      const found = new Promise((resolve) => (onParts = resolve));
-      $('parts').click();
-      await found;
-      await sleep(200);
-      if (!$('parts_apply').disabled) {
-        $('parts_apply').click();
-        await sleep(1500);
-      }
-      await shot('parts');
-      continue;
-    }
     if (stage === 'silk') {
       await placeNames();
       await shot('silk');

@@ -28,8 +28,6 @@ struct Session {
     /// hand since the last save. The file is written only when the person saves, or when the
     /// manufacturing files are made.
     dirty: bool,
-    /// Parts found by the last part search, waiting to be written to the board.
-    parts: Vec<pcbcraft::parts::Line>,
     /// The way back: the board as it was before each of the last changes.
     history: History,
     /// A move worked out while the part was still in hand: where to, and the board it gave.
@@ -93,7 +91,7 @@ struct App {
 fn load(path: PathBuf) -> Result<Session, String> {
     let (board, doc) = kicad::load(&path)?;
     let now = Step { label: "opened".into(), text: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()) };
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new(), history: History { now, ..History::default() }, preview: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -107,7 +105,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
         board.apart = pcbcraft::classes::read_aparts(&t);
         board.part_apart = pcbcraft::classes::read_part_aparts(&t);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new(), history: History::default(), preview: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -180,12 +178,10 @@ fn with<T>(state: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Re
 fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&str, Json)>) -> Result<(), String> {
     let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline.take() });
     let router = s.router.take();
-    let parts = std::mem::take(&mut s.parts);
     // Through the text, as a file would go: model and document agree again.
     let new = from_text(s.path.clone(), &text)?;
     swap(s, new);
     s.router = router;
-    s.parts = parts;
     advance(s, stage);
     let rep = drc::check(&s.board);
     let mut m = project::characterize(&s.board, &rep);
@@ -484,88 +480,6 @@ fn read_model(path: String, state: State<App>) -> Result<String, String> {
     // Only model files are handed to the page, whatever a board file asks for.
     let file = file.with_extension("wrl");
     std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
-}
-
-fn parts_params(j: &Json) -> pcbcraft::parts::PartsParams {
-    let mut p = pcbcraft::parts::PartsParams::default();
-    if let Some(v) = j.get("policy").and_then(|v| v.as_str()).and_then(pcbcraft::parts::Policy::parse) {
-        p.policy = v;
-    }
-    p.passive_size = j.get("passive_size").and_then(|v| v.as_str()).filter(|s| !s.is_empty() && *s != "keep").map(String::from);
-    p
-}
-
-/// Find a part to buy for every part on the board. The maker's search is asked slowly, one line
-/// at a time; each answer reaches the page as an event, and the whole list at the end.
-#[tauri::command]
-fn run_parts(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
-    let j = Json::parse(&params)?;
-    if state.busy.swap(true, Ordering::SeqCst) {
-        return Err("a run is in progress".into());
-    }
-    state.stop.store(false, Ordering::SeqCst);
-    let (session, stop, busy) = (state.session.clone(), state.stop.clone(), state.busy.clone());
-    std::thread::spawn(move || {
-        let p = parts_params(&j);
-        let board = session.lock().ok().and_then(|g| g.as_ref().map(|s| s.board.clone()));
-        let mut lines = board.map(|b| pcbcraft::parts::lines(&b, &p)).unwrap_or_default();
-        let total = lines.len();
-        let mut error = None;
-        for n in 0..total {
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            if let Err(e) = pcbcraft::parts::find(&mut lines[n], &p) {
-                error = Some(e);
-                break;
-            }
-            let mut ev = lines[n].to_json();
-            ev.set("kind", "parts".into());
-            ev.set("n", (n + 1).into());
-            ev.set("total", total.into());
-            let _ = app.emit("progress", ev.write());
-        }
-        let list = Json::Arr(lines.iter().map(|l| l.to_json()).collect());
-        if let Ok(mut g) = session.lock() {
-            if let Some(s) = g.as_mut() {
-                s.parts = lines;
-            }
-        }
-        busy.store(false, Ordering::SeqCst);
-        let mut out = Json::obj(vec![("lines", list), ("policy", p.policy.name().into())]);
-        if let Some(e) = error {
-            out.set("error", e.into());
-        }
-        let _ = app.emit("parts", out.write());
-    });
-    Ok(())
-}
-
-/// Write the parts found into the board: part numbers, and new footprints where the size changed.
-#[tauri::command]
-fn apply_parts(state: State<App>) -> Result<String, String> {
-    if state.busy.load(Ordering::SeqCst) {
-        return Err("a run is in progress".into());
-    }
-    with(&state, |s| {
-        if s.parts.is_empty() {
-            return Err("find the parts first".into());
-        }
-        let project = s.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let lines = std::mem::take(&mut s.parts);
-        let done = pcbcraft::parts::apply(&s.board, &mut s.doc, &lines, &project);
-        if !done.resized.is_empty() {
-            s.board.tracks.clear();
-            s.board.vias.clear();
-            s.router = None;
-        }
-        let note = format!("{} parts numbered, {} footprints resized", done.numbered, done.resized.len());
-        commit(s, "parts", &note, Json::Null, Vec::new())?;
-        let mut j = view(s);
-        j.set("note", note.into());
-        j.set("notes", Json::Arr(done.notes.iter().map(|n| n.as_str().into()).collect()));
-        Ok(j.write())
-    })
 }
 
 /// Change the number of copper layers and write the maker's layer build-up into the board.
@@ -1249,8 +1163,6 @@ pub fn run() {
             set_planes,
             place_silk,
             match_lengths,
-            run_parts,
-            apply_parts,
             take_after,
             read_model,
             board_view,
