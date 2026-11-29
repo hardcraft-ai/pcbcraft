@@ -287,6 +287,11 @@ pub struct Board {
     /// Classes whose tracks should keep apart where there is room: the two class names and the
     /// distance wished for, mm. A wish, not a rule: the router pays to come nearer, and may.
     pub apart: Vec<(String, String, f64)>,
+    /// Classes that keep one clearance among their own nets and a larger one, the class's, to
+    /// everything else: the class and the clearance among its own, mm. This is how a group of
+    /// nets at one high voltage is insulated from the rest of the board without being pushed
+    /// apart from each other.
+    pub among: Vec<(String, f64)>,
     /// Component classes whose parts should stand apart where there is room: the two class names
     /// and the distance wished for between the parts, mm. A wish too: the placer pays to come nearer.
     pub part_apart: Vec<(String, String, f64)>,
@@ -390,12 +395,22 @@ impl Board {
         self.part_apart.iter().filter(|w| (x.contains(&w.0) && y.contains(&w.1)) || (y.contains(&w.0) && x.contains(&w.1))).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
     }
 
-    /// Clearance between copper of two nets: the larger of the two classes' values.
+    /// The clearance a class keeps among its own nets, when it sets one.
+    pub fn among_of(&self, class: &str) -> Option<f64> {
+        self.among.iter().find(|(c, _)| c == class).map(|(_, v)| *v)
+    }
+
+    /// Clearance between copper of two nets: the larger of the two classes' values, or, for two
+    /// nets of one class that sets a clearance among its own, that.
     pub fn pair_clearance(&self, a: usize, b: usize) -> f64 {
         if self.classes.is_empty() {
             return self.rules.clearance;
         }
-        self.class_of(a).clearance.max(self.class_of(b).clearance)
+        let (x, y) = (self.class_of(a), self.class_of(b));
+        match self.among_of(&x.name) {
+            Some(own) if x.name == y.name => own,
+            _ => x.clearance.max(y.clearance),
+        }
     }
 
     /// Layers on which the net has a zone.

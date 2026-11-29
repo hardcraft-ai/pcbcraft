@@ -103,6 +103,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
     }
     if let Ok(t) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
         board.apart = pcbcraft::classes::read_aparts(&t);
+        board.among = pcbcraft::classes::read_amongs(&t);
         board.part_apart = pcbcraft::classes::read_part_aparts(&t);
     }
     Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None })

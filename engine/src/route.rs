@@ -242,6 +242,22 @@ struct Size {
     /// The net class, for classes that wish to keep apart from others: 1 + its number. 0 for
     /// every class that has no such wish, so that they share their maps as before.
     grp: usize,
+    /// A class that keeps a clearance of its own among its nets: 1 + its number, and that
+    /// clearance. 0 and the class's clearance for every other class.
+    fam: usize,
+    own: f64,
+}
+
+impl Size {
+    /// The room the copper of two classes keeps: the larger of their clearances, or, between
+    /// two nets of one class that sets a clearance among its own, that.
+    fn gap(&self, o: &Size) -> f64 {
+        if self.fam != 0 && self.fam == o.fam {
+            self.own
+        } else {
+            self.cl.max(o.cl)
+        }
+    }
 }
 
 enum Goal<'a> {
@@ -356,34 +372,34 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
     bb.add(a);
     bb.add(e);
     for (k2, s2) in sizes.iter().enumerate() {
-        let c2 = sz.cl.max(s2.cl);
+        let c2 = sz.gap(s2);
         grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(sz.w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         grid.stamp(&mut hard_v[k2], bb, m(sz.w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
     }
 }
 
 /// Copper kept from an earlier routing: a track of its own width, fixed in the maps of every class.
-fn stamp_kept_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, cl, w, layer): (u16, f64, f64, usize), (a, e): (Pt, Pt)) {
+fn stamp_kept_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, of, w, layer): (u16, Size, f64, usize), (a, e): (Pt, Pt)) {
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
     let mut bb = Aabb::empty();
     bb.add(a);
     bb.add(e);
     for (k2, s2) in sizes.iter().enumerate() {
-        let c2 = cl.max(s2.cl);
+        let c2 = of.gap(s2);
         grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         grid.stamp(&mut hard_v[k2], bb, m(w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
     }
 }
 
 /// The same for a kept via: copper on every layer, and a hole to keep other holes away from.
-fn stamp_kept_via(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], (nl, plane): (usize, usize), (owner, cl, dia, drill): (u16, f64, f64, f64), at: Pt, hole_to_hole: f64) {
+fn stamp_kept_via(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], (nl, plane): (usize, usize), (owner, of, dia, drill): (u16, Size, f64, f64), at: Pt, hole_to_hole: f64) {
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
     let mut vb = Aabb::empty();
     vb.add(at);
     for (k2, s2) in sizes.iter().enumerate() {
-        let c2 = cl.max(s2.cl);
+        let c2 = of.gap(s2);
         for l in 0..nl {
             grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(dia / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(at));
         }
@@ -403,7 +419,7 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     let mut vb = Aabb::empty();
     vb.add(v);
     for (k2, s2) in sizes.iter().enumerate() {
-        let c2 = sz.cl.max(s2.cl);
+        let c2 = sz.gap(s2);
         for l in 0..nl {
             grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(sz.vd / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(v));
         }
@@ -548,7 +564,11 @@ impl Router {
         let size_of = |net: usize| {
             let c = b.class_of(net);
             let grp = if wishing(&c.name) { 1 + group_names.iter().position(|n| *n == c.name).unwrap_or(0) } else { 0 };
-            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp }
+            let (fam, own) = match b.among_of(&c.name) {
+                Some(own) => (1 + group_names.iter().position(|n| *n == c.name).unwrap_or(0), own),
+                None => (0, c.clearance),
+            };
+            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp, fam, own }
         };
         let wish = |a: &Size, c: &Size| -> f64 {
             if a.grp == 0 || c.grp == 0 || a.grp == c.grp {
@@ -572,7 +592,7 @@ impl Router {
         // keeps the spacing its class asks for.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
-            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, ..sizes[0] };
+            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, ..sizes[0] };
             narrow_of[k] = if sizes[k].w <= sizes[0].w {
                 k
             } else {
@@ -583,7 +603,7 @@ impl Router {
             };
         }
         let nk = sizes.len();
-        let pair = |a: &Size, c: &Size| a.cl.max(c.cl);
+        let pair = |a: &Size, c: &Size| a.gap(c);
         let mut rmax: f64 = 0.0;
         for a in &sizes {
             for c in &sizes {
@@ -683,7 +703,7 @@ impl Router {
             for ap in &pads {
                 let hole = ap.kind == PadKind::NpThru;
                 let owner = if ap.net == NO_NET || hole || ap.net >= ALL as usize { ALL } else { ap.net as u16 };
-                let cl = if hole { rules.hole_clearance } else { sz.cl.max(size_of(ap.net).cl) };
+                let cl = if hole { rules.hole_clearance } else { sz.gap(&size_of(ap.net)) };
                 let sh = ap.shape;
                 let bbx = sh.aabb();
                 for l in 0..nl {
@@ -748,11 +768,11 @@ impl Router {
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
         if params.keep {
             for t in b.tracks.iter().filter(|t| t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
-                stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net).cl, t.width, t.layer), (t.a, t.b));
+                stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
                 kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
             }
             for v in b.vias.iter().filter(|v| v.net < ALL as usize && v.net != NO_NET) {
-                stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, (nl, plane), (v.net as u16, size_of(v.net).cl, v.dia, v.drill), v.pos, rules.hole_to_hole);
+                stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, (nl, plane), (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, rules.hole_to_hole);
                 kept_ends.entry(v.net).or_default().push((v.pos, u32::MAX));
             }
         }
@@ -984,7 +1004,7 @@ impl Router {
                     let e = cell_pos(c);
                     // A shape far from one end of the stub is far from all of it.
                     let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
-                        let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.cl.max(size_of(o.net).cl) };
+                        let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
                         o.shape.sdf(a) > len + half + cl || o.shape.dist_seg(a, e) - half >= cl - 1e-9
                     });
                     let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {

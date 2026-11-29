@@ -658,12 +658,13 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
     // machine has no rules file to read them from.
-    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t))) {
-        Ok((w, pw)) if !w.is_empty() || !pw.is_empty() => {
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t), pcbcraft::classes::read_amongs(&t))) {
+        Ok((w, pw, own)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() => {
             let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
             let list = |w: &[(String, String, f64)]| Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect());
             j.set("pcbcraft_apart", list(&w));
             j.set("pcbcraft_part_apart", list(&pw));
+            j.set("pcbcraft_among", Json::Arr(own.iter().map(|(c, v)| Json::Arr(vec![c.as_str().into(), (*v).into()])).collect()));
             Some(j.write())
         }
         _ => project_src.clone(),
@@ -1948,7 +1949,8 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     for c in &all {
         let members: Vec<&classes::NetInfo> = info.iter().filter(|i| i.class == c.name).collect();
         let few: Vec<&str> = members.iter().take(6).map(|i| i.name.as_str()).collect();
-        println!("  {:<12} track {} clearance {} via {}/{}  {} nets{}", c.name, c.track_width, c.clearance, c.via_dia, c.via_drill, members.len(), if c.name == "Default" || few.is_empty() { String::new() } else { format!(": {}{}", few.join(" "), if members.len() > 6 { " …" } else { "" }) });
+        let own = b.among_of(&c.name).map(|v| format!(" ({v} among its own)")).unwrap_or_default();
+        println!("  {:<12} track {} clearance {}{own} via {}/{}  {} nets{}", c.name, c.track_width, c.clearance, c.via_dia, c.via_drill, members.len(), if c.name == "Default" || few.is_empty() { String::new() } else { format!(": {}{}", few.join(" "), if members.len() > 6 { " …" } else { "" }) });
     }
     let matches = std::fs::read_to_string(&dru).map(|t| classes::read_matches(&t)).unwrap_or_default();
     // Lengths as they are matched: through the vias too, by the board's build-up.
