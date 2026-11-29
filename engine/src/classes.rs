@@ -33,6 +33,8 @@ pub struct ClassSpec {
     /// Net names; `*` and `?` stand for any run of characters and any one.
     pub nets: Vec<String>,
     pub matches: Vec<Match>,
+    /// Classes this one should keep away from where there is room, and by how much, mm.
+    pub apart: Vec<(String, f64)>,
     /// The reasoning, kept with the class for whoever reviews it.
     pub why: String,
 }
@@ -41,7 +43,8 @@ pub struct ClassSpec {
 /// `{"classes": [{"name": "USB", "track_width": 0.2, "nets": ["/USB_P", "/USB_N"],
 ///   "pairs": [["/USB_P", "/USB_N"]], "within": 0.5, "why": "..."}]}`.
 /// `pairs` with `within` is short for `"match": [{"nets": [...], "within": 0.5}]`, which also
-/// takes bundles of more than two nets.
+/// takes bundles of more than two nets. `"apart": {"from": ["Fast"], "by": 1.0}` asks for the
+/// class's tracks to keep that far from another class's where there is room.
 pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
     let list = j.get("classes").map(|c| c.as_arr()).filter(|c| !c.is_empty()).ok_or("no \"classes\" list in the file")?;
     let mut out = Vec::new();
@@ -65,6 +68,12 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
                 matches.push(Match { nets: names(p), within });
             }
         }
+        let mut apart = Vec::new();
+        if let Some(a) = c.get("apart") {
+            let by = a.get("by").and_then(|w| w.as_f64()).filter(|w| *w > 0.0).ok_or_else(|| format!("class {name}: apart needs \"by\", the millimetres to keep"))?;
+            let from = a.get("from").map(names).filter(|f| !f.is_empty()).ok_or_else(|| format!("class {name}: apart needs \"from\", the classes to keep away from"))?;
+            apart.extend(from.into_iter().map(|f| (f, by)));
+        }
         if let Some(m) = matches.iter().find(|m| m.nets.len() < 2) {
             return Err(format!("class {name}: a match needs two nets or more, got {:?}", m.nets));
         }
@@ -77,6 +86,7 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             diff_pair_gap: num("diff_pair_gap")?,
             nets: c.get("nets").map(names).unwrap_or_default(),
             matches,
+            apart,
             why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(),
             name,
         });
@@ -151,24 +161,103 @@ pub fn write_project(project: &mut Json, specs: &[ClassSpec]) {
     project.set("net_settings", settings);
 }
 
-const RULES_BEGIN: &str = "# pcbcraft: lengths that must agree. Written by pcbcraft classes, and written anew by it.";
+const RULES_BEGIN: &str = "# pcbcraft: begin. What follows is written by pcbcraft classes, and written anew by it.";
 const RULES_END: &str = "# pcbcraft: end";
+
+/// The line that opens the part of a rules file written here.
+fn begins(line: &str) -> bool {
+    line.starts_with("# pcbcraft:") && line != RULES_END
+}
 
 /// The matches as KiCad design rules. KiCad's `skew` holds every net of a rule to the longest
 /// of them.
 pub fn rules(specs: &[ClassSpec]) -> String {
     let mut s = String::new();
-    for m in specs.iter().flat_map(|c| &c.matches) {
+    for (c, m) in specs.iter().flat_map(|c| c.matches.iter().map(move |m| (c, m))) {
         let cond: Vec<String> = m.nets.iter().map(|net| format!("A.NetName == '{net}'")).collect();
         s.push_str(&format!(
-            "(rule \"pcbcraft match within {}: {}\"\n\t(condition \"{}\")\n\t(constraint skew (max {:.4}mm)))\n",
+            "(rule \"pcbcraft match within {} in {}: {}\"\n\t(condition \"{}\")\n\t(constraint skew (max {:.4}mm)))\n",
             m.within,
+            c.name,
             m.nets.join(" "),
             cond.join(" || "),
             m.within
         ));
     }
+    // A wish, not a rule: KiCad shows a warning where the two classes come nearer, and the
+    // clearance of the classes stays what it is.
+    for c in specs {
+        for (other, by) in &c.apart {
+            s.push_str(&format!(
+                "(rule \"pcbcraft apart {by}: {} / {other}\"\n\t(severity warning)\n\t(condition \"A.NetClass == '{}' && B.NetClass == '{other}'\")\n\t(constraint physical_clearance (min {by}mm)))\n",
+                c.name, c.name
+            ));
+        }
+    }
     s
+}
+
+/// The rules written here earlier for classes other than those named: a class asked for again
+/// gets its rules anew, the others keep theirs.
+pub fn kept_rules(old: &str, named: &[&str]) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let mut rule: Vec<&str> = Vec::new();
+    for line in old.lines() {
+        let l = line.trim();
+        if l == RULES_END {
+            inside = false;
+        } else if begins(l) {
+            inside = true;
+        } else if inside {
+            if l.starts_with("(rule ") {
+                rule.clear();
+            }
+            rule.push(line);
+            if l.starts_with("(constraint ") {
+                // Whose it is: the class named in a match, the first class of a wish.
+                let head = rule[0].trim();
+                let owner = match head.strip_prefix("(rule \"pcbcraft match within ") {
+                    Some(rest) => rest.split_once(" in ").and_then(|(_, r)| r.split_once(": ")).map(|(class, _)| class.to_string()),
+                    None => rule.iter().find_map(|r| r.trim().strip_prefix("(condition \"")).and_then(|c| c.split('\'').nth(1)).map(String::from),
+                };
+                if owner.is_some_and(|o| !named.contains(&o.as_str())) {
+                    for r in &rule {
+                        out.push_str(r);
+                        out.push('\n');
+                    }
+                }
+                rule.clear();
+            }
+        }
+    }
+    out
+}
+
+/// The wishes for classes to keep apart that a design rules file carries, as `rules` wrote them.
+pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut by: Option<f64> = None;
+    for line in text.lines() {
+        let l = line.trim();
+        if l == RULES_END {
+            inside = false;
+        } else if begins(l) {
+            inside = true;
+        } else if inside {
+            if let Some(rest) = l.strip_prefix("(rule \"pcbcraft apart ") {
+                by = rest.split(':').next().and_then(|v| v.trim().parse().ok());
+            } else if let (Some(d), Some(cond)) = (by, l.strip_prefix("(condition \"")) {
+                let names: Vec<&str> = cond.split('\'').skip(1).step_by(2).collect();
+                if names.len() == 2 {
+                    out.push((names[0].to_string(), names[1].to_string(), d));
+                }
+                by = None;
+            }
+        }
+    }
+    out
 }
 
 /// Put the rules into the text of a design rules file, in place of those written the last time.
@@ -177,10 +266,10 @@ pub fn merge_rules(old: &str, block: &str) -> String {
     let mut kept = String::new();
     let mut inside = false;
     for line in old.lines() {
-        if line.trim() == RULES_BEGIN {
-            inside = true;
-        } else if line.trim() == RULES_END {
+        if line.trim() == RULES_END {
             inside = false;
+        } else if begins(line.trim()) {
+            inside = true;
         } else if !inside {
             kept.push_str(line);
             kept.push('\n');
@@ -203,13 +292,13 @@ pub fn read_matches(text: &str) -> Vec<Match> {
     let mut within: Option<f64> = None;
     for line in text.lines() {
         let l = line.trim();
-        if l == RULES_BEGIN {
-            inside = true;
-        } else if l == RULES_END {
+        if l == RULES_END {
             inside = false;
+        } else if begins(l) {
+            inside = true;
         } else if inside {
             if let Some(rest) = l.strip_prefix("(rule \"pcbcraft match within ") {
-                within = rest.split(':').next().and_then(|v| v.trim().parse().ok());
+                within = rest.split([' ', ':']).next().and_then(|v| v.parse().ok());
             } else if let (Some(w), Some(cond)) = (within, l.strip_prefix("(condition \"")) {
                 let nets: Vec<String> = cond.split('\'').skip(1).step_by(2).map(String::from).collect();
                 if nets.len() >= 2 {
@@ -271,8 +360,11 @@ pub struct NetInfo {
     pub pins: Vec<String>,
     /// The other net of a pair, by the names of the nets or of the pins they end on.
     pub pair: Option<usize>,
-    /// What it looks like from its pins: "supply", "ground", "radio", "crystal", "switching".
+    /// What it looks like from its pins: "supply", "ground", "radio", "crystal", "switching",
+    /// "analog", "clock".
     pub signs: Vec<String>,
+    /// The voltage its name speaks of (`+3V3`, `24V`), if it speaks of one.
+    pub volts: Option<f64>,
     /// Routed length on the board as it stands, mm.
     pub length: f64,
 }
@@ -294,6 +386,44 @@ fn sign_of(func: &str) -> Option<&'static str> {
     if f == "SW" || f == "LX" || has("SW") && tokens.len() == 1 {
         return Some("switching");
     }
+    if tokens.iter().any(|t| ["CLK", "SCK", "SCLK", "MCLK", "BCLK", "XCLK", "SWCLK", "TCK", "CK"].contains(t)) {
+        return Some("clock");
+    }
+    // The inputs of an amplifier or a converter, a reference, a sense line.
+    let analog = ["AIN", "ADC", "DAC", "VREF", "REFIN", "REFOUT", "AOUT", "SENSE"];
+    if tokens.iter().any(|t| analog.iter().any(|a| t.starts_with(a))) || ["+", "-", "IN+", "IN-", "VIN+", "VIN-", "INP", "INN"].contains(&f.as_str()) {
+        return Some("analog");
+    }
+    None
+}
+
+/// The voltage a net's name speaks of: `+3V3`, `+3.3V`, `24V`, `VDD_1V8`. None for a name that
+/// names none.
+pub fn volts_of(name: &str) -> Option<f64> {
+    let last = name.rsplit('/').next().unwrap_or(name).to_ascii_uppercase();
+    let c: Vec<char> = last.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if !c[i].is_ascii_digit() || (i > 0 && c[i - 1].is_ascii_alphabetic() && c[i - 1] != 'V') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < c.len() && (c[i].is_ascii_digit() || (c[i] == '.' && i + 1 < c.len() && c[i + 1].is_ascii_digit())) {
+            i += 1;
+        }
+        let whole: String = c[start..i].iter().collect();
+        if i < c.len() && c[i] == 'V' {
+            // 3V3: the digits after the V are the decimals.
+            let mut j = i + 1;
+            while j < c.len() && c[j].is_ascii_digit() {
+                j += 1;
+            }
+            let decimals: String = c[i + 1..j].iter().collect();
+            let text = if decimals.is_empty() || whole.contains('.') { whole } else { format!("{whole}.{decimals}") };
+            return text.parse().ok();
+        }
+    }
     None
 }
 
@@ -301,7 +431,7 @@ fn sign_of(func: &str) -> Option<&'static str> {
 pub fn digest(board: &Board) -> Vec<NetInfo> {
     let n = board.nets.len();
     let mut info: Vec<NetInfo> = (0..n)
-        .map(|net| NetInfo { net, name: board.nets[net].clone(), pads: 0, class: board.class_of(net).name, narrow: f64::INFINITY, pins: Vec::new(), pair: None, signs: Vec::new(), length: 0.0 })
+        .map(|net| NetInfo { net, name: board.nets[net].clone(), pads: 0, class: board.class_of(net).name, narrow: f64::INFINITY, pins: Vec::new(), pair: None, signs: Vec::new(), volts: volts_of(&board.nets[net]), length: 0.0 })
         .collect();
     let add = |i: &mut NetInfo, s: &str| {
         if !i.signs.iter().any(|x| x == s) {
@@ -399,6 +529,35 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
                 out.push(format!("class {}: {} of its nets end on pads narrower than the {w} mm track, and may be routed at the default width instead: {}{}", s.name, narrow.len(), list.join(", "), if narrow.len() > 6 { " …" } else { "" }));
             }
         }
+        // A clearance larger than the gaps between the pads themselves cannot be kept.
+        if let Some(c) = s.clearance.filter(|c| *c > board.rules.clearance + 1e-9) {
+            let mine = members(s);
+            let pads = board.abs_pads();
+            let gap = |a: &crate::board::AbsPad, b: &crate::board::AbsPad| {
+                let corners = |r: &crate::geom::RBox| [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(x, y)| r.c + crate::geom::rot(crate::geom::Pt::new(r.hx * x, r.hy * y), r.rot));
+                corners(&a.shape).iter().map(|&p| b.shape.sdf(p)).chain(corners(&b.shape).iter().map(|&p| a.shape.sdf(p))).fold(f64::INFINITY, f64::min)
+            };
+            let mut tight: Vec<(f64, String)> = Vec::new();
+            for a in pads.iter().filter(|p| mine.contains(&p.net)) {
+                for b in pads.iter().filter(|p| p.net != a.net && p.layers & a.layers != 0 && p.shape.c.dist(a.shape.c) < 20.0) {
+                    let d = gap(a, b);
+                    if d < c - 1e-9 {
+                        let name = |p: &crate::board::AbsPad| format!("{}.{}", board.parts[p.part].refdes, board.parts[p.part].pads[p.pad].name);
+                        tight.push((d, format!("{} and {} {:.2} mm", name(a), name(b), d.max(0.0))));
+                    }
+                }
+            }
+            if !tight.is_empty() {
+                tight.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let list: Vec<&str> = tight.iter().take(4).map(|t| t.1.as_str()).collect();
+                out.push(format!("class {}: its clearance of {c} mm is more than the pads themselves keep in {} places: {}{}", s.name, tight.len(), list.join(", "), if tight.len() > 4 { " …" } else { "" }));
+            }
+        }
+        for (other, _) in &s.apart {
+            if other != "Default" && !specs.iter().any(|x| &x.name == other) && !board.classes.iter().any(|x| &x.name == other) {
+                out.push(format!("class {}: asked to keep apart from {other}, and there is no such class", s.name));
+            }
+        }
         for m in &s.matches {
             for net in &m.nets {
                 if !board.nets.iter().any(|n| n == net) {
@@ -407,6 +566,62 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
             }
         }
     }
+    out
+}
+
+/// Where two nets that should keep apart do not: on which layer, for what length of track, and
+/// how near they come at the nearest.
+#[derive(Clone, Debug)]
+pub struct Near {
+    pub a: usize,
+    pub b: usize,
+    pub layer: usize,
+    /// Wished distance, mm.
+    pub by: f64,
+    /// Length of `a`'s track that has `b`'s nearer than wished, mm.
+    pub length: f64,
+    /// Copper to copper at the nearest point, mm.
+    pub least: f64,
+}
+
+/// Every pair of nets whose classes wish to keep apart and whose tracks come nearer than that,
+/// the longest stretch first.
+pub fn near(board: &Board) -> Vec<Near> {
+    let mut out: Vec<Near> = Vec::new();
+    if board.apart.is_empty() {
+        return out;
+    }
+    for (i, t) in board.tracks.iter().enumerate() {
+        for u in board.tracks.iter().skip(i + 1).filter(|u| u.layer == t.layer && u.net != t.net) {
+            let Some(by) = board.wish(t.net, u.net) else { continue };
+            let copper = (t.width + u.width) / 2.0;
+            if crate::geom::dist_seg_seg(t.a, t.b, u.a, u.b) >= by + copper {
+                continue;
+            }
+            // Along the first track in steps of a tenth of a millimetre.
+            let run = t.a.dist(t.b);
+            let steps = (run / 0.1).ceil().max(1.0) as usize;
+            let (mut length, mut least) = (0.0, f64::INFINITY);
+            for k in 0..=steps {
+                let p = t.a + (t.b - t.a) * (k as f64 / steps as f64);
+                let d = crate::geom::dist_pt_seg(p, u.a, u.b) - copper;
+                if d < by {
+                    length += run / (steps + 1) as f64;
+                    least = least.min(d);
+                }
+            }
+            let (a, b) = (t.net.min(u.net), t.net.max(u.net));
+            match out.iter_mut().find(|n| n.a == a && n.b == b && n.layer == t.layer) {
+                Some(n) => {
+                    n.length += length;
+                    n.least = n.least.min(least);
+                }
+                None => out.push(Near { a, b, layer: t.layer, by, length, least }),
+            }
+        }
+    }
+    out.retain(|n| n.length > 0.0);
+    out.sort_by(|x, y| y.length.total_cmp(&x.length).then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)));
     out
 }
 
@@ -453,6 +668,13 @@ mod tests {
         assert_eq!(sign_of("SW"), Some("switching"));
         assert_eq!(sign_of("JTMS/SWDIO"), None);
         assert_eq!(sign_of("GPIO5"), None);
+        assert_eq!(sign_of("AIN3"), Some("analog"));
+        assert_eq!(sign_of("VREF+"), Some("analog"));
+        assert_eq!(sign_of("REFIN"), Some("analog"));
+        assert_eq!(sign_of("IN+"), Some("analog"));
+        assert_eq!(sign_of("SCLK"), Some("clock"));
+        assert_eq!(sign_of("JCLK/SWCLK"), Some("clock"));
+        assert_eq!(sign_of("PA5"), None);
     }
 
     #[test]
@@ -514,5 +736,30 @@ mod tests {
         assert_eq!(merge_rules(&text, &block), text);
         assert_eq!(merge_rules(&text, ""), mine);
         assert!(merge_rules("", &block).starts_with("(version 1)\n"));
+
+        // A wish to keep apart is a rule too, and a class asked for again later leaves the
+        // rules of the others alone.
+        let more = parse_specs(&Json::parse(r#"{"classes": [{"name": "Analog", "nets": ["/A"], "apart": {"from": ["USB", "Power"], "by": 1.0}}]}"#).unwrap()).unwrap();
+        assert_eq!(more[0].apart, vec![("USB".to_string(), 1.0), ("Power".to_string(), 1.0)]);
+        let second = merge_rules(&text, &format!("{}{}", kept_rules(&text, &["Analog"]), rules(&more)));
+        assert!(second.contains("(severity warning)") && second.contains("(constraint physical_clearance (min 1mm))"), "{second}");
+        assert_eq!(read_matches(&second).len(), 2, "the matches of USB and Power stay");
+        assert_eq!(read_aparts(&second), vec![("Analog".to_string(), "USB".to_string(), 1.0), ("Analog".to_string(), "Power".to_string(), 1.0)]);
+        // USB asked for again without its pairs: its match goes, the rest stays.
+        let third = merge_rules(&second, &kept_rules(&second, &["USB"]));
+        assert_eq!(read_matches(&third), vec![Match { nets: vec!["/A".into(), "/B".into(), "/C".into()], within: 0.9 }]);
+        assert_eq!(read_aparts(&third).len(), 2);
+        assert!(third.starts_with(mine));
+
+        assert_eq!(volts_of("+3V3"), Some(3.3));
+        assert_eq!(volts_of("+3.3V"), Some(3.3));
+        assert_eq!(volts_of("/BOT-MCU/VDD_1V8"), Some(1.8));
+        assert_eq!(volts_of("+24V"), Some(24.0));
+        assert_eq!(volts_of("/VBUS_5V"), Some(5.0));
+        assert_eq!(volts_of("RF_3.3V"), Some(3.3));
+        assert_eq!(volts_of("230VAC"), Some(230.0));
+        assert_eq!(volts_of("/USB1_POWER"), None);
+        assert_eq!(volts_of("/D2"), None);
+        assert_eq!(volts_of("V_BAT"), None);
     }
 }

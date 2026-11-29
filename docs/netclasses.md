@@ -22,12 +22,14 @@ pcbcraft calc board.kicad_pcb --z0 50                 # width of a 50 ohm track,
 pcbcraft calc board.kicad_pcb --diff 90 --gap 0.2     # width of each track of a 90 ohm pair, 0.2 mm apart
 pcbcraft calc board.kicad_pcb --z0 50 --coplanar 0.2  # 50 ohm with ground beside the track, 0.2 mm away
 pcbcraft calc board.kicad_pcb --amps 2 --rise 10      # width for 2 A at 10 K, and how many vias
+pcbcraft calc board.kicad_pcb --volts 48              # how far apart conductors must be at 48 V
 pcbcraft calc board.kicad_pcb --width 0.3             # the other way: what a 0.3 mm track gives
 ```
 
 The impedances come from closed formulas (Hammerstad and Jensen for the microstrip, the stripline as IPC-2141 gives
 it, the conformal mapping of the grounded coplanar line, IPC-2141's coupling terms for pairs), the currents from the
-fit to IPC-2221's chart. They are good to a few percent and leave out the solder mask and the slope a track etches
+fit to IPC-2221's chart, the spacing for a voltage from IPC-2221's table of electrical clearance. The impedances
+and currents are good to a few percent and leave out the solder mask and the slope a track etches
 to. For a board ordered with controlled impedance the maker's own calculator has the last word: compare, and take
 the maker's width where they differ.
 
@@ -35,8 +37,9 @@ the maker's width where they differ.
 
 `pcbcraft classes board.kicad_pcb --nets` lists the nets that show something: the other half of a pair (by the names
 of the nets, `_P`/`_N`, `+`/`-`, `DP`/`DM`, `CANH`/`CANL`, or of the pins they end on), supplies and ground, pins
-named like an antenna or a radio port, crystal pins, the switching node of a converter. For each net: its pads, its
-class, its pins with part and value, and its narrowest pad. `--all` lists every net. These are signs, not verdicts:
+named like an antenna or a radio port, crystal and clock pins, the switching node of a converter, pins named like
+the input of an amplifier or a converter or like a reference, and the voltage a net's name speaks of (`+24V`,
+`VDD_1V8`). For each net: its pads, its class, its pins with part and value, and its narrowest pad. `--all` lists every net. These are signs, not verdicts:
 a net named `/ANT_SW` is a control line, and a supply's current is nowhere in the file.
 
 ## Writing the classes
@@ -53,6 +56,12 @@ The classes go into a file:
       "nets": ["/USB_P", "/USB_N"],
       "pairs": [["/USB_P", "/USB_N"]], "within": 0.5,
       "why": "USB 2.0 to J1. 90 ohm on F.Cu over In1 (JLC04161H-7628): 0.30 mm at 0.2 mm gap."
+    },
+    {
+      "name": "Analog",
+      "nets": ["/AIN?", "/VREF"],
+      "apart": {"from": ["USB", "Clock"], "by": 1.0},
+      "why": "Inputs of the 16 bit converter U2 and its reference: away from the pair and the clocks."
     },
     {
       "name": "Supply 2A",
@@ -73,15 +82,50 @@ The classes go into a file:
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
 | `pairs`, `within` | Pairs of nets whose routed lengths may differ by `within` mm at most. |
 | `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. |
+| `apart` | Classes this one should keep away from, and by how many mm: `{"from": ["Clock"], "by": 1.0}`. A wish, kept where there is room. |
 | `why` | The reasoning, for whoever reviews the file. Not written into the project. |
 
 `pcbcraft classes board.kicad_pcb --apply classes.json` writes the classes and their nets into the `.kicad_pro`
 (a class of the same name keeps the figures you did not give; its list of nets is replaced when you give one and
 kept when you give none; other classes are left alone) and the lengths that must agree into the `.kicad_dru` beside it, as `skew` rules that KiCad's own check
-reads. Rules you wrote yourself in that file stay. It warns about a name that matches no net, a net asked into two
-classes, a figure below what the maker makes, and nets that end on pads narrower than their track.
+reads. Rules you wrote yourself in that file stay, and so do the rules of classes not in this file. It warns about
+a name that matches no net, a net asked into two classes, a figure below what the maker makes, nets that end on
+pads narrower than their track, and a clearance larger than the gaps between the pads themselves.
 
-`pcbcraft classes board.kicad_pcb` shows the classes as they stand and, for every match, the routed lengths.
+`pcbcraft classes board.kicad_pcb` shows the classes as they stand, for every match the routed lengths, and where
+classes that wish to keep apart come nearer than wished.
+
+## Voltage and clearance
+
+The clearance of a class is the room its nets keep from all other copper. For most nets the default is right. A
+net at a higher voltage needs more: `pcbcraft calc board.kicad_pcb --volts 48` gives the spacing inside the board,
+under solder mask, between bare pads and between the leads of parts. A track ends on bare pads, so the class takes
+the bare figure. Up to 30 V that is 0.1 mm, less than any board's default, and nothing needs doing; from 31 V it is
+0.6 mm, and from 151 V 1.25 mm.
+
+The voltage that counts is the one between two conductors, and a class's clearance holds against everything, the
+net's own neighbours at the same voltage included. That is on the safe side and costs room.
+
+These are spacings for function. Insulation that protects people (mains, anything that can be touched) follows the
+safety standard of the product, which asks for more and counts the path along the surface as well. That is not
+worked out here.
+
+## Keeping apart
+
+Some nets are better off away from others: the input of a converter from a clock, a reference from a switching
+node. A class says so with `apart`. It is a wish, not a clearance:
+
+- The router keeps to it in its second stage. First every net gets through, with the wishes left out. Then, as
+  each net is routed again around the others, a step inside the wished distance of a net of the other class costs
+  double (`--shy`, default 1), and a new way is taken when it is cheaper counted so. No connection is given up
+  for a wish.
+- KiCad shows a warning, not an error, wherever the two classes come nearer than wished: the wish is written into
+  the `.kicad_dru` as a rule of severity `warning`. Pads of one part that stand side by side show up there too,
+  and cannot be helped.
+- `pcbcraft classes board.kicad_pcb` lists the pairs of nets that run nearer than wished, with the length of track
+  and the nearest approach, the longest first.
+
+Tracks on different layers do not count: with a plane between them they do not see each other.
 
 ## Lengths that must agree
 

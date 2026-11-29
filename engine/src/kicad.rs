@@ -58,6 +58,10 @@ pub fn load(path: &Path) -> Result<(Board, Doc), String> {
             rules_from_project(&j, &mut board);
         }
     }
+    // Wishes for classes to keep apart are written beside the project, as design rules.
+    if let Ok(txt) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
+        board.apart = crate::classes::read_aparts(&txt);
+    }
     Ok((board, doc))
 }
 
@@ -654,6 +658,12 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
         }
     }
     board.classes = classes;
+    // Wishes handed along with the project settings, for a run that has no files to read.
+    for w in j.get("pcbcraft_apart").map(|w| w.as_arr()).unwrap_or(&[]) {
+        if let (Some(a), Some(b), Some(by)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_str()), w.as_arr().get(2).and_then(|x| x.as_f64())) {
+            board.apart.push((a.to_string(), b.to_string(), by));
+        }
+    }
 }
 
 /// Does a net class pattern take this net? KiCad reads a pattern both ways, as a wildcard and as

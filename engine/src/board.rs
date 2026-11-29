@@ -279,6 +279,9 @@ pub struct Board {
     pub classes: Vec<NetClass>,
     /// Class per net: 0 is the default, k > 0 is `classes[k - 1]`.
     pub net_class: Vec<usize>,
+    /// Classes whose tracks should keep apart where there is room: the two class names and the
+    /// distance wished for, mm. A wish, not a rule: the router pays to come nearer, and may.
+    pub apart: Vec<(String, String, f64)>,
     /// Per side, front and back: the vias are open in the solder mask there, not covered by it.
     pub open_vias: [bool; 2],
     /// Silkscreen drawn on the board itself, not as part of a footprint.
@@ -352,6 +355,15 @@ impl Board {
                 via_drill: self.rules.via_drill,
             },
         }
+    }
+
+    /// The distance the classes of two nets should keep where there is room, if any is wished.
+    pub fn wish(&self, a: usize, b: usize) -> Option<f64> {
+        if self.apart.is_empty() {
+            return None;
+        }
+        let (x, y) = (self.class_of(a).name, self.class_of(b).name);
+        self.apart.iter().filter(|w| (w.0 == x && w.1 == y) || (w.0 == y && w.1 == x)).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
     }
 
     /// Clearance between copper of two nets: the larger of the two classes' values.
