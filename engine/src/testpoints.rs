@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Test points: a bare pad on every net worth probing, put on a free spot next to the net.
 //! With a point on each interesting net the board can be probed by hand, and a bed-of-nails
-//! fixture can be laid out from the same coordinates.
+//! fixture can be laid out from the same coordinates (`jig`). Holes for the fixture's guide pins
+//! are made here too: they are part of the board, not of the fixture.
 
 use crate::board::*;
 use crate::geom::*;
@@ -21,11 +22,17 @@ pub struct TestPointParams {
     pub nets: Vec<usize>,
     /// Free space around a point, mm.
     pub spacing: f64,
+    /// Smallest distance between two points, centre to centre, mm: the pitch of the probes that
+    /// are to touch them. 0: only `spacing` keeps them apart.
+    pub pitch: f64,
+    /// Places to stay clear of, each with its radius, mm: holes made in the same run, which the
+    /// board model does not hold yet.
+    pub keep_clear: Vec<(Pt, f64)>,
 }
 
 impl Default for TestPointParams {
     fn default() -> TestPointParams {
-        TestPointParams { size: 1.0, back: true, all: false, nets: Vec::new(), spacing: 0.4 }
+        TestPointParams { size: 1.0, back: true, all: false, nets: Vec::new(), spacing: 0.4, pitch: 0.0, keep_clear: Vec::new() }
     }
 }
 
@@ -65,6 +72,12 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
             taken.push(Aabb { lo: Pt::new(c.x - e, c.y - e), hi: Pt::new(c.x + e, c.y + e) });
         }
     }
+    for (c, r) in &p.keep_clear {
+        taken.push(Aabb { lo: Pt::new(c.x - r, c.y - r), hi: Pt::new(c.x + r, c.y + r) });
+    }
+    // Points the board has already on this side, and those made below: a probe needs its pitch
+    // to every one of them.
+    let mut points: Vec<Pt> = board.parts.iter().filter(|q| q.refdes.starts_with("TP") && (q.back == p.back || q.is_through())).map(|q| q.center()).collect();
     let has_tp: Vec<usize> = board.parts.iter().filter(|q| q.refdes.starts_with("TP")).flat_map(|q| q.pads.iter().map(|d| d.net)).collect();
     let mut number = board.parts.iter().filter_map(|q| q.refdes.strip_prefix("TP").and_then(|n| n.parse::<usize>().ok())).max().unwrap_or(0);
     let mut rng = Rng::new(0x5450 ^ board.parts.len() as u64);
@@ -83,6 +96,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
             let b = Aabb { lo: Pt::new(q.x - half, q.y - half), hi: Pt::new(q.x + half, q.y + half) };
             q.x >= region.lo.x && q.y >= region.lo.y && q.x <= region.hi.x && q.y <= region.hi.y
                 && taken.iter().all(|t| t.overlap(&b) == 0.0)
+                && points.iter().all(|t| t.dist(q) >= p.pitch)
                 && board.edges.iter().all(|e| dist_pt_seg(q, e.0, e.1) >= board.rules.edge_clearance + half)
         };
         let mut spot = if free(home) { Some(home) } else { None };
@@ -108,6 +122,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
             continue;
         };
         taken.push(Aabb { lo: Pt::new(at.x - half, at.y - half), hi: Pt::new(at.x + half, at.y + half) });
+        points.push(at);
         number += 1;
         let refdes = format!("TP{number}");
         let text = |name: &str, value: &str, layer: &str, hide: bool| {
@@ -166,4 +181,169 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
         rep.added.push((refdes, net, at));
     }
     rep
+}
+
+/// A round area on both outer layers where no track, via or pour may go: under a nut, a screw
+/// head or the shoulder of a guide pin, where metal rests on the board.
+pub(crate) fn bare_ring(rng: &mut Rng, name: &str, at: Pt, r: f64) -> Sx {
+    let pts = (0..16).map(|i| {
+        let a = (i as f64 + 0.5) / 16.0 * std::f64::consts::TAU;
+        // The corners of the polygon stand outside the circle, so its sides touch it.
+        let c = r / (std::f64::consts::PI / 16.0).cos();
+        Sx::list("xy", vec![Sx::num(((at.x + c * a.cos()) * 1000.0).round() / 1000.0), Sx::num(((at.y + c * a.sin()) * 1000.0).round() / 1000.0)])
+    });
+    let rule = |what: &str, allowed: bool| Sx::list(what, vec![Sx::atom(if allowed { "allowed" } else { "not_allowed" })]);
+    Sx::list(
+        "zone",
+        vec![
+            Sx::list("net", vec![Sx::num(0.0)]),
+            Sx::list("net_name", vec![Sx::str("")]),
+            Sx::list("layers", vec![Sx::str("F.Cu"), Sx::str("B.Cu")]),
+            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+            Sx::list("name", vec![Sx::str(name)]),
+            Sx::list("hatch", vec![Sx::atom("edge"), Sx::num(0.5)]),
+            Sx::list("connect_pads", vec![Sx::list("clearance", vec![Sx::num(0.0)])]),
+            Sx::list("min_thickness", vec![Sx::num(0.25)]),
+            Sx::list("keepout", vec![rule("tracks", false), rule("vias", false), rule("pads", true), rule("copperpour", false), rule("footprints", true)]),
+            Sx::list("fill", vec![Sx::list("thermal_gap", vec![Sx::num(0.5)]), Sx::list("thermal_bridge_width", vec![Sx::num(0.5)])]),
+            Sx::list("polygon", vec![Sx::list("pts", pts.collect())]),
+        ],
+    )
+}
+
+/// Does a hole of this drill take a guide pin of this diameter? A little larger than the pin: a
+/// tighter hole binds, a looser one lets the points wander off their probes.
+pub fn guide_fits(drill: f64, pin: f64) -> bool {
+    drill > pin + 0.02 && drill < pin + 0.35
+}
+
+/// A hole for a guide pin: one that fits the pin and belongs to no net, with copper or without.
+pub fn is_guide(pad: &Pad, pin: f64) -> bool {
+    pad.kind != PadKind::Smd && pad.net == NO_NET && guide_fits(pad.drill, pin)
+}
+
+/// Make holes for the guide pins of a fixture, until the board has `count` of them: holes without
+/// copper near the corners, 0.1 mm larger than the pin, each in a ring kept bare of copper where
+/// the pin's shoulder rests. Three corners of four are taken in turn,
+/// so the board goes on the pins one way only. Returns the new holes: name, place and the room
+/// each needs around it. Like the points, they are in the file tree and not in the model.
+pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64) -> Vec<(String, Pt, f64)> {
+    let drill = ((pin + 0.1) * 100.0).round() / 100.0;
+    // The pin's shoulder rests against the board around the hole.
+    let keep = drill / 2.0 + 1.0;
+    let bb = board.bbox();
+    let inset = board.rules.edge_clearance + keep + 0.5;
+    let region = bb.grow(-inset);
+    let board_area = bb.area();
+    // A hole goes through: parts on both sides are in the way.
+    let mut taken: Vec<Aabb> = Vec::new();
+    let mut have: Vec<Pt> = Vec::new();
+    for q in &board.parts {
+        have.extend(q.pads.iter().filter(|d| is_guide(d, pin)).map(|d| q.to_abs(d.pos)));
+        let body = q.abs_body();
+        if body.area() < 0.4 * board_area {
+            taken.push(body);
+            continue;
+        }
+        for d in &q.pads {
+            let (c, e) = (q.to_abs(d.pos), d.hx.max(d.hy) + 0.3);
+            taken.push(Aabb { lo: Pt::new(c.x - e, c.y - e), hi: Pt::new(c.x + e, c.y + e) });
+        }
+    }
+    let mut number = board.parts.iter().filter_map(|q| q.refdes.strip_prefix("LOC").and_then(|n| n.parse::<usize>().ok())).max().unwrap_or(0);
+    let mut rng = Rng::new(0x4C4F_4331 ^ board.parts.len() as u64);
+    let mut made = Vec::new();
+    for corner in [region.lo, region.hi, Pt::new(region.hi.x, region.lo.y), Pt::new(region.lo.x, region.hi.y)] {
+        if have.len() >= count {
+            break;
+        }
+        // A corner that has a hole already is done.
+        if have.iter().any(|h| h.dist(corner) < 0.25 * bb.w().min(bb.h())) {
+            continue;
+        }
+        let free = |q: Pt| {
+            let b = Aabb { lo: Pt::new(q.x - keep, q.y - keep), hi: Pt::new(q.x + keep, q.y + keep) };
+            q.x >= region.lo.x && q.y >= region.lo.y && q.x <= region.hi.x && q.y <= region.hi.y
+                && taken.iter().all(|t| t.overlap(&b) == 0.0)
+                && board.edges.iter().all(|e| dist_pt_seg(q, e.0, e.1) >= inset - 1e-9)
+        };
+        // Nearest free spot to the corner, in growing rings of half a millimetre.
+        let mut spot = if free(corner) { Some(corner) } else { None };
+        let mut r = 1i64;
+        while spot.is_none() && r <= 60 {
+            let mut best: Option<(f64, Pt)> = None;
+            for k in -r..=r {
+                for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {
+                    let q = Pt::new(corner.x + dx as f64 * 0.5, corner.y + dy as f64 * 0.5);
+                    if free(q) && best.is_none_or(|b| q.dist(corner) < b.0) {
+                        best = Some((q.dist(corner), q));
+                    }
+                }
+            }
+            spot = best.map(|b| b.1);
+            r += 1;
+        }
+        let Some(at) = spot else { continue };
+        taken.push(Aabb { lo: Pt::new(at.x - keep, at.y - keep), hi: Pt::new(at.x + keep, at.y + keep) });
+        have.push(at);
+        number += 1;
+        let refdes = format!("LOC{number}");
+        let ring = |layer: &str| {
+            Sx::list(
+                "fp_circle",
+                vec![
+                    Sx::list("center", vec![Sx::num(0.0), Sx::num(0.0)]),
+                    Sx::list("end", vec![Sx::num(keep), Sx::num(0.0)]),
+                    Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.05)]), Sx::list("type", vec![Sx::atom("solid")])]),
+                    Sx::list("fill", vec![Sx::atom("no")]),
+                    Sx::list("layer", vec![Sx::str(layer)]),
+                ],
+            )
+        };
+        let text = |name: &str, value: &str| {
+            Sx::list(
+                "property",
+                vec![
+                    Sx::str(name),
+                    Sx::str(value),
+                    Sx::list("at", vec![Sx::num(0.0), Sx::num(-(keep + 0.9)), Sx::num(0.0)]),
+                    Sx::list("layer", vec![Sx::str("F.Fab")]),
+                    Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(0.8), Sx::num(0.8)]), Sx::list("thickness", vec![Sx::num(0.12)])])]),
+                ],
+            )
+        };
+        let node = Sx::list(
+            "footprint",
+            vec![
+                Sx::str(format!("pcbcraft:GuideHole_{drill}mm")),
+                Sx::list("locked", vec![Sx::atom("yes")]),
+                Sx::list("layer", vec![Sx::str("F.Cu")]),
+                Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+                Sx::list("at", vec![Sx::num(at.x), Sx::num(at.y)]),
+                text("Reference", &refdes),
+                text("Value", &format!("guide pin {pin} mm")),
+                Sx::list("attr", vec![Sx::atom("exclude_from_pos_files"), Sx::atom("exclude_from_bom"), Sx::atom("board_only")]),
+                ring("F.CrtYd"),
+                ring("B.CrtYd"),
+                Sx::list(
+                    "pad",
+                    vec![
+                        Sx::str(""),
+                        Sx::atom("np_thru_hole"),
+                        Sx::atom("circle"),
+                        Sx::list("at", vec![Sx::num(0.0), Sx::num(0.0)]),
+                        Sx::list("size", vec![Sx::num(drill), Sx::num(drill)]),
+                        Sx::list("drill", vec![Sx::num(drill)]),
+                        Sx::list("layers", vec![Sx::str("*.Cu"), Sx::str("*.Mask")]),
+                    ],
+                ),
+            ],
+        );
+        let ring = bare_ring(&mut rng, &refdes, at, keep);
+        let items = doc.root.items_mut().expect("board file is a list");
+        items.push(node);
+        items.push(ring);
+        made.push((refdes, at, keep));
+    }
+    made
 }

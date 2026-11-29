@@ -31,7 +31,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 7. Check | you | Look at the result, in the app or in KiCad. |
 | 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
-| 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
+| 10. Test points and fixture | `pcbcraft testpoints`, `pcbcraft jig` | A test pad on every named net and holes for guide pins; then a bed-of-nails fixture as a board of its own, a spring probe under every pad, with its pin map. |
 | 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
@@ -179,6 +179,9 @@ Everything is deterministic: the same board, parameters and seed give the same r
 - The part search uses the maker's public web search until an official interface with a key is in place.
 - On the silkscreen only the parts' names are placed. Values, polarity and pin-one marks stay as the footprints
   bring them.
+- A test fixture ends at its pin headers. A tester on the fixture itself, with a controller and a front end chosen
+  for the board's nets, is not made yet, and neither is the frame around it: [skill/jig](skill/jig/SKILL.md) has the
+  method for the frame.
 
 ## Repository layout
 
@@ -187,7 +190,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skills: driving the command, sorting nets into classes | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a test fixture for a board | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 

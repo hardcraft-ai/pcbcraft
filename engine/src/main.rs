@@ -208,9 +208,30 @@ pcbcraft: automatic placement and routing for KiCad boards
   place and route take --record FILE: the run as JSON lines (the board first, then one event per
   round), for replaying in the viewer.
 
-  pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM]
+  pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM] [--pitch MM]
+                      [--guides [N]] [--pin MM] [--pin-mount MM]
                                            add a test pad to every named net (with --all also to
-                                           nets without a name of their own); route again afterwards
+                                           nets without a name of their own); route again afterwards.
+                                           --pitch keeps the pads that far apart, centre to centre,
+                                           for the probes of a fixture (2.54 for P100; what is made
+                                           without it suits P75). --guides makes holes for the guide
+                                           pins of a fixture near three corners (or N), 0.1 mm larger
+                                           than the pin (--pin, default 1.6); the pads keep off the
+                                           room the pin's nut takes on the fixture (--pin-mount, the
+                                           hole for the pin's shank there, default 3.2)
+  pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--pin-mount MM]
+                      [--margin MM] [--no-headers] [--json]
+                                           a bed-of-nails fixture for the board, as a board of its own:
+                                           a spring probe under every test point on the probed side
+                                           (mirrored: the board lies on it face down), a hole for a
+                                           guide pin under every hole of the board that fits one, pin
+                                           headers that bring every probed net out, and mounting holes.
+                                           Beside it the pin map (.pins.json): probe, net, place on the
+                                           board and on the fixture, header pin. Points too near each
+                                           other for the probes stop it. In the workspace the fixture
+                                           goes to jig/ in the board's project; route it like any board.
+                                           --sockets: probes in sockets, not soldered in. --pin-mount:
+                                           the hole for a guide pin's shank (default 3.2)
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -314,6 +335,7 @@ fn main() -> ExitCode {
         "fab" => fab_cmd(&argv[1..]),
         "fill" => fill_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
+        "jig" | "fixture" => jig_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
         "stackups" => stackups_cmd(&argv[1..]),
@@ -1690,13 +1712,35 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["all", "front"])?;
+    let mut argv = argv.to_vec();
+    // --guides alone means three.
+    if let Some(i) = argv.iter().position(|s| s == "--guides") {
+        if argv.get(i + 1).is_none_or(|n| n.parse::<usize>().is_err()) {
+            argv.insert(i + 1, "3".into());
+        }
+    }
+    let a = Args::parse(&argv, &["all", "front"])?;
     let path = a.board()?;
     let (mut b, mut doc) = kicad::load(&path)?;
     let mut p = pcbcraft::testpoints::TestPointParams { all: a.has("all"), back: !a.has("front"), nets: net_list(&b, &a.all("net"))?, ..Default::default() };
     if let Some(v) = a.num("size")? {
         p.size = v;
     }
+    if let Some(v) = a.num("pitch")? {
+        p.pitch = v;
+    }
+    // The holes first: they must be near the corners, and the points find room around them.
+    let pin = a.num("pin")?.unwrap_or(1.6);
+    let guides = match a.num("guides")? {
+        Some(n) => pcbcraft::testpoints::add_guides(&b, &mut doc, n as usize, pin),
+        None => Vec::new(),
+    };
+    // Under a guide hole the fixture has the pin's nut: no probe can stand there.
+    let mut fixture = pcbcraft::jig::JigParams { pin, ..Default::default() };
+    if let Some(v) = a.num("pin-mount")? {
+        fixture.pin_mount = v;
+    }
+    p.keep_clear = guides.iter().map(|g| (g.1, g.2.max(fixture.guide_room()))).collect();
     let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
     // The new pads take room: tracks are dropped and the board must be routed again.
     b.tracks.clear();
@@ -1710,12 +1754,109 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     if rep.added.len() > 12 {
         println!("  … {} more", rep.added.len() - 12);
     }
+    if a.has("guides") {
+        println!("guides     {} holes made for pins of {pin} mm", guides.len());
+        for (r, at, _) in &guides {
+            println!("  {:<6} at ({:.1}, {:.1})", r, at.x, at.y);
+        }
+    }
     println!("wrote {} (route it again)", out.display());
-    if !a.has("o") && !rep.added.is_empty() {
+    if !a.has("o") && (!rep.added.is_empty() || !guides.is_empty()) {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, "testpoints", "", Json::obj(vec![("size", p.size.into()), ("back", p.back.into()), ("all", p.all.into())]), project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
+}
+
+/// A bed-of-nails fixture for a board, written as a board of its own with its pin map.
+fn jig_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::jig;
+    let a = Args::parse(argv, &["sockets", "no-headers", "json"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let mut p = jig::JigParams { sockets: a.has("sockets"), headers: !a.has("no-headers"), ..Default::default() };
+    if let Some(name) = a.get("probe") {
+        p.probe = jig::probe_named(name).ok_or_else(|| format!("--probe: '{name}' is not one of {}", jig::PROBES.map(|q| q.name).join(", ")))?;
+    }
+    if let Some(v) = a.num("pin")? {
+        p.pin = v;
+    }
+    if let Some(v) = a.num("pin-mount")? {
+        p.pin_mount = v;
+    }
+    if let Some(v) = a.num("margin")? {
+        p.margin = v;
+    }
+    let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    // The fixture is a file of its own: in the board's project when that is in the workspace,
+    // elsewhere only where -o says.
+    let out = match a.get("o") {
+        Some(o) => PathBuf::from(o),
+        None => {
+            workspace::guard(&path)?;
+            let root = workspace::project_root(&path).ok_or("the board is in no project of the workspace: name the file to write with -o")?;
+            root.join("jig").join(format!("{name}-jig.kicad_pcb"))
+        }
+    };
+    let plan = jig::plan(&b, &p)?;
+    let map = jig::pin_map(&b, &plan, &p, &name);
+    if a.has("json") {
+        println!("{}", map.pretty());
+    } else {
+        let mut nets: Vec<usize> = plan.points.iter().map(|t| t.net).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        println!("jig        {} probes ({}{}) on the {} of {name}, {} nets, {} guide pins", plan.points.len(), p.probe.name, if p.sockets { " in sockets" } else { "" }, if plan.back { "back" } else { "front" }, nets.len(), plan.guides.len());
+        println!("  fixture    {:.1} x {:.1} mm, probe holes {:.2} mm in pads of {:.2} mm, nearest two points {:.2} mm apart", plan.outline.w(), plan.outline.h(), p.drill(), p.pad(), nearest(&plan));
+        for h in &plan.headers {
+            println!("  {:<10} 2 x {} pins, {} nets", h.refdes, h.nets.len().div_ceil(2).max(2), h.nets.len());
+        }
+        for n in &plan.notes {
+            println!("  note       {n}");
+        }
+    }
+    if !plan.tight.is_empty() {
+        for (x, y, d) in plan.tight.iter().take(12) {
+            eprintln!("  {x} and {y} are {d:.2} mm apart");
+        }
+        let finer = jig::PROBES.iter().rev().find(|q| jig::JigParams { probe: **q, ..p.clone() }.reach() <= nearest(&plan) + 1e-6);
+        return Err(format!(
+            "{} pairs of test points are nearer than {} probes can stand ({:.2} mm{}){}",
+            plan.tight.len(),
+            p.probe.name,
+            p.reach(),
+            if p.sockets { " in sockets" } else { "" },
+            match finer {
+                Some(q) => format!(": --probe {} reaches them", q.name),
+                None => ": move the points apart (pcbcraft testpoints --pitch)".into(),
+            }
+        ));
+    }
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&out, jig::board_text(&b, &plan, &p, &name)).map_err(|e| format!("{}: {e}", out.display()))?;
+    let pins = out.with_extension("pins.json");
+    std::fs::write(&pins, map.pretty() + "\n").map_err(|e| format!("{}: {e}", pins.display()))?;
+    if !a.has("json") {
+        println!("wrote {} and {} (route it: pcbcraft route)", out.display(), pins.display());
+    }
+    if !a.has("o") {
+        let (nb, _) = kicad::load(&out)?;
+        save_point(&out, "jig", &name, Json::obj(vec![("probe", p.probe.name.into()), ("sockets", p.sockets.into()), ("pin", p.pin.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// The two test points nearest to each other, mm.
+fn nearest(plan: &pcbcraft::jig::Plan) -> f64 {
+    let mut d = f64::INFINITY;
+    for (i, x) in plan.points.iter().enumerate() {
+        for y in &plan.points[i + 1..] {
+            d = d.min(x.at.dist(y.at));
+        }
+    }
+    d
 }
 
 fn layers_cmd(argv: &[String]) -> Result<bool, String> {

@@ -14,7 +14,9 @@ takes the board to manufacturing files. This file is for that assistant.
    instead of deciding, and what never to do unasked.
 4. [skill/netclasses/SKILL.md](skill/netclasses/SKILL.md): the part of the work done outside the program, with it
    as the calculator and the clerk: which nets are pairs, radio lines or supplies, and what track each needs.
-5. `pcbcraft help`: every command and option, always up to date with the code.
+5. [skill/jig/SKILL.md](skill/jig/SKILL.md): a test fixture for a board. The tool lays out the probes and writes
+   the pin map; what is tested, the height the board rests at and the frame are worked out with the person.
+6. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 
@@ -63,6 +65,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Track widths for an impedance or a current | `engine/src/calc.rs` |
 | Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
+| Test points, guide pin holes, the fixture: probe sizes and their holes, headers, what goes into the pin map | `engine/src/testpoints.rs`, `engine/src/jig.rs` (`PROBES`, `JigParams`); the method in `skill/jig/SKILL.md` |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
 | Reading and writing KiCad files | `engine/src/kicad.rs`, `engine/src/sexpr.rs` |

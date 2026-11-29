@@ -293,8 +293,36 @@ what can go wrong. A project whose own rules ask for larger texts than you gave 
 
 ## 10. Test points and fixtures
 
-`pcbcraft testpoints` adds a test pad to every named net, on the back by default. Planned: a bed-of-nails fixture board
-generated from the same coordinates, with a controller and connectors, so that a tester comes with the board.
+`pcbcraft testpoints` adds a test pad to every named net, on the back by default, at the free spot nearest to the
+middle of the net. The pads it makes stand at least 2 mm apart, which suits spring probes of the P75 size and finer;
+`--pitch 2.54` spreads them for P100. `--guides` makes holes for the guide pins of a fixture: three, near three
+corners, so that the board goes on the pins one way only. A hole is 0.1 mm larger than the pin (`--pin`, 1.6 mm unless
+told), stands in a ring bare of copper where the pin's shoulder rests, and keeps the test pads off the room the pin's
+nut takes on the fixture. Holes the board has already count: only the missing ones are made. Route again afterwards.
+
+`pcbcraft jig` lays out the fixture: a second board, which the first lies on with its probed side down. It is
+therefore the board's mirror image, left to right.
+
+| On the fixture | Rule |
+|---|---|
+| Probes | One under every test point of the side that has more of them, a plated hole to solder the probe into (`--sockets`: a larger hole for a socket). Points on the other side get none and are listed. |
+| Probe sizes | `--probe P50`, `P75` (default) or `P100`. Two points may be as near as the probes' pitch, or as their pads on the fixture need, whichever is more. Nearer pairs stop the command, named, with the size that would reach them. |
+| Guide pins | A hole for the pin's shank (`--pin-mount`, 3.2 mm) under every hole of the board that fits the pin and has no net, in a ring bare of copper for the nuts. None, one, or holes that also fit with the board turned round: a note says so. |
+| Nets out | Pin headers along one edge, 2.54 mm, forty pins at most in each. One pin for a net, however many points it has. `--no-headers` leaves them out. |
+| Outline | The board's box and 10 mm around it (`--margin`), a strip for the headers, a 3.2 mm mounting hole in every corner. The board's own outline is printed on the fixture. |
+
+Beside the fixture goes its pin map, `NAME-jig.pins.json`: every probe with its name, net, place on the board and on
+the fixture, and the header and pin its net comes out at; the guide holes; the board's box. A tester's program is
+written against it, and two maps compared tell whether an old fixture serves a changed board.
+
+The fixture's parts are locked where the board puts them, so there is nothing to place: route it (`pcbcraft route`),
+check it and make its files like any board. In the workspace it lives in the board's own project, in `jig/`, and
+its restore points are commits of the same repository.
+
+What the tool leaves to you and your assistant: which nets are worth a point and which are harmed by one, the height
+the board rests at over the probes, what is wired to the headers, and the frame that presses the board down. The
+method is in [skill/jig/SKILL.md](../skill/jig/SKILL.md). A tester on the fixture itself, with its controller and
+front end, is not made yet.
 
 ## 11. Manufacturing
 

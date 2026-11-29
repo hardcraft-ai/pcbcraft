@@ -1,0 +1,142 @@
+---
+name: jig
+description: Make a bed-of-nails test fixture for a KiCad board with pcbcraft - test points and guide pin holes on the board, the fixture board with a spring probe under every point, the pin map, and the work around it that the tool does not do - deciding what each net is to the tester, the height the board rests at, the tester's own circuit and the printed frame that holds board and fixture together. Use when the user asks for a test jig, test fixture, bed of nails, pogo pins, production test or programming fixture for a board, or how to hold a board on probes.
+---
+
+# A test fixture for a board
+
+A fixture is a second board that the first one lies on: a spring probe stands under every test point, guide pins
+hold the board in place, and every probed net comes out where a tester can reach it. `pcbcraft` is the clerk: it
+puts the pads and holes on the board, lays the fixture out as the board's mirror image, checks that the probes fit,
+and writes down which probe touches which net. What a net is to the tester, how high the board rests, what the
+tester is made of and what holds it all together are for you and the user to decide.
+
+Work in this order. Each step ends with something you show the user.
+
+## 1. Know the parts in hand
+
+Ask what probes and guide pins the user has, or will buy, before anything is laid out. Have them measured with a
+caliper: listings round, and holes are drilled to a tenth.
+
+| Asked of | What | Where it goes |
+|---|---|---|
+| Probe | size (named after its pitch in thousandths of an inch: P50 1.27 mm, P75 1.91 mm, P100 2.54 mm) | `jig --probe` |
+| Probe | soldered in, or pushed into a socket that is soldered in | `jig --sockets` |
+| Probe | barrel diameter, whole length, travel from free to fully pressed, spring force | the hole, and the height in step 4 |
+| Guide pin | diameter of the pin that goes through the board | `--pin` (the board's hole is made 0.1 mm larger) |
+| Guide pin | thread or shank that goes through the fixture, and the nut or shoulder around it | `--pin-mount` |
+
+The tool's drills for a probe are round numbers with room for the plating. When the measured barrel says otherwise,
+say so to the user rather than order a fixture the probes do not go into.
+
+## 2. Points and holes on the board
+
+```sh
+pcbcraft testpoints board.kicad_pcb --guides          # pads for P75 or finer, three holes for 1.6 mm pins
+pcbcraft testpoints board.kicad_pcb --guides --pitch 2.54   # pads far enough apart for P100
+```
+
+This changes the user's board: do it on a branch (`pcbcraft branch`) or with their word, and route again afterwards.
+
+- **Which nets.** Every named net gets a pad unless you say otherwise (`--net`). Worth having whatever else is left
+  out: ground more than once and far apart, every supply rail, the programming lines of every controller (clock,
+  data, reset, boot select), a serial port of every controller, each bus once.
+- **Which nets not.** A pad and a probe add a few picofarads and a stub. Leave out crystal pins, antenna and other
+  radio lines, the switching node of a converter, and feedback nodes of high resistance. Read the schematic for
+  them: the net names do not tell.
+- **One side.** Points go to the back by default, and a fixture probes one side. Points on the other side get no
+  probe; `jig` lists them.
+- **Guide holes.** Three, near three corners, so the board goes on one way only. With two it also goes on turned
+  half a turn and turned over, and `jig` says so. Each hole stands in a ring bare of copper, where the pin's
+  shoulder rests, and the test pads keep off the room the pin's nut takes on the fixture. A board that has holes
+  already (without a net, 0.05 to 0.3 mm larger than the pin) keeps them: only what is missing is made.
+- Nets that found no room are listed. Make room (move a part, a larger board) or leave the net out, with the user.
+
+## 3. The fixture
+
+```sh
+pcbcraft jig board.kicad_pcb                 # jig/NAME-jig.kicad_pcb and jig/NAME-jig.pins.json in the project
+pcbcraft route jig/NAME-jig.kicad_pcb        # two layers; it is a board like any other from here on
+```
+
+Read every note it prints to the user: they are what goes wrong on the bench.
+
+- Points nearer than the probes can stand stop it, with the pairs named and the probe size that would reach them.
+  Finer probes are frailer: moving two pads apart is the better cure when there is room.
+- No guide holes: nothing holds the board over the probes. Go back to step 2.
+- A point by a guide hole: the pin's nut is in the way of that probe.
+- Parts on the probed side: see step 4.
+
+The pin map is the contract between the fixture, the tester's program and the next fixture: for every probe its
+name, net, place on the board and on the fixture, and the header pin its net comes out at. One header pin serves a
+net however many points it has. Keep the map in the repository with the board it was made from.
+
+A fixture belongs to one outline, one set of points and one set of holes. When the board changes and those do not,
+the old fixture serves; compare the pin maps to know. When they change, make a new fixture and order it with the
+new boards: it costs less than an afternoon with adapters.
+
+Finish it like any board: `pcbcraft check`, KiCad's design rule check, `pcbcraft fab`. Probes, guide pins and
+headers are put in by hand: they are in neither the bill of materials nor the placement list, which go to the
+assembly house. The pin map counts the probes and the pins to buy.
+
+## 4. The height the board rests at
+
+A probe makes contact over its travel, and wants to be pressed about two thirds of it. Work the stack out with the
+user before the fixture is ordered, from the measurements of step 1:
+
+- tip height = how far a probe's tip stands above the fixture when it is soldered in (set it with a spacer under
+  the probes while soldering, the same for all);
+- the board rests at tip height minus two thirds of the travel;
+- that must be more than the tallest part on the probed side of the board, leads of through-hole parts included
+  (`pcbcraft scene` lists the parts and their sides; heights are in the datasheets and the 3D models).
+
+What the board rests on must be at that height: the shoulders of the guide pins, set with their nuts, or posts of
+the frame. When the tallest part is higher than the probes reach, the ways out are longer probes, a cutout in the
+fixture under that part, or test points on the other side. That is the user's choice.
+
+Count the force: probes times the spring force of one. Sixty probes of one newton press the board up with the
+weight of six kilograms. Something must press it down evenly: see step 6.
+
+## 5. What each net is to the tester
+
+The headers bring every net out; what is connected to them decides what can be tested. Sort the nets with the user,
+from the schematic. The tool does not read this table yet: keep it in the project's `doc/` folder beside the pin map.
+
+| Kind | Signs | What the tester needs |
+|---|---|---|
+| Ground | the net with most pads | tied to the tester's ground at every point; one of them can tell that a board is in place |
+| Supply in | comes from a connector or a battery | a feed that can be switched, limits its current and measures it; power comes on only after a check for shorts |
+| Rail | output of a regulator | a voltage measurement, through a divider when it is above the tester's range |
+| Programming | clock, data, reset, boot select, serial pair | lines straight to the tester's controller, at the board's logic voltage |
+| Bus | I2C, SPI, CAN, USB | a counterpart that talks, or only a look at the levels |
+| Digital | enables, chip selects, status lines | driven or read, through a series resistor |
+| Analog | sensor inputs, references | a known source, or a measurement that does not load the node |
+
+Two rules hold for every kind. Nothing of the tester may feed the board through a signal pin while the board's
+supply is off. And every line has a series resistor at the tester's end, so that a board with a fault does not take
+the tester with it.
+
+Today the fixture ends at its headers: wire them to a controller board and to instruments, and write the test as a
+program that reads the pin map. A tester that lives on the fixture itself (the front end and its controller drawn
+as a schematic and joined with the probe field) is not in the tool yet. Say so rather than draw one by hand into
+the fixture's board file: the next run of `jig` would not know about it.
+
+## 6. The frame
+
+The fixture board is the base of the frame, and the pin map holds what a frame is designed from: the board's
+outline, where the guide pins stand, where the probes are. Design the frame as a parametric model in a text-based
+3D tool (OpenSCAD or CadQuery), which you can write, render and change, and keep its source in the project's
+`jig/` folder.
+
+- **Under the fixture**: feet or a tray, with room for the probes' tails, the pin nuts and the header's cable. The
+  fixture has four 3.2 mm mounting holes in its corners.
+- **Over the board**: a lid or a bar that presses the board down by the travel worked out in step 4, on posts that
+  land where the board's upper side is bare. Take the parts' boxes from `pcbcraft scene` and keep every post clear
+  of them; press near the probes, not far from them, or the board bends.
+- **Straight down**: the board must be on the guide pins before the first probe touches it, and the lid must come
+  down without sliding the board sideways. A hinge far from the board, or posts the lid slides on, do that.
+- **Tolerances**: a printed hole comes out a few tenths small. Leave 0.2 to 0.3 mm around everything that must
+  fit, and say which dimensions the user should measure on the first print.
+
+Then go round: render the model, show it, let the user print it and try the board in it, change what did not fit.
+Expect two or three rounds. The first print is a measurement, not a product.

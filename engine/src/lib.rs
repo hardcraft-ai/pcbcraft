@@ -17,6 +17,7 @@ pub mod explore;
 pub mod fab;
 pub mod geom;
 pub mod import;
+pub mod jig;
 pub mod json;
 pub mod kicad;
 pub mod maker;

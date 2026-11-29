@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A fixture from a board's test points: the mirror image of the board, with a probe under every
+//! point, a hole under every guide hole, and every net brought out.
+
+use pcbcraft::board::{Board, PadKind};
+use pcbcraft::geom::Pt;
+use pcbcraft::jig::{self, JigParams};
+use pcbcraft::route::{self, RouteParams};
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::testpoints::{self, TestPointParams};
+use pcbcraft::{drc, kicad};
+
+/// A made-up board with guide holes and test points on its back.
+fn board(guides: usize, pitch: f64) -> Board {
+    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    let holes = testpoints::add_guides(&b, &mut doc, guides, 1.6);
+    assert_eq!(holes.len(), guides);
+    let p = TestPointParams { pitch, keep_clear: holes.iter().map(|h| (h.1, h.2.max(JigParams::default().guide_room()))).collect(), ..TestPointParams::default() };
+    let rep = testpoints::add(&b, &mut doc, &p);
+    assert!(rep.added.len() > 10, "{} points", rep.added.len());
+    let (b, _) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    // A hole keeps the points off it, nothing stands on anything else, and around every hole
+    // the board is bare.
+    assert_eq!(drc::check(&b).count("courtyard"), 0);
+    assert_eq!(b.keepouts.len(), guides);
+    b
+}
+
+#[test]
+fn a_probe_stands_under_every_point() {
+    let b = board(3, 0.0);
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    let points = b.parts.iter().filter(|q| q.refdes.starts_with("TP")).count();
+    assert_eq!(plan.points.len(), points);
+    assert!(plan.back && plan.other_side.is_empty() && plan.tight.is_empty(), "{:?}", plan.tight);
+    assert_eq!(plan.guides.len(), 3);
+    // Three corners hold the board one way only, and no point is under a pin's nut.
+    assert!(!plan.notes.iter().any(|n| n.contains("guide")), "{:?}", plan.notes);
+
+    let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).expect("the fixture parses");
+    let bb = b.bbox();
+    for q in b.parts.iter().filter(|q| q.refdes.starts_with("TP")) {
+        let probe = f.parts.iter().find(|x| x.refdes == q.refdes).expect("a probe of the same name");
+        let at = q.to_abs(q.pads[0].pos);
+        // Seen through the fixture the board is mirrored left to right.
+        assert!(probe.pos.dist(Pt::new(bb.lo.x + bb.hi.x - at.x, at.y)) < 1e-6, "{} at {:?}", q.refdes, probe.pos);
+        assert_eq!(probe.pads[0].kind, PadKind::Thru);
+        assert_eq!(f.nets[probe.pads[0].net], b.nets[q.pads[0].net]);
+        assert!(probe.locked);
+    }
+    let holes: Vec<_> = f.parts.iter().filter(|x| x.refdes.starts_with("LOC")).collect();
+    assert_eq!(holes.len(), 3);
+    assert!(holes.iter().all(|h| h.pads[0].kind == PadKind::NpThru && h.pads[0].drill == p.pin_mount));
+    // Every probed net comes out at one header pin, and the fixture holds all of it.
+    for net in 1..f.nets.len() {
+        let pins = f.parts.iter().filter(|x| x.refdes.starts_with('J')).flat_map(|x| x.pads.iter()).filter(|d| d.net == net).count();
+        assert_eq!(pins, 1, "{}", f.nets[net]);
+    }
+    let check = drc::check(&f);
+    assert_eq!((check.count("courtyard"), check.count("edge")), (0, 0), "{:?}", check.violations.first());
+
+    let map = jig::pin_map(&b, &plan, &p, "made-up");
+    assert_eq!(map.get("points").unwrap().as_arr().len(), points);
+    assert!(map.get("points").unwrap().as_arr().iter().all(|t| t.get("header").is_some() && t.get("pin").is_some()));
+    assert_eq!(map.get("guides").unwrap().as_arr().len(), 3);
+}
+
+#[test]
+fn the_fixture_routes() {
+    let b = board(3, 0.0);
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    let (mut f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).unwrap();
+    route::route(&mut f, &RouteParams::default(), &mut |_, _| true);
+    let check = drc::check(&f);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.first());
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+    // No track runs under the nut of a guide pin or the head of a mounting screw.
+    assert_eq!(f.keepouts.len(), 3 + 4);
+    assert_eq!(check.count("keepout"), 0, "{:?}", check.violations.first());
+    for h in f.parts.iter().filter(|x| x.refdes.starts_with("LOC")) {
+        assert!(f.tracks.iter().all(|t| pcbcraft::geom::dist_pt_seg(h.pos, t.a, t.b) >= p.guide_room() - 0.01), "{}", h.refdes);
+    }
+}
+
+#[test]
+fn points_too_near_for_the_probes_are_named() {
+    // Points made without a pitch stand 2 mm apart at the nearest: too near for the 2.54 mm
+    // probes, far enough for the next size down.
+    let b = board(2, 0.0);
+    let wide = JigParams { probe: jig::probe_named("p100").unwrap(), ..JigParams::default() };
+    let plan = jig::plan(&b, &wide).unwrap();
+    assert!(!plan.tight.is_empty());
+    assert!(plan.tight.iter().all(|t| t.2 < wide.reach()));
+    assert!(jig::plan(&b, &JigParams::default()).unwrap().tight.is_empty());
+    // Two holes hold the board, but not one way only.
+    assert!(plan.notes.iter().any(|n| n.contains("turned half a turn")), "{:?}", plan.notes);
+
+    // Points made for the probes fit them.
+    let b = board(2, 2.54);
+    assert!(jig::plan(&b, &wide).unwrap().tight.is_empty());
+}
+
+#[test]
+fn a_board_without_points_gets_no_fixture() {
+    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true })).unwrap();
+    assert!(jig::plan(&b, &JigParams::default()).is_err());
+}
