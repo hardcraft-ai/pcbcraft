@@ -2,6 +2,13 @@
 
 This is the path PCBCraft is built around: what the tool does, what you decide, and what is planned.
 
+## 0. The project in the workspace
+
+All work happens in your workspace, where every project is a git repository of its own. An existing KiCad project is
+taken in with `pcbcraft adopt FOLDER`: a copy, with a record of where every file came from; the old folder is not
+changed, then or later. From there on the project goes by its name (`pcbcraft place widget`). The details are in
+[workspace.md](workspace.md). The examples below write file names; in the workspace the project's name does the same.
+
 ## 1. Schematic in KiCad
 
 Draw the schematic as usual, and let KiCad's electrical rules check pass before going on:
@@ -292,14 +299,19 @@ generated from the same coordinates, with a controller and connectors, so that a
 ## 11. Manufacturing
 
 `pcbcraft fab` writes Gerbers and drill files (plotted by KiCad, zones filled first), a bill of materials and a
-placement list in the form JLCPCB takes them.
+placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
+committed: it is made again from the board whenever it is wanted.
 
 ## Restore points
 
 Every stage is kept with one line in `pcbcraft-log.jsonl`: stage, parameters, figures. The figures are what a result
 is judged by: open connections, rule errors, track length, vias, sharp and right-angle corners, airwire length, board
-size, time. Going back to a point is itself a new point, so history only grows. Git branches work as usual for trying
-two directions side by side.
+size, time. Going back to a point is itself a new point, so history only grows. For trying two directions side by
+side there are branches (`pcbcraft branch`, the *Branches* table in the app): each is a take on the board with its
+own restore points, and going from one to another loses nothing. See [workspace.md](workspace.md).
+
+Restore points exist in the workspace only. A board anywhere else gets no repository and no commits from PCBCraft; a
+command writes there only the file named with `-o`.
 
 **Your file stays yours.** In the app a stage does not write the board file. Its result lives in the app and as a
 restore point in git (on a line of commits of its own, `refs/pcbcraft/points`, outside your branches). The file

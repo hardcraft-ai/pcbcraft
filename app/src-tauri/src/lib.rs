@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PCBCraft app: the engine behind a window. The page asks for work with commands and watches it
-//! happen through events; every finished stage is written to the KiCad board file and saved as a
-//! restore point.
+//! happen through events; every finished stage is kept as a restore point, and the KiCad board
+//! file is written when the person saves. Boards are worked on in the workspace only: a project
+//! from elsewhere is taken in as a copy before it is opened.
 
 use pcbcraft::board::Board;
 use pcbcraft::json::Json;
 use pcbcraft::place::PlaceParams;
 use pcbcraft::project::{self, Project};
 use pcbcraft::route::{LayerRole, RouteParams, Router};
-use pcbcraft::{drc, kicad, place, scene};
+use pcbcraft::{drc, kicad, place, scene, workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -130,7 +131,13 @@ fn view(s: &Session) -> Json {
     j.set("file", s.path.to_string_lossy().to_string().into());
     j.set("metrics", project::characterize(&s.board, &rep));
     j.set("airwires", scene::lines(&rep.airwires));
-    j.set("points", Json::Arr(Project::of(&s.path).points().iter().map(|p| p.to_json()).collect()));
+    let project = Project::of(&s.path);
+    j.set("points", Json::Arr(project.points().iter().map(|p| p.to_json()).collect()));
+    // The project the board belongs to and its branches: other takes on the same board.
+    if let Some(root) = workspace::project_root(&s.path) {
+        j.set("project", root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+        j.set("branches", Json::Arr(project.branches().unwrap_or_default().iter().map(|b| b.to_json()).collect()));
+    }
     j.set("roles", Json::Arr(pcbcraft::route::default_roles(&s.board).iter().map(|r| r.name().into()).collect()));
     j.set("can_optimize", s.router.is_some().into());
     if let Ok(m) = pcbcraft::maker::Maker::load("jlcpcb") {
@@ -191,12 +198,13 @@ fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&s
 
 #[tauri::command]
 fn startup_path() -> Option<String> {
-    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch"))
+    std::env::args().skip(1).find(|a| a.ends_with(".kicad_pcb") || a.ends_with(".kicad_sch") || a.ends_with(".kicad_pro"))
 }
 
 /// Unattended run from the command line:
 /// `PCBCraft BOARD.kicad_pcb --auto place,route,optimize --snapshot OUT.png --view layers --quit`
 /// runs the stages with their default parameters, saves pictures of the 3D view and closes.
+/// `--branch NAME` goes over to that branch of the project first, starting it when it is new.
 #[tauri::command]
 fn startup_script() -> String {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -213,6 +221,7 @@ fn startup_script() -> String {
         ("rest", args.iter().any(|a| a == "--rest").into()),
         ("preview", val("--preview").unwrap_or_default().into()),
         ("undo", val("--undo").unwrap_or_default().into()),
+        ("branch", val("--branch").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
     .write()
@@ -253,6 +262,109 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// The projects of the workspace, each with the branch it is on and its last result.
+#[tauri::command]
+fn workspace_list() -> String {
+    let projects = workspace::projects()
+        .iter()
+        .map(|p| {
+            let mut j = p.to_json();
+            if let Some(f) = p.board.as_ref().or(p.schematic.as_ref()) {
+                let project = Project::of(f);
+                j.set("branch", project.branch().unwrap_or_default().into());
+                j.set("last", project.points().last().map(|pt| pt.to_json()).unwrap_or(Json::Null));
+            }
+            j
+        })
+        .collect();
+    let root = workspace::root();
+    Json::obj(vec![
+        ("root", root.to_string_lossy().to_string().into()),
+        ("synced", workspace::synced(&root).map(Json::from).unwrap_or(Json::Null)),
+        ("projects", Json::Arr(projects)),
+    ])
+    .write()
+}
+
+/// The file to open for one of the files of a project: its board, or its schematic when it has
+/// no board yet.
+fn file_of(path: &std::path::Path) -> String {
+    let board = path.with_extension("kicad_pcb");
+    if board.is_file() { board } else { path.with_extension("kicad_sch") }.to_string_lossy().to_string()
+}
+
+/// Where a file the person picked is to be worked on. In the workspace: the file itself. Outside
+/// it: the project it was taken in as earlier, or what taking it in now would do.
+#[tauri::command]
+fn workspace_place(path: String) -> Result<String, String> {
+    let p = PathBuf::from(&path);
+    if workspace::holds(&p) {
+        return Ok(Json::obj(vec![("inside", true.into()), ("path", (if path.ends_with(".kicad_pro") { file_of(&p) } else { path }).into())]).write());
+    }
+    if let Some(known) = workspace::taken_from(&p) {
+        return Ok(Json::obj(vec![("inside", false.into()), ("known", known.to_json())]).write());
+    }
+    let would = workspace::adopt(&p, &workspace::AdoptParams { dry: true, ..Default::default() })?;
+    Ok(Json::obj(vec![("inside", false.into()), ("would", would.to_json())]).write())
+}
+
+/// Take a project into the workspace: a copy, as a repository of its own. The folder it is in
+/// is not changed.
+#[tauri::command]
+fn adopt_project(path: String) -> Result<String, String> {
+    workspace::adopt(&PathBuf::from(path), &workspace::AdoptParams::default()).map(|r| r.to_json().write())
+}
+
+/// Start a branch from the board as it stands here. What is not saved to the file yet stays in
+/// hand and belongs to the new branch from now on.
+#[tauri::command]
+fn branch_new(name: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        Project::of(&s.path).branch_new(name.trim())?;
+        Ok(view(s).write())
+    })
+}
+
+/// Go over to another branch: its board comes into the session. Changes not yet in the file are
+/// saved to the branch being left first when `save` says so; otherwise the switch is refused.
+#[tauri::command]
+fn branch_switch(name: String, save: bool, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let project = Project::of(&s.path);
+        let was = project.branch()?;
+        if s.dirty {
+            if !save {
+                return Err("the board has changes that are not in its file yet".into());
+            }
+            write_file(s, "saved", &format!("saved before going over to {name}"))?;
+        }
+        project.branch_switch(&name)?;
+        match load(s.path.clone()) {
+            Ok(new) => *s = new,
+            Err(e) => {
+                // A branch from before the board was made has nothing to show: back to where we were.
+                project.branch_switch(&was)?;
+                return Err(format!("the branch {name} has no board to open: {e}"));
+            }
+        }
+        Ok(view(s).write())
+    })
+}
+
+#[tauri::command]
+fn branch_delete(name: String, state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        Project::of(&s.path).branch_delete(&name)?;
+        Ok(view(s).write())
+    })
+}
+
 #[tauri::command]
 fn open_board(path: String, state: State<App>) -> Result<String, String> {
     if state.busy.load(Ordering::SeqCst) {
@@ -285,6 +397,7 @@ fn board_from_schematic(path: String, layers: usize, accept_erc: Option<bool>) -
             }
         }
     }
+    workspace::guard(&out)?;
     let rep = pcbcraft::import::import(&sch, &out, layers)?;
     Ok(Json::obj(vec![
         ("board", out.to_string_lossy().to_string().into()),
@@ -597,7 +710,7 @@ fn match_lengths(amplitude: f64, state: State<App>) -> Result<String, String> {
     })
 }
 
-/// Manufacturing files into the `fab` folder next to the board.
+/// Manufacturing files into the `fab` folder of the project.
 #[tauri::command]
 fn make_fab(state: State<App>) -> Result<String, String> {
     with(&state, |s| {
@@ -605,7 +718,7 @@ fn make_fab(state: State<App>) -> Result<String, String> {
         if s.dirty {
             write_file(s, "saved", "saved for the manufacturing files")?;
         }
-        let dir = s.path.parent().unwrap_or(std::path::Path::new(".")).join("fab");
+        let dir = workspace::fab_dir(&s.path);
         let rep = pcbcraft::fab::fab(&s.path, &dir)?;
         Ok(Json::obj(vec![
             ("dir", dir.to_string_lossy().to_string().into()),
@@ -1123,6 +1236,12 @@ pub fn run() {
             startup_script,
             save_png,
             quit,
+            workspace_list,
+            workspace_place,
+            adopt_project,
+            branch_new,
+            branch_switch,
+            branch_delete,
             open_board,
             board_from_schematic,
             make_fab,
