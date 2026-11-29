@@ -85,6 +85,8 @@ with it, so placing and routing do not need the libraries.
   them, small and across each other and the pads; after this they can be read. It is a restore point of its own, so
   the board exactly as KiCad converted it is one step back (`pcbcraft points`, `pcbcraft restore`). `--as-converted`
   leaves the names alone.
+- The zones are poured during the conversion, as they were in Eagle: a ground pour is part of what connects such a
+  board, and without it both KiCad and PCBCraft would show its ground as open.
 - From a folder that holds several boards, only the files named after the one you give are taken (`lamp.brd`,
   `lamp.sch`, `lamp-rev2.pdf`); a folder with a single board is taken whole.
 

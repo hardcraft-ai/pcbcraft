@@ -206,6 +206,9 @@ pub struct Zone {
     pub polys: Vec<Vec<Pt>>,
     /// Where zones overlap, the one with the higher number gets the copper.
     pub priority: i64,
+    /// The copper KiCad poured, when the file holds it and the copper around it has not changed
+    /// since: one outline per piece, with the layer it is on.
+    pub fills: Vec<(usize, Vec<Pt>)>,
 }
 
 /// Pad placed on the board.

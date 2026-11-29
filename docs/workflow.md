@@ -302,6 +302,18 @@ generated from the same coordinates, with a controller and connectors, so that a
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
 committed: it is made again from the board whenever it is wanted.
 
+## Pours
+
+A zone is drawn by its outline; the copper in it is poured by KiCad. `pcbcraft fill board.kicad_pcb` has KiCad pour
+every zone of the board. `pcbcraft check` then counts what a pour joins: each piece of poured copper is one conductor,
+and the pads, vias and track ends of its net that stand in it are connected through it. That is how a ground pour on
+an outer layer connects pads no track goes to. Without the pour in the file such connections show as open, and the
+check says that the net has a zone that is not filled.
+
+A pour fits the copper it was poured around. When tracks, vias or parts change, PCBCraft drops the pours from the
+file it writes, and `fill` makes them anew; a change to the silkscreen or to the classes leaves them in place. Zones
+on inner plane layers are counted as whole without being poured, as before. `pcbcraft fab` pours before it plots.
+
 ## Restore points
 
 Every stage is kept with one line in `pcbcraft-log.jsonl`: stage, parameters, figures. The figures are what a result

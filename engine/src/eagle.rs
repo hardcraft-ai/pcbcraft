@@ -56,7 +56,9 @@ pub struct Conversion {
 // The Eagle reader asks for things only a running application has, so one is made first.
 // Drawings on Eagle layers that KiCad has no counterpart for (test marks, measures) come out of
 // the reader on no layer at all, and a board saved like that KiCad itself refuses to open again:
-// they are put on a spare user layer instead. The saved board is read back to make sure it opens.
+// they are put on a spare user layer instead. The zones are poured, as they were in Eagle: a
+// ground pour is part of what connects the board. The saved board is read back to make sure it
+// opens.
 // A file that is not whole, or holds no board, is turned away before KiCad sees it: KiCad's
 // reader does not report such a file, it falls over.
 const CONVERT: &str = "import sys
@@ -98,6 +100,10 @@ if stray:
     on = b.GetEnabledLayers()
     on.AddLayer(spare)
     b.SetEnabledLayers(on)
+try:
+    pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+except Exception:
+    pass
 pcbnew.SaveBoard(sys.argv[2], b)
 back = pcbnew.LoadBoard(sys.argv[2])
 print('converted', len(b.GetFootprints()), b.GetNetCount() - 1, len(b.GetTracks()), b.GetAreaCount(), stray, 1 if back else 0, pcbnew.GetBuildVersion())
