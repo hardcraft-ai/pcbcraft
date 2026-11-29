@@ -1,0 +1,70 @@
+# For an AI assistant working with this repository
+
+PCBCraft is one working implementation and a frame to build on. The way it is meant to be used on a demanding
+project: the person gives their own AI assistant this repository to read, and the assistant helps them through the
+work, fits the tool to their surroundings (their board manufacturer, their part sources, their rules and taste) and
+takes the board to manufacturing files. This file is for that assistant.
+
+## Read first
+
+1. [README.md](README.md): what the tool does, the work path, what is not there yet.
+2. [docs/workflow.md](docs/workflow.md): every step, and the rule behind each choice the tool makes.
+3. [skill/pcbcraft/SKILL.md](skill/pcbcraft/SKILL.md): how to drive the command for a person. It says when to ask
+   instead of deciding, and what never to do unasked.
+4. `pcbcraft help`: every command and option, always up to date with the code.
+
+## Build and check
+
+```sh
+cd engine
+cargo build --release                       # the pcbcraft command; the engine has no dependencies
+cargo test --release                        # unit tests and whole runs on made-up boards
+cargo clippy --release -- -D warnings       # warnings are errors
+```
+
+The app is in `app/` (Tauri, plain JavaScript and three.js in `app/dist`, the commands in `app/src-tauri`);
+`app/rakenna.sh` shows the build steps. KiCad 9 must be installed for everything that reads a schematic, fills zones
+or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python and nothing else.
+
+## Working for a person
+
+- Check the schematic before anything else (`pcbcraft erc`). Do not place, route or start helpers on a board whose
+  schematic the person has not accepted.
+- Look before spending effort (`pcbcraft probe`), show the levels, and let the person choose. They get what they
+  order: do not raise the effort on your own.
+- A person's board file is theirs. Results are kept as restore points; nothing they made is written over without a
+  copy, and the app writes the file only when they save.
+- A result is finished when the tool's own check and KiCad's design rule check after filling the zones both pass.
+  Say which of the two you ran. Do not call a board ready for manufacturing on the first alone.
+- When a net stays open the tool says why: other nets in the way (more room or more effort may help), or fixed
+  copper in the way (only a change to the board helps). Pass that on as it is.
+
+## Where to fit it to another setting
+
+| To change | Look at |
+|---|---|
+| Board manufacturer: limits, layer build-ups | `engine/makers/*.json`, registered in `engine/src/maker.rs` (`PROFILES`); `--maker NAME` |
+| Where parts are looked up, and how one is chosen | `engine/src/parts.rs`: the policies (cheapest, stocked, best), the fields read from the schematic, the second source |
+| Bill of materials, placement list, Gerbers | `engine/src/fab.rs` |
+| Placement: styles, spacing, alignment | `engine/src/place.rs` (`STYLES`, `PlaceParams`) |
+| Routing: layer directions, escapes, planes, costs | `engine/src/route.rs` (`RouteParams`), `engine/src/planes.rs` |
+| A change to a routed board | `engine/src/rework.rs` |
+| What counts as an error | `engine/src/drc.rs` |
+| Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
+| Reading and writing KiCad files | `engine/src/kicad.rs`, `engine/src/sexpr.rs` |
+| The app's views and controls | `app/dist/app.js`, `view.js`, `panels.js`, `pull.js` |
+
+Keep to the manner of the code when you change it: comments that say why, plain English, no new dependencies in the
+engine, a test on a made-up board (`engine/src/synth.rs`) for anything the router or placer learns to do. Run a
+change on more than one board and one placement before trusting it: `pcbcraft explore --place` with a handful of
+seeds finds mistakes that a single board hides.
+
+## Ground rules
+
+- Licences: code Apache-2.0, documentation CC BY 4.0. See [README.md](README.md#licences) and [NOTICE](NOTICE).
+- Original work only, in this repository and in what you send back to it: no code, libraries, datasheets or board
+  files from elsewhere, not even in part. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- A person's own designs stay with them. Do not put their boards, schematics or part lists into a fork that is
+  meant to come back here; made-up boards from `pcbcraft synth` are what tests and examples use.
+- Part searches ask public services slowly and keep the answers on disk. Do not speed them up or run them in
+  parallel.
