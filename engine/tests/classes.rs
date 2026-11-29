@@ -5,6 +5,7 @@ use pcbcraft::board::{Board, NetClass, Track};
 use pcbcraft::classes::{self, Match};
 use pcbcraft::geom::Pt;
 use pcbcraft::json::Json;
+use pcbcraft::place::{self, PlaceParams};
 use pcbcraft::route::{self, RouteParams};
 use pcbcraft::synth::{self, SynthParams};
 use pcbcraft::tune::{self, TuneParams};
@@ -131,4 +132,60 @@ fn classes_keep_apart_where_they_can() {
     assert!(plain > 5.0, "the two classes meet on this board: {plain:.1} mm");
     assert!(shy < 0.8 * plain, "{shy:.1} mm side by side with the wish, {plain:.1} mm without");
     assert!(open1 <= open0 && errors1 <= errors0, "{open1} open and {errors1} errors with the wish, {open0} and {errors0} without");
+}
+
+/// Parts sorted into component classes carry them through the board file, and classes that wish
+/// to stand apart are placed apart where the board has the room, at no cost in overlaps.
+#[test]
+fn parts_stand_apart_where_they_can() {
+    let (mut board, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 5, layers: 2, placed: true })).unwrap();
+    let kind = |k: usize| -> Vec<String> { board.parts.iter().enumerate().filter(|(i, p)| i % 5 == k && p.has_nets()).map(|(_, p)| format!("\"{}\"", p.refdes)).collect() };
+    let refs = [kind(0), kind(1)];
+    let refs = |k: usize| &refs[k];
+    let asked = format!(
+        r#"{{"component_classes": [
+            {{"name": "Quiet", "parts": [{}], "apart": {{"from": ["Loud", "Nobody"], "by": 4}}}},
+            {{"name": "Loud", "parts": [{}, "X99"]}}
+        ]}}"#,
+        refs(0).join(", "),
+        refs(1).join(", ")
+    );
+    let specs = classes::parse_part_specs(&Json::parse(&asked).unwrap()).unwrap();
+    let plain = board.clone();
+    let (changed, odd) = classes::apply_parts(&mut board, &specs);
+    assert_eq!(changed.len(), refs(0).len() + refs(1).len());
+    assert!(odd.iter().any(|w| w.contains("no part is called X99")), "{odd:?}");
+    assert!(odd.iter().any(|w| w.contains("Nobody")), "{odd:?}");
+
+    // Through the file, as KiCad carries them, and the wish through the rules beside it.
+    for &i in &changed {
+        doc.set_classes(i, &board.parts[i].classes);
+    }
+    let text = kicad::to_string(&board, &doc, &kicad::SaveOptions::default());
+    let (mut board, _) = kicad::parse(&text).unwrap();
+    assert_eq!(board.parts.iter().filter(|p| p.classes == ["Quiet"]).count(), refs(0).len());
+    assert_eq!(board.parts.iter().filter(|p| p.classes == ["Loud"]).count(), refs(1).len());
+    board.part_apart = classes::read_part_aparts(&classes::merge_rules("", &classes::part_rules(&specs)));
+    assert_eq!(board.part_apart[0], ("Quiet".to_string(), "Loud".to_string(), 4.0));
+
+    let run = |b: &Board, shy: f64| {
+        let mut b = b.clone();
+        let rep = place::place(&mut b, &PlaceParams { shy, ..PlaceParams::default() }, &mut |_, _| true);
+        let where_: Vec<(Pt, f64)> = b.parts.iter().map(|p| (p.pos, p.rot)).collect();
+        (classes::close(&b).len(), rep, drc::check(&b).count("courtyard"), where_)
+    };
+    let (close0, rep0, over0, _) = run(&board, 0.0);
+    let (close1, rep1, over1, _) = run(&board, 1.0);
+    let (close3, rep3, over3, _) = run(&board, 3.0);
+    assert!(rep1.wished > 0 && rep0.wished == 0);
+    assert!(close0 >= 6, "the two kinds meet on this board when nothing is wished: {close0} pairs");
+    // The kinds are dealt out blindly here, so parts that wish apart are wired to each other:
+    // a mild wish gives way to the wiring, a strong one less so.
+    assert!(close1 < close0 && close3 * 2 <= close0, "{close1} and {close3} pairs too near with the wish, {close0} without");
+    assert_eq!((rep1.close, rep3.close), (close1, close3), "the placer and the report count alike");
+    assert!(over1 <= over0 && over3 <= over0, "{over1} and {over3} overlaps with the wish, {over0} without");
+    assert!(rep1.wire_after < 1.25 * rep0.wire_after, "wiring {:.0} mm with the wish, {:.0} mm without", rep1.wire_after, rep0.wire_after);
+
+    // A board without classes is placed as it always was, whatever is asked of shyness.
+    assert_eq!(run(&plain, 0.0).3, run(&plain, 3.0).3);
 }

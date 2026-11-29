@@ -67,13 +67,19 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft classes BOARD                   the net classes as they stand: their figures, how many nets
                                            each has, the lengths that must agree, and where classes that
-                                           wish to keep apart come nearer than wished
+                                           wish to keep apart come nearer than wished. The component
+                                           classes likewise: their parts, and which stand too near
   pcbcraft classes BOARD --nets [--all]    the nets with what shows of them, for whoever sorts them into
-                                           classes: pairs by name, supplies, radio pins, the narrowest pad.
+                                           classes: pairs by name, supplies, radio pins, analog pins,
+                                           clocks and fast data, the narrowest pad.
                                            Without --all only the nets that show something
+  pcbcraft classes BOARD --parts [--all]   the parts with what their pins show: radio, analog, fast
+                                           digital, switching, or mixed for a part with pins of more
+                                           than one kind
   pcbcraft classes BOARD --apply FILE      write the classes in FILE (JSON, see docs/netclasses.md) into the
-                                           project file, and lengths that must agree into the design rules
-                                           file beside it, where KiCad's own check reads them too
+                                           project file, lengths that must agree and wishes to keep apart
+                                           into the design rules file beside it, where KiCad's own check
+                                           reads them too, and component classes onto the parts of the board
   pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
                                            after routing: make the nets of every match as long as its
                                            longest, by folding straight runs into meanders. Bumps stand
@@ -110,6 +116,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
       --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
+      --shy X              what a millimetre missing between two parts that wish to stand apart
+                           costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
@@ -582,10 +590,12 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
     // machine has no rules file to read them from.
-    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| pcbcraft::classes::read_aparts(&t)) {
-        Ok(w) if !w.is_empty() => {
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t))) {
+        Ok((w, pw)) if !w.is_empty() || !pw.is_empty() => {
             let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
-            j.set("pcbcraft_apart", Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect()));
+            let list = |w: &[(String, String, f64)]| Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect());
+            j.set("pcbcraft_apart", list(&w));
+            j.set("pcbcraft_part_apart", list(&pw));
             Some(j.write())
         }
         _ => project_src.clone(),
@@ -1103,6 +1113,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     if let Some(v) = a.num("align")? {
         p.align_weight = v;
     }
+    if let Some(v) = a.num("shy")? {
+        p.shy = v;
+    }
     if let Some(v) = a.num("seed")? {
         p.seed = v as u64;
     }
@@ -1191,6 +1204,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if rep.small > 0 {
         println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
     }
+    if rep.wished > 0 {
+        println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
+    }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
     save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
@@ -1231,6 +1247,7 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("aspect", p.aspect.into()),
         ("group", p.group_weight.into()),
         ("align", p.align_weight.into()),
+        ("shy", p.shy.into()),
         ("rotate", p.rotate.into()),
     ])
 }
@@ -1587,19 +1604,33 @@ fn stack_for(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<(pcbcraft::maker::
 
 fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::classes;
-    let a = Args::parse(argv, &["nets", "all"])?;
+    let a = Args::parse(argv, &["nets", "parts", "all"])?;
     let path = a.board()?;
     let (pro, dru) = (path.with_extension("kicad_pro"), path.with_extension("kicad_dru"));
-    let (mut b, _) = kicad::load(&path)?;
+    let (mut b, mut doc) = kicad::load(&path)?;
 
     if let Some(file) = a.get("apply") {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-        let specs = classes::parse_specs(&Json::parse(&text).map_err(|e| format!("{file}: {e}"))?)?;
+        let asked = Json::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+        let part_specs = classes::parse_part_specs(&asked)?;
+        // A file may hold only component classes.
+        let specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
         let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
         for w in classes::check(&b, &specs, limits) {
             println!("  warning    {w}");
         }
         keep_original(&path, &path)?;
+        let (changed, odd) = classes::apply_parts(&mut b, &part_specs);
+        for w in odd {
+            println!("  warning    {w}");
+        }
+        if !changed.is_empty() {
+            for &i in &changed {
+                doc.set_classes(i, &b.parts[i].classes);
+            }
+            kicad::save(&b, &doc, &path, &kicad::SaveOptions::default())?;
+            println!("wrote {} ({} parts with other component classes than before)", path.display(), changed.len());
+        }
         let mut project = match std::fs::read_to_string(&pro) {
             Ok(t) => Json::parse(&t).map_err(|e| format!("{}: {e}", pro.display()))?,
             Err(_) => Json::obj(vec![("meta", Json::obj(vec![("filename", pro.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default().into()), ("version", 3.0.into())]))]),
@@ -1608,16 +1639,17 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
         println!("wrote {}", pro.display());
         let old = std::fs::read_to_string(&dru).unwrap_or_default();
-        let block = classes::rules(&specs);
+        let block = format!("{}{}", classes::rules(&specs), classes::part_rules(&part_specs));
         // Lengths and wishes of classes not asked for this time stay as they are.
         let named: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        let block = format!("{}{block}", classes::kept_rules(&old, &named));
+        let named_parts: Vec<&str> = part_specs.iter().map(|s| s.name.as_str()).collect();
+        let block = format!("{}{block}", classes::kept_rules(&old, &named, &named_parts));
         if !block.is_empty() || !old.is_empty() {
             std::fs::write(&dru, classes::merge_rules(&old, &block)).map_err(|e| format!("{}: {e}", dru.display()))?;
             println!("wrote {}", dru.display());
         }
         (b, _) = kicad::load(&path)?;
-        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).chain(part_specs.iter().map(|s| s.name.as_str())).collect();
         save_point(&path, "classes", &names.join(", "), Json::Null, project::characterize(&b, &drc::check(&b)))?;
     }
 
@@ -1641,6 +1673,25 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         }
         return Ok(true);
     }
+    if a.has("parts") {
+        let parts = classes::part_digest(&b, &info);
+        let listed: Vec<&classes::PartInfo> = parts.iter().filter(|i| a.has("all") || i.kind.is_some() || !b.parts[i.part].classes.is_empty()).collect();
+        println!("parts      {}; {} listed{}", b.parts.len(), listed.len(), if a.has("all") { "" } else { " (those that show something: --all for the rest)" });
+        for i in listed {
+            let part = &b.parts[i.part];
+            let pins: Vec<String> = [("radio", i.radio), ("analog", i.analog), ("fast", i.fast), ("switching", i.switching)].iter().filter(|k| k.1 > 0).map(|k| format!("{} {}", k.1, k.0)).collect();
+            println!(
+                "  {:<8} {:<9} {} pads{}{}{}",
+                part.refdes,
+                i.kind.unwrap_or("-"),
+                part.pads.len(),
+                if pins.is_empty() { String::new() } else { format!(": {}", pins.join(", ")) },
+                if part.value.is_empty() || part.value == part.refdes { String::new() } else { format!("; {}", part.value) },
+                if part.classes.is_empty() { String::new() } else { format!("; class {}", part.classes.join(", ")) }
+            );
+        }
+        return Ok(true);
+    }
 
     println!("classes    {} nets with two pads or more", info.len());
     let default = b.class_of(0);
@@ -1653,7 +1704,6 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let matches = std::fs::read_to_string(&dru).map(|t| classes::read_matches(&t)).unwrap_or_default();
     // Lengths as they are matched: through the vias too, by the board's build-up.
-    let (_, doc) = kicad::load(&path)?;
     let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
     for m in &matches {
         let lengths: Vec<String> = m.nets.iter().map(|n| b.nets.iter().position(|x| x == n).map(|i| format!("{n} {:.2} mm", pcbcraft::tune::length(&b, i, stack.as_ref()))).unwrap_or_else(|| format!("{n} (no such net)"))).collect();
@@ -1671,6 +1721,31 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if !b.apart.is_empty() && near.is_empty() && !b.tracks.is_empty() {
         println!("  near       nothing: every wish is kept");
+    }
+
+    // The parts by their kind.
+    let mut kinds: Vec<&String> = b.parts.iter().flat_map(|p| &p.classes).collect();
+    kinds.sort();
+    kinds.dedup();
+    if !kinds.is_empty() {
+        println!("component classes");
+    }
+    for k in kinds {
+        let members: Vec<&str> = b.parts.iter().filter(|p| p.classes.contains(k)).map(|p| p.refdes.as_str()).collect();
+        println!("  {:<12} {} parts: {}{}", k, members.len(), members.iter().take(10).cloned().collect::<Vec<_>>().join(" "), if members.len() > 10 { " …" } else { "" });
+    }
+    for (x, y, by) in &b.part_apart {
+        println!("  apart      parts of {x} from parts of {y} by {by} mm, where there is room");
+    }
+    let close = classes::close(&b);
+    for c in close.iter().take(12) {
+        println!("  close      {} and {}: {:.1} mm between them, {} mm wished", b.parts[c.a].refdes, b.parts[c.b].refdes, c.gap, c.by);
+    }
+    if close.len() > 12 {
+        println!("  close      … and {} more pairs of parts", close.len() - 12);
+    }
+    if !b.part_apart.is_empty() && close.is_empty() {
+        println!("  close      nothing: every part stands as far as wished");
     }
     Ok(true)
 }

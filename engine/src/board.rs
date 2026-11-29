@@ -70,6 +70,8 @@ pub struct Part {
     pub fields: Vec<(String, String)>,
     /// Footprint attributes such as `smd`, `dnp`, `exclude_from_bom`.
     pub attrs: Vec<String>,
+    /// Component classes the footprint carries: what kind of part it is (analog, fast, radio).
+    pub classes: Vec<String>,
     /// 3D model named by the footprint, when it has one.
     pub model: Option<Model3d>,
     /// Areas the footprint keeps free of tracks or vias (under an antenna, around a mounting hole).
@@ -282,6 +284,9 @@ pub struct Board {
     /// Classes whose tracks should keep apart where there is room: the two class names and the
     /// distance wished for, mm. A wish, not a rule: the router pays to come nearer, and may.
     pub apart: Vec<(String, String, f64)>,
+    /// Component classes whose parts should stand apart where there is room: the two class names
+    /// and the distance wished for between the parts, mm. A wish too: the placer pays to come nearer.
+    pub part_apart: Vec<(String, String, f64)>,
     /// Per side, front and back: the vias are open in the solder mask there, not covered by it.
     pub open_vias: [bool; 2],
     /// Silkscreen drawn on the board itself, not as part of a footprint.
@@ -364,6 +369,22 @@ impl Board {
         }
         let (x, y) = (self.class_of(a).name, self.class_of(b).name);
         self.apart.iter().filter(|w| (w.0 == x && w.1 == y) || (w.0 == y && w.1 == x)).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
+    }
+
+    /// The distance two parts should keep where there is room, by their component classes.
+    /// Two parts on opposite sides of a board with a plane inside wish nothing of each other:
+    /// the plane stands between them. Without a plane, a part under another is as near as one
+    /// beside it.
+    pub fn part_wish(&self, a: usize, b: usize) -> Option<f64> {
+        let (x, y) = (&self.parts[a].classes, &self.parts[b].classes);
+        if x.is_empty() || y.is_empty() || self.part_apart.is_empty() {
+            return None;
+        }
+        let (p, q) = (&self.parts[a], &self.parts[b]);
+        if p.back != q.back && !p.is_through() && !q.is_through() && self.plane_layer_mask() != 0 {
+            return None;
+        }
+        self.part_apart.iter().filter(|w| (x.contains(&w.0) && y.contains(&w.1)) || (y.contains(&w.0) && x.contains(&w.1))).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
     }
 
     /// Clearance between copper of two nets: the larger of the two classes' values.
