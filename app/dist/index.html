@@ -76,8 +76,26 @@ tr:hover td { background: #1b2334; }
 td button { padding: 0 6px; font-size: 11px; }
 .points { max-height: 44vh; overflow-y: auto; }
 #drop { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); }
-#drop div { border: 1px dashed var(--line); border-radius: 14px; padding: 34px 46px; background: rgba(18,23,34,.6); }
-#drop b { color: var(--text); font-size: 16px; display: block; margin-bottom: 6px; }
+#drop > div { border: 1px dashed var(--line); border-radius: 14px; padding: 34px 46px; background: rgba(18,23,34,.6); }
+#drop > div > b { color: var(--text); font-size: 16px; display: block; margin-bottom: 6px; }
+#drop b { color: var(--text); }
+#drop.over { background: rgba(11,14,20,.86); z-index: 4; }
+#drop.over > div { background: var(--panel); }
+#branchbox td:first-child { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+#branchbox tbody tr:not(.best) { cursor: pointer; }
+#projbox { margin-top: 16px; max-height: 46vh; overflow-y: auto; }
+#projbox th { background: transparent; }
+#projbox td, #projbox th, #branchbox td:first-child, #branchbox th:first-child { text-align: left; }
+#projbox tr { cursor: pointer; }
+#projbox td:first-child { color: var(--text); font-weight: 600; }
+#branchbox th:nth-child(2), #branchbox td:nth-child(2) { text-align: right; }
+#branchbox td i { font-style: normal; color: var(--dim); }
+#branchbox td button + button { margin-left: 4px; }
+#ask { position: fixed; inset: 0; z-index: 20; display: none; place-items: center; background: rgba(11,14,20,.72); }
+#ask > div { max-width: 540px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+#ask p { margin: 0 0 6px; white-space: pre-line; word-break: break-word; }
+#ask .row { justify-content: flex-end; }
+#ask .row > * { flex: 0 0 auto; min-width: 96px; }
 ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 12px; }
 </style>
 </head>
@@ -85,7 +103,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 <aside class="left">
   <h1><b>PCB</b>Craft</h1>
   <div class="file" id="file"></div>
-  <div class="row" style="margin-top:0"><button id="open" class="go">Open…</button><button id="kicad" disabled>Open in KiCad</button></div>
+  <div class="row" style="margin-top:0"><button id="open" class="go">Open…</button><button id="projects" title="The projects in your workspace">Projects</button><button id="kicad" disabled>Open in KiCad</button></div>
 
   <section><h2><i>1</i>Board</h2><div>
     <div class="kv" id="info"><span>—</span><span>open a .kicad_pcb file</span></div>
@@ -162,7 +180,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="hint">Every part’s name goes beside it where there is room: above or below first, then at a side. Where there is none a neighbour’s name moves over, the name stands off with a line, or a crowd gets a table. What still finds no room gets no name. Two sizes only, and nothing on pads, on other ink or under a part.</div>
   </div></section>
   <section><h2><i>8</i>Manufacture</h2><div>
-    <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB, into the <b>fab</b> folder next to the board.</div>
+    <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB, into the <b>fab</b> folder of the project.</div>
     <div class="row"><button id="fab" disabled>Make fab files</button></div>
   </div></section>
   <div class="row"><button id="stop" class="stop" disabled>Stop</button></div>
@@ -171,7 +189,11 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 <main>
   <canvas id="view"></canvas>
   <div id="panels"></div>
-  <div id="drop"><div><b>Open a KiCad board or schematic</b>Drop a .kicad_pcb or .kicad_sch file here or use “Open…”.<br>A schematic without a board gets one made from it.</div></div>
+  <div id="drop"><div><b>Open a KiCad board or schematic</b>Drop a .kicad_pcb or .kicad_sch file here or use “Open…”.<br>A schematic without a board gets one made from it.
+    <div class="hint" style="margin-top:10px">A project from outside your workspace is copied into it first, as a git repository of its own.<br>The folder it comes from is read and never changed.</div>
+    <div id="projbox" style="display:none"><table><thead><tr><th>project</th><th>branch</th><th>last result</th></tr></thead><tbody id="projlist"></tbody></table></div>
+    <div class="hint" id="ws_root"></div>
+  </div></div>
   <div class="bar">
     <div class="seg"><button data-mode="real" class="on">Realistic</button><button data-mode="layers">Layers</button><button data-mode="flat">2D</button></div>
     <div class="seg" id="layerbtns"></div>
@@ -191,11 +213,17 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   <section id="partsbox" style="display:none"><h2>Parts</h2><div class="points">
     <table><thead><tr><th>part</th><th>value</th><th>number</th><th>price</th><th>stock</th><th></th></tr></thead><tbody id="partlist"></tbody></table>
   </div></section>
+  <section id="branchbox" style="display:none"><h2>Branches</h2><div>
+    <table><thead><tr><th>branch</th><th>open</th><th>mm</th><th>board mm</th><th></th></tr></thead><tbody id="branches"></tbody></table>
+    <div class="row"><input id="br_name" placeholder="name of a new branch" spellcheck="false" autocapitalize="off"><button id="br_new" style="flex:0 0 auto">Branch off</button></div>
+    <div class="hint">A branch is another take on this board with a history of its own: another layout, another outline. “Branch off” starts one from the board as it stands here. Click another branch to open it: this one is kept as it is.</div>
+  </div></section>
   <section><h2>Restore points</h2><div class="points">
     <table><thead><tr><th>#</th><th>stage</th><th>open</th><th>err</th><th>mm</th><th>vias</th><th>s</th><th></th></tr></thead><tbody id="points"></tbody></table>
     <div class="hint">Every finished stage is a commit in the board’s git repository. “Back” brings a point’s board file back.</div>
   </div></section>
 </aside>
+<div id="ask"><div><p id="ask_text"></p><div class="row"><button id="ask_no">Cancel</button><button id="ask_yes" class="go">OK</button></div></div></div>
 <script type="module" src="./app.js"></script>
 </body>
 </html>

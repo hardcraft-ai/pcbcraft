@@ -10,6 +10,8 @@ use pcbcraft::synth::{self, SynthParams};
 
 #[test]
 fn the_file_is_the_persons() {
+    // Restore points are kept only inside the workspace.
+    std::env::set_var("PCBCRAFT_HOME", std::env::temp_dir());
     let dir = std::env::temp_dir().join(format!("pcbcraft-project-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

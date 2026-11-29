@@ -139,12 +139,33 @@ function status(html, err = false) {
   if (err) sound('blong');
 }
 
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// A question on the page itself, answered with one of two buttons (Enter and Escape do the same).
+let answer = null;
+function ask(html, yes = 'OK') {
+  return new Promise((resolve) => {
+    $('ask_text').innerHTML = html;
+    $('ask_yes').textContent = yes;
+    $('ask').style.display = 'grid';
+    answer = (v) => {
+      $('ask').style.display = 'none';
+      answer = null;
+      resolve(v);
+    };
+  });
+}
+$('ask_yes').addEventListener('click', () => answer?.(true));
+$('ask_no').addEventListener('click', () => answer?.(false));
+
 function setBusy(b) {
   busy = b;
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'parts', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  $('br_new').disabled = b;
+  if (backend.demo) $('projects').disabled = true;
   $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
   if (backend.demo) $('parts').disabled = true;
   if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = true;
@@ -171,8 +192,10 @@ function show(data, keepCamera = false) {
   boxKey = JSON.stringify(data.bbox);
   board = data;
   $('drop').style.display = 'none';
+  $('drop').classList.remove('over');
   // Stages and hand edits live here and in the restore points; the file changes only on Save.
-  $('file').textContent = data.file + (data.dirty ? '  ·  not saved to the file' : '');
+  const on = (data.branches || []).find((b) => b.current)?.name;
+  $('file').textContent = (data.project ? `${data.project}${on ? ` · ${on}` : ''}  ·  ` : '') + data.file + (data.dirty ? '  ·  not saved to the file' : '');
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
@@ -216,6 +239,7 @@ function show(data, keepCamera = false) {
     : '';
   metrics(m);
   points(data.points || []);
+  branches(data.branches || []);
   $('optimize').title = data.can_optimize ? '' : 'Runs both stages: there is no routing from this session to continue from';
   select(-1);
   setBusy(false);
@@ -268,6 +292,112 @@ function points(list) {
     }),
   );
 }
+
+// The branches of the project: other takes on this board, each with its last result.
+function branches(list) {
+  $('branchbox').style.display = list.length ? '' : 'none';
+  $('branches').innerHTML = list
+    .map((b) => {
+      const m = b.last?.metrics || {};
+      const mm = (v) => String(+Number(v).toFixed(1));
+      const size = b.last && m.board_w ? `${mm(m.board_w)} × ${mm(m.board_h)}` : '–';
+      const act = b.current ? '<i>in use</i>' : `<button data-del="${esc(b.name)}" title="Remove this branch and its restore points">×</button>`;
+      const tip = `${b.current ? '' : 'Click to open this branch. '}${b.points} restore point${b.points === 1 ? '' : 's'}${b.last ? `, the last: #${b.last.id} ${b.last.stage}` : ''}${b.time ? `\nlast commit ${b.time}` : ''}`;
+      return `<tr class="${b.current ? 'best' : ''}" data-go="${b.current ? '' : esc(b.name)}" title="${esc(tip)}"><td>${esc(b.name)}</td><td>${fmt(m.unconnected_links)}</td><td>${fmt(m.track_mm)}</td><td>${size}</td><td>${act}</td></tr>`;
+    })
+    .join('');
+  $('branches').querySelectorAll('tr').forEach((tr) =>
+    tr.addEventListener('click', (e) => {
+      if (tr.dataset.go && !e.target.closest('button')) goBranch(tr.dataset.go);
+    }),
+  );
+  $('branches').querySelectorAll('button[data-del]').forEach((b) => b.addEventListener('click', () => dropBranch(b.dataset.del)));
+}
+
+async function goBranch(name) {
+  if (busy || !board) return;
+  const from = (board.branches || []).find((b) => b.current)?.name;
+  if (board.dirty && !(await ask(`The board has changes that are not in its file yet.\n\nThey are saved to <b>${esc(from)}</b> before <b>${esc(name)}</b> is opened.`, 'Save and go'))) return;
+  try {
+    $('r_layers').dataset.n = '';
+    show(JSON.parse(await backend.call('branch_switch', { name, save: !!board.dirty })));
+    status(`Branch <b>${esc(name)}</b> is open. <b>${esc(from)}</b> is kept as it stood.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+async function newBranch() {
+  const name = $('br_name').value.trim();
+  if (busy || !board || !name) return;
+  try {
+    show(JSON.parse(await backend.call('branch_new', { name })), true);
+    $('br_name').value = '';
+    status(`Branch <b>${esc(name)}</b> started from the board as it stands, and in use. What you do now stays on it.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+async function dropBranch(name) {
+  if (busy || !board) return;
+  if (!(await ask(`Remove the branch <b>${esc(name)}</b>?\n\nIts board and its restore points go with it.`, 'Remove'))) return;
+  try {
+    show(JSON.parse(await backend.call('branch_delete', { name })), true);
+    status(`Branch <b>${esc(name)}</b> removed.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+$('br_new').addEventListener('click', newBranch);
+$('br_name').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') newBranch();
+});
+
+// The projects of the workspace, on the sheet the app opens with.
+async function listProjects() {
+  if (backend.demo) return;
+  try {
+    const w = JSON.parse(await backend.call('workspace_list'));
+    $('ws_root').innerHTML =
+      `Your workspace: <b>${esc(w.root)}</b>` +
+      (w.synced ? `<br>⚠ This folder is copied back and forth by ${esc(w.synced)}, which breaks git repositories. Set PCBCRAFT_HOME to a folder that is not.` : '');
+    $('projbox').style.display = w.projects.length ? '' : 'none';
+    $('projlist').innerHTML = w.projects
+      .map((p, i) => {
+        const m = p.last?.metrics || {};
+        const what = !p.board ? 'a schematic, no board yet' : p.last ? `${m.board_w ? `${fmt(m.board_w, 1)} × ${fmt(m.board_h, 1)} mm, ` : ''}${fmt(m.unconnected_links)} open` : 'not worked on yet';
+        const tip = p.from ? `taken ${p.taken} from ${p.from}` : p.dir;
+        return `<tr data-i="${i}" title="${esc(tip)}"><td>${esc(p.name)}</td><td>${esc(p.branch || '')}</td><td>${what}</td></tr>`;
+      })
+      .join('');
+    $('projlist').querySelectorAll('tr').forEach((tr) =>
+      tr.addEventListener('click', () => {
+        const p = w.projects[+tr.dataset.i];
+        if (busy || !(p.board || p.schematic)) return;
+        hideProjects();
+        openBoard(p.board || p.schematic);
+      }),
+    );
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+function showProjects() {
+  listProjects();
+  $('drop').style.display = 'grid';
+  $('drop').classList.toggle('over', !!board);
+}
+
+function hideProjects() {
+  if (board) $('drop').style.display = 'none';
+  $('drop').classList.remove('over');
+}
+$('projects').addEventListener('click', () => (board && $('drop').style.display !== 'none' ? hideProjects() : showProjects()));
+$('drop').addEventListener('click', (e) => {
+  if (e.target === $('drop')) hideProjects();
+});
 
 function chart() {
   const c = $('chart');
@@ -511,9 +641,35 @@ backend.listen('done', (data) => {
   if (routedNow && whole) sound('bling');
 });
 
-async function openBoard(path) {
+// Open a board, a schematic or a project file. A file outside the workspace is not worked on
+// where it lies: its project is copied into the workspace first (asked, unless `sure`), or the
+// copy made earlier is opened.
+async function openBoard(path, sure = false) {
   try {
     let note = 'Board loaded. Place the parts, or route the layout as it is.';
+    let took = '';
+    let odd = [];
+    if (!backend.demo) {
+      const w = JSON.parse(await backend.call('workspace_place', { path }));
+      if (w.inside) {
+        path = w.path;
+      } else if (w.known) {
+        path = w.known.board || w.known.schematic;
+        took = `This project was taken into your workspace on ${esc(w.known.taken.slice(0, 10))} as <b>${esc(w.known.name)}</b>: that one is open now, not the folder you picked. `;
+      } else {
+        const d = w.would;
+        const counts = d.counts.map((c) => `${c.files} to ${esc(c.folder)}`).join(', ');
+        const stay = d.left.length ? `\n${d.left.length} stay behind: backups, caches, what its old repository ignored.` : '';
+        const go = sure || (await ask(`<b>${esc(d.name)}</b> is outside your workspace.\n\nPCBCraft copies it to\n${esc(d.dir)}\nas a git repository of its own and works on the copy. The folder it is in now is read, never changed.\n\n${d.files} files: ${counts}.${stay}`, 'Take it in'));
+        if (!go) return;
+        status('Taking the project into the workspace…');
+        const r = JSON.parse(await backend.call('adopt_project', { path }));
+        path = r.board || r.schematic;
+        took = `Taken into the workspace as <b>${esc(r.name)}</b>, ${r.files} files; the folder it came from is as it was. `;
+        odd = r.outside.map((o) => `The project refers to ${esc(o)}, outside its own folder: that was not taken.`);
+        if (r.netlist === 'differs') odd.unshift('The netlist of the copy differs from the original’s: something the schematic reads did not come along.');
+      }
+    }
     if (path.endsWith('.kicad_sch')) {
       status('Reading the schematic…');
       let r = JSON.parse(await backend.call('board_from_schematic', { path, layers: 2 }));
@@ -535,7 +691,8 @@ async function openBoard(path) {
     }
     $('r_layers').dataset.n = '';
     show(JSON.parse(await backend.call('open_board', { path })));
-    status(note);
+    if (odd.length) $('warn').innerHTML = odd.map((w) => `<li>${w}</li>`).join('') + $('warn').innerHTML;
+    status(took + note);
   } catch (e) {
     status(String(e), true);
   }
@@ -702,7 +859,7 @@ view.onLock = (i) => {
 
 $('open').addEventListener('click', async () => {
   if (backend.demo) return openBoard('demo');
-  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board or schematic', extensions: ['kicad_pcb', 'kicad_sch'] }] });
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'KiCad board, schematic or project', extensions: ['kicad_pcb', 'kicad_sch', 'kicad_pro'] }] });
   if (path) openBoard(path);
 });
 $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
@@ -920,6 +1077,18 @@ function hideCycle() {
 }
 
 window.addEventListener('keydown', (e) => {
+  // A question on the page takes the keys until it is answered.
+  if (answer) {
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      answer(e.key === 'Enter');
+    }
+    return;
+  }
+  if (e.key === 'Escape' && $('drop').classList.contains('over')) {
+    hideProjects();
+    return;
+  }
   // Keys belong to a field only while something is typed there: a tick box that was clicked
   // last does not take the R away.
   const typing = e.target.matches?.('input:not([type=checkbox]):not([type=range]), select, textarea');
@@ -953,7 +1122,7 @@ window.addEventListener('keydown', (e) => {
 
 if (tauri) {
   tauri.event.listen('tauri://drag-drop', (e) => {
-    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch'));
+    const path = (e.payload.paths || []).find((p) => p.endsWith('.kicad_pcb') || p.endsWith('.kicad_sch') || p.endsWith('.kicad_pro'));
     if (path && !busy) openBoard(path);
   });
 }
@@ -968,6 +1137,14 @@ async function script(s) {
     const is2d = $('panels').style.display === 'grid';
     await backend.call('save_png', { path, data: is2d ? flat.snapshot() : view.snapshot() });
   };
+  if (s.branch) {
+    // --branch NAME: that branch of the project, started here when there is none of that name.
+    if ((board.branches || []).some((b) => b.name === s.branch)) await goBranch(s.branch);
+    else {
+      $('br_name').value = s.branch;
+      await newBranch();
+    }
+  }
   if (s.view) document.querySelector(`[data-mode="${s.view}"]`)?.click();
   await shot(s.auto.length ? 'start' : '');
   for (const stage of s.auto) {
@@ -1096,7 +1273,9 @@ async function script(s) {
 setBusy(false);
 propose();
 backend.call('startup_path').then(async (p) => {
-  if (!p) return;
-  await openBoard(p);
-  if (!backend.demo) script(JSON.parse(await backend.call('startup_script')));
+  if (!p) return listProjects();
+  // A run without a person at the screen has nobody to answer questions.
+  const s = backend.demo ? null : JSON.parse(await backend.call('startup_script'));
+  await openBoard(p, !!s && (s.auto.length > 0 || !!s.snapshot || s.quit));
+  if (s) script(s);
 });

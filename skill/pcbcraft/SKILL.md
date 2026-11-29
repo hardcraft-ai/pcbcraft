@@ -1,13 +1,42 @@
 ---
 name: pcbcraft
-description: Place and route a KiCad circuit board automatically with the pcbcraft command - board from a schematic, part placement, board size, routing, design rule check, test points, manufacturing files for JLCPCB, and restore points to go back to. Use when the user wants a board laid out or routed, asks "place the parts", "route this board", "make the Gerbers", wants to compare routing results, or a route or placement went wrong.
+description: Place and route a KiCad circuit board automatically with the pcbcraft command - taking an existing KiCad project into the workspace, board from a schematic, part placement, board size, routing, design rule check, test points, manufacturing files for JLCPCB, restore points to go back to and branches for trying another layout. Use when the user wants a board laid out or routed, asks "place the parts", "route this board", "make the Gerbers", wants to start on an old KiCad project, wants to compare routing results or try a variant, or a route or placement went wrong.
 ---
 
 # PCBCraft
 
-`pcbcraft` works on a `.kicad_pcb` file. Design rules and net classes come from the `.kicad_pro` next to it. Without
-`-o`, `place`, `route` and `testpoints` write the board file itself and save a restore point (a git commit in the
-board's folder), so nothing is lost by trying.
+`pcbcraft` works on a `.kicad_pcb` file. Design rules and net classes come from the `.kicad_pro` next to it.
+
+## The workspace first
+
+Every project lives in the user's workspace (`pcbcraft home` shows where), each as a git repository. PCBCraft changes
+nothing outside it. So before anything else:
+
+```sh
+pcbcraft home                               # the workspace and its projects
+pcbcraft adopt ~/old/widget --dry-run       # where every file of an old project would go
+pcbcraft adopt ~/old/widget                 # take it in: a copy; the old folder is never written to
+```
+
+Read the report of `adopt` to the user: what stayed behind and why, what the project refers to outside its folder,
+and whether the netlist of the copy is the same as the original's. From then on the project goes by its name
+(`pcbcraft place widget`), and without `-o` a command writes the board itself and saves a restore point (a git commit
+in the project), so nothing is lost by trying. Never work in the user's old folders: a command without `-o` refuses
+there, and that is as it should be. `-o FILE` writes one file anywhere and keeps no history; use it for a quick trial
+in a scratch folder.
+
+At first use ask the user where their repositories are to go and set it with `pcbcraft home --remote
+'git@host:user/{name}.git'`, or leave it unset when they want them on this machine only. Do not make repositories at
+a service or push unless asked.
+
+To try another layout or another outline, start a branch instead of working over what is there:
+
+```sh
+pcbcraft branch widget --new narrow         # from the board as it stands
+pcbcraft place widget --size 40x30 && pcbcraft route widget
+pcbcraft branch widget                      # every branch with its last result: read the table to the user
+pcbcraft branch widget main                 # back; narrow keeps what it had
+```
 
 ## The usual run
 
@@ -18,7 +47,7 @@ pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
 pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
 pcbcraft silk board.kicad_pcb --place # every part's name on the silkscreen
-pcbcraft fab board.kicad_pcb          # fab/: gerber zip, BOM, placement list
+pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber zip, BOM, placement list
 ```
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.

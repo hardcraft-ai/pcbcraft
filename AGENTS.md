@@ -9,6 +9,7 @@ takes the board to manufacturing files. This file is for that assistant.
 
 1. [README.md](README.md): what the tool does, the work path, what is not there yet.
 2. [docs/workflow.md](docs/workflow.md): every step, and the rule behind each choice the tool makes.
+   [docs/workspace.md](docs/workspace.md): where projects live, how one is taken in, branches.
 3. [skill/pcbcraft/SKILL.md](skill/pcbcraft/SKILL.md): how to drive the command for a person. It says when to ask
    instead of deciding, and what never to do unasked.
 4. [skill/netclasses/SKILL.md](skill/netclasses/SKILL.md): the part of the work done outside the program, with it
@@ -34,8 +35,14 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
   schematic the person has not accepted.
 - Look before spending effort (`pcbcraft probe`), show the levels, and let the person choose. They get what they
   order: do not raise the effort on your own.
+- A person's old project folders are an archive: never write to them. Take a project into the workspace
+  (`pcbcraft adopt`, with `--dry-run` first for a large folder) and work on the copy. For a quick trial on one file,
+  write to a scratch folder with `-o`, or point `PCBCRAFT_HOME` at a scratch folder.
+- At first use, ask where their repositories are to go (their git service, or nowhere) and set it once with
+  `pcbcraft home --remote`. Making a repository at the service and pushing to it is theirs to ask for.
 - A person's board file is theirs. Results are kept as restore points; nothing they made is written over without a
-  copy, and the app writes the file only when they save.
+  copy, and the app writes the file only when they save. Another layout or outline is tried on a branch
+  (`pcbcraft branch`), not over the one they have.
 - A result is finished when the tool's own check and KiCad's design rule check after filling the zones both pass.
   Say which of the two you ran. Do not call a board ready for manufacturing on the first alone.
 - When a net stays open the tool says why: other nets in the way (more room or more effort may help), or fixed
@@ -59,6 +66,8 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
 | Reading and writing KiCad files | `engine/src/kicad.rs`, `engine/src/sexpr.rs` |
+| The workspace: where it is, what a take-in sorts where and leaves behind | `engine/src/workspace.rs` (`place_of`, `skipped_file`) |
+| Restore points and branches | `engine/src/project.rs` |
 | The app's views and controls | `app/dist/app.js`, `view.js`, `panels.js`, `pull.js` |
 
 Keep to the manner of the code when you change it: comments that say why, plain English, no new dependencies in the

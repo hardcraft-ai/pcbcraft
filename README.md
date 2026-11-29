@@ -34,29 +34,40 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
 | 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
 
-Every stage that changes the board saves a **restore point**: the board's folder is a git repository and each point is
-a commit with the parameters used and the figures of the result (open connections, rule errors, track length, vias,
-corners, time). `pcbcraft points` lists them, `pcbcraft restore N` brings one back. The app writes the board file only
-when you save; and before any board file is written over, what it held becomes a restore point too.
+Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
+else is taken in first (`pcbcraft adopt`): a copy, sorted and committed with a record of where every file came from,
+while the folder it came from is read and never written to. See [docs/workspace.md](docs/workspace.md).
+
+Every stage that changes the board saves a **restore point**: a commit in the project's repository with the
+parameters used and the figures of the result (open connections, rule errors, track length, vias, corners, time).
+`pcbcraft points` lists them, `pcbcraft restore N` brings one back. The app writes the board file only when you save;
+and before any board file is written over, what it held becomes a restore point too. **Branches** (`pcbcraft branch`)
+hold different takes on one board, another layout or another outline, each with its own history.
 
 ## Quick start
 
 ```sh
 cd engine && cargo build --release          # the pcbcraft command; no dependencies
-pcbcraft synth -o demo/demo.kicad_pcb --parts 60    # a made-up board to try things on
-pcbcraft place demo/demo.kicad_pcb
-pcbcraft route demo/demo.kicad_pcb
-pcbcraft points demo/demo.kicad_pcb
+pcbcraft synth -o demo.kicad_pcb --parts 60         # a made-up board to try things on
+pcbcraft place demo.kicad_pcb -o placed.kicad_pcb   # with -o: one file in, one file out
+pcbcraft route placed.kicad_pcb -o routed.kicad_pcb
+pcbcraft check routed.kicad_pcb
 ```
 
-With your own design:
+With your own design (KiCad 9 must be installed):
 
 ```sh
-pcbcraft new   myboard.kicad_sch            # needs KiCad 9 installed
-pcbcraft place myboard.kicad_pcb --fit      # choose the board size too
-pcbcraft route myboard.kicad_pcb
-pcbcraft fab   myboard.kicad_pcb
+pcbcraft adopt ~/kicad/myboard              # a copy into your workspace; the old folder is left as it is
+pcbcraft new   myboard                      # the board from the schematic, when there is none yet
+pcbcraft place myboard --fit                # choose the board size too
+pcbcraft route myboard
+pcbcraft points myboard                     # every result so far, to compare and go back to
+pcbcraft fab   myboard
 ```
+
+In the workspace a project goes by its name, and a command without `-o` works on the board itself and saves a
+restore point. Outside the workspace nothing is changed: a board there is read, and written only to a file you name
+with `-o`.
 
 `pcbcraft help` lists every command and option.
 
@@ -64,7 +75,9 @@ pcbcraft fab   myboard.kicad_pcb
 
 `app/` is a desktop app (Tauri) on top of the same engine: the board in 3D with solder mask, pads and parts, the
 placement and the routing happening live, the parameters as controls, the run as a chart and the restore points as a
-table to go back to. Parts can be selected, moved, turned and locked by hand.
+table to go back to. Parts can be selected, moved, turned and locked by hand. It opens with the projects of your
+workspace; a board from elsewhere is taken in before it is opened, after asking. The branches of a project are a
+table beside the board: start one from what is on the screen, click another to open it.
 
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the

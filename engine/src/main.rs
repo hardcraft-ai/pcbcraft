@@ -6,7 +6,7 @@ use pcbcraft::place::{self, PlaceParams};
 use pcbcraft::json::Json;
 use pcbcraft::project::{self, Project};
 use pcbcraft::route::{self, LayerRole, RouteParams};
-use pcbcraft::{drc, explore, kicad, svg};
+use pcbcraft::{drc, explore, kicad, svg, workspace};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +14,33 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
+  pcbcraft home   [--remote URL|none] [--json]
+                                           the workspace: the one folder where PCBCraft keeps every
+                                           project it works on, each a git repository of its own
+                                           (PCBCraft in your home folder, or where PCBCRAFT_HOME says),
+                                           and the projects in it. --remote sets where the repository of
+                                           a new project is to be pushed, with {name} for the project:
+                                           git@host:you/{name}.git
+  pcbcraft adopt  FOLDER|FILE [--name NAME] [--max-mb N] [--with-ignored] [--dry-run] [--json]
+                                           take a KiCad project into the workspace: its files are
+                                           copied and become the first commit of a new repository. The
+                                           project with everything that may be read by its place goes
+                                           to kicad/ as it was laid out; papers and pictures go to
+                                           doc/, old plots, drill files and archives to fab-old/.
+                                           Where and when every file came from is written down in
+                                           pcbcraft-origin.json, and the netlist of the copy is
+                                           compared with the original's. The folder taken from is
+                                           read, never written to. Files over N MB (default 50),
+                                           backups and git history stay behind, and so does what the
+                                           repository the folder was in ignored (--with-ignored takes
+                                           that too). --dry-run shows where every file would go
+  pcbcraft branch BOARD [NAME] [--new NAME] [--delete NAME] [--json]
+                                           the branches of the project's repository: other takes on
+                                           the same board, each with its own history (another layout,
+                                           another outline). Without a name they are listed; NAME goes
+                                           over to that branch, after committing everything as it
+                                           stands to the one being left; --new starts a branch from
+                                           where the board stands now
   pcbcraft erc    SCHEMATIC [--json]       KiCad's electrical rules check on a schematic: every error listed
   pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD] [--accept-erc]
                                            board file from a KiCad schematic: every footprint and net,
@@ -186,11 +213,13 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft points  BOARD                   list the restore points with their numbers
   pcbcraft restore BOARD N                 bring back restore point N
 
-BOARD is a .kicad_pcb file. Design rules and net classes come from the .kicad_pro next to it.
+BOARD is a .kicad_pcb file, or the name of a project of the workspace. Design rules and net
+classes come from the .kicad_pro next to it.
 --maker NAME picks the board manufacturer whose limits and layer build-ups are used (default and
 for now the only one: jlcpcb; none turns the checks off).
-Without -o, place and route write the board file itself and save a restore point: the board's
-directory is a git repository (made on first use) and every point is a commit in it.
+Without -o a command writes the board file itself and saves a restore point, a commit in the
+project's git repository. That happens only in the workspace: a board anywhere else is read, and
+written to nothing but a file named with -o. Take such a project in with adopt.
 ";
 
 struct Args {
@@ -235,8 +264,23 @@ impl Args {
             Some(v) => v.parse().map(Some).map_err(|_| format!("--{name}: '{v}' is not a number")),
         }
     }
+    /// The board: a file, or a project of the workspace by its name.
     fn board(&self) -> Result<PathBuf, String> {
-        self.pos.first().map(PathBuf::from).ok_or_else(|| "board file missing".to_string())
+        let arg = self.pos.first().ok_or_else(|| "board file missing".to_string())?;
+        if !Path::new(arg).is_file() {
+            if let Some(p) = workspace::find(arg) {
+                return p.board.ok_or_else(|| format!("the project {arg} has no board yet: pcbcraft new {arg}"));
+            }
+        }
+        Ok(PathBuf::from(arg))
+    }
+    /// Where a command writes its board: the file named with -o, or the board it read when that
+    /// one is in the workspace. Boards elsewhere are not written over.
+    fn out(&self, board: &Path) -> Result<PathBuf, String> {
+        match self.get("o") {
+            Some(o) => Ok(PathBuf::from(o)),
+            None => workspace::guard(board).map(|_| board.to_path_buf()),
+        }
     }
 }
 
@@ -252,6 +296,9 @@ fn main() -> ExitCode {
         "render" => render(&argv[1..]),
         "scene" => scene_cmd(&argv[1..]),
         "synth" => synth_cmd(&argv[1..]),
+        "home" => home_cmd(&argv[1..]),
+        "adopt" => adopt_cmd(&argv[1..]),
+        "branch" => branch_cmd(&argv[1..]),
         "new" | "import" => new_cmd(&argv[1..]),
         "fab" => fab_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -467,7 +514,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
             println!("  failed     {} ({} link(s))", b.net_name(n), k);
         }
     }
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -487,7 +534,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     apply_rules(&mut b, &a)?;
     let p = route_params(&b, &a)?;
     let board_path = a.board()?;
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
+    let out = a.out(&board_path)?;
     b.tracks.clear();
     b.vias.clear();
     print_info(&b);
@@ -587,6 +634,9 @@ fn branch_line(job: &explore::Job, m: &Json) {
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry"])?;
     let path = a.board()?;
+    if !a.has("o") {
+        workspace::guard(&path)?;
+    }
     let board_src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
@@ -955,7 +1005,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     for (n, k) in &rep.open {
         println!("  failed     {} ({} link(s))", b.net_name(*n), k);
     }
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
@@ -1006,7 +1056,7 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
         if b.rules.text_height > p.min_height + 1e-9 {
             println!("  note       the project's own rules ask for texts of {} mm or more: KiCad's check will remark on the smaller ones", b.rules.text_height);
         }
-        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("wrote {}", out.display());
         (b, _) = kicad::load(&out)?;
@@ -1068,7 +1118,7 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     // Tracks may lie where the planes now are.
     b.tracks.clear();
     b.vias.clear();
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
     Ok(true)
@@ -1170,7 +1220,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let p = place_params(&b, &a)?;
     let board_path = a.board()?;
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| board_path.clone());
+    let out = a.out(&board_path)?;
     b.tracks.clear();
     b.vias.clear();
     let had_outline = !b.edges.is_empty();
@@ -1266,6 +1316,7 @@ fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
         _ => false,
     };
     if same {
+        workspace::guard(out)?;
         if let Some(pt) = Project::of(out).keep_before_change()? {
             println!("point      #{} saved (the board as it was before this run)", pt.id);
         }
@@ -1324,6 +1375,130 @@ fn restore_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+fn home_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    if let Some(r) = a.get("remote") {
+        let remote = Some(r).filter(|r| !matches!(*r, "none" | "")).map(|r| r.to_string());
+        if remote.as_ref().is_some_and(|r| !r.contains("{name}")) {
+            return Err("the remote needs {name} where the project's name goes, as in git@host:you/{name}.git".into());
+        }
+        workspace::Settings { remote }.save()?;
+    }
+    let root = workspace::root();
+    let settings = workspace::Settings::load();
+    let projects = workspace::projects();
+    if a.has("json") {
+        let j = Json::obj(vec![
+            ("root", root.to_string_lossy().to_string().into()),
+            ("remote", settings.remote.as_deref().map(Json::from).unwrap_or(Json::Null)),
+            ("projects", Json::Arr(projects.iter().map(|p| p.to_json()).collect())),
+        ]);
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    println!("workspace  {}{}", root.display(), if root.is_dir() { "" } else { " (not there yet: the first project taken in makes it)" });
+    if let Some(service) = workspace::synced(&root) {
+        println!("  warning    this folder is copied back and forth by {service}, which breaks git repositories: set PCBCRAFT_HOME to a folder that is not");
+    }
+    match &settings.remote {
+        Some(r) => println!("remote     {r}"),
+        None => println!("remote     none: projects stay on this machine"),
+    }
+    println!("projects   {}", projects.len());
+    for p in &projects {
+        let rel = |f: &Option<PathBuf>| f.as_ref().and_then(|f| f.strip_prefix(&p.dir).ok()).map(|f| f.display().to_string());
+        let what = rel(&p.board).or_else(|| rel(&p.schematic).map(|s| format!("{s} (no board yet)"))).unwrap_or_else(|| "no board".into());
+        let branch = p.board.as_ref().or(p.schematic.as_ref()).and_then(|f| Project::of(f).branch().ok()).unwrap_or_default();
+        let from = if p.from.is_empty() { String::new() } else { format!("  taken {} from {}", p.taken.get(..10).unwrap_or(&p.taken), p.from) };
+        println!("  {:<18} {:<12} {what}{from}", p.name, branch);
+    }
+    Ok(true)
+}
+
+fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["dry-run", "json", "with-ignored"])?;
+    let source = a.pos.first().map(PathBuf::from).ok_or("the folder or file of a KiCad project is missing")?;
+    let mut p = workspace::AdoptParams { name: a.get("name").map(|n| n.to_string()), dry: a.has("dry-run"), ignored: a.has("with-ignored"), ..Default::default() };
+    if let Some(mb) = a.num("max-mb")? {
+        p.max_bytes = (mb * 1048576.0) as u64;
+    }
+    let rep = workspace::adopt(&source, &p)?;
+    if a.has("json") {
+        println!("{}", rep.to_json().pretty());
+        return Ok(rep.netlist != "differs");
+    }
+    println!("{}  {} from {}", if rep.written { "adopted  " } else { "would take" }, rep.name, rep.from.display());
+    println!("  into       {}", rep.dir.display());
+    for (top, n) in rep.counts() {
+        println!("  {:<10} {n} file{}", top, if n == 1 { "" } else { "s" });
+    }
+    let rel = |f: &Option<PathBuf>| f.as_ref().and_then(|f| f.strip_prefix(&rep.dir).ok()).map(|f| f.display().to_string());
+    println!("  board      {}", rel(&rep.board).unwrap_or_else(|| "none yet: pcbcraft new makes one from the schematic".into()));
+    if !rep.left.is_empty() {
+        println!("  left behind ({}):", rep.left.len());
+        for (f, why) in rep.left.iter().take(if a.has("dry-run") { usize::MAX } else { 12 }) {
+            println!("    {f}: {why}");
+        }
+        if !a.has("dry-run") && rep.left.len() > 12 {
+            println!("    … and {} more, all in pcbcraft-origin.json", rep.left.len() - 12);
+        }
+    }
+    for o in &rep.outside {
+        println!("  warning    the project refers to {o}, outside its own folder: that was not taken");
+    }
+    if a.has("dry-run") {
+        for f in &rep.files {
+            println!("    {} -> {}", f.from, f.to);
+        }
+        return Ok(true);
+    }
+    match rep.netlist.as_str() {
+        "same" => println!("  netlist    the same as the original's"),
+        "differs" => println!("  warning    the netlist of the copy differs from the original's: something the schematic reads did not come along"),
+        other => println!("  netlist    {other}"),
+    }
+    if let Some(r) = &rep.remote {
+        println!("  remote     origin = {r} (nothing pushed: make the repository there and push when you want it there)");
+    }
+    println!("The original folder was not changed. From here on the project lives in the workspace.");
+    Ok(rep.netlist != "differs")
+}
+
+fn branch_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let project = Project::of(&path);
+    if let Some(name) = a.get("new") {
+        project.branch_new(name)?;
+        println!("branch     {name} started from where the board stands, and in use");
+    } else if let Some(name) = a.get("delete") {
+        project.branch_delete(name)?;
+        println!("branch     {name} removed");
+    } else if let Some(name) = a.pos.get(1) {
+        if project.branch_switch(name)? {
+            println!("kept       everything as it stood, as a commit on the branch left");
+        }
+        println!("branch     {name} in use");
+    }
+    let list = project.branches()?;
+    if a.has("json") {
+        println!("{}", Json::Arr(list.iter().map(|b| b.to_json()).collect()).pretty());
+        return Ok(true);
+    }
+    println!("     branch              points  last result");
+    for b in &list {
+        let last = match &b.last {
+            Some(p) => {
+                let n = |k: &str| p.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                format!("#{} {}: {} open, {:.0} mm, {} vias, {:.1} x {:.1} mm", p.id, p.stage, n("unconnected_links"), n("track_mm"), n("vias"), n("board_w"), n("board_h"))
+            }
+            None => "no restore point yet".into(),
+        };
+        println!("  {}  {:<18} {:>6}  {last}", if b.current { "*" } else { " " }, b.name, b.points);
+    }
+    Ok(true)
+}
+
 fn scene_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let (b, _) = kicad::load(&a.board()?)?;
@@ -1374,8 +1549,20 @@ fn synth_cmd(argv: &[String]) -> Result<bool, String> {
 
 fn new_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["force", "accept-erc"])?;
-    let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| sch.with_extension("kicad_pcb"));
+    let arg = a.pos.first().ok_or("schematic file missing")?;
+    // A project of the workspace by its name, or a schematic file.
+    let sch = match workspace::find(arg).filter(|_| !Path::new(arg).is_file()) {
+        Some(p) => p.schematic.ok_or_else(|| format!("the project {arg} has no schematic"))?,
+        None => PathBuf::from(arg),
+    };
+    let out = match a.get("o") {
+        Some(o) => PathBuf::from(o),
+        None => {
+            let out = sch.with_extension("kicad_pcb");
+            workspace::guard(&out)?;
+            out
+        }
+    };
     if out.exists() && !a.has("force") {
         return Err(format!("{} exists already: pass --force to replace it", out.display()));
     }
@@ -1414,7 +1601,7 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
     }
     println!("wrote {}", out.display());
     if let Some(old) = a.get("like") {
-        adopt(&out, Path::new(old), &out)?;
+        make_like(&out, Path::new(old), &out)?;
     }
     let (b, _) = kicad::load(&out)?;
     print_info(&b);
@@ -1425,7 +1612,13 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
 fn fab_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
-    let dir = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).join("fab"));
+    let dir = match a.get("o") {
+        Some(o) => PathBuf::from(o),
+        None => {
+            workspace::guard(&path)?;
+            workspace::fab_dir(&path)
+        }
+    };
     let (b, _) = kicad::load(&path)?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
@@ -1455,7 +1648,7 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     // The new pads take room: tracks are dropped and the board must be routed again.
     b.tracks.clear();
     b.vias.clear();
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
     for (r, net, at) in rep.added.iter().take(12) {
@@ -1503,7 +1696,7 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
         b.tracks.clear();
         b.vias.clear();
     }
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let (nb, _) = kicad::load(&out)?;
     print_info(&nb);
@@ -1516,7 +1709,7 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// Take over what an earlier board shares with this one, and report what came along.
-fn adopt(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
+fn make_like(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
     let (mut b, mut doc) = kicad::load(board)?;
     let old_txt = std::fs::read_to_string(old).map_err(|e| format!("{}: {e}", old.display()))?;
     let rep = pcbcraft::template::apply(&mut doc, &pcbcraft::sexpr::Sx::parse(&old_txt)?)?;
@@ -1553,8 +1746,8 @@ fn like_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
     let old = a.pos.get(1).map(PathBuf::from).ok_or("the earlier board to take after is missing")?;
-    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
-    adopt(&path, &old, &out)?;
+    let out = a.out(&path)?;
+    make_like(&path, &old, &out)?;
     let (nb, _) = kicad::load(&out)?;
     print_info(&nb);
     println!("wrote {} (place and route it again)", out.display());
@@ -1620,6 +1813,7 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         for w in classes::check(&b, &specs, limits) {
             println!("  warning    {w}");
         }
+        workspace::guard(&path)?;
         keep_original(&path, &path)?;
         let (changed, odd) = classes::apply_parts(&mut b, &part_specs);
         for w in odd {
@@ -1790,7 +1984,7 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
         return Err(format!("the meanders would break rules ({} errors before, {} after): nothing written", errors(&before), errors(&after)));
     }
     if done.iter().any(|t| t.bumps > 0) {
-        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("wrote {}", out.display());
         if !a.has("o") {
@@ -2003,7 +2197,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
             b.tracks.clear();
             b.vias.clear();
         }
-        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size: place and route again", done.resized.len()) });
         for n in &done.notes {
