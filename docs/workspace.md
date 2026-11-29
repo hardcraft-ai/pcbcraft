@@ -73,6 +73,35 @@ name of the machine, and `doc/` holds whatever papers lay in the folder, datashe
 Not checked: that every footprint of the board is still found in a library. The board file carries its footprints
 with it, so placing and routing do not need the libraries.
 
+### A board drawn in Eagle
+
+`pcbcraft adopt board.brd` takes an Eagle board in the same way and makes a KiCad board of it:
+
+- The Eagle files (board, schematic, libraries, scripts) go to `eagle/` and stay as they were. Papers and old output
+  are sorted as for any project.
+- KiCad itself converts the board, with the reader it uses in its own window, into `kicad/NAME.kicad_pcb` with a
+  project file beside it. That is the second commit; the first holds the old files alone.
+- The parts' names are then placed anew on the silkscreen. Eagle boards carry their names where the libraries put
+  them, small and across each other and the pads; after this they can be read. It is a restore point of its own, so
+  the board exactly as KiCad converted it is one step back (`pcbcraft points`, `pcbcraft restore`). `--as-converted`
+  leaves the names alone.
+- From a folder that holds several boards, only the files named after the one you give are taken (`lamp.brd`,
+  `lamp.sch`, `lamp-rev2.pdf`); a folder with a single board is taken whole.
+
+What is checked: the number of parts (Eagle's elements, and holes drilled straight into the board, which become
+parts) and of nets on both sides, and that KiCad opens the board it wrote. One repair is made on the way: drawings
+on Eagle layers that KiCad has no counterpart for come out of KiCad's reader on no layer at all, and a board saved so
+KiCad refuses to open again; they are put on the layer `Eco2.User`, and the report says how many.
+
+A file that cannot be converted is turned away with the reason, and nothing is left in the workspace: a file cut
+short or not well formed, a schematic or a library under a board's name, an empty board, and files from before
+Eagle 6, whose form KiCad does not read (open such a file in Eagle 6 or later and save it). KiCad gets three minutes
+for one board.
+
+What is not done: the schematic stays an Eagle schematic. KiCad converts schematics only in its own window (File,
+Import, Non-KiCad Project); the board does not need it for placing and routing, since it carries its nets. The parts
+keep the footprints Eagle gave them: no 3D models, and courtyards as KiCad guesses them.
+
 ### One name, one project
 
 The project is named after its KiCad project file; `--name` gives another. A name that is taken is refused, and the

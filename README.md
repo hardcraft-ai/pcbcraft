@@ -36,7 +36,8 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
 else is taken in first (`pcbcraft adopt`): a copy, sorted and committed with a record of where every file came from,
-while the folder it came from is read and never written to. See [docs/workspace.md](docs/workspace.md).
+while the folder it came from is read and never written to. A board drawn in Eagle is taken in the same way and
+converted to KiCad on the way, its names made readable. See [docs/workspace.md](docs/workspace.md).
 
 Every stage that changes the board saves a **restore point**: a commit in the project's repository with the
 parameters used and the figures of the result (open connections, rule errors, track length, vias, corners, time).

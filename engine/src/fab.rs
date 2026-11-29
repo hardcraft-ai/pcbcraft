@@ -18,7 +18,7 @@ pub struct FabReport {
 }
 
 /// KiCad's own Python, which carries the board editor's library.
-fn kicad_python() -> Option<PathBuf> {
+pub(crate) fn kicad_python() -> Option<PathBuf> {
     let mut tries: Vec<PathBuf> = Vec::new();
     if let Ok(v) = std::env::var("KICAD_PYTHON") {
         tries.push(v.into());

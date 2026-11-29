@@ -18,6 +18,10 @@ pcbcraft adopt ~/old/widget --dry-run       # where every file of an old project
 pcbcraft adopt ~/old/widget                 # take it in: a copy; the old folder is never written to
 ```
 
+An Eagle board is taken in the same way (`pcbcraft adopt old/lamp.brd`): KiCad converts it, the Eagle files are
+kept under `eagle/`, and the parts' names are placed anew so that they can be read. Files from before Eagle 6 and
+damaged files are turned away with the reason; pass that on. The schematic is not converted.
+
 Read the report of `adopt` to the user: what stayed behind and why, what the project refers to outside its folder,
 and whether the netlist of the copy is the same as the original's. From then on the project goes by its name
 (`pcbcraft place widget`), and without `-o` a command writes the board itself and saves a restore point (a git commit
