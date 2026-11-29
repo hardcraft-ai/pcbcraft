@@ -123,6 +123,12 @@ ones breed the next round, until as many finished boards as you asked for are th
 queue in a git repository, and any machine that runs `pcbcraft worker` on that repository takes its share: a team's
 idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
 
+**Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
+above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little
+way off with a line to its part, or a crowd of parts gets a framed table beside it with the names laid out as the
+parts stand. What still finds no room gets no name. Two text sizes (1.0 and 0.8 mm unless you say otherwise), nothing
+on pads, on other ink, under a part or over a via the board leaves open.
+
 The grid decides only where a track's centre line may run. Obstacles and clearances are computed from the exact pad
 shapes, with a margin for what can happen between two grid points.
 
@@ -141,7 +147,8 @@ Everything is deterministic: the same board, parameters and seed give the same r
 - Parts stay on the side they are on; the placer does not move parts to the back.
 - Part numbers are written into the board file, not yet back into the schematic.
 - The part search uses the maker's public web search until an official interface with a key is in place.
-- Silkscreen layout.
+- On the silkscreen only the parts' names are placed. Values, polarity and pin-one marks stay as the footprints
+  bring them.
 
 ## Repository layout
 

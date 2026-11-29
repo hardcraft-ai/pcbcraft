@@ -48,6 +48,20 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
                                            which of them cannot be read where they are (on a pad, on
                                            another text, off the board, smaller than MM, default 0.8)
+  pcbcraft silk   BOARD --place [-o OUT] [options]
+                                           give every part its name on the silkscreen: beside the part
+                                           where there is room (a neighbour's name moves over for it), a
+                                           little way off with a line to it where there is not, in a table
+                                           beside a crowd of parts laid out as they stand, and otherwise
+                                           not at all. Clear of pads, of other ink and of part bodies.
+                                           Running it again moves nothing
+      --height MM          text height where there is room, default 1.0
+      --min-height MM      the other size, used where the first does not fit, default 0.8
+      --no-vias            no ink over vias (default: over them where the board covers them with
+                           solder mask; where the board leaves them open, never)
+      --pad-gap MM         ink keeps this far from pads, default 0.15
+      --leader MM          how far off a text may stand with a line, default 5 (0 = never)
+      --no-table           no tables for crowds
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
@@ -893,10 +907,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn silk_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &[])?;
-    let (b, _) = kicad::load(&a.board()?)?;
-    let min = a.num("min-height")?.unwrap_or(pcbcraft::silk::MIN_HEIGHT);
-    let r = pcbcraft::silk::report(&b, min);
+    let a = Args::parse(argv, &["place", "no-vias", "no-table"])?;
     let few = |v: &[String]| {
         let mut s = v.iter().take(12).cloned().collect::<Vec<_>>().join(" ");
         if v.len() > 12 {
@@ -904,6 +915,47 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
         }
         s
     };
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let min = a.num("min-height")?.unwrap_or(pcbcraft::silk::MIN_HEIGHT);
+    if a.has("place") {
+        let p = pcbcraft::silk::SilkParams {
+            min_height: min,
+            height: a.num("height")?.unwrap_or(1.0).max(min),
+            over_vias: !a.has("no-vias"),
+            pad_gap: a.num("pad-gap")?.unwrap_or(0.15),
+            leader: a.num("leader")?.unwrap_or(5.0),
+            matrix: !a.has("no-table"),
+        };
+        let plan = pcbcraft::silk::plan(&b, &p);
+        pcbcraft::silk::apply(&b, &mut doc, &plan)?;
+        println!(
+            "silk       {} parts named: {} beside the part, {} with a line, {} in {} table(s); {} left without a name, {} not named at all",
+            plan.beside + plan.led + plan.tabled,
+            plan.beside,
+            plan.led,
+            plan.tabled,
+            plan.tables.len(),
+            plan.omitted.len(),
+            plan.skipped
+        );
+        if !plan.omitted.is_empty() {
+            let names: Vec<String> = plan.omitted.iter().map(|&i| b.parts[i].refdes.clone()).collect();
+            println!("  no room    {}", few(&names));
+        }
+        if b.rules.text_height > p.min_height + 1e-9 {
+            println!("  note       the project's own rules ask for texts of {} mm or more: KiCad's check will remark on the smaller ones", b.rules.text_height);
+        }
+        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+        println!("wrote {}", out.display());
+        (b, _) = kicad::load(&out)?;
+        if !a.has("o") {
+            let chk = drc::check(&b);
+            save_point(&out, "silk", "texts placed", Json::Null, project::characterize(&b, &chk))?;
+        }
+    }
+    let r = pcbcraft::silk::report(&b, min);
     println!("silk       {} parts: {} reference texts shown, {} hidden, {} parts without one; {} strokes of drawing", b.parts.len(), r.shown, r.hidden, r.none, r.strokes);
     println!("  readable   {} of the {} shown stand clear", r.clean, r.shown);
     if !r.too_small.is_empty() {
