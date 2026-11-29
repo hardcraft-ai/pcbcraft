@@ -126,6 +126,10 @@ pub struct RouteParams {
     /// Parts whose pads lie closer together than this (mm, centre to centre) get an escape via
     /// for every pin before routing. 0 turns it off.
     pub fanout_pitch: f64,
+    /// How much dearer a step is inside the distance two classes wish to keep, per net of the
+    /// other class near by: 1.0 doubles it. 0 ignores the wishes. It counts in stage two only:
+    /// first every net gets through, then those that can move apart.
+    pub shy: f64,
     /// Stage two: passes, and the costs it uses.
     pub optimize_passes: usize,
     pub opt_dir_penalty: f64,
@@ -151,6 +155,7 @@ impl Default for RouteParams {
             keep: false,
             only_nets: Vec::new(),
             fanout_pitch: 0.8,
+            shy: 1.0,
             optimize_passes: 3,
             opt_dir_penalty: 0.1,
             opt_via_cost: 6.0,
@@ -219,6 +224,8 @@ struct NetState {
     /// Occupancy entries per routing class.
     claims_t: Vec<Vec<u32>>,
     claims_v: Vec<Vec<u32>>,
+    /// The same for the wish maps.
+    claims_w: Vec<Vec<u32>>,
     missing: usize,
     len_est: f64,
 }
@@ -230,6 +237,9 @@ struct Size {
     cl: f64,
     vd: f64,
     drill: f64,
+    /// The net class, for classes that wish to keep apart from others: 1 + its number. 0 for
+    /// every class that has no such wish, so that they share their maps as before.
+    grp: usize,
 }
 
 enum Goal<'a> {
@@ -255,6 +265,11 @@ pub struct Router {
     /// Per routing class: how many nets' copper is too close for a centre line or via there.
     occ_t: Vec<Vec<u16>>,
     occ_v: Vec<Vec<u16>>,
+    /// Per routing class: how many nets it wishes to keep apart from have copper within the
+    /// distance wished. Empty for a class without wishes.
+    wish_t: Vec<Vec<u16>>,
+    /// What a wish weighs in the search just now: nothing while the nets still fight for room.
+    shy_now: f32,
     hist_t: Vec<f32>,
     hist_v: Vec<f32>,
     mark_t: Vec<u32>,
@@ -285,6 +300,9 @@ pub struct Router {
     disc_vt: Vec<Vec<Vec<i64>>>,
     disc_vv: Vec<Vec<Vec<i64>>>,
     disc_own: Vec<Vec<i64>>,
+    /// The same for wishes: `[from class][against class]`, empty where there is none.
+    disc_wt: Vec<Vec<Vec<i64>>>,
+    disc_wv: Vec<Vec<Vec<i64>>>,
     off: [i64; 8],
     mcost: Vec<[f32; 8]>,
     turn: [f32; 5],
@@ -518,9 +536,20 @@ impl Router {
         let g = params.grid;
         // Margin for the dip a distance can take between two grid points one diagonal step apart.
         let m = |d: f64| (d * d + g * g / 2.0).sqrt();
+        // Classes named in a wish to keep apart route on maps of their own.
+        let wishing = |name: &str| params.shy > 0.0 && b.apart.iter().any(|w| w.0 == name || w.1 == name);
+        let group_names: Vec<String> = std::iter::once("Default".to_string()).chain(b.classes.iter().map(|c| c.name.clone())).collect();
         let size_of = |net: usize| {
             let c = b.class_of(net);
-            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill }
+            let grp = if wishing(&c.name) { 1 + group_names.iter().position(|n| *n == c.name).unwrap_or(0) } else { 0 };
+            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp }
+        };
+        let wish = |a: &Size, c: &Size| -> f64 {
+            if a.grp == 0 || c.grp == 0 || a.grp == c.grp {
+                return 0.0;
+            }
+            let (x, y) = (&group_names[a.grp - 1], &group_names[c.grp - 1]);
+            b.apart.iter().filter(|w| (&w.0 == x && &w.1 == y) || (&w.0 == y && &w.1 == x)).map(|w| w.2).fold(0.0, f64::max)
         };
         // Routing classes: the distinct sizes in use, the default first.
         let mut sizes = vec![size_of(NO_NET)];
@@ -537,7 +566,7 @@ impl Router {
         // keeps the spacing its class asks for.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
-            let twin = Size { cl: sizes[k].cl, ..sizes[0] };
+            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, ..sizes[0] };
             narrow_of[k] = if sizes[k].w <= sizes[0].w {
                 k
             } else {
@@ -555,6 +584,13 @@ impl Router {
                 rmax = rmax.max(m(a.vd / 2.0 + c.vd / 2.0 + pair(a, c))).max(m(a.w / 2.0 + c.w / 2.0 + pair(a, c)));
             }
             rmax = rmax.max(m(a.drill + rules.hole_to_hole));
+        }
+        for a in &sizes {
+            for c in &sizes {
+                if wish(a, c) > 0.0 {
+                    rmax = rmax.max(a.vd.max(a.w) / 2.0 + c.w / 2.0 + wish(a, c));
+                }
+            }
         }
         let bw = (rmax / g).ceil() as usize + 2;
         let bb = b.bbox();
@@ -892,6 +928,7 @@ impl Router {
                 paths: Vec::new(),
                 claims_t: vec![Vec::new(); nk],
                 claims_v: vec![Vec::new(); nk],
+                claims_w: vec![Vec::new(); nk],
                 missing: 0,
             });
         }
@@ -1155,6 +1192,11 @@ impl Router {
         let disc_vt = discs(&|a, c| a.vd / 2.0 + c.w / 2.0 + pair(a, c));
         let disc_vv = discs(&|a, c| (a.vd / 2.0 + c.vd / 2.0 + pair(a, c)).max(a.drill / 2.0 + c.drill / 2.0 + rules.hole_to_hole));
         let disc_own: Vec<Vec<i64>> = sizes.iter().map(|a| disc(m(a.drill + rules.hole_to_hole), g, nx)).collect();
+        let wishes = |half: &dyn Fn(&Size) -> f64| -> Vec<Vec<Vec<i64>>> {
+            sizes.iter().map(|a| sizes.iter().map(|c| if wish(a, c) > 0.0 { disc(half(a) + c.w / 2.0 + wish(a, c), g, nx) } else { Vec::new() }).collect()).collect()
+        };
+        let (disc_wt, disc_wv) = (wishes(&|a| a.w / 2.0), wishes(&|a| a.vd / 2.0));
+        let wish_t: Vec<Vec<u16>> = (0..sizes.len()).map(|kb| if disc_wt.iter().any(|from| !from[kb].is_empty()) { vec![0; plane * nl] } else { Vec::new() }).collect();
 
         let mut off = [0i64; 8];
         for d in 0..8 {
@@ -1175,6 +1217,8 @@ impl Router {
             hard_v,
             occ_t: vec![vec![0; plane * nl]; nk],
             occ_v: vec![vec![0; plane]; nk],
+            wish_t,
+            shy_now: 0.0,
             hist_t: vec![0.0; plane * nl],
             hist_v: vec![0.0; plane],
             mark_t: vec![0; plane * nl],
@@ -1203,6 +1247,8 @@ impl Router {
             disc_vt,
             disc_vv,
             disc_own,
+            disc_wt,
+            disc_wv,
             off,
             mcost: Vec::new(),
             turn: [0.0; 5],
@@ -1317,6 +1363,8 @@ impl Router {
             let c = n % plane;
             self.heap.push(Reverse((h((c % nx) as i32, (c / nx) as i32).to_bits(), s)));
         }
+        // Nets this one should keep apart from make the cells near them dearer.
+        let (shy, wished) = (self.shy_now, self.shy_now > 0.0 && !self.wish_t[k].is_empty());
         let mut expanded = 0usize;
         while let Some(Reverse((_, n32))) = self.heap.pop() {
             let n = n32 as usize;
@@ -1352,6 +1400,9 @@ impl Router {
                     continue;
                 }
                 let mut cost = mc[d] * (1.0 + self.hist_w * self.hist_t[nn]) * (1.0 + self.pres * occ as f32);
+                if wished {
+                    cost *= 1.0 + shy * self.wish_t[k][nn].min(3) as f32;
+                }
                 if pd < 8 {
                     let diff = (d as i32 - pd as i32).rem_euclid(8);
                     cost += self.turn[diff.min(8 - diff) as usize];
@@ -1720,6 +1771,35 @@ impl Router {
             self.nets[ni].claims_t[kb] = ct;
             self.nets[ni].claims_v[kb] = cv;
         }
+        // Around the copper, out to the distance wished, for the classes that wish it.
+        for kb in 0..self.sizes.len() {
+            if self.disc_wt[ka][kb].is_empty() {
+                continue;
+            }
+            self.mark_gen += 1;
+            let gen = self.mark_gen;
+            let mut cw = std::mem::take(&mut self.nets[ni].claims_w[kb]);
+            let map = &mut self.wish_t[kb];
+            for path in &paths {
+                for (i, &n) in path.nodes.iter().enumerate() {
+                    let n = n as usize;
+                    let (l, c) = (n / plane, n % plane);
+                    let via = i > 0 && path.nodes[i - 1] as usize % plane == c;
+                    let (discs, layers) = if via { (&self.disc_wv[ka][kb], 0..self.nl) } else { (&self.disc_wt[ka][kb], l..l + 1) };
+                    for l2 in layers {
+                        for &o in discs {
+                            let q = l2 * plane + (c as i64 + o) as usize;
+                            if self.mark_t[q] != gen {
+                                self.mark_t[q] = gen;
+                                map[q] += 1;
+                                cw.push(q as u32);
+                            }
+                        }
+                    }
+                }
+            }
+            self.nets[ni].claims_w[kb] = cw;
+        }
         self.nets[ni].paths = paths;
         self.tell(ni);
     }
@@ -1733,6 +1813,9 @@ impl Router {
             }
             for q in cv {
                 self.occ_v[kb][q as usize] -= 1;
+            }
+            for q in std::mem::take(&mut self.nets[ni].claims_w[kb]) {
+                self.wish_t[kb][q as usize] -= 1;
             }
         }
         self.nets[ni].paths.clear();
@@ -2087,6 +2170,7 @@ impl Router {
     pub fn optimize(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
         self.set_costs(self.p.opt_dir_penalty, self.p.opt_via_cost);
         self.hist_w = 0.0;
+        self.shy_now = self.p.shy as f32;
         let via_w = self.via_cells as f64;
         let mut order: Vec<usize> = (0..self.nets.len()).collect();
         order.sort_by(|&a, &b| self.nets[b].len_est.total_cmp(&self.nets[a].len_est).then(a.cmp(&b)));
@@ -2098,10 +2182,13 @@ impl Router {
                 let old_missing = self.nets[ni].missing;
                 let (ol, ov) = self.path_metric(&old_paths);
                 self.ripup(ni);
+                // With the net's own copper out of the maps: what its old way cost in wishes.
+                let ow = self.wish_metric(ni, &old_paths);
                 self.route_net(ni, true);
                 let (nl, nv) = self.path_metric(&self.nets[ni].paths);
+                let nw = self.wish_metric(ni, &self.nets[ni].paths);
                 let new_missing = self.nets[ni].missing;
-                let better = new_missing < old_missing || (new_missing == old_missing && nl + nv as f64 * via_w < ol + ov as f64 * via_w - 1e-6);
+                let better = new_missing < old_missing || (new_missing == old_missing && nl + nv as f64 * via_w + nw < ol + ov as f64 * via_w + ow - 1e-6);
                 if better {
                     improved += 1;
                 } else {
@@ -2116,7 +2203,18 @@ impl Router {
                 break;
             }
         }
+        self.shy_now = 0.0;
         self.rescue(cb);
+    }
+
+    /// What a net's way costs in wishes not kept: for every cell of it, the nets near by that
+    /// its class would keep apart from, weighed as the search weighs them.
+    fn wish_metric(&self, ni: usize, paths: &[Path]) -> f64 {
+        let map = &self.wish_t[self.nets[ni].k];
+        if map.is_empty() || self.shy_now <= 0.0 {
+            return 0.0;
+        }
+        paths.iter().flat_map(|p| &p.nodes).map(|&n| map[n as usize].min(3) as f64).sum::<f64>() * self.shy_now as f64
     }
 
     fn pos(&self, node: u32) -> (usize, Pt) {

@@ -66,7 +66,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-table           no tables for crowds
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft classes BOARD                   the net classes as they stand: their figures, how many nets
-                                           each has, and the lengths that must agree
+                                           each has, the lengths that must agree, and where classes that
+                                           wish to keep apart come nearer than wished
   pcbcraft classes BOARD --nets [--all]    the nets with what shows of them, for whoever sorts them into
                                            classes: pairs by name, supplies, radio pins, the narrowest pad.
                                            Without --all only the nets that show something
@@ -89,6 +90,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            sides (for 50 ohms on a thick two layer board)
       --amps A             track width and number of vias for this current
       --rise K             temperature rise allowed for it, default 10
+      --volts V            how far apart conductors must be for this voltage between them
       --width MM           the other way round: what a track this wide gives
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
@@ -124,6 +126,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --via-cost MM --dir-penalty X --turn-cost MM
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
+      --shy N              how much dearer a step is inside the distance two classes wish to keep
+                           apart, per net near by (default 1 = twice as dear, 0 = wishes ignored)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
@@ -422,6 +426,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("passes")? {
         p.optimize_passes = v as usize;
     }
+    if let Some(v) = a.num("shy")? {
+        p.shy = v.max(0.0);
+    }
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -573,6 +580,16 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let board_src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
+    // Wishes for classes to keep apart go along with the project settings: a branch on another
+    // machine has no rules file to read them from.
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| pcbcraft::classes::read_aparts(&t)) {
+        Ok(w) if !w.is_empty() => {
+            let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
+            j.set("pcbcraft_apart", Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect()));
+            Some(j.write())
+        }
+        _ => project_src.clone(),
+    };
     let (b, _) = kicad::load(&path)?;
     let rp = route_params(&b, &a)?;
     let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
@@ -645,7 +662,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
         let mut run_name = None;
         match &queue {
             None => {
-                let results = explore::run_local(&boards, project_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
+                let results = explore::run_local(&boards, branch_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
                     Ok(o) => branch_line(job, &o.metrics),
                     Err(e) => branch_line(job, &Json::obj(vec![("error", e.as_str().into())])),
                 });
@@ -658,7 +675,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
             }
             Some(q) => {
                 let run = format!("{}-{}-g{generation}", project::now_iso().replace([':', '-'], "").to_lowercase(), std::process::id());
-                q.lock().unwrap_or_else(|e| e.into_inner()).publish(&run, &boards, project_src.as_deref(), &jobs)?;
+                q.lock().unwrap_or_else(|e| e.into_inner()).publish(&run, &boards, branch_src.as_deref(), &jobs)?;
                 let opts = pcbcraft::share::WorkOptions { threads, poll: 2, idle: None, only: Some(run.clone()), once: false, help: true, stale };
                 let mut seen: HashMap<usize, pcbcraft::share::Done> = HashMap::new();
                 let done = std::sync::atomic::AtomicBool::new(false);
@@ -701,7 +718,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
             if r.board.is_none() {
                 let (Some(q), Some(d)) = (&queue, &r.shared) else { continue };
                 let fetched = q.lock().unwrap_or_else(|e| e.into_inner()).result_board(d);
-                let measured = fetched.and_then(|text| explore::measure(&text, project_src.as_deref()).map(|m| (text, m)));
+                let measured = fetched.and_then(|text| explore::measure(&text, branch_src.as_deref()).map(|m| (text, m)));
                 match measured {
                     Ok((text, m)) if ["unconnected_links", "clearance", "edge", "keepout", "courtyard", "vias"].iter().all(|k| metric(&m, k) == metric(&r.metrics, k)) => r.board = Some(text),
                     Ok(_) => {
@@ -1199,6 +1216,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("dir_penalty", p.dir_penalty.into()),
         ("passes", p.optimize_passes.into()),
         ("fanout_pitch", p.fanout_pitch.into()),
+        ("shy", p.shy.into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
     ])
 }
@@ -1591,6 +1609,9 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {}", pro.display());
         let old = std::fs::read_to_string(&dru).unwrap_or_default();
         let block = classes::rules(&specs);
+        // Lengths and wishes of classes not asked for this time stay as they are.
+        let named: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        let block = format!("{}{block}", classes::kept_rules(&old, &named));
         if !block.is_empty() || !old.is_empty() {
             std::fs::write(&dru, classes::merge_rules(&old, &block)).map_err(|e| format!("{}: {e}", dru.display()))?;
             println!("wrote {}", dru.display());
@@ -1602,7 +1623,7 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
 
     let info = classes::digest(&b);
     if a.has("nets") {
-        let shows = |i: &classes::NetInfo| i.pair.is_some() || !i.signs.is_empty() || i.class != "Default";
+        let shows = |i: &classes::NetInfo| i.pair.is_some() || !i.signs.is_empty() || i.class != "Default" || i.volts.is_some_and(|v| v > 30.0);
         let listed: Vec<&classes::NetInfo> = info.iter().filter(|i| a.has("all") || shows(i)).collect();
         println!("nets       {} with two pads or more; {} listed{}", info.len(), listed.len(), if a.has("all") { "" } else { " (those that show something: --all for the rest)" });
         for i in listed {
@@ -1611,6 +1632,9 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
                 says.insert(0, format!("pair with {}", b.net_name(p)));
             }
             println!("{}", i.name);
+            if let Some(v) = i.volts {
+                says.push(format!("{v} V by its name"));
+            }
             println!("    {} pads, class {}, narrowest pad {:.2} mm{}{}", i.pads, i.class, i.narrow, if i.length > 0.0 { format!(", routed {:.1} mm", i.length) } else { String::new() }, if says.is_empty() { String::new() } else { format!("; {}", says.join(", ")) });
             let pins: Vec<&str> = i.pins.iter().take(8).map(|s| s.as_str()).collect();
             println!("    {}{}", pins.join(", "), if i.pins.len() > 8 { format!(", … {} more", i.pins.len() - 8) } else { String::new() });
@@ -1634,6 +1658,19 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     for m in &matches {
         let lengths: Vec<String> = m.nets.iter().map(|n| b.nets.iter().position(|x| x == n).map(|i| format!("{n} {:.2} mm", pcbcraft::tune::length(&b, i, stack.as_ref()))).unwrap_or_else(|| format!("{n} (no such net)"))).collect();
         println!("  match      within {} mm: {}", m.within, lengths.join(", "));
+    }
+    for (x, y, by) in &b.apart {
+        println!("  apart      {x} from {y} by {by} mm, where there is room");
+    }
+    let near = classes::near(&b);
+    for n in near.iter().take(12) {
+        println!("  near       {} and {} on {}: {:.1} mm of track nearer than {} mm, {:.2} mm at the nearest", b.net_name(n.a), b.net_name(n.b), b.layers[n.layer], n.length, n.by, n.least.max(0.0));
+    }
+    if near.len() > 12 {
+        println!("  near       … and {} more pairs of nets", near.len() - 12);
+    }
+    if !b.apart.is_empty() && near.is_empty() && !b.tracks.is_empty() {
+        println!("  near       nothing: every wish is kept");
     }
     Ok(true)
 }
@@ -1803,6 +1840,19 @@ fn calc_cmd(argv: &[String]) -> Result<bool, String> {
             let one = calc::via_current(d, plating, rise);
             println!("  via {d} mm  {:.2} A each: {} of them", one, (amps / one).ceil().max(1.0));
         }
+    }
+    if let Some(v) = a.num("volts")? {
+        let s = calc::spacing(v);
+        println!("{v} V between two conductors (DC, or the peak of AC)");
+        println!("  inside the board                  {} mm", s.inner);
+        println!("  outer layer, under solder mask    {} mm", s.coated);
+        println!("  outer layer, bare copper (pads)   {} mm", s.bare);
+        println!("  leads and terminals of parts      {} mm  (a matter of the footprint, not of the tracks)", s.lead);
+        println!("  for a class {} mm: tracks run into bare pads, so the bare figure holds for the net", s.bare);
+        if s.bare <= b.rules.clearance + 1e-9 {
+            println!("  note       the board's default clearance of {} mm covers that: this voltage needs no class of its own", b.rules.clearance);
+        }
+        println!("  note       spacing for function, by IPC-2221. Insulation that protects people follows the product's safety standard instead, which asks for more");
     }
     if let Some(w) = a.num("width")? {
         println!("a track {w} mm wide");

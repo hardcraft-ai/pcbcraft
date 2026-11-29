@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Net classes written where KiCad and the router read them, and lengths made to agree.
 
-use pcbcraft::board::{Board, Track};
+use pcbcraft::board::{Board, NetClass, Track};
 use pcbcraft::classes::{self, Match};
 use pcbcraft::geom::Pt;
 use pcbcraft::json::Json;
@@ -104,4 +104,31 @@ fn matched_on_a_routed_board() {
         assert!(t.before.iter().zip(&t.after).all(|(x, y)| y >= x), "nothing gets shorter: {t:?}");
         assert!(!t.ok() || t.spread() <= 0.2 + 1e-6);
     }
+}
+
+/// Two classes that wish to keep apart: with the wish counted, their tracks run side by side for
+/// less, and no connection is given up for it.
+#[test]
+fn classes_keep_apart_where_they_can() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    // Every third net is quiet, every third loud, the rest neither.
+    let like_default = |name: &str| NetClass { name: name.into(), clearance: board.rules.clearance, track_width: board.rules.track_width, via_dia: board.rules.via_dia, via_drill: board.rules.via_drill };
+    board.classes = vec![like_default("Quiet"), like_default("Loud")];
+    board.net_class = (0..board.nets.len()).map(|n| if n == 0 { 0 } else { [1, 2, 0][n % 3] }).collect();
+    board.apart = vec![("Quiet".into(), "Loud".into(), 0.8)];
+    assert_eq!(board.wish(1, 3), Some(0.8), "a loud net and a quiet one");
+    assert_eq!(board.wish(1, 2), None, "a loud net and a plain one");
+
+    let run = |shy: f64| {
+        let mut b = board.clone();
+        route::route(&mut b, &RouteParams { shy, ..RouteParams::default() }, &mut |_, _| true);
+        let near: f64 = classes::near(&b).iter().map(|n| n.length).sum();
+        let rep = drc::check(&b);
+        (near, rep.missing_links(), rep.violations.len())
+    };
+    let (plain, open0, errors0) = run(0.0);
+    let (shy, open1, errors1) = run(1.0);
+    assert!(plain > 5.0, "the two classes meet on this board: {plain:.1} mm");
+    assert!(shy < 0.8 * plain, "{shy:.1} mm side by side with the wish, {plain:.1} mm without");
+    assert!(open1 <= open0 && errors1 <= errors0, "{open1} open and {errors1} errors with the wish, {open0} and {errors0} without");
 }

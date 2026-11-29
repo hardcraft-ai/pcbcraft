@@ -212,6 +212,47 @@ pub fn via_current(drill: f64, plating: f64, rise: f64) -> f64 {
     current_of_area(PI * (drill + plating) * plating, rise, true)
 }
 
+/// How far apart two conductors must be for the voltage between them (DC, or the peak of AC), mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spacing {
+    /// Inside the board.
+    pub inner: f64,
+    /// On an outer layer under solder mask.
+    pub coated: f64,
+    /// On an outer layer, bare copper: pads.
+    pub bare: f64,
+    /// Between the leads and terminals of parts, bare.
+    pub lead: f64,
+}
+
+/// The spacing IPC-2221's table of electrical clearance gives, for boards used below 3000 m.
+/// It is spacing for function. Insulation that protects people follows the safety standard of
+/// the product, which asks for more and counts the path along the surface.
+pub fn spacing(volts: f64) -> Spacing {
+    // Up to this voltage: inside, bare, under mask, leads.
+    const ROWS: [(f64, [f64; 4]); 9] = [
+        (15.0, [0.05, 0.1, 0.05, 0.13]),
+        (30.0, [0.05, 0.1, 0.05, 0.25]),
+        (50.0, [0.1, 0.6, 0.13, 0.4]),
+        (100.0, [0.1, 0.6, 0.13, 0.5]),
+        (150.0, [0.2, 0.6, 0.4, 0.8]),
+        (170.0, [0.2, 1.25, 0.4, 0.8]),
+        (250.0, [0.2, 1.25, 0.4, 0.8]),
+        (300.0, [0.2, 1.25, 0.4, 0.8]),
+        (500.0, [0.25, 2.5, 0.8, 1.5]),
+    ];
+    let v = volts.abs();
+    let r = match ROWS.iter().find(|r| v <= r.0) {
+        Some(r) => r.1,
+        // Above 500 V the table grows by the volt.
+        None => {
+            let over = v - 500.0;
+            [0.25 + 0.0025 * over, 2.5 + 0.005 * over, 0.8 + 0.00305 * over, 1.5 + 0.00305 * over]
+        }
+    };
+    Spacing { inner: r[0], bare: r[1], coated: r[2], lead: r[3] }
+}
+
 /// Resistance of a track in ohms, at a copper temperature in °C.
 pub fn resistance(w: f64, t: f64, length: f64, temp: f64) -> f64 {
     1.724e-5 * (1.0 + 0.00393 * (temp - 20.0)) * length / (w * t)
@@ -311,6 +352,12 @@ mod tests {
         // A 0.3 mm via with 18 um of plating: between one and two amperes.
         let i = via_current(0.3, 0.018, 10.0);
         assert!(i > 1.0 && i < 2.0, "{i}");
+        // Low voltages need no more room than any track gets; 48 V needs 0.6 mm between pads.
+        assert_eq!(spacing(12.0), Spacing { inner: 0.05, coated: 0.05, bare: 0.1, lead: 0.13 });
+        assert_eq!(spacing(48.0), Spacing { inner: 0.1, coated: 0.13, bare: 0.6, lead: 0.4 });
+        assert_eq!(spacing(-48.0), spacing(48.0));
+        assert_eq!(spacing(230.0).bare, 1.25);
+        assert!((spacing(600.0).bare - 3.0).abs() < 1e-9 && (spacing(600.0).inner - 0.5).abs() < 1e-9);
         // 10 mm of 0.3 mm track in 35 um copper: about 16 milliohms.
         assert!(near(resistance(0.3, 0.035, 10.0, 20.0), 0.0164, 0.0005));
     }

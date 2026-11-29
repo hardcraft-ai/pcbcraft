@@ -1,6 +1,6 @@
 ---
 name: netclasses
-description: Sort the nets of a KiCad board into net classes before it is routed - pairs and bundles with their impedance and length match, radio lines, supplies sized for their current, plain signals - using the board's real layer build-up. Use when a board has come from a schematic and is about to be routed, or when the user asks how wide a track must be, about impedance, USB, Ethernet or CAN pairs, antenna lines, supply tracks and vias, or matching lengths.
+description: Sort the nets of a KiCad board into net classes before it is routed - pairs and bundles with their impedance and length match, radio lines, supplies sized for their current, nets at higher voltage with the clearance they need, analog lines kept away from fast ones, plain signals - using the board's real layer build-up. Use when a board has come from a schematic and is about to be routed, or when the user asks how wide a track must be, about impedance, USB, Ethernet or CAN pairs, antenna lines, supply tracks and vias, or matching lengths.
 ---
 
 # Net classes for a board
@@ -120,14 +120,60 @@ enclosure or a rail where millivolts matter wants less, and the command prints t
   default width. Decide per net: a class no wider than the pad, or accept it and say so. A fine-pitch regulator
   pin cannot take a 1 mm track, and does not need to over two millimetres.
 
+### Voltages
+
+Find the voltage of every net: from its name (`--nets` prints what a name like `+24V` says), from the source that
+drives it (a boost converter's output, a transformer, a relay contact, a motor bridge, power over Ethernet). What
+counts is the voltage between a net and its neighbours, at its peak.
+
+```sh
+pcbcraft calc board.kicad_pcb --volts 48
+```
+
+- Up to 30 V the spacing is less than any board's default clearance: no class, nothing to do.
+- Above that, a class per voltage level (`48V`) with the bare figure as its clearance: 0.6 mm from 31 V,
+  1.25 mm from 151 V. Give it to every net at that voltage, the low side of a part that switches it included.
+- `--apply` warns when the pads of such a net stand nearer to other pads than the clearance asked. The footprint
+  is then too tight for the voltage: that is for the user to hear, and to solve with another part or a slot. Do
+  not lower the clearance to make the warning go.
+- Mains, and anything a person can touch above extra-low voltage: stop and say that this is safety insulation.
+  Its distances come from the safety standard for the product (creepage along the surface as well as clearance),
+  not from this table. Ask the user which standard and which distances apply, and use theirs.
+
+### Analog lines
+
+A net whose voltage is the information: the inputs and the reference of a converter, a sensor bridge, a thermocouple
+or an RTD, the inputs of an amplifier, the sense lines of a shunt, audio. `--nets` marks pins named like `AIN`,
+`VREF`, `IN+`; the schematic tells the rest. A microcontroller's pin used as an analog input has an ordinary name:
+find those from what is connected to them.
+
+Give them a class of their own (`Analog`), at the signal width, and ask it to keep apart from the classes that
+would disturb it:
+
+```json
+{"name": "Analog", "nets": ["/AIN?", "/VREF"], "apart": {"from": ["Clock", "USB", "Switching"], "by": 1.0}}
+```
+
+- What disturbs is fast edges, not high frequency as such: clocks, SPI, USB and other pairs, PWM, the switching
+  node of a converter. Put those that have no class yet into one (`Clock`), so that there is something to keep
+  away from. Slow digital lines (a chip select, an enable, I2C at 100 kHz) need not be in it.
+- Three track widths between centres is the usual figure; 1 mm is a good wish on boards with room.
+- It is a wish. The router keeps it where it can without giving up a connection, and KiCad warns where it is not
+  kept. After routing, `pcbcraft classes board.kicad_pcb` lists where the two come near (`near`): read that list
+  to the user. Where a converter's analog and digital pins stand side by side, nearness at the part cannot be
+  helped; long runs side by side can, by moving parts, and that is for the user to decide.
+- What a wish cannot do: keep an analog net off the layer above a noisy one, give it a ground of its own, or
+  place the parts well. Say so where the schematic shows a sensitive front end (microvolts, a high impedance
+  node): that wants a person's eye on the placement.
+
 ### Signals
 
 Everything else stays in Default. Set Default's width and clearance once, deliberately: comfortably above what the
 maker makes (`pcbcraft calc board.kicad_pcb` prints the maker's limits), and no wider than the finest pitch on
 the board allows. On most boards that is 0.15 to 0.2 mm. The via is the maker's via without surcharge.
 
-Nets that want care without a class of their own (a crystal's two nets, a sense line from a shunt, a high
-impedance analog input): name them to the user as things to look at after routing. Do not invent classes for them.
+Nets that want care without a class of their own (a crystal's two nets): name them to the user as things to look
+at after routing. Do not invent classes for them.
 
 ## 4. Write it down and show it
 
@@ -149,6 +195,9 @@ Read the warnings to the user. A name that matches no net is a typing slip: fix 
 pcbcraft tune board.kicad_pcb       # folds the shorter nets of every match into meanders
 pcbcraft check board.kicad_pcb
 ```
+
+`pcbcraft classes board.kicad_pcb` then shows the matches with their lengths and, under `near`, where classes that
+wished to keep apart did not.
 
 `tune` prints every match with its lengths. `SHORT` means there was no room: tell the user by how much, and offer
 the choices (move the parts apart, `--amplitude` for higher bumps, a looser tolerance, or leaving it). Never loosen
