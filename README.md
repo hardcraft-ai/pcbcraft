@@ -124,13 +124,16 @@ queue in a git repository, and any machine that runs `pcbcraft worker` on that r
 idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
 
 **Net classes** are decided outside the program, by you or by your AI from the schematic, and PCBCraft does the
-rest: `pcbcraft classes --nets` lists what shows of every net (pairs by name, supplies, radio pins), `pcbcraft calc`
+rest: `pcbcraft classes --nets` lists what shows of every net (pairs by name, supplies, radio pins, fast and analog
+lines), `pcbcraft calc`
 works out track widths from the board's own layer build-up (for an impedance, for a pair, for a current) and the
 clearance a voltage needs,
 `pcbcraft classes --apply` writes the classes into the KiCad project and the lengths that must agree into KiCad's
 design rules, and `pcbcraft tune` folds the shorter tracks of a pair into meanders after routing. A class can
 also wish to keep away from another (analog inputs from clocks): the router moves them apart where that costs no
-connection, and KiCad warns where they still run close. The method is a
+connection, and KiCad warns where they still run close. Parts are sorted the same way, into component classes
+(analog, fast digital, radio, and the parts with a foot in two of them), and the placer keeps the kinds apart that
+ask for it. The method is a
 skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is
 [docs/netclasses.md](docs/netclasses.md).
 

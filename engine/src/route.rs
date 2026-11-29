@@ -22,6 +22,8 @@ use std::time::Instant;
 const FREE: u16 = 0;
 const ALL: u16 = u16::MAX;
 const SRC: u8 = 255;
+/// The most a wish to keep apart weighs on one cell: two nets right beside it.
+const WISH_MOST: u16 = 4;
 const MOVES: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -266,7 +268,8 @@ pub struct Router {
     occ_t: Vec<Vec<u16>>,
     occ_v: Vec<Vec<u16>>,
     /// Per routing class: how many nets it wishes to keep apart from have copper within the
-    /// distance wished. Empty for a class without wishes.
+    /// distance wished, a net within half of it counted twice: the nearer, the dearer. Empty for
+    /// a class without wishes.
     wish_t: Vec<Vec<u16>>,
     /// What a wish weighs in the search just now: nothing while the nets still fight for room.
     shy_now: f32,
@@ -300,9 +303,12 @@ pub struct Router {
     disc_vt: Vec<Vec<Vec<i64>>>,
     disc_vv: Vec<Vec<Vec<i64>>>,
     disc_own: Vec<Vec<i64>>,
-    /// The same for wishes: `[from class][against class]`, empty where there is none.
+    /// The same for wishes: `[from class][against class]`, empty where there is none. Out to
+    /// the distance wished, and (`_near`) out to half of it.
     disc_wt: Vec<Vec<Vec<i64>>>,
     disc_wv: Vec<Vec<Vec<i64>>>,
+    disc_wt_near: Vec<Vec<Vec<i64>>>,
+    disc_wv_near: Vec<Vec<Vec<i64>>>,
     off: [i64; 8],
     mcost: Vec<[f32; 8]>,
     turn: [f32; 5],
@@ -1192,10 +1198,11 @@ impl Router {
         let disc_vt = discs(&|a, c| a.vd / 2.0 + c.w / 2.0 + pair(a, c));
         let disc_vv = discs(&|a, c| (a.vd / 2.0 + c.vd / 2.0 + pair(a, c)).max(a.drill / 2.0 + c.drill / 2.0 + rules.hole_to_hole));
         let disc_own: Vec<Vec<i64>> = sizes.iter().map(|a| disc(m(a.drill + rules.hole_to_hole), g, nx)).collect();
-        let wishes = |half: &dyn Fn(&Size) -> f64| -> Vec<Vec<Vec<i64>>> {
-            sizes.iter().map(|a| sizes.iter().map(|c| if wish(a, c) > 0.0 { disc(half(a) + c.w / 2.0 + wish(a, c), g, nx) } else { Vec::new() }).collect()).collect()
+        let wishes = |half: &dyn Fn(&Size) -> f64, share: f64| -> Vec<Vec<Vec<i64>>> {
+            sizes.iter().map(|a| sizes.iter().map(|c| if wish(a, c) > 0.0 { disc(half(a) + c.w / 2.0 + share * wish(a, c), g, nx) } else { Vec::new() }).collect()).collect()
         };
-        let (disc_wt, disc_wv) = (wishes(&|a| a.w / 2.0), wishes(&|a| a.vd / 2.0));
+        let (disc_wt, disc_wv) = (wishes(&|a| a.w / 2.0, 1.0), wishes(&|a| a.vd / 2.0, 1.0));
+        let (disc_wt_near, disc_wv_near) = (wishes(&|a| a.w / 2.0, 0.5), wishes(&|a| a.vd / 2.0, 0.5));
         let wish_t: Vec<Vec<u16>> = (0..sizes.len()).map(|kb| if disc_wt.iter().any(|from| !from[kb].is_empty()) { vec![0; plane * nl] } else { Vec::new() }).collect();
 
         let mut off = [0i64; 8];
@@ -1249,6 +1256,8 @@ impl Router {
             disc_own,
             disc_wt,
             disc_wv,
+            disc_wt_near,
+            disc_wv_near,
             off,
             mcost: Vec::new(),
             turn: [0.0; 5],
@@ -1401,7 +1410,7 @@ impl Router {
                 }
                 let mut cost = mc[d] * (1.0 + self.hist_w * self.hist_t[nn]) * (1.0 + self.pres * occ as f32);
                 if wished {
-                    cost *= 1.0 + shy * self.wish_t[k][nn].min(3) as f32;
+                    cost *= 1.0 + shy * self.wish_t[k][nn].min(WISH_MOST) as f32;
                 }
                 if pd < 8 {
                     let diff = (d as i32 - pd as i32).rem_euclid(8);
@@ -1776,23 +1785,26 @@ impl Router {
             if self.disc_wt[ka][kb].is_empty() {
                 continue;
             }
-            self.mark_gen += 1;
-            let gen = self.mark_gen;
             let mut cw = std::mem::take(&mut self.nets[ni].claims_w[kb]);
             let map = &mut self.wish_t[kb];
-            for path in &paths {
-                for (i, &n) in path.nodes.iter().enumerate() {
-                    let n = n as usize;
-                    let (l, c) = (n / plane, n % plane);
-                    let via = i > 0 && path.nodes[i - 1] as usize % plane == c;
-                    let (discs, layers) = if via { (&self.disc_wv[ka][kb], 0..self.nl) } else { (&self.disc_wt[ka][kb], l..l + 1) };
-                    for l2 in layers {
-                        for &o in discs {
-                            let q = l2 * plane + (c as i64 + o) as usize;
-                            if self.mark_t[q] != gen {
-                                self.mark_t[q] = gen;
-                                map[q] += 1;
-                                cw.push(q as u32);
+            // Once out to the distance wished, once more out to half of it.
+            for (wt, wv) in [(&self.disc_wt, &self.disc_wv), (&self.disc_wt_near, &self.disc_wv_near)] {
+                self.mark_gen += 1;
+                let gen = self.mark_gen;
+                for path in &paths {
+                    for (i, &n) in path.nodes.iter().enumerate() {
+                        let n = n as usize;
+                        let (l, c) = (n / plane, n % plane);
+                        let via = i > 0 && path.nodes[i - 1] as usize % plane == c;
+                        let (discs, layers) = if via { (&wv[ka][kb], 0..self.nl) } else { (&wt[ka][kb], l..l + 1) };
+                        for l2 in layers {
+                            for &o in discs {
+                                let q = l2 * plane + (c as i64 + o) as usize;
+                                if self.mark_t[q] != gen {
+                                    self.mark_t[q] = gen;
+                                    map[q] += 1;
+                                    cw.push(q as u32);
+                                }
                             }
                         }
                     }
@@ -2214,7 +2226,7 @@ impl Router {
         if map.is_empty() || self.shy_now <= 0.0 {
             return 0.0;
         }
-        paths.iter().flat_map(|p| &p.nodes).map(|&n| map[n as usize].min(3) as f64).sum::<f64>() * self.shy_now as f64
+        paths.iter().flat_map(|p| &p.nodes).map(|&n| map[n as usize].min(WISH_MOST) as f64).sum::<f64>() * self.shy_now as f64
     }
 
     fn pos(&self, node: u32) -> (usize, Pt) {

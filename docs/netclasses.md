@@ -1,8 +1,9 @@
-# Net classes
+# Net classes and component classes
 
 A net class says what kind of track a net gets: how wide, how far from other copper, with what via. PCBCraft's
-router lays every net by its class, and KiCad checks every net against it. Which net belongs in which class is a
-judgement made from the schematic. PCBCraft does not make it for you: it gives the facts to judge by, does the
+router lays every net by its class, and KiCad checks every net against it. A component class says what kind a part
+is (analog, fast digital, radio), and the placer keeps the kinds apart that ask for it. Which net and which part
+belongs in which class is a judgement made from the schematic. PCBCraft does not make it for you: it gives the facts to judge by, does the
 arithmetic, and writes the decision down where KiCad and the router both read it. The method for making the judgement
 is in [skill/netclasses/SKILL.md](../skill/netclasses/SKILL.md), written for an AI working with you and readable by a
 person.
@@ -37,9 +38,10 @@ the maker's width where they differ.
 
 `pcbcraft classes board.kicad_pcb --nets` lists the nets that show something: the other half of a pair (by the names
 of the nets, `_P`/`_N`, `+`/`-`, `DP`/`DM`, `CANH`/`CANL`, or of the pins they end on), supplies and ground, pins
-named like an antenna or a radio port, crystal and clock pins, the switching node of a converter, pins named like
-the input of an amplifier or a converter or like a reference, and the voltage a net's name speaks of (`+24V`,
-`VDD_1V8`). For each net: its pads, its class, its pins with part and value, and its narrowest pad. `--all` lists every net. These are signs, not verdicts:
+named like an antenna or a radio port, crystal and clock pins, fast data (SPI, a memory card, USB, PWM: `fast`, which
+a clock is too), the switching node of a converter, pins named like the input of an amplifier or a converter or like
+a reference, and the voltage a net's name speaks of (`+24V`, `VDD_1V8`). A name a person gave a net (`/SPI_MOSI`,
+`/AIN2`) counts like a pin's, for fast and analog nets. For each net: its pads, its class, its pins with part and value, and its narrowest pad. `--all` lists every net. These are signs, not verdicts:
 a net named `/ANT_SW` is a control line, and a supply's current is nowhere in the file.
 
 ## Writing the classes
@@ -60,8 +62,13 @@ The classes go into a file:
     {
       "name": "Analog",
       "nets": ["/AIN?", "/VREF"],
-      "apart": {"from": ["USB", "Clock"], "by": 1.0},
+      "apart": {"from": ["USB", "Fast"], "by": 1.0},
       "why": "Inputs of the 16 bit converter U2 and its reference: away from the pair and the clocks."
+    },
+    {
+      "name": "Fast",
+      "nets": ["/SPI_*", "/MCO"],
+      "why": "SPI to the converter at 8 MHz, the clock out of the microcontroller."
     },
     {
       "name": "Supply 2A",
@@ -82,7 +89,7 @@ The classes go into a file:
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
 | `pairs`, `within` | Pairs of nets whose routed lengths may differ by `within` mm at most. |
 | `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. |
-| `apart` | Classes this one should keep away from, and by how many mm: `{"from": ["Clock"], "by": 1.0}`. A wish, kept where there is room. |
+| `apart` | Classes this one should keep away from, and by how many mm: `{"from": ["Fast"], "by": 1.0}`. A wish, kept where there is room. |
 | `why` | The reasoning, for whoever reviews the file. Not written into the project. |
 
 `pcbcraft classes board.kicad_pcb --apply classes.json` writes the classes and their nets into the `.kicad_pro`
@@ -117,15 +124,69 @@ node. A class says so with `apart`. It is a wish, not a clearance:
 
 - The router keeps to it in its second stage. First every net gets through, with the wishes left out. Then, as
   each net is routed again around the others, a step inside the wished distance of a net of the other class costs
-  double (`--shy`, default 1), and a new way is taken when it is cheaper counted so. No connection is given up
-  for a wish.
+  double, and inside half that distance three times (`--shy`, default 1): the nearer, the dearer. A new way is
+  taken when it is cheaper counted so. No connection is given up for a wish, and a larger wish costs none either.
 - KiCad shows a warning, not an error, wherever the two classes come nearer than wished: the wish is written into
   the `.kicad_dru` as a rule of severity `warning`. Pads of one part that stand side by side show up there too,
   and cannot be helped.
 - `pcbcraft classes board.kicad_pcb` lists the pairs of nets that run nearer than wished, with the length of track
-  and the nearest approach, the longest first.
+  and the nearest approach, the longest first, and the length in all.
 
 Tracks on different layers do not count: with a plane between them they do not see each other.
+
+How far is far depends on the board. Over a plane the field of a track stays close to it, and a millimetre is ten
+times the height of a track above the plane of a four layer board. Without a plane under the tracks it reaches
+further, and what really keeps two circuits apart is where their parts stand.
+
+## Component classes
+
+Parts are sorted like nets. `pcbcraft classes board.kicad_pcb --parts` lists what shows of each part: how many of
+its pins stand on radio, analog, fast and switching nets (supplies and ground count for nothing), and what that
+makes it: `radio`, `analog`, `fast`, `switching`, or `mixed` for a part with pins of more than one kind, as a
+converter or a microcontroller with analog inputs has. Signs again, for a person or an AI to judge.
+
+The decision goes into the same file as the net classes:
+
+```json
+{
+  "component_classes": [
+    {"name": "Analog", "parts": ["U7", "R1?", "C13"], "apart": {"from": ["Fast", "Switching"], "by": 5.0},
+     "why": "The current monitor with its shunt and filter."},
+    {"name": "Fast", "parts": ["Y1", "IC1", "R42"]},
+    {"name": "Switching", "parts": ["U10", "L1"]},
+    {"name": "Mixed", "parts": ["IC4"]}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | The class. Net classes and component classes are named apart: an `Analog` of each is two things. |
+| `parts` | References. `*` stands for any run of characters, `?` for any one. A class given with parts is taken off every part that had it and put on these. |
+| `apart` | Classes whose parts this one should stand away from, and the room wished between the outlines of two parts, mm. |
+| `why` | The reasoning, for whoever reviews the file. |
+
+`--apply` writes the classes onto the footprints of the board, as KiCad's own component classes, and each wish
+into the `.kicad_dru` as a `courtyard_clearance` rule of severity `warning`. The board file is written only when a
+part's classes change; like every write of a board it drops the zone fills, which KiCad fills again. From there:
+
+- `pcbcraft place` pays for every millimetre missing between two parts that wish apart, as for that much wiring
+  (`--shy`, default 1; 0 leaves the wishes out). Overlaps and the board's edge still come first. A board without
+  component classes is placed exactly as before.
+- KiCad's check warns where the courtyards of two such parts are nearer than wished.
+- `pcbcraft classes board.kicad_pcb` lists the classes with their parts and, under `close`, the pairs of parts
+  that stand nearer than wished, the nearest first. It measures between the boxes around the parts, which is a
+  little stricter than KiCad's measure between the courtyards as drawn.
+
+With a plane inside the board, parts on opposite sides wish nothing of each other: the plane stands between them.
+On a board without one, a part under another is as near as one beside it. (KiCad's check looks at one side at a
+time, and so says nothing about those.)
+
+A part of two kinds (`Mixed`) wishes nothing and stands where its wiring puts it, which is between the two.
+
+KiCad keeps a footprint's component classes in step with the schematic: when a board is updated from its
+schematic, classes written only onto the board may be taken off again. Running `--apply` once more puts them
+back. The lasting way is to give the symbols the field `Component Class` in the schematic.
 
 ## Lengths that must agree
 
@@ -146,3 +207,5 @@ way KiCad counts it.
   routing.
 - A track wider than a pad on its net: the router lays the whole net at the default width, with a warning.
 - A net on a plane gets one via at each pad, whatever its current.
+- Keeping kinds of parts apart is all the placer knows of analog design. It does not turn a converter so that its
+  analog pins face the analog side, split a ground or draw a guard ring.

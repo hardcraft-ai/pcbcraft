@@ -135,7 +135,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
       --shy N              how much dearer a step is inside the distance two classes wish to keep
-                           apart, per net near by (default 1 = twice as dear, 0 = wishes ignored)
+                           apart, per net near by and twice that within half the distance
+                           (default 1 = twice and three times as dear, 0 = wishes ignored)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
@@ -1710,7 +1711,9 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  match      within {} mm: {}", m.within, lengths.join(", "));
     }
     for (x, y, by) in &b.apart {
-        println!("  apart      {x} from {y} by {by} mm, where there is room");
+        // A wish between classes that have no nets here asks nothing.
+        let empty: Vec<&str> = [x, y].into_iter().filter(|c| !info.iter().any(|i| &i.class == *c)).map(|c| c.as_str()).collect();
+        println!("  apart      {x} from {y} by {by} mm, where there is room{}", if empty.is_empty() { String::new() } else { format!(" (no net is of class {} on this board)", empty.join(" or ")) });
     }
     let near = classes::near(&b);
     for n in near.iter().take(12) {
@@ -1719,7 +1722,11 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     if near.len() > 12 {
         println!("  near       … and {} more pairs of nets", near.len() - 12);
     }
-    if !b.apart.is_empty() && near.is_empty() && !b.tracks.is_empty() {
+    if near.len() > 1 {
+        println!("  near       in all {:.1} mm of track, in {} pairs of nets", near.iter().map(|n| n.length).sum::<f64>(), near.len());
+    }
+    let asked = b.apart.iter().any(|(x, y, _)| info.iter().any(|i| &i.class == x) && info.iter().any(|i| &i.class == y));
+    if asked && near.is_empty() && !b.tracks.is_empty() {
         println!("  near       nothing: every wish is kept");
     }
 
