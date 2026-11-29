@@ -8,8 +8,12 @@ you can go back, compare and try again with other settings.
 
 Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
 
-> **Status:** in development, first working version. It places and routes real two and four layer boards and the
-> results pass KiCad's design rule check. See [what is not there yet](#not-there-yet).
+> **Status:** in development, usable. It places and routes real boards of two, four and six layers, and the copper it
+> lays passes KiCad's design rule check. See [what is not there yet](#not-there-yet).
+>
+> **With your own AI assistant.** This is one working implementation and a frame to build on. For a demanding
+> project, give your AI assistant this repository to read: it can take you through the work, fit the tool to your
+> manufacturer, part sources and taste, and produce the manufacturing files. [AGENTS.md](AGENTS.md) is written for it.
 
 ## The work path
 
@@ -131,8 +135,9 @@ Everything is deterministic: the same board, parameters and seed give the same r
 
 - Differential pairs, length matching and impedance control.
 - Narrowing a wide track where it meets a small pad: such a net falls back to the default width, with a warning.
-- Fine pitch below about 0.5 mm needs the 0.05 mm grid.
-- Zones are kept but not created or filled: fill them in KiCad (`pcbcraft fab` does it through KiCad).
+- Planes are made over the whole board, one net to a layer; several supplies sharing one layer is not there. Zones
+  are filled by KiCad (`pcbcraft fab` does it through KiCad).
+- The placer does not know about zones drawn for part of a board, and can leave a large part on a fixed one.
 - Parts stay on the side they are on; the placer does not move parts to the back.
 - Part numbers are written into the board file, not yet back into the schematic.
 - The part search uses the maker's public web search until an official interface with a key is in place.
@@ -146,6 +151,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
 | `skill/` | AI assistant skill | Apache-2.0 |
+| `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 
 ## Licences
