@@ -144,10 +144,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts', 'silk']) $(id).disabled = b || (id !== 'open' && !has);
   $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
   if (backend.demo) $('parts').disabled = true;
-  if (backend.demo) $('fab').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
@@ -788,6 +788,33 @@ $('b_layers_set').addEventListener('click', async () => {
     status(String(e), true);
   }
 });
+// Names on the silkscreen. Quick enough to run without the progress of a stage.
+async function placeNames() {
+  if (!board || busy) return;
+  try {
+    const r = JSON.parse(
+      await backend.call('place_silk', {
+        height: +$('s_height').value,
+        minHeight: +$('s_min').value,
+        overVias: $('s_vias').checked,
+        padGap: +$('s_gap').value,
+        leader: +$('s_leader').value,
+        matrix: $('s_matrix').checked,
+      }),
+    );
+    show(r, true);
+    const p = r.silk_placed;
+    const left = p.omitted.length ? ` No room for <b>${p.omitted.length}</b>: ${p.omitted.slice(0, 10).join(' ')}${p.omitted.length > 10 ? ' …' : ''}.` : '';
+    const open = p.vias_open ? ' The vias are open in the mask on this board: ink was kept off them.' : '';
+    const rule = p.project_min > +$('s_min').value ? ` The project’s own rules ask for texts of ${p.project_min} mm or more: KiCad’s check will remark on the smaller ones.` : '';
+    status(`Names: <b>${p.beside}</b> beside their part, <b>${p.led}</b> with a line, <b>${p.tabled}</b> in ${p.tables} table${p.tables === 1 ? '' : 's'}.${left}${open}${rule}`);
+    sound('bling');
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+$('silk').addEventListener('click', placeNames);
+
 $('b_planes_set').addEventListener('click', async () => {
   if (!board || busy) return;
   try {
@@ -938,6 +965,11 @@ async function script(s) {
         await sleep(1500);
       }
       await shot('parts');
+      continue;
+    }
+    if (stage === 'silk') {
+      await placeNames();
+      await shot('silk');
       continue;
     }
     if (stage === 'place') await run('run_place', placeParams(), 'place');

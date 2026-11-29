@@ -91,6 +91,16 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     }
     let layer_of = |name: &str| board.layers.iter().position(|l| l == name);
 
+    board.open_vias = open_vias(&root);
+    // What the placer of names drew on the board the last time it ran.
+    let drawn: std::collections::HashSet<&str> = root
+        .children("group")
+        .filter(|g| g.text(1) == Some(crate::silk::GROUP))
+        .filter_map(|g| g.child("members"))
+        .flat_map(|m| (1..m.items().len()).filter_map(|i| m.text(i)))
+        .collect();
+    let placed = |node: &Sx| node.child("uuid").and_then(|u| u.text(1)).is_some_and(|u| drawn.contains(u));
+
     for n in root.children("net") {
         let id = n.f64(1).unwrap_or(0.0) as usize;
         if board.nets.len() <= id {
@@ -163,8 +173,8 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
-            "gr_text" => board.texts.extend(silk_text(node, node.text(1).unwrap_or(""), 0.0, false)),
-            h if h.starts_with("gr_") => board.silk.extend(silk_lines(node)),
+            "gr_text" => board.texts.extend(silk_text(node, node.text(1).unwrap_or(""), 0.0, false).map(|t| SilkText { placed: placed(node), ..t })),
+            h if h.starts_with("gr_") => board.silk.extend(silk_lines(node).into_iter().map(|l| SilkLine { placed: placed(node), ..l })),
             _ => {}
         }
     }
@@ -199,7 +209,19 @@ fn silk_lines(node: &Sx) -> Vec<SilkLine> {
     let mut segs = Vec::new();
     outline(node, &mut segs);
     let width = node.child("stroke").map(|s| num(s, "width", 0.12)).unwrap_or_else(|| num(node, "width", 0.12)).max(0.05);
-    segs.into_iter().map(|(a, b)| SilkLine { a, b, width, back }).collect()
+    segs.into_iter().map(|(a, b)| SilkLine { a, b, width, back, placed: false }).collect()
+}
+
+/// Are the vias open in the solder mask, front and back? Newer files say which sides are covered
+/// in the board setup; older ones say in the plot settings whether vias get an opening.
+fn open_vias(root: &Sx) -> [bool; 2] {
+    let Some(setup) = root.child("setup") else { return [false; 2] };
+    if let Some(t) = setup.child("tenting") {
+        let has = |side: &str| (1..t.items().len()).any(|i| t.text(i) == Some(side));
+        return [!has("front"), !has("back")];
+    }
+    let open = setup.child("pcbplotparams").and_then(|p| p.child("viasonmask")).and_then(|v| v.text(1)).is_some_and(|v| v == "yes" || v == "true");
+    [open; 2]
 }
 
 /// A text on a silkscreen layer. `turn` is the rotation of the footprint it belongs to: the file
@@ -209,16 +231,29 @@ fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkTe
     let at = node.child("at")?;
     let font = node.child("effects").and_then(|e| e.child("font"));
     let size = font.and_then(|f| f.child("size"));
+    let (height, width) = (size.and_then(|s| s.f64(1)).unwrap_or(1.0), size.and_then(|s| s.f64(2)).unwrap_or(1.0));
+    let thickness = font.map(|f| num(f, "thickness", 0.15)).unwrap_or(0.15);
+    let rot = norm_angle(at.f64(3).unwrap_or(0.0) - turn);
+    // We keep the middle of the text. The file may hang it by an edge instead.
+    let mut hang = Pt::default();
+    if let Some(j) = node.child("effects").and_then(|e| e.child("justify")) {
+        let has = |word: &str| (1..j.items().len()).any(|i| j.text(i) == Some(word));
+        let (hx, hy) = (text.chars().count().max(1) as f64 * width * 0.43, height / 2.0);
+        let flip = if has("mirror") { -1.0 } else { 1.0 };
+        hang.x = flip * if has("left") { hx } else if has("right") { -hx } else { 0.0 };
+        hang.y = if has("top") { hy } else if has("bottom") { -hy } else { 0.0 };
+    }
     Some(SilkText {
         text: text.to_string(),
-        pos: Pt::new(at.f64(1)?, at.f64(2)?),
-        rot: norm_angle(at.f64(3).unwrap_or(0.0) - turn),
-        height: size.and_then(|s| s.f64(1)).unwrap_or(1.0),
-        width: size.and_then(|s| s.f64(2)).unwrap_or(1.0),
-        thickness: font.map(|f| num(f, "thickness", 0.15)).unwrap_or(0.15),
+        pos: Pt::new(at.f64(1)?, at.f64(2)?) + crate::geom::rot(hang, rot),
+        rot,
+        height,
+        width,
+        thickness,
         back,
         hidden: node.flag("hide"),
         reference,
+        placed: false,
     })
 }
 
@@ -545,6 +580,9 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     }
     if let Some(v) = m("min_hole_to_hole") {
         r.hole_to_hole = v;
+    }
+    if let Some(v) = m("min_text_height") {
+        r.text_height = v;
     }
     let defaults = NetClass {
         name: "Default".into(),

@@ -368,9 +368,10 @@ export class LayerPanels {
       write(part.texts || [], (x, y) => this.abs(part, x, y), part.rot);
       all += (part.texts || []).length ? 1 : 0;
     }
+    const beside = shown;
     stroke(data.silk || [], (x, y) => [x, y]);
     write(data.texts || [], (x, y) => [x, y], 0);
-    p.label.innerHTML = `<b style="color:#f2f2ea">Silkscreen</b> · ${shown} texts shown of ${all} parts`;
+    p.label.innerHTML = `<b style="color:#f2f2ea">Silkscreen</b> · ${beside} texts of ${all} parts shown${shown > beside ? `, ${shown - beside} on the board` : ''}`;
   }
 
   // A net picked here or in the 3D view: drawn bright on every layer panel.

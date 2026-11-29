@@ -49,6 +49,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Placement: styles, spacing, alignment | `engine/src/place.rs` (`STYLES`, `PlaceParams`) |
 | Routing: layer directions, escapes, planes, costs | `engine/src/route.rs` (`RouteParams`), `engine/src/planes.rs` |
 | A change to a routed board | `engine/src/rework.rs` |
+| Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
 | Reading and writing KiCad files | `engine/src/kicad.rs`, `engine/src/sexpr.rs` |

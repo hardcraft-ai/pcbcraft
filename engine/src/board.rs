@@ -161,6 +161,8 @@ pub struct Rules {
     pub edge_clearance: f64,
     pub hole_clearance: f64,
     pub hole_to_hole: f64,
+    /// Smallest text the project's own rules allow, mm. 0: the project does not say.
+    pub text_height: f64,
 }
 
 impl Default for Rules {
@@ -173,6 +175,7 @@ impl Default for Rules {
             edge_clearance: 0.5,
             hole_clearance: 0.25,
             hole_to_hole: 0.25,
+            text_height: 0.0,
         }
     }
 }
@@ -219,6 +222,8 @@ pub struct SilkLine {
     pub b: Pt,
     pub width: f64,
     pub back: bool,
+    /// Drawn by the placer of names, which takes it away and draws it anew when it runs.
+    pub placed: bool,
 }
 
 /// A text printed on the silkscreen. On a part: placed in the part's own frame, with `rot` on top
@@ -237,13 +242,17 @@ pub struct SilkText {
     pub hidden: bool,
     /// The part's reference (R1, U3 …) and not some other text.
     pub reference: bool,
+    /// Written by the placer of names: an entry of a table.
+    pub placed: bool,
 }
 
 impl SilkText {
     /// The box the text takes on the board, when its frame is at `origin`, turned by `turn`.
     pub fn bounds(&self, origin: Pt, turn: f64) -> RBox {
-        let n = self.text.chars().count().max(1) as f64;
-        RBox { c: origin + rot(self.pos, turn), hx: n * self.width * 0.43 + self.thickness / 2.0, hy: self.height / 2.0 + self.thickness / 2.0, r: 0.0, rot: turn + self.rot }
+        // Several lines stand around the text's place, a line's pitch apart.
+        let lines = self.text.trim_end().lines().count().max(1) as f64;
+        let n = self.text.lines().map(|l| l.chars().count()).max().unwrap_or(0).max(1) as f64;
+        RBox { c: origin + rot(self.pos, turn), hx: n * self.width * 0.43 + self.thickness / 2.0, hy: (lines - 1.0) * self.height * 0.81 + self.height / 2.0 + self.thickness / 2.0, r: 0.0, rot: turn + self.rot }
     }
 }
 
@@ -267,6 +276,8 @@ pub struct Board {
     pub classes: Vec<NetClass>,
     /// Class per net: 0 is the default, k > 0 is `classes[k - 1]`.
     pub net_class: Vec<usize>,
+    /// Per side, front and back: the vias are open in the solder mask there, not covered by it.
+    pub open_vias: [bool; 2],
     /// Silkscreen drawn on the board itself, not as part of a footprint.
     pub silk: Vec<SilkLine>,
     pub texts: Vec<SilkText>,

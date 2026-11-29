@@ -149,7 +149,17 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="row"><button id="optimize" class="go" disabled>Optimise</button></div>
     <div class="hint">Re-routes net after net around the others: shorter tracks, fewer vias, no sharp corners.</div>
   </div></section>
-  <section><h2><i>7</i>Manufacture</h2><div>
+  <section><h2><i>7</i>Names</h2><div>
+    <label title="Height of a capital letter where there is room for it.">Text mm <input id="s_height" type="number" step="0.1" min="0.4" value="1"></label>
+    <label title="No name is printed smaller than this. Below about 0.8 mm the print of most makers blurs.">Smallest mm <input id="s_min" type="number" step="0.1" min="0.4" value="0.8"></label>
+    <label title="Ink keeps this far from every pad.">Off pads mm <input id="s_gap" type="number" step="0.05" min="0" value="0.15"></label>
+    <label title="A name with no room beside its part may stand this far off, joined to the part by a line. 0: no such names.">Line up to mm <input id="s_leader" type="number" step="0.5" min="0" value="5"></label>
+    <label class="check"><input id="s_vias" type="checkbox" checked><span title="Vias covered by solder mask take ink like the rest of the board. Where the board leaves its vias open, ink stays off them whatever is ticked here.">print over covered vias</span></label>
+    <label class="check"><input id="s_matrix" type="checkbox" checked><span title="Parts in a crowd that get no name of their own are named in a framed table beside the crowd, the names laid out as the parts stand.">tables beside crowded spots</span></label>
+    <div class="row"><button id="silk" class="go" disabled>Place names</button></div>
+    <div class="hint">Every part’s name goes beside it where there is room: above or below first, then at a side. Where there is none a neighbour’s name moves over, the name stands off with a line, or a crowd gets a table. What still finds no room gets no name. Two sizes only, and nothing on pads, on other ink or under a part.</div>
+  </div></section>
+  <section><h2><i>8</i>Manufacture</h2><div>
     <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB, into the <b>fab</b> folder next to the board.</div>
     <div class="row"><button id="fab" disabled>Make fab files</button></div>
   </div></section>

@@ -82,7 +82,7 @@ tight around the result. In the app the size is a proposal that you confirm or c
 yours.
 
 Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped` (each schematic sheet an island) and
-`grid` (coarse grid, parts the same way round). Planned: styles that also set the look of the silkscreen.
+`grid` (coarse grid, parts the same way round).
 
 ## 5. Your check
 
@@ -239,12 +239,41 @@ route is kept only when it connects as much and costs less. Sharp corners are pr
 
 `pcbcraft check` is PCBCraft's own check. KiCad's check has the last word: open the board, fill the zones (B), run DRC.
 
-## 9. Test points and fixtures
+## 9. Names on the silkscreen
+
+`pcbcraft silk board.kicad_pcb` shows what the footprints bring: how many reference texts show, and which of them
+cannot be read where they are. `pcbcraft silk board.kicad_pcb --place` sets them, in the app the *Place names* button:
+
+1. **Beside the part**, lying above or below it, then at a side, then standing, then pushed to a corner. Chips and
+   connectors choose first, then the parts in the tightest spots.
+2. **A neighbour moves over.** A name that found no room has a neighbour's name lifted, takes its place, and the
+   neighbour's is set down anew. Both must end up with a place, or everything stays as it was.
+3. **A line.** The name stands up to `--leader` millimetres off (5 by default), joined to its part by a thin line that
+   crosses nothing.
+4. **A table.** Parts in a crowd that are still without a name are named in a framed table beside the crowd, the names
+   laid out as the parts stand: left of each other what is left of each other on the board. A crowd too large for
+   one clear spot is halved. A table further than 12 mm from its parts would only be a riddle and is not made.
+5. **No name.** What is left gets none, and is listed. A sparser placement is the cure, not a smaller text.
+
+Texts come in two sizes and no more: `--height` (1.0 mm) where it fits and `--min-height` (0.8 mm) where it does not.
+Below about 0.8 mm the print of most makers blurs. Ink keeps `--pad-gap` (0.15 mm) from every pad, stays off other
+ink (the footprints' drawings, texts on the board) and out from under part bodies. A part that stands over others, a
+shield can or a module on pin rows, does not count: the names under it are read when it is off. Vias take ink where
+the board covers them with solder mask, which the board file says; where it leaves them open, ink stays off them.
+
+Lines and tables are drawn on the board as a group named `pcbcraft silkscreen`. Running the command again takes the
+group away and draws it anew, and with nothing changed in between moves nothing. Move a name by hand in KiCad if you
+like it elsewhere; the next run will put it back where it thinks best, so run it before the hand work, not after.
+
+KiCad's own check has the last word here too: `silk_overlap`, `silk_over_copper` and `text_height` are its names for
+what can go wrong. A project whose own rules ask for larger texts than you gave gets a note saying so.
+
+## 10. Test points and fixtures
 
 `pcbcraft testpoints` adds a test pad to every named net, on the back by default. Planned: a bed-of-nails fixture board
 generated from the same coordinates, with a controller and connectors, so that a tester comes with the board.
 
-## 10. Manufacturing
+## 11. Manufacturing
 
 `pcbcraft fab` writes Gerbers and drill files (plotted by KiCad, zones filled first), a bill of materials and a
 placement list in the form JLCPCB takes them.

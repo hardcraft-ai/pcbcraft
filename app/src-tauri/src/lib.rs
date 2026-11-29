@@ -502,6 +502,45 @@ fn set_planes(count: usize, state: State<App>) -> Result<String, String> {
     })
 }
 
+/// Set every part's name on the silkscreen: beside the part where there is room, further off
+/// with a line to it, or in a table beside a crowded spot.
+#[tauri::command]
+fn place_silk(height: f64, min_height: f64, over_vias: bool, pad_gap: f64, leader: f64, matrix: bool, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let min_height = min_height.max(0.3);
+        let p = pcbcraft::silk::SilkParams { min_height, height: height.max(min_height), over_vias, pad_gap: pad_gap.max(0.0), leader: leader.max(0.0), matrix };
+        let plan = pcbcraft::silk::plan(&s.board, &p);
+        pcbcraft::silk::apply(&s.board, &mut s.doc, &plan)?;
+        let omitted: Vec<Json> = plan.omitted.iter().map(|&i| s.board.parts[i].refdes.as_str().into()).collect();
+        let note = format!("{} beside the part, {} with a line, {} in {} tables, {} without a name", plan.beside, plan.led, plan.tabled, plan.tables.len(), plan.omitted.len());
+        let placed = Json::obj(vec![
+            ("beside", plan.beside.into()),
+            ("led", plan.led.into()),
+            ("tabled", plan.tabled.into()),
+            ("tables", plan.tables.len().into()),
+            ("omitted", Json::Arr(omitted)),
+            // Asked to print over the vias, but on this board they are open in the mask.
+            ("vias_open", (over_vias && s.board.open_vias.iter().any(|&o| o) && !s.board.vias.is_empty()).into()),
+            ("project_min", s.board.rules.text_height.into()),
+        ]);
+        let params = Json::obj(vec![
+            ("height", p.height.into()),
+            ("min_height", p.min_height.into()),
+            ("over_vias", p.over_vias.into()),
+            ("pad_gap", p.pad_gap.into()),
+            ("leader", p.leader.into()),
+            ("matrix", p.matrix.into()),
+        ]);
+        commit(s, "silk", &note, params, Vec::new())?;
+        let mut v = view(s);
+        v.set("silk_placed", placed);
+        Ok(v.write())
+    })
+}
+
 /// Manufacturing files into the `fab` folder next to the board.
 #[tauri::command]
 fn make_fab(state: State<App>) -> Result<String, String> {
@@ -1033,6 +1072,7 @@ pub fn run() {
             make_fab,
             set_layers,
             set_planes,
+            place_silk,
             run_parts,
             apply_parts,
             take_after,

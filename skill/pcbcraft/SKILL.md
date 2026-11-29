@@ -17,6 +17,7 @@ pcbcraft parts board.kicad_pcb --apply  # part numbers from JLCPCB (slow on purp
 pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
 pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
+pcbcraft silk board.kicad_pcb --place # every part's name on the silkscreen
 pcbcraft fab board.kicad_pcb          # fab/: gerber zip, BOM, placement list
 ```
 
@@ -41,6 +42,13 @@ wants it otherwise. Do it before routing: making planes removes the tracks.
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
 `pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
 only its nets again. A refusal names what the part would lie on; tell the user, do not force it.
+
+## Names on the silkscreen
+
+`pcbcraft silk board.kicad_pcb --place` after routing. It prints how many names stand beside their part, how many
+with a line, how many in tables, and which parts got none (`no room`). Tell the user that list: on a dense board it
+is the price of the density, and the cure is a sparser placement or accepting it, not a text below 0.8 mm. Ask before
+changing `--height` or `--min-height`; the maker's smallest legible text decides, not the wish to fit everything.
 
 ## How much effort: ask, do not assume
 
