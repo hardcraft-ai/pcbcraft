@@ -130,7 +130,7 @@ impl Project {
         let board = self.board_file.to_string_lossy().to_string();
         let mut files = vec![board.clone(), LOG_FILE.to_string()];
         // The project file carries the design rules the result was made with.
-        for ext in ["kicad_pro", "kicad_sch"] {
+        for ext in ["kicad_pro", "kicad_dru", "kicad_sch"] {
             let f = self.board_file.with_extension(ext);
             if f.exists() {
                 files.push(f.to_string_lossy().to_string());

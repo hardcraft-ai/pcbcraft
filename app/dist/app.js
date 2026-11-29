@@ -144,10 +144,11 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts', 'silk']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && !has);
   $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
   if (backend.demo) $('parts').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = true;
+  if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
@@ -815,6 +816,23 @@ async function placeNames() {
 }
 $('silk').addEventListener('click', placeNames);
 
+// Lengths that a net class asks to agree.
+async function matchLengths() {
+  if (!board || busy) return;
+  try {
+    const r = JSON.parse(await backend.call('match_lengths', { amplitude: +$('t_amp').value }));
+    show(r, true);
+    const line = (t) => (t.missing.length ? `${t.missing.join(', ')}: no track` : `${t.nets.join(' / ')}: ${t.ok ? 'agree' : `<b>${t.spread.toFixed(2)} mm apart</b>, no room for more`}`);
+    const short = r.tuned.filter((t) => !t.ok);
+    const bumps = r.tuned.reduce((n, t) => n + t.bumps, 0);
+    status(`Lengths: <b>${r.tuned.length - short.length}</b> of ${r.tuned.length} matches agree, ${bumps} bump${bumps === 1 ? '' : 's'} laid.${short.length ? ' ' + short.map(line).join('; ') + '.' : ''}`, short.length > 0);
+    if (!short.length) sound('bling');
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+$('tune').addEventListener('click', matchLengths);
+
 $('b_planes_set').addEventListener('click', async () => {
   if (!board || busy) return;
   try {
@@ -970,6 +988,11 @@ async function script(s) {
     if (stage === 'silk') {
       await placeNames();
       await shot('silk');
+      continue;
+    }
+    if (stage === 'tune') {
+      await matchLengths();
+      await shot('tune');
       continue;
     }
     if (stage === 'place') await run('run_place', placeParams(), 'place');

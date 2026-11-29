@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Net classes written where KiCad and the router read them, and lengths made to agree.
+
+use pcbcraft::board::{Board, Track};
+use pcbcraft::classes::{self, Match};
+use pcbcraft::geom::Pt;
+use pcbcraft::json::Json;
+use pcbcraft::route::{self, RouteParams};
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::tune::{self, TuneParams};
+use pcbcraft::{drc, kicad};
+
+/// Classes asked for in a file reach the board the way a KiCad project carries them.
+#[test]
+fn classes_reach_the_board() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true })).unwrap();
+    let seen = classes::digest(&board);
+    assert!(seen.iter().all(|i| i.pads >= 2 && i.class == "Default" && !i.pins.is_empty() && i.narrow > 0.0));
+    let ground = seen.iter().find(|i| i.signs.iter().any(|s| s == "ground")).expect("a ground net");
+    let other: Vec<&str> = seen.iter().filter(|i| i.net != ground.net).take(2).map(|i| i.name.as_str()).collect();
+
+    let asked = format!(
+        r#"{{"classes": [
+            {{"name": "Supply", "track_width": 0.5, "via_diameter": 0.8, "via_drill": 0.4, "nets": ["{}"]}},
+            {{"name": "Pair", "track_width": 0.25, "clearance": 0.25, "nets": ["{}", "{}"], "pairs": [["{}", "{}"]], "within": 0.3}},
+            {{"name": "Nobody", "track_width": 0.05, "nets": ["/no/such/net"]}}
+        ]}}"#,
+        ground.name, other[0], other[1], other[0], other[1]
+    );
+    let specs = classes::parse_specs(&Json::parse(&asked).unwrap()).unwrap();
+    let odd = classes::check(&board, &specs, Some((0.1, 0.1, 0.45, 0.3)));
+    assert!(odd.iter().any(|w| w.contains("no net is named /no/such/net")), "{odd:?}");
+    assert!(odd.iter().any(|w| w.contains("Nobody") && w.contains("below what the maker makes")), "{odd:?}");
+
+    let mut project = Json::obj(vec![]);
+    classes::write_project(&mut project, &specs);
+    // Through text, as the file goes.
+    let project = Json::parse(&project.pretty()).unwrap();
+    kicad::rules_from_project(&project, &mut board);
+    let class = |name: &str| board.class_of(board.nets.iter().position(|n| n == name).unwrap());
+    assert_eq!((class(&ground.name).name.as_str(), class(&ground.name).track_width, class(&ground.name).via_drill), ("Supply", 0.5, 0.4));
+    assert_eq!((class(other[0]).name.as_str(), class(other[1]).clearance), ("Pair", 0.25));
+    assert_eq!(seen.iter().filter(|i| board.class_of(i.net).name != "Default").count(), 3);
+
+    let rules = classes::merge_rules("", &classes::rules(&specs));
+    assert_eq!(classes::read_matches(&rules), vec![Match { nets: vec![other[0].to_string(), other[1].to_string()], within: 0.3 }]);
+}
+
+/// Two straight tracks in the open, one 6 mm shorter: it is folded until they agree, in one
+/// connected line without a sharp corner.
+#[test]
+fn a_short_track_is_folded() {
+    let mut b = Board { layers: vec!["F.Cu".into(), "B.Cu".into()], nets: vec!["".into(), "/A".into(), "/B".into()], net_class: vec![0; 3], ..Board::default() };
+    let corners = [Pt::new(0.0, 0.0), Pt::new(40.0, 0.0), Pt::new(40.0, 30.0), Pt::new(0.0, 30.0)];
+    b.edges = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
+    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net };
+    b.tracks = vec![track(Pt::new(5.0, 10.0), Pt::new(31.0, 10.0), 1), track(Pt::new(5.0, 20.0), Pt::new(25.0, 20.0), 2)];
+    let m = [Match { nets: vec!["/A".into(), "/B".into()], within: 0.1 }];
+    let done = tune::tune(&mut b, &m, None, &TuneParams::default());
+    assert!(done[0].ok(), "{:?}", done[0]);
+    assert_eq!(done[0].before, vec![26.0, 20.0]);
+    assert!((done[0].after[1] - 26.0).abs() < 1e-6, "{}", done[0].after[1]);
+    assert!(done[0].bumps >= 4, "a bump adds a millimetre and a half at most: {}", done[0].bumps);
+    // One line from end to end: every piece starts where another ends.
+    let mine: Vec<&Track> = b.tracks.iter().filter(|t| t.net == 2).collect();
+    let ends = |p: Pt| mine.iter().filter(|t| t.a.dist(p) < 1e-6 || t.b.dist(p) < 1e-6).count();
+    assert_eq!(mine.iter().flat_map(|t| [t.a, t.b]).filter(|&p| ends(p) == 1).count(), 2, "two loose ends: the two ends of the track");
+    assert!(mine.iter().flat_map(|t| [t.a, t.b]).all(|p| ends(p) <= 2));
+    // It stays near its line, and off the other track.
+    assert!(mine.iter().flat_map(|t| [t.a, t.b]).all(|p| (p.y - 20.0).abs() <= 1.0 + 1e-6 && p.x >= 5.0 - 1e-6 && p.x <= 25.0 + 1e-6));
+    let rep = drc::check(&b);
+    assert_eq!((rep.violations.len(), rep.acute_corners, rep.right_corners), (0, 0, 0));
+    // Asked again, nothing moves.
+    let count = b.tracks.len();
+    assert_eq!(tune::tune(&mut b, &m, None, &TuneParams::default())[0].bumps, 0);
+    assert_eq!(b.tracks.len(), count);
+
+    // A wall of other copper close on both sides: no bump fits, and the match says so.
+    let mut tight = Board { tracks: vec![track(Pt::new(5.0, 10.0), Pt::new(31.0, 10.0), 1), track(Pt::new(5.0, 20.0), Pt::new(25.0, 20.0), 2)], ..b.clone() };
+    tight.nets.push("/C".into());
+    tight.net_class.push(0);
+    tight.tracks.extend([track(Pt::new(4.0, 19.5), Pt::new(26.0, 19.5), 3), track(Pt::new(4.0, 20.5), Pt::new(26.0, 20.5), 3)]);
+    let done = tune::tune(&mut tight, &m, None, &TuneParams::default());
+    assert!(!done[0].ok() && done[0].bumps == 0, "{:?}", done[0]);
+    assert_eq!(tight.tracks.len(), 4);
+}
+
+/// On a routed board: nets of like length are matched in pairs, and the board is as legal after
+/// as before.
+#[test]
+fn matched_on_a_routed_board() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
+    let before = drc::check(&board);
+    let mut by_length: Vec<(f64, usize)> = (1..board.nets.len()).map(|n| (tune::length(&board, n, None), n)).filter(|(l, _)| *l > 6.0).collect();
+    by_length.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let matches: Vec<Match> = by_length.chunks_exact(2).take(6).map(|c| Match { nets: vec![board.nets[c[0].1].clone(), board.nets[c[1].1].clone()], within: 0.2 }).collect();
+    assert!(matches.len() >= 3, "{} nets long enough", by_length.len());
+    let done = tune::tune(&mut board, &matches, None, &TuneParams::default());
+    let after = drc::check(&board);
+    assert_eq!((after.violations.len(), after.missing_links()), (before.violations.len(), before.missing_links()));
+    assert!(done.iter().filter(|t| t.ok()).count() * 2 >= done.len(), "{done:?}");
+    for t in &done {
+        assert!(t.before.iter().zip(&t.after).all(|(x, y)| y >= x), "nothing gets shorter: {t:?}");
+        assert!(!t.ok() || t.spread() <= 0.2 + 1e-6);
+    }
+}

@@ -123,6 +123,14 @@ ones breed the next round, until as many finished boards as you asked for are th
 queue in a git repository, and any machine that runs `pcbcraft worker` on that repository takes its share: a team's
 idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
 
+**Net classes** are decided outside the program, by you or by your AI from the schematic, and PCBCraft does the
+rest: `pcbcraft classes --nets` lists what shows of every net (pairs by name, supplies, radio pins), `pcbcraft calc`
+works out track widths from the board's own layer build-up (for an impedance, for a pair, for a current),
+`pcbcraft classes --apply` writes the classes into the KiCad project and the lengths that must agree into KiCad's
+design rules, and `pcbcraft tune` folds the shorter tracks of a pair into meanders after routing. The method is a
+skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is
+[docs/netclasses.md](docs/netclasses.md).
+
 **Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
 above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little
 way off with a line to its part, or a crowd of parts gets a framed table beside it with the names laid out as the
@@ -139,7 +147,9 @@ Everything is deterministic: the same board, parameters and seed give the same r
 
 ## Not there yet
 
-- Differential pairs, length matching and impedance control.
+- The two tracks of a pair are routed as two tracks at the right width, not side by side at the pair's gap. Their
+  lengths are matched afterwards (`pcbcraft tune`).
+- A class cannot hold a net to one layer or forbid it vias, as a radio line wants.
 - Narrowing a wide track where it meets a small pad: such a net falls back to the default width, with a warning.
 - Planes are made over the whole board, one net to a layer; several supplies sharing one layer is not there. Zones
   are filled by KiCad (`pcbcraft fab` does it through KiCad).
@@ -157,7 +167,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skill | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 

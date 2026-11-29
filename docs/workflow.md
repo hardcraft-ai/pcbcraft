@@ -50,6 +50,14 @@ mechanical parts are not searched at all.
 installed with KiCad and those in the footprint library tables. Each footprint keeps its link to the schematic symbol,
 so KiCad's "Update PCB from Schematic" still works afterwards.
 
+### Net classes
+
+Before placing and routing, the nets are sorted by what they carry: pairs with their impedance, radio lines,
+supplies sized for their current, plain signals. The sorting is a judgement from the schematic, made by you or by an
+AI working with you; the arithmetic and the bookkeeping are `pcbcraft calc` and `pcbcraft classes`. See
+[netclasses.md](netclasses.md), and [the skill](../skill/netclasses/SKILL.md) for the method. Set the layer build-up
+and the planes first: every width for an impedance follows from them.
+
 ### Planes
 
 On a board of four layers or more, inner layers can be given over to solid copper:
@@ -229,6 +237,13 @@ starts the whole board from bare pads.
 
 While one part is dragged on a routed board, its tracks are worked out for where it is at the moment and shown, one
 attempt at a time; in easy places they follow the hand. Letting go where the picture was made costs nothing more.
+
+### Lengths that must agree
+
+Where a net class asks for it (the two tracks of a pair, a bundle clocked together), `pcbcraft tune board.kicad_pcb`
+makes the shorter tracks as long as the longest by folding straight runs into meanders, in the app *Match lengths*.
+Run it after the last routing stage: routing a net again takes its meanders away. More in
+[netclasses.md](netclasses.md).
 
 ## 7. Routing, stage two
 

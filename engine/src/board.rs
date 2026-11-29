@@ -31,6 +31,9 @@ pub struct Pad {
     pub drill: f64,
     /// A supply pin of its part (a power input or output in the schematic symbol).
     pub power: bool,
+    /// What the schematic symbol calls the pin: `USB_DP`, `VIN`, `RF_ANT`. Empty when it has
+    /// no name.
+    pub func: String,
 }
 
 /// An area where tracks or vias may not go.

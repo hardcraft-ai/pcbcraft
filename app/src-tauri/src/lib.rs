@@ -541,6 +541,58 @@ fn place_silk(height: f64, min_height: f64, over_vias: bool, pad_gap: f64, leade
     })
 }
 
+/// Make the nets of every match as long as its longest, by folding straight runs into meanders.
+/// The matches are the ones `pcbcraft classes --apply` wrote into the design rules file.
+#[tauri::command]
+fn match_lengths(amplitude: f64, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let rules = std::fs::read_to_string(s.path.with_extension("kicad_dru")).unwrap_or_default();
+        let matches = pcbcraft::classes::read_matches(&rules);
+        if matches.is_empty() {
+            return Err("no lengths are asked to agree on this board: a net class says which (pcbcraft classes BOARD --apply FILE, see docs/netclasses.md)".into());
+        }
+        let layers = s.board.layers.len();
+        let stack = pcbcraft::maker::stack_of(&s.doc).filter(|st| st.copper_layers() == layers).or_else(|| pcbcraft::maker::Maker::load("jlcpcb").ok().and_then(|m| m.stackup(layers)));
+        let p = pcbcraft::tune::TuneParams { amplitude: amplitude.max(0.2), ..Default::default() };
+        let mut trial = s.board.clone();
+        let done = pcbcraft::tune::tune(&mut trial, &matches, stack.as_ref(), &p);
+        let errors = |b: &Board| {
+            let r = drc::check(b);
+            r.violations.len() + r.missing_links()
+        };
+        if errors(&trial) > errors(&s.board) {
+            return Err("the meanders would break rules: nothing changed".into());
+        }
+        let list: Vec<Json> = done
+            .iter()
+            .map(|t| {
+                Json::obj(vec![
+                    ("nets", Json::Arr(t.nets.iter().map(|n| n.as_str().into()).collect())),
+                    ("within", t.within.into()),
+                    ("spread", t.spread().into()),
+                    ("bumps", t.bumps.into()),
+                    ("ok", t.ok().into()),
+                    ("missing", Json::Arr(t.missing.iter().map(|n| n.as_str().into()).collect())),
+                ])
+            })
+            .collect();
+        let bumps: usize = done.iter().map(|t| t.bumps).sum();
+        if bumps > 0 {
+            s.board = trial;
+            // The router's own picture of the board no longer holds.
+            s.router = None;
+            let note = format!("{} of {} matches agree, {bumps} bumps", done.iter().filter(|t| t.ok()).count(), done.len());
+            commit(s, "tune", &note, Json::obj(vec![("amplitude", p.amplitude.into())]), Vec::new())?;
+        }
+        let mut v = view(s);
+        v.set("tuned", Json::Arr(list));
+        Ok(v.write())
+    })
+}
+
 /// Manufacturing files into the `fab` folder next to the board.
 #[tauri::command]
 fn make_fab(state: State<App>) -> Result<String, String> {
@@ -1073,6 +1125,7 @@ pub fn run() {
             set_layers,
             set_planes,
             place_silk,
+            match_lengths,
             run_parts,
             apply_parts,
             take_after,

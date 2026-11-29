@@ -148,6 +148,8 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Direction rule <input id="o_dir" type="number" step="0.1" min="0" value="0.1"></label>
     <div class="row"><button id="optimize" class="go" disabled>Optimise</button></div>
     <div class="hint">Re-routes net after net around the others: shorter tracks, fewer vias, no sharp corners.</div>
+    <label title="How far a bump of a meander may stand out from its track." style="margin-top:8px">Meander up to mm <input id="t_amp" type="number" step="0.1" min="0.2" value="1"></label>
+    <div class="row"><button id="tune" disabled title="Where a net class asks for lengths to agree (the two tracks of a pair, a bundle), the shorter tracks are folded into meanders until they do. Only where everything keeps its clearance.">Match lengths</button></div>
   </div></section>
   <section><h2><i>7</i>Names</h2><div>
     <label title="Height of a capital letter where there is room for it.">Text mm <input id="s_height" type="number" step="0.1" min="0.4" value="1"></label>

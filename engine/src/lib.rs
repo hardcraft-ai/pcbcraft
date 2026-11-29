@@ -9,6 +9,8 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 pub mod board;
+pub mod calc;
+pub mod classes;
 pub mod drc;
 pub mod explore;
 pub mod fab;
@@ -33,3 +35,4 @@ pub mod svg;
 pub mod synth;
 pub mod template;
 pub mod testpoints;
+pub mod tune;
