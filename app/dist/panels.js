@@ -61,6 +61,9 @@ export class LayerPanels {
     this.onLock = () => {};
     this.onMoved = () => {};
     this.onSnap = () => {};
+    this.onNet = () => {};
+    this.onDrag = () => {};
+    this.net = null;
     new ResizeObserver(() => this.layout()).observe(root);
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
   }
@@ -83,6 +86,7 @@ export class LayerPanels {
         return { kind, layer, name, box, label, canvas, t: null };
       };
       this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), ...data.layers.map((name, l) => make('layer', l, name))];
+      for (const p of this.panels.filter((q) => q.kind === 'layer')) p.canvas.addEventListener('click', (e) => this.pickTrack(e, p));
       const c = this.panels[0].canvas;
       c.style.cursor = 'grab';
       c.addEventListener('pointerdown', (e) => this.pointerDown(e));
@@ -316,9 +320,35 @@ export class LayerPanels {
   }
 
   // Turn the parts in hand a quarter, each about its own origin.
-  turnDragged() {
+  // A net picked here or in the 3D view: drawn bright on every layer panel.
+  setNet(net) {
+    this.net = net;
+    this.draw();
+  }
+
+  // A click on a layer panel picks the track under it.
+  pickTrack(e, p) {
+    if (!this.data || !p.t) return;
+    const r = p.canvas.getBoundingClientRect();
+    const dpr = p.canvas.width / r.width;
+    const x = ((e.clientX - r.left) * dpr - p.t.ox) / p.t.s;
+    const y = ((e.clientY - r.top) * dpr - p.t.oy) / p.t.s;
+    const reach = Math.max(0.25, (6 * dpr) / p.t.s);
+    let best = null;
+    for (const t of this.data.tracks) {
+      if (t[5] !== p.layer) continue;
+      const [ax, ay, bx, by] = t;
+      const [dx, dy] = [bx - ax, by - ay];
+      const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      const dist = Math.hypot(x - ax - u * dx, y - ay - u * dy) - t[4] / 2;
+      if (dist < reach && (!best || dist < best.dist)) best = { dist, net: t[6], x: ax, y: ay };
+    }
+    this.onNet(best ? { net: best.net, x: best.x, y: best.y } : null);
+  }
+
+  turnDragged(step = 90) {
     if (!this.drag) return false;
-    for (const m of this.drag.moving) this.data.parts[m.k].rot = (this.data.parts[m.k].rot + 90) % 360;
+    for (const m of this.drag.moving) this.data.parts[m.k].rot = (this.data.parts[m.k].rot + step) % 360;
     this.drag.moved = true;
     this.startPull();
     this.draw(0);
@@ -460,6 +490,23 @@ export class LayerPanels {
       g.beginPath();
       g.arc(v[0], v[1], v[3] / 2, 0, Math.PI * 2);
       g.fill();
+    }
+    if (this.net) {
+      // The picked net, bright, with a glow about it.
+      g.save();
+      g.strokeStyle = '#fff3c4';
+      g.shadowColor = '#ffd76a';
+      g.shadowBlur = 14;
+      g.lineCap = 'round';
+      for (const t of data.tracks) {
+        if (t[5] !== l || t[6] !== this.net.net) continue;
+        g.lineWidth = t[4] * 1.5;
+        g.beginPath();
+        g.moveTo(t[0], t[1]);
+        g.lineTo(t[2], t[3]);
+        g.stroke();
+      }
+      g.restore();
     }
     g.fillStyle = 'rgba(255, 60, 60, 0.85)';
     for (const c of this.conflicts) {
@@ -626,6 +673,7 @@ export class LayerPanels {
     if (snap.on & ~was) this.onSnap();
     this.drag.moved = this.drag.moved || dx !== 0 || dy !== 0 || snap.dx !== 0 || snap.dy !== 0;
     this.draw(0);
+    if (this.drag.moved) this.onDrag(this.drag.moving.map((m) => m.k));
   }
 
   pointerUp(e) {

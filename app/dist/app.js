@@ -144,7 +144,7 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'fab', 'parts']) $(id).disabled = b || (id !== 'open' && !has);
   $('parts_apply').disabled = b || !partLines.some((l) => l.sure);
   if (backend.demo) $('parts').disabled = true;
   if (backend.demo) $('fab').disabled = true;
@@ -411,8 +411,10 @@ async function run(cmd, params, kind) {
     view.setAirwires([]);
     flat.setCopper([], []);
   }
-  // A new routing starts from bare pads; stage two carries on from the copper that is there.
-  if (cmd === 'run_route') {
+  // A new routing starts from bare pads; stage two, and routing the rest, carry on from the
+  // copper that is there.
+  if (cmd === 'run_route' && params.rest) liveFrom(board.tracks || [], board.vias || []);
+  else if (cmd === 'run_route') {
     liveFrom([], []);
     view.setCopper([], []);
     flat.setCopper([], []);
@@ -569,6 +571,63 @@ async function edited(i) {
 }
 
 view.onSelect = select;
+
+// A net picked by a click on one of its tracks, in either view.
+let netPicked = null;
+function pickedNet(hit) {
+  netPicked = hit;
+  if (view.net?.net !== hit?.net) {
+    view.net = hit;
+    view.glowNet();
+  }
+  flat.setNet(hit);
+  if (hit) status(`Net <b>${board.nets[hit.net] || hit.net}</b> picked. <b>Backspace</b> takes it up; <b>Cmd-R</b> routes what is open again.`);
+}
+view.onNet = pickedNet;
+flat.onNet = pickedNet;
+
+async function ripPicked() {
+  if (!netPicked || !board || busy || backend.demo) return;
+  try {
+    const r = JSON.parse(await backend.call('rip_net', { net: netPicked.net, x: netPicked.x, y: netPicked.y }));
+    pickedNet(null);
+    show(r, true);
+    setBusy(false);
+    sound('click');
+    status(`<b>${r.ripped.name}</b> taken up: ${r.ripped.tracks} tracks and ${r.ripped.vias} vias. <b>Cmd-R</b> routes what is open again.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+
+// While a part is in hand on a routed board, its tracks are worked out for where it is now and
+// shown: one request at a time, the next one for wherever the part has got to meanwhile.
+let previewBusy = false;
+let previewWanted = null;
+async function preview(list) {
+  if (list.length !== 1 || !$('m_reroute').checked || backend.demo || busy || !(board.tracks || []).length) return;
+  const p = board.parts[list[0]];
+  previewWanted = { index: list[0], x: p.x, y: p.y, rot: p.rot };
+  if (previewBusy) return;
+  previewBusy = true;
+  while (previewWanted) {
+    const want = previewWanted;
+    previewWanted = null;
+    try {
+      const r = JSON.parse(await backend.call('move_preview', { ...want, params: JSON.stringify(routeParams(0)) }));
+      // Only while the part is still in hand: once it is put down the real result takes over.
+      if (view.drag || flat.drag) {
+        view.setCopper(r.tracks, r.vias);
+        flat.setCopper(r.tracks, r.vias);
+      }
+    } catch {
+      // No room here: the tracks stay as they were last shown, the drop will say why.
+    }
+  }
+  previewBusy = false;
+}
+view.onDrag = preview;
+flat.onDrag = preview;
 // A soft tick when a part in hand falls into line with a neighbour.
 view.onSnap = () => sound('tick');
 flat.onSnap = () => sound('tick');
@@ -647,7 +706,14 @@ $('open').addEventListener('click', async () => {
 });
 $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
 $('place').addEventListener('click', () => run('run_place', placeParams(), 'place'));
-$('route').addEventListener('click', () => run('run_route', routeParams(0), 'route'));
+// Route: what is open, keeping the rest; everything, when the board has no tracks yet.
+function routeSmart() {
+  if (!board || busy) return;
+  const rest = (board.tracks || []).length > 0;
+  run('run_route', { ...routeParams(rest ? +$('o_passes').value : 0), rest }, 'route');
+}
+$('route').addEventListener('click', routeSmart);
+$('route_anew').addEventListener('click', () => run('run_route', routeParams(0), 'route'));
 $('optimize').addEventListener('click', () => {
   const p = routeParams(+$('o_passes').value);
   run(board.can_optimize ? 'run_optimize' : 'run_route', p, 'route');
@@ -817,11 +883,24 @@ window.addEventListener('keydown', (e) => {
     stepBack(!(e.shiftKey || e.key === 'y'));
     return;
   }
+  // Cmd-R is the Route button (and never a reload of the page).
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'r' || e.key === 'R')) {
+    e.preventDefault();
+    routeSmart();
+    return;
+  }
+  if (!typing && (e.key === 'Backspace' || e.key === 'Delete') && netPicked) {
+    e.preventDefault();
+    ripPicked();
+    return;
+  }
   if (typing || busy || !board || e.metaKey || e.ctrlKey) return;
   if (e.key === 'h' || e.key === 'H') hideCycle();
   if (e.key === 'r' || e.key === 'R') {
-    // In the placement panel a part in hand turns there; otherwise what is picked turns.
-    if (!flat.turnDragged()) view.rotateSelected();
+    // R turns a quarter, Shift-R an eighth: a part can stand at 45 degrees. In the placement
+    // panel a part in hand turns there; otherwise what is picked turns.
+    const step = e.key === 'R' ? 45 : 90;
+    if (!flat.turnDragged(step)) view.rotateSelected(step);
   }
   if (e.key === 'l' || e.key === 'L') toggleLock();
   if (e.key === 'Escape') view.select(-1);
@@ -892,6 +971,44 @@ async function script(s) {
       view.drag = null;
       view.endPull();
       flat.draw(0);
+    }
+  }
+  if (s.pick) {
+    // --pick NET: a click on a track of that net; --rip: Backspace; --rest: Cmd-R.
+    const net = board.nets.indexOf(s.pick);
+    const t = (board.tracks || []).find((q) => q[6] === net);
+    if (t) {
+      pickedNet({ net, x: t[0], y: t[1] });
+      await shot('pick');
+      if (s.rip) {
+        await ripPicked();
+        await sleep(300);
+        await shot('rip');
+      }
+      if (s.rest) {
+        const wait = done();
+        routeSmart();
+        await wait;
+        await shot('rest');
+      }
+    }
+  }
+  if (s.preview) {
+    // --preview REF:DX,DY: a part held a little way off, its tracks following.
+    const [ref, by] = s.preview.split(':');
+    const [dx, dy] = (by || '0,0').split(',').map(Number);
+    const k = board.parts.findIndex((p) => p.ref === ref);
+    if (k >= 0) {
+      const p = board.parts[k];
+      view.select(k, false);
+      view.drag = { moving: [{ k, x: p.x, z: p.y }], moved: true };
+      p.x += dx;
+      p.y += dy;
+      view.parts[k].group.position.set(p.x, 0, p.y);
+      await preview([k]);
+      await sleep(300);
+      await shot('preview');
+      view.drag = null;
     }
   }
   if (s.hide) {

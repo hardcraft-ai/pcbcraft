@@ -79,6 +79,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
+      --rest               route only what is open and keep every other track where it is: for a
+                           board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
 
   pcbcraft explore BOARD [--branches N] [--place] [--generations G] [--keep K] [--jobs J] [-o DIR]
@@ -385,8 +387,36 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     Ok(p)
 }
 
+/// `route --rest`: route what is open, keep everything else.
+fn route_rest(a: &Args) -> Result<bool, String> {
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    apply_rules(&mut b, a)?;
+    let p = route_params(&b, a)?;
+    let t0 = std::time::Instant::now();
+    let (nets, router) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
+    println!("route      {} net(s) with something open routed again, the rest kept, {:.1} s", nets.len(), t0.elapsed().as_secs_f64());
+    if let Some(r) = &router {
+        for (n, k) in r.failed() {
+            println!("  failed     {} ({} link(s))", b.net_name(n), k);
+        }
+    }
+    let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        save_point(&out, "route", "the rest", route_params_json(&p), project::characterize(&b, &rep))?;
+    }
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
+}
+
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest"])?;
+    if a.has("rest") {
+        return route_rest(&a);
+    }
     let (mut b, doc) = kicad::load(&a.board()?)?;
     apply_rules(&mut b, &a)?;
     let p = route_params(&b, &a)?;

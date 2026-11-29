@@ -219,6 +219,17 @@ keep-out area: making room there is yours to decide. In the
 app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
 parts moved at once still mean routing again.
 
+### Taking a net up by hand, and routing the rest
+
+`pcbcraft route board.kicad_pcb --rest` routes only the nets that have something open and keeps every other track
+where it is: for a board where a net did not get through, or where nets were taken up to make room. In the app a
+click on a track picks its net, which lights up along its whole length on every layer; Backspace takes it up (of a
+plane net only the copper at that spot), and the Route button, or Cmd-R, routes what is open again. *Route anew*
+starts the whole board from bare pads.
+
+While one part is dragged on a routed board, its tracks are worked out for where it is at the moment and shown, one
+attempt at a time; in easy places they follow the hand. Letting go where the picture was made costs nothing more.
+
 ## 7. Routing, stage two
 
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new
