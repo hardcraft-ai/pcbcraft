@@ -210,7 +210,9 @@ export class BoardView {
   layerY(l) {
     const n = this.data.layers.length;
     const f = n > 1 ? l / (n - 1) : 0;
-    if (this.mode === 'layers') return T + (n - 1) * this.spread * (0.5 - f) - T / 2;
+    // The copper alone stands closer together than the layers pulled apart for study.
+    const spread = this.mode === 'copper' ? Math.min(this.spread, 1.6) : this.spread;
+    if (this.mode !== 'real') return T + (n - 1) * spread * (0.5 - f) - T / 2;
     return T * (1 - f);
   }
 
@@ -256,6 +258,8 @@ export class BoardView {
     const data = this.data;
     const look = MASKS[this.maskName];
     const real = this.mode === 'real';
+    // The copper alone: no board, no parts, every layer in metal.
+    const bare = this.mode === 'copper';
     const n = data.layers.length;
 
     // Substrate with its solder mask.
@@ -283,7 +287,7 @@ export class BoardView {
     const edgeMat = new THREE.MeshStandardMaterial({ color: 0xb9a35a, roughness: 0.8, transparent: !real, opacity: real ? 1 : 0.1, depthWrite: real });
     this.board = new THREE.Mesh(geo, [maskMat, edgeMat]);
     this.board.receiveShadow = real;
-    this.board.visible = data.outline || real;
+    this.board.visible = (data.outline || real) && !bare;
     this.root.add(this.board);
     if (!data.outline) {
       // No outline yet: only a faint table to stand on.
@@ -300,9 +304,13 @@ export class BoardView {
     this.capMesh = [];
     for (let l = 0; l < n; l++) {
       const outer = l === 0 || l === n - 1;
+      // Bare copper: polished on the outside, a shade deeper layer by layer inwards.
+      const depth = n > 1 ? Math.min(l, n - 1 - l) / Math.max(1, (n - 1) / 2) : 0;
       const mat = real
         ? new THREE.MeshPhysicalMaterial({ color: look.trace, roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.22 })
-        : new THREE.MeshBasicMaterial({ color: layerColor(l, n) });
+        : bare
+          ? new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0xd9824a).lerp(new THREE.Color(0x8f4a2c), depth * 0.7), metalness: 1, roughness: 0.24, clearcoat: 0.35, clearcoatRoughness: 0.3 })
+          : new THREE.MeshBasicMaterial({ color: layerColor(l, n) });
       this.trackMat.push(mat);
       this.trackMesh.push(null);
       this.capMesh.push(null);
@@ -310,7 +318,9 @@ export class BoardView {
     }
     this.viaMat = real
       ? new THREE.MeshStandardMaterial({ color: 0xd8b452, metalness: 1, roughness: 0.32 })
-      : new THREE.MeshBasicMaterial({ color: 0xe5e7eb });
+      : bare
+        ? new THREE.MeshPhysicalMaterial({ color: 0xc9783f, metalness: 1, roughness: 0.28, clearcoat: 0.3 })
+        : new THREE.MeshBasicMaterial({ color: 0xe5e7eb });
     this.holeMat = new THREE.MeshBasicMaterial({ color: 0x06070a });
     this.copper = new THREE.Group();
     this.viaMesh = null;
@@ -319,7 +329,7 @@ export class BoardView {
 
     // Parts: pads, a body and the silkscreen frame, moving together.
     const gold = new THREE.MeshStandardMaterial({ color: 0xdcb859, metalness: 1, roughness: 0.3, side: THREE.DoubleSide });
-    const silk = new THREE.LineBasicMaterial({ color: real ? look.silk : 0x5b6b8c, transparent: true, opacity: real ? 0.9 : 0.5 });
+    const silk = new THREE.LineBasicMaterial({ color: real ? look.silk : 0x5b6b8c, transparent: true, opacity: real ? 0.9 : bare ? 0 : 0.5 });
     const padGeo = new Map();
     this.parts = [];
     this.selection = new Set([...this.selection].filter((k) => k < data.parts.length));
@@ -333,9 +343,12 @@ export class BoardView {
       for (const p of part.pads) {
         const [px, py, hx, hy, r, prot, mask, kind, , drill] = p;
         if (kind === 2) {
-          const hole = new THREE.Mesh(new THREE.CylinderGeometry(hx, hx, T + 0.02, 20), this.holeMat);
-          hole.position.set(px, T / 2, py);
-          g.add(hole);
+          // A hole without copper: nothing of it is left when only the copper shows.
+          if (!bare) {
+            const hole = new THREE.Mesh(new THREE.CylinderGeometry(hx, hx, T + 0.02, 20), this.holeMat);
+            hole.position.set(px, T / 2, py);
+            g.add(hole);
+          }
           continue;
         }
         const k = `${hx},${hy},${r}`;
@@ -356,7 +369,8 @@ export class BoardView {
         if (drill > 0) {
           const top = this.layerY(0);
           const bot = this.layerY(n - 1);
-          const hole = new THREE.Mesh(new THREE.CylinderGeometry(drill / 2, drill / 2, top - bot + 0.12, 16), this.holeMat);
+          // With only the copper showing, a plated hole is its barrel: copper from top to bottom.
+          const hole = new THREE.Mesh(new THREE.CylinderGeometry(drill / 2, drill / 2, top - bot + (bare ? 0.02 : 0.12), 16), bare ? this.viaMat : this.holeMat);
           hole.position.set(px, (top + bot) / 2, py);
           g.add(hole);
         }
@@ -444,7 +458,7 @@ export class BoardView {
         holder.position.set((bx0 + bx1) / 2, yFace + (lookB ? lookB.h + 0.09 : 0.12), (by0 + by1) / 2);
         holder.add(label);
         if (label.userData.dot) holder.add(label.userData.dot);
-        holder.visible = this.showLabels;
+        holder.visible = this.showLabels && this.showParts && !bare;
         g.add(holder);
         label.userData.holder = holder;
       }
@@ -674,6 +688,7 @@ export class BoardView {
       this.viaHole.setMatrixAt(i, M);
     });
     this.viaMesh.count = this.viaHole.count = vias.length;
+    this.viaHole.visible = this.mode !== 'copper';
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
   }
 
