@@ -210,6 +210,41 @@ pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The layer build-up a board file carries, if it carries one: copper and what lies between,
+/// front to back.
+pub fn stack_of(doc: &Doc) -> Option<Stackup> {
+    let st = doc.root.child("setup")?.child("stackup")?;
+    let mut layers: Vec<StackLayer> = Vec::new();
+    for l in st.children("layer") {
+        let kind = l.child("type").and_then(|t| t.text(1)).unwrap_or("");
+        if kind == "copper" {
+            layers.push(StackLayer { kind: "copper".into(), thickness: l.child("thickness").and_then(|t| t.f64(1)).unwrap_or(0.035), material: String::new(), epsilon_r: 0.0 });
+        } else if kind == "core" || kind == "prepreg" {
+            // One dielectric may be several plies: each `addsublayer` starts the next.
+            let mut ply = StackLayer { kind: kind.into(), thickness: 0.0, material: String::new(), epsilon_r: 0.0 };
+            for item in &l.items()[1..] {
+                match item.head() {
+                    "thickness" => ply.thickness = item.f64(1).unwrap_or(0.0),
+                    "material" => ply.material = item.text(1).unwrap_or("").to_string(),
+                    "epsilon_r" => ply.epsilon_r = item.f64(1).unwrap_or(0.0),
+                    _ if matches!(item, Sx::Atom(a) if a == "addsublayer") => {
+                        layers.push(std::mem::replace(&mut ply, StackLayer { kind: kind.into(), thickness: 0.0, material: String::new(), epsilon_r: 0.0 }));
+                    }
+                    _ => {}
+                }
+            }
+            layers.push(ply);
+        }
+    }
+    let coppers = layers.iter().filter(|l| l.kind == "copper").count();
+    if coppers < 2 {
+        return None;
+    }
+    let (outer, inner) = (layers.first()?.thickness, layers.iter().filter(|l| l.kind == "copper").nth(1).map(|l| l.thickness).unwrap_or(0.0));
+    let nominal = layers.iter().map(|l| l.thickness).sum();
+    Some(Stackup { name: "the board's own".into(), nominal, outer_oz: outer / 0.035, inner_oz: if coppers > 2 { inner / 0.035 } else { 0.0 }, default: false, layers })
+}
+
 /// Write the maker's layer build-up into the board file.
 pub fn set_stackup(doc: &mut Doc, st: &Stackup) -> Result<(), String> {
     let plain = |name: &str, kind: &str| Sx::list("layer", vec![Sx::str(name), Sx::list("type", vec![Sx::str(kind)])]);

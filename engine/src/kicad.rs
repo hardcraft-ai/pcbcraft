@@ -439,6 +439,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             layers,
             drill,
             power: p.child("pintype").and_then(|t| t.text(1)).is_some_and(|t| t.starts_with("power")),
+            func: p.child("pinfunction").and_then(|t| t.text(1)).unwrap_or("").to_string(),
         });
     }
 
@@ -484,6 +485,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             layers,
             drill: 0.0,
             power: false,
+func: String::new(),
         });
     }
 
@@ -646,12 +648,66 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     for (pat, class) in &members {
         let Some(k) = classes.iter().position(|c| &c.name == class) else { continue };
         for (i, name) in board.nets.iter().enumerate() {
-            if i != NO_NET && glob(&pat.replace(".*", "*"), name) {
+            if i != NO_NET && class_match(pat, name) {
                 board.net_class[i] = k + 1;
             }
         }
     }
     board.classes = classes;
+}
+
+/// Does a net class pattern take this net? KiCad reads a pattern both ways, as a wildcard and as
+/// a regular expression over the whole name, and so is it read here.
+pub fn class_match(pattern: &str, name: &str) -> bool {
+    glob(pattern, name) || regex_full(pattern, name)
+}
+
+/// The part of regular expressions net class patterns are written in: plain characters, `.`,
+/// a backslash before a character meant as itself, and `*`, `+` or `?` after any of them.
+/// Anything else (groups, sets, alternatives) matches nothing here.
+fn regex_full(pattern: &str, text: &str) -> bool {
+    // (the character, or None for any; may be absent; may repeat)
+    let mut atoms: Vec<(Option<char>, bool, bool)> = Vec::new();
+    let mut it = pattern.chars().peekable();
+    while let Some(c) = it.next() {
+        let atom = match c {
+            '\\' => match it.next() {
+                Some(e) if !e.is_ascii_alphanumeric() => Some(e),
+                _ => return false,
+            },
+            '.' => None,
+            '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => return false,
+            c => Some(c),
+        };
+        let (absent, repeat) = match it.peek() {
+            Some('*') => (true, true),
+            Some('+') => (false, true),
+            Some('?') => (true, false),
+            _ => (false, false),
+        };
+        if absent || repeat {
+            it.next();
+        }
+        atoms.push((atom, absent, repeat));
+    }
+    fn go(atoms: &[(Option<char>, bool, bool)], t: &[char]) -> bool {
+        let Some((&(atom, absent, repeat), rest)) = atoms.split_first() else { return t.is_empty() };
+        if absent && go(rest, t) {
+            return true;
+        }
+        let mut k = 0;
+        while k < t.len() && atom.is_none_or(|a| a == t[k]) {
+            k += 1;
+            if go(rest, &t[k..]) {
+                return true;
+            }
+            if !repeat {
+                break;
+            }
+        }
+        false
+    }
+    go(&atoms, &text.chars().collect::<Vec<_>>())
 }
 
 /// Wildcard match: `*` is any run of characters, `?` any one character.

@@ -31,7 +31,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
                                            change the number of copper layers (2, 4, 6 …) and write the
-                                           maker's layer build-up into the board; route again afterwards
+                                           maker's layer build-up into the board; route again afterwards.
+                                           With the number the board has already only the build-up changes,
+                                           and the tracks stay
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
@@ -63,6 +65,33 @@ pcbcraft: automatic placement and routing for KiCad boards
       --leader MM          how far off a text may stand with a line, default 5 (0 = never)
       --no-table           no tables for crowds
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
+  pcbcraft classes BOARD                   the net classes as they stand: their figures, how many nets
+                                           each has, and the lengths that must agree
+  pcbcraft classes BOARD --nets [--all]    the nets with what shows of them, for whoever sorts them into
+                                           classes: pairs by name, supplies, radio pins, the narrowest pad.
+                                           Without --all only the nets that show something
+  pcbcraft classes BOARD --apply FILE      write the classes in FILE (JSON, see docs/netclasses.md) into the
+                                           project file, and lengths that must agree into the design rules
+                                           file beside it, where KiCad's own check reads them too
+  pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
+                                           after routing: make the nets of every match as long as its
+                                           longest, by folding straight runs into meanders. Bumps stand
+                                           out at most --amplitude mm (default 1), their legs --spacing
+                                           track widths apart (default 3). Only where everything keeps
+                                           its clearance; a net with no room stays short and is named
+  pcbcraft calc   BOARD [options]          the numbers a net class is made of, worked out from the
+                                           board's own layer build-up. Without options: the build-up
+                                           and what every copper layer runs over
+      --z0 OHM             track width for this impedance, on every layer that carries tracks
+      --diff OHM           width of a pair for this differential impedance, at --gap
+      --gap MM             gap between the two tracks of a pair, default the board's clearance
+      --coplanar MM        with --z0: ground on the track's own layer this far away on both
+                           sides (for 50 ohms on a thick two layer board)
+      --amps A             track width and number of vias for this current
+      --rise K             temperature rise allowed for it, default 10
+      --width MM           the other way round: what a track this wide gives
+      --layer NAME         one layer only
+      --plating MM         copper in a via's barrel, default 0.018
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
@@ -216,6 +245,9 @@ fn main() -> ExitCode {
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
         "stackups" => stackups_cmd(&argv[1..]),
+        "calc" => calc_cmd(&argv[1..]),
+        "classes" => classes_cmd(&argv[1..]),
+        "tune" => tune_cmd(&argv[1..]),
         "parts" => parts_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "explore" => explore_cmd(&argv[1..]),
@@ -1409,7 +1441,11 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let n: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("number of copper layers missing")?;
     let (mut b, mut doc) = kicad::load(&path)?;
-    pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+    // The same number of layers and another build-up: the copper stays as it is.
+    let same = n == b.layers.len();
+    if !same {
+        pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+    }
     if let Some(m) = maker_of(&a)? {
         let st = match a.get("stackup") {
             Some(name) => Some(m.stackup_named(n, name, a.num("thickness")?).ok_or_else(|| format!("{} has no {n}-layer build-up named '{name}': see pcbcraft stackups {n}", m.name))?),
@@ -1427,14 +1463,16 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     // Tracks were made for the old layers.
-    b.tracks.clear();
-    b.vias.clear();
+    if !same {
+        b.tracks.clear();
+        b.vias.clear();
+    }
     let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let (nb, _) = kicad::load(&out)?;
     print_info(&nb);
     print_maker(&nb, &a)?;
-    println!("wrote {} (route it again)", out.display());
+    println!("wrote {}{}", out.display(), if same { "" } else { " (route it again)" });
     if !a.has("o") {
         save_point(&out, "layers", &format!("{n} layers"), Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
     }
@@ -1512,6 +1550,265 @@ fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
                 if s.default { "default " } else { "        " },
                 diel.join(" | ")
             );
+        }
+    }
+    Ok(true)
+}
+
+/// The board's build-up: its own, or the maker's usual one for its layer count when the file
+/// has none.
+fn stack_for(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<(pcbcraft::maker::Stackup, String), String> {
+    if let Some(st) = pcbcraft::maker::stack_of(doc).filter(|st| st.copper_layers() == b.layers.len()) {
+        return Ok((st, "from the board file".into()));
+    }
+    let m = maker_of(a)?.ok_or("the board file has no layer build-up, and no maker is given to take one from")?;
+    let st = m.stackup(b.layers.len()).ok_or_else(|| format!("{} has no build-up for {} layers", m.name, b.layers.len()))?;
+    let from = format!("{}'s usual one ({}): the board file has none", m.name, st.name);
+    Ok((st, from))
+}
+
+fn classes_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::classes;
+    let a = Args::parse(argv, &["nets", "all"])?;
+    let path = a.board()?;
+    let (pro, dru) = (path.with_extension("kicad_pro"), path.with_extension("kicad_dru"));
+    let (mut b, _) = kicad::load(&path)?;
+
+    if let Some(file) = a.get("apply") {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        let specs = classes::parse_specs(&Json::parse(&text).map_err(|e| format!("{file}: {e}"))?)?;
+        let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
+        for w in classes::check(&b, &specs, limits) {
+            println!("  warning    {w}");
+        }
+        keep_original(&path, &path)?;
+        let mut project = match std::fs::read_to_string(&pro) {
+            Ok(t) => Json::parse(&t).map_err(|e| format!("{}: {e}", pro.display()))?,
+            Err(_) => Json::obj(vec![("meta", Json::obj(vec![("filename", pro.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default().into()), ("version", 3.0.into())]))]),
+        };
+        classes::write_project(&mut project, &specs);
+        std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
+        println!("wrote {}", pro.display());
+        let old = std::fs::read_to_string(&dru).unwrap_or_default();
+        let block = classes::rules(&specs);
+        if !block.is_empty() || !old.is_empty() {
+            std::fs::write(&dru, classes::merge_rules(&old, &block)).map_err(|e| format!("{}: {e}", dru.display()))?;
+            println!("wrote {}", dru.display());
+        }
+        (b, _) = kicad::load(&path)?;
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        save_point(&path, "classes", &names.join(", "), Json::Null, project::characterize(&b, &drc::check(&b)))?;
+    }
+
+    let info = classes::digest(&b);
+    if a.has("nets") {
+        let shows = |i: &classes::NetInfo| i.pair.is_some() || !i.signs.is_empty() || i.class != "Default";
+        let listed: Vec<&classes::NetInfo> = info.iter().filter(|i| a.has("all") || shows(i)).collect();
+        println!("nets       {} with two pads or more; {} listed{}", info.len(), listed.len(), if a.has("all") { "" } else { " (those that show something: --all for the rest)" });
+        for i in listed {
+            let mut says: Vec<String> = i.signs.clone();
+            if let Some(p) = i.pair {
+                says.insert(0, format!("pair with {}", b.net_name(p)));
+            }
+            println!("{}", i.name);
+            println!("    {} pads, class {}, narrowest pad {:.2} mm{}{}", i.pads, i.class, i.narrow, if i.length > 0.0 { format!(", routed {:.1} mm", i.length) } else { String::new() }, if says.is_empty() { String::new() } else { format!("; {}", says.join(", ")) });
+            let pins: Vec<&str> = i.pins.iter().take(8).map(|s| s.as_str()).collect();
+            println!("    {}{}", pins.join(", "), if i.pins.len() > 8 { format!(", … {} more", i.pins.len() - 8) } else { String::new() });
+        }
+        return Ok(true);
+    }
+
+    println!("classes    {} nets with two pads or more", info.len());
+    let default = b.class_of(0);
+    let mut all = vec![default];
+    all.extend(b.classes.iter().cloned());
+    for c in &all {
+        let members: Vec<&classes::NetInfo> = info.iter().filter(|i| i.class == c.name).collect();
+        let few: Vec<&str> = members.iter().take(6).map(|i| i.name.as_str()).collect();
+        println!("  {:<12} track {} clearance {} via {}/{}  {} nets{}", c.name, c.track_width, c.clearance, c.via_dia, c.via_drill, members.len(), if c.name == "Default" || few.is_empty() { String::new() } else { format!(": {}{}", few.join(" "), if members.len() > 6 { " …" } else { "" }) });
+    }
+    let matches = std::fs::read_to_string(&dru).map(|t| classes::read_matches(&t)).unwrap_or_default();
+    // Lengths as they are matched: through the vias too, by the board's build-up.
+    let (_, doc) = kicad::load(&path)?;
+    let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
+    for m in &matches {
+        let lengths: Vec<String> = m.nets.iter().map(|n| b.nets.iter().position(|x| x == n).map(|i| format!("{n} {:.2} mm", pcbcraft::tune::length(&b, i, stack.as_ref()))).unwrap_or_else(|| format!("{n} (no such net)"))).collect();
+        println!("  match      within {} mm: {}", m.within, lengths.join(", "));
+    }
+    Ok(true)
+}
+
+fn tune_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::tune::{self, TuneParams};
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let dru = path.with_extension("kicad_dru");
+    let matches = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches(&t)).unwrap_or_default();
+    if matches.is_empty() {
+        println!("tune       no lengths are asked to agree: give a class \"pairs\" or a \"match\" (pcbcraft classes BOARD --apply FILE)");
+        return Ok(true);
+    }
+    let d = TuneParams::default();
+    let p = TuneParams { amplitude: a.num("amplitude")?.unwrap_or(d.amplitude), spacing: a.num("spacing")?.unwrap_or(d.spacing).max(1.5) };
+    let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
+    let before = drc::check(&b);
+    let done = tune::tune(&mut b, &matches, stack.as_ref(), &p);
+    let mut all = true;
+    for t in &done {
+        let pairs: Vec<String> = t.nets.iter().zip(t.before.iter().zip(&t.after)).map(|(n, (x, y))| if (x - y).abs() < 1e-6 { format!("{n} {y:.2}") } else { format!("{n} {x:.2} -> {y:.2}") }).collect();
+        if !t.missing.is_empty() {
+            println!("  no track   {}: nothing to match", t.missing.join(", "));
+            all = false;
+        } else {
+            println!("  {}  within {} mm: {} mm ({} bumps){}", if t.ok() { "match   " } else { "SHORT   " }, t.within, pairs.join(", "), t.bumps, if t.ok() { String::new() } else { format!(": {:.2} mm apart, no room for more", t.spread()) });
+            all &= t.ok();
+        }
+    }
+    let after = drc::check(&b);
+    let errors = |r: &drc::Report| r.violations.len() + r.missing_links();
+    if errors(&after) > errors(&before) {
+        return Err(format!("the meanders would break rules ({} errors before, {} after): nothing written", errors(&before), errors(&after)));
+    }
+    if done.iter().any(|t| t.bumps > 0) {
+        let out = a.get("o").map(PathBuf::from).unwrap_or_else(|| path.clone());
+        save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+        println!("wrote {}", out.display());
+        if !a.has("o") {
+            save_point(&out, "tune", &format!("{} matches", done.len()), Json::Null, project::characterize(&b, &after))?;
+        }
+    } else {
+        println!("tune       nothing to do");
+    }
+    Ok(all)
+}
+
+fn calc_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::calc::{self, Line};
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let (b, doc) = kicad::load(&path)?;
+    let (st, from) = stack_for(&b, &doc, &a)?;
+    let planes = b.plane_layer_mask();
+    let n = b.layers.len();
+    let only = match a.get("layer") {
+        Some(name) => Some(b.layers.iter().position(|l| l == name).ok_or_else(|| format!("no copper layer '{name}': one of {}", b.layers.join(", ")))?),
+        None => None,
+    };
+    let seats: Vec<calc::Seat> = (0..n).filter(|&l| only.is_none_or(|o| o == l) && planes & (1 << l) == 0).filter_map(|l| calc::seat(&st, l, planes)).collect();
+    let limit = maker_of(&a)?.and_then(|m| m.limits(n).map(|l| (m.name.clone(), l.track, l.space)));
+    let thin = |w: f64| match &limit {
+        Some((name, track, _)) if w < *track - 1e-9 => format!("  (narrower than {name} makes: {track} mm)"),
+        _ => String::new(),
+    };
+
+    println!("build-up   {:.2} mm, {from}", st.thickness());
+    let mut k = 0;
+    for l in &st.layers {
+        if l.kind != "copper" {
+            println!("             {:<8} {:.4} mm  er {}", if l.material.is_empty() { &l.kind } else { &l.material }, l.thickness, if l.epsilon_r > 0.0 { l.epsilon_r.to_string() } else { "not given, 4.5 taken".into() });
+            continue;
+        }
+        let what = if planes & (1 << k) != 0 {
+            "plane".to_string()
+        } else {
+            match calc::seat(&st, k, planes) {
+                Some(s) => {
+                    let names: Vec<&str> = s.refs.iter().map(|&r| b.layers[r].as_str()).collect();
+                    match s.line {
+                        Line::Microstrip { h, er } => format!("runs over {}, {:.3} mm away (er {:.2})", names[0], h, er),
+                        Line::Stripline { h1, h2, .. } => format!("runs between {} ({:.3} mm) and {} ({:.3} mm)", names[0], h2, names[1], h1),
+                    }
+                }
+                None => "no reference".into(),
+            }
+        };
+        println!("  {:<10} {:>3.0} um  {what}", b.layers.get(k).map(|s| s.as_str()).unwrap_or("?"), l.thickness * 1000.0);
+        k += 1;
+    }
+    if planes == 0 {
+        println!("  note       the board has no plane: the figures below hold where the layer named has unbroken copper under the track");
+    }
+    if let Some(l) = maker_of(&a)?.and_then(|m| m.limits(n).map(|l| (m.name.clone(), l))) {
+        println!("  maker      {} makes tracks from {} mm, gaps from {} mm, vias from {} mm with a {} mm hole", l.0, l.1.track, l.1.space, l.1.via_dia, l.1.via_drill);
+    }
+    // A build-up nobody makes gives widths nobody can use: KiCad's own starting values are one.
+    if let Some(m) = maker_of(&a)? {
+        let gaps = |s: &pcbcraft::maker::Stackup| -> Vec<f64> {
+            let mut v = vec![0.0];
+            for l in &s.layers[1..] {
+                match l.kind == "copper" {
+                    true => v.push(0.0),
+                    false => *v.last_mut().unwrap() += l.thickness,
+                }
+            }
+            v.pop();
+            v
+        };
+        let mine = gaps(&st);
+        let same = |s: &&pcbcraft::maker::Stackup| gaps(s).iter().zip(&mine).all(|(x, y)| (x - y).abs() < 0.02);
+        if !m.stackups(n).iter().any(same) {
+            let usual = m.stackup(n).map(|s| s.name).unwrap_or_default();
+            println!("  note       this is none of {}'s build-ups for {n} layers: set the one the board will be made with first (pcbcraft stackups {n}, then pcbcraft layers BOARD {n} --stackup NAME; the usual one is {usual})", m.name);
+        }
+    }
+
+    let gap = a.num("gap")?.unwrap_or(b.rules.clearance);
+    let name = |s: &calc::Seat| b.layers[s.layer].clone();
+    if let Some(z) = a.num("z0")? {
+        match a.num("coplanar")? {
+            Some(side) => {
+                println!("{z} ohm, ground {side} mm away on both sides of the track");
+                for s in &seats {
+                    match calc::width_for(|w| s.z0_coplanar(w, side).unwrap_or(0.0), z, 0.05, 10.0) {
+                        Some(w) => println!("  {:<10} {:.3} mm{}", name(s), w, thin(w)),
+                        None => println!("  {:<10} no width gives it{}", name(s), if matches!(s.line, Line::Stripline { .. }) { ": the layer lies between two planes" } else { "" }),
+                    }
+                }
+            }
+            None => {
+                println!("{z} ohm, one track");
+                for s in &seats {
+                    match calc::width_for(|w| s.z0(w), z, 0.05, 10.0) {
+                        Some(w) => println!("  {:<10} {:.3} mm, {:.2} ps/mm{}", name(s), w, s.delay(w), thin(w)),
+                        None => println!("  {:<10} no width between 0.05 and 10 mm gives it", name(s)),
+                    }
+                }
+            }
+        }
+    }
+    if let Some(z) = a.num("diff")? {
+        println!("{z} ohm between the two tracks of a pair, {gap} mm apart");
+        for s in &seats {
+            match calc::width_for(|w| s.zdiff(w, gap), z, 0.05, 10.0) {
+                Some(w) => println!("  {:<10} {:.3} mm each ({:.1} ohm alone){}", name(s), w, s.z0(w), thin(w)),
+                None => println!("  {:<10} no width between 0.05 and 10 mm gives it", name(s)),
+            }
+        }
+    }
+    let rise = a.num("rise")?.unwrap_or(10.0);
+    let plating = a.num("plating")?.unwrap_or(0.018);
+    if let Some(amps) = a.num("amps")? {
+        println!("{amps} A with a rise of {rise} K");
+        for s in &seats {
+            let outer = s.layer == 0 || s.layer == n - 1;
+            let w = calc::area_for_current(amps, rise, outer) / s.t;
+            println!("  {:<10} {:.3} mm  ({:.1} mohm and {:.1} mV per 10 mm)", name(s), w, calc::resistance(w, s.t, 10.0, 20.0 + rise) * 1e3, calc::resistance(w, s.t, 10.0, 20.0 + rise) * amps * 1e3);
+        }
+        let mut drills = vec![b.rules.via_drill];
+        drills.extend(b.classes.iter().map(|c| c.via_drill));
+        drills.sort_by(|x, y| x.total_cmp(y));
+        drills.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+        for d in drills {
+            let one = calc::via_current(d, plating, rise);
+            println!("  via {d} mm  {:.2} A each: {} of them", one, (amps / one).ceil().max(1.0));
+        }
+    }
+    if let Some(w) = a.num("width")? {
+        println!("a track {w} mm wide");
+        for s in &seats {
+            let outer = s.layer == 0 || s.layer == n - 1;
+            println!("  {:<10} {:.1} ohm, a pair {gap} mm apart {:.1} ohm, {:.2} A at {rise} K, {:.2} ps/mm", name(s), s.z0(w), s.zdiff(w, gap), calc::current_of_area(w * s.t, rise, outer), s.delay(w));
         }
     }
     Ok(true)

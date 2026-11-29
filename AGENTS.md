@@ -11,7 +11,9 @@ takes the board to manufacturing files. This file is for that assistant.
 2. [docs/workflow.md](docs/workflow.md): every step, and the rule behind each choice the tool makes.
 3. [skill/pcbcraft/SKILL.md](skill/pcbcraft/SKILL.md): how to drive the command for a person. It says when to ask
    instead of deciding, and what never to do unasked.
-4. `pcbcraft help`: every command and option, always up to date with the code.
+4. [skill/netclasses/SKILL.md](skill/netclasses/SKILL.md): the part of the work done outside the program, with it
+   as the calculator and the clerk: which nets are pairs, radio lines or supplies, and what track each needs.
+5. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 
@@ -49,6 +51,9 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Placement: styles, spacing, alignment | `engine/src/place.rs` (`STYLES`, `PlaceParams`) |
 | Routing: layer directions, escapes, planes, costs | `engine/src/route.rs` (`RouteParams`), `engine/src/planes.rs` |
 | A change to a routed board | `engine/src/rework.rs` |
+| Net classes: what is listed of a net, how a class is written down | `engine/src/classes.rs`; the method in `skill/netclasses/SKILL.md` |
+| Track widths for an impedance or a current | `engine/src/calc.rs` |
+| Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |

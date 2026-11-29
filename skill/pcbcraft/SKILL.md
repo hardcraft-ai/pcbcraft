@@ -43,6 +43,13 @@ When the user wants one part elsewhere on a board that is routed, do not route t
 `pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
 only its nets again. A refusal names what the part would lie on; tell the user, do not force it.
 
+## Net classes
+
+Which nets are pairs, radio lines or supplies, and how wide each must be, is decided before routing. That is a job
+of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board has anything beyond plain signals
+(a USB connector, an antenna, a regulator), and before `place`: the classes are in the project file from then on.
+After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
+
 ## Names on the silkscreen
 
 `pcbcraft silk board.kicad_pcb --place` after routing. It prints how many names stand beside their part, how many
