@@ -72,7 +72,7 @@ export class LayerPanels {
     this.data = data;
     this.open = null;
     this.board = outlinePath(data.edges || []);
-    const wanted = data.layers.length + 2;
+    const wanted = data.layers.length + 3;
     if (this.panels.length !== wanted) {
       this.root.innerHTML = '';
       const make = (kind, layer, name) => {
@@ -85,7 +85,7 @@ export class LayerPanels {
         this.root.append(box);
         return { kind, layer, name, box, label, canvas, t: null };
       };
-      this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), ...data.layers.map((name, l) => make('layer', l, name))];
+      this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), make('silk', -1, 'Silkscreen'), ...data.layers.map((name, l) => make('layer', l, name))];
       for (const p of this.panels.filter((q) => q.kind === 'layer')) p.canvas.addEventListener('click', (e) => this.pickTrack(e, p));
       const c = this.panels[0].canvas;
       c.style.cursor = 'grab';
@@ -304,6 +304,7 @@ export class LayerPanels {
       g.stroke();
       if (p.kind === 'place') this.drawPlacement(g, p, s, dpr);
       else if (p.kind === 'open') this.drawOpen(g, p);
+      else if (p.kind === 'silk') this.drawSilk(g, p);
       else this.drawLayer(g, p, s, dpr, n);
     });
   }
@@ -320,6 +321,58 @@ export class LayerPanels {
   }
 
   // Turn the parts in hand a quarter, each about its own origin.
+  // The silkscreen as it would be printed: the footprints' drawings and the texts that are not
+  // hidden, front in white and back in blue, over the pads, where no ink goes.
+  drawSilk(g, p) {
+    const data = this.data;
+    for (const part of data.parts) this.pads(g, part, 0, part.back ? 'rgba(42, 165, 184, 0.28)' : 'rgba(217, 180, 90, 0.38)');
+    const ink = (back) => (back ? '#6fb6d8' : '#f2f2ea');
+    const stroke = (list, at) => {
+      for (const l of list) {
+        const [a, b] = [at(l[0], l[1]), at(l[2], l[3])];
+        g.strokeStyle = ink(l[5]);
+        g.lineWidth = l[4];
+        g.beginPath();
+        g.moveTo(a[0], a[1]);
+        g.lineTo(b[0], b[1]);
+        g.stroke();
+      }
+    };
+    const write = (list, at, turn) => {
+      for (const t of list) {
+        const [x, y, rot, h, w, , back, hidden, text] = t;
+        if (hidden || !text) continue;
+        shown++;
+        const q = at(x, y);
+        let a = -rad(turn + rot);
+        a = Math.atan2(Math.sin(a), Math.cos(a));
+        if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) a += Math.PI;
+        g.save();
+        g.translate(q[0], q[1]);
+        g.rotate(a);
+        // Letters as tall as the board's text, and squeezed to the width it would take.
+        g.font = `${h * 1.38}px ui-monospace, Menlo, monospace`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillStyle = ink(back);
+        const wide = g.measureText(text).width || 1;
+        g.scale(Math.min(1.25, (text.length * w * 0.86) / wide), 1);
+        g.fillText(text, 0, 0);
+        g.restore();
+      }
+    };
+    let shown = 0;
+    let all = 0;
+    for (const part of data.parts) {
+      stroke(part.silk || [], (x, y) => this.abs(part, x, y));
+      write(part.texts || [], (x, y) => this.abs(part, x, y), part.rot);
+      all += (part.texts || []).length ? 1 : 0;
+    }
+    stroke(data.silk || [], (x, y) => [x, y]);
+    write(data.texts || [], (x, y) => [x, y], 0);
+    p.label.innerHTML = `<b style="color:#f2f2ea">Silkscreen</b> · ${shown} texts shown of ${all} parts`;
+  }
+
   // A net picked here or in the 3D view: drawn bright on every layer panel.
   setNet(net) {
     this.net = net;

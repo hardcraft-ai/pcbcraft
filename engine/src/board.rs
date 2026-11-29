@@ -78,6 +78,9 @@ pub struct Part {
     pub rot: f64,
     pub back: bool,
     pub locked: bool,
+    /// The footprint's silkscreen: its drawing and its texts.
+    pub silk: Vec<SilkLine>,
+    pub texts: Vec<SilkText>,
     pub pads: Vec<Pad>,
     /// Courtyard in the part's own frame.
     pub body: Aabb,
@@ -209,6 +212,41 @@ pub struct AbsPad {
     pub drill: f64,
 }
 
+/// A stroke of silkscreen ink. On a part: in the part's own frame.
+#[derive(Clone, Debug)]
+pub struct SilkLine {
+    pub a: Pt,
+    pub b: Pt,
+    pub width: f64,
+    pub back: bool,
+}
+
+/// A text printed on the silkscreen. On a part: placed in the part's own frame, with `rot` on top
+/// of the part's rotation.
+#[derive(Clone, Debug)]
+pub struct SilkText {
+    pub text: String,
+    pub pos: Pt,
+    pub rot: f64,
+    /// Height of a capital letter and width of a letter's cell, mm.
+    pub height: f64,
+    pub width: f64,
+    /// Stroke of the letters, mm.
+    pub thickness: f64,
+    pub back: bool,
+    pub hidden: bool,
+    /// The part's reference (R1, U3 …) and not some other text.
+    pub reference: bool,
+}
+
+impl SilkText {
+    /// The box the text takes on the board, when its frame is at `origin`, turned by `turn`.
+    pub fn bounds(&self, origin: Pt, turn: f64) -> RBox {
+        let n = self.text.chars().count().max(1) as f64;
+        RBox { c: origin + rot(self.pos, turn), hx: n * self.width * 0.43 + self.thickness / 2.0, hy: self.height / 2.0 + self.thickness / 2.0, r: 0.0, rot: turn + self.rot }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     /// Copper layers from front to back.
@@ -229,6 +267,9 @@ pub struct Board {
     pub classes: Vec<NetClass>,
     /// Class per net: 0 is the default, k > 0 is `classes[k - 1]`.
     pub net_class: Vec<usize>,
+    /// Silkscreen drawn on the board itself, not as part of a footprint.
+    pub silk: Vec<SilkLine>,
+    pub texts: Vec<SilkText>,
 }
 
 impl Board {

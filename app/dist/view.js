@@ -393,7 +393,11 @@ export class BoardView {
         ]),
         silk,
       );
+      // The outline of the part stands in for a drawing only where the real silkscreen is not
+      // shown: on the board as it is made, the ink below is what there is.
+      frame.visible = !real;
       g.add(frame);
+      if (real) this.inkPart(g, part, yFace + side * 0.052, look.silk);
       // A solid frame around the part: brass when it is locked, blue when it is picked.
       const border = (color, grow, lift) => {
         const b = new THREE.Group();
@@ -990,6 +994,62 @@ export class BoardView {
         this.pickNet(hit);
         if (d.add || d.index !== this.selected || this.selection.size > 1) this.select(d.index, d.add);
       }
+    }
+  }
+
+  // The silkscreen of a part as it would be printed: its drawing as flat strokes of ink, and
+  // the texts that are not hidden.
+  inkPart(g, part, y, color) {
+    const strokes = (part.silk || []).filter((l) => !!l[5] === !!part.back);
+    if (strokes.length) {
+      if (!this.inkGeo) this.inkGeo = new THREE.BoxGeometry(1, 1, 1);
+      if (!this.inkMat || this.inkMat.userData.color !== color) {
+        this.inkMat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+        this.inkMat.userData.color = color;
+      }
+      const mesh = new THREE.InstancedMesh(this.inkGeo, this.inkMat, strokes.length);
+      const M = new THREE.Matrix4();
+      const Q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      strokes.forEach((l, i) => {
+        const [ax, ay, bx, by, w] = l;
+        const len = Math.hypot(bx - ax, by - ay);
+        Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
+        M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(len + w, 0.012, w));
+        mesh.setMatrixAt(i, M);
+      });
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
+    for (const t of part.texts || []) {
+      const [x, z, rot, h, w, , back, hidden, text] = t;
+      if (hidden || !text || !!back !== !!part.back) continue;
+      const wide = Math.max(h, text.length * w * 0.86);
+      const ppm = Math.min(96, Math.max(24, 220 / wide));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(wide * ppm) + 8;
+      canvas.height = Math.ceil(h * 1.5 * ppm) + 8;
+      const c = canvas.getContext('2d');
+      c.font = `${h * 1.38 * ppm}px ui-monospace, Menlo, monospace`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+      const got = c.measureText(text).width || 1;
+      c.translate(canvas.width / 2, canvas.height / 2);
+      c.scale(Math.min(1.25, (wide * ppm) / got), 1);
+      c.fillText(text, 0, 0);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      const geo = new THREE.PlaneGeometry(canvas.width / ppm, canvas.height / ppm);
+      geo.rotateX(part.back ? Math.PI / 2 : -Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+      mesh.position.set(x, y + (part.back ? -0.004 : 0.004), z);
+      // Never upside down for someone looking at the board the right way up.
+      let turn = ((rot + part.rot) % 360 + 360) % 360;
+      if (turn > 90 && turn <= 270) turn -= 180;
+      mesh.rotation.y = rad(turn - part.rot);
+      g.add(mesh);
     }
   }
 
