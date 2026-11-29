@@ -66,11 +66,6 @@ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nu
 th { text-align: right; color: var(--dim); font-weight: 500; padding: 3px 4px; position: sticky; top: 0; background: var(--panel2); }
 td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
 th:nth-child(2), td:nth-child(2) { text-align: left; }
-#partlist td { white-space: normal; }
-#partlist td:first-child { text-align: left; max-width: 86px; overflow: hidden; text-overflow: ellipsis; }
-#partlist a { color: var(--neon); text-decoration: none; }
-#partlist .ext { color: var(--brass); }
-#partlist .none td { color: var(--bad); }
 tr.best td { color: var(--good); }
 tr:hover td { background: #1b2334; }
 td button { padding: 0 6px; font-size: 11px; }
@@ -103,7 +98,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 <aside class="left">
   <h1><b>PCB</b>Craft</h1>
   <div class="file" id="file"></div>
-  <div class="row" style="margin-top:0"><button id="open" class="go">Open…</button><button id="projects" title="The projects in your workspace">Projects</button><button id="kicad" disabled>Open in KiCad</button></div>
+  <div class="row" style="margin-top:0"><button id="open" class="go">Open…</button><button id="projects" title="The projects in your workspace">Projects</button><button id="save" disabled title="Write the board as it is here to its file, on the branch in use. Until then the file is untouched: every stage is kept as a restore point instead. Cmd-S or Ctrl-S.">Save</button></div>
 
   <section><h2><i>1</i>Board</h2><div>
     <div class="kv" id="info"><span>—</span><span>open a .kicad_pcb file</span></div>
@@ -111,17 +106,10 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Build-up <select id="b_stackup" style="grid-column:1/3"></select></label>
     <label title="Inner layers given over to solid copper. Ground gets the first plane, then the supplies in the order of how many pads hang on them. Layers that have zones already are left alone.">Planes <span style="display:flex;gap:6px"><select id="b_planes" style="flex:1"><option>1</option><option selected>2</option><option>3</option><option>4</option></select><button id="b_planes_set" disabled>Set</button></span></label>
     <div class="hint" id="b_maker"></div>
-    <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button></div>
+    <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button><button id="kicad" disabled style="flex:0 0 auto">Open in KiCad</button></div>
   </div></section>
 
-  <section><h2><i>2</i>Parts</h2><div>
-    <label>Choose <select id="q_policy"><option value="cheapest">cheapest</option><option value="stocked">well stocked</option><option value="best">best</option></select></label>
-    <label>Passive size <select id="q_size"><option value="keep">as on the board</option><option>0201</option><option>0402</option><option>0603</option><option>0805</option></select></label>
-    <div class="row"><button id="parts" class="go" disabled>Find parts</button><button id="parts_apply" disabled>Write to board</button></div>
-    <div class="hint">Asks JLCPCB’s part search slowly, one part every few seconds; answers are kept on disk. What JLCPCB does not have is looked up at DigiKey, and the supplier goes into the bill of materials. Shunts, bulk capacitors and parts in large packages keep their size.</div>
-  </div></section>
-
-  <section><h2><i>3</i>Place</h2><div>
+  <section><h2><i>2</i>Place</h2><div>
     <label>Style <select id="p_style"><option>balanced</option><option>compact</option><option>roomy</option><option>grouped</option><option>grid</option></select></label>
     <label>Board size <select id="p_board"><option value="keep">keep the outline</option><option value="size">as proposed below</option><option value="fit">fit around the result</option></select></label>
     <div class="size"><input id="p_w" type="number" step="0.5" min="5"><span>×</span><input id="p_h" type="number" step="0.5" min="5"><button id="p_propose" title="Ask the placer for a size">Propose</button></div>
@@ -135,7 +123,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="row"><button id="place" class="go" disabled>Place</button></div>
   </div></section>
 
-  <section><h2><i>4</i>Check and lock</h2><div>
+  <section><h2><i>3</i>Check and lock</h2><div>
     <div class="hint"><b>H</b> hides the parts to show the bare board, once more shows the copper alone, and once more brings everything back.</div>
     <div class="hint">The view: drag turns it, the wheel zooms. To move it sideways drag with the <b>right button</b>, with <b>both buttons</b> or with <b>Shift</b> held; the <b>arrow keys</b>, a sideways swipe on a trackpad and <b>Shift</b> with the wheel do it too.</div>
     <div class="hint">Click a part to pick it, <b>Shift</b>-click to pick several. Drag what is picked to move it: lines show where its nets go, and the board turns green where its wiring would be shorter and red where longer. Near the line of a neighbour it falls into it: the lines show in grey, the one it sits on bright (hold <b>Shift</b> to move freely, in fine steps). <b>R</b> turns it a quarter and <b>Shift-R</b> an eighth, also while it is in your hand; on a routed board its tracks follow it as you move it; <b>L</b> or a <b>double-click</b> locks and unlocks. Locked parts wear a brass frame and stay put when you place again. The same works in the Placement panel of the 2D view.</div>
@@ -143,10 +131,10 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label class="check"><input id="m_reroute" type="checkbox" checked><span title="On a routed board a part you move takes its tracks along: they are taken up and its nets routed again, around everything that stays. Refused when the part would lie on another part or too near other copper. Several parts moved at once still need routing again.">a moved part takes its tracks along</span></label>
     <div class="kv" id="sel"><span>—</span><span>nothing selected</span></div>
     <div class="row"><button id="undo" disabled title="Back to before the last change: a move, a stage, a restore. Ctrl-Z or Cmd-Z. The last 40 changes are kept while the board is open.">Undo</button><button id="redo" disabled title="Forward again. Shift with Ctrl-Z or Cmd-Z.">Redo</button></div>
-    <div class="row"><button id="lock" disabled>Lock</button><button id="save" disabled title="Write the board as it is here to its file. Until then the file is untouched: every stage is kept as a restore point instead.">Save to file</button></div>
+    <div class="row"><button id="lock" disabled>Lock</button></div>
   </div></section>
 
-  <section><h2><i>5</i>Route</h2><div>
+  <section><h2><i>4</i>Route</h2><div>
     <label>Grid mm <select id="r_grid"><option>0.2</option><option selected>0.1</option><option>0.05</option></select></label>
     <div id="r_layers"></div>
     <label>Direction rule <small id="r_dir_v"></small><input id="r_dir" type="range" min="0" max="3" step="0.1" value="1" style="grid-column:1/3"></label>
@@ -160,7 +148,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="hint">Click a track to pick its net: it lights up along its whole length. <b>Backspace</b> takes it up, to make room; <b>Cmd-R</b> (or Ctrl-R) routes what is open again.</div>
   </div></section>
 
-  <section><h2><i>6</i>Optimise</h2><div>
+  <section><h2><i>5</i>Optimise</h2><div>
     <label>Passes <input id="o_passes" type="number" step="1" min="1" value="3"></label>
     <label>Via cost mm <input id="o_via" type="number" step="0.5" min="0" value="6"></label>
     <label>Direction rule <input id="o_dir" type="number" step="0.1" min="0" value="0.1"></label>
@@ -169,7 +157,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label title="How far a bump of a meander may stand out from its track." style="margin-top:8px">Meander up to mm <input id="t_amp" type="number" step="0.1" min="0.2" value="1"></label>
     <div class="row"><button id="tune" disabled title="Where a net class asks for lengths to agree (the two tracks of a pair, a bundle), the shorter tracks are folded into meanders until they do. Only where everything keeps its clearance.">Match lengths</button></div>
   </div></section>
-  <section><h2><i>7</i>Names</h2><div>
+  <section><h2><i>6</i>Names</h2><div>
     <label title="Height of a capital letter where there is room for it.">Text mm <input id="s_height" type="number" step="0.1" min="0.4" value="1"></label>
     <label title="No name is printed smaller than this. Below about 0.8 mm the print of most makers blurs.">Smallest mm <input id="s_min" type="number" step="0.1" min="0.4" value="0.8"></label>
     <label title="Ink keeps this far from every pad.">Off pads mm <input id="s_gap" type="number" step="0.05" min="0" value="0.15"></label>
@@ -179,7 +167,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="row"><button id="silk" class="go" disabled>Place names</button></div>
     <div class="hint">Every part’s name goes beside it where there is room: above or below first, then at a side. Where there is none a neighbour’s name moves over, the name stands off with a line, or a crowd gets a table. What still finds no room gets no name. Two sizes only, and nothing on pads, on other ink or under a part.</div>
   </div></section>
-  <section><h2><i>8</i>Manufacture</h2><div>
+  <section><h2><i>7</i>Manufacture</h2><div>
     <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB, into the <b>fab</b> folder of the project.</div>
     <div class="row"><button id="fab" disabled>Make fab files</button></div>
   </div></section>
@@ -209,9 +197,6 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <canvas id="chart" width="640" height="300"></canvas>
     <div class="big" id="big"></div>
     <ul class="warn" id="warn"></ul>
-  </div></section>
-  <section id="partsbox" style="display:none"><h2>Parts</h2><div class="points">
-    <table><thead><tr><th>part</th><th>value</th><th>number</th><th>price</th><th>stock</th><th></th></tr></thead><tbody id="partlist"></tbody></table>
   </div></section>
   <section id="branchbox" style="display:none"><h2>Branches</h2><div>
     <table><thead><tr><th>branch</th><th>open</th><th>mm</th><th>board mm</th><th></th></tr></thead><tbody id="branches"></tbody></table>
