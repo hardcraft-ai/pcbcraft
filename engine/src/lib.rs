@@ -27,6 +27,7 @@ pub mod rng;
 pub mod route;
 pub mod scene;
 pub mod share;
+pub mod silk;
 pub mod sexpr;
 pub mod svg;
 pub mod synth;

@@ -45,6 +45,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            routed again, around everything that stays. Refused when the
                                            part would lie on another part or too near other copper.
                                            Takes the options of route
+  pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
+                                           which of them cannot be read where they are (on a pad, on
+                                           another text, off the board, smaller than MM, default 0.8)
   pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
@@ -204,6 +207,7 @@ fn main() -> ExitCode {
         "explore" => explore_cmd(&argv[1..]),
         "probe" => probe_cmd(&argv[1..]),
         "planes" => planes_cmd(&argv[1..]),
+        "silk" => silk_cmd(&argv[1..]),
         "move" => move_cmd(&argv[1..]),
         "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
@@ -886,6 +890,36 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "move", &format!("{name} moved"), Json::Null, project::characterize(&b, &chk))?;
     }
     Ok(rep.open.is_empty())
+}
+
+fn silk_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let min = a.num("min-height")?.unwrap_or(pcbcraft::silk::MIN_HEIGHT);
+    let r = pcbcraft::silk::report(&b, min);
+    let few = |v: &[String]| {
+        let mut s = v.iter().take(12).cloned().collect::<Vec<_>>().join(" ");
+        if v.len() > 12 {
+            s.push_str(&format!(" … {} more", v.len() - 12));
+        }
+        s
+    };
+    println!("silk       {} parts: {} reference texts shown, {} hidden, {} parts without one; {} strokes of drawing", b.parts.len(), r.shown, r.hidden, r.none, r.strokes);
+    println!("  readable   {} of the {} shown stand clear", r.clean, r.shown);
+    if !r.too_small.is_empty() {
+        println!("  small      {} below {min} mm: {}", r.too_small.len(), few(&r.too_small));
+    }
+    if !r.on_pads.is_empty() {
+        println!("  on pads    {}: {}", r.on_pads.len(), few(&r.on_pads));
+    }
+    if !r.on_text.is_empty() {
+        let pairs: Vec<String> = r.on_text.iter().map(|(x, y)| format!("{x}/{y}")).collect();
+        println!("  on text    {} pairs: {}", pairs.len(), few(&pairs));
+    }
+    if !r.off_board.is_empty() {
+        println!("  off board  {}: {}", r.off_board.len(), few(&r.off_board));
+    }
+    Ok(true)
 }
 
 fn planes_cmd(argv: &[String]) -> Result<bool, String> {

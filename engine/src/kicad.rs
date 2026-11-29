@@ -163,6 +163,8 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
+            "gr_text" => board.texts.extend(silk_text(node, node.text(1).unwrap_or(""), 0.0, false)),
+            h if h.starts_with("gr_") => board.silk.extend(silk_lines(node)),
             _ => {}
         }
     }
@@ -180,6 +182,44 @@ fn num(node: &Sx, name: &str, default: f64) -> f64 {
 
 fn layer_name(node: &Sx) -> Option<&str> {
     node.child("layer").and_then(|c| c.text(1))
+}
+
+/// Which silkscreen a thing is on: Some(false) the front, Some(true) the back.
+fn silk_side(node: &Sx) -> Option<bool> {
+    match layer_name(node) {
+        Some("F.SilkS") | Some("F.Silkscreen") => Some(false),
+        Some("B.SilkS") | Some("B.Silkscreen") => Some(true),
+        _ => None,
+    }
+}
+
+/// A drawing on a silkscreen layer as strokes; nothing for a drawing on another layer.
+fn silk_lines(node: &Sx) -> Vec<SilkLine> {
+    let Some(back) = silk_side(node) else { return Vec::new() };
+    let mut segs = Vec::new();
+    outline(node, &mut segs);
+    let width = node.child("stroke").map(|s| num(s, "width", 0.12)).unwrap_or_else(|| num(node, "width", 0.12)).max(0.05);
+    segs.into_iter().map(|(a, b)| SilkLine { a, b, width, back }).collect()
+}
+
+/// A text on a silkscreen layer. `turn` is the rotation of the footprint it belongs to: the file
+/// gives a footprint's text its angle on the board, we keep the angle on top of the part's.
+fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkText> {
+    let back = silk_side(node)?;
+    let at = node.child("at")?;
+    let font = node.child("effects").and_then(|e| e.child("font"));
+    let size = font.and_then(|f| f.child("size"));
+    Some(SilkText {
+        text: text.to_string(),
+        pos: Pt::new(at.f64(1)?, at.f64(2)?),
+        rot: norm_angle(at.f64(3).unwrap_or(0.0) - turn),
+        height: size.and_then(|s| s.f64(1)).unwrap_or(1.0),
+        width: size.and_then(|s| s.f64(2)).unwrap_or(1.0),
+        thickness: font.map(|f| num(f, "thickness", 0.15)).unwrap_or(0.15),
+        back,
+        hidden: node.flag("hide"),
+        reference,
+    })
 }
 
 /// Outline graphics as line segments.
@@ -294,6 +334,24 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         }
     }
     let attrs: Vec<String> = fp.child("attr").map(|a| (1..a.items().len()).filter_map(|i| a.text(i)).map(String::from).collect()).unwrap_or_default();
+    // Silkscreen: the footprint's drawing, its reference and any other text printed there.
+    let mut silk: Vec<SilkLine> = Vec::new();
+    let mut texts: Vec<SilkText> = Vec::new();
+    for c in fp.items() {
+        match c.head() {
+            "property" => {
+                let reference = c.text(1) == Some("Reference");
+                texts.extend(silk_text(c, c.text(2).unwrap_or(""), prot, reference));
+            }
+            "fp_text" => {
+                let reference = c.text(1) == Some("reference");
+                let shown = c.text(2).unwrap_or("").replace("${REFERENCE}", &refdes);
+                texts.extend(silk_text(c, &shown, prot, reference || c.text(2) == Some("${REFERENCE}")));
+            }
+            h if h.starts_with("fp_") => silk.extend(silk_lines(c)),
+            _ => {}
+        }
+    }
     for t in fp.children("fp_text") {
         match t.text(1) {
             Some("reference") if refdes.is_empty() => refdes = t.text(2).unwrap_or("").to_string(),
@@ -447,6 +505,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     let body = body.grow(margin);
 
     Part {
+        silk,
+        texts,
         refdes,
         value,
         footprint: fp.text(1).unwrap_or("").to_string(),

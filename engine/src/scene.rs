@@ -55,6 +55,14 @@ fn holds(board: &Board) -> Vec<usize> {
         .collect()
 }
 
+fn silk_line(l: &crate::board::SilkLine) -> Json {
+    arr(&[l.a.x, l.a.y, l.b.x, l.b.y, l.width, l.back as u8 as f64])
+}
+
+fn silk_text(t: &crate::board::SilkText) -> Json {
+    Json::Arr(vec![n(t.pos.x), n(t.pos.y), n(t.rot), n(t.height), n(t.width), n(t.thickness), t.back.into(), t.hidden.into(), t.text.as_str().into()])
+}
+
 pub fn scene(board: &Board) -> Json {
     let bb = board.bbox();
     let holds = holds(board);
@@ -77,6 +85,10 @@ pub fn scene(board: &Board) -> Json {
                         Json::obj(vec![
                             ("ref", p.refdes.as_str().into()),
                             ("holds", held.into()),
+                            // Silkscreen in the part's own frame: strokes [x1, y1, x2, y2, width, back]
+                            // and texts [x, y, turn, height, letter width, stroke, back, hidden, text].
+                            ("silk", Json::Arr(p.silk.iter().map(silk_line).collect())),
+                            ("texts", Json::Arr(p.texts.iter().map(silk_text).collect())),
                             ("value", p.value.as_str().into()),
                             ("footprint", p.footprint.as_str().into()),
                             ("sheet", p.sheet.as_str().into()),
@@ -165,6 +177,8 @@ pub fn scene(board: &Board) -> Json {
             ),
         ),
         ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
+        ("silk", Json::Arr(board.silk.iter().map(silk_line).collect())),
+        ("texts", Json::Arr(board.texts.iter().map(silk_text).collect())),
         (
             // Zones as drawn: where copper is poured, for which net, on which layers.
             "pours",
