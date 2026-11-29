@@ -65,6 +65,19 @@ pub fn move_part(board: &mut Board, index: usize, to: Pt, rot: f64, params: &Rou
     Ok(rep)
 }
 
+/// The first attempt alone, without the wider ones: quick enough to show while the part is still
+/// being moved.
+pub fn move_part_once(board: &mut Board, index: usize, to: Pt, rot: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
+    let t0 = std::time::Instant::now();
+    if index >= board.parts.len() {
+        return Err("no such part".into());
+    }
+    let before = board.clone();
+    let mut rep = attempt(&before, board, index, to, rot, 0.0, params, cb).inspect_err(|_| *board = before.clone())?;
+    rep.ms = t0.elapsed().as_millis();
+    Ok(rep)
+}
+
 /// One attempt: `around` mm of other nets' copper about the part is taken up besides what lies
 /// under it.
 fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, around: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
@@ -205,4 +218,75 @@ fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, ar
         open: router.failed(),
         ms: 0,
     })
+}
+
+/// Take up a net by hand: all of it when it is carried by tracks alone; of a plane net only the
+/// lump of copper that the point `at` (an end of a track, or a via) belongs to, since the rest of
+/// the net has its own vias to the plane. Returns how many tracks and vias went.
+pub fn rip_at(board: &mut Board, net: usize, at: Pt) -> (usize, usize) {
+    let ts: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net).collect();
+    let vs: Vec<usize> = (0..board.vias.len()).filter(|&i| board.vias[i].net == net).collect();
+    let mut gone_tracks: HashSet<usize> = HashSet::new();
+    let mut gone_vias: HashSet<usize> = HashSet::new();
+    if board.plane_layers(net) == 0 {
+        gone_tracks.extend(ts);
+        gone_vias.extend(vs);
+    } else {
+        let mut ends: HashMap<(i64, i64), Vec<(bool, usize)>> = HashMap::new();
+        for &i in &ts {
+            ends.entry(key(board.tracks[i].a)).or_default().push((true, i));
+            ends.entry(key(board.tracks[i].b)).or_default().push((true, i));
+        }
+        for &i in &vs {
+            ends.entry(key(board.vias[i].pos)).or_default().push((false, i));
+        }
+        // The track nearest the point starts the lump.
+        let start = ts.iter().map(|&i| (crate::geom::dist_pt_seg(at, board.tracks[i].a, board.tracks[i].b), i)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let mut stack: Vec<Pt> = Vec::new();
+        if let Some((_, i)) = start {
+            gone_tracks.insert(i);
+            stack.extend([board.tracks[i].a, board.tracks[i].b]);
+        }
+        while let Some(p) = stack.pop() {
+            for &(is_track, i) in ends.get(&key(p)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if is_track {
+                    if gone_tracks.insert(i) {
+                        stack.extend([board.tracks[i].a, board.tracks[i].b]);
+                    }
+                } else {
+                    gone_vias.insert(i);
+                }
+            }
+        }
+    }
+    let mut i = 0;
+    board.tracks.retain(|_| {
+        i += 1;
+        !gone_tracks.contains(&(i - 1))
+    });
+    let mut i = 0;
+    board.vias.retain(|_| {
+        i += 1;
+        !gone_vias.contains(&(i - 1))
+    });
+    (gone_tracks.len(), gone_vias.len())
+}
+
+/// Route what is open and leave the rest: the nets with a connection missing are routed again
+/// around the copper of all the others. For a net carried by tracks alone what is left of it is
+/// taken up first; of a plane net the pads that still have their copper keep it. Returns the nets
+/// that were routed, and the router for its report.
+pub fn complete(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (Vec<usize>, Option<Router>) {
+    let nets: Vec<usize> = drc::check(board).unconnected.iter().map(|u| u.0).collect();
+    if nets.is_empty() {
+        return (nets, None);
+    }
+    let whole: Vec<usize> = nets.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
+    board.tracks.retain(|t| !whole.contains(&t.net));
+    board.vias.retain(|v| !whole.contains(&v.net));
+    let mut p = params.clone();
+    p.keep = true;
+    p.only_nets = nets.clone();
+    let router = route::route(board, &p, cb);
+    (nets, Some(router))
 }

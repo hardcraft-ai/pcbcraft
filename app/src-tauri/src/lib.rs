@@ -31,6 +31,8 @@ struct Session {
     parts: Vec<pcbcraft::parts::Line>,
     /// The way back: the board as it was before each of the last changes.
     history: History,
+    /// A move worked out while the part was still in hand: where to, and the board it gave.
+    preview: Option<(usize, f64, f64, f64, Board, pcbcraft::rework::MoveReport)>,
 }
 
 /// One state of the board on the way back or forth: the board as text, and what made it.
@@ -90,7 +92,7 @@ struct App {
 fn load(path: PathBuf) -> Result<Session, String> {
     let (board, doc) = kicad::load(&path)?;
     let now = Step { label: "opened".into(), text: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()) };
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new(), history: History { now, ..History::default() } })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new(), history: History { now, ..History::default() }, preview: None })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -100,7 +102,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
     if let Some(j) = std::fs::read_to_string(path.with_extension("kicad_pro")).ok().and_then(|t| Json::parse(&t).ok()) {
         kicad::rules_from_project(&j, &mut board);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new(), history: History::default() })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new(), history: History::default(), preview: None })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -202,6 +204,10 @@ fn startup_script() -> String {
         ("move", val("--move").unwrap_or_default().into()),
         ("drag", val("--drag").unwrap_or_default().into()),
         ("hide", val("--hide").unwrap_or_default().into()),
+        ("pick", val("--pick").unwrap_or_default().into()),
+        ("rip", args.iter().any(|a| a == "--rip").into()),
+        ("rest", args.iter().any(|a| a == "--rest").into()),
+        ("preview", val("--preview").unwrap_or_default().into()),
         ("undo", val("--undo").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
@@ -713,15 +719,37 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
     let j = Json::parse(&params)?;
     spawn_run(app, &state, move |app, session, stop| {
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
-        let p = route_params(&board, &j);
-        board.tracks.clear();
-        board.vias.clear();
+        let mut p = route_params(&board, &j);
+        // The rest: only the nets with something open are routed, around everything that stays.
+        let rest = j.get("rest").and_then(|v| v.as_bool()).unwrap_or(false) && !board.tracks.is_empty();
+        if rest {
+            let open: Vec<usize> = drc::check(&board).unconnected.iter().map(|u| u.0).collect();
+            let whole: Vec<usize> = open.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
+            board.tracks.retain(|t| !whole.contains(&t.net));
+            board.vias.retain(|v| !whole.contains(&v.net));
+            p.keep = true;
+            p.only_nets = open;
+        } else {
+            board.tracks.clear();
+            board.vias.clear();
+        }
+        let kept = (board.tracks.clone(), board.vias.clone());
         let t0 = Instant::now();
         let live = j.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
         let (tap, flush) = live_tap(&app);
         let mut cb = |r: &Router, st: &pcbcraft::route::IterStat| {
             flush();
-            let _ = app.emit("progress", scene::route_event(r, st).write());
+            let mut ev = scene::route_event(r, st);
+            if rest {
+                // The picture of the whole board: what stays, and what the router has laid.
+                let (mut t, mut v) = r.emit();
+                t.extend(kept.0.iter().cloned());
+                v.extend(kept.1.iter().cloned());
+                let (tj, vj) = scene::copper(&t, &v);
+                ev.set("tracks", tj);
+                ev.set("vias", vj);
+            }
+            let _ = app.emit("progress", ev.write());
             !stop.load(Ordering::SeqCst)
         };
         let mut r = Router::new(&board, &p);
@@ -734,8 +762,13 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         }
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        board.tracks = tracks;
-        board.vias = vias;
+        if rest {
+            board.tracks.extend(tracks);
+            board.vias.extend(vias);
+        } else {
+            board.tracks = tracks;
+            board.vias = vias;
+        }
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
@@ -743,7 +776,8 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
-        s.router = Some(r);
+        // Stage two carries on from a routing of the whole board only.
+        s.router = if rest { None } else { Some(r) };
         commit(
             s,
             "route",
@@ -866,7 +900,15 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
     with(&state, |s| {
         let p = route_params(&s.board, &j);
         let name = s.board.parts.get(index).map(|q| q.refdes.clone()).ok_or("no such part")?;
-        let rep = pcbcraft::rework::move_part(&mut s.board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
+        // Worked out already while the part was in hand, when it was let go where it was shown.
+        let ready = s.preview.take().filter(|v| v.0 == index && v.1 == x && v.2 == y && v.3 == rot && v.5.open.is_empty());
+        let rep = match ready {
+            Some((_, _, _, _, board, rep)) => {
+                s.board = board;
+                rep
+            }
+            None => pcbcraft::rework::move_part(&mut s.board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?,
+        };
         s.router = None;
         let open: usize = rep.open.iter().map(|o| o.1).sum();
         commit(s, "move", &format!("{name} moved"), Json::Null, vec![("seconds", (rep.ms as f64 / 1000.0).into())])?;
@@ -882,6 +924,48 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
                 ("seconds", (rep.ms as f64 / 1000.0).into()),
             ]),
         );
+        Ok(v.write())
+    })
+}
+
+/// A part still in hand on a routed board: what its tracks would look like if it were let go
+/// here. Nothing is changed; the copper comes back for showing, and the result is kept so that
+/// letting go at this spot costs nothing more. One quick attempt, without the wider ones.
+#[tauri::command]
+fn move_preview(index: usize, x: f64, y: f64, rot: f64, params: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let j = Json::parse(&params)?;
+    with(&state, |s| {
+        let mut p = route_params(&s.board, &j);
+        p.optimize_passes = 0;
+        let mut board = s.board.clone();
+        let rep = pcbcraft::rework::move_part_once(&mut board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
+        let (tracks, vias) = scene::copper(&board.tracks, &board.vias);
+        let open: usize = rep.open.iter().map(|o| o.1).sum();
+        s.preview = Some((index, x, y, rot, board, rep));
+        Ok(Json::obj(vec![("tracks", tracks), ("vias", vias), ("open", open.into())]).write())
+    })
+}
+
+/// Take up a net picked by hand, to make room. Of a plane net only the copper at the spot.
+#[tauri::command]
+fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let name = s.board.net_name(net).to_string();
+        let (tracks, vias) = pcbcraft::rework::rip_at(&mut s.board, net, pcbcraft::geom::Pt::new(x, y));
+        if tracks + vias == 0 {
+            return Err(format!("{name} has no copper there"));
+        }
+        s.router = None;
+        s.preview = None;
+        commit(s, "rip", &format!("{name} taken up"), Json::Null, Vec::new())?;
+        let mut v = view(s);
+        v.set("ripped", Json::obj(vec![("name", name.as_str().into()), ("tracks", tracks.into()), ("vias", vias.into())]));
         Ok(v.write())
     })
 }
@@ -963,6 +1047,8 @@ pub fn run() {
             undo,
             redo,
             move_part,
+            move_preview,
+            rip_net,
             save_edits,
             restore_point,
             open_in_kicad

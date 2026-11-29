@@ -157,6 +157,9 @@ export class BoardView {
     this.onSelect = () => {};
     this.onMove = () => {};
     this.onSnap = () => {};
+    this.onNet = () => {};
+    this.onDrag = () => {};
+    this.net = null;
     this.editable = true;
     this.ray = new THREE.Raycaster();
     this.drag = null;
@@ -191,6 +194,7 @@ export class BoardView {
     const tick = () => {
       this.controls.update();
       if (this.conflicts) this.conflicts.material.opacity = 0.55 + 0.4 * Math.sin(performance.now() / 140);
+      this.twinkle();
       this.renderer.render(this.scene, this.camera);
       requestAnimationFrame(tick);
     };
@@ -690,6 +694,7 @@ export class BoardView {
     this.viaMesh.count = this.viaHole.count = vias.length;
     this.viaHole.visible = this.mode !== 'copper';
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
+    if (this.net) this.glowNet();
   }
 
   setPositions(pos) {
@@ -884,6 +889,7 @@ export class BoardView {
     if (snap.on & ~was) this.onSnap();
     this.drag.moved = this.drag.moved || dx !== 0 || dz !== 0 || snap.dx !== 0 || snap.dy !== 0;
     this.drawPull();
+    if (this.drag.moved) this.onDrag(this.drag.moving.map((m) => m.k));
   }
 
   // What pulls the parts in hand: a map over the board of where their wiring would be shorter
@@ -978,17 +984,126 @@ export class BoardView {
     if (this.down) {
       const d = this.down;
       this.down = null;
-      // A click picks; a drag only turned the view.
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && (d.add || d.index !== this.selected || this.selection.size > 1)) this.select(d.index, d.add);
+      // A click picks; a drag only turned the view. With no part under the pointer, a track.
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) {
+        const hit = d.index < 0 && !d.add ? this.hitTrack(e) : null;
+        this.pickNet(hit);
+        if (d.add || d.index !== this.selected || this.selection.size > 1) this.select(d.index, d.add);
+      }
     }
   }
 
-  rotateSelected() {
+  // The track under the pointer: the nearest one on a layer that shows, within a hand's
+  // unsteadiness of it. Returns its net and the spot, or null.
+  hitTrack(e) {
+    if (!this.data?.tracks?.length) return null;
+    const ray = this.pick(e).ray;
+    const n = this.data.layers.length;
+    const reach = Math.max(0.25, this.camera.position.distanceTo(this.controls.target) * 0.006);
+    let best = null;
+    for (let l = 0; l < n; l++) {
+      if (!this.layerOn[l] || this.trackMat[l]?.userData.hidden) continue;
+      const at = new THREE.Vector3();
+      if (!ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.layerY(l)), at)) continue;
+      for (const t of this.data.tracks) {
+        if (t[5] !== l) continue;
+        const [ax, ay, bx, by] = t;
+        const [dx, dy] = [bx - ax, by - ay];
+        const u = Math.max(0, Math.min(1, ((at.x - ax) * dx + (at.z - ay) * dy) / (dx * dx + dy * dy || 1)));
+        const dist = Math.hypot(at.x - ax - u * dx, at.z - ay - u * dy) - t[4] / 2;
+        if (dist < reach && (!best || dist < best.dist)) best = { dist, net: t[6], x: ax, y: ay, layer: l };
+      }
+    }
+    return best;
+  }
+
+  // Pick a net (or none): its copper lights up along its whole length, on every layer.
+  pickNet(hit) {
+    if (!hit && !this.net) return;
+    this.net = hit ? { net: hit.net, x: hit.x, y: hit.y } : null;
+    this.glowNet();
+    this.onNet(this.net);
+  }
+
+  // The picked net as a bright copy of its tracks, seen through the board, with sparks along it.
+  glowNet() {
+    if (this.glow) {
+      this.glow.traverse((o) => {
+        o.geometry?.dispose();
+        o.material?.dispose();
+      });
+      this.root.remove(this.glow);
+      this.glow = null;
+    }
+    if (!this.net || !this.data) return;
+    const tracks = this.data.tracks.filter((t) => t[6] === this.net.net);
+    const vias = this.data.vias.filter((v) => v[4] === this.net.net);
+    if (!tracks.length && !vias.length) {
+      this.net = null;
+      return;
+    }
+    const group = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfff1b8, transparent: true, opacity: 0.8, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false });
+    const bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, Math.max(1, tracks.length + vias.length));
+    const M = new THREE.Matrix4();
+    const Q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const sparks = [];
+    tracks.forEach((t, i) => {
+      const [ax, ay, bx, by, w, l] = t;
+      const y = this.layerY(l);
+      const len = Math.hypot(bx - ax, by - ay);
+      Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
+      M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(len + w, 0.09, w * 1.6));
+      bars.setMatrixAt(i, M);
+      // Sparks along the track, about one a millimetre.
+      for (let k = 0; k <= Math.floor(len / 1.0); k++) {
+        const f = len > 0 ? Math.min(1, (k * 1.0 + 0.37 * ((i * 7 + k * 3) % 5)) / len) : 0;
+        sparks.push(ax + (bx - ax) * f, y + 0.06, ay + (by - ay) * f);
+      }
+    });
+    Q.identity();
+    const top = this.layerY(0);
+    const bot = this.layerY(this.data.layers.length - 1);
+    vias.forEach((v, i) => {
+      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2] * 1.2, Math.abs(top - bot) + 0.12, v[2] * 1.2));
+      bars.setMatrixAt(tracks.length + i, M);
+      sparks.push(v[0], top + 0.08, v[1]);
+    });
+    bars.count = tracks.length + vias.length;
+    bars.renderOrder = 6;
+    group.add(bars);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(sparks, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(sparks.length).fill(1), 3));
+    const points = new THREE.Points(geo, new THREE.PointsMaterial({ size: Math.max(0.35, this.size * 0.006), vertexColors: true, transparent: true, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+    points.renderOrder = 7;
+    group.add(points);
+    this.root.add(group);
+    this.glow = group;
+    this.glowBars = mat;
+    this.glowPoints = points;
+  }
+
+  // Every picture: the picked net breathes, and its sparks flare one after another along it.
+  twinkle() {
+    if (!this.glow) return;
+    const t = performance.now() / 1000;
+    this.glowBars.opacity = 0.5 + 0.25 * Math.sin(t * 5);
+    const c = this.glowPoints.geometry.getAttribute('color');
+    for (let i = 0; i < c.count; i++) {
+      const a = Math.max(0, Math.sin(t * 9 - i * 0.55)) ** 6 + 0.12 * Math.random();
+      c.setXYZ(i, a, a * 0.92, a * 0.6);
+    }
+    c.needsUpdate = true;
+  }
+
+  rotateSelected(step = 90) {
     const turned = [];
     for (const k of this.selection) {
       const it = this.parts[k];
       if (!it || it.part.locked) continue;
-      it.part.rot = (it.part.rot + 90) % 360;
+      it.part.rot = (it.part.rot + step) % 360;
       it.group.rotation.y = rad(it.part.rot);
       this.orientLabel(it);
       turned.push(k);
