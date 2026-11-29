@@ -16,6 +16,33 @@ use std::path::Path;
 pub struct Doc {
     pub root: Sx,
     part_nodes: Vec<usize>,
+    /// The copper as it was read: tracks, vias and where the parts stand. While a board being
+    /// written still has this copper, the zone fills in the file are still true.
+    copper: u64,
+}
+
+/// A number that changes when tracks, vias or the places of parts do.
+fn copper_mark(board: &Board) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let pt = |p: Pt, h: &mut std::collections::hash_map::DefaultHasher| {
+        p.x.to_bits().hash(h);
+        p.y.to_bits().hash(h);
+    };
+    for t in &board.tracks {
+        pt(t.a, &mut h);
+        pt(t.b, &mut h);
+        (t.width.to_bits(), t.layer, t.net).hash(&mut h);
+    }
+    for v in &board.vias {
+        pt(v.pos, &mut h);
+        (v.dia.to_bits(), v.drill.to_bits(), v.net).hash(&mut h);
+    }
+    for p in &board.parts {
+        pt(p.pos, &mut h);
+        (p.rot.to_bits(), p.back).hash(&mut h);
+    }
+    h.finish()
 }
 
 impl Doc {
@@ -185,7 +212,12 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 if net != NO_NET && layers != 0 && !is_teardrop(node) {
                     let polys = zone_polys(node);
                     let area = polys.iter().map(|p| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0).fold(0.0, f64::max);
-                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64 });
+                    let fills = node
+                        .children("filled_polygon")
+                        .filter_map(|f| Some((layer_name(f).and_then(layer_of)?, f.child("pts")?.children("xy").filter_map(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?))).collect::<Vec<Pt>>())))
+                        .filter(|(_, poly)| poly.len() >= 3)
+                        .collect();
+                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills });
                 }
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
@@ -195,7 +227,8 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
             _ => {}
         }
     }
-    Ok((board, Doc { root, part_nodes }))
+    let copper = copper_mark(&board);
+    Ok((board, Doc { root, part_nodes, copper }))
 }
 
 fn xy(node: &Sx, name: &str) -> Option<Pt> {
@@ -772,7 +805,8 @@ pub struct SaveOptions {
 }
 
 /// Write the board back: part positions, tracks and vias from the model, everything else from the
-/// loaded file. Zone fills are dropped because they no longer match the copper; refill in KiCad.
+/// loaded file. Zone fills are dropped when the copper has changed, because they no longer match
+/// it (fill again with KiCad); a board whose copper is as it was read keeps them.
 pub fn save(board: &Board, doc: &Doc, path: &Path, opts: &SaveOptions) -> Result<(), String> {
     std::fs::write(path, to_string(board, doc, opts)).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -780,6 +814,7 @@ pub fn save(board: &Board, doc: &Doc, path: &Path, opts: &SaveOptions) -> Result
 pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     let mut root = doc.root.clone();
     let items = root.items_mut().expect("board file is a list");
+    let fills_hold = opts.outline.is_none() && copper_mark(board) == doc.copper;
 
     for (part, &ni) in board.parts.iter().zip(&doc.part_nodes) {
         let node = &mut items[ni];
@@ -797,7 +832,9 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
                         *pg = Sx::list("polygon", vec![Sx::list("pts", pts)]);
                     }
                 }
-                list.retain(|x| !matches!(x.head(), "filled_polygon" | "fill_segments"));
+                if !fills_hold {
+                    list.retain(|x| !matches!(x.head(), "filled_polygon" | "fill_segments"));
+                }
             }
         }
         if part.locked != node.flag("locked") {
@@ -824,7 +861,7 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     // Old routing, its teardrops and stale fills go; new routing is appended.
     items.retain(|n| !matches!(n.head(), "segment" | "via" | "arc") && !(n.head() == "zone" && is_teardrop(n)));
     for n in items.iter_mut() {
-        if n.head() == "zone" {
+        if n.head() == "zone" && !fills_hold {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
         }
     }
