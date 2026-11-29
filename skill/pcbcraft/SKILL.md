@@ -45,9 +45,11 @@ only its nets again. A refusal names what the part would lie on; tell the user, 
 
 ## Net classes
 
-Which nets are pairs, radio lines or supplies, and how wide each must be, is decided before routing. That is a job
+Which nets are pairs, radio lines or supplies, and how wide each must be, is decided before routing; which parts
+are analog, fast digital or radio, and must stand apart, before placing. That is a job
 of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board has anything beyond plain signals
-(a USB connector, an antenna, a regulator), and before `place`: the classes are in the project file from then on.
+(a USB connector, an antenna, a regulator, a converter), and before `place`: the classes are in the project file
+and on the footprints from then on.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
 
 ## Names on the silkscreen

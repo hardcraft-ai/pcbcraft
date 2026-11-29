@@ -7,6 +7,10 @@
 //! (`digest`), and it writes a decision down where KiCad and the router both read it: classes
 //! and their members in the project file (`write_project`), lengths that must agree as design
 //! rules beside it (`rules`), so that KiCad's own check holds the board to the same figures.
+//!
+//! Parts are sorted the same way, into component classes (`PartSpec`): radio, analog, fast
+//! digital, and the parts that stand with a foot in two of them. A class of parts may wish to
+//! stand apart from another, and the placer keeps that where there is room.
 
 use crate::board::{Board, PadKind};
 use crate::json::Json;
@@ -92,6 +96,96 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
         });
     }
     Ok(out)
+}
+
+/// A component class as it is asked for: the parts of one kind.
+#[derive(Clone, Debug, Default)]
+pub struct PartSpec {
+    pub name: String,
+    /// References; `*` and `?` stand for any run of characters and any one.
+    pub parts: Vec<String>,
+    /// Classes whose parts this one should stand away from where there is room, and by how
+    /// much, mm.
+    pub apart: Vec<(String, f64)>,
+    pub why: String,
+}
+
+/// Read the component classes asked for:
+/// `{"component_classes": [{"name": "Analog", "parts": ["U3", "R2?"],
+///   "apart": {"from": ["Fast"], "by": 5.0}, "why": "..."}]}`. None is no mistake.
+pub fn parse_part_specs(j: &Json) -> Result<Vec<PartSpec>, String> {
+    let mut out = Vec::new();
+    for c in j.get("component_classes").map(|c| c.as_arr()).unwrap_or(&[]) {
+        let name = c.get("name").and_then(|n| n.as_str()).ok_or("a component class without a name")?.to_string();
+        if name.contains('\'') || name.contains('"') {
+            return Err(format!("component class {name}: a name without quotation marks, please"));
+        }
+        let names = |v: &Json| -> Vec<String> { v.as_arr().iter().filter_map(|n| n.as_str().map(String::from)).collect() };
+        let mut apart = Vec::new();
+        if let Some(a) = c.get("apart") {
+            let by = a.get("by").and_then(|w| w.as_f64()).filter(|w| *w > 0.0).ok_or_else(|| format!("component class {name}: apart needs \"by\", the millimetres to keep"))?;
+            let from = a.get("from").map(names).filter(|f| !f.is_empty()).ok_or_else(|| format!("component class {name}: apart needs \"from\", the classes to stand away from"))?;
+            apart.extend(from.into_iter().map(|f| (f, by)));
+        }
+        out.push(PartSpec { parts: c.get("parts").map(names).unwrap_or_default(), apart, why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(), name });
+    }
+    Ok(out)
+}
+
+/// Give the parts their component classes: a class asked for with parts is taken off every part
+/// that had it and put on those named. Classes not asked for stay on the parts as they are.
+/// Returns the parts changed and what is odd about the asking.
+pub fn apply_parts(board: &mut Board, specs: &[PartSpec]) -> (Vec<usize>, Vec<String>) {
+    let mut odd = Vec::new();
+    let before: Vec<Vec<String>> = board.parts.iter().map(|p| p.classes.clone()).collect();
+    for s in specs.iter().filter(|s| !s.parts.is_empty()) {
+        for pattern in &s.parts {
+            if !board.parts.iter().any(|p| takes(pattern, &p.refdes)) {
+                odd.push(format!("component class {}: no part is called {pattern}", s.name));
+            }
+        }
+        for part in board.parts.iter_mut() {
+            part.classes.retain(|c| c != &s.name);
+            if s.parts.iter().any(|p| takes(p, &part.refdes)) {
+                part.classes.push(s.name.clone());
+            }
+        }
+    }
+    for s in specs {
+        for (other, _) in &s.apart {
+            if !specs.iter().any(|x| &x.name == other) && !board.parts.iter().any(|p| p.classes.contains(other)) {
+                odd.push(format!("component class {}: asked to stand apart from {other}, and no part is of that class", s.name));
+            }
+            // A part cannot stand apart from itself.
+            let both: Vec<&str> = board.parts.iter().filter(|p| p.classes.contains(&s.name) && p.classes.contains(other)).map(|p| p.refdes.as_str()).collect();
+            if !both.is_empty() {
+                odd.push(format!("component classes {} and {other} wish to stand apart, and {} {} in both", s.name, both.join(", "), if both.len() == 1 { "is" } else { "are" }));
+            }
+        }
+    }
+    let changed = (0..board.parts.len()).filter(|&i| board.parts[i].classes != before[i]).collect();
+    (changed, odd)
+}
+
+/// The wishes of component classes as KiCad design rules: a warning where the courtyards of two
+/// parts come nearer than wished.
+pub fn part_rules(specs: &[PartSpec]) -> String {
+    let mut s = String::new();
+    for c in specs {
+        for (other, by) in &c.apart {
+            s.push_str(&format!(
+                "(rule \"pcbcraft parts apart {by}: {} / {other}\"\n\t(severity warning)\n\t(condition \"A.hasComponentClass('{}') && B.hasComponentClass('{other}')\")\n\t(constraint courtyard_clearance (min {by}mm)))\n",
+                c.name, c.name
+            ));
+        }
+    }
+    s
+}
+
+/// The wishes for component classes to stand apart that a design rules file carries, as
+/// `part_rules` wrote them.
+pub fn read_part_aparts(text: &str) -> Vec<(String, String, f64)> {
+    read_wishes(text, "(rule \"pcbcraft parts apart ")
 }
 
 /// Does a name as a class is asked for take this net? With `*` or `?` a wildcard, otherwise the
@@ -198,8 +292,9 @@ pub fn rules(specs: &[ClassSpec]) -> String {
 }
 
 /// The rules written here earlier for classes other than those named: a class asked for again
-/// gets its rules anew, the others keep theirs.
-pub fn kept_rules(old: &str, named: &[&str]) -> String {
+/// gets its rules anew, the others keep theirs. Net classes and component classes are named
+/// apart, as they may share a name.
+pub fn kept_rules(old: &str, named: &[&str], named_parts: &[&str]) -> String {
     let mut out = String::new();
     let mut inside = false;
     let mut rule: Vec<&str> = Vec::new();
@@ -221,7 +316,8 @@ pub fn kept_rules(old: &str, named: &[&str]) -> String {
                     Some(rest) => rest.split_once(" in ").and_then(|(_, r)| r.split_once(": ")).map(|(class, _)| class.to_string()),
                     None => rule.iter().find_map(|r| r.trim().strip_prefix("(condition \"")).and_then(|c| c.split('\'').nth(1)).map(String::from),
                 };
-                if owner.is_some_and(|o| !named.contains(&o.as_str())) {
+                let asked = if head.starts_with("(rule \"pcbcraft parts ") { named_parts } else { named };
+                if owner.is_some_and(|o| !asked.contains(&o.as_str())) {
                     for r in &rule {
                         out.push_str(r);
                         out.push('\n');
@@ -236,6 +332,11 @@ pub fn kept_rules(old: &str, named: &[&str]) -> String {
 
 /// The wishes for classes to keep apart that a design rules file carries, as `rules` wrote them.
 pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
+    read_wishes(text, "(rule \"pcbcraft apart ")
+}
+
+/// Wishes of one kind, by the way their rules begin.
+fn read_wishes(text: &str, opening: &str) -> Vec<(String, String, f64)> {
     let mut out = Vec::new();
     let mut inside = false;
     let mut by: Option<f64> = None;
@@ -246,8 +347,8 @@ pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
         } else if begins(l) {
             inside = true;
         } else if inside {
-            if let Some(rest) = l.strip_prefix("(rule \"pcbcraft apart ") {
-                by = rest.split(':').next().and_then(|v| v.trim().parse().ok());
+            if l.starts_with("(rule ") {
+                by = l.strip_prefix(opening).and_then(|rest| rest.split(':').next()).and_then(|v| v.trim().parse().ok());
             } else if let (Some(d), Some(cond)) = (by, l.strip_prefix("(condition \"")) {
                 let names: Vec<&str> = cond.split('\'').skip(1).step_by(2).collect();
                 if names.len() == 2 {
@@ -360,8 +461,8 @@ pub struct NetInfo {
     pub pins: Vec<String>,
     /// The other net of a pair, by the names of the nets or of the pins they end on.
     pub pair: Option<usize>,
-    /// What it looks like from its pins: "supply", "ground", "radio", "crystal", "switching",
-    /// "analog", "clock".
+    /// What it looks like from its pins and its name: "supply", "ground", "radio", "crystal",
+    /// "switching", "analog", "clock", "fast" (a clock is fast too).
     pub signs: Vec<String>,
     /// The voltage its name speaks of (`+3V3`, `24V`), if it speaks of one.
     pub volts: Option<f64>,
@@ -386,15 +487,39 @@ fn sign_of(func: &str) -> Option<&'static str> {
     if f == "SW" || f == "LX" || has("SW") && tokens.len() == 1 {
         return Some("switching");
     }
-    if tokens.iter().any(|t| ["CLK", "SCK", "SCLK", "MCLK", "BCLK", "XCLK", "SWCLK", "TCK", "CK"].contains(t)) {
+    if has("SDA") || has("SCL") {
+        return None; // a slow bus, whatever else the pin can be
+    }
+    if tokens.iter().any(|t| ["SCK", "CK", "TCK"].contains(t) || t.starts_with("CLK") || t.ends_with("CLK")) {
         return Some("clock");
     }
-    // The inputs of an amplifier or a converter, a reference, a sense line.
+    // Data that moves with a fast clock, and edges made to be fast.
+    let bus = ["SDIO", "SDMMC", "QSPI", "QUADSPI", "ULPI", "RGMII", "RMII", "DCMI", "LVDS", "HDMI", "TMDS", "MIPI", "PWM"];
+    let numbered = |t: &str, stem: &str| t.strip_prefix(stem).is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+    let usb = ["D+", "D-", "DP", "DM"].contains(&f.as_str()) || has("USBDP") || has("USBDM") || has("USB") && tokens.last().is_some_and(|t| ["DP", "DM", "DN", "P", "N", "D"].contains(t));
+    let card = has("SD") && tokens.iter().any(|t| *t == "CMD" || numbered(t, "DAT") || numbered(t, "D"));
+    if usb
+        || card
+        || tokens.iter().any(|t| ["MOSI", "MISO", "SDI", "SDO", "COPI", "CIPO", "DIN", "DOUT", "DI", "DO", "SI", "SO"].contains(t) || numbered(t, "TXD") || numbered(t, "RXD") || bus.iter().any(|b| t.starts_with(b)))
+    {
+        return Some("fast");
+    }
+    // The inputs of an amplifier or a converter, a reference, a sense line. Not the digital
+    // lines of the same converter.
+    let digital = ["CS", "NCS", "SS", "NSS", "RST", "NRST", "RESET", "DRDY", "RDY", "INT", "IRQ", "PD", "PWDN", "START", "SYNC", "ALERT", "BUSY", "SDA", "SCL", "TX", "RX"];
     let analog = ["AIN", "ADC", "DAC", "VREF", "REFIN", "REFOUT", "AOUT", "SENSE"];
-    if tokens.iter().any(|t| analog.iter().any(|a| t.starts_with(a))) || ["+", "-", "IN+", "IN-", "VIN+", "VIN-", "INP", "INN"].contains(&f.as_str()) {
+    if !tokens.iter().any(|t| digital.contains(t)) && tokens.iter().any(|t| analog.iter().any(|a| t.starts_with(a))) || ["+", "-", "IN+", "IN-", "VIN+", "VIN-", "INP", "INN"].contains(&f.as_str()) {
         return Some("analog");
     }
     None
+}
+
+/// What a net's own name says, where a person gave it one: only what a name says plainly.
+fn sign_of_name(name: &str) -> Option<&'static str> {
+    if name.starts_with("Net-(") || name.starts_with("unconnected-") {
+        return None; // made up from a pin, which has had its say
+    }
+    sign_of(name.rsplit('/').next().unwrap_or(name)).filter(|s| ["clock", "fast", "analog"].contains(s))
 }
 
 /// The voltage a net's name speaks of: `+3V3`, `+3.3V`, `24V`, `VDD_1V8`. None for a name that
@@ -448,7 +573,9 @@ pub fn digest(board: &Board) -> Vec<NetInfo> {
             }
             let value = if part.value.is_empty() || part.value == part.refdes { String::new() } else { format!("({})", part.value) };
             i.pins.push(format!("{}{}.{}{}", part.refdes, value, pad.name, if pad.func.is_empty() { String::new() } else { format!(" {}", pad.func) }));
-            if let Some(s) = sign_of(&pad.func) {
+            // The two poles of a buzzer or a battery are named like the inputs of an amplifier.
+            let pole = (pad.func == "+" || pad.func == "-") && !part.pads.iter().any(|q| !["", "+", "-", "NC"].contains(&q.func.as_str()));
+            if let Some(s) = sign_of(&pad.func).filter(|_| !pole) {
                 add(i, s);
             }
         }
@@ -467,7 +594,17 @@ pub fn digest(board: &Board) -> Vec<NetInfo> {
             info[i].pair = Some(p);
         }
     }
+    for i in info.iter_mut().skip(1) {
+        if let Some(s) = sign_of_name(&i.name) {
+            add(i, s);
+        }
+        if i.signs.iter().any(|s| s == "clock") {
+            add(i, "fast");
+        }
+    }
     for c in crate::planes::rank(board) {
+        // A pin strapped to a rail does not make the rail a signal.
+        info[c.net].signs.retain(|s| s != "clock" && s != "fast");
         add(&mut info[c.net], if c.ground { "ground" } else { "supply" });
     }
     // A sense pair across a shunt is named like a pair, and is none in this sense.
@@ -625,6 +762,80 @@ pub fn near(board: &Board) -> Vec<Near> {
     out
 }
 
+/// What can be seen of a part: the kinds of nets its pins stand on.
+#[derive(Clone, Debug)]
+pub struct PartInfo {
+    pub part: usize,
+    /// Pins on radio, analog, fast digital and switching nets. Supplies and ground count for
+    /// nothing: they go everywhere.
+    pub radio: usize,
+    pub analog: usize,
+    pub fast: usize,
+    pub switching: usize,
+    /// What that makes it: "radio", "analog", "fast", "switching", or "mixed" for a part with
+    /// pins of more than one kind. None for a part that shows nothing.
+    pub kind: Option<&'static str>,
+}
+
+/// Every part with what its pins show, from the nets as `digest` saw them.
+pub fn part_digest(board: &Board, nets: &[NetInfo]) -> Vec<PartInfo> {
+    let mut sign: Vec<&[String]> = vec![&[]; board.nets.len()];
+    for i in nets {
+        if !i.signs.iter().any(|s| s == "supply" || s == "ground") {
+            sign[i.net] = &i.signs;
+        }
+    }
+    board
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(part, p)| {
+            let count = |what: &[&str]| p.pads.iter().filter(|d| d.net < sign.len() && sign[d.net].iter().any(|s| what.contains(&s.as_str()))).count();
+            // A crystal is a clock in the making.
+            let (radio, analog, fast, switching) = (count(&["radio"]), count(&["analog"]), count(&["fast", "clock", "crystal"]), count(&["switching"]));
+            let kinds: Vec<&'static str> = [("radio", radio), ("analog", analog), ("fast", fast), ("switching", switching)].iter().filter(|k| k.1 > 0).map(|k| k.0).collect();
+            let kind = match kinds.len() {
+                0 => None,
+                1 => Some(kinds[0]),
+                _ => Some("mixed"),
+            };
+            PartInfo { part, radio, analog, fast, switching, kind }
+        })
+        .collect()
+}
+
+/// Two parts that should stand apart and do not.
+#[derive(Clone, Debug)]
+pub struct Close {
+    pub a: usize,
+    pub b: usize,
+    /// Wished distance, mm.
+    pub by: f64,
+    /// Courtyard to courtyard as the parts stand, mm.
+    pub gap: f64,
+}
+
+/// Every pair of parts whose component classes wish to stand apart and that stand nearer than
+/// that, the nearest first.
+pub fn close(board: &Board) -> Vec<Close> {
+    let mut out = Vec::new();
+    if board.part_apart.is_empty() {
+        return out;
+    }
+    let bodies: Vec<crate::geom::Aabb> = board.parts.iter().map(|p| p.abs_body()).collect();
+    for a in 0..board.parts.len() {
+        for b in a + 1..board.parts.len() {
+            let Some(by) = board.part_wish(a, b) else { continue };
+            let gap = bodies[a].gap(&bodies[b]);
+            if gap < by - 1e-9 {
+                out.push(Close { a, b, by, gap });
+            }
+        }
+    }
+    out.sort_by(|x, y| (x.gap - x.by).total_cmp(&(y.gap - y.by)).then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,6 +886,27 @@ mod tests {
         assert_eq!(sign_of("SCLK"), Some("clock"));
         assert_eq!(sign_of("JCLK/SWCLK"), Some("clock"));
         assert_eq!(sign_of("PA5"), None);
+        assert_eq!(sign_of("REF_CLK"), Some("clock"));
+        assert_eq!(sign_of("CLKOUT"), Some("clock"));
+        assert_eq!(sign_of("SPI1_MOSI"), Some("fast"));
+        assert_eq!(sign_of("DO(IO1)"), Some("fast"));
+        assert_eq!(sign_of("USB_DP"), Some("fast"));
+        assert_eq!(sign_of("D-"), Some("fast"));
+        assert_eq!(sign_of("USB_ID"), None);
+        assert_eq!(sign_of("SD_DAT2"), Some("fast"));
+        assert_eq!(sign_of("TXD1"), Some("fast"));
+        assert_eq!(sign_of("TXD"), None);
+        assert_eq!(sign_of("PWM3"), Some("fast"));
+        assert_eq!(sign_of("SDA"), None);
+        assert_eq!(sign_of("SDI/SDA"), None);
+        assert_eq!(sign_of("ADC_CS"), None);
+        assert_eq!(sign_of("ADC_SCK"), Some("clock"));
+        assert_eq!(sign_of("ADC1_IN3"), Some("analog"));
+        // A net's own name speaks only of what it says plainly.
+        assert_eq!(sign_of_name("/SENSOR/AIN2"), Some("analog"));
+        assert_eq!(sign_of_name("/SPI_MISO"), Some("fast"));
+        assert_eq!(sign_of_name("/ANT"), None);
+        assert_eq!(sign_of_name("Net-(U3-SCK)"), None);
     }
 
     #[test]
@@ -741,15 +973,29 @@ mod tests {
         // rules of the others alone.
         let more = parse_specs(&Json::parse(r#"{"classes": [{"name": "Analog", "nets": ["/A"], "apart": {"from": ["USB", "Power"], "by": 1.0}}]}"#).unwrap()).unwrap();
         assert_eq!(more[0].apart, vec![("USB".to_string(), 1.0), ("Power".to_string(), 1.0)]);
-        let second = merge_rules(&text, &format!("{}{}", kept_rules(&text, &["Analog"]), rules(&more)));
+        let second = merge_rules(&text, &format!("{}{}", kept_rules(&text, &["Analog"], &[]), rules(&more)));
         assert!(second.contains("(severity warning)") && second.contains("(constraint physical_clearance (min 1mm))"), "{second}");
         assert_eq!(read_matches(&second).len(), 2, "the matches of USB and Power stay");
         assert_eq!(read_aparts(&second), vec![("Analog".to_string(), "USB".to_string(), 1.0), ("Analog".to_string(), "Power".to_string(), 1.0)]);
         // USB asked for again without its pairs: its match goes, the rest stays.
-        let third = merge_rules(&second, &kept_rules(&second, &["USB"]));
+        let third = merge_rules(&second, &kept_rules(&second, &["USB"], &[]));
         assert_eq!(read_matches(&third), vec![Match { nets: vec!["/A".into(), "/B".into(), "/C".into()], within: 0.9 }]);
         assert_eq!(read_aparts(&third).len(), 2);
         assert!(third.starts_with(mine));
+
+        // Wishes of component classes live in the same file, and are told from those of net
+        // classes of the same name.
+        let parts = parse_part_specs(&Json::parse(r#"{"component_classes": [{"name": "Analog", "parts": ["U3", "R2?"], "apart": {"from": ["Fast"], "by": 5}}, {"name": "Fast", "parts": ["U1"]}]}"#).unwrap()).unwrap();
+        assert_eq!(parts[0].apart, vec![("Fast".to_string(), 5.0)]);
+        let fourth = merge_rules(&third, &format!("{}{}", kept_rules(&third, &[], &["Analog", "Fast"]), part_rules(&parts)));
+        assert!(fourth.contains("(constraint courtyard_clearance (min 5mm))") && fourth.contains("A.hasComponentClass('Analog') && B.hasComponentClass('Fast')"), "{fourth}");
+        assert_eq!(read_part_aparts(&fourth), vec![("Analog".to_string(), "Fast".to_string(), 5.0)]);
+        assert_eq!(read_aparts(&fourth).len(), 2, "the wishes of the net classes stay");
+        // The net class Analog asked for again: the parts' wish stays, and the other way round.
+        let fifth = merge_rules(&fourth, &kept_rules(&fourth, &["Analog"], &[]));
+        assert_eq!((read_aparts(&fifth).len(), read_part_aparts(&fifth).len()), (0, 1));
+        let sixth = merge_rules(&fourth, &kept_rules(&fourth, &[], &["Analog"]));
+        assert_eq!((read_aparts(&sixth).len(), read_part_aparts(&sixth).len()), (2, 0));
 
         assert_eq!(volts_of("+3V3"), Some(3.3));
         assert_eq!(volts_of("+3.3V"), Some(3.3));

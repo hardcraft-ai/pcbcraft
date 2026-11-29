@@ -50,6 +50,9 @@ pub struct PlaceParams {
     /// How much two small parts next to each other gain from standing in one line, in mm of
     /// wiring: resistors and capacitors form rows instead of lying about.
     pub align_weight: f64,
+    /// What a millimetre missing from a wished distance between two parts costs, in mm of wiring.
+    /// Parts whose component classes wish to stand apart do, where the board has the room.
+    pub shy: f64,
 }
 
 pub const STYLES: [&str; 5] = ["balanced", "compact", "roomy", "grouped", "grid"];
@@ -93,6 +96,7 @@ impl Default for PlaceParams {
             group_weight: 0.5,
             orient_weight: 0.0,
             align_weight: 2.5,
+            shy: 1.0,
         }
     }
 }
@@ -124,6 +128,9 @@ pub struct PlaceReport {
     /// Small two-pad parts, and how many of them stand in line with a neighbour.
     pub small: usize,
     pub in_line: usize,
+    /// Pairs of parts that wish to stand apart, and how many of them stand nearer than wished.
+    pub wished: usize,
+    pub close: usize,
 }
 
 struct Item {
@@ -277,6 +284,8 @@ struct State {
     inner: Aabb,
     mask: Option<Mask>,
     scratch: Vec<Pt>,
+    /// Per part, the parts it should stand apart from and the distance wished, mm.
+    foes: Vec<Vec<(usize, f64)>>,
 }
 
 impl State {
@@ -315,6 +324,16 @@ impl State {
             p += m.share(&body) * body.area().max(1.0);
         }
         p
+    }
+
+    /// How much is missing between two parts from the distance wished, courtyard to courtyard, mm.
+    fn short(a: &Item, b: &Item, by: f64) -> f64 {
+        (by - a.bb.grow(-a.halo).gap(&b.bb.grow(-b.halo))).max(0.0)
+    }
+
+    /// What one part is short of all the distances wished of it, mm.
+    fn crowd(&self, i: usize) -> f64 {
+        self.foes[i].iter().map(|&(j, by)| State::short(&self.items[i], &self.items[j], by)).sum()
     }
 
     /// What two small parts gain from standing in one line: 1 when they share a row or a column
@@ -544,7 +563,20 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         board.bbox()
     };
     let mask = if fit || board.edges.len() <= 4 { None } else { Some(Mask::build(&board.edges, region, p.edge_margin)) };
-    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new() };
+    // Parts whose component classes wish to stand apart.
+    let mut foes: Vec<Vec<(usize, f64)>> = vec![Vec::new(); items.len()];
+    if p.shy > 0.0 && !board.part_apart.is_empty() {
+        for a in 0..n_parts {
+            for b in a + 1..n_parts {
+                if let Some(by) = board.part_wish(a, b) {
+                    foes[a].push((b, by));
+                    foes[b].push((a, by));
+                }
+            }
+        }
+    }
+    let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
+    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes };
     for n in 0..st.nets.len() {
         st.nets[n].len = st.net_len(n);
     }
@@ -638,6 +670,17 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                         st.align(i) + st.align(j) - if st.items[i].small && st.items[j].small { State::in_line(&st.items[i], &st.items[j]) } else { 0.0 }
                     }
                 };
+                let crowd = |st: &State| {
+                    if wished == 0 {
+                        0.0
+                    } else if j == usize::MAX {
+                        st.crowd(i)
+                    } else {
+                        // The two swapped are counted once between themselves.
+                        st.crowd(i) + st.crowd(j) - st.foes[i].iter().find(|f| f.0 == j).map_or(0.0, |f| State::short(&st.items[i], &st.items[j], f.1))
+                    }
+                };
+                let crowd0 = crowd(&st);
                 let lined0 = lined(&st);
                 let pen0 = pen_pair(&st);
                 let mut wire0 = 0.0;
@@ -677,7 +720,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     st.nets[n].len = l;
                     wire1 += st.nets[n].w * l;
                 }
-                let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0 - p.align_weight * (lined(&st) - lined0);
+                let delta = (wire1 - wire0) + ov_w * (pen_pair(&st) - pen0) + across(&st) - orient0 - p.align_weight * (lined(&st) - lined0) + p.shy * (crowd(&st) - crowd0);
                 let keep = if measure {
                     if delta > 0.0 {
                         sum_up += delta;
@@ -748,9 +791,12 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
     }
     write_back(&st, board);
     let (small, in_line) = st.lined_up();
+    let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
     PlaceReport {
         small,
         in_line,
+        wished,
+        close,
         movable: movable.len(),
         fixed,
         wire_before,

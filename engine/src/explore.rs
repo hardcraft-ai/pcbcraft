@@ -60,6 +60,7 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("opt_dir_penalty", p.opt_dir_penalty.into()),
         ("opt_via_cost", p.opt_via_cost.into()),
         ("fanout_pitch", p.fanout_pitch.into()),
+        ("shy", p.shy.into()),
     ])
 }
 
@@ -87,6 +88,7 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     take!(opt_dir_penalty, "opt_dir_penalty");
     take!(opt_via_cost, "opt_via_cost");
     take!(fanout_pitch, "fanout_pitch");
+    take!(shy, "shy");
     if let Some(l) = j.get("layers") {
         p.roles = l
             .as_arr()
@@ -126,6 +128,7 @@ pub fn place_to_json(p: &PlaceParams) -> Json {
         ("group", p.group_weight.into()),
         ("orient", p.orient_weight.into()),
         ("align", p.align_weight.into()),
+        ("shy", p.shy.into()),
     ])
 }
 
@@ -151,6 +154,7 @@ pub fn place_from_json(j: &Json) -> PlaceParams {
     take!(group_weight, "group");
     take!(orient_weight, "orient");
     take!(align_weight, "align");
+    take!(shy, "shy");
     if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
         p.rotate = v;
     }

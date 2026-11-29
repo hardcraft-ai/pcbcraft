@@ -29,6 +29,18 @@ impl Doc {
         self.root.items_mut()?.get_mut(n)
     }
 
+    /// Set the component classes of a part, in place of those the footprint had.
+    pub fn set_classes(&mut self, i: usize, classes: &[String]) {
+        let Some(v) = self.part_node_mut(i).and_then(|n| n.items_mut()) else { return };
+        v.retain(|c| c.head() != "component_classes");
+        if classes.is_empty() {
+            return;
+        }
+        // Where KiCad writes it: after the fields, before the path to the symbol.
+        let at = v.iter().position(|c| ["path", "sheetname", "attr"].contains(&c.head())).unwrap_or(v.len());
+        v.insert(at, Sx::list("component_classes", classes.iter().map(|c| Sx::list("class", vec![Sx::str(c.as_str())])).collect()));
+    }
+
     /// Set a named field of a part, adding it (hidden) when the footprint has none.
     pub fn set_field(&mut self, i: usize, name: &str, value: &str) {
         let Some(v) = self.part_node_mut(i).and_then(|n| n.items_mut()) else { return };
@@ -61,6 +73,7 @@ pub fn load(path: &Path) -> Result<(Board, Doc), String> {
     // Wishes for classes to keep apart are written beside the project, as design rules.
     if let Ok(txt) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
         board.apart = crate::classes::read_aparts(&txt);
+        board.part_apart = crate::classes::read_part_aparts(&txt);
     }
     Ok((board, doc))
 }
@@ -554,6 +567,7 @@ func: String::new(),
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         fields,
         attrs,
+        classes: fp.children("component_classes").flat_map(|c| c.children("class")).filter_map(|c| c.text(1)).map(String::from).collect(),
         keepouts,
         zone_polys: zone_outlines,
         model: fp.children("model").find(|m| !m.flag("hide")).and_then(|m| {
@@ -662,6 +676,11 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     for w in j.get("pcbcraft_apart").map(|w| w.as_arr()).unwrap_or(&[]) {
         if let (Some(a), Some(b), Some(by)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_str()), w.as_arr().get(2).and_then(|x| x.as_f64())) {
             board.apart.push((a.to_string(), b.to_string(), by));
+        }
+    }
+    for w in j.get("pcbcraft_part_apart").map(|w| w.as_arr()).unwrap_or(&[]) {
+        if let (Some(a), Some(b), Some(by)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_str()), w.as_arr().get(2).and_then(|x| x.as_f64())) {
+            board.part_apart.push((a.to_string(), b.to_string(), by));
         }
     }
 }

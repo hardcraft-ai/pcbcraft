@@ -169,6 +169,12 @@ impl Aabb {
     pub fn center(&self) -> Pt {
         (self.lo + self.hi) * 0.5
     }
+    /// Free distance to another box: 0 when they touch or overlap.
+    pub fn gap(&self, o: &Aabb) -> f64 {
+        let dx = (self.lo.x - o.hi.x).max(o.lo.x - self.hi.x).max(0.0);
+        let dy = (self.lo.y - o.hi.y).max(o.lo.y - self.hi.y).max(0.0);
+        dx.hypot(dy)
+    }
     pub fn overlap(&self, o: &Aabb) -> f64 {
         let w = self.hi.x.min(o.hi.x) - self.lo.x.max(o.lo.x);
         let h = self.hi.y.min(o.hi.y) - self.lo.y.max(o.lo.y);

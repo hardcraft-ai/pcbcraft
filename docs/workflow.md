@@ -53,8 +53,9 @@ so KiCad's "Update PCB from Schematic" still works afterwards.
 ### Net classes
 
 Before placing and routing, the nets are sorted by what they carry: pairs with their impedance, radio lines,
-supplies sized for their current, plain signals. The sorting is a judgement from the schematic, made by you or by an
-AI working with you; the arithmetic and the bookkeeping are `pcbcraft calc` and `pcbcraft classes`. See
+supplies sized for their current, fast digital lines, analog lines, plain signals. The parts are sorted too, into
+component classes (analog, fast, radio, mixed), so that the placer can keep analog and radio parts away from the
+fast ones. The sorting is a judgement from the schematic, made by you or by an AI working with you; the arithmetic and the bookkeeping are `pcbcraft calc` and `pcbcraft classes`. See
 [netclasses.md](netclasses.md), and [the skill](../skill/netclasses/SKILL.md) for the method. Set the layer build-up
 and the planes first: every width for an impedance follows from them.
 
