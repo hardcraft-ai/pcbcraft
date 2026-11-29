@@ -87,7 +87,7 @@ classes, a figure below what the maker makes, and nets that end on pads narrower
 
 After routing, `pcbcraft tune board.kicad_pcb` (in the app: *Match lengths*) makes the shorter nets of every match
 as long as the longest. It folds part of a straight run into a meander: bumps to one side with cut corners, their
-legs three track widths apart, standing out a millimetre at most (`--amplitude`, `--spacing`). A bump is laid only
+legs three track widths apart, standing out a millimetre at most (`--amplitude`, `--spacing`). Bumps go to one side of a run where that is enough, and to both, turn and turn about, where one side has too little room. A bump is laid only
 where all of it keeps the clearance to everything else. Where there is no room the net stays short and the command
 says by how much: move the parts apart, allow a higher bump, or decide the difference does not matter.
 

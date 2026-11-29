@@ -158,8 +158,8 @@ impl Around<'_> {
 }
 
 /// Make `net` longer by `want` mm with bumps on its straight runs. Returns what was added and
-/// the number of bumps.
-fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams) -> (f64, usize) {
+/// the number of bumps. `both`: a run that one side cannot fold enough may be folded to both.
+fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool) -> (f64, usize) {
     let mut gained = 0.0;
     let mut bumps = 0;
     // Longest runs first: a meander wants room, and one long one looks better than many short.
@@ -191,12 +191,17 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams) -> (f64, u
         let most = added(p.amplitude.max(2.0 * c + 0.05), c);
         let even = (left / ((left / most).ceil().clamp(1.0, room as f64))).min(most);
         let along = (t.b - t.a) * (1.0 / run);
-        let mut best: (f64, usize, Vec<Pt>) = (0.0, 0, Vec::new());
-        for side in [1.0, -1.0] {
-            let out = Pt::new(-along.y, along.x) * side;
+        let normal = Pt::new(-along.y, along.x);
+        // Three ways to fold the run: all bumps to one side, to the other, or to whichever side
+        // has room, turn and turn about. One side looks tidier and is taken when it gives as
+        // much.
+        let fold = |sides: &[f64]| -> (f64, usize, Vec<Pt>) {
             let mut pts = vec![t.a];
             let (mut s, mut placed, mut got) = (margin, 0, 0.0);
             let mut behind = false;
+            // Where the last bump on each side began, and the side of the last one laid.
+            let mut began = [f64::NEG_INFINITY; 2];
+            let mut last = usize::MAX;
             while left - got > 0.05 && s + w + 2.0 * c + margin <= run + 1e-9 {
                 // What this bump should add: its even share, or after a bump that had to
                 // stay low as much as is allowed.
@@ -213,14 +218,34 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams) -> (f64, u
                         tries.push((2.0 * small, small));
                     }
                 }
-                let fits = tries.iter().find(|(a, c)| bump(t.a + along * s, along, out, w, *c, *a).windows(2).all(|q| around.clear(q[0], q[1], t.width, t.layer, net, ti, &board.tracks, &laid)));
+                // The other side than the last bump first: its legs do not stand beside that
+                // one's, so it may begin where that one ended.
+                let mut order: Vec<usize> = (0..sides.len()).filter(|&k| s + 1e-9 >= began[k] + period).collect();
+                if order.is_empty() {
+                    // Too near the last bump on the same side: on to where the next may begin.
+                    s = (0..sides.len()).map(|k| began[k] + period).fold(f64::INFINITY, f64::min);
+                    continue;
+                }
+                order.sort_by_key(|&k| k == last);
+                let mut fits = None;
+                'sides: for k in order {
+                    for &(a, c) in &tries {
+                        let b = bump(t.a + along * s, along, normal * sides[k], w, c, a);
+                        if b.windows(2).all(|q| around.clear(q[0], q[1], t.width, t.layer, net, ti, &board.tracks, &laid)) {
+                            fits = Some((k, a, c, b));
+                            break 'sides;
+                        }
+                    }
+                }
                 match fits {
-                    Some(&(a, c)) => {
-                        pts.extend(bump(t.a + along * s, along, out, w, c, a));
+                    Some((k, a, c, b)) => {
+                        pts.extend(b);
                         got += added(a, c);
                         behind |= added(a, c) < aim - 1e-6;
                         placed += 1;
-                        s += period;
+                        began[k] = s;
+                        last = k;
+                        s += w + 2.0 * c;
                     }
                     None => {
                         behind = true;
@@ -229,8 +254,16 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams) -> (f64, u
                 }
             }
             pts.push(t.b);
-            if got > best.0 {
-                best = (got, placed, pts);
+            (got, placed, pts)
+        };
+        let mut best = fold(&[1.0]);
+        for sides in [&[-1.0][..], &[1.0, -1.0][..]] {
+            if best.0 >= left - 0.05 || (sides.len() == 2 && !both) {
+                break;
+            }
+            let other = fold(sides);
+            if other.0 > best.0 + 1e-9 {
+                best = other;
             }
         }
         if best.1 > 0 {
@@ -268,19 +301,36 @@ pub fn tune(board: &mut Board, matches: &[Match], stack: Option<&Stackup>, p: &T
                 if longest - len <= 1e-9 {
                     continue;
                 }
-                // More than once: what one pass could not place whole, the next adds on other
-                // runs, or on the pieces between the bumps.
-                for _ in 0..3 {
-                    let short = longest - length(board, i, stack);
-                    if short <= (m.within / 4.0).max(0.05) {
-                        break;
+                // Two ways, and the one that comes nearer is kept: bumps to one side of each
+                // run only, which looks tidier, or to both where one side has too little room.
+                let mut tried: Vec<(f64, usize, Board)> = Vec::new();
+                for both in [false, true] {
+                    let mut trial = board.clone();
+                    let mut laid = 0;
+                    // More than once: what one pass could not place whole, the next adds on
+                    // other runs.
+                    for _ in 0..3 {
+                        let short = longest - length(&trial, i, stack);
+                        if short <= (m.within / 4.0).max(0.05) {
+                            break;
+                        }
+                        let (gained, n) = lengthen(&mut trial, i, short, p, both);
+                        laid += n;
+                        if gained <= 0.0 {
+                            break;
+                        }
                     }
-                    let (gained, n) = lengthen(board, i, short, p);
-                    bumps += n;
-                    if gained <= 0.0 {
+                    let short = (longest - length(&trial, i, stack)).max(0.0);
+                    let done = short <= (m.within / 4.0).max(0.05);
+                    tried.push((short, laid, trial));
+                    if done {
                         break;
                     }
                 }
+                tried.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let (_, laid, best) = tried.swap_remove(0);
+                bumps += laid;
+                *board = best;
             }
         }
         let after: Vec<f64> = nets.iter().map(|&i| length(board, i, stack)).collect();
