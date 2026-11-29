@@ -29,6 +29,55 @@ struct Session {
     dirty: bool,
     /// Parts found by the last part search, waiting to be written to the board.
     parts: Vec<pcbcraft::parts::Line>,
+    /// The way back: the board as it was before each of the last changes.
+    history: History,
+}
+
+/// One state of the board on the way back or forth: the board as text, and what made it.
+#[derive(Clone, Default)]
+struct Step {
+    label: String,
+    text: String,
+}
+
+/// Undo and redo. `now` is the board as it stands; every change pushes the state before it.
+#[derive(Default)]
+struct History {
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    now: Step,
+    at: Option<Instant>,
+}
+
+/// How many steps back are kept.
+const UNDO_STEPS: usize = 40;
+
+/// Note that the board has changed: what it was becomes a step to go back to. Hand edits that
+/// follow each other within a moment (several parts dragged together) are one step.
+fn advance(s: &mut Session, label: &str) {
+    let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline });
+    if text == s.history.now.text {
+        return;
+    }
+    let h = &mut s.history;
+    let same_move = label == "edit" && h.now.label == "edit" && h.at.is_some_and(|t| t.elapsed().as_millis() < 600);
+    h.at = Some(Instant::now());
+    if same_move {
+        h.now.text = text;
+        return;
+    }
+    let before = std::mem::replace(&mut h.now, Step { label: label.to_string(), text });
+    h.undo.push(before);
+    if h.undo.len() > UNDO_STEPS {
+        h.undo.remove(0);
+    }
+    h.redo.clear();
+}
+
+/// Put another board into the session, keeping the way back.
+fn swap(s: &mut Session, mut new: Session) {
+    new.history = std::mem::take(&mut s.history);
+    *s = new;
 }
 
 #[derive(Default)]
@@ -40,7 +89,8 @@ struct App {
 
 fn load(path: PathBuf) -> Result<Session, String> {
     let (board, doc) = kicad::load(&path)?;
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new() })
+    let now = Step { label: "opened".into(), text: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()) };
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, parts: Vec::new(), history: History { now, ..History::default() } })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -50,7 +100,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
     if let Some(j) = std::fs::read_to_string(path.with_extension("kicad_pro")).ok().and_then(|t| Json::parse(&t).ok()) {
         kicad::rules_from_project(&j, &mut board);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new() })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, parts: Vec::new(), history: History::default() })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -59,7 +109,8 @@ fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
     project.keep_before_change()?;
     kicad::save(&s.board, &s.doc, &s.path, &kicad::SaveOptions { outline: s.outline.take() })?;
     let router = s.router.take();
-    *s = load(s.path.clone())?;
+    let new = load(s.path.clone())?;
+    swap(s, new);
     s.router = router;
     let rep = drc::check(&s.board);
     project.save_point(stage, note, Json::Null, project::characterize(&s.board, &rep))?;
@@ -101,6 +152,8 @@ fn view(s: &Session) -> Json {
         j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
     }
     j.set("dirty", s.dirty.into());
+    j.set("undo", s.history.undo.len().into());
+    j.set("redo", s.history.redo.len().into());
     j
 }
 
@@ -116,9 +169,11 @@ fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&s
     let router = s.router.take();
     let parts = std::mem::take(&mut s.parts);
     // Through the text, as a file would go: model and document agree again.
-    *s = from_text(s.path.clone(), &text)?;
+    let new = from_text(s.path.clone(), &text)?;
+    swap(s, new);
     s.router = router;
     s.parts = parts;
+    advance(s, stage);
     let rep = drc::check(&s.board);
     let mut m = project::characterize(&s.board, &rep);
     for (k, v) in extra {
@@ -146,6 +201,8 @@ fn startup_script() -> String {
         ("view", val("--view").unwrap_or_default().into()),
         ("move", val("--move").unwrap_or_default().into()),
         ("drag", val("--drag").unwrap_or_default().into()),
+        ("hide", val("--hide").unwrap_or_default().into()),
+        ("undo", val("--undo").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
     .write()
@@ -596,7 +653,8 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
                 let _ = std::fs::remove_file(f.with_extension("kicad_prl"));
             }
             if turned? > 0 {
-                *s = from_text(s.path.clone(), &text.map_err(|e| e.to_string())?)?;
+                let new = from_text(s.path.clone(), &text.map_err(|e| e.to_string())?)?;
+                swap(s, new);
             }
         }
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
@@ -754,8 +812,46 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
             s.router = None;
         }
         s.dirty = true;
+        advance(s, "edit");
         Ok(())
     })
+}
+
+/// Go a step back, or forth again. The board on the screen changes; the file does not.
+fn step(state: &State<App>, back: bool) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(state, |s| {
+        let h = &mut s.history;
+        let Some(to) = (if back { h.undo.pop() } else { h.redo.pop() }) else {
+            return Err(if back { "nothing to undo" } else { "nothing to redo" }.into());
+        };
+        // What is undone is the change that made the present state; what is redone, the one
+        // that made the state we go to.
+        let what = if back { h.now.label.clone() } else { to.label.clone() };
+        let from = std::mem::replace(&mut h.now, to.clone());
+        if back {
+            h.redo.push(from);
+        } else {
+            h.undo.push(from);
+        }
+        let new = from_text(s.path.clone(), &to.text)?;
+        swap(s, new);
+        let mut v = view(s);
+        v.set("stepped", what.as_str().into());
+        Ok(v.write())
+    })
+}
+
+#[tauri::command]
+fn undo(state: State<App>) -> Result<String, String> {
+    step(&state, true)
+}
+
+#[tauri::command]
+fn redo(state: State<App>) -> Result<String, String> {
+    step(&state, false)
 }
 
 /// A part moved by hand on a routed board: it takes its tracks along. The tracks that went to it
@@ -809,7 +905,9 @@ fn restore_point(id: usize, state: State<App>) -> Result<String, String> {
     with(&state, |s| {
         // Into the session, not onto the file: the person saves when it is the one they want.
         let text = Project::of(&s.path).point_text(id)?;
-        *s = from_text(s.path.clone(), &text)?;
+        let new = from_text(s.path.clone(), &text)?;
+        swap(s, new);
+        advance(s, &format!("restore point #{id}"));
         Ok(view(s).write())
     })
 }
@@ -862,6 +960,8 @@ pub fn run() {
             run_optimize,
             stop_run,
             edit_part,
+            undo,
+            redo,
             move_part,
             save_edits,
             restore_point,

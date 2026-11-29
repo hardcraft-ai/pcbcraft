@@ -116,7 +116,11 @@ function sound(kind) {
       osc.start(t + start);
       osc.stop(t + start + length + 0.02);
     };
-    if (kind === 'click') note(1800, 900, 0, 0.035, 0.12, 'square');
+    if (typeof kind === 'object') {
+      // A track laid: a tiny tick, lower for a long track, a moment after the one before it.
+      const freq = Math.max(900, Math.min(3400, 3400 - kind.mm * 45));
+      note(freq, freq * 0.8, kind.after, 0.012, 0.035, 'triangle');
+    } else if (kind === 'click') note(1800, 900, 0, 0.035, 0.12, 'square');
     else if (kind === 'tick') note(2600, 2600, 0, 0.014, 0.05);
     else if (kind === 'bling') {
       note(1175, 1175, 0, 0.22, 0.14);
@@ -147,6 +151,8 @@ function setBusy(b) {
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
   $('save').disabled = b || !board?.dirty;
+  $('undo').disabled = b || !board?.undo;
+  $('redo').disabled = b || !board?.redo;
   $('lock').disabled = b || view.selected < 0;
   $('b_layers_set').disabled = b || !has || backend.demo;
   $('b_planes_set').disabled = b || !has || backend.demo || (board?.layers.length ?? 0) < 4;
@@ -360,9 +366,16 @@ function liveDraw() {
 }
 backend.listen('live', (changes) => {
   if (!live || !busy) return;
+  let ticks = 0;
   for (const [net, t, v] of changes) {
     if (t.length || v.length) live.set(net, [t, v]);
     else live.delete(net);
+    // Every net laid ticks, a few to a picture at most: the rhythm of the board coming about.
+    if (t.length && ticks < 6) {
+      const mm = t.reduce((sum, q) => sum + Math.hypot(q[2] - q[0], q[3] - q[1]), 0);
+      sound({ mm, after: ticks * 0.005 });
+      ticks++;
+    }
   }
   // One picture per screen refresh, however fast the nets come.
   if (!liveDue) {
@@ -737,10 +750,16 @@ document.querySelectorAll('[data-mode]').forEach((b) =>
     $('panels').style.display = is2d ? 'grid' : 'none';
     $('view').style.visibility = is2d ? 'hidden' : 'visible';
     if (is2d) flat.layout();
-    else view.set('mode', b.dataset.mode);
+    else {
+      view.set('mode', b.dataset.mode);
+      hidden = view.showParts ? 0 : 1;
+    }
   }),
 );
-$('t_parts').addEventListener('click', (e) => view.set('showParts', e.target.classList.toggle('on')));
+$('t_parts').addEventListener('click', (e) => {
+  view.set('showParts', e.target.classList.toggle('on'));
+  hidden = view.showParts ? 0 : 1;
+});
 $('t_labels').addEventListener('click', (e) => {
   const on = e.target.classList.toggle('on');
   view.set('showLabels', on);
@@ -752,11 +771,54 @@ $('t_flip').addEventListener('click', () => view.flip());
 $('t_fit').addEventListener('click', () => view.frame());
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
 
+// One change back, or forth again. Only the board on the screen changes.
+async function stepBack(back) {
+  if (!board || busy || backend.demo) return;
+  try {
+    const r = JSON.parse(await backend.call(back ? 'undo' : 'redo'));
+    show(r, true);
+    setBusy(false);
+    sound('click');
+    status(`${back ? 'Undone' : 'Done again'}: <b>${r.stepped}</b>. ${r.undo} step(s) back and ${r.redo} forward from here.`);
+  } catch (e) {
+    $('status').innerHTML = String(e);
+  }
+}
+$('undo').addEventListener('click', () => stepBack(true));
+$('redo').addEventListener('click', () => stepBack(false));
+
+// H: all of it, then the bare board, then the copper alone, and round again.
+let hidden = 0;
+let modeBefore = 'real';
+function hideCycle() {
+  if ($('panels').style.display === 'grid') return;
+  hidden = (hidden + 1) % 3;
+  if (hidden === 1) {
+    view.set('showParts', false);
+    status('Parts hidden: the bare board. <b>H</b> again for the copper alone.');
+  } else if (hidden === 2) {
+    modeBefore = view.mode;
+    view.set('mode', 'copper');
+    status('The copper alone, layer above layer. <b>H</b> again brings everything back.');
+  } else {
+    view.set('mode', modeBefore);
+    view.set('showParts', true);
+    status('Everything back.');
+  }
+  $('t_parts').classList.toggle('on', hidden === 0);
+}
+
 window.addEventListener('keydown', (e) => {
   // Keys belong to a field only while something is typed there: a tick box that was clicked
   // last does not take the R away.
   const typing = e.target.matches?.('input:not([type=checkbox]):not([type=range]), select, textarea');
+  if (!typing && (e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+    e.preventDefault();
+    stepBack(!(e.shiftKey || e.key === 'y'));
+    return;
+  }
   if (typing || busy || !board || e.metaKey || e.ctrlKey) return;
+  if (e.key === 'h' || e.key === 'H') hideCycle();
   if (e.key === 'r' || e.key === 'R') {
     // In the placement panel a part in hand turns there; otherwise what is picked turns.
     if (!flat.turnDragged()) view.rotateSelected();
@@ -832,6 +894,11 @@ async function script(s) {
       flat.draw(0);
     }
   }
+  if (s.hide) {
+    // --hide N: the H key pressed N times.
+    for (let i = 0; i < +s.hide; i++) hideCycle();
+    await shot('hide');
+  }
   if (s.move) {
     // --move REF:DX,DY: a part moved by hand, for trying the move without a hand.
     const [ref, by] = s.move.split(':');
@@ -844,6 +911,12 @@ async function script(s) {
       await sleep(400);
       await shot('move');
     }
+  }
+  if (s.undo) {
+    // --undo N: Ctrl-Z pressed N times.
+    for (let i = 0; i < +s.undo; i++) await stepBack(true);
+    await sleep(300);
+    await shot('undo');
   }
   if (s.quit) backend.call('quit');
 }
