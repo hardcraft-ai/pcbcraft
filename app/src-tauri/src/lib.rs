@@ -1475,7 +1475,8 @@ fn outside_answer(answer: String, lock: bool, name: String, scope: String, said:
             "habit" => {
                 let scope = habits::Scope::parse(&scope).ok_or("the habit holds for the board, the project or all projects")?;
                 habits::add(&s.path, &name, scope, &said, c.to_json())?;
-                changes::take(&s.path, &c, lock, "")?;
+                let pt = changes::take(&s.path, &c, lock, "")?;
+                habits::set_point(&s.path, &name, pt.id)?;
             }
             other => return Err(format!("no such answer: {other}")),
         }
@@ -1526,6 +1527,34 @@ fn habit_work(name: String, app: AppHandle, state: State<App>) -> Result<(), Str
     Ok(())
 }
 
+/// A finishing pass with a habit: the person's assistant puts right, one by one, the spots of the
+/// board that look like the one the habit was learned from. It writes the board file, so a board
+/// with changes not yet saved is not handed over.
+#[tauri::command]
+fn habit_finish(name: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| if s.dirty { Err("save the board first: the finishing pass works on the file".to_string()) } else { Ok(()) })?;
+    let path = path_of(&state.session)?;
+    let session = state.session.clone();
+    std::thread::spawn(move || {
+        let r = habits::finish(&path, &name, 20, &mut |line| {
+            let _ = app.emit("assistant", Json::obj(vec![("name", name.as_str().into()), ("line", line.into())]).write());
+        });
+        let j = match session.lock() {
+            Ok(mut g) => g.as_mut().and_then(|s| reread(s).ok()).and_then(|t| Json::parse(&t).ok()).unwrap_or(Json::obj(vec![])),
+            Err(_) => Json::obj(vec![]),
+        };
+        let done = match r {
+            Ok(n) => Json::obj(vec![("name", name.as_str().into()), ("finished", n.into())]),
+            Err(e) => Json::obj(vec![("name", name.as_str().into()), ("error", e.into())]),
+        };
+        let _ = app.emit("assistant_done", Json::obj(vec![("habit", done), ("view", j)]).write());
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1540,6 +1569,7 @@ pub fn run() {
             habit_switch,
             habit_drop,
             habit_work,
+            habit_finish,
             save_png,
             quit,
             workspace_list,

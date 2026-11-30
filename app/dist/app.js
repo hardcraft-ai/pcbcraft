@@ -767,13 +767,14 @@ function habits(data) {
   $('habits').innerHTML = list
     .map((h, i) => {
       const what = working.has(h.name)
-        ? 'the assistant is working it out …'
+        ? h.finish ? 'the assistant is putting such spots right …' : 'the assistant is working it out …'
         : h.open
           ? 'not worked out yet: it does nothing'
           : `${esc(h.does)}${Object.entries(h.options).filter(([, o]) => o.length).map(([s, o]) => ` <code>${esc(s)} ${esc(o.join(' '))}</code>`).join('')}${h.needs ? `<div class="needs">needs: ${esc(h.needs)}</div>` : ''}`;
       const tip = [h.said ? `You said: ${h.said}` : '', `Learned on ${h.board}, ${h.made}:`, ...h.changes.slice(0, 12), h.why ? `Why: ${h.why}` : ''].filter(Boolean).join('\n');
       const work = data.assistant && !working.has(h.name) ? `<button data-work="${i}" title="Hand it to your assistant to be worked out${h.open ? '' : ' anew'}">${h.open ? 'Work out' : '↻'}</button>` : '';
-      return `<div class="habit${h.on ? '' : ' off'}" title="${esc(tip)}"><div class="top"><input type="checkbox" data-on="${i}" ${h.on ? 'checked' : ''}><b>${esc(h.name)}</b><i>${scope[h.scope] || h.scope}</i>${work}<button data-drop="${i}" title="Drop this habit for good">×</button></div><div class="what">${what}</div></div>`;
+      const finish = data.assistant && h.finish && h.on && !working.has(h.name) ? `<button data-finish="${i}" title="Finishing pass: your assistant finds the spots that look like the one you put right, and puts them right the same way, one by one">Finish</button>` : '';
+      return `<div class="habit${h.on ? '' : ' off'}" title="${esc(tip)}"><div class="top"><input type="checkbox" data-on="${i}" ${h.on ? 'checked' : ''}><b>${esc(h.name)}</b><i>${scope[h.scope] || h.scope}</i>${finish}${work}<button data-drop="${i}" title="Drop this habit for good">×</button></div><div class="what">${what}</div></div>`;
     })
     .join('');
   const call = async (cmd, args, said) => {
@@ -798,13 +799,14 @@ function habits(data) {
     }),
   );
   $('habits').querySelectorAll('[data-work]').forEach((b) => b.addEventListener('click', () => workHabit(list[+b.dataset.work].name)));
+  $('habits').querySelectorAll('[data-finish]').forEach((b) => b.addEventListener('click', () => workHabit(list[+b.dataset.finish].name, 'habit_finish')));
 }
-async function workHabit(name) {
+async function workHabit(name, cmd = 'habit_work') {
   if (working.has(name)) return;
   working.add(name);
   if (board) habits(board);
   try {
-    await backend.call('habit_work', { name });
+    await backend.call(cmd, { name });
   } catch (e) {
     working.delete(name);
     if (board) habits(board);
@@ -823,6 +825,9 @@ backend.listen('assistant_done', (ev) => {
   if (ev.habit.error) {
     status(esc(ev.habit.error), true);
     sound('blong');
+  } else if (ev.habit.finished !== undefined) {
+    status(`Finishing pass with <b>${esc(ev.habit.name)}</b>: ${ev.habit.finished ? `${ev.habit.finished} spot(s) put right, each a restore point of its own` : 'nothing was changed'}.`);
+    sound('bling');
   } else {
     status(`The habit <b>${esc(ev.habit.name)}</b> is worked out: ${esc(ev.habit.does || ev.habit.options || '')}${ev.habit.needs ? ` It needs: ${esc(ev.habit.needs)}` : ''}`);
     sound('bling');
