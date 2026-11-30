@@ -85,6 +85,13 @@ of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board
 and on the footprints from then on.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
 
+## A box for the board
+
+A printed enclosure is a job of its own with its own skill: `skill/enclosure/SKILL.md`. `pcbcraft enclosure` tells
+what the board asks of a box and checks the box you draw; the drawing is done in a solid modeller. Before placing,
+ask whether the board goes into a box: connectors and mounting holes then have places the box decides, and the user
+locks them first.
+
 ## Names on the silkscreen
 
 `pcbcraft silk board.kicad_pcb --place` after routing. It prints how many names stand beside their part, how many

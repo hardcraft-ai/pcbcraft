@@ -33,6 +33,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
 | 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
 | 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
+| 12. A box | you or your AI, `pcbcraft enclosure` | A printed box around the board, drawn in a solid modeller from what the board asks of it, and checked against the board. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
 else is taken in first (`pcbcraft adopt`): a copy, sorted and committed with a record of where every file came from,
@@ -153,6 +154,15 @@ ask for it. The method is a
 skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is
 [docs/netclasses.md](docs/netclasses.md).
 
+**A box** for the board is drawn outside the program too, in a solid modeller driven by a script, by you or by
+your AI. `pcbcraft enclosure` lists what the board asks of a box, in one frame of coordinates with z up: the outline,
+the mounting holes, how high the parts stand (from their 3D models), and the connectors, lights, buttons and
+displays one by one, with the edge each looks out of. Given the drawn box as STL files it checks it against the
+board: closed solids, nothing where the board and its parts are, the room left around them, which connectors can be
+reached from outside, the thinnest wall, and what a way of printing (your own printer, or JLC3DP's resin and nylon)
+would refuse. The method, with a worked example for build123d, is the skill
+[skill/enclosure](skill/enclosure/SKILL.md).
+
 **Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
 above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little
 way off with a line to its part, or a crowd of parts gets a framed table beside it with the names laid out as the
@@ -189,7 +199,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skills: driving the command, sorting nets into classes | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 

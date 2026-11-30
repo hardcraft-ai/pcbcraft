@@ -217,6 +217,26 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
                                            bill of materials, placement list (default DIR: fab)
+  pcbcraft enclosure BOARD [--all] [--json]
+                                           what the board asks of a box around it, for whoever designs
+                                           one: the outline, the thickness, the mounting holes, how
+                                           high the parts stand (from their 3D models; a guess is
+                                           marked ~), and the parts a box has to know one by one:
+                                           those at the edge and those for the hand, the eye and the
+                                           ear. All in one frame: x to the right, y away from you, z
+                                           up, the near left corner of the board at its bottom face
+                                           as 0,0,0. The box itself is drawn outside this program:
+                                           see skill/enclosure
+  pcbcraft enclosure BOARD PART.stl... [--process NAME] [--json]
+                                           check a box drawn in that frame, each printed part its own
+                                           file, standing where it does when the box is closed: is
+                                           each a closed solid in one piece, do the board and its
+                                           parts go in, how much room is left over, under and beside
+                                           them, which connectors, lights and buttons can be reached
+                                           from outside, and where is the material thinnest.
+                                           --process holds the parts against what a way of printing
+                                           takes: fdm (a printer of your own), jlc3dp-sla, jlc3dp-mjf,
+                                           jlc3dp-sls, jlc3dp-fdm
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
                                            a made-up board for trying things out
 
@@ -312,6 +332,7 @@ fn main() -> ExitCode {
         "branch" => branch_cmd(&argv[1..]),
         "new" | "import" => new_cmd(&argv[1..]),
         "fab" => fab_cmd(&argv[1..]),
+        "enclosure" => enclosure_cmd(&argv[1..]),
         "fill" => fill_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
@@ -1641,6 +1662,159 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
     print_info(&b);
     print_maker(&b, &a)?;
     Ok(rep.missing.is_empty() && rep.unassigned.is_empty())
+}
+
+/// What the board asks of a box, or a drawn box held against the board.
+fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::enclosure as enc;
+    let a = Args::parse(argv, &["all", "json"])?;
+    let path = a.board()?;
+    let (b, doc) = kicad::load(&path)?;
+    let f = enc::facts(&b, enc::board_thickness(&doc), path.parent().unwrap_or(Path::new(".")));
+    let at = |p: [f64; 3]| format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2]);
+    let guessed = |name: &str| f.parts.iter().any(|p| p.refdes == name && p.from == enc::HeightFrom::Guess);
+
+    if a.pos.len() > 1 {
+        let process = match a.get("process") {
+            None => None,
+            Some(name) => {
+                let all = enc::processes();
+                let names = all.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ");
+                Some(all.into_iter().find(|p| p.name == name).ok_or_else(|| format!("--process: '{name}' is none of {names}"))?)
+            }
+        };
+        let meshes = a.pos[1..].iter().map(|file| enc::read_stl(Path::new(file))).collect::<Result<Vec<_>, _>>()?;
+        let c = enc::check(&f, &meshes);
+        let mut ok = !c.clashes.iter().any(|k| k.certain);
+        let mut solids = Vec::new();
+        for enc::Printed { name, solid: s, thinnest: thin } in &c.solids {
+            let whole = s.open_edges == 0 && s.shells.len() == 1 && s.volume() > 0.0;
+            let wont = process.as_ref().map(|p| enc::against(p, s, thin.map(|t| t.0))).unwrap_or_default();
+            ok &= whole && wont.is_empty();
+            let size = s.size();
+            if a.has("json") {
+                solids.push(Json::obj(vec![
+                    ("file", name.as_str().into()),
+                    ("closed", (s.open_edges == 0).into()),
+                    ("open_edges", s.open_edges.into()),
+                    ("pieces", s.shells.len().into()),
+                    ("volume_cm3", ((s.volume() / 10.0).round() / 100.0).into()),
+                    ("size", Json::Arr(size.iter().map(|v| ((v * 100.0).round() / 100.0).into()).collect())),
+                    ("triangles", s.triangles.into()),
+                    ("thinnest", thin.map(|t| Json::obj(vec![("mm", ((t.0 * 100.0).round() / 100.0).into()), ("at", Json::Arr(t.1.iter().map(|v| ((v * 10.0).round() / 10.0).into()).collect()))])).unwrap_or(Json::Null)),
+                    ("process", Json::Arr(wont.iter().map(|w| w.as_str().into()).collect())),
+                ]));
+                continue;
+            }
+            println!("{name}");
+            println!("  solid    {}, {:.1} cm3, {:.1} x {:.1} x {:.1} mm, {} triangles", if whole { "closed, in one piece" } else { "NOT A SOLID TO PRINT" }, s.volume() / 1000.0, size[0], size[1], size[2], s.triangles);
+            if s.open_edges > 0 {
+                println!("  open     {} edges where the surface does not close", s.open_edges);
+            }
+            if s.shells.len() > 1 {
+                println!("  pieces   {} separate pieces in one file ({}): a file is one part", s.shells.len(), s.shells.iter().take(6).map(|v| format!("{:.2} cm3", v / 1000.0)).collect::<Vec<_>>().join(", "));
+            }
+            if s.volume() <= 0.0 {
+                println!("  inside out: the triangles face inwards");
+            }
+            if let Some((t, p)) = thin {
+                println!("  thinnest {t:.2} mm at {} (from the middle of a face straight through, over a sample of the faces)", at(*p));
+            }
+            for w in &wont {
+                println!("  process  {w}");
+            }
+        }
+        let way = |w: &enc::Way| match w.wall {
+            None => "open".to_string(),
+            Some((first, thick)) => format!("behind {thick:.1} mm of material that begins {first:.1} mm from it"),
+        };
+        if a.has("json") {
+            let room = |r: &Option<(f64, String)>| r.as_ref().map(|r| Json::obj(vec![("mm", ((r.0 * 100.0).round() / 100.0).into()), ("at", r.1.as_str().into())])).unwrap_or(Json::Null);
+            let j = Json::obj(vec![
+                ("ok", ok.into()),
+                ("solids", Json::Arr(solids)),
+                ("clashes", Json::Arr(c.clashes.iter().map(|k| Json::obj(vec![("what", k.what.as_str().into()), ("file", k.mesh.as_str().into()), ("at", Json::Arr(k.at.iter().map(|v| ((v * 10.0).round() / 10.0).into()).collect())), ("certain", k.certain.into())])).collect())),
+                ("room", Json::obj(vec![("over", room(&c.over)), ("under", room(&c.under)), ("beside", c.beside.map(|v| ((v * 100.0).round() / 100.0).into()).unwrap_or(Json::Null))])),
+                ("ways", Json::Arr(c.ways.iter().map(|w| Json::obj(vec![("ref", w.refdes.as_str().into()), ("kind", w.kind.into()), ("towards", w.towards.into()), ("open", w.wall.is_none().into()), ("material", w.wall.map(|v| ((v.1 * 100.0).round() / 100.0).into()).unwrap_or(Json::Null)), ("begins", w.wall.map(|v| ((v.0 * 100.0).round() / 100.0).into()).unwrap_or(Json::Null))])).collect())),
+            ]);
+            println!("{}", j.pretty());
+            return Ok(ok);
+        }
+        if c.clashes.is_empty() {
+            println!("fit        the board and its parts go in: nothing of the box is where they are");
+        }
+        for k in c.clashes.iter().filter(|k| k.certain) {
+            println!("CLASH      {} is where {} is, at {}", k.mesh, k.what, at(k.at));
+        }
+        for k in c.clashes.iter().filter(|k| !k.certain) {
+            println!("near       {} is inside the courtyard of {}, at {}: the part has no 3D model, so its body is{}", k.mesh, k.what, at(k.at), if guessed(&k.what) { " not known, nor its height" } else { " not known" });
+        }
+        let room = |r: &Option<(f64, String)>| r.as_ref().map(|r| format!("{:.1} mm ({})", r.0, r.1)).unwrap_or_else(|| "open".into());
+        println!("room       over the front {}, under the back {}, beside the board {}", room(&c.over), room(&c.under), c.beside.map(|v| format!("{v:.1} mm")).unwrap_or_else(|| "open".into()));
+        for w in &c.ways {
+            println!("way        {:<6} {:<9} {:<5} {}", w.refdes, w.kind, w.towards, way(w));
+        }
+        return Ok(ok);
+    }
+
+    if a.has("json") {
+        let mut j = f.to_json();
+        j.set("name", path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default().into());
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    let shape = match (f.closed, f.corner_radius) {
+        (false, _) => "no closed outline is drawn: the box around what is on the board".to_string(),
+        (true, Some(0.0)) => "a rectangle".to_string(),
+        (true, Some(r)) => format!("a rectangle with corners rounded {r:.2} mm"),
+        (true, None) => format!("an outline of {} points (--json has them)", f.outline.len()),
+    };
+    println!("board      {:.2} x {:.2} mm, {:.2} mm thick, {shape}", f.size.0, f.size.1, f.thickness);
+    if !f.cutouts.is_empty() {
+        println!("           {} cut-outs inside the outline (--json has them)", f.cutouts.len());
+    }
+    println!("frame      x to the right, y away from you, z up, in mm. 0,0,0 is the near left corner of the");
+    println!("           board at its bottom face (KiCad {:.3}, {:.3}); the front side is up, from z = {:.2}", f.origin.x, f.origin.y, f.thickness);
+    let mounting: Vec<&enc::Hole> = f.holes.iter().filter(|h| h.mounting).collect();
+    if mounting.is_empty() {
+        println!("holes      none for mounting");
+    }
+    for (i, h) in mounting.iter().enumerate() {
+        println!("{:<10} {:<5} {:.2} mm{} at {:.2}, {:.2}", if i == 0 { "holes" } else { "" }, h.refdes, h.drill, if h.plated { " plated" } else { "" }, h.at.x, h.at.y);
+    }
+    let mark = |p: &enc::PartFact| if p.from == enc::HeightFrom::Guess { " ~" } else { "" };
+    let tall = |back: bool| f.tallest(back).map(|p| format!("{:.2} mm ({}{})", p.height, p.refdes, mark(p))).unwrap_or_else(|| "nothing".into());
+    println!("tallest    on the front {}, on the back {}", tall(false), tall(true));
+    if f.pins_through {
+        println!("           pins of parts on the front come through the board: they stand out of the back");
+    }
+    let count = |from: enc::HeightFrom| f.parts.iter().filter(|p| p.from == from && p.height > 0.0).count();
+    println!("heights    {} from 3D models, {} from a Height field, {} guessed from the kind of part (~)", count(enc::HeightFrom::Model), count(enc::HeightFrom::Field), count(enc::HeightFrom::Guess));
+    let shown: Vec<&enc::PartFact> = f.parts.iter().filter(|p| a.has("all") || f.notable(p)).collect();
+    println!("{}", if a.has("all") { "parts" } else { "parts a box has to know one by one (--all for every part)" });
+    println!("  {:<7}{:<10}{:<6}{:<6}{:>6}  {:<15}{:<15}{:<13}", "ref", "kind", "side", "faces", "edge", "x", "y", "z");
+    for p in shown {
+        let mut b = pcbcraft::geom::Aabb::empty();
+        for c in p.corners {
+            b.add(c);
+        }
+        let near = p.reach > -enc::NEAR;
+        println!(
+            "  {:<7}{:<10}{:<6}{:<6}{:>6}  {:<15}{:<15}{:<13}{}  {}",
+            p.refdes,
+            p.kind,
+            if p.back { "back" } else { "front" },
+            if near && !p.upright { p.faces() } else if p.upright { "up" } else { "" },
+            if near { format!("{:+.1}", p.reach) } else { String::new() },
+            format!("{:.1}..{:.1}", b.lo.x, b.hi.x),
+            format!("{:.1}..{:.1}", b.lo.y, b.hi.y),
+            format!("{:.1}..{:.1}", p.z.0 + 0.0, p.z.1 + 0.0),
+            mark(p),
+            if p.value.is_empty() { p.footprint.rsplit(':').next().unwrap_or("") } else { p.value.as_str() },
+        );
+    }
+    println!("edge: how far the part's body hangs over the board's edge (+) or stays inside it (-), for parts within {:.0} mm of it", enc::NEAR);
+    Ok(true)
 }
 
 fn fill_cmd(argv: &[String]) -> Result<bool, String> {
