@@ -68,6 +68,9 @@ fn the_scene_names_the_classes() {
     assert_eq!(seen.get("classes").unwrap().as_arr()[0].get("name").and_then(|n| n.as_str()), Some("Analog"));
     let kinds = |i: usize| -> Vec<String> { seen.get("parts").unwrap().as_arr()[i].get("classes").unwrap().as_arr().iter().filter_map(|c| c.as_str().map(String::from)).collect() };
     assert_eq!((kinds(2), kinds(3)), (vec!["Analog".to_string(), "Fast".to_string()], vec![]));
+    // A link still to be made says which net it is of.
+    let open = pcbcraft::scene::lines(&[(Pt::new(1.0, 2.0), Pt::new(3.0, 4.0), net)]);
+    assert_eq!(open.as_arr()[0].as_arr().iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>(), vec![1.0, 2.0, 3.0, 4.0, net as f64]);
     let wish = |key: &str| seen.get(key).unwrap().as_arr()[0].as_arr().iter().map(|v| v.write()).collect::<Vec<_>>().join(" ");
     assert_eq!((wish("apart"), wish("part_apart")), (r#""Analog" "Fast" 1.5"#.to_string(), r#""Analog" "Fast" 5"#.to_string()));
 }

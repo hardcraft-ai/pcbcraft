@@ -10,6 +10,7 @@ import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
 
 const T = 1.6; // board thickness, mm
+const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
   // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
@@ -581,7 +582,7 @@ export class BoardView {
     this.markClasses();
 
     // Missing connections and overlapping copper.
-    this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff4d8d, transparent: true, opacity: 0.85 }));
+    this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, toneMapped: false }));
     this.root.add(this.air);
     this.setAirwires(data.airwires || []);
     this.conflicts = new THREE.Points(
@@ -1016,14 +1017,23 @@ export class BoardView {
     });
   }
 
+  // A link still to be made wears the colour of its net's class, like the copper that is there.
   setAirwires(lines) {
     if (!this.air) return;
+    this.airLines = lines;
     const y = this.layerY(0) + 0.6;
     const pts = [];
-    for (const l of lines) pts.push(l[0], y, l[1], l[2], y, l[3]);
+    const tint = [];
+    const C = new THREE.Color();
+    for (const l of lines) {
+      pts.push(l[0], y, l[1], l[2], y, l[3]);
+      C.setHex(this.showClasses && this.classed(l[4]) ? this.cls.net[l[4]] : OPEN);
+      tint.push(C.r, C.g, C.b, C.r, C.g, C.b);
+    }
     this.air.geometry.dispose();
     this.air.geometry = new THREE.BufferGeometry();
     this.air.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.air.geometry.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
     this.air.visible = this.showAir;
   }
 
@@ -1073,6 +1083,7 @@ export class BoardView {
     else if (option === 'showClasses' || option === 'classOnly') {
       this.markClasses();
       this.setCopper(this.data.tracks, this.data.vias);
+      this.setAirwires(this.airLines || []);
     }
     else this.build();
   }

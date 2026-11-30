@@ -520,20 +520,28 @@ export class LayerPanels {
       this.pads(g, part, 0, 'rgba(139, 151, 173, 0.28)');
     }
     const air = data.airwires || [];
-    g.strokeStyle = '#ff4d8d';
-    g.lineWidth = Math.max(0.12, 1.4 / p.t.s);
-    g.beginPath();
+    // A link of a net with a class wears the class's colour, like the copper that is there.
+    const byColour = new Map();
     for (const l of air) {
-      g.moveTo(l[0], l[1]);
-      g.lineTo(l[2], l[3]);
+      const colour = this.classed(l[4]) ? cssOf(this.cls.net[l[4]]) : '#ff4d8d';
+      if (!byColour.has(colour)) byColour.set(colour, []);
+      byColour.get(colour).push(l);
     }
-    g.stroke();
-    g.fillStyle = '#ff4d8d';
-    for (const l of air) {
-      for (const [x, y] of [[l[0], l[1]], [l[2], l[3]]]) {
-        g.beginPath();
-        g.arc(x, y, Math.max(0.3, 3 / p.t.s), 0, Math.PI * 2);
-        g.fill();
+    g.lineWidth = Math.max(0.12, 1.4 / p.t.s);
+    for (const [colour, list] of byColour) {
+      g.strokeStyle = g.fillStyle = colour;
+      g.beginPath();
+      for (const l of list) {
+        g.moveTo(l[0], l[1]);
+        g.lineTo(l[2], l[3]);
+      }
+      g.stroke();
+      for (const l of list) {
+        for (const [x, y] of [[l[0], l[1]], [l[2], l[3]]]) {
+          g.beginPath();
+          g.arc(x, y, Math.max(0.3, 3 / p.t.s), 0, Math.PI * 2);
+          g.fill();
+        }
       }
     }
     const running = this.open !== null;
