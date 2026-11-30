@@ -51,7 +51,7 @@ hold different takes on one board, another layout or another outline, each with 
 ## Quick start
 
 ```sh
-cd engine && cargo build --release          # the pcbcraft command; no dependencies
+cargo install --path engine                 # the pcbcraft command (Rust from rustup.rs; no other dependencies)
 pcbcraft synth -o demo.kicad_pcb --parts 60         # a made-up board to try things on
 pcbcraft place demo.kicad_pcb -o placed.kicad_pcb   # with -o: one file in, one file out
 pcbcraft route placed.kicad_pcb -o routed.kicad_pcb
@@ -75,6 +75,40 @@ restore point. Outside the workspace nothing is changed: a board there is read, 
 with `-o`.
 
 `pcbcraft help` lists every command and option.
+
+## With Claude Code
+
+PCBCraft is meant to be driven by your AI assistant: you say what you want, it runs the command. To set that up
+with Claude Code (any assistant that runs shell commands and reads skills will do the same):
+
+**Needs** git, Rust ([rustup.rs](https://rustup.rs)) to build the command, and KiCad 9 for schematics, the
+manufacturing files and KiCad's own check. On macOS KiCad is found in `/Applications/KiCad` without anything set.
+
+```sh
+git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
+cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
+mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
+for s in pcbcraft netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+git config --global user.name >/dev/null || echo "set git user.name and user.email: restore points are commits"
+```
+
+To update: `git -C ~/src/pcbcraft pull` and the `cargo install` line again; the skills follow by their links.
+
+Then, in Claude Code: *"Take ~/kicad/myboard into PCBCraft and route it."* It takes a copy into your workspace
+(`~/PCBCraft`; the folder you named is never written to), checks the schematic, makes the board if there is none
+(every symbol needs its footprint), places, routes and checks, and tells you what came out. Each step is a restore
+point to go back to.
+
+**What leaves your machine.** Nothing by itself. `pcbcraft parts` asks JLCPCB's (or DigiKey's) part search about
+the parts' values and packages; `explore --share` and `worker` send boards to the machines you name; a workspace
+remote (`pcbcraft home --remote`) receives what you push. Without those, boards, habits and lessons stay in the
+workspace. To keep one employer's or customer's boards apart from your own, give them a workspace of their own:
+on a work machine the default one already is; on a shared one set `PCBCRAFT_HOME` (in `~/.zshrc`, so that Claude
+Code and the app see it too).
+
+**Optional.** The desktop app (below) needs Node.js besides. For habits worked out and spots put right from the app,
+name the assistant it may start: `pcbcraft home --assistant "claude -p {task} --allowedTools 'Bash(pcbcraft:*)' Read"`
+(see [docs/habits.md](docs/habits.md)).
 
 ## The app
 
