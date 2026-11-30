@@ -4,7 +4,7 @@
 
 use pcbcraft::board::{Board, PadKind};
 use pcbcraft::geom::Pt;
-use pcbcraft::jig::{self, JigParams};
+use pcbcraft::jig::{self, JigParams, Modules};
 use pcbcraft::route::{self, RouteParams};
 use pcbcraft::synth::{self, SynthParams};
 use pcbcraft::testpoints::{self, TestPointParams};
@@ -106,4 +106,40 @@ fn points_too_near_for_the_probes_are_named() {
 fn a_board_without_points_gets_no_fixture() {
     let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true })).unwrap();
     assert!(jig::plan(&b, &JigParams::default()).is_err());
+}
+
+#[test]
+fn the_fixture_takes_its_size_from_the_grid() {
+    let b = board(3, 0.0);
+    let free = jig::plan(&b, &JigParams::default()).unwrap().outline;
+    let m = Modules { room: 40.0, ..Modules::default() };
+    let p = JigParams { modules: Some(m.clone()), ..JigParams::default() };
+    let plan = jig::plan(&b, &p).unwrap();
+    let (wide, deep) = plan.module.expect("a module");
+    let (w, h) = m.size(wide, deep);
+    assert!((plan.outline.w() - w).abs() < 1e-6 && (plan.outline.h() - h).abs() < 1e-6, "{:?}", plan.outline);
+    // The board has not moved, all it needs is inside, and the strip asked for is above it.
+    assert_eq!(plan.board, b.bbox());
+    assert!(plan.outline.lo.x <= free.lo.x + 1e-6 && plan.outline.hi.x >= free.hi.x - 1e-6 && (plan.outline.hi.y - free.hi.y).abs() < 1e-6);
+    let room = plan.room.expect("a strip");
+    assert!(room.h() >= 40.0 - 1e-6 && (room.hi.y - free.lo.y).abs() < 1e-6, "{room:?}");
+    assert!(plan.points.iter().all(|t| t.on.y > room.hi.y));
+    // No smaller module of the grid would have done, either way round.
+    for (a, c) in m.sizes.iter().filter(|s| s.0 * s.1 < wide * deep) {
+        for (x, y) in [m.size(*a, *c), m.size(*c, *a)] {
+            assert!(x < free.w() || y < free.h() + 40.0, "{a} x {c} holds it too");
+        }
+    }
+    // The fixture is that board, and the map says what a frame needs.
+    let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).unwrap();
+    assert!((f.bbox().w() - w).abs() < 0.2 && (f.bbox().h() - h).abs() < 0.2, "{:?}", f.bbox());
+    let map = jig::pin_map(&b, &plan, &p, "made-up").pretty();
+    assert!(map.contains("\"module\"") && map.contains("\"fixture_outline\"") && map.contains("\"room\""));
+
+    // A size that is asked for and too small is refused, by its name.
+    let small = JigParams { modules: Some(Modules { fixed: Some((1, 1)), ..Modules::default() }), ..JigParams::default() };
+    assert!(jig::plan(&b, &small).unwrap_err().contains("1 x 1"));
+    // And one that is asked for and large enough is taken, though a smaller would do.
+    let large = JigParams { modules: Some(Modules { fixed: Some((12, 6)), ..Modules::default() }), ..JigParams::default() };
+    assert_eq!(jig::plan(&b, &large).unwrap().module, Some((12, 6)));
 }

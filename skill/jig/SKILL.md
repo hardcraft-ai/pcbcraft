@@ -63,6 +63,20 @@ pcbcraft route jig/NAME-jig.kicad_pcb        # two layers; it is a board like an
 
 Read every note it prints to the user: they are what goes wrong on the bench.
 
+Without more said the fixture is as large as the board needs. Someone who will have more than one fixture is
+better served by sizes from a grid: fixtures of a size share a frame, and they stand side by side on a shelf.
+
+```sh
+pcbcraft jig board.kicad_pcb --module auto            # the smallest module that holds the board
+pcbcraft jig board.kicad_pcb --module auto --room 40  # and a strip of 40 mm free above the board
+pcbcraft jig board.kicad_pcb --module 6x4             # this one: six steps wide, four deep
+```
+
+A step is 36 mm unless `--unit` says otherwise: twelve of them go across a 19-inch rack. Ask where the fixtures
+will be kept before the first one is ordered, since the step is chosen once. Take a roomy size rather than a tight
+one: a size larger costs little, and room that is missing costs a new fixture. `--room` is for what the fixture
+carries besides probes, such as a tester's parts, a display or connectors.
+
 - Points nearer than the probes can stand stop it, with the pairs named and the probe size that would reach them.
   Finer probes are frailer: moving two pads apart is the better cure when there is room.
 - No guide holes: nothing holds the board over the probes. Go back to step 2.

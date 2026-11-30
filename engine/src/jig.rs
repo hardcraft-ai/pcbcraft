@@ -48,6 +48,55 @@ const HEADER_PINS: usize = 40;
 const MOUNT_DRILL: f64 = 3.2;
 const MOUNT_INSET: f64 = 4.0;
 
+/// A grid that fixtures take their size from, so that those of different boards stand side by
+/// side on one shelf and one frame serves every fixture of a size.
+#[derive(Clone, Debug)]
+pub struct Modules {
+    /// One step of the grid, mm.
+    pub unit: f64,
+    /// Sizes to choose from, in steps. A module may lie either way round.
+    pub sizes: Vec<(usize, usize)>,
+    /// The size to take when the person has chosen one; otherwise the smallest that holds the
+    /// board.
+    pub fixed: Option<(usize, usize)>,
+    /// What a fixture is smaller than its module, mm, so that two side by side never touch.
+    pub gap: f64,
+    /// A strip left free along the upper edge, beyond the board's margin, for what the fixture
+    /// carries besides probes, mm.
+    pub room: f64,
+}
+
+impl Default for Modules {
+    /// Twelve steps of 36 mm make 432 mm, which goes between the rails of a 19-inch rack
+    /// (450 mm apart) with room for the sides of a shelf.
+    fn default() -> Modules {
+        Modules { unit: 36.0, sizes: vec![(2, 3), (2, 6), (3, 4), (4, 6), (6, 6), (6, 12)], fixed: None, gap: 1.0, room: 0.0 }
+    }
+}
+
+impl Modules {
+    /// The fixture of a module, mm: `wide` by `deep` steps, less the gap.
+    pub fn size(&self, wide: usize, deep: usize) -> (f64, f64) {
+        (wide as f64 * self.unit - self.gap, deep as f64 * self.unit - self.gap)
+    }
+
+    /// The smallest module whose fixture holds a box of `w` by `h` mm, as steps wide and deep.
+    /// Of two as small, the one lying wide.
+    pub fn choose(&self, w: f64, h: f64) -> Option<(usize, usize)> {
+        let sizes = self.fixed.map_or_else(|| self.sizes.clone(), |s| vec![s]);
+        let mut best: Option<(usize, usize)> = None;
+        for (a, b) in sizes {
+            for (wide, deep) in [(a.max(b), a.min(b)), (a.min(b), a.max(b))] {
+                let (mw, mh) = self.size(wide, deep);
+                if w <= mw + 1e-9 && h <= mh + 1e-9 && best.is_none_or(|x| wide * deep < x.0 * x.1) {
+                    best = Some((wide, deep));
+                }
+            }
+        }
+        best
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct JigParams {
     pub probe: Probe,
@@ -63,11 +112,13 @@ pub struct JigParams {
     pub margin: f64,
     /// Pin headers that bring every probed net out.
     pub headers: bool,
+    /// The fixture's size from a grid of modules, and not just what the board needs.
+    pub modules: Option<Modules>,
 }
 
 impl Default for JigParams {
     fn default() -> JigParams {
-        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.7, collar: 5.5, margin: 10.0, headers: true }
+        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.7, collar: 5.5, margin: 10.0, headers: true, modules: None }
     }
 }
 
@@ -140,6 +191,10 @@ pub struct Plan {
     /// The board's box and the fixture's, in the same coordinates.
     pub board: Aabb,
     pub outline: Aabb,
+    /// The module the fixture's size was taken from, in steps wide and deep.
+    pub module: Option<(usize, usize)>,
+    /// The strip of the fixture above the board's margin, free of probes.
+    pub room: Option<Aabb>,
 }
 
 /// A test point is a part named TP with a number, with one pad that has a net.
@@ -185,7 +240,7 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
     let bb = board.bbox();
     let mirror = |a: Pt| Pt::new(bb.lo.x + bb.hi.x - a.x, a.y);
 
-    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin) };
+    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), module: None, room: None };
     for q in &points {
         if q.pads[0].kind == PadKind::Smd && q.back != back {
             plan.other_side.push(q.refdes.clone());
@@ -271,6 +326,25 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
             plan.headers.push(Header { refdes, at: Pt::new(x, y), nets: chunk.to_vec() });
             x += (rows[k] - 1) as f64 * HEADER_PITCH + gap;
         }
+    }
+
+    if let Some(m) = &p.modules {
+        // The board stays at the lower edge, in the middle from left to right: what the module
+        // has more than the board needs is one strip above it, where a tester's parts can go.
+        let need = plan.outline;
+        let Some((wide, deep)) = m.choose(need.w(), need.h() + m.room) else {
+            let largest = m.sizes.iter().map(|s| m.size(s.0.max(s.1), s.0.min(s.1))).fold((0.0, 0.0), |a: (f64, f64), b| if b.0 * b.1 > a.0 * a.1 { b } else { a });
+            let asked = if m.room > 0.0 { format!(" and a strip of {} mm above it", m.room) } else { String::new() };
+            return Err(match m.fixed {
+                Some((a, b)) => format!("the board with {} mm around it{asked} takes {:.1} x {:.1} mm: a module of {a} x {b} steps of {} mm does not hold it", p.margin, need.w(), need.h() + m.room, m.unit),
+                None => format!("the board with {} mm around it{asked} takes {:.1} x {:.1} mm: no module holds it (the largest is {:.1} x {:.1} mm)", p.margin, need.w(), need.h() + m.room, largest.0, largest.1),
+            });
+        };
+        let (w, h) = m.size(wide, deep);
+        let c = need.center().x;
+        plan.outline = Aabb { lo: Pt::new(c - w / 2.0, need.hi.y - h), hi: Pt::new(c + w / 2.0, need.hi.y) };
+        plan.module = Some((wide, deep));
+        plan.room = Some(Aabb { lo: plan.outline.lo, hi: Pt::new(plan.outline.hi.x, need.lo.y) });
     }
     Ok(plan)
 }
@@ -395,7 +469,10 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
     for (a, b) in &board.edges {
         items.push(Sx::list("gr_line", vec![xy("start", mirror(*a)), xy("end", mirror(*b)), stroke(0.15), Sx::list("layer", vec![Sx::str("F.SilkS")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
     }
-    let label = format!("{name}: {} side down, {}{}", if plan.back { "back" } else { "front" }, p.probe.name, if p.sockets { " in sockets" } else { "" });
+    let mut label = format!("{name}: {} side down, {}{}", if plan.back { "back" } else { "front" }, p.probe.name, if p.sockets { " in sockets" } else { "" });
+    if let Some((wide, deep)) = plan.module {
+        label += &format!(", module {wide} x {deep}");
+    }
     items.push(Sx::list(
         "gr_text",
         vec![
@@ -431,7 +508,7 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         })
         .collect();
     let guides = plan.guides.iter().map(|g| Json::obj(vec![("ref", Json::str(g.refdes.clone())), ("board", pt(g.at)), ("fixture", pt(g.on)), ("hole", g.drill.into())])).collect();
-    Json::obj(vec![
+    let mut v = vec![
         ("board", Json::str(name)),
         ("side", Json::str(if plan.back { "back" } else { "front" })),
         ("probe", Json::str(p.probe.name)),
@@ -443,5 +520,14 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         ("outline", Json::Arr(vec![pt(plan.board.lo), pt(plan.board.hi)])),
         ("points", Json::Arr(points)),
         ("guides", Json::Arr(guides)),
-    ])
+    ];
+    // What a frame is made from: the fixture's own box, its module, and the strip left free.
+    v.push(("fixture_outline", Json::Arr(vec![pt(plan.outline.lo), pt(plan.outline.hi)])));
+    if let (Some((wide, deep)), Some(m)) = (plan.module, &p.modules) {
+        v.push(("module", Json::obj(vec![("unit", m.unit.into()), ("wide", wide.into()), ("deep", deep.into())])));
+    }
+    if let Some(r) = plan.room {
+        v.push(("room", Json::Arr(vec![pt(r.lo), pt(r.hi)])));
+    }
+    Json::obj(v)
 }

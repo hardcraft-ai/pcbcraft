@@ -225,7 +225,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            pin's nut takes on the fixture (--pin-mount, the hole for
                                            the pin's shank there, default 3.7)
   pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--collar MM]
-                      [--pin-mount MM] [--margin MM] [--no-headers] [--json]
+                      [--pin-mount MM] [--margin MM] [--no-headers] [--module auto|WxD]
+                      [--unit MM] [--room MM] [--json]
                                            a bed-of-nails fixture for the board, as a board of its own:
                                            a spring probe under every test point on the probed side
                                            (mirrored: the board lies on it face down), a hole for a
@@ -236,7 +237,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            other for the probes stop it. In the workspace the fixture
                                            goes to jig/ in the board's project; route it like any board.
                                            --sockets: probes in sockets, not soldered in. --pin-mount:
-                                           the hole for a guide pin's shank (default 3.7)
+                                           the hole for a guide pin's shank (default 3.7). --module
+                                           takes the fixture's size from a grid, so that fixtures stand
+                                           side by side on a shelf and share frames: auto is the
+                                           smallest module that holds the board, 6x4 that many steps
+                                           wide and deep. A step is 36 mm (--unit): twelve go across a
+                                           19-inch rack. --room keeps a strip that wide free above the
+                                           board, for what the fixture carries besides probes
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -1973,6 +1980,23 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(v) = a.num("margin")? {
         p.margin = v;
     }
+    if a.has("module") || a.has("unit") || a.has("room") {
+        let mut m = jig::Modules::default();
+        match a.get("module") {
+            None | Some("auto") => {}
+            Some(v) => {
+                let steps = v.split_once(['x', 'X']).and_then(|(w, d)| Some((w.parse::<usize>().ok()?, d.parse::<usize>().ok()?))).filter(|s| s.0 > 0 && s.1 > 0);
+                m.fixed = Some(steps.ok_or_else(|| format!("--module: '{v}' is neither auto nor steps wide and deep, as in 6x4"))?);
+            }
+        }
+        if let Some(v) = a.num("unit")? {
+            m.unit = v;
+        }
+        if let Some(v) = a.num("room")? {
+            m.room = v;
+        }
+        p.modules = Some(m);
+    }
     let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     // The fixture is a file of its own: in the board's project when that is in the workspace,
     // elsewhere only where -o says.
@@ -1994,6 +2018,9 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         nets.dedup();
         println!("jig        {} probes ({}{}) on the {} of {name}, {} nets, {} guide pins", plan.points.len(), p.probe.name, if p.sockets { " in sockets" } else { "" }, if plan.back { "back" } else { "front" }, nets.len(), plan.guides.len());
         println!("  fixture    {:.1} x {:.1} mm, probe holes {:.2} mm in pads of {:.2} mm, nearest two points {:.2} mm apart", plan.outline.w(), plan.outline.h(), p.drill(), p.pad(), nearest(&plan));
+        if let (Some((wide, deep)), Some(m), Some(r)) = (plan.module, &p.modules, plan.room) {
+            println!("  module     {wide} x {deep} steps of {} mm, {:.1} mm free above the board", m.unit, r.h());
+        }
         for h in &plan.headers {
             println!("  {:<10} 2 x {} pins, {} nets", h.refdes, h.nets.len().div_ceil(2).max(2), h.nets.len());
         }

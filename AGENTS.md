@@ -67,7 +67,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Track widths for an impedance or a current | `engine/src/calc.rs` |
 | Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
-| Test points, guide pin holes, the fixture: probe sizes and their holes, headers, what goes into the pin map | `engine/src/testpoints.rs`, `engine/src/jig.rs` (`PROBES`, `JigParams`); the method in `skill/jig/SKILL.md` |
+| Test points, guide pin holes, the fixture: probe sizes and their holes, headers, what goes into the pin map | `engine/src/testpoints.rs`, `engine/src/jig.rs` (`PROBES`, `JigParams`; `Modules` for the grid of fixture sizes); the method in `skill/jig/SKILL.md` |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
 | What a box is told of the board, and how a drawn box is checked | `engine/src/enclosure.rs`; the method in `skill/enclosure/SKILL.md` |

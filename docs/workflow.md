@@ -310,9 +310,11 @@ therefore the board's mirror image, left to right.
 | Guide pins | A hole for the pin's shank (`--pin-mount`, 3.7 mm for a 3.5 mm thread) under every hole of the board that fits the pin and has no net, in a ring bare of copper for the nuts. None, one, or holes that also fit with the board turned round: a note says so. |
 | Nets out | Pin headers along one edge, 2.54 mm, forty pins at most in each. One pin for a net, however many points it has. `--no-headers` leaves them out. |
 | Outline | The board's box and 10 mm around it (`--margin`), a strip for the headers, a 3.2 mm mounting hole in every corner. The board's own outline is printed on the fixture. |
+| Sizes from a grid | `--module auto` takes the smallest module that holds all of the above; `--module 6x4` takes that one, steps wide and deep, or says that it is too small. A step is 36 mm (`--unit`): twelve make 432 mm, which goes between the rails of a 19-inch rack. Sizes on offer: 2 x 3, 2 x 6, 3 x 4, 4 x 6, 6 x 6 and 6 x 12 steps, either way round. The fixture is 1 mm smaller than its module. The board stays at the lower edge; what is left over is one strip above it. `--room 40` asks for a strip at least that wide. |
 
 Beside the fixture goes its pin map, `NAME-jig.pins.json`: every probe with its name, net, place on the board and on
-the fixture, and the header and pin its net comes out at; the guide holes; the board's box. A tester's program is
+the fixture, and the header and pin its net comes out at; the guide holes; the board's box and the fixture's, its
+module and the strip left free. A tester's program is
 written against it, and two maps compared tell whether an old fixture serves a changed board.
 
 The fixture's parts are locked where the board puts them, so there is nothing to place: route it (`pcbcraft route`),
