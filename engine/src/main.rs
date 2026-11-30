@@ -1814,6 +1814,8 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
         );
     }
     println!("edge: how far the part's body hangs over the board's edge (+) or stays inside it (-), for parts within {:.0} mm of it", enc::NEAR);
+    Ok(true)
+}
 
 fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
