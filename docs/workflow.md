@@ -330,10 +330,10 @@ A tester can live on the fixture itself. Its circuit is a schematic of your own,
 point (`TP1` …) connected to what tests that net; `pcbcraft new` makes its board. `pcbcraft jig BOARD --tester
 TESTER.kicad_pcb` then puts each of those parts under its point and locks it, adds the guide holes, the mounting
 holes and the outline, and leaves the rest of the tester to `pcbcraft place` and `pcbcraft route`. The area under
-the board is closed to the tester's parts (a rule area that forbids footprints, which the placer obeys on any
-board): there stand the probes and nothing else, and the tester's parts go to the strip above and the margins. A
-fixture with a tester gets a module with a strip of 60 mm unless told otherwise: a fixture is better roomy than
-tight. The tool does
+the board becomes a rule area named `board under test`, which forbids nothing by itself: component classes say
+which parts keep out of it (`out_of`) and at which edge the connectors stand (`edge`), see
+[netclasses.md](netclasses.md). A fixture with a tester gets a module with a strip of 60 mm unless told otherwise:
+a fixture is better roomy than tight. The tool does
 not draw the tester's circuit: which controller, what front end for which net, is your design.
 
 ## 11. Manufacturing

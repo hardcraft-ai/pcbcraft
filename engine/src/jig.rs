@@ -444,9 +444,13 @@ fn furniture(board: &Board, plan: &Plan, p: &JigParams, name: &str, rng: &mut Rn
 /// frame's posts.
 const CLEAR_OF_BOARD: f64 = 3.0;
 
-/// A rule area that forbids parts and nothing else: tracks, vias and copper may pass.
-fn no_parts_area(rng: &mut Rng, b: Aabb) -> Sx {
-    let rule = |what: &str, allowed: bool| Sx::list(what, vec![Sx::atom(if allowed { "allowed" } else { "not_allowed" })]);
+/// The name of the rule area under the board on a fixture with a tester.
+pub const UNDER_BOARD: &str = "board under test";
+
+/// The area under the board as a rule area that forbids nothing by itself: a name for rules and
+/// component classes to speak of.
+fn area_under_board(rng: &mut Rng, b: Aabb) -> Sx {
+    let rule = |what: &str| Sx::list(what, vec![Sx::atom("allowed")]);
     let pts = [b.lo, Pt::new(b.hi.x, b.lo.y), b.hi, Pt::new(b.lo.x, b.hi.y)].map(|c| xy("xy", c));
     Sx::list(
         "zone",
@@ -455,11 +459,11 @@ fn no_parts_area(rng: &mut Rng, b: Aabb) -> Sx {
             Sx::list("net_name", vec![Sx::str("")]),
             Sx::list("layers", vec![Sx::str("F.Cu"), Sx::str("B.Cu")]),
             Sx::list("uuid", vec![Sx::str(rng.uuid())]),
-            Sx::list("name", vec![Sx::str("board under test")]),
+            Sx::list("name", vec![Sx::str(UNDER_BOARD)]),
             Sx::list("hatch", vec![Sx::atom("edge"), Sx::num(0.5)]),
             Sx::list("connect_pads", vec![Sx::list("clearance", vec![Sx::num(0.0)])]),
             Sx::list("min_thickness", vec![Sx::num(0.25)]),
-            Sx::list("keepout", vec![rule("tracks", true), rule("vias", true), rule("pads", true), rule("copperpour", true), rule("footprints", false)]),
+            Sx::list("keepout", vec![rule("tracks"), rule("vias"), rule("pads"), rule("copperpour"), rule("footprints")]),
             Sx::list("fill", vec![Sx::list("thermal_gap", vec![Sx::num(0.5)]), Sx::list("thermal_bridge_width", vec![Sx::num(0.5)])]),
             Sx::list("polygon", vec![Sx::list("pts", pts.to_vec())]),
         ],
@@ -491,9 +495,9 @@ pub fn seat(tester: &mut Board, doc: &mut crate::kicad::Doc, board: &Board, plan
     }
     let mut rng = Rng::new(0x5345_4154 ^ plan.points.len() as u64);
     let mut more = furniture(board, plan, p, name, &mut rng);
-    // Under the board stand the probes and nothing else: the tester's parts go to the strip and
-    // the margins, where they can be seen, reached and as tall as they like.
-    more.push(no_parts_area(&mut rng, plan.board.grow(CLEAR_OF_BOARD)));
+    // The area under the board gets a name. Which of the tester's parts may stand there is for
+    // its component classes to say (low parts may, connectors may not).
+    more.push(area_under_board(&mut rng, plan.board.grow(CLEAR_OF_BOARD)));
     doc.root.items_mut().ok_or("the tester's board file is not a list")?.extend(more);
     Ok(plan.points.len())
 }

@@ -154,10 +154,20 @@ to it. `pcbcraft new` makes the tester's board from that schematic, and
 pcbcraft jig board.kicad_pcb --tester tester.kicad_pcb --module auto --room 40
 ```
 
-puts every such part under its point, locks it, and adds the holes, the outline and the print. Under the board
-only the probes stand: the tester's parts are kept to the strip and the margins. Make the fixture roomy, not
-tight: its connectors, display and lamps want room, and nobody is helped by a small fixture. Place and route
-the rest. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
+puts every such part under its point, locks it, and adds the holes, the outline and the print. The area under
+the board gets the name `board under test`. Say with component classes (`pcbcraft classes --apply`, see the
+netclasses skill) which of the tester's parts keep out of it and where the connectors go:
+
+```json
+{"component_classes": [
+  {"name": "Connectors", "parts": ["J1", "J4"], "edge": "top", "out_of": ["board under test"]},
+  {"name": "Tester", "parts": ["U*", "J*", "D*", "SW*"], "out_of": ["board under test"]}
+]}
+```
+
+Small low parts may well stand among the probes; connectors, lamps, switches and whatever a person must see or
+reach may not. Put all connectors on one side. Make the fixture roomy, not tight: nobody is helped by a small
+fixture. Then place and route the rest. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
 run of `jig` would not know about it. Tall parts of the tester (connectors, displays) belong in the strip that
 `--room` keeps free, not under the board.
 

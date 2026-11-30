@@ -222,6 +222,10 @@ current monitor listens to its net. Go through the list with the schematic open 
   two kinds, and the wiring pulls it there.
 - Connectors and anything the user has locked in place: class them by what they carry. They do not move, and the
   others move away from them.
+- Connectors that are not locked: ask which side of the board the cables leave on, and give them a class with
+  that `edge`. One side for all of them is what a person plugging cables in wants.
+- Parts that must stay out of some part of the board (tall ones from under a lid or another board, anything from
+  where a hand must reach): draw a rule area there in KiCad, give it a name, and name it in the class's `out_of`.
 
 ```json
 {"component_classes": [

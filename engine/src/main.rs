@@ -2070,7 +2070,7 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     let text = match &tester {
         Some(t) => {
             let (mut tb, mut tdoc) = kicad::load(t)?;
-            if tb.parts.iter().any(|q| q.refdes.starts_with("LOC") || q.value.starts_with("guide pin")) || tb.keepouts.iter().any(|k| k.no_parts) {
+            if tb.parts.iter().any(|q| q.refdes.starts_with("LOC") || q.value.starts_with("guide pin")) || tb.areas.iter().any(|a| a.0 == jig::UNDER_BOARD) {
                 return Err(format!("{} is seated already: make the tester's board anew from its schematic (pcbcraft new) and seat that", t.display()));
             }
             let seated = jig::seat(&mut tb, &mut tdoc, &b, &plan, &p, &name)?;
