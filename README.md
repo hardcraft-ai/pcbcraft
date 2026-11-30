@@ -87,6 +87,11 @@ table beside the board: start one from what is on the screen, click another to o
 Every track long enough carries the name of its net, along the track and as high as the track is wide, the way
 KiCad shows them (*Net names* turns them off).
 
+Net classes and component classes show in colour (*Classes* turns it off): a rim around the tracks, vias and pads
+of a net that has a class, a tile under a part that has one. A class of one name wears one colour on nets and
+parts alike, so a part standing away from its kind, or an analog track beside the switching ones, is seen at a
+glance. The classes stand as chips beside the buttons; pointing at one shows that class alone.
+
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
 placement (parts only, to pick, drag and lock), then what is still unrouted, then every copper layer on its own.

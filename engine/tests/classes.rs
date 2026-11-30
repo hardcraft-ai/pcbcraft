@@ -47,6 +47,31 @@ fn classes_reach_the_board() {
     assert_eq!(classes::read_matches(&rules), vec![Match { nets: vec![other[0].to_string(), other[1].to_string()], within: 0.3 }]);
 }
 
+/// A viewer is told the class of every net and of every part, and what the classes wish.
+#[test]
+fn the_scene_names_the_classes() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true })).unwrap();
+    let plain = pcbcraft::scene::scene(&board);
+    assert!(plain.get("net_class").unwrap().as_arr().iter().all(|k| k.as_f64() == Some(0.0)));
+    assert_eq!(plain.get("net_class").unwrap().as_arr().len(), board.nets.len());
+
+    let net = board.nets.iter().position(|n| !n.is_empty()).unwrap();
+    board.classes.push(NetClass { name: "Analog".into(), clearance: 0.3, track_width: 0.3, via_dia: 0.8, via_drill: 0.4 });
+    board.net_class = vec![0; board.nets.len()];
+    board.net_class[net] = 1;
+    board.apart.push(("Analog".into(), "Fast".into(), 1.5));
+    board.part_apart.push(("Analog".into(), "Fast".into(), 5.0));
+    board.parts[2].classes = vec!["Analog".into(), "Fast".into()];
+    let seen = Json::parse(&pcbcraft::scene::scene(&board).write()).unwrap();
+    let of = |i: usize| seen.get("net_class").unwrap().as_arr()[i].as_f64();
+    assert_eq!((of(net), of(net + 1)), (Some(1.0), Some(0.0)));
+    assert_eq!(seen.get("classes").unwrap().as_arr()[0].get("name").and_then(|n| n.as_str()), Some("Analog"));
+    let kinds = |i: usize| -> Vec<String> { seen.get("parts").unwrap().as_arr()[i].get("classes").unwrap().as_arr().iter().filter_map(|c| c.as_str().map(String::from)).collect() };
+    assert_eq!((kinds(2), kinds(3)), (vec!["Analog".to_string(), "Fast".to_string()], vec![]));
+    let wish = |key: &str| seen.get(key).unwrap().as_arr()[0].as_arr().iter().map(|v| v.write()).collect::<Vec<_>>().join(" ");
+    assert_eq!((wish("apart"), wish("part_apart")), (r#""Analog" "Fast" 1.5"#.to_string(), r#""Analog" "Fast" 5"#.to_string()));
+}
+
 /// Two straight tracks in the open, one 6 mm shorter: it is folded until they agree, in one
 /// connected line without a sharp corner.
 #[test]

@@ -7,6 +7,7 @@ import { OrbitControls } from './vendor/OrbitControls.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
+import { classColours, rimOf, shown } from './classes.js';
 
 const T = 1.6; // board thickness, mm
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
@@ -157,6 +158,9 @@ export class BoardView {
     this.showModels = true;
     this.showLabels = true;
     this.showNets = true;
+    // Net classes and component classes in their colours; `classOnly` names the one class to show.
+    this.showClasses = true;
+    this.classOnly = null;
     this.onSelect = () => {};
     this.onMove = () => {};
     this.onSnap = () => {};
@@ -358,6 +362,20 @@ export class BoardView {
     this.holeMat = new THREE.MeshBasicMaterial({ color: 0x06070a });
     this.copper = new THREE.Group();
     this.viaMesh = null;
+    // The classes in their colours: a rim around the copper of a net, a tile under a part.
+    this.cls = classColours(data);
+    this.rimMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.rimMesh = [];
+    this.rimCap = [];
+    this.gapMesh = [];
+    this.gapCap = [];
+    this.viaRim = null;
+    this.classMarks = [];
+    const tint = new Map();
+    const tintOf = (colour) => {
+      if (!tint.has(colour)) tint.set(colour, new THREE.MeshBasicMaterial({ color: colour, toneMapped: false, side: THREE.DoubleSide }));
+      return tint.get(colour);
+    };
     this.root.add(this.copper);
     this.setCopper(data.tracks, data.vias);
 
@@ -411,6 +429,22 @@ export class BoardView {
           m.scale.y = slab.height;
           m.rotation.y = rad(prot);
           g.add(m);
+          if (this.cls.net[p[8]] != null) {
+            // A pad of a net with a class: the same shape a little larger under it, in the colour.
+            const rim = rimOf(2 * Math.min(hx, hy));
+            const kr = `${k},rim`;
+            if (!padGeo.has(kr)) {
+              const pg = new THREE.ExtrudeGeometry(roundedRect(hx + rim, hy + rim, r + rim), { depth: 1, bevelEnabled: false, curveSegments: 6 });
+              pg.rotateX(Math.PI / 2);
+              padGeo.set(kr, pg);
+            }
+            const ring = new THREE.Mesh(padGeo.get(kr), tintOf(this.cls.net[p[8]]));
+            ring.position.set(px, slab.top - slab.height * 0.25, py);
+            ring.scale.y = slab.height * 0.5;
+            ring.rotation.y = rad(prot);
+            g.add(ring);
+            this.classMarks.push({ mark: ring, name: this.cls.name[p[8]] });
+          }
         }
         if (drill > 0) {
           const top = this.padSlab(0).top;
@@ -442,6 +476,30 @@ export class BoardView {
       frame.visible = !real;
       g.add(frame);
       if (real) this.inkPart(g, part, yFace + side * 0.052, look.silk);
+      // A part with a component class stands on a tile of the class's colour; one with a foot
+      // in two classes on a tile of two stripes.
+      const kinds = part.classes || [];
+      kinds.forEach((name, k) => {
+        const colour = this.cls.part[index][k];
+        const grow = 0.3;
+        const tw = (w + 2 * grow) / kinds.length;
+        const [tx0, tx1] = [bx0 - grow + k * tw, bx0 - grow + (k + 1) * tw];
+        const ty = yFace + side * 0.009;
+        const tile = new THREE.Group();
+        const face = new THREE.Mesh(
+          new THREE.PlaneGeometry(tw, d + 2 * grow),
+          new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: real ? 0.5 : 0.3, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+        );
+        face.rotation.x = -Math.PI / 2;
+        face.position.set((tx0 + tx1) / 2, ty, (by0 + by1) / 2);
+        const rimLine = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints([[tx0, by0 - grow], [tx1, by0 - grow], [tx1, by1 + grow], [tx0, by1 + grow]].map(([x, z]) => new THREE.Vector3(x, ty + side * 0.002, z))),
+          new THREE.LineBasicMaterial({ color: colour, toneMapped: false }),
+        );
+        tile.add(face, rimLine);
+        g.add(tile);
+        this.classMarks.push({ mark: tile, name });
+      });
       // A solid frame around the part: brass when it is locked, blue when it is picked.
       const border = (color, grow, lift) => {
         const b = new THREE.Group();
@@ -520,6 +578,7 @@ export class BoardView {
       if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
     });
     this.markParts();
+    this.markClasses();
 
     // Missing connections and overlapping copper.
     this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff4d8d, transparent: true, opacity: 0.85 }));
@@ -724,6 +783,7 @@ export class BoardView {
       caps.count = list.length * 2;
       bars.visible = caps.visible = show;
       bars.instanceMatrix.needsUpdate = caps.instanceMatrix.needsUpdate = true;
+      this.rimTracks(l, list, y, show);
       this.nameTracks(l, list, y, show);
     }
     if (!this.viaMesh || this.viaMesh.instanceMatrix.count < vias.length) {
@@ -745,7 +805,90 @@ export class BoardView {
     this.viaMesh.count = this.viaHole.count = vias.length;
     this.viaHole.visible = this.mode !== 'copper' && !this.viasCovered;
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
+    // A via of a net with a class: a ring of the colour around it on both faces.
+    const classed = this.showClasses ? vias.filter((v) => this.classed(v[4])) : [];
+    if (classed.length && (!this.viaRim || this.viaRim.instanceMatrix.count < classed.length)) {
+      if (this.viaRim) this.copper.remove(this.viaRim);
+      this.viaRim = this.instanced(this.viaGeo, this.rimMat, classed.length);
+      this.viaRim.receiveShadow = false;
+    }
+    if (this.viaRim) {
+      const C = new THREE.Color();
+      classed.forEach((v, i) => {
+        const wide = v[2] + 2 * rimOf(v[2]);
+        M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(wide, top - bot - thick, wide));
+        this.viaRim.setMatrixAt(i, M);
+        this.viaRim.setColorAt(i, C.setHex(this.cls.net[v[4]]));
+      });
+      this.viaRim.count = classed.length;
+      this.viaRim.visible = classed.length > 0;
+      this.viaRim.instanceMatrix.needsUpdate = true;
+      if (this.viaRim.instanceColor) this.viaRim.instanceColor.needsUpdate = true;
+    }
     if (this.net) this.glowNet();
+  }
+
+  // Whether a net's class is to be seen now.
+  classed(net) {
+    return this.cls.net[net] != null && shown(this.classOnly, this.cls.name[net]);
+  }
+
+  // The colour of its class along both edges of every track that has one: a band a little wider
+  // than the track and half as thick, lying inside it. Where the tracks wear the colour of their
+  // layer the rim is wider and a dark line keeps it apart from the track.
+  rimTracks(l, list, y, show) {
+    const mine = this.showClasses && show ? list.filter((t) => this.classed(t[6])) : [];
+    const lined = this.mode === 'layers';
+    const thick = this.copperThick();
+    const rim = (t) => rimOf(t[4]) * (lined ? 1.6 : 1);
+    // Rims of two classes may meet between two tracks: each class lies a hair apart in height.
+    const lift = (t) => ((this.cls.index[t[6]] % 7) - 3) * 0.0012;
+    this.band(this.rimMesh, this.rimCap, l, mine, (t) => t[4] + 2 * rim(t), (t) => this.cls.net[t[6]], (t) => y + lift(t), thick * 0.5);
+    this.band(this.gapMesh, this.gapCap, l, lined ? mine : [], (t) => t[4] + rim(t), () => 0x0b0e14, () => y, thick * 0.75);
+  }
+
+  // One band per track of a list, in its own width, colour and height.
+  band(barsOf, capsOf, l, mine, width, colour, height, thick) {
+    let bars = barsOf[l];
+    let caps = capsOf[l];
+    if (mine.length && (!bars || bars.instanceMatrix.count < mine.length)) {
+      if (bars) this.copper.remove(bars, caps);
+      bars = barsOf[l] = this.instanced(this.barGeo, this.rimMat, mine.length);
+      caps = capsOf[l] = this.instanced(this.capGeo, this.rimMat, mine.length * 2);
+      bars.receiveShadow = caps.receiveShadow = false;
+    }
+    if (!bars) return;
+    const M = new THREE.Matrix4();
+    const Q = new THREE.Quaternion();
+    const C = new THREE.Color();
+    const up = new THREE.Vector3(0, 1, 0);
+    mine.forEach((t, i) => {
+      const [ax, ay, bx, by] = t;
+      const wide = width(t);
+      const y = height(t);
+      const len = Math.hypot(bx - ax, by - ay);
+      Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
+      M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(Math.max(len, 1e-4), thick, wide));
+      bars.setMatrixAt(i, M);
+      M.compose(new THREE.Vector3(ax, y, ay), Q, new THREE.Vector3(wide, thick, wide));
+      caps.setMatrixAt(2 * i, M);
+      M.compose(new THREE.Vector3(bx, y, by), Q, new THREE.Vector3(wide, thick, wide));
+      caps.setMatrixAt(2 * i + 1, M);
+      C.setHex(colour(t));
+      bars.setColorAt(i, C);
+      caps.setColorAt(2 * i, C);
+      caps.setColorAt(2 * i + 1, C);
+    });
+    bars.count = mine.length;
+    caps.count = mine.length * 2;
+    bars.visible = caps.visible = mine.length > 0;
+    bars.instanceMatrix.needsUpdate = caps.instanceMatrix.needsUpdate = true;
+    if (bars.instanceColor) bars.instanceColor.needsUpdate = caps.instanceColor.needsUpdate = true;
+  }
+
+  // The marks of the classes on the parts: all of them, those of the one class picked, or none.
+  markClasses() {
+    for (const m of this.classMarks) m.mark.visible = this.showClasses && shown(this.classOnly, m.name);
   }
 
   // The names of all nets drawn once into one picture; a label on a track is a piece of it.
@@ -927,6 +1070,10 @@ export class BoardView {
     else if (option === 'showLabels') this.parts.forEach((p) => p.label && (p.label.userData.holder.visible = value && this.showParts));
     else if (option === 'showAir') this.air.visible = value;
     else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
+    else if (option === 'showClasses' || option === 'classOnly') {
+      this.markClasses();
+      this.setCopper(this.data.tracks, this.data.vias);
+    }
     else this.build();
   }
 

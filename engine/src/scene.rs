@@ -74,6 +74,8 @@ pub fn scene(board: &Board) -> Json {
         ("outline", (!board.edges.is_empty()).into()),
         ("edges", Json::Arr(board.edges.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
+        // The class of every net: 0 for the default one, k for `classes[k - 1]`.
+        ("net_class", Json::Arr((0..board.nets.len()).map(|i| board.net_class.get(i).copied().filter(|&k| k <= board.classes.len()).unwrap_or(0).into()).collect())),
         (
             "parts",
             Json::Arr(
@@ -92,6 +94,7 @@ pub fn scene(board: &Board) -> Json {
                             ("value", p.value.as_str().into()),
                             ("footprint", p.footprint.as_str().into()),
                             ("sheet", p.sheet.as_str().into()),
+                            ("classes", Json::Arr(p.classes.iter().map(|c| c.as_str().into()).collect())),
                             ("x", n(p.pos.x)),
                             ("y", n(p.pos.y)),
                             ("rot", n(p.rot)),
@@ -176,6 +179,9 @@ pub fn scene(board: &Board) -> Json {
                     .collect(),
             ),
         ),
+        // Classes that wish to keep apart, nets' and parts': the two names and the millimetres.
+        ("apart", Json::Arr(board.apart.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), n(*by)])).collect())),
+        ("part_apart", Json::Arr(board.part_apart.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), n(*by)])).collect())),
         ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
         // The ink on the board itself, what the board says about itself included: strokes,
         // texts, and filled shapes as [back, x, y, x, y …].

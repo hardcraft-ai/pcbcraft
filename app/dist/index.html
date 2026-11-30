@@ -53,6 +53,11 @@ button.stop { background: var(--bad); color: #1a0508; border-color: var(--bad); 
 .bar .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .bar .seg button { border: 0; border-radius: 0; background: transparent; }
 .bar .seg button.on { background: var(--brass); color: #17130a; }
+#legend { flex-wrap: wrap; align-items: center; padding: 0 3px; }
+#legend span { display: flex; align-items: center; gap: 5px; padding: 5px 7px; cursor: default; white-space: nowrap; border-radius: 4px; }
+#legend span i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
+#legend span small { opacity: .6; }
+#legend span.on { background: rgba(255,255,255,.12); }
 .status { position: absolute; left: 10px; bottom: 10px; right: 10px; padding: 7px 10px; border-radius: 8px; background: rgba(18,23,34,.82); backdrop-filter: blur(6px); border: 1px solid var(--line); font-variant-numeric: tabular-nums; display: flex; gap: 14px; flex-wrap: wrap; min-height: 34px; }
 .status b { color: var(--neon); font-weight: 600; }
 .status .err { color: var(--bad); }
@@ -201,9 +206,10 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   <div class="bar">
     <div class="seg"><button data-mode="real" class="on">Realistic</button><button data-mode="layers">Layers</button><button data-mode="flat">2D</button></div>
     <div class="seg" id="layerbtns"></div>
-    <div class="seg"><button id="t_parts" class="on">Parts</button><button id="t_labels" class="on">Labels</button><button id="t_nets" class="on" title="The name of its net on every track long enough to carry it">Net names</button><button id="t_air" class="on">Missing links</button></div>
+    <div class="seg"><button id="t_parts" class="on">Parts</button><button id="t_labels" class="on">Labels</button><button id="t_nets" class="on" title="The name of its net on every track long enough to carry it">Net names</button><button id="t_classes" class="on" title="Net classes and component classes in their colours: a rim around the copper of a net, a tile under a part. A class of the same name wears the same colour on both.">Classes</button><button id="t_air" class="on">Missing links</button></div>
     <div class="seg"><button id="t_flip">Flip</button><button id="t_fit">Fit</button></div>
     <select id="t_mask" title="Solder mask"><option>green</option><option>black</option><option>blue</option><option>red</option><option>purple</option><option>white</option></select>
+    <div class="seg" id="legend" style="display:none"></div>
   </div>
   <div class="status" id="status"></div>
 </main>
