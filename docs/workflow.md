@@ -318,8 +318,9 @@ module and the strip left free. A tester's program is
 written against it, and two maps compared tell whether an old fixture serves a changed board.
 
 The fixture's parts are locked where the board puts them, so there is nothing to place: route it (`pcbcraft route`),
-check it and make its files like any board. In the workspace it lives in the board's own project, in `jig/`, and
-its restore points are commits of the same repository.
+check it and make its files like any board. In the workspace it is a project of its own, named after the board
+with `_jig` at the end, so that it is opened and looked at like any other; its restore points are commits of its
+own repository.
 
 What the tool leaves to you and your assistant: which nets are worth a point and which are harmed by one, the height
 the board rests at over the probes, what is wired to the headers, and the frame that presses the board down. The
@@ -328,7 +329,11 @@ method is in [skill/jig/SKILL.md](../skill/jig/SKILL.md).
 A tester can live on the fixture itself. Its circuit is a schematic of your own, with a part named after every test
 point (`TP1` …) connected to what tests that net; `pcbcraft new` makes its board. `pcbcraft jig BOARD --tester
 TESTER.kicad_pcb` then puts each of those parts under its point and locks it, adds the guide holes, the mounting
-holes and the outline, and leaves the rest of the tester to `pcbcraft place` and `pcbcraft route`. The tool does
+holes and the outline, and leaves the rest of the tester to `pcbcraft place` and `pcbcraft route`. The area under
+the board is closed to the tester's parts (a rule area that forbids footprints, which the placer obeys on any
+board): there stand the probes and nothing else, and the tester's parts go to the strip above and the margins. A
+fixture with a tester gets a module with a strip of 60 mm unless told otherwise: a fixture is better roomy than
+tight. The tool does
 not draw the tester's circuit: which controller, what front end for which net, is your design.
 
 ## 11. Manufacturing

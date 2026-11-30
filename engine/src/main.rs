@@ -235,7 +235,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            Beside it the pin map (.pins.json): probe, net, place on the
                                            board and on the fixture, header pin. Points too near each
                                            other for the probes stop it. In the workspace the fixture
-                                           goes to jig/ in the board's project; route it like any board.
+                                           is a project of its own, NAME_jig; route it like any board.
                                            --sockets: probes in sockets, not soldered in. --pin-mount:
                                            the hole for a guide pin's shank (default 3.7). --module
                                            takes the fixture's size from a grid, so that fixtures stand
@@ -248,7 +248,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            schematic of its own, with a part named after every test
                                            point (TP1 …). Those parts go under the points and are
                                            locked, the fixture's holes, outline and print are added, and
-                                           no headers are made; place and route the rest
+                                           no headers are made. The tester's parts keep out from under
+                                           the board, and the fixture gets a module with a strip of
+                                           60 mm for them unless --module or --room say otherwise;
+                                           place and route the rest. BOARD may be a project's name
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -2004,16 +2007,26 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         p.modules = Some(m);
     }
     let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    // The fixture is a file of its own: in the board's project when that is in the workspace,
-    // elsewhere only where -o says.
-    let out = match a.get("o") {
-        Some(o) => PathBuf::from(o),
-        None => {
+    // A tester's board may be named as a project of the workspace.
+    let tester = a.get("tester").map(|t| match workspace::find(t).and_then(|p| p.board) {
+        Some(b) if !Path::new(t).is_file() => b,
+        _ => PathBuf::from(t),
+    });
+    // The fixture is a project of its own in the workspace, NAME_jig, so that it is opened,
+    // looked at and kept like any board. With a tester the fixture is the tester's own board,
+    // seated. Elsewhere it goes only where -o says.
+    let out = match (a.get("o"), &tester) {
+        (Some(o), _) => PathBuf::from(o),
+        (None, Some(t)) => workspace::guard(t).map(|_| t.clone())?,
+        (None, None) => {
             workspace::guard(&path)?;
-            let root = workspace::project_root(&path).ok_or("the board is in no project of the workspace: name the file to write with -o")?;
-            root.join("jig").join(format!("{name}-jig.kicad_pcb"))
+            workspace::root().join(format!("{name}_jig")).join("kicad").join(format!("{name}_jig.kicad_pcb"))
         }
     };
+    // A tester brings its own parts: it gets a module with a strip for them unless told otherwise.
+    if tester.is_some() && p.modules.is_none() {
+        p.modules = Some(jig::Modules { room: 60.0, ..Default::default() });
+    }
     let plan = jig::plan(&b, &p)?;
     let map = jig::pin_map(&b, &plan, &p, &name);
     if a.has("json") {
@@ -2054,12 +2067,15 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let text = match a.get("tester") {
+    let text = match &tester {
         Some(t) => {
-            let (mut tb, mut tdoc) = kicad::load(Path::new(t))?;
+            let (mut tb, mut tdoc) = kicad::load(t)?;
+            if tb.parts.iter().any(|q| q.refdes.starts_with("LOC") || q.value.starts_with("guide pin")) || tb.keepouts.iter().any(|k| k.no_parts) {
+                return Err(format!("{} is seated already: make the tester's board anew from its schematic (pcbcraft new) and seat that", t.display()));
+            }
             let seated = jig::seat(&mut tb, &mut tdoc, &b, &plan, &p, &name)?;
             if !a.has("json") {
-                println!("  tester     {seated} probes of {t} seated and locked, {} parts left to place", tb.parts.iter().filter(|q| !q.locked).count());
+                println!("  tester     {seated} probes of {} seated and locked, {} parts left to place", t.display(), tb.parts.iter().filter(|q| !q.locked).count());
             }
             kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline) })
         }
@@ -2068,12 +2084,18 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     let pins = out.with_extension("pins.json");
     std::fs::write(&pins, map.pretty() + "\n").map_err(|e| format!("{}: {e}", pins.display()))?;
+    // A project file makes the folder a project that the workspace lists and KiCad opens.
+    let pro = out.with_extension("kicad_pro");
+    if !pro.exists() {
+        let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        std::fs::write(&pro, format!("{{\n  \"meta\": {{\n    \"filename\": \"{stem}.kicad_pro\",\n    \"version\": 3\n  }}\n}}\n")).map_err(|e| format!("{}: {e}", pro.display()))?;
+    }
     if !a.has("json") {
         println!("wrote {} and {} (route it: pcbcraft route)", out.display(), pins.display());
     }
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
-        save_point(&out, "jig", &name, Json::obj(vec![("probe", p.probe.name.into()), ("sockets", p.sockets.into()), ("pin", p.pin.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+        save_point(&out, if tester.is_some() { "seat" } else { "jig" }, &name, Json::obj(vec![("probe", p.probe.name.into()), ("sockets", p.sockets.into()), ("pin", p.pin.into())]), project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }

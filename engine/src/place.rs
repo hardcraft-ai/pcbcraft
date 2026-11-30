@@ -286,6 +286,8 @@ struct State {
     scratch: Vec<Pt>,
     /// Per part, the parts it should stand apart from and the distance wished, mm.
     foes: Vec<Vec<(usize, f64)>>,
+    /// Areas of the board where no part may stand (rule areas that forbid footprints), as boxes.
+    keep_off: Vec<Aabb>,
 }
 
 impl State {
@@ -320,6 +322,10 @@ impl State {
     fn overhang(&self, a: &Item) -> f64 {
         let body = a.bb.grow(-a.halo);
         let mut p = (body.area() - body.overlap(&self.inner)).max(0.0);
+        // A part that may be moved keeps out of the areas closed to parts; what is locked there stays.
+        if a.movable {
+            p += self.keep_off.iter().map(|k| body.overlap(k)).sum::<f64>();
+        }
         if let Some(m) = &self.mask {
             p += m.share(&body) * body.area().max(1.0);
         }
@@ -576,7 +582,8 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         }
     }
     let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
-    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes };
+    let keep_off = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).map(|k| k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b })).collect();
+    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes, keep_off };
     for n in 0..st.nets.len() {
         st.nets[n].len = st.net_len(n);
     }

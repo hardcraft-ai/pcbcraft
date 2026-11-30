@@ -440,6 +440,32 @@ fn furniture(board: &Board, plan: &Plan, p: &JigParams, name: &str, rng: &mut Rn
     items
 }
 
+/// How far around the board's box the tester's parts keep away, mm: room for fingers and for the
+/// frame's posts.
+const CLEAR_OF_BOARD: f64 = 3.0;
+
+/// A rule area that forbids parts and nothing else: tracks, vias and copper may pass.
+fn no_parts_area(rng: &mut Rng, b: Aabb) -> Sx {
+    let rule = |what: &str, allowed: bool| Sx::list(what, vec![Sx::atom(if allowed { "allowed" } else { "not_allowed" })]);
+    let pts = [b.lo, Pt::new(b.hi.x, b.lo.y), b.hi, Pt::new(b.lo.x, b.hi.y)].map(|c| xy("xy", c));
+    Sx::list(
+        "zone",
+        vec![
+            Sx::list("net", vec![Sx::num(0.0)]),
+            Sx::list("net_name", vec![Sx::str("")]),
+            Sx::list("layers", vec![Sx::str("F.Cu"), Sx::str("B.Cu")]),
+            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+            Sx::list("name", vec![Sx::str("board under test")]),
+            Sx::list("hatch", vec![Sx::atom("edge"), Sx::num(0.5)]),
+            Sx::list("connect_pads", vec![Sx::list("clearance", vec![Sx::num(0.0)])]),
+            Sx::list("min_thickness", vec![Sx::num(0.25)]),
+            Sx::list("keepout", vec![rule("tracks", true), rule("vias", true), rule("pads", true), rule("copperpour", true), rule("footprints", false)]),
+            Sx::list("fill", vec![Sx::list("thermal_gap", vec![Sx::num(0.5)]), Sx::list("thermal_bridge_width", vec![Sx::num(0.5)])]),
+            Sx::list("polygon", vec![Sx::list("pts", pts.to_vec())]),
+        ],
+    )
+}
+
 /// Seat a tester on the fixture. The tester's board comes from a schematic of its own (`pcbcraft
 /// new`) and has a part named after every test point of the board under test: those go where the
 /// plan puts the probes and are locked there, and the fixture's holes and print are added. The
@@ -464,7 +490,10 @@ pub fn seat(tester: &mut Board, doc: &mut crate::kicad::Doc, board: &Board, plan
         }
     }
     let mut rng = Rng::new(0x5345_4154 ^ plan.points.len() as u64);
-    let more = furniture(board, plan, p, name, &mut rng);
+    let mut more = furniture(board, plan, p, name, &mut rng);
+    // Under the board stand the probes and nothing else: the tester's parts go to the strip and
+    // the margins, where they can be seen, reached and as tall as they like.
+    more.push(no_parts_area(&mut rng, plan.board.grow(CLEAR_OF_BOARD)));
     doc.root.items_mut().ok_or("the tester's board file is not a list")?.extend(more);
     Ok(plan.points.len())
 }

@@ -199,9 +199,9 @@ Everything is deterministic: the same board, parameters and seed give the same r
 - The part search uses the maker's public web search until an official interface with a key is in place.
 - On the silkscreen only the parts' names are placed. Values, polarity and pin-one marks stay as the footprints
   bring them.
-- A test fixture ends at its pin headers. A tester on the fixture itself, with a controller and a front end chosen
-  for the board's nets, is not made yet, and neither is the frame around it: [skill/jig](skill/jig/SKILL.md) has the
-  method for the frame.
+- A test fixture ends at its pin headers, or carries a tester whose circuit you bring as a schematic of your own
+  (`pcbcraft jig --tester`). The tool does not design that circuit, and it does not make the frame around the
+  fixture: [skill/jig](skill/jig/SKILL.md) has the method for both.
 
 ## Repository layout
 

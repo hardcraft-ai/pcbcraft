@@ -388,14 +388,14 @@ fn zone_polys(zone: &Sx) -> Vec<Vec<Pt>> {
 fn keepouts_of(zone: &Sx, layers: u32, frame: impl Fn(Pt) -> Pt) -> Vec<Keepout> {
     let Some(k) = zone.child("keepout") else { return Vec::new() };
     let not = |what: &str| k.child(what).and_then(|c| c.text(1)) == Some("not_allowed");
-    let (no_tracks, no_vias, no_pour) = (not("tracks"), not("vias"), not("copperpour"));
-    if layers == 0 || !(no_tracks || no_vias || no_pour) {
+    let (no_tracks, no_vias, no_pour, no_parts) = (not("tracks"), not("vias"), not("copperpour"), not("footprints"));
+    if layers == 0 || !(no_tracks || no_vias || no_pour || no_parts) {
         return Vec::new();
     }
     zone_polys(zone)
         .into_iter()
         .filter(|p| p.len() >= 3)
-        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias, no_pour })
+        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias, no_pour, no_parts })
         .collect()
 }
 

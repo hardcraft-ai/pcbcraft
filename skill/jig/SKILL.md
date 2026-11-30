@@ -69,8 +69,8 @@ part of the board is worth knowing by itself.
 ## 3. The fixture
 
 ```sh
-pcbcraft jig board.kicad_pcb                 # jig/NAME-jig.kicad_pcb and jig/NAME-jig.pins.json in the project
-pcbcraft route jig/NAME-jig.kicad_pcb        # two layers; it is a board like any other from here on
+pcbcraft jig board.kicad_pcb                 # a project of its own: NAME_jig, with the board and NAME_jig.pins.json
+pcbcraft route NAME_jig                      # two layers; it is a board like any other from here on
 ```
 
 Read every note it prints to the user: they are what goes wrong on the bench.
@@ -154,7 +154,9 @@ to it. `pcbcraft new` makes the tester's board from that schematic, and
 pcbcraft jig board.kicad_pcb --tester tester.kicad_pcb --module auto --room 40
 ```
 
-puts every such part under its point, locks it, and adds the holes, the outline and the print. Place and route
+puts every such part under its point, locks it, and adds the holes, the outline and the print. Under the board
+only the probes stand: the tester's parts are kept to the strip and the margins. Make the fixture roomy, not
+tight: its connectors, display and lamps want room, and nobody is helped by a small fixture. Place and route
 the rest. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
 run of `jig` would not know about it. Tall parts of the tester (connectors, displays) belong in the strip that
 `--room` keeps free, not under the board.
@@ -163,8 +165,8 @@ run of `jig` would not know about it. Tall parts of the tester (connectors, disp
 
 The fixture board is the base of the frame, and the pin map holds what a frame is designed from: the board's
 outline, where the guide pins stand, where the probes are. Design the frame as a parametric model in a text-based
-3D tool (OpenSCAD or CadQuery), which you can write, render and change, and keep its source in the project's
-`jig/` folder.
+3D tool (OpenSCAD or CadQuery), which you can write, render and change, and keep its source in the fixture's own
+project, in a `frame/` folder.
 
 - **Under the fixture**: feet or a tray, with room for the probes' tails, the pin nuts and the header's cable. The
   fixture has four 3.2 mm mounting holes in its corners.

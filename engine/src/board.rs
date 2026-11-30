@@ -47,6 +47,8 @@ pub struct Keepout {
     pub no_vias: bool,
     /// No zone copper is poured here.
     pub no_pour: bool,
+    /// No part may stand here: the placer keeps the parts it moves out.
+    pub no_parts: bool,
 }
 
 /// A footprint's 3D model: the file as the footprint names it (library variables unresolved)
