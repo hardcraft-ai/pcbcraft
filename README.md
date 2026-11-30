@@ -29,7 +29,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
 | 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers in turn 45°, 135°, free, horizontal and vertical, planes left alone. |
 | 7. Check | you | Look at the result, in the app or in KiCad. |
-| 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
+| 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. Then tracks are slid to the middle of the gaps they pass through. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
 | 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
 | 11. Marks | `pcbcraft mark` | The board's name and revision printed on it in letters and as a QR code or Data Matrix, room kept for a sticker, a logo. |

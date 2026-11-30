@@ -59,6 +59,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Bill of materials, placement list, Gerbers | `engine/src/fab.rs` |
 | Placement: styles, spacing, alignment | `engine/src/place.rs` (`STYLES`, `PlaceParams`) |
 | Routing: layer directions, escapes, planes, costs | `engine/src/route.rs` (`RouteParams`), `engine/src/planes.rs` |
+| Tracks moved to the middle of their gaps after routing | `engine/src/centre.rs` (`CentreParams`) |
 | A change to a routed board | `engine/src/rework.rs` |
 | Net classes and component classes: what is listed of a net or a part, how a class is written down | `engine/src/classes.rs`; the method in `skill/netclasses/SKILL.md` |
 | Parts of different kinds placed apart | `engine/src/place.rs` (`shy`, `State::crowd`) |

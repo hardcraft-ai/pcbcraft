@@ -258,6 +258,15 @@ Run it after the last routing stage: routing a net again takes its meanders away
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new
 route is kept only when it connects as much and costs less. Sharp corners are priced out.
 
+Last of all the tracks are moved to the middle of the gaps they pass through. The search works on a grid and takes
+the first shortest way it finds: between two pads that is as often right beside one of them as in the middle. So
+every stretch of track that has copper or the board's edge on both sides, within a millimetre and a half of room,
+is slid sideways until it has the same room on either. Its ends move along the tracks that lead to it, which grow or
+shrink; every direction stays as it was, and tracks that run side by side through a channel end up evenly spaced
+in it. Only stretches between two corners move: what ends on a pad or a via, or carries a branch, stays. A track
+with room on one side is left alone, and nothing is brought nearer than the rules allow. `--no-centre` leaves the
+tracks where the search laid them.
+
 ## 8. Checks
 
 `pcbcraft check` is PCBCraft's own check. KiCad's check has the last word: open the board, fill the zones (B), run DRC.

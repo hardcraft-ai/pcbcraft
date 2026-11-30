@@ -873,6 +873,7 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
     if let Some(v) = num(j, "max_iter") {
         p.max_iter = v as usize;
     }
+    p.centre = j.get("centre").and_then(|v| v.as_bool()).unwrap_or(true);
     if let Some(v) = num(j, "via_cost") {
         p.via_cost = v;
     }
@@ -1061,6 +1062,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         }
         r.set_tap(None);
         let (tracks, vias) = r.emit();
+        let kept = if rest { board.tracks.len() } else { 0 };
         if rest {
             board.tracks.extend(tracks);
             board.vias.extend(vias);
@@ -1068,6 +1070,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             board.tracks = tracks;
             board.vias = vias;
         }
+        r.centred = pcbcraft::route::centred(&mut board, &p, kept);
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
@@ -1113,6 +1116,7 @@ fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(),
         let (tracks, vias) = r.emit();
         board.tracks = tracks;
         board.vias = vias;
+        r.centred = pcbcraft::route::centred(&mut board, &p, 0);
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;

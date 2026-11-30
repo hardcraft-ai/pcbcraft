@@ -136,6 +136,9 @@ pub struct RouteParams {
     pub optimize_passes: usize,
     pub opt_dir_penalty: f64,
     pub opt_via_cost: f64,
+    /// After stage two: slide every stretch of track that has something on both sides to the
+    /// middle between them.
+    pub centre: bool,
 }
 
 impl Default for RouteParams {
@@ -161,6 +164,7 @@ impl Default for RouteParams {
             optimize_passes: 3,
             opt_dir_penalty: 0.1,
             opt_via_cost: 6.0,
+            centre: true,
         }
     }
 }
@@ -339,6 +343,8 @@ pub struct Router {
     pub fans: usize,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
+    /// What the centring after stage two did.
+    pub centred: crate::centre::CentreReport,
     /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
     /// allowed to yield.
     pub walled: Vec<(usize, usize)>,
@@ -1290,6 +1296,7 @@ impl Router {
             warnings,
             fans,
             fans_used: fans,
+            centred: Default::default(),
             walled: Vec::new(),
             entries: entered.len(),
             base: if fans > 0 { Some(base) } else { None },
@@ -2416,6 +2423,7 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
+    let kept = if params.keep { board.tracks.len() } else { 0 };
     if params.keep {
         // What was there stays; the new copper joins it.
         board.tracks.extend(tracks);
@@ -2424,5 +2432,16 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
         board.tracks = tracks;
         board.vias = vias;
     }
+    r.centred = centred(board, params, kept);
     r
+}
+
+/// The last step of stage two, on the board the router's copper has been put on: tracks to the
+/// middle of the gaps they pass through. `kept` tracks at the head of the list are not the
+/// router's and stay.
+pub fn centred(board: &mut Board, params: &RouteParams, kept: usize) -> crate::centre::CentreReport {
+    if !params.centre || params.optimize_passes == 0 {
+        return Default::default();
+    }
+    crate::centre::centre(board, &crate::centre::CentreParams { first: kept, ..Default::default() })
 }
