@@ -574,6 +574,9 @@ fn print_check(b: &Board, rep: &drc::Report) {
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
         rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
     );
+    if b.edges.is_empty() {
+        println!("outline    none: the board has no edge (Edge.Cuts), so nothing was checked against it; KiCad's check will refuse it. place --fit or like draws one");
+    }
     for v in rep.violations.iter().take(15) {
         println!("  {:<10} {} at ({:.2}, {:.2}): {:.3} mm, needs {:.3}", v.kind, v.what, v.at.x, v.at.y, v.actual, v.required);
     }
@@ -1218,7 +1221,12 @@ fn print_erc(erc: &pcbcraft::import::Erc, most: usize) {
 
 fn erc_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
-    let sch = a.pos.first().map(PathBuf::from).ok_or("schematic file missing")?;
+    let arg = a.pos.first().ok_or("schematic file missing")?;
+    // A project of the workspace by its name, or a schematic file.
+    let sch = match workspace::find(arg).filter(|_| !Path::new(arg).is_file()) {
+        Some(p) => p.schematic.ok_or_else(|| format!("the project {arg} has no schematic"))?,
+        None => PathBuf::from(arg),
+    };
     let erc = pcbcraft::import::erc(&sch)?;
     if a.has("json") {
         let j = Json::obj(vec![

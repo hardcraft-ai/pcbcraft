@@ -5,6 +5,13 @@ project: the person gives their own AI assistant this repository to read, and th
 work, fits the tool to their surroundings (their board manufacturer, their part sources, their rules and taste) and
 takes the board to manufacturing files. This file is for that assistant.
 
+## Asked to set it up
+
+When the person asks you to install PCBCraft or take it into use, follow *With Claude Code* in the README: build
+and install the command, link the skills, check that git knows who they are, then take their first project in. Say
+what you did and where things went. Ask before setting a workspace remote or an assistant command; neither is
+needed to start.
+
 ## Read first
 
 1. [README.md](README.md): what the tool does, the work path, what is not there yet.
