@@ -163,6 +163,7 @@ fn view(s: &Session) -> Json {
         );
         j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
     }
+    j.set("vias_open", Json::Arr(s.board.open_vias.iter().map(|&o| o.into()).collect()));
     j.set("dirty", s.dirty.into());
     j.set("undo", s.history.undo.len().into());
     j.set("redo", s.history.redo.len().into());
@@ -513,6 +514,20 @@ fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, st
         s.board.vias.clear();
         s.router = None;
         commit(s, "layers", &format!("{layers} layers"), Json::obj(vec![("layers", layers.into())]), Vec::new())?;
+        Ok(view(s).write())
+    })
+}
+
+/// Say whether the vias are covered by solder mask or open in it. The picture and the names on
+/// the silkscreen go by it.
+#[tauri::command]
+fn set_vias(covered: bool, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        s.doc.set_vias_covered(covered)?;
+        commit(s, "vias", if covered { "vias covered by solder mask" } else { "vias open in the solder mask" }, Json::Null, Vec::new())?;
         Ok(view(s).write())
     })
 }
@@ -1171,6 +1186,7 @@ pub fn run() {
             board_from_schematic,
             make_fab,
             set_layers,
+            set_vias,
             set_planes,
             place_silk,
             match_lengths,
