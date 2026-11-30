@@ -678,8 +678,9 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft sourcing stock PART --add N [--place BOX] [--price P] [--seller S] [--order O]
   pcbcraft sourcing stock PART --take N    pieces used, oldest lot first
   pcbcraft sourcing stock LOT --place BOX  a lot moved
-  pcbcraft sourcing stock --import FILE    lots from a JSON file ({\"lots\": [{mpn, seller, code, qty,
-                                           left, place, price, currency, date, order, note}]})
+  pcbcraft sourcing stock --import FILE    lots from a JSON file ({\"lots\": [{ref, mpn, seller, code,
+                                           qty, left, place, price, currency, date, order, note}]});
+                                           a lot with a known ref is brought up to date
                                            every sourcing command takes --json
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
@@ -6836,8 +6837,8 @@ fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
         "stock" => {
             let cat = Catalog::open(a.get("org"))?;
             if let Some(f) = a.get("import") {
-                let (taken, skipped, made) = sourcing::import_lots(&cat, Path::new(f))?;
-                println!("lots       {taken} taken in, {skipped} skipped (there already or without a number), {made} parts new to the catalogue");
+                let r = sourcing::import_lots(&cat, Path::new(f))?;
+                println!("lots       {} taken in, {} brought up to date, {} skipped (there already or without a number), {} parts new to {}", r.taken, r.updated, r.skipped, r.new_parts, cat.org);
                 return Ok(true);
             }
             let mut lots = cat.stock();

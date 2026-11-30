@@ -621,68 +621,125 @@ pub fn refresh(cat: &Catalog, only: &[String], mut say: impl FnMut(&str)) -> Res
     Ok(changes)
 }
 
-/// Lots taken in from a file: `{ "lots": [ { mpn, maker, description, seller, code, qty, left,
-/// place, price, currency, date, order, note } ] }`. A lot whose part is not in the catalogue
-/// makes a part (not preferred, without offers until refreshed or added). A lot with the same
-/// seller, order and code as one already there is skipped. Returns (taken, skipped, new parts).
-pub fn import_lots(cat: &Catalog, file: &Path) -> Result<(usize, usize, usize), String> {
+/// What taking lots in did.
+#[derive(Debug, Default)]
+pub struct Imported {
+    pub taken: usize,
+    /// Lots there already by their reference, brought up to date (left, place, price, note).
+    pub updated: usize,
+    pub skipped: usize,
+    pub new_parts: usize,
+}
+
+/// Lots taken in from a file: `{ "lots": [ { ref, mpn, maker, description, package, datasheet,
+/// lifecycle, url, seller, code, qty, left, place, price, currency, date, order, invoice, note,
+/// owner } ] }`. `ref` is the lot's name in the record it comes from: a lot with a reference
+/// already in the stock is brought up to date instead of added, so the same file can be taken in
+/// again while the other record is still kept. Without a reference, a lot with the same seller,
+/// order and code as one there is skipped. A lot whose part is not in the catalogue makes a part
+/// (not preferred, without offers until refreshed); a seller's code new to a known part is added
+/// to its sources.
+pub fn import_lots(cat: &Catalog, file: &Path) -> Result<Imported, String> {
     let j = Json::parse(&std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?)?;
     let mut lots = cat.stock();
-    let (mut taken, mut skipped, mut made) = (0, 0, 0);
+    let mut parts = cat.parts();
+    let mut changed: Vec<usize> = Vec::new();
+    let mut r = Imported::default();
+    let find = |parts: &[Json], w: &str| {
+        let w = w.to_lowercase();
+        parts.iter().position(|p| !w.is_empty() && numbers(p).iter().any(|n| n.to_lowercase() == w))
+    };
     for l in j.get("lots").map(|l| l.as_arr()).unwrap_or(&[]) {
-        let mpn = text(l, "mpn");
-        let code = text(l, "code");
-        let key = (text(l, "seller"), text(l, "order"), code.clone());
-        if !key.1.is_empty() && lots.iter().any(|x| (text(x, "seller"), text(x, "order"), text(x, "code")) == key) {
-            skipped += 1;
+        let (mpn, code, seller, rf) = (text(l, "mpn"), text(l, "code"), text(l, "seller"), text(l, "ref"));
+        if mpn.is_empty() && code.is_empty() {
+            r.skipped += 1;
             continue;
         }
-        let part = match cat.find(if mpn.is_empty() { &code } else { &mpn }) {
-            Some(p) => p,
-            None if mpn.is_empty() && code.is_empty() => {
-                skipped += 1;
-                continue;
+        let at = find(&parts, &mpn).or_else(|| find(&parts, &code));
+        let pi = match at {
+            Some(i) => {
+                // A known part: a code it was not known by is one more source.
+                let p = &mut parts[i];
+                if !code.is_empty() && !seller.is_empty() && !numbers(p).iter().any(|n| n.eq_ignore_ascii_case(&code)) {
+                    let mut sources: Vec<Json> = p.get("sources").map(|s| s.as_arr().to_vec()).unwrap_or_default();
+                    sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
+                    p.set("sources", Json::Arr(sources));
+                    changed.push(i);
+                }
+                if text(p, "mpn").is_empty() && !mpn.is_empty() {
+                    p.set("mpn", mpn.as_str().into());
+                    changed.push(i);
+                }
+                i
             }
             None => {
+                let n = parts.iter().filter_map(|p| text(p, "id").strip_prefix('P').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
                 let mut sources = Vec::new();
-                if !code.is_empty() && !text(l, "seller").is_empty() {
-                    sources.push(Json::obj(vec![("seller", text(l, "seller").into()), ("code", code.as_str().into())]));
+                if !code.is_empty() && !seller.is_empty() {
+                    sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
                 }
-                let p = Json::obj(vec![
-                    ("id", cat.next_id().into()),
-                    ("mpn", (if mpn.is_empty() { code.as_str() } else { mpn.as_str() }).into()),
+                let url = text(l, "url");
+                parts.push(Json::obj(vec![
+                    ("id", format!("P{:04}", n + 1).into()),
+                    ("mpn", mpn.as_str().into()),
                     ("maker", text(l, "maker").into()),
                     ("description", text(l, "description").into()),
-                    ("package", "".into()),
+                    ("package", text(l, "package").into()),
                     ("category", "".into()),
-                    ("lifecycle", "".into()),
-                    ("datasheet", "".into()),
+                    ("lifecycle", text(l, "lifecycle").into()),
+                    ("datasheet", text(l, "datasheet").into()),
                     ("preferred", false.into()),
                     ("alternates", Json::Arr(vec![])),
-                    ("links", Json::Arr(vec![])),
+                    ("links", Json::Arr(if url.is_empty() { vec![] } else { vec![url.into()] })),
                     ("sources", Json::Arr(sources)),
                     ("cad", Json::obj(vec![])),
                     ("added", now_iso().into()),
-                ]);
-                cat.save(&p)?;
-                made += 1;
-                p
+                ]));
+                r.new_parts += 1;
+                changed.push(parts.len() - 1);
+                parts.len() - 1
             }
         };
+        let id = text(&parts[pi], "id");
         let qty = l.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        lots.push(lot(&lots, &text(&part, "id"), qty, l.get("left").and_then(|v| v.as_f64()).unwrap_or(qty), l));
-        taken += 1;
+        let left = l.get("left").and_then(|v| v.as_f64()).unwrap_or(qty);
+        if !rf.is_empty() {
+            if let Some(x) = lots.iter_mut().find(|x| text(x, "ref") == rf) {
+                let mut fresh = lot(&[], &id, qty, left, l);
+                fresh.set("id", text(x, "id").into());
+                if *x != fresh {
+                    *x = fresh;
+                    r.updated += 1;
+                }
+                continue;
+            }
+        } else {
+            let key = (seller.clone(), text(l, "order"), code.clone());
+            if !key.1.is_empty() && lots.iter().any(|x| (text(x, "seller"), text(x, "order"), text(x, "code")) == key) {
+                r.skipped += 1;
+                continue;
+            }
+        }
+        let new = lot(&lots, &id, qty, left, l);
+        lots.push(new);
+        r.taken += 1;
+    }
+    changed.sort();
+    changed.dedup();
+    for i in changed {
+        cat.save(&parts[i])?;
     }
     cat.write_stock(&lots)?;
-    cat.commit(&format!("Lots taken in from {}: {taken}, {made} new parts", file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()))?;
-    Ok((taken, skipped, made))
+    let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    cat.commit(&format!("Lots from {name}: {} new, {} brought up to date, {} new parts", r.taken, r.updated, r.new_parts))?;
+    Ok(r)
 }
 
 /// A new lot, numbered after the ones there are.
 pub fn lot(lots: &[Json], part: &str, qty: f64, left: f64, from: &Json) -> Json {
     let n = lots.iter().filter_map(|l| text(l, "id").strip_prefix('L').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
     let mut j = Json::obj(vec![("id", format!("L{:04}", n + 1).into()), ("part", part.into()), ("qty", qty.into()), ("left", left.into())]);
-    for k in ["place", "seller", "code", "order", "invoice", "currency", "date", "note", "owner"] {
+    for k in ["ref", "place", "seller", "code", "order", "invoice", "currency", "date", "note", "owner"] {
         let v = text(from, k);
         if !v.is_empty() {
             j.set(k, v.into());
@@ -691,8 +748,10 @@ pub fn lot(lots: &[Json], part: &str, qty: f64, left: f64, from: &Json) -> Json 
     if let Some(p) = from.get("price").and_then(|v| v.as_f64()) {
         j.set("price", p.into());
     }
-    if text(&j, "date").is_empty() {
-        j.set("date", now_iso()[..10].into());
+    match text(&j, "date") {
+        d if d.is_empty() => j.set("date", now_iso()[..10].into()),
+        d if d.len() > 10 => j.set("date", d[..10].into()),
+        _ => {}
     }
     j
 }
@@ -757,6 +816,31 @@ mod tests {
         assert_eq!(take(&mut lots, "P0001", 12.0), 12.0);
         assert_eq!((num(&lots[0], "left"), num(&lots[1], "left")), (0.0, 3.0));
         assert_eq!(take(&mut lots, "P0001", 9.0), 3.0);
+    }
+
+    #[test]
+    fn import_again() {
+        let dir = std::env::temp_dir().join(format!("pcbcraft-sourcing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["parts", "prices"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let cat = Catalog { org: "t".into(), dir: dir.clone() };
+        let _ = git(&dir, &["init", "-q"]);
+        let _ = git(&dir, &["config", "user.email", "t@t"]);
+        let _ = git(&dir, &["config", "user.name", "t"]);
+        let f = dir.join("lots.json");
+        let one = r#"{"lots":[{"ref":"E1","mpn":"ABC","seller":"digikey","code":"1-ND","qty":10},{"ref":"E2","mpn":"ABC","seller":"digikey","code":"6-ND","qty":5},{"ref":"E3","seller":"digikey","code":"9-ND","qty":1}]}"#;
+        std::fs::write(&f, one).unwrap();
+        let r = import_lots(&cat, &f).unwrap();
+        assert_eq!((r.taken, r.updated, r.new_parts), (3, 0, 2));
+        assert_eq!(numbers(&cat.find("ABC").unwrap()).len(), 3);
+        std::fs::write(&f, one.replace(r#""qty":10}"#, r#""qty":10,"left":4,"place":"L03"}"#)).unwrap();
+        let r = import_lots(&cat, &f).unwrap();
+        assert_eq!((r.taken, r.updated, r.new_parts), (0, 1, 0));
+        let lots = cat.stock();
+        assert_eq!((text(&lots[0], "id"), num(&lots[0], "left"), text(&lots[0], "place")), ("L0001".into(), 4.0, "L03".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
