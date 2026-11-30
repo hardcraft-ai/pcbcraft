@@ -254,8 +254,8 @@ click on a track picks its net, which lights up along its whole length on every 
 plane net only the copper at that spot), and the Route button, or Cmd-R, routes what is open again. *Route anew*
 starts the whole board from bare pads.
 
-While one part is dragged on a routed board, its tracks are worked out for where it is at the moment and shown, one
-attempt at a time; in easy places they follow the hand. Letting go where the picture was made costs nothing more.
+While a part is dragged, nothing is routed: its tracks are worked out once it is let go. Routing while the hand
+moves made the part stick on any but the simplest board.
 
 ### Lengths that must agree
 
