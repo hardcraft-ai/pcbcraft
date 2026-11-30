@@ -205,6 +205,8 @@ function show(data, keepCamera = false) {
   flat.setScene(data);
   legend(data);
   habits(data);
+  gridEstimate();
+  pollMemory();
   const m = data.metrics || {};
   const pads = data.parts.reduce((n, p) => n + p.pads.length, 0);
   const r = data.rules;
@@ -297,6 +299,47 @@ function liveMetrics(ev) {
     tile(`${esc(ev.stage)} ${ev.iter}`, 'step and round') +
     tile(fmt(ev.rerouted), 're-routed nets');
 }
+
+// Memory: what the app holds now and at the most, and what the routing grid of the board will
+// take before it is made (about 70 bytes a cell, from measured boards).
+const GB = 1024 ** 3;
+const bytes = (b) => (b >= GB ? `${fmt(b / GB, 1)} GB` : `${fmt(b / 1024 ** 2, 0)} MB`);
+let memory = {};
+function memLine(extra = {}) {
+  Object.assign(memory, extra);
+  const m = memory;
+  if (m.now == null) {
+    $('mem').innerHTML = '';
+    return;
+  }
+  const high = m.installed && m.now > 0.5 * m.installed;
+  const parts = [`memory <b class="${high ? 'high' : ''}">${bytes(m.now)}</b>`];
+  if (m.peak) parts.push(`at the most ${bytes(m.peak)}${m.installed ? ` of ${bytes(m.installed)}` : ''}`);
+  if (busy && m.maps) parts.push(`the router's maps ${bytes(m.maps)}`);
+  else if (!busy && m.kept) parts.push(`${bytes(m.kept)} of it kept for Optimise`);
+  $('mem').innerHTML = parts.join(' · ');
+}
+async function pollMemory() {
+  if (backend.demo) return;
+  try {
+    memLine(JSON.parse(await backend.call('memory')));
+  } catch {
+    // An older app without the figure: nothing shown.
+  }
+}
+// Every 2.5 s while a run is going, every 10 s otherwise.
+let memTick = 0;
+setInterval(() => (busy || ++memTick % 4 === 0) && pollMemory(), 2500);
+function gridEstimate() {
+  if (!board) return;
+  const g = +$('r_grid').value;
+  const [x0, y0, x1, y1] = board.bbox;
+  const cells = ((x1 - x0) / g + 40) * ((y1 - y0) / g + 40) * board.layers.length;
+  const est = cells * 70;
+  const big = memory.installed && est > 0.25 * memory.installed;
+  $('r_mem').innerHTML = `The routing grid: ${fmt(cells / 1e6, 1)} M cells, about <b${big ? ' style="color:var(--bad)"' : ''}>${bytes(est)}</b> of memory${big ? '. A coarser grid takes a quarter of it at 0.2 mm.' : '.'}`;
+}
+$('r_grid').addEventListener('change', gridEstimate);
 
 function points(list) {
   const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));
@@ -628,6 +671,7 @@ backend.listen('progress', (ev) => {
     flat.setOpen(ev.open);
     series.push(Object.assign([ev.overlaps, ev.length], { stage: ev.stage }));
     liveMetrics(ev);
+    if (ev.mem != null) memLine({ now: ev.mem, maps: ev.maps, peak: Math.max(memory.peak || 0, ev.mem) });
     status(
       `${ev.stage} <b>${ev.iter}</b> · re-routed <b>${ev.rerouted}</b> nets · overlaps <b>${ev.overlaps}</b> in ${ev.overlap_nets} nets · open ${ev.open} · <b>${fmt(ev.length, 0)} mm</b> · ${ev.vias_n} vias · ${ev.ms} ms`,
     );

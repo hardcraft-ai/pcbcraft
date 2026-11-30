@@ -1053,7 +1053,14 @@ fn live_tap(app: &AppHandle) -> (pcbcraft::route::Tap, Flush) {
 fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
     let j = Json::parse(&params)?;
     spawn_run(app, &state, move |app, session, stop| {
-        let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
+        let mut board = {
+            let mut g = session.lock().map_err(|e| e.to_string())?;
+            let s = g.as_mut().ok_or("open a board first")?;
+            // The routing kept from before is replaced by this one: let it go now, not at the end,
+            // so that the two are never in memory at once. On a large board each is gigabytes.
+            s.router = None;
+            s.board.clone()
+        };
         let mut p = route_params(&board, &j);
         habits::apply_route(&mut p, &mut board, &habits::options(&path_of(session)?, "route"))?;
         // The rest: only the nets with something open are routed, around everything that stays.
@@ -1241,6 +1248,7 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
         let mut p = route_params(&s.board, &j);
         habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
         let name = s.board.parts.get(index).map(|q| q.refdes.clone()).ok_or("no such part")?;
+        s.router = None;
         // Worked out already while the part was in hand, when it was let go where it was shown.
         let ready = s.preview.take().filter(|v| v.0 == index && v.1 == x && v.2 == y && v.3 == rot && v.5.open.is_empty());
         let rep = match ready {
@@ -1282,6 +1290,8 @@ fn move_preview(index: usize, x: f64, y: f64, rot: f64, params: String, state: S
         let mut p = route_params(&s.board, &j);
         habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
         p.optimize_passes = 0;
+        // A moved part ends the routing kept for stage two; it goes now, before this one is made.
+        s.router = None;
         let mut board = s.board.clone();
         let rep = pcbcraft::rework::move_part_once(&mut board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
         let (tracks, vias) = scene::copper(&board.tracks, &board.vias);
@@ -1382,6 +1392,16 @@ fn open_in_kicad(state: State<App>) -> Result<(), String> {
         }
         Err(last)
     })
+}
+
+/// The memory the app holds: now, at the most so far, the machine's, and the routing kept in the
+/// session for stage two. Bytes.
+#[tauri::command]
+fn memory(state: State<App>) -> String {
+    use pcbcraft::memory;
+    let kept = state.session.try_lock().ok().and_then(|g| g.as_ref().and_then(|s| s.router.as_ref().map(|r| r.bytes() as f64)));
+    let n = |v: Option<u64>| v.map(|v| Json::from(v as f64)).unwrap_or(Json::Null);
+    Json::obj(vec![("now", n(memory::now())), ("peak", n(memory::peak())), ("installed", n(memory::installed())), ("kept", kept.map(Json::from).unwrap_or(Json::Null))]).write()
 }
 
 /// Whether the board file was written by somebody else since it was last read or written here,
@@ -1516,6 +1536,7 @@ pub fn run() {
             startup_script,
             outside_change,
             outside_answer,
+            memory,
             habit_switch,
             habit_drop,
             habit_work,

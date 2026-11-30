@@ -125,6 +125,17 @@ other pad. The router then starts from the pad, the stub or the via, whichever s
 gives its room back after the first routing, and is not written to the board. On a plane net the escape is the
 connection to the plane.
 
+### Memory
+
+The router keeps a grid over every copper layer of the board, at the grid step (0.1 mm unless chosen otherwise),
+and about 70 bytes for every cell of it. A board of 90 × 90 mm on two layers is 1.9 million cells and some 130 MB;
+one of 215 × 215 mm on four layers is 19 million cells and 1.3 GB. A step of 0.2 mm takes a quarter of that, 0.05 mm
+four times as much. The Route panel says what the grid of the board will take before it is made, the Run panel what
+the app holds now and at the most (and how much of it is the routing kept for *Optimise*), and the command line ends
+a route with a line `memory`. The app lets go of the routing it kept before it starts a new one or moves a part, so
+that two are never held at once. When the figure comes near what the machine has, the system starts to swap: choose a
+coarser grid, or route on a machine with more memory.
+
 ### How much effort
 
 Before spending work on a board, take a quick look:
