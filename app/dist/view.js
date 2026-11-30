@@ -11,12 +11,14 @@ import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 const T = 1.6; // board thickness, mm
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
-  green: { mask: 0x0c5a31, trace: 0x1c8a4c, silk: 0xf2f2ea },
-  black: { mask: 0x0b0c0e, trace: 0x1d2024, silk: 0xf2f2ea },
-  blue: { mask: 0x0c2f6b, trace: 0x1b4fa3, silk: 0xf2f2ea },
-  red: { mask: 0x7a1010, trace: 0xa82424, silk: 0xf2f2ea },
-  purple: { mask: 0x3a1463, trace: 0x5a2896, silk: 0xf4e6b0 },
-  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b },
+  // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
+  // the silkscreen nor lost on the mask.
+  green: { mask: 0x0c5a31, trace: 0x1c8a4c, silk: 0xf2f2ea, net: 0xffd84a },
+  black: { mask: 0x0b0c0e, trace: 0x1d2024, silk: 0xf2f2ea, net: 0xffd84a },
+  blue: { mask: 0x0c2f6b, trace: 0x1b4fa3, silk: 0xf2f2ea, net: 0xffd84a },
+  red: { mask: 0x7a1010, trace: 0xa82424, silk: 0xf2f2ea, net: 0xffd84a },
+  purple: { mask: 0x3a1463, trace: 0x5a2896, silk: 0xf4e6b0, net: 0x6ee7f5 },
+  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b, net: 0x1d4ed8 },
 };
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -326,8 +328,9 @@ export class BoardView {
     this.capMesh = [];
     (this.nameMesh || []).forEach((m) => m && m.geometry.dispose());
     this.nameMesh = [];
-    // Names on the tracks are light on a dark board and dark on a white one.
-    this.nameColor = real && look.silk < 0x808080 ? 0x1b1b1b : 0xffffff;
+    // Names on the tracks: white on bare copper and on the layers pulled apart; on the board as
+    // it is made a colour of their own, so that they are not taken for print.
+    this.nameColor = real ? look.net : 0xffffff;
     for (let l = 0; l < n; l++) {
       const outer = l === 0 || l === n - 1;
       // Bare copper: polished on the outside, a shade deeper layer by layer inwards.
@@ -849,8 +852,7 @@ export class BoardView {
     }
     this.nameMat.map = atlas.tex;
     this.nameMat.color.setHex(this.nameColor ?? 0xffffff);
-    // On the board as it is made the names are a help laid over it, not print: fainter.
-    this.nameMat.opacity = this.mode === 'real' ? 0.5 : 0.85;
+    this.nameMat.opacity = this.mode === 'real' ? 0.9 : 0.85;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
