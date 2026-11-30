@@ -3,6 +3,8 @@
 
 use pcbcraft::route::{self, LayerRole, RouteParams};
 use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::board::{PadKind, Via};
+use pcbcraft::geom::{rot, Pt};
 use pcbcraft::{drc, kicad, planes};
 
 #[test]
@@ -44,5 +46,22 @@ fn planes_are_made_and_used() {
     assert!(router.plane_nets().contains(&ranked[0].net));
     let check = drc::check(&board);
     assert_eq!(check.count("clearance"), 0);
+    assert_eq!(check.count("via_pad"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "via_pad"));
     assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+
+    // A via close beside a surface pad of its net takes the pad's paste; one in the pad is meant so.
+    // Open in the mask, it keeps further away.
+    let pad = board.abs_pads().into_iter().find(|p| p.kind == PadKind::Smd && p.net == ranked[0].net).unwrap();
+    let beside = |gap: f64, dia: f64| pad.shape.c + rot(Pt::new(pad.shape.hx + gap + dia / 2.0, 0.0), pad.shape.rot);
+    let with_via = |at: Pt, open: bool| {
+        let mut b = board.clone();
+        b.open_vias = [open, open];
+        let before = drc::check(&b).count("via_pad");
+        b.vias.push(Via { pos: at, dia: 0.6, drill: 0.3, net: pad.net });
+        drc::check(&b).count("via_pad") - before
+    };
+    assert_eq!(with_via(beside(0.05, 0.6), false), 1);
+    assert_eq!(with_via(beside(0.2, 0.6), false), 0);
+    assert_eq!(with_via(beside(0.2, 0.6), true), 1);
+    assert_eq!(with_via(pad.shape.c, false), 0);
 }

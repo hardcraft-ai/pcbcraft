@@ -30,7 +30,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers in turn 45°, 135°, free, horizontal and vertical, planes left alone. |
 | 7. Check | you | Look at the result, in the app or in KiCad. |
 | 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. Then tracks are slid to the middle of the gaps they pass through. |
-| 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
+| 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards, vias too close beside a pad. Then KiCad's own check. |
 | 10. Test points and fixture | `pcbcraft testpoints`, `pcbcraft jig` | A test pad on every named net and holes for guide pins; then a bed-of-nails fixture as a board of its own, a spring probe under every pad, with its pin map. |
 | 11. Marks | `pcbcraft mark` | The board's name and revision printed on it in letters and as a QR code or Data Matrix, room kept for a sticker, a logo. |
 | 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. |

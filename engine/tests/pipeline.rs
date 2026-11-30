@@ -25,6 +25,7 @@ fn run_with(parts: usize, seed: u64, layers: usize, params: &RouteParams) -> (St
     let check = drc::check(&board);
     assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.first());
     assert_eq!(check.count("edge"), 0, "{:?}", check.violations.first());
+    assert_eq!(check.count("via_pad"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "via_pad"));
     assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
     assert_eq!(check.acute_corners, 0);
 
