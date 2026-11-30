@@ -228,7 +228,22 @@ export class Tracer {
     for (const t of this.data.tracks) if (t[6] !== net && segDist(x, y, t[0], t[1], t[2], t[3]) < dia / 2 + t[4] / 2 + clr - 1e-4) return { what: 'a track', net: t[6] };
     for (const v of this.data.vias) if (v[4] !== net && Math.hypot(x - v[0], y - v[1]) < dia / 2 + v[2] / 2 + clr - 1e-4) return { what: 'a via', net: v[4] };
     for (const p of this.pads()) if ((p.net !== net || !p.net) && this.padSdf(p, x, y) < dia / 2 + clr - 1e-4) return { what: 'a pad', net: p.net };
+    // Nor close beside a surface pad of its own net, where the pad's paste would run into it. A
+    // via with its centre in the pad is meant so.
+    for (const p of this.pads()) {
+      if (p.kind !== 0 || !net || p.net !== net) continue;
+      const d = this.padSdf(p, x, y);
+      if (d > 0 && d < dia / 2 + this.viaPadGap(p) - 1e-4) return { what: 'a pad of its own net (its paste would run into the via)', net: 0 };
+    }
     return null;
+  }
+
+  // The gap a via keeps from a surface pad, as the engine's check has it: more where the vias are
+  // open in the solder mask.
+  viaPadGap(p) {
+    const n = this.data.layers.length;
+    const open = this.data.vias_open || [];
+    return (p.mask & 1 && open[0]) || (n > 1 && p.mask & (1 << (n - 1)) && open[1]) ? 0.25 : 0.15;
   }
 
   netName(n) {

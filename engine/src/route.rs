@@ -718,8 +718,10 @@ impl Router {
                     }
                 }
                 grid.stamp(&mut hv, bbx, m(cl + vd / 2.0), owner, |p| sh.sdf(p));
-                // No via on top of a pad, the net's own pads included.
-                grid.stamp(&mut hv, bbx, m(vd / 2.0), ALL, |p| sh.sdf(p));
+                // No via on top of a pad, the net's own pads included, nor close beside a surface
+                // pad, where the pad's paste would run into it.
+                let near = if ap.kind == PadKind::Smd { crate::drc::via_pad_gap(b, ap.layers) } else { 0.0 };
+                grid.stamp(&mut hv, bbx, m(vd / 2.0 + near), ALL, |p| sh.sdf(p));
             }
             let mut edge_t = vec![FREE; plane];
             let mut edge_v = vec![FREE; plane];

@@ -56,6 +56,7 @@ impl Report {
             ("edge", self.count("edge").into()),
             ("courtyard", self.count("courtyard").into()),
             ("keepout", self.count("keepout").into()),
+            ("via_pad", self.count("via_pad").into()),
             ("track_mm", ((self.track_length * 10.0).round() / 10.0).into()),
             ("vias", self.vias.into()),
             ("acute_corners", self.acute_corners.into()),
@@ -164,6 +165,23 @@ fn find(uf: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// How far a via keeps from a surface pad of its own net, copper to copper, mm: the paste printed
+/// on the pad must not run into the hole. A via covered by solder mask needs a web of mask between
+/// it and the pad's opening; one left open in the mask needs more, since solder wicks into it.
+pub const VIA_PAD_GAP: f64 = 0.15;
+pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
+
+/// The gap a via keeps from a surface pad on these layers, as the board covers its vias.
+pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
+    let n = board.layers.len();
+    let open = (pad_layers & 1 != 0 && board.open_vias[0]) || (n > 1 && pad_layers & (1 << (n - 1)) != 0 && board.open_vias[1]);
+    if open {
+        VIA_PAD_GAP_OPEN
+    } else {
+        VIA_PAD_GAP
+    }
+}
+
 pub fn check(board: &Board) -> Report {
     let rules = &board.rules;
     let ctx = Ctx { b: board, pads: board.abs_pads() };
@@ -185,7 +203,7 @@ pub fn check(board: &Board) -> Report {
     }
 
     let mut rep = Report { track_length: board.track_length(), vias: board.vias.len(), ..Default::default() };
-    let reach = board.classes.iter().map(|c| c.clearance).fold(rules.clearance.max(rules.hole_clearance), f64::max);
+    let reach = board.classes.iter().map(|c| c.clearance).fold(rules.clearance.max(rules.hole_clearance).max(VIA_PAD_GAP_OPEN), f64::max);
     const CELL: f64 = 2.0;
     let cell = |v: f64| (v / CELL).floor() as i64;
     let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
@@ -228,6 +246,22 @@ pub fn check(board: &Board) -> Report {
                     if gap <= 1e-6 {
                         let (ri, rj) = (find(&mut uf, i), find(&mut uf, j));
                         uf[ri] = rj;
+                    }
+                    // A via close beside a surface pad of its net takes the pad's paste. One with
+                    // its centre in the pad is meant to be there (thermal vias, via in pad).
+                    if let (Kind::Pad(p), Kind::Via(v)) | (Kind::Via(v), Kind::Pad(p)) = (a.kind, b.kind) {
+                        let pad = &ctx.pads[p];
+                        let need = via_pad_gap(board, pad.layers);
+                        if pad.kind == PadKind::Smd && pad.shape.sdf(board.vias[v].pos) > 0.0 && gap < need - 1e-6 {
+                            rep.violations.push(Violation {
+                                kind: "via_pad",
+                                nets: (a.net, b.net),
+                                at: board.vias[v].pos,
+                                actual: gap.max(0.0),
+                                required: need,
+                                what: format!("{} – {}: the pad's paste would run into the via", ctx.name(a), ctx.name(b)),
+                            });
+                        }
                     }
                     continue;
                 }

@@ -271,7 +271,7 @@ function stackupChoices() {
 }
 
 function metrics(m) {
-  const errors = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0);
+  const errors = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0) + (m.via_pad ?? 0);
   const tile = (v, label, cls = '') => `<div class="${cls}"><b>${v}</b><span>${label}</span></div>`;
   $('big').innerHTML =
     tile(fmt(m.unconnected_links), 'open links', m.unconnected_links ? 'no' : 'ok') +
@@ -354,7 +354,7 @@ function points(list) {
     .reverse()
     .map((p) => {
       const m = p.metrics || {};
-      const err = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0);
+      const err = (m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0) + (m.via_pad ?? 0);
       const tip = `${p.time}\n${p.note || ''}\n${JSON.stringify(p.params || {})}`.replace(/"/g, '&quot;');
       return `<tr class="${best && p.id === best.id ? 'best' : ''}" title="${tip}"><td>${p.id}</td><td>${p.stage}</td><td>${fmt(m.unconnected_links)}</td><td>${fmt(err)}</td><td>${fmt(m.track_mm)}</td><td>${fmt(m.vias)}</td><td>${fmt(m.seconds, 1)}</td><td><button data-id="${p.id}">Back</button></td></tr>`;
     })
@@ -945,9 +945,9 @@ backend.listen('done', (data) => {
   const p = (data.points || []).at(-1);
   const stage = p?.stage;
   const routedNow = stage === 'route' || stage === 'optimize';
-  const whole = !m.unconnected_links && !((m.clearance ?? 0) + (m.edge ?? 0) + (m.keepout ?? 0));
+  const whole = !m.unconnected_links && !((m.clearance ?? 0) + (m.edge ?? 0) + (m.keepout ?? 0) + (m.via_pad ?? 0));
   status(
-    `Done in <b>${fmt((performance.now() - runStart) / 1000, 1)} s</b> · open links <b>${fmt(m.unconnected_links)}</b> · rule errors <b>${fmt((m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0))}</b>${p ? ` · kept as restore point <b>#${p.id}</b>` : ''}. The board file is untouched until you save.`,
+    `Done in <b>${fmt((performance.now() - runStart) / 1000, 1)} s</b> · open links <b>${fmt(m.unconnected_links)}</b> · rule errors <b>${fmt((m.clearance ?? 0) + (m.edge ?? 0) + (m.courtyard ?? 0) + (m.via_pad ?? 0))}</b>${p ? ` · kept as restore point <b>#${p.id}</b>` : ''}. The board file is untouched until you save.`,
     routedNow && !whole,
   );
   if (routedNow && whole) sound('bling');

@@ -282,6 +282,13 @@ tracks where the search laid them.
 
 `pcbcraft check` is PCBCraft's own check. KiCad's check has the last word: open the board, fill the zones (B), run DRC.
 
+Beside clearances, edges, courtyards and open links it counts **vias by a pad**: a via of a pad's own net closer
+than 0.15 mm (copper to copper) beside a surface pad, or 0.25 mm where the vias are open in the solder mask. The
+paste printed on the pad would run into the hole and starve the joint. KiCad does not check that by itself. The
+router keeps its vias that far from surface pads, so a pad reaches its via over a short track; a via with its
+centre inside the pad (thermal vias, via in pad) is taken as meant, and the drawing tool in the app refuses a via
+too close beside a pad.
+
 ## 9. Names on the silkscreen
 
 `pcbcraft silk board.kicad_pcb` shows what the footprints bring: how many reference texts show, and which of them

@@ -560,14 +560,15 @@ fn info(argv: &[String]) -> Result<bool, String> {
 
 fn print_check(b: &Board, rep: &drc::Report) {
     println!(
-        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}",
+        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}, via by pad {}",
         rep.nets_total,
         rep.missing_links(),
         rep.unconnected.len(),
         rep.count("clearance"),
         rep.count("edge"),
         rep.count("courtyard"),
-        rep.count("keepout")
+        rep.count("keepout"),
+        rep.count("via_pad")
     );
     println!(
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
@@ -782,7 +783,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     if !a.has("o") {
         save_point(&out, "route", "the rest", route_params_json(&p), project::characterize(&b, &rep))?;
     }
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
@@ -864,7 +865,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         m.set("escapes", r.fans_used.into());
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0)
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
 }
 
 /// One result of a branch: the job that made it, how it measures, and its board once we hold it.
@@ -889,7 +890,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
             "  branch {:>3}: {:>3} open, {:>2} errors,{} {:>8.1} mm, {:>4} vias, {:>5.1} s{who}  ({})",
             job.n,
             n("unconnected_links"),
-            n("clearance") + n("edge") + n("keepout"),
+            n("clearance") + n("edge") + n("keepout") + n("via_pad"),
             if job.place.is_some() { format!(" {:>2} overlaps,", n("courtyard") - n("courtyard_fixed")) } else { String::new() },
             n("track_mm"),
             n("vias"),
