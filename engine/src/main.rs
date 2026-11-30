@@ -14,13 +14,15 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
-  pcbcraft home   [--remote URL|none] [--json]
+  pcbcraft home   [--remote URL|none] [--label WxH|none] [--json]
                                            the workspace: the one folder where PCBCraft keeps every
                                            project it works on, each a git repository of its own
                                            (PCBCraft in your home folder, or where PCBCRAFT_HOME says),
                                            and the projects in it. --remote sets where the repository of
                                            a new project is to be pushed, with {name} for the project:
-                                           git@host:you/{name}.git
+                                           git@host:you/{name}.git. --label is the size in mm of
+                                           the sticker your boards get after assembly: room for it
+                                           is kept on every board that is marked
   pcbcraft adopt  FOLDER|FILE [--name NAME] [--max-mb N] [--with-ignored] [--as-converted] [--dry-run] [--json]
                                            take a KiCad project, or a board drawn in Eagle (.brd), into
                                            the workspace: its files are
@@ -219,7 +221,42 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            layer connects pads no track goes to. A pour is dropped again
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
-                                           bill of materials, placement list (default DIR: fab)
+                                           bill of materials, placement list (default DIR: fab). The
+                                           files are named after the board and its revision. A board
+                                           that is not a release is made as a trial of the next
+                                           revision, and the boards say so in print: r4-x
+  pcbcraft mark   BOARD [-o OUT] [options] print on the board what it is: its name and revision in
+                                           letters, and the same as a code a camera reads. Each mark
+                                           gets a clear spot near the edge, off pads, parts and other
+                                           ink, on the front where there is room, else on the back;
+                                           where the parts' names leave no spot, the marks go first
+                                           and the names are placed around them. A mark that is on
+                                           the board stays where it stands (move it in KiCad as you
+                                           like) and only says something new. The name is the one in
+                                           the board's title block, else the project's
+      --name NAME          another name, written into the title block too
+      --code qr|dm|none    QR code (default), Data Matrix (smaller, for a tight board) or no code
+      --module MM          side of one square of the code, default 0.5
+      --dark-ink           the ink is the dark colour (a white board printed in black); otherwise
+                           the code is a patch of light ink with the dark squares left open
+      --label WxH|none     keep a frame free for a sticker of this size in mm, put on after
+                           assembly: what was fitted, the serial number (default: the workspace's)
+      --logo FILE.svg|none a drawing of one colour, --logo-width MM wide (default 10). Paths and
+                           plain shapes are read; letters must have been turned into paths
+      --height MM          height of the letters of the name, default 1.5
+      --side front|back    where marks without a spot go; marks that stand stay
+      --again              find new spots for all of them
+  pcbcraft release BOARD [--rev rN] [-m NOTE] [--accept] [options of mark]
+                                           give the board its next revision (r1, r2 …) for good: the
+                                           revision is printed on it, the manufacturing files are made
+                                           from exactly that into releases/rN of the project, and all
+                                           of it is committed under a git tag of the same name. A
+                                           board that says r3 is from then on what the tag r3 holds.
+                                           Refused while links are missing or copper is too near,
+                                           unless --accept says they are as they should be. The next
+                                           change to the board makes it a trial of the revision
+                                           after: r4-x, in print too
+  pcbcraft code   TEXT [--kind qr|dm]      a code for any text, shown in the terminal
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -337,6 +374,9 @@ fn main() -> ExitCode {
         "fab" => fab_cmd(&argv[1..]),
         "enclosure" => enclosure_cmd(&argv[1..]),
         "fill" => fill_cmd(&argv[1..]),
+        "code" => code_cmd(&argv[1..]),
+        "mark" => mark_cmd(&argv[1..]),
+        "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
@@ -402,6 +442,7 @@ fn info(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let (b, _) = kicad::load(&a.board()?)?;
     print_info(&b);
+    print_marks(&b, &a.board()?);
     Ok(true)
 }
 
@@ -465,6 +506,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         println!("{}", rep.to_json(&b).pretty());
     } else {
         print_check(&b, &rep);
+        print_marks(&b, &a.board()?);
         print_maker(&b, &a)?;
     }
     Ok(rep.clean())
@@ -1349,8 +1391,165 @@ fn place_params_json(p: &PlaceParams) -> Json {
 /// restore point first, unless a point holds it already.
 fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad::SaveOptions) -> Result<(), String> {
     keep_original(from, out)?;
+    // A board that was released is not that revision any more once it is changed: what it
+    // says of itself moves on to a trial of the next.
+    if let Some((nb, nd, rev)) = pcbcraft::release::moved_on(b, doc, out)? {
+        println!("revision   {} was released and is being changed: the board says {rev} from now on, until it is released", b.rev);
+        return kicad::save(&nb, &nd, out, opts);
+    }
     kicad::save(b, doc, out, opts)
 }
+
+/// What the board says about itself, and whether that is true.
+fn print_marks(b: &Board, path: &Path) {
+    let st = pcbcraft::marks::status(b);
+    let name = pcbcraft::marks::name_of(b, path);
+    let Some(printed) = &st.printed else {
+        println!("marks      the board does not say its name and revision: pcbcraft mark");
+        return;
+    };
+    let mut says = format!("'{printed}' printed on it");
+    if let Some((kind, text)) = &st.code {
+        says.push_str(&format!(", {} '{text}'", if kind == "dm" { "Data Matrix" } else { "QR code" }));
+    }
+    if let Some((size, _)) = &st.label {
+        says.push_str(&format!(", room for a sticker of {size} mm"));
+    }
+    if st.logo {
+        says.push_str(", a logo");
+    }
+    println!("marks      {says}");
+    let wanted = format!("{name} {}", b.rev).trim().to_string();
+    if *printed != wanted {
+        println!("  stale      the board is '{wanted}' by its title block: pcbcraft mark");
+    }
+    if let Some((_, on)) = st.label.as_ref().filter(|l| !l.1.is_empty()) {
+        println!("  sticker    parts stand on the room kept for it: {}", on.join(" "));
+    }
+    if workspace::holds(path) {
+        let proj = Project::of(path);
+        let last = proj.revs().last().map(|n| format!("r{n}"));
+        if proj.is_release(&b.rev) {
+            println!("  revision   {}, released: the file is the one the tag {} names", b.rev, b.rev);
+        } else if proj.has_rev(&b.rev) {
+            println!("  revision   says {} but has changed since that was released: boards made now are {} (pcbcraft fab marks them so)", b.rev, proj.working_rev(&b.rev));
+        } else {
+            println!("  revision   {}, not released{}", if b.rev.is_empty() { "none" } else { &b.rev }, last.map(|l| format!(" (the last release is {l})")).unwrap_or_default());
+        }
+    }
+}
+
+/// The options of mark as parameters; name and revision come from the caller.
+fn mark_params(a: &Args, b: &Board, name: String, rev: String) -> Result<pcbcraft::marks::MarkParams, String> {
+    use pcbcraft::marks;
+    let mut p = marks::MarkParams { name, rev, again: a.has("again"), ..Default::default() };
+    match a.get("code") {
+        Some("none") => p.no_code = true,
+        Some(k) => p.code = Some(pcbcraft::code2d::Kind::parse(k).ok_or_else(|| format!("--code {k}: say qr, dm or none"))?),
+        None => {}
+    }
+    p.module = a.num("module")?;
+    if p.module.is_some_and(|m| !(0.2..=2.0).contains(&m)) {
+        return Err("--module: a square of a code is between 0.2 and 2 mm".into());
+    }
+    if a.has("dark-ink") || a.has("light-ink") {
+        p.dark_ink = Some(a.has("dark-ink"));
+    }
+    match a.get("label") {
+        Some("none") => p.no_label = true,
+        Some(l) => p.label = Some(marks::parse_size(l)?),
+        // The sticker of the workspace, on a board that has no room kept for one yet.
+        None if !b.marks.iter().any(|m| m.kind == "label") => p.label = workspace::Settings::load().label.and_then(|l| marks::parse_size(&l).ok()),
+        None => {}
+    }
+    match a.get("logo") {
+        Some("none") => p.no_logo = true,
+        Some(f) => {
+            let logo = pcbcraft::svgin::logo(Path::new(f), a.num("logo-width")?.unwrap_or(10.0))?;
+            for n in &logo.notes {
+                println!("  logo       {n}");
+            }
+            p.logo = Some(logo);
+        }
+        None => {}
+    }
+    p.height = a.num("height")?;
+    p.back = match a.get("side") {
+        None => None,
+        Some("front") => Some(false),
+        Some("back") => Some(true),
+        Some(s) => return Err(format!("--side {s}: say front or back")),
+    };
+    Ok(p)
+}
+
+fn print_mark_report(rep: &pcbcraft::marks::MarkReport) {
+    for (kind, what, at, back, stayed) in &rep.drawn {
+        println!("  {:<10} {what} on the {} at ({:.1}, {:.1}){}", kind, if *back { "back" } else { "front" }, at.x, at.y, if *stayed { ", where it stood" } else { "" });
+    }
+    for what in &rep.no_room {
+        println!("  no room    {what}: nowhere clear of pads, parts and the edge on the side(s) asked for");
+    }
+    if rep.names_in_the_way {
+        println!("  names      the parts' names stood in the way and were placed again around the marks");
+    }
+}
+
+fn mark_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["again", "dark-ink", "light-ink"])?;
+    let path = a.board()?;
+    let (b, mut doc) = kicad::load(&path)?;
+    let name = a.get("name").map(|n| n.trim().to_string()).unwrap_or_else(|| pcbcraft::marks::name_of(&b, &path));
+    if name.chars().count() > 12 {
+        println!("  note       '{name}' is {} letters, long for print on a board: --name gives it a shorter one", name.chars().count());
+    }
+    // A released board that gets other marks is changed: it is a trial of the next revision.
+    let rev = if workspace::holds(&path) { Project::of(&path).working_rev(&b.rev) } else { pcbcraft::release::standing(&b, &path).0 };
+    let p = mark_params(&a, &b, name.clone(), rev.clone())?;
+    doc.set_identity(&name, &rev, &pcbcraft::release::today())?;
+    let (nb, nd, rep) = pcbcraft::marks::stamp(&b, &doc, &p)?;
+    println!("mark       '{}', and '{}' as a code", rep.text, rep.code_text);
+    print_mark_report(&rep);
+    let out = a.out(&path)?;
+    keep_original(&path, &out)?;
+    kicad::save(&nb, &nd, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let (nb, _) = kicad::load(&out)?;
+        let chk = drc::check(&nb);
+        save_point(&out, "mark", &rep.text, Json::Null, project::characterize(&nb, &chk))?;
+    }
+    Ok(rep.no_room.is_empty())
+}
+
+fn print_fab(rep: &pcbcraft::fab::FabReport) {
+    println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
+    if !rep.no_part_number.is_empty() {
+        println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
+    }
+    for w in &rep.warnings {
+        println!("  warning: {w}");
+    }
+    for f in &rep.files {
+        println!("wrote {}", f.display());
+    }
+}
+
+fn release_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["accept", "again", "dark-ink", "light-ink"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    print_check(&b, &drc::check(&b));
+    let marked = mark_params(&a, &b, String::new(), String::new())?;
+    let r = pcbcraft::release::release(&path, a.get("rev"), a.get("name"), marked, a.get("m").unwrap_or(""), a.has("accept"))?;
+    println!("mark       '{}', and '{}' as a code", r.marks.text, r.marks.code_text);
+    print_mark_report(&r.marks);
+    println!("point      #{} saved (release)", r.point);
+    print_fab(&r.fab);
+    println!("released   {} {}: the tag {} in the project's repository names this board and its manufacturing files for good", r.name, r.rev, r.rev);
+    Ok(r.fab.warnings.is_empty())
+}
+
 
 fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
     let same = match (std::fs::canonicalize(from), std::fs::canonicalize(out)) {
@@ -1424,7 +1623,14 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
         if remote.as_ref().is_some_and(|r| !r.contains("{name}")) {
             return Err("the remote needs {name} where the project's name goes, as in git@host:you/{name}.git".into());
         }
-        workspace::Settings { remote }.save()?;
+        workspace::Settings { remote, ..workspace::Settings::load() }.save()?;
+    }
+    if let Some(l) = a.get("label") {
+        let label = match l {
+            "none" | "" => None,
+            l => Some(pcbcraft::marks::parse_size(l).map(|_| l.to_string())?),
+        };
+        workspace::Settings { label, ..workspace::Settings::load() }.save()?;
     }
     let root = workspace::root();
     let settings = workspace::Settings::load();
@@ -1433,6 +1639,7 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
         let j = Json::obj(vec![
             ("root", root.to_string_lossy().to_string().into()),
             ("remote", settings.remote.as_deref().map(Json::from).unwrap_or(Json::Null)),
+            ("label", settings.label.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("projects", Json::Arr(projects.iter().map(|p| p.to_json()).collect())),
         ]);
         println!("{}", j.pretty());
@@ -1445,6 +1652,9 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
     match &settings.remote {
         Some(r) => println!("remote     {r}"),
         None => println!("remote     none: projects stay on this machine"),
+    }
+    if let Some(l) = &settings.label {
+        println!("sticker    room for one of {l} mm is kept on every board that is marked");
     }
     println!("projects   {}", projects.len());
     for p in &projects {
@@ -1470,6 +1680,9 @@ fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
         return Ok(rep.netlist != "differs");
     }
     println!("{}  {} from {}{}", if rep.written { "adopted  " } else { "would take" }, rep.name, rep.from.display(), if rep.eagle { " (an Eagle board)" } else { "" });
+    if rep.name.chars().count() > 12 {
+        println!("  note       '{}' is {} letters, long for print on a board: --name gives the project a shorter one", rep.name, rep.name.chars().count());
+    }
     println!("  into       {}", rep.dir.display());
     for (top, n) in rep.counts() {
         println!("  {:<10} {n} file{}", top, if n == 1 { "" } else { "s" });
@@ -1820,6 +2033,24 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+fn code_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let text = a.pos.first().ok_or("text missing")?;
+    let kind = match a.get("kind") {
+        None => pcbcraft::code2d::Kind::Qr,
+        Some(k) => pcbcraft::code2d::Kind::parse(k).ok_or_else(|| format!("--kind {k}: say qr or dm"))?,
+    };
+    let c = pcbcraft::code2d::encode(kind, text)?;
+    // Dark squares as #, with the light band the symbol needs around it.
+    let side = c.size + 2 * c.quiet;
+    for y in 0..side {
+        let row: String = (0..side).map(|x| if x >= c.quiet && y >= c.quiet && x < c.quiet + c.size && y < c.quiet + c.size && c.at(x - c.quiet, y - c.quiet) { "##" } else { "  " }).collect();
+        println!("{}", row.trim_end());
+    }
+    println!("{} of {} squares a side for '{text}'", if kind == pcbcraft::code2d::Kind::Qr { "QR code" } else { "Data Matrix" }, c.size);
+    Ok(true)
+}
+
 fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
@@ -1853,17 +2084,19 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
     let (b, _) = kicad::load(&path)?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
-    let rep = pcbcraft::fab::fab(&path, &dir)?;
-    println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
-    if !rep.no_part_number.is_empty() {
-        println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
+    let (rev, released, rep, marked) = pcbcraft::release::fab(&path, &dir)?;
+    if workspace::holds(&path) {
+        if released {
+            println!("revision   {rev}, as released");
+        } else {
+            println!("revision   not a release: these boards say {rev} (pcbcraft release makes the next revision of them)");
+        }
+        if marked.drawn.iter().any(|d| !d.4) || !marked.no_room.is_empty() {
+            println!("mark       '{}' on the boards made, not in the board file", marked.text);
+            print_mark_report(&marked);
+        }
     }
-    for w in &rep.warnings {
-        println!("  warning: {w}");
-    }
-    for f in &rep.files {
-        println!("wrote {}", f.display());
-    }
+    print_fab(&rep);
     Ok(rep.warnings.is_empty())
 }
 

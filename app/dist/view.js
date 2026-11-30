@@ -361,6 +361,16 @@ export class BoardView {
     this.selection = new Set([...this.selection].filter((k) => k < data.parts.length));
     this.partGroup = new THREE.Group();
     this.root.add(this.partGroup);
+    // The ink on the board itself: drawings, texts, and what the board says about itself.
+    if (real) {
+      const ink = new THREE.Group();
+      const faces = data.layers.length;
+      for (const back of [false, true]) {
+        const face = back ? this.layerY(faces - 1) : this.layerY(0);
+        this.inkPart(ink, { silk: data.silk, texts: data.texts, ink: data.ink, back, rot: 0 }, face + (back ? -0.052 : 0.052), look.silk);
+      }
+      this.root.add(ink);
+    }
     data.parts.forEach((part, index) => {
       const g = new THREE.Group();
       g.userData.index = index;
@@ -1028,6 +1038,25 @@ export class BoardView {
   // The silkscreen of a part as it would be printed: its drawing as flat strokes of ink, and
   // the texts that are not hidden.
   inkPart(g, part, y, color) {
+    // Filled shapes: [back, x, y, x, y …].
+    const fills = (part.ink || []).filter((a) => !!a[0] === !!part.back && a.length >= 7);
+    if (fills.length) {
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, side: THREE.DoubleSide });
+      const pos = [];
+      for (const a of fills) {
+        const pts = [];
+        for (let i = 1; i + 1 < a.length; i += 2) pts.push(new THREE.Vector2(a[i], a[i + 1]));
+        for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(pts, [])) {
+          for (const q of [pts[i], pts[j], pts[k]]) pos.push(q.x, y, q.y);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
     const strokes = (part.silk || []).filter((l) => !!l[5] === !!part.back);
     if (strokes.length) {
       if (!this.inkGeo) this.inkGeo = new THREE.BoxGeometry(1, 1, 1);

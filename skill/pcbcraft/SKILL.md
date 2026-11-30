@@ -51,7 +51,8 @@ pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
 pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
 pcbcraft silk board.kicad_pcb --place # every part's name on the silkscreen
-pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber zip, BOM, placement list
+pcbcraft mark board.kicad_pcb         # the board's name and revision printed on it, in letters and as a code
+pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber zip, BOM, placement list (a trial run)
 ```
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
@@ -98,6 +99,22 @@ locks them first.
 with a line, how many in tables, and which parts got none (`no room`). Tell the user that list: on a dense board it
 is the price of the density, and the cure is a sparser placement or accepting it, not a text below 0.8 mm. Ask before
 changing `--height` or `--min-height`; the maker's smallest legible text decides, not the wish to fit everything.
+
+## What the board says about itself, and releases
+
+`pcbcraft mark board.kicad_pcb` prints the board's name and revision on it (`myboard r3`), the same as a QR code,
+and keeps a frame free for a sticker when the workspace has one set (`pcbcraft home` shows it). Read what it
+prints: each mark with its side and place, and `no room` for one that found none. For `no room` offer the user the
+choices in this order: the back (`--side back`), a Data Matrix (`--code dm`), a smaller square (`--module 0.4`),
+leaving the sticker out (`--label none`). Do not move parts to make room without asking. A mark the user moved in
+KiCad stays where they put it; `--again` is only for when they ask for new spots. The name comes from the title
+block or the project; a long one gets a remark, and a shorter one is the user's to choose (`--name`).
+
+`pcbcraft fab` is for trial runs and says so on the boards (`r4-x`). `pcbcraft release board.kicad_pcb` gives the
+next revision for good: it cannot be taken back, so **never release without being asked to in so many words**. It
+is refused while links are missing or copper is too near; pass `--accept` only after showing the user the list and
+hearing that it is as it should be. `pcbcraft check` tells where a board stands: released, or a trial of which
+revision. Details: `docs/marks.md`.
 
 ## How much effort: ask, do not assume
 

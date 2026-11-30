@@ -298,9 +298,17 @@ generated from the same coordinates, with a controller and connectors, so that a
 
 ## 11. Manufacturing
 
+First the board is told what it is: `pcbcraft mark` prints its name and revision on it in letters and as a code,
+keeps room for a sticker and adds a logo if you have one. [marks.md](marks.md) has all of it.
+
 `pcbcraft fab` writes Gerbers and drill files (plotted by KiCad, zones filled first), a bill of materials and a
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
-committed: it is made again from the board whenever it is wanted.
+committed: it is made again from the board whenever it is wanted. These are files for a trial run, and the boards
+made from them say so: `myboard r4-x`.
+
+`pcbcraft release` is the same for good: the board gets its next revision (`r4`), printed on it, the files are
+written into `releases/r4/` from exactly that board, and everything is committed under the git tag `r4`. Order a
+run that matters from a release, so that every board of it can be traced to one state of the project.
 
 ## 12. A box
 

@@ -264,6 +264,31 @@ impl SilkText {
     }
 }
 
+/// A filled shape of ink on the silkscreen.
+#[derive(Clone, Debug)]
+pub struct SilkArea {
+    pub pts: Vec<Pt>,
+    pub back: bool,
+}
+
+/// Something the board says about itself, drawn by `marks`: its name and revision in letters,
+/// the same as a code for a camera, a frame kept free for a sticker, a logo.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    /// "name", "code", "label" or "logo".
+    pub kind: String,
+    /// What was asked for when it was drawn, as kept in the file: the kind of code and the size
+    /// of its squares, the size of the sticker.
+    pub spec: Vec<String>,
+    /// The room it takes on the board.
+    pub area: Aabb,
+    pub back: bool,
+    /// Its drawing.
+    pub lines: Vec<SilkLine>,
+    pub texts: Vec<SilkText>,
+    pub ink: Vec<SilkArea>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     /// Copper layers from front to back.
@@ -300,6 +325,14 @@ pub struct Board {
     /// Silkscreen drawn on the board itself, not as part of a footprint.
     pub silk: Vec<SilkLine>,
     pub texts: Vec<SilkText>,
+    /// Filled shapes on the silkscreen of the board.
+    pub ink: Vec<SilkArea>,
+    /// What the board says about itself in print. Their drawing is here and not in `silk`,
+    /// `texts` and `ink`.
+    pub marks: Vec<Mark>,
+    /// Name and revision as the file's title block gives them; empty when it gives none.
+    pub title: String,
+    pub rev: String,
 }
 
 impl Board {

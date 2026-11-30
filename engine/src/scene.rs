@@ -177,8 +177,42 @@ pub fn scene(board: &Board) -> Json {
             ),
         ),
         ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
-        ("silk", Json::Arr(board.silk.iter().map(silk_line).collect())),
-        ("texts", Json::Arr(board.texts.iter().map(silk_text).collect())),
+        // The ink on the board itself, what the board says about itself included: strokes,
+        // texts, and filled shapes as [back, x, y, x, y …].
+        ("silk", Json::Arr(board.silk.iter().chain(board.marks.iter().flat_map(|m| &m.lines)).map(silk_line).collect())),
+        ("texts", Json::Arr(board.texts.iter().chain(board.marks.iter().flat_map(|m| &m.texts)).map(silk_text).collect())),
+        (
+            "ink",
+            Json::Arr(
+                board
+                    .ink
+                    .iter()
+                    .chain(board.marks.iter().flat_map(|m| &m.ink))
+                    .map(|a| Json::Arr(std::iter::once(Json::from(a.back)).chain(a.pts.iter().flat_map(|p| [n(p.x), n(p.y)])).collect()))
+                    .collect(),
+            ),
+        ),
+        ("name", board.title.as_str().into()),
+        ("rev", board.rev.as_str().into()),
+        (
+            "marks",
+            Json::Arr(
+                board
+                    .marks
+                    .iter()
+                    .filter(|m| !m.area.is_empty())
+                    .map(|m| {
+                        Json::obj(vec![
+                            ("kind", m.kind.as_str().into()),
+                            ("spec", Json::Arr(m.spec.iter().map(|s| s.as_str().into()).collect())),
+                            ("area", arr(&[m.area.lo.x, m.area.lo.y, m.area.hi.x, m.area.hi.y])),
+                            ("back", m.back.into()),
+                            ("text", m.texts.first().map(|t| t.text.as_str()).unwrap_or("").into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         (
             // Zones as drawn: where copper is poured, for which net, on which layers.
             "pours",

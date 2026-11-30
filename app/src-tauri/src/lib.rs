@@ -113,7 +113,12 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
 fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
     let project = Project::of(&s.path);
     project.keep_before_change()?;
-    kicad::save(&s.board, &s.doc, &s.path, &kicad::SaveOptions { outline: s.outline.take() })?;
+    let opts = kicad::SaveOptions { outline: s.outline.take() };
+    // A released board that is changed says from now on that it is a trial of the next revision.
+    match pcbcraft::release::moved_on(&s.board, &s.doc, &s.path)? {
+        Some((b, d, _)) => kicad::save(&b, &d, &s.path, &opts)?,
+        None => kicad::save(&s.board, &s.doc, &s.path, &opts)?,
+    }
     let router = s.router.take();
     let new = load(s.path.clone())?;
     swap(s, new);
@@ -164,6 +169,23 @@ fn view(s: &Session) -> Json {
         j.set("maker_notes", Json::Arr(m.check(&s.board).into_iter().map(|w| w.into()).collect()));
     }
     j.set("vias_open", Json::Arr(s.board.open_vias.iter().map(|&o| o.into()).collect()));
+    // What the board is called, and whether that is final.
+    let (mut rev, released) = pcbcraft::release::standing(&s.board, &s.path);
+    if s.dirty && project.has_rev(&s.board.rev) {
+        // Changed here since it was released, though the file does not know yet.
+        rev = project.working_rev(&s.board.rev);
+    }
+    j.set("name", pcbcraft::marks::name_of(&s.board, &s.path).into());
+    j.set(
+        "standing",
+        Json::obj(vec![
+            ("rev", rev.into()),
+            ("released", (released && !s.dirty).into()),
+            ("last", project.revs().last().map(|n| Json::from(format!("r{n}"))).unwrap_or(Json::Null)),
+            ("next", project.next_rev().into()),
+            ("label", workspace::Settings::load().label.map(Json::from).unwrap_or(Json::Null)),
+        ]),
+    );
     j.set("dirty", s.dirty.into());
     j.set("undo", s.history.undo.len().into());
     j.set("redo", s.history.redo.len().into());
@@ -659,9 +681,11 @@ fn make_fab(state: State<App>) -> Result<String, String> {
             write_file(s, "saved", "saved for the manufacturing files")?;
         }
         let dir = workspace::fab_dir(&s.path);
-        let rep = pcbcraft::fab::fab(&s.path, &dir)?;
+        let (rev, released, rep, _) = pcbcraft::release::fab(&s.path, &dir)?;
         Ok(Json::obj(vec![
             ("dir", dir.to_string_lossy().to_string().into()),
+            ("rev", rev.into()),
+            ("released", released.into()),
             ("files", Json::Arr(rep.files.iter().map(|f| f.to_string_lossy().to_string().into()).collect())),
             ("bom_lines", rep.bom_lines.into()),
             ("placed", rep.placed.into()),
@@ -669,6 +693,95 @@ fn make_fab(state: State<App>) -> Result<String, String> {
             ("warnings", Json::Arr(rep.warnings.iter().map(|w| w.as_str().into()).collect())),
         ])
         .write())
+    })
+}
+
+fn mark_report(rep: &pcbcraft::marks::MarkReport) -> Json {
+    Json::obj(vec![
+        ("text", rep.text.as_str().into()),
+        ("code_text", rep.code_text.as_str().into()),
+        ("drawn", Json::Arr(rep.drawn.iter().map(|(kind, what, _, back, stayed)| Json::obj(vec![("kind", kind.as_str().into()), ("what", what.as_str().into()), ("back", (*back).into()), ("stayed", (*stayed).into())])).collect())),
+        ("no_room", Json::Arr(rep.no_room.iter().map(|w| w.as_str().into()).collect())),
+        ("names", rep.names_in_the_way.into()),
+    ])
+}
+
+/// Print on the board what it is: name and revision in letters and as a code, room for a
+/// sticker, a logo. Marks that are there stay where they stand unless `again` asks for new spots.
+#[tauri::command]
+fn mark_board(name: String, code: String, module: f64, label: String, side: String, again: bool, logo: String, logo_width: f64, state: State<App>) -> Result<String, String> {
+    use pcbcraft::marks;
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let name = if name.trim().is_empty() { marks::name_of(&s.board, &s.path) } else { name.trim().to_string() };
+        let rev = if workspace::holds(&s.path) { Project::of(&s.path).working_rev(&s.board.rev) } else { pcbcraft::release::standing(&s.board, &s.path).0 };
+        let mut p = marks::MarkParams { name: name.clone(), rev: rev.clone(), again, module: Some(module.clamp(0.2, 2.0)), ..Default::default() };
+        match code.as_str() {
+            "none" => p.no_code = true,
+            k => p.code = pcbcraft::code2d::Kind::parse(k),
+        }
+        match label.trim() {
+            "" | "none" => p.no_label = true,
+            l => p.label = Some(marks::parse_size(l)?),
+        }
+        // The frame stays where it is when the sticker is the one it was drawn for.
+        if !again && s.board.marks.iter().any(|m| m.kind == "label" && m.spec.first().map(|x| x.as_str()) == Some(label.trim())) {
+            p.label = None;
+        }
+        p.back = match side.as_str() {
+            "front" => Some(false),
+            "back" => Some(true),
+            _ => None,
+        };
+        match logo.as_str() {
+            "" => {}
+            "none" => p.no_logo = true,
+            f => p.logo = Some(pcbcraft::svgin::logo(std::path::Path::new(f), logo_width.max(1.0))?),
+        }
+        s.doc.set_identity(&name, &rev, &pcbcraft::release::today())?;
+        let rep = marks::apply(&s.board, &mut s.doc, &p)?;
+        commit(s, "mark", &rep.text, Json::Null, Vec::new())?;
+        if rep.names_in_the_way {
+            let plan = pcbcraft::silk::plan(&s.board, &pcbcraft::silk::SilkParams::default());
+            pcbcraft::silk::apply(&s.board, &mut s.doc, &plan)?;
+            commit(s, "silk", "names placed again around the marks", Json::Null, Vec::new())?;
+        }
+        let mut v = view(s);
+        v.set("marked", mark_report(&rep));
+        Ok(v.write())
+    })
+}
+
+/// Release the board as the next revision: the revision is printed on it, the manufacturing
+/// files are made from exactly that, and both are committed under a tag of that name.
+#[tauri::command]
+fn release_board(note: String, accept: bool, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        // A release is made from the file: what is here is saved first.
+        if s.dirty {
+            write_file(s, "saved", "saved for the release")?;
+        }
+        let r = pcbcraft::release::release(&s.path, None, None, pcbcraft::release::usual(&s.board), note.trim(), accept)?;
+        let new = load(s.path.clone())?;
+        swap(s, new);
+        s.dirty = false;
+        let mut v = view(s);
+        v.set(
+            "released",
+            Json::obj(vec![
+                ("name", r.name.as_str().into()),
+                ("rev", r.rev.as_str().into()),
+                ("dir", r.dir.to_string_lossy().to_string().into()),
+                ("marks", mark_report(&r.marks)),
+                ("warnings", Json::Arr(r.fab.warnings.iter().map(|w| w.as_str().into()).collect())),
+            ]),
+        );
+        Ok(v.write())
     })
 }
 
@@ -1185,6 +1298,8 @@ pub fn run() {
             open_board,
             board_from_schematic,
             make_fab,
+            mark_board,
+            release_board,
             set_layers,
             set_vias,
             set_planes,
