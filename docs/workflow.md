@@ -333,7 +333,9 @@ holes and the outline, and leaves the rest of the tester to `pcbcraft place` and
 the board becomes a rule area named `board under test`, which forbids nothing by itself: component classes say
 which parts keep out of it (`out_of`) and at which edge the connectors stand (`edge`), see
 [netclasses.md](netclasses.md). A fixture with a tester gets a module with a strip of 60 mm unless told otherwise:
-a fixture is better roomy than tight. The tool does
+a fixture is better roomy than tight. `pcbcraft lock BOARD --class Connectors` (or by reference, `J*`) locks parts
+where they stand, on any board: what a frame or a cable depends on stays, and the rest can be placed anew as
+often as you like. `pcbcraft unlock` frees them. The tool does
 not draw the tester's circuit: which controller, what front end for which net, is your design.
 
 ## 11. Manufacturing

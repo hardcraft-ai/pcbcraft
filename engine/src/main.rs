@@ -141,6 +141,13 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
+  pcbcraft lock   BOARD [PART]... [--class NAME]... [-o OUT]
+  pcbcraft unlock BOARD [PART]... [--class NAME]... [-o OUT]
+                                           lock parts where they stand, or free them: by reference (J1,
+                                           with * and ? as in J*) or by component class. A locked part is
+                                           left alone by the placer, so that what must stay (connectors
+                                           at their edge, mounting holes) stays while the rest is tried
+                                           in other ways. Tracks are kept
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
@@ -394,6 +401,8 @@ fn main() -> ExitCode {
         "worker" => worker_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
+        "lock" => lock_cmd(&argv[1..], true),
+        "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
         "help" | "--help" | "-h" => {
@@ -1409,6 +1418,37 @@ fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json
     let pt = Project::of(board).save_point(stage, note, params, metrics)?;
     println!("point      #{} saved ({})", pt.id, pt.stage);
     Ok(())
+}
+
+fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let (patterns, classes) = (&a.pos[1..], a.all("class"));
+    if patterns.is_empty() && classes.is_empty() {
+        return Err("say which parts: references (J1, J*) or --class NAME".into());
+    }
+    let mut changed: Vec<String> = Vec::new();
+    for q in b.parts.iter_mut() {
+        let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c));
+        if named && q.locked != lock {
+            q.locked = lock;
+            changed.push(q.refdes.clone());
+        }
+    }
+    let word = if lock { "locked" } else { "unlocked" };
+    if changed.is_empty() {
+        println!("{word}     nothing: no part named so stands otherwise");
+        return Ok(true);
+    }
+    std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("{word}     {} parts: {}{}", changed.len(), changed.iter().take(12).cloned().collect::<Vec<_>>().join(" "), if changed.len() > 12 { " …" } else { "" });
+    if !a.has("o") {
+        let (nb, _) = kicad::load(&out)?;
+        save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
 }
 
 fn point_cmd(argv: &[String]) -> Result<bool, String> {

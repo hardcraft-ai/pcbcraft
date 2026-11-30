@@ -167,7 +167,10 @@ netclasses skill) which of the tester's parts keep out of it and where the conne
 
 Small low parts may well stand among the probes; connectors, lamps, switches and whatever a person must see or
 reach may not. Put all connectors on one side. Make the fixture roomy, not tight: nobody is helped by a small
-fixture. Then place and route the rest. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
+fixture. Then place, and when the connectors stand where the user wants them, lock them
+(`pcbcraft lock NAME_jig --class Connectors`): probes and guide holes are locked already, and with the connectors
+fixed too the rest can be placed again and again, in other styles, without anything a frame or a cable depends
+on moving. Then route. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
 run of `jig` would not know about it. Tall parts of the tester (connectors, displays) belong in the strip that
 `--room` keeps free, not under the board.
 
