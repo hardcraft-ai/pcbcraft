@@ -154,6 +154,8 @@ struct Item {
     /// Areas this part keeps out of, as boxes, and the edge it wishes to stand at.
     shut: Vec<Aabb>,
     edge: Option<u8>,
+    /// The part has a front that was turned to its edge: it is moved but not turned any more.
+    faces: bool,
     /// Middle of the part, in its own frame and on the board. Parts are put on the grid, turned
     /// and lined up by their middle, not by the footprint's origin.
     mid_local: Pt,
@@ -471,6 +473,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 small: is_small(part),
                 shut: Vec::new(),
                 edge: None,
+                faces: false,
                 mid_local: part.center_local(),
                 mid: Pt::default(),
             };
@@ -508,6 +511,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 small: false,
                 shut: Vec::new(),
                 edge: None,
+                faces: false,
                 mid_local: Pt::default(),
                 mid: c,
             });
@@ -619,6 +623,23 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         let edge = board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8);
         items[i].shut = shut;
         items[i].edge = edge;
+        // A part at an edge looks outwards. Its front is where its body reaches past its pins:
+        // a connector's opening, a lamp's lens. Turn that way once, and keep it so.
+        let it = &mut items[i];
+        if let (true, Some(e), false) = (it.movable, edge, it.pins.is_empty()) {
+            let pins = it.pins.iter().fold(Pt::default(), |a, p| a + p.0) * (1.0 / it.pins.len() as f64);
+            let front = it.body.center() - pins;
+            if front.x.abs().max(front.y.abs()) > 0.5 {
+                let out = [Pt::new(0.0, -1.0), Pt::new(0.0, 1.0), Pt::new(-1.0, 0.0), Pt::new(1.0, 0.0)][e as usize];
+                let turned = |r: f64| { let f = rot(front, r); f.x * out.x + f.y * out.y };
+                let best = [0.0, 90.0, 180.0, 270.0].into_iter().fold(0.0, |b: f64, r| if turned(r) > turned(b) + 1e-9 { r } else { b });
+                let mid = it.mid;
+                it.rot = best;
+                it.set_mid(mid);
+                it.update();
+                it.faces = true;
+            }
+        }
     }
     let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
     // Wishes cost time to weigh: they are looked at only on a board that has some.
@@ -743,7 +764,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     st.items[i].set_mid(mj);
                     st.items[j].set_mid(mi);
                     st.items[j].update();
-                } else if kind < 0.35 && p.rotate {
+                } else if kind < 0.35 && p.rotate && !st.items[i].faces {
                     // Turn about the middle.
                     let mid = st.items[i].mid;
                     st.items[i].rot += 90.0 * (1 + rng.below(3)) as f64;

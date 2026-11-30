@@ -257,7 +257,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            locked, the fixture's holes, outline and print are added, and
                                            no headers are made. The tester's parts keep out from under
                                            the board, and the fixture gets a module with a strip of
-                                           60 mm for them unless --module or --room say otherwise;
+                                           60 mm for them and 20 mm around the board unless --module,
+                                           --room or --margin say otherwise;
                                            place and route the rest. BOARD may be a project's name
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
@@ -2063,9 +2064,13 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
             workspace::root().join(format!("{name}_jig")).join("kicad").join(format!("{name}_jig.kicad_pcb"))
         }
     };
-    // A tester brings its own parts: it gets a module with a strip for them unless told otherwise.
+    // A tester brings its own parts: it gets a module with a strip for them unless told otherwise,
+    // and a margin wide enough for lamps and a button at the front edge.
     if tester.is_some() && p.modules.is_none() {
         p.modules = Some(jig::Modules { room: 60.0, ..Default::default() });
+    }
+    if tester.is_some() && !a.has("margin") {
+        p.margin = 20.0;
     }
     let plan = jig::plan(&b, &p)?;
     let map = jig::pin_map(&b, &plan, &p, &name);

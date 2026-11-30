@@ -183,7 +183,7 @@ The decision goes into the same file as the net classes:
 | `name` | The class. Net classes and component classes are named apart: an `Analog` of each is two things. |
 | `parts` | References. `*` stands for any run of characters, `?` for any one. A class given with parts is taken off every part that had it and put on these. |
 | `apart` | Classes whose parts this one should stand away from, and the room wished between the outlines of two parts, mm. |
-| `edge` | The edge of the board these parts stand at: `top`, `bottom`, `left` or `right`, as the board is seen from its front. For connectors that should all leave on one side. |
+| `edge` | The edge of the board these parts stand at: `top`, `bottom`, `left` or `right`, as the board is seen from its front. For connectors that should all leave on one side. A part whose body reaches past its pins on one side (a connector's opening, a lamp's lens) is turned so that this front looks out over the edge, and is not turned again. |
 | `out_of` | Names of rule areas of the board that these parts keep out of. The area is a rule area drawn in KiCad and given a name; it need forbid nothing by itself. |
 | `why` | The reasoning, for whoever reviews the file. |
 
