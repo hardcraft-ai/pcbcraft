@@ -275,6 +275,29 @@ function metrics(m) {
     tile(`${fmt(m.acute_corners)} / ${fmt(m.right_corners)}`, 'sharp / 90° corners', m.acute_corners ? 'no' : '');
 }
 
+// The same tiles while a run is going, with what the run knows round by round. What it does not
+// know yet (rule errors as the check counts them, corners) waits for the end.
+function liveMetrics(ev) {
+  const tile = (v, label, cls = '') => `<div class="${cls}"><b>${v}</b><span>${label}</span></div>`;
+  if (ev.kind === 'place') {
+    $('big').innerHTML =
+      tile(`${ev.step}/${ev.steps}`, 'step') +
+      tile(fmt(ev.overlap, 1), 'overlap mm²', ev.overlap > 0 ? 'no' : 'ok') +
+      tile(`${fmt(ev.accepted * 100)} %`, 'moves accepted') +
+      tile(fmt(ev.wire, 0), 'wiring mm') +
+      tile(fmt(ev.temperature, 2), 'temperature') +
+      tile('…', 'when done');
+    return;
+  }
+  $('big').innerHTML =
+    tile(fmt(ev.open), 'open links', ev.open ? 'no' : 'ok') +
+    tile(fmt(ev.overlaps), `overlaps, ${fmt(ev.overlap_nets)} nets`, ev.overlaps ? 'no' : 'ok') +
+    tile(fmt(ev.vias_n), 'vias') +
+    tile(fmt(ev.length, 0), 'track mm') +
+    tile(`${esc(ev.stage)} ${ev.iter}`, 'step and round') +
+    tile(fmt(ev.rerouted), 're-routed nets');
+}
+
 function points(list) {
   const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));
   const score = (p) => (p.metrics.unconnected_links ?? 0) * 1e6 + ((p.metrics.clearance ?? 0) + (p.metrics.edge ?? 0)) * 1e5 + (p.metrics.vias ?? 0) * 5 + (p.metrics.track_mm ?? 0);
@@ -593,6 +616,7 @@ backend.listen('progress', (ev) => {
       view.frameBox(ev.bbox);
     }
     series.push([ev.wire, ev.overlap]);
+    liveMetrics(ev);
     status(`placing <b>${ev.step}/${ev.steps}</b> · wiring <b>${fmt(ev.wire, 0)} mm</b> · overlap <b>${fmt(ev.overlap, 1)} mm²</b> · accepted ${fmt(ev.accepted * 100)} %`);
   } else {
     view.setCopper(ev.tracks, ev.vias);
@@ -603,6 +627,7 @@ backend.listen('progress', (ev) => {
     flat.setConflicts(ev.conflicts);
     flat.setOpen(ev.open);
     series.push(Object.assign([ev.overlaps, ev.length], { stage: ev.stage }));
+    liveMetrics(ev);
     status(
       `${ev.stage} <b>${ev.iter}</b> · re-routed <b>${ev.rerouted}</b> nets · overlaps <b>${ev.overlaps}</b> in ${ev.overlap_nets} nets · open ${ev.open} · <b>${fmt(ev.length, 0)} mm</b> · ${ev.vias_n} vias · ${ev.ms} ms`,
     );
@@ -768,6 +793,8 @@ backend.listen('done', (data) => {
   setTimeout(() => onDone && onDone(), 50);
   if (data?.error) {
     setBusy(false);
+    // Back to the figures of the board as it is: the run's own are of no account.
+    if (board) metrics(board.metrics || {});
     status(data.error, true);
     return;
   }
