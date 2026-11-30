@@ -680,7 +680,12 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft sourcing stock LOT --place BOX  a lot moved
   pcbcraft sourcing stock --import FILE    lots from a JSON file ({\"lots\": [{ref, mpn, seller, code,
                                            qty, left, place, price, currency, date, order, note}]});
-                                           a lot with a known ref is brought up to date
+                                           a lot with a known ref is brought up to date;
+                                           needs and orders in the file are taken in the same way
+  pcbcraft sourcing need PART|WHAT --project P [--qty N] [--note T]
+                                           a project needs it (a description until it is a part)
+  pcbcraft sourcing needs [PROJECT] [--all]
+                                           what is needed, against the shelf and the cheapest offer
                                            every sourcing command takes --json
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
@@ -6710,7 +6715,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
 
 fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::sourcing::{self, num, text, Catalog};
-    let a = Args::parse(argv, &["json", "history", "empty"])?;
+    let a = Args::parse(argv, &["json", "history", "empty", "all"])?;
     let sub = a.pos.first().map(|s| s.as_str()).unwrap_or("list");
     let words: Vec<String> = a.pos.iter().skip(1).cloned().collect();
     let json = a.has("json");
@@ -6821,6 +6826,36 @@ fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
             }
             Ok(true)
         }
+        "need" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let what = words.first().ok_or("pcbcraft sourcing need PART|\"WHAT\" --project P [--qty N]")?;
+            let project = a.get("project").ok_or("--project: which project needs it")?;
+            let n = sourcing::add_need(&cat, project, what, a.num("qty")?.unwrap_or(1.0), a.get("note"))?;
+            println!("need       {} {} x {} for {}{}", text(&n, "id"), num(&n, "qty"), what, project, if text(&n, "part").is_empty() { "  (not in the catalogue: a description until added)" } else { "" });
+            Ok(true)
+        }
+        "needs" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let (needs, orders) = sourcing::needs_of(&cat);
+            let parts = cat.parts();
+            let want = words.join(" ").to_lowercase();
+            let shown: Vec<&Json> = needs.iter().filter(|n| want.is_empty() || text(n, "project").to_lowercase() == want).filter(|n| a.has("all") || orders.iter().find(|o| text(o, "id") == text(n, "order")).map(|o| !matches!(text(o, "state").as_str(), "received" | "saatu" | "cancelled" | "peruttu")).unwrap_or(true)).collect();
+            if json {
+                println!("{}", Json::Arr(shown.into_iter().cloned().collect()).pretty());
+                return Ok(true);
+            }
+            println!("needs      {}  {}{}", cat.org, shown.len(), if want.is_empty() { String::new() } else { format!(" for {want}") });
+            for n in shown {
+                let p = parts.iter().find(|p| text(p, "id") == text(n, "part"));
+                let qty = num(n, "qty");
+                let shelf = p.map(|p| cat.on_shelf(&text(p, "id"))).unwrap_or(0.0);
+                let what = p.map(|p| format!("{} {}", text(p, "id"), text(p, "mpn"))).unwrap_or_else(|| text(n, "description").chars().take(40).collect());
+                let best = p.and_then(|p| sourcing::best(p, qty)).map(|(s, c, v, cur)| format!("{s} {c} {}", money(v, &cur))).unwrap_or_default();
+                let order = orders.iter().find(|o| text(o, "id") == text(n, "order")).map(|o| format!("{} {} {}", text(o, "id"), text(o, "state"), text(o, "number"))).unwrap_or_default();
+                println!("  {} {:<14} {:>5} {:<42} {:<14} {:<34} {}", text(n, "id"), text(n, "project"), qty, what, if shelf >= qty && shelf > 0.0 { format!("shelf {shelf} ok") } else if shelf > 0.0 { format!("shelf {shelf}") } else { String::new() }, best, order);
+            }
+            Ok(true)
+        }
         "refresh" => {
             let cat = Catalog::open(a.get("org"))?;
             let changes = sourcing::refresh(&cat, &words, |s| eprintln!("  {s}"))?;
@@ -6837,8 +6872,15 @@ fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
         "stock" => {
             let cat = Catalog::open(a.get("org"))?;
             if let Some(f) = a.get("import") {
-                let r = sourcing::import_lots(&cat, Path::new(f))?;
-                println!("lots       {} taken in, {} brought up to date, {} skipped (there already or without a number), {} parts new to {}", r.taken, r.updated, r.skipped, r.new_parts, cat.org);
+                let text_of = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+                if text_of.contains("\"lots\"") {
+                    let r = sourcing::import_lots(&cat, Path::new(f))?;
+                    println!("lots       {} taken in, {} brought up to date, {} skipped (there already or without a number), {} parts new to {}", r.taken, r.updated, r.skipped, r.new_parts, cat.org);
+                }
+                if text_of.contains("\"needs\"") || text_of.contains("\"orders\"") {
+                    let r = sourcing::import_needs(&cat, Path::new(f))?;
+                    println!("needs      {} taken in, {} brought up to date, {} orders new, {} parts new to {}", r.needs, r.updated, r.orders, r.new_parts, cat.org);
+                }
                 return Ok(true);
             }
             let mut lots = cat.stock();
@@ -6900,7 +6942,7 @@ fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
             }
             Ok(true)
         }
-        other => Err(format!("pcbcraft sourcing: init, add, list, show, refresh or stock, not '{other}'")),
+        other => Err(format!("pcbcraft sourcing: init, add, list, show, refresh, stock, need or needs, not '{other}'")),
     }
 }
 

@@ -645,61 +645,13 @@ pub fn import_lots(cat: &Catalog, file: &Path) -> Result<Imported, String> {
     let mut parts = cat.parts();
     let mut changed: Vec<usize> = Vec::new();
     let mut r = Imported::default();
-    let find = |parts: &[Json], w: &str| {
-        let w = w.to_lowercase();
-        parts.iter().position(|p| !w.is_empty() && numbers(p).iter().any(|n| n.to_lowercase() == w))
-    };
     for l in j.get("lots").map(|l| l.as_arr()).unwrap_or(&[]) {
-        let (mpn, code, seller, rf) = (text(l, "mpn"), text(l, "code"), text(l, "seller"), text(l, "ref"));
-        if mpn.is_empty() && code.is_empty() {
+        let (code, seller, rf) = (text(l, "code"), text(l, "seller"), text(l, "ref"));
+        if text(l, "mpn").is_empty() && code.is_empty() {
             r.skipped += 1;
             continue;
         }
-        let at = find(&parts, &mpn).or_else(|| find(&parts, &code));
-        let pi = match at {
-            Some(i) => {
-                // A known part: a code it was not known by is one more source.
-                let p = &mut parts[i];
-                if !code.is_empty() && !seller.is_empty() && !numbers(p).iter().any(|n| n.eq_ignore_ascii_case(&code)) {
-                    let mut sources: Vec<Json> = p.get("sources").map(|s| s.as_arr().to_vec()).unwrap_or_default();
-                    sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
-                    p.set("sources", Json::Arr(sources));
-                    changed.push(i);
-                }
-                if text(p, "mpn").is_empty() && !mpn.is_empty() {
-                    p.set("mpn", mpn.as_str().into());
-                    changed.push(i);
-                }
-                i
-            }
-            None => {
-                let n = parts.iter().filter_map(|p| text(p, "id").strip_prefix('P').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
-                let mut sources = Vec::new();
-                if !code.is_empty() && !seller.is_empty() {
-                    sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
-                }
-                let url = text(l, "url");
-                parts.push(Json::obj(vec![
-                    ("id", format!("P{:04}", n + 1).into()),
-                    ("mpn", mpn.as_str().into()),
-                    ("maker", text(l, "maker").into()),
-                    ("description", text(l, "description").into()),
-                    ("package", text(l, "package").into()),
-                    ("category", "".into()),
-                    ("lifecycle", text(l, "lifecycle").into()),
-                    ("datasheet", text(l, "datasheet").into()),
-                    ("preferred", false.into()),
-                    ("alternates", Json::Arr(vec![])),
-                    ("links", Json::Arr(if url.is_empty() { vec![] } else { vec![url.into()] })),
-                    ("sources", Json::Arr(sources)),
-                    ("cad", Json::obj(vec![])),
-                    ("added", now_iso().into()),
-                ]));
-                r.new_parts += 1;
-                changed.push(parts.len() - 1);
-                parts.len() - 1
-            }
-        };
+        let pi = part_for(&mut parts, l, &mut changed, &mut r.new_parts);
         let id = text(&parts[pi], "id");
         let qty = l.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let left = l.get("left").and_then(|v| v.as_f64()).unwrap_or(qty);
@@ -784,6 +736,230 @@ pub fn best(part: &Json, qty: f64) -> Option<(String, String, f64, String)> {
             Some((text(s, "seller"), text(s, "code"), p, text(s, "currency")))
         })
         .min_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+/// The part a record names by its maker's number or seller's code: found among `parts`, or made
+/// (not preferred) and pushed to them. A seller's code new to a known part becomes one more source,
+/// and an offer the record carries (`offer`: breaks, stock, seen) is kept on that source when the
+/// part has none newer. Indices of parts to save go to `changed`.
+fn part_for(parts: &mut Vec<Json>, l: &Json, changed: &mut Vec<usize>, made: &mut usize) -> usize {
+    let (mpn, code, seller) = (text(l, "mpn"), text(l, "code"), text(l, "seller"));
+    let find = |parts: &[Json], w: &str| {
+        let w = w.to_lowercase();
+        parts.iter().position(|p| !w.is_empty() && numbers(p).iter().any(|n| n.to_lowercase() == w))
+    };
+    let i = match find(parts, &mpn).or_else(|| find(parts, &code)) {
+        Some(i) => {
+            let p = &mut parts[i];
+            if !code.is_empty() && !seller.is_empty() && !numbers(p).iter().any(|n| n.eq_ignore_ascii_case(&code)) {
+                let mut sources: Vec<Json> = p.get("sources").map(|s| s.as_arr().to_vec()).unwrap_or_default();
+                sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
+                p.set("sources", Json::Arr(sources));
+                changed.push(i);
+            }
+            if text(p, "mpn").is_empty() && !mpn.is_empty() {
+                p.set("mpn", mpn.as_str().into());
+                changed.push(i);
+            }
+            i
+        }
+        None => {
+            let n = parts.iter().filter_map(|p| text(p, "id").strip_prefix('P').and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
+            let mut sources = Vec::new();
+            if !code.is_empty() && !seller.is_empty() {
+                sources.push(Json::obj(vec![("seller", seller.as_str().into()), ("code", code.as_str().into())]));
+            }
+            let url = text(l, "url");
+            parts.push(Json::obj(vec![
+                ("id", format!("P{:04}", n + 1).into()),
+                ("mpn", mpn.as_str().into()),
+                ("maker", text(l, "maker").into()),
+                ("description", text(l, "description").into()),
+                ("package", text(l, "package").into()),
+                ("category", "".into()),
+                ("lifecycle", text(l, "lifecycle").into()),
+                ("datasheet", text(l, "datasheet").into()),
+                ("preferred", false.into()),
+                ("alternates", Json::Arr(vec![])),
+                ("links", Json::Arr(if url.is_empty() { vec![] } else { vec![url.into()] })),
+                ("sources", Json::Arr(sources)),
+                ("cad", Json::obj(vec![])),
+                ("added", now_iso().into()),
+            ]));
+            *made += 1;
+            changed.push(parts.len() - 1);
+            parts.len() - 1
+        }
+    };
+    if let Some(o) = l.get("offer") {
+        let p = &mut parts[i];
+        let mut sources: Vec<Json> = p.get("sources").map(|s| s.as_arr().to_vec()).unwrap_or_default();
+        if let Some(s) = sources.iter_mut().find(|s| text(s, "seller") == text(o, "seller") && text(s, "code") == text(o, "code")) {
+            if text(s, "seen") < text(o, "seen") {
+                let mut n = o.clone();
+                if text(&n, "url").is_empty() {
+                    n.set("url", text(s, "url").into());
+                }
+                *s = n;
+                p.set("sources", Json::Arr(sources));
+                changed.push(i);
+            }
+        }
+    }
+    i
+}
+
+/// What taking needs in did.
+#[derive(Debug, Default)]
+pub struct NeedsImported {
+    pub needs: usize,
+    pub updated: usize,
+    pub orders: usize,
+    pub new_parts: usize,
+}
+
+pub fn needs_of(cat: &Catalog) -> (Vec<Json>, Vec<Json>) {
+    let j = std::fs::read_to_string(cat.dir.join("needs.json")).ok().and_then(|t| Json::parse(&t).ok());
+    let get = |k: &str| j.as_ref().and_then(|j| j.get(k)).map(|l| l.as_arr().to_vec()).unwrap_or_default();
+    (get("needs"), get("orders"))
+}
+
+pub fn write_needs(cat: &Catalog, needs: &[Json], orders: &[Json]) -> Result<(), String> {
+    let f = cat.dir.join("needs.json");
+    std::fs::write(&f, Json::obj(vec![("needs", Json::Arr(needs.to_vec())), ("orders", Json::Arr(orders.to_vec()))]).pretty() + "\n").map_err(|e| format!("{}: {e}", f.display()))
+}
+
+fn next(list: &[Json], prefix: char) -> String {
+    let n = list.iter().filter_map(|l| text(l, "id").strip_prefix(prefix).and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0);
+    format!("{prefix}{:04}", n + 1)
+}
+
+/// A need: so many of a part (or of something described, not yet a part) for a project.
+pub fn need(project: &str, part: &str, qty: f64, from: &Json) -> Json {
+    let mut j = Json::obj(vec![("project", project.into()), ("part", part.into()), ("qty", qty.into())]);
+    for k in ["ref", "description", "note", "order", "added"] {
+        let v = text(from, k);
+        if !v.is_empty() {
+            j.set(k, v.into());
+        }
+    }
+    if text(&j, "added").is_empty() {
+        j.set("added", now_iso().into());
+    }
+    j
+}
+
+/// Needs and orders from a file: `{ "orders": [ { ref, seller, number, state, created, ordered,
+/// received, note } ], "needs": [ { ref, project, qty, mpn, code, seller, maker, description, url,
+/// datasheet, lifecycle, offer, order (the order's ref), note, added } ] }`. As with lots, a known
+/// `ref` is brought up to date. A need without a maker's number or code stays a description.
+pub fn import_needs(cat: &Catalog, file: &Path) -> Result<NeedsImported, String> {
+    let j = Json::parse(&std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?)?;
+    let (mut needs, mut orders) = needs_of(cat);
+    let mut parts = cat.parts();
+    let mut changed = Vec::new();
+    let mut r = NeedsImported::default();
+    for o in j.get("orders").map(|l| l.as_arr()).unwrap_or(&[]) {
+        let rf = text(o, "ref");
+        let mut n = Json::obj(vec![]);
+        for k in ["ref", "seller", "number", "state", "created", "ordered", "received", "note"] {
+            let v = text(o, k);
+            if !v.is_empty() {
+                n.set(k, v.into());
+            }
+        }
+        match orders.iter_mut().find(|x| !rf.is_empty() && text(x, "ref") == rf) {
+            Some(x) => {
+                let mut keep = Json::obj(vec![("id", text(x, "id").into())]);
+                if let Json::Obj(kv) = &n {
+                    for (k, v) in kv {
+                        keep.set(k, v.clone());
+                    }
+                }
+                *x = keep;
+            }
+            None => {
+                let mut keep = Json::obj(vec![("id", next(&orders, 'O').into())]);
+                if let Json::Obj(kv) = &n {
+                    for (k, v) in kv {
+                        keep.set(k, v.clone());
+                    }
+                }
+                orders.push(keep);
+                r.orders += 1;
+            }
+        }
+    }
+    for l in j.get("needs").map(|l| l.as_arr()).unwrap_or(&[]) {
+        let part = if text(l, "mpn").is_empty() && text(l, "code").is_empty() {
+            String::new()
+        } else {
+            let i = part_for(&mut parts, l, &mut changed, &mut r.new_parts);
+            text(&parts[i], "id")
+        };
+        let mut from = l.clone();
+        let oref = text(l, "order");
+        from.set("order", orders.iter().find(|o| !oref.is_empty() && text(o, "ref") == oref).map(|o| text(o, "id")).unwrap_or_default().into());
+        if !part.is_empty() {
+            from.set("description", "".into());
+        }
+        let rf = text(l, "ref");
+        let at = needs.iter().position(|x| !rf.is_empty() && text(x, "ref") == rf);
+        if let Some(i) = at {
+            from.set("added", text(&needs[i], "added").into());
+        }
+        let n = need(&text(l, "project"), &part, l.get("qty").and_then(|v| v.as_f64()).unwrap_or(1.0), &from);
+        let mut keep = Json::obj(vec![("id", at.map(|i| text(&needs[i], "id")).unwrap_or_else(|| next(&needs, 'N')).into())]);
+        if let Json::Obj(kv) = &n {
+            for (k, v) in kv {
+                keep.set(k, v.clone());
+            }
+        }
+        match at {
+            Some(i) if needs[i] != keep => {
+                needs[i] = keep;
+                r.updated += 1;
+            }
+            Some(_) => {}
+            None => {
+                needs.push(keep);
+                r.needs += 1;
+            }
+        }
+    }
+    changed.sort();
+    changed.dedup();
+    for i in changed {
+        cat.save(&parts[i])?;
+    }
+    write_needs(cat, &needs, &orders)?;
+    let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    cat.commit(&format!("Needs from {name}: {} new, {} brought up to date, {} orders, {} new parts", r.needs, r.updated, r.orders, r.new_parts))?;
+    Ok(r)
+}
+
+/// A new need, numbered after the ones there are.
+pub fn add_need(cat: &Catalog, project: &str, what: &str, qty: f64, note: Option<&str>) -> Result<Json, String> {
+    let (mut needs, orders) = needs_of(cat);
+    let part = cat.find(what);
+    let mut from = Json::obj(vec![]);
+    if part.is_none() {
+        from.set("description", what.into());
+    }
+    if let Some(n) = note {
+        from.set("note", n.into());
+    }
+    let n = need(project, &part.as_ref().map(|p| text(p, "id")).unwrap_or_default(), qty, &from);
+    let mut keep = Json::obj(vec![("id", next(&needs, 'N').into())]);
+    if let Json::Obj(kv) = &n {
+        for (k, v) in kv {
+            keep.set(k, v.clone());
+        }
+    }
+    needs.push(keep.clone());
+    write_needs(cat, &needs, &orders)?;
+    cat.commit(&format!("Need {} for {project}: {qty} x {what}", text(&keep, "id")))?;
+    Ok(keep)
 }
 
 #[cfg(test)]
