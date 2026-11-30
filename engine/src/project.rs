@@ -339,6 +339,70 @@ impl Project {
     }
 }
 
+/// The number of a revision written as r1, r2 …
+pub fn rev_number(rev: &str) -> Option<u32> {
+    rev.strip_prefix('r').filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?.parse().ok().filter(|n| *n > 0)
+}
+
+impl Project {
+    /// The revisions released so far, ascending. A release is a tag r1, r2 … in the repository.
+    pub fn revs(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.git(&["tag", "--list", "r[0-9]*"]).unwrap_or_default().lines().filter_map(rev_number).collect();
+        v.sort();
+        v
+    }
+
+    /// The revision the next release gets.
+    pub fn next_rev(&self) -> String {
+        format!("r{}", self.revs().last().copied().unwrap_or(0) + 1)
+    }
+
+    pub fn has_rev(&self, rev: &str) -> bool {
+        rev_number(rev).is_some() && self.git(&["rev-parse", "-q", "--verify", &format!("refs/tags/{rev}")]).is_ok()
+    }
+
+    /// Is the board file as it is on disk the one that was released as `rev`?
+    pub fn is_release(&self, rev: &str) -> bool {
+        self.has_rev(rev) && self.git(&["diff", "--quiet", rev, "--", &self.board_file.to_string_lossy()]).is_ok()
+    }
+
+    /// The board file as it was released as `rev`.
+    pub fn rev_text(&self, rev: &str) -> Option<String> {
+        let name = self.board_file.file_name()?.to_string_lossy().to_string();
+        self.has_rev(rev).then(|| self.git_raw(&["show", &format!("{rev}:./{name}")], None).ok()).flatten().map(|b| String::from_utf8_lossy(&b).to_string())
+    }
+
+    /// What a board made from the file now is to be called. A board whose revision has been
+    /// released, or that has none, is on its way to the next one: r4-x, a trial of what will be
+    /// r4. Anything else it says of itself stands.
+    pub fn working_rev(&self, rev: &str) -> String {
+        if rev.trim().is_empty() || self.has_rev(rev) {
+            format!("{}-x", self.next_rev())
+        } else {
+            rev.trim().to_string()
+        }
+    }
+
+    /// Release: commit the files in `folder` (the manufacturing files made from the board as
+    /// committed) and name that commit with the revision. From then on the tag says for good
+    /// what a board with that revision printed on it was made from.
+    pub fn release(&self, rev: &str, note: &str, folder: &Path) -> Result<(), String> {
+        self.ensure_repo()?;
+        if rev_number(rev).is_none() {
+            return Err(format!("'{rev}' is no revision: r and a number, as in r3"));
+        }
+        if self.has_rev(rev) {
+            return Err(format!("{rev} has been released already"));
+        }
+        let folder = folder.to_string_lossy().to_string();
+        self.git(&["add", "-f", "--", &folder])?;
+        // Everything in the project as it stands belongs to the release, not the board alone.
+        let subject = format!("pcbcraft: release {rev}{}", if note.is_empty() { String::new() } else { format!(" ({note})") });
+        self.keep_all(&subject)?;
+        self.git(&["tag", "-a", rev, "-m", &subject]).map(|_| ())
+    }
+}
+
 /// One branch of a project: a take on the board with a history of its own.
 #[derive(Clone, Debug)]
 pub struct Branch {

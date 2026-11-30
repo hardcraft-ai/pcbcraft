@@ -9,6 +9,7 @@ use crate::geom::*;
 use crate::json::Json;
 use crate::rng::Rng;
 use crate::sexpr::Sx;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// A loaded board file: the tree and where each part of the model sits in it.
@@ -57,6 +58,53 @@ impl Doc {
                 // Before the plot settings, where KiCad writes it.
                 let at = setup.iter().position(|c| c.head() == "pcbplotparams").unwrap_or(setup.len());
                 setup.insert(at, node);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take things out of the top of the tree. The parts keep their places in it.
+    pub fn retain(&mut self, keep: impl Fn(&Sx) -> bool) {
+        let Some(items) = self.root.items_mut() else { return };
+        let kept: Vec<bool> = items.iter().map(&keep).collect();
+        let mut new = Vec::with_capacity(kept.len());
+        let mut k = 0;
+        for &b in &kept {
+            new.push(k);
+            k += b as usize;
+        }
+        let mut i = 0;
+        items.retain(|_| {
+            i += 1;
+            kept[i - 1]
+        });
+        for n in self.part_nodes.iter_mut() {
+            *n = new[*n];
+        }
+    }
+
+    /// Write the board's name, its revision and the day into the title block, where KiCad keeps
+    /// them and prints them on its drawings.
+    pub fn set_identity(&mut self, title: &str, rev: &str, date: &str) -> Result<(), String> {
+        let items = self.root.items_mut().ok_or("bad board file")?;
+        let at = match items.iter().position(|c| c.head() == "title_block") {
+            Some(i) => i,
+            None => {
+                // After the paper size, where KiCad writes it.
+                let i = items.iter().position(|c| c.head() == "paper").or_else(|| items.iter().position(|c| c.head() == "general")).map(|i| i + 1).unwrap_or(1.min(items.len()));
+                items.insert(i, Sx::list("title_block", vec![]));
+                for n in self.part_nodes.iter_mut().filter(|n| **n >= i) {
+                    *n += 1;
+                }
+                i
+            }
+        };
+        let block = items[at].items_mut().ok_or("bad title block")?;
+        for (k, (name, value)) in [("title", title), ("date", date), ("rev", rev)].into_iter().enumerate() {
+            let node = Sx::list(name, vec![Sx::str(value)]);
+            match block.iter().position(|c| c.head() == name) {
+                Some(i) => block[i] = node,
+                None => block.insert((k + 1).min(block.len()), node),
             }
         }
         Ok(())
@@ -161,6 +209,22 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
         .flat_map(|m| (1..m.items().len()).filter_map(|i| m.text(i)))
         .collect();
     let placed = |node: &Sx| node.child("uuid").and_then(|u| u.text(1)).is_some_and(|u| drawn.contains(u));
+    // What the board says about itself: each mark a group of its own, found by its drawing's ids.
+    let mut marked: HashMap<&str, usize> = HashMap::new();
+    for g in root.children("group") {
+        let Some(spec) = g.text(1).and_then(|n| n.strip_prefix(crate::marks::GROUP)) else { continue };
+        let mut words = spec.split_whitespace().map(String::from);
+        let Some(kind) = words.next() else { continue };
+        for id in g.child("members").map(|m| (1..m.items().len()).filter_map(|i| m.text(i)).collect::<Vec<_>>()).unwrap_or_default() {
+            marked.insert(id, board.marks.len());
+        }
+        board.marks.push(Mark { kind, spec: words.collect(), area: Aabb::empty(), back: false, lines: Vec::new(), texts: Vec::new(), ink: Vec::new() });
+    }
+    let mark_of = |node: &Sx| node.child("uuid").and_then(|u| u.text(1)).and_then(|u| marked.get(u).copied());
+    if let Some(t) = root.child("title_block") {
+        board.title = t.child("title").and_then(|c| c.text(1)).unwrap_or("").to_string();
+        board.rev = t.child("rev").and_then(|c| c.text(1)).unwrap_or("").to_string();
+    }
 
     for n in root.children("net") {
         let id = n.f64(1).unwrap_or(0.0) as usize;
@@ -239,8 +303,45 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
-            "gr_text" => board.texts.extend(silk_text(node, node.text(1).unwrap_or(""), 0.0, false).map(|t| SilkText { placed: placed(node), ..t })),
-            h if h.starts_with("gr_") => board.silk.extend(silk_lines(node).into_iter().map(|l| SilkLine { placed: placed(node), ..l })),
+            "gr_text" => {
+                let text = silk_text(node, node.text(1).unwrap_or(""), 0.0, false).map(|t| SilkText { placed: placed(node), ..t });
+                match (mark_of(node), text) {
+                    (Some(m), Some(t)) => {
+                        let mark = &mut board.marks[m];
+                        for c in crate::silk::corners(&t.bounds(Pt::default(), 0.0)) {
+                            mark.area.add(c);
+                        }
+                        mark.back = t.back;
+                        mark.texts.push(t);
+                    }
+                    (_, t) => board.texts.extend(t),
+                }
+            }
+            h if h.starts_with("gr_") => {
+                let lines: Vec<SilkLine> = silk_lines(node).into_iter().map(|l| SilkLine { placed: placed(node), ..l }).collect();
+                // A filled shape is ink all over; its outline alone would not show that.
+                let filled = node.child("fill").and_then(|f| f.text(1)).is_some_and(|f| f == "yes" || f == "solid");
+                let area = (filled && !lines.is_empty()).then(|| SilkArea { pts: lines.iter().map(|l| l.a).collect(), back: lines[0].back });
+                match mark_of(node) {
+                    Some(m) => {
+                        let mark = &mut board.marks[m];
+                        for l in &lines {
+                            mark.area.add(l.a);
+                            mark.area.add(l.b);
+                            mark.back = l.back;
+                        }
+                        // A filled shape of a mark is kept as its area only: a code has hundreds.
+                        match area {
+                            Some(a) => mark.ink.push(a),
+                            None => mark.lines.extend(lines),
+                        }
+                    }
+                    None => {
+                        board.ink.extend(area);
+                        board.silk.extend(lines);
+                    }
+                }
+            }
             _ => {}
         }
     }

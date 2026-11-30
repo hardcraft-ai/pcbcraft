@@ -39,7 +39,7 @@ pub struct Report {
     pub strokes: usize,
 }
 
-fn corners(b: &RBox) -> [Pt; 4] {
+pub fn corners(b: &RBox) -> [Pt; 4] {
     [Pt::new(-b.hx, -b.hy), Pt::new(b.hx, -b.hy), Pt::new(b.hx, b.hy), Pt::new(-b.hx, b.hy)].map(|p| b.c + crate::geom::rot(p, b.rot))
 }
 
@@ -181,27 +181,27 @@ pub struct Plan {
 }
 
 /// Width of a stroke of text of this height.
-fn stroke(height: f64) -> f64 {
+pub(crate) fn stroke(height: f64) -> f64 {
     (0.15 * height).max(0.12)
 }
 
 /// The box a text of `n` letters and this height takes, standing at `at`, turned by `rot`.
-fn text_box(n: usize, height: f64, at: Pt, rot: f64) -> RBox {
+pub(crate) fn text_box(n: usize, height: f64, at: Pt, rot: f64) -> RBox {
     RBox { c: at, hx: n.max(1) as f64 * height * 0.43 + stroke(height) / 2.0, hy: height / 2.0 + stroke(height) / 2.0, r: 0.0, rot }
 }
 
-fn grown(b: &RBox, d: f64) -> RBox {
+pub(crate) fn grown(b: &RBox, d: f64) -> RBox {
     RBox { hx: b.hx + d, hy: b.hy + d, ..*b }
 }
 
-fn line_box(a: Pt, b: Pt, width: f64) -> RBox {
+pub(crate) fn line_box(a: Pt, b: Pt, width: f64) -> RBox {
     let d = b - a;
     RBox { c: Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0), hx: d.len() / 2.0, hy: width / 2.0, r: 0.0, rot: -d.y.atan2(d.x).to_degrees() }
 }
 
 /// Boxes to keep clear of, found fast by where they are.
 #[derive(Default)]
-struct Field {
+pub(crate) struct Field {
     boxes: Vec<RBox>,
     /// A box taken away again stays in the list, switched off.
     off: Vec<bool>,
@@ -216,7 +216,7 @@ impl Field {
         ((a.lo.x / Self::CELL).floor() as i32, (a.lo.y / Self::CELL).floor() as i32, (a.hi.x / Self::CELL).floor() as i32, (a.hi.y / Self::CELL).floor() as i32)
     }
 
-    fn add(&mut self, b: RBox) -> usize {
+    pub(crate) fn add(&mut self, b: RBox) -> usize {
         let (x0, y0, x1, y1) = Self::span(&b);
         for x in x0..=x1 {
             for y in y0..=y1 {
@@ -229,7 +229,7 @@ impl Field {
     }
 
     /// Does the box touch anything, other than the boxes numbered in `but`?
-    fn hits(&self, b: &RBox, but: &[usize]) -> bool {
+    pub(crate) fn hits(&self, b: &RBox, but: &[usize]) -> bool {
         let (x0, y0, x1, y1) = Self::span(b);
         for x in x0..=x1 {
             for y in y0..=y1 {
@@ -245,7 +245,7 @@ impl Field {
 }
 
 /// A part gets a name when it has a reference to print and is something a person looks for.
-fn named(part: &Part) -> bool {
+pub(crate) fn named(part: &Part) -> bool {
     let r = &part.refdes;
     !r.is_empty() && !r.starts_with('#') && !r.contains('*') && !part.pads.is_empty() && !["H", "MH", "FID", "LOGO", "G", "REF"].iter().any(|p| r.trim_end_matches(|c: char| c.is_ascii_digit()) == *p)
 }
@@ -283,6 +283,11 @@ pub fn plan(board: &Board, p: &SilkParams) -> Plan {
         }
         for t in board.texts.iter().filter(|t| t.back == (side == 1) && !t.hidden && !t.placed) {
             fields[side].add(t.bounds(Pt::default(), 0.0));
+        }
+        // What the board says about itself keeps its room.
+        for m in board.marks.iter().filter(|m| m.back == (side == 1) && !m.area.is_empty()) {
+            let c = m.area.center();
+            fields[side].add(RBox { c, hx: m.area.w() / 2.0 + 0.2, hy: m.area.h() / 2.0 + 0.2, r: 0.0, rot: 0.0 });
         }
     }
     for (i, part) in board.parts.iter().enumerate() {

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a board says about itself in print, and the revisions it goes by.
+
+use pcbcraft::board::{Board, PadKind};
+use pcbcraft::code2d::{self, Kind};
+use pcbcraft::geom::{Pt, RBox};
+use pcbcraft::kicad;
+use pcbcraft::marks::{self, MarkParams};
+use pcbcraft::silk;
+use pcbcraft::synth::{self, SynthParams};
+
+fn board() -> (Board, kicad::Doc) {
+    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true })).unwrap();
+    doc.set_identity("demo", "r1-x", "2026-01-01").unwrap();
+    (b, doc)
+}
+
+fn params(rev: &str) -> MarkParams {
+    MarkParams { name: "demo".into(), rev: rev.into(), label: Some((20.0, 6.0)), ..Default::default() }
+}
+
+fn mark<'a>(b: &'a Board, kind: &str) -> &'a pcbcraft::board::Mark {
+    b.marks.iter().find(|m| m.kind == kind).unwrap_or_else(|| panic!("no {kind} mark"))
+}
+
+/// A board with room gets its name and revision in letters, the same as a code and a frame for
+/// a sticker, each clear of pads; the file's title block holds the two; and marking it again
+/// moves nothing.
+#[test]
+fn a_board_says_what_it_is() {
+    let (b, doc) = board();
+    let (b, doc, rep) = marks::stamp(&b, &doc, &params("r1-x")).unwrap();
+    assert!(rep.no_room.is_empty(), "{:?}", rep.no_room);
+    assert_eq!((rep.text.as_str(), rep.code_text.as_str()), ("demo r1-x", "DEMO/R1-X"));
+    assert_eq!((b.title.as_str(), b.rev.as_str()), ("demo", "r1-x"));
+    assert_eq!(mark(&b, "name").texts[0].text, "demo r1-x");
+    assert_eq!(mark(&b, "code").spec, ["qr", "0.5", "DEMO/R1-X"]);
+    assert_eq!(mark(&b, "label").spec, ["20x6"]);
+    let st = marks::status(&b);
+    assert_eq!(st.printed.as_deref(), Some("demo r1-x"));
+    assert!(st.label.as_ref().is_some_and(|l| l.1.is_empty()), "parts on the sticker's room: {:?}", st.label);
+
+    let bb = b.bbox();
+    for m in &b.marks {
+        assert!(m.area.lo.x > bb.lo.x && m.area.lo.y > bb.lo.y && m.area.hi.x < bb.hi.x && m.area.hi.y < bb.hi.y, "{} off the board", m.kind);
+        let room = RBox { c: m.area.center(), hx: m.area.w() / 2.0, hy: m.area.h() / 2.0, r: 0.0, rot: 0.0 };
+        let layer = if m.back { b.layers.len() - 1 } else { 0 };
+        for pad in b.abs_pads() {
+            if pad.kind != PadKind::Smd || pad.layers & (1 << layer) != 0 {
+                assert!(!silk::overlap(&room, &pad.shape), "{} on a pad of {}", m.kind, b.parts[pad.part].refdes);
+            }
+        }
+    }
+    // The parts' names stand clear of the marks, when they are placed after them.
+    let plan = silk::plan(&b, &silk::SilkParams::default());
+    for (part, d) in b.parts.iter().zip(&plan.decals) {
+        if let Some(d) = d {
+            assert!(b.marks.iter().filter(|m| m.back == part.back).all(|m| d.at.x < m.area.lo.x || d.at.x > m.area.hi.x || d.at.y < m.area.lo.y || d.at.y > m.area.hi.y), "{} named on a mark", part.refdes);
+        }
+    }
+
+    let text = kicad::to_string(&b, &doc, &Default::default());
+    let (b2, doc2, again) = marks::stamp(&b, &doc, &MarkParams { name: "demo".into(), rev: "r1-x".into(), ..Default::default() }).unwrap();
+    assert!(again.drawn.iter().all(|d| d.4), "a mark moved: {:?}", again.drawn);
+    assert_eq!(kicad::to_string(&b2, &doc2, &Default::default()), text, "marking again changed the file");
+}
+
+/// A new revision, and another kind of code: what the marks say changes, where they stand does not.
+#[test]
+fn a_new_revision_changes_what_is_said_not_where() {
+    let (b, doc) = board();
+    let (b, doc, _) = marks::stamp(&b, &doc, &params("r1-x")).unwrap();
+    let (name_at, code_at, label) = (mark(&b, "name").area.center(), mark(&b, "code").area.center(), mark(&b, "label").area);
+    let next = MarkParams { name: "demo".into(), rev: "r2".into(), code: Some(Kind::DataMatrix), ..Default::default() };
+    let (b, _, _) = marks::stamp(&b, &doc, &next).unwrap();
+    assert_eq!(mark(&b, "name").texts[0].text, "demo r2");
+    assert_eq!(mark(&b, "code").spec, ["dm", "0.5", "DEMO/R2"]);
+    assert!(mark(&b, "name").area.center().dist(name_at) < 0.6 && mark(&b, "code").area.center().dist(code_at) < 1e-6);
+    assert!(mark(&b, "label").area.lo.dist(label.lo) < 1e-6 && mark(&b, "label").area.hi.dist(label.hi) < 1e-6);
+    assert_eq!(b.marks.len(), 3);
+    // Taking marks away again.
+    let (b, _, _) = marks::stamp(&b, &doc, &MarkParams { name: "demo".into(), rev: "r2".into(), no_code: true, no_label: true, ..Default::default() }).unwrap();
+    assert_eq!(b.marks.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(), ["name"]);
+}
+
+/// The patch of ink drawn for a code is that code: every square light where there is ink and
+/// dark where there is none, on the front as it is, on the back mirrored.
+#[test]
+fn the_ink_drawn_is_the_code() {
+    for (kind, back) in [(Kind::Qr, false), (Kind::DataMatrix, false), (Kind::Qr, true)] {
+        let (b, doc) = board();
+        let p = MarkParams { name: "demo".into(), rev: "r7".into(), code: Some(kind), back: Some(back), ..Default::default() };
+        let (b, _, rep) = marks::stamp(&b, &doc, &p).unwrap();
+        assert!(rep.no_room.is_empty(), "{:?}", rep.no_room);
+        let m = mark(&b, "code");
+        assert_eq!(m.back, back);
+        let code = code2d::encode(kind, "DEMO/R7").unwrap();
+        let side = code.size + 2 * code.quiet;
+        assert!((m.area.w() - side as f64 * 0.5).abs() < 1e-6 && (m.area.h() - side as f64 * 0.5).abs() < 1e-6);
+        for y in 0..code.size {
+            for x in 0..code.size {
+                let col = if back { side - 1 - (x + code.quiet) } else { x + code.quiet };
+                let at = Pt::new(m.area.lo.x + (col as f64 + 0.5) * 0.5, m.area.lo.y + ((y + code.quiet) as f64 + 0.5) * 0.5);
+                let ink = m.ink.iter().any(|a| pcbcraft::geom::point_in_poly(at, &a.pts));
+                assert_eq!(ink, !code.at(x, y), "square {x},{y} of the {kind:?} on the {}", if back { "back" } else { "front" });
+            }
+        }
+    }
+}
+
+/// A logo read from a drawing: strokes, a filled shape, and a shape with a hole cut into pieces.
+#[test]
+fn a_logo_from_a_drawing() {
+    let file = std::env::temp_dir().join(format!("pcbcraft-logo-{}.svg", std::process::id()));
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+      <g transform="translate(10 0)" fill="none" stroke="black" stroke-width="2"><path d="M0 10 L40 10 l0 30"/></g>
+      <rect x="60" y="10" width="20" height="30"/>
+      <path d="M0 0H50V50H0Z M10 10V40H40V10Z"/>
+      <text x="0" y="0">words</text></svg>"#;
+    std::fs::write(&file, svg).unwrap();
+    let logo = pcbcraft::svgin::logo(&file, 20.0).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!((logo.w - 20.0).abs() < 1e-9 && (logo.h - 12.5).abs() < 1e-9, "{} x {}", logo.w, logo.h);
+    assert_eq!(logo.lines.len(), 2);
+    assert!((logo.lines[0].2 - 0.5).abs() < 1e-9, "stroke {}", logo.lines[0].2);
+    // The rectangle whole, the frame as pieces whose area is the frame's: 50·50 − 30·30 drawing units.
+    let area = |p: &Vec<Pt>| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0;
+    let k = 20.0 / 80.0;
+    let total: f64 = logo.areas.iter().map(area).sum();
+    assert!((total - (20.0 * 30.0 + 2500.0 - 900.0) * k * k).abs() < 1e-6, "ink area {total}");
+    assert!(logo.notes.iter().any(|n| n.contains("letters")));
+
+    let (b, doc) = board();
+    let (b, _, rep) = marks::stamp(&b, &doc, &MarkParams { name: "demo".into(), rev: "r1".into(), logo: Some(logo), ..Default::default() }).unwrap();
+    assert!(rep.no_room.is_empty(), "{:?}", rep.no_room);
+    let m = mark(&b, "logo");
+    assert!((m.area.w() - 20.0).abs() < 0.3 && m.lines.len() == 2 && !m.ink.is_empty());
+}
+
+/// Releases are tags in the project's repository; a board changed after its release says so.
+#[cfg(unix)]
+#[test]
+fn a_released_board_that_changes_moves_on() {
+    use pcbcraft::project::Project;
+    std::env::set_var("PCBCRAFT_HOME", std::env::temp_dir());
+    let dir = std::env::temp_dir().join(format!("pcbcraft-marks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("releases/r1")).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "test"]);
+    git(&["config", "user.email", "test@example.org"]);
+    let file = dir.join("demo.kicad_pcb");
+    let project = Project::of(&file);
+
+    let (b, mut doc) = board();
+    assert_eq!((project.next_rev(), project.working_rev(""), project.working_rev("r5")), ("r1".to_string(), "r1-x".to_string(), "r5".to_string()));
+    doc.set_identity("demo", "r1", "2026-01-01").unwrap();
+    let (b, doc, _) = marks::stamp(&b, &doc, &MarkParams { name: "demo".into(), rev: "r1".into(), ..Default::default() }).unwrap();
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+    std::fs::write(dir.join("releases/r1/demo-r1-bom.csv"), "what was ordered\n").unwrap();
+    assert!(project.release("3", "", &dir.join("releases/r1")).is_err());
+    project.release("r1", "first", &dir.join("releases/r1")).unwrap();
+    assert!(project.release("r1", "", &dir.join("releases/r1")).is_err(), "a revision is released once");
+    assert_eq!(project.revs(), [1]);
+    assert!(project.is_release("r1"));
+    assert_eq!((project.next_rev(), project.working_rev("r1")), ("r2".to_string(), "r2-x".to_string()));
+
+    // The released board as it is stays r1; with a part moved it is a trial of r2, in print too.
+    let (mut b, doc) = kicad::load(&file).unwrap();
+    assert_eq!(pcbcraft::release::standing(&b, &file), ("r1".to_string(), true));
+    assert!(pcbcraft::release::moved_on(&b, &doc, &file).unwrap().is_none());
+    b.parts[0].pos.x += 1.0;
+    let (nb, nd, rev) = pcbcraft::release::moved_on(&b, &doc, &file).unwrap().expect("a changed board moves on");
+    assert_eq!(rev, "r2-x");
+    assert_eq!((nb.rev.as_str(), mark(&nb, "name").texts[0].text.as_str(), mark(&nb, "code").spec[2].as_str()), ("r2-x", "demo r2-x", "DEMO/R2-X"));
+    kicad::save(&nb, &nd, &file, &Default::default()).unwrap();
+    let (b, doc) = kicad::load(&file).unwrap();
+    assert_eq!(pcbcraft::release::standing(&b, &file), ("r2-x".to_string(), false));
+    assert!(pcbcraft::release::moved_on(&b, &doc, &file).unwrap().is_none(), "a trial stays the trial it is");
+    let _ = std::fs::remove_dir_all(&dir);
+}

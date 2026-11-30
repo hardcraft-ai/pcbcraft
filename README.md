@@ -32,7 +32,8 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
 | 10. Test points | `pcbcraft testpoints` | A test pad on every named net. |
-| 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
+| 11. Marks | `pcbcraft mark` | The board's name and revision printed on it in letters and as a QR code or Data Matrix, room kept for a sticker, a logo. |
+| 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. |
 | 12. A box | you or your AI, `pcbcraft enclosure` | A printed box around the board, drawn in a solid modeller from what the board asks of it, and checked against the board. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
@@ -64,7 +65,8 @@ pcbcraft new   myboard                      # the board from the schematic, when
 pcbcraft place myboard --fit                # choose the board size too
 pcbcraft route myboard
 pcbcraft points myboard                     # every result so far, to compare and go back to
-pcbcraft fab   myboard
+pcbcraft fab   myboard                      # files for a trial run: the boards say myboard r1-x
+pcbcraft release myboard                    # the first revision: myboard r1 in print, its files kept under the tag r1
 ```
 
 In the workspace a project goes by its name, and a command without `-o` works on the board itself and saves a
@@ -170,6 +172,12 @@ board: closed solids, nothing where the board and its parts are, the room left a
 reached from outside, the thinnest wall, and what a way of printing (your own printer, or JLC3DP's resin and nylon)
 would refuse. The method, with a worked example for build123d, is the skill
 [skill/enclosure](skill/enclosure/SKILL.md).
+
+**What the board is** stands on every board made: `pcbcraft mark` prints its name and revision (`myboard r3`) in
+letters and as a QR code or Data Matrix for a camera, keeps a frame free for the sticker that tells one assembled
+piece from another, and prints a logo from an SVG file if you give one. A revision is given by `pcbcraft release`,
+which prints it, makes the manufacturing files from exactly that board and tags the commit `r3`; until the next
+release the board is a trial and says `r4-x`. See [docs/marks.md](docs/marks.md).
 
 **Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
 above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little

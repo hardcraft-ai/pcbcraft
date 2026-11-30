@@ -162,10 +162,11 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune', 'mark', 'release']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = true;
+  if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
   $('kicad').disabled = !has || backend.demo;
@@ -237,6 +238,7 @@ function show(data, keepCamera = false) {
   $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
   stackupChoices();
   $('b_vias').value = data.vias_open?.[0] ? 'open' : 'covered';
+  marksInfo(data);
   $('b_maker').innerHTML = data.maker
     ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
     : '';
@@ -875,6 +877,90 @@ $('save').addEventListener('click', async () => {
     status(String(e), true);
   }
 });
+// What the board says about itself, and what it is called.
+let logoFile = '';
+function marksInfo(data) {
+  const marks = data.marks || [];
+  const of = (kind) => marks.find((m) => m.kind === kind);
+  const st = data.standing || {};
+  const said = of('name')?.text;
+  const code = of('code');
+  const rows = [['Says', said ? `<b>${esc(said)}</b>` : 'nothing yet']];
+  if (code) rows.push(['Code', `${code.spec[0] === 'dm' ? 'Data Matrix' : 'QR code'} ${esc(code.spec[2] || '')}`]);
+  if (of('label')) rows.push(['Sticker', `room for ${of('label').spec[0]} mm, on the ${of('label').back ? 'back' : 'front'}`]);
+  if (of('logo')) rows.push(['Logo', `${of('logo').spec[0]} mm wide`]);
+  $('k_info').innerHTML = rows.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+  $('k_name').value = data.name || data.project || '';
+  if (code) {
+    $('k_code').value = code.spec[0] === 'dm' ? 'dm' : 'qr';
+    if (+code.spec[1]) $('k_module').value = +code.spec[1];
+  }
+  $('k_label').value = of('label')?.spec[0] || st.label || '';
+  const state = st.released ? `<b>${st.rev}</b>, released` : `<b>${st.rev || '–'}</b>, a trial${st.last ? ` (the last release is ${st.last})` : ' (nothing released yet)'}`;
+  $('rev_info').innerHTML = `<span>Revision</span><span>${state}</span>`;
+  $('release').textContent = st.next && !st.released ? `Release ${st.next}…` : 'Release…';
+}
+$('k_logo').addEventListener('click', async () => {
+  const path = await tauri.dialog.open({ multiple: false, filters: [{ name: 'Drawing', extensions: ['svg'] }] });
+  if (!path) return;
+  logoFile = path;
+  $('k_logo').textContent = path.split(/[\\/]/).pop();
+});
+async function markBoard() {
+  if (!board || busy) return;
+  try {
+    const data = JSON.parse(
+      await backend.call('mark_board', {
+        name: $('k_name').value,
+        code: $('k_code').value,
+        module: +$('k_module').value || 0.5,
+        label: $('k_label').value,
+        side: $('k_side').value,
+        again: $('k_again').checked,
+        logo: logoFile,
+        logoWidth: +$('k_logo_w').value || 10,
+      }),
+    );
+    show(data, true);
+    $('k_again').checked = false;
+    const m = data.marked;
+    const none = m.no_room.length ? ` <b>No room</b> for ${m.no_room.join(', ')}: try the other side, a smaller square, a Data Matrix, or move parts.` : '';
+    const names = m.names ? ' The parts’ names stood in the way and were placed again around the marks.' : '';
+    status(`The board says <b>${esc(m.text)}</b>${m.drawn.some((d) => d.kind === 'code') ? `, and <b>${esc(m.code_text)}</b> as a code` : ''}.${names}${none}`, m.no_room.length > 0);
+  } catch (e) {
+    status(String(e), true);
+  }
+}
+$('mark').addEventListener('click', markBoard);
+$('release').addEventListener('click', async () => {
+  if (!board || busy) return;
+  const st = board.standing || {};
+  const name = esc(board.name || board.project);
+  const sure = await ask(
+    `Release <b>${name} ${st.next}</b>?<br><br>The revision is printed on the board, the manufacturing files are made from exactly that, and both are kept in the project under the tag <b>${st.next}</b>. From then on a board that says ${st.next} is this one. It cannot be taken back; the next change makes the board a trial of the revision after it.`,
+    `Release ${st.next}`,
+  );
+  if (!sure) return;
+  const go = async (accept) => JSON.parse(await backend.call('release_board', { note: '', accept }));
+  status(`Releasing ${st.next}…`);
+  try {
+    let data;
+    try {
+      data = await go(false);
+    } catch (e) {
+      // Faults the check found: the person may know them to be as they should.
+      if (!String(e).includes('not released:') || !String(e).includes('missing links')) throw e;
+      if (!(await ask(`${String(e).replace(/^.*not released: /, '').replace(/\. Put them right.*$/, '')}.<br><br>Release it as it is?`, 'Release anyway'))) return status('Not released.');
+      data = await go(true);
+    }
+    show(data, true);
+    const r = data.released;
+    $('warn').innerHTML = r.warnings.map((w) => `<li>${w}</li>`).join('');
+    status(`Released <b>${r.name} ${r.rev}</b>. Its manufacturing files are in <b>${r.dir}</b>, kept in the project under the tag ${r.rev}.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
 $('fab').addEventListener('click', async () => {
   status('Plotting the manufacturing files…');
   try {
@@ -882,7 +968,8 @@ $('fab').addEventListener('click', async () => {
     $('warn').innerHTML = [...r.warnings, ...(r.no_part_number.length ? [`${r.no_part_number.length} parts have no LCSC part number: ${r.no_part_number.slice(0, 20).join(' ')}${r.no_part_number.length > 20 ? ' …' : ''}`] : [])]
       .map((w) => `<li>${w}</li>`)
       .join('');
-    status(`Manufacturing files written to <b>${r.dir}</b>: ${r.bom_lines} lines in the bill of materials, ${r.placed} parts in the placement list.`);
+    const what = r.rev ? (r.released ? ` of <b>${r.rev}</b> as released` : ` for a trial run: the boards say <b>${r.rev}</b>`) : '';
+    status(`Manufacturing files${what} written to <b>${r.dir}</b>: ${r.bom_lines} lines in the bill of materials, ${r.placed} parts in the placement list.`);
   } catch (e) {
     status(String(e), true);
   }
@@ -1129,6 +1216,11 @@ async function script(s) {
     if (stage === 'tune') {
       await matchLengths();
       await shot('tune');
+      continue;
+    }
+    if (stage === 'mark') {
+      await markBoard();
+      await shot('mark');
       continue;
     }
     if (stage === 'place') await run('run_place', placeParams(), 'place');
