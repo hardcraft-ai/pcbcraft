@@ -40,6 +40,11 @@ pcbcraft testpoints board.kicad_pcb --guides --pitch 2.54   # pads far enough ap
 
 This changes the user's board: do it on a branch (`pcbcraft branch`) or with their word, and route again afterwards.
 
+Making a board testable is your work to offer, not the designer's to remember. The designer draws what the board
+does; you add what a fixture needs, show what you added and why, and let them strike what they do not want:
+guide holes, a pad on every signal a test can learn something from, and a shunt wherever the current of one
+part of the board is worth knowing by itself.
+
 - **Which nets.** Every named net gets a pad unless you say otherwise (`--net`). Worth having whatever else is left
   out: ground more than once and far apart, every supply rail, the programming lines of every controller (clock,
   data, reset, boot select), a serial port of every controller, each bus once.
@@ -52,6 +57,13 @@ This changes the user's board: do it on a branch (`pcbcraft branch`) or with the
   half a turn and turned over, and `jig` says so. Each hole stands in a ring bare of copper, where the pin's
   collar rests, and the test pads keep off the room the pin's nut takes on the fixture. A board that has holes
   already (without a net, 0.05 to 0.3 mm larger than the pin) keeps them: only what is missing is made.
+- **Shunts.** The current of the whole board is measured in its supply, on the fixture. The current of one part
+  of it (a radio, a sensor, the controller alone) needs a resistor in that part's supply line on the board, and a
+  pad on each side of it, with the tracks taken from the resistor's own pads. Choose the value so that the largest
+  current gives some tens of millivolts: less is lost in noise, more starves the part. A place for a 0 Ω link
+  costs nothing and takes the shunt when it is wanted. A shunt is a change to the circuit, not only to the board:
+  it goes into the schematic, and the board follows. The tool does not put one in yet; do it with the user, in
+  their schematic editor or by their word.
 - Nets that found no room are listed. Make room (move a part, a larger board) or leave the net out, with the user.
 
 ## 3. The fixture
