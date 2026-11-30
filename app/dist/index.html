@@ -119,6 +119,16 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 .habit .what code { color: var(--text); }
 .habit .what .needs { color: var(--brass); }
 .habit.off b, .habit.off .what { opacity: .5; }
+.hit { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 0; border-top: 1px solid var(--line); }
+.hit:first-child { border-top: 0; }
+.hit .n { color: #38d9f5; font-weight: 600; min-width: 16px; }
+.hit .where { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit .where i { font-style: normal; color: var(--dim); }
+.hit .like { color: var(--dim); }
+.hit button { flex: 0 0 auto; min-width: 0; padding: 1px 7px; }
+.alrow { display: flex; gap: 6px; margin-top: 6px; }
+.alrow input { flex: 1 1 auto; min-width: 0; }
+#al_said { width: 100%; margin-top: 6px; box-sizing: border-box; }
 </style>
 </head>
 <body>
@@ -153,6 +163,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 
   <section><h2><i>3</i>Check and lock</h2><div>
     <div class="hint"><b>H</b> hides the parts to show the bare board, once more shows the copper alone, and once more brings everything back.</div>
+    <div class="hint"><b>X</b> (or <i>Track</i> above the view) draws copper by hand: a click on copper starts a track of its net, it runs straight and then at 45°, a click fixes a corner, <b>V</b> sets a via, a click on the same net ends it. Red is too near another net, and is not laid. <b>Delete</b> over a track or via takes it up. When the copper is whole again, spots of the board that look like what you did are ringed and listed under <i>Like this</i>.</div>
     <div class="hint">The view: drag turns it, the wheel zooms. To move it sideways drag with the <b>right button</b>, with <b>both buttons</b> or with <b>Shift</b> held; the <b>arrow keys</b>, a sideways swipe on a trackpad and <b>Shift</b> with the wheel do it too.</div>
     <div class="hint">Click a part to pick it, <b>Shift</b>-click to pick several. Drag what is picked to move it: lines show where its nets go, and the board turns green where its wiring would be shorter and red where longer. Near the line of a neighbour it falls into it: the lines show in grey, the one it sits on bright (hold <b>Shift</b> to move freely, in fine steps). <b>R</b> turns it a quarter and <b>Shift-R</b> an eighth, also while it is in your hand; on a routed board its tracks follow it as you move it; <b>L</b> or a <b>double-click</b> locks and unlocks. Locked parts wear a brass frame and stay put when you place again. The same works in the Placement panel of the 2D view.</div>
     <label class="check"><input id="m_sound" type="checkbox" checked><span title="A click when a part is dropped, a bright note when its tracks are back, a low one when something is refused or left open.">sounds</span></label>
@@ -231,6 +242,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="seg" id="layerbtns"></div>
     <div class="seg"><button id="t_parts" class="on">Parts</button><button id="t_labels" class="on">Labels</button><button id="t_nets" class="on" title="The name of its net on every track long enough to carry it">Net names</button><button id="t_classes" class="on" title="Net classes and component classes in their colours: a rim around the copper of a net, a tile under a part. A class of the same name wears the same colour on both.">Classes</button><button id="t_air" class="on">Missing links</button></div>
     <div class="seg"><button id="t_flip">Flip</button><button id="t_fit">Fit</button></div>
+    <div class="seg"><button id="t_track" title="Draw copper by hand (X): click on copper to start a track of its net, V for a via, a click on the same net ends it; Delete over a track or via takes it up">Track</button></div>
     <select id="t_mask" title="Solder mask"><option>green</option><option>black</option><option>blue</option><option>red</option><option>purple</option><option>white</option></select>
     <div class="seg" id="legend" style="display:none"></div>
   </div>
@@ -248,6 +260,13 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <table><thead><tr><th>branch</th><th>open</th><th>mm</th><th>board mm</th><th></th></tr></thead><tbody id="branches"></tbody></table>
     <div class="row"><input id="br_name" placeholder="name of a new branch" spellcheck="false" autocapitalize="off"><button id="br_new" style="flex:0 0 auto">Branch off</button></div>
     <div class="hint">A branch is another take on this board with a history of its own: another layout, another outline. “Branch off” starts one from the board as it stands here. Click another branch to open it: this one is kept as it is.</div>
+  </div></section>
+  <section id="alikebox" style="display:none"><h2>Like this</h2><div>
+    <div id="alike"></div>
+    <div class="alrow"><button id="al_yes" title="Put every one right like your drawing">✓ all</button><button id="al_no" title="None of them: noted, not offered again">✗ all</button></div>
+    <input id="al_said" placeholder="What you meant (optional): the assistant and the habit read it">
+    <div class="alrow"><input id="al_name" placeholder="Name, to make it a habit"><select id="al_scope"><option value="board">this board</option><option value="project">this project</option><option value="all">all projects</option></select><button id="al_habit" title="A finishing pass that puts such spots right after a later routing">Habit</button></div>
+    <div class="hint">Spots of the board that look like what you just drew, by their pictures. ✓ hands one to your assistant to be put right the same way; ✗ says it is not one, and it is kept as a lesson.</div>
   </div></section>
   <section id="habitbox" style="display:none"><h2>Habits</h2><div>
     <div id="habits"></div>

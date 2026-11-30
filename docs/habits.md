@@ -168,6 +168,29 @@ that only looked alike).
 What is kept of every pass (your example, the spots found, which were put right and which left) is what would one
 day teach a model of its own: many people's hand corrections, each with what they said about it.
 
+### Live, while you draw
+
+The app has a tool for copper: **X**, or *Track* above the 3D view. A click on a pad, track or via starts a track of
+its net, of its class's width; it follows the pointer straight and then at 45° (**/** the other way round), a click
+fixes a corner, **V** sets a via and goes on on the other side, **Backspace** takes a corner back, and a click on
+copper of the same net ends it. Where the track would come too near copper of another net, or the board's edge,
+it shows red and is not laid. Over a track or via, without drawing, **Delete** takes it up. Every change is a step
+that Cmd-Z takes back, and a restore point; the engine checks it again before taking it (a change that brings a
+fault is refused).
+
+Changes by hand one after another make a drawing. When the copper is whole again (no more links open than when
+the drawing began), the board is searched at once for spots that look like what you did, the same way as the
+finishing pass searches. They are ringed on the board and listed under *Like this*, each with **✓** and **✗**:
+
+- **✓** hands the spot to your assistant, to be put right the same way (the board is saved first, and every
+  spot it puts right is a restore point). **✓ all** hands them all.
+- **✗** says it is not one. It is left, and not offered again for that drawing.
+- **Habit** makes a habit of the drawing, a finishing pass with it as the example, for later boards and later
+  routings. What you write under *What you meant* goes with it, and to the assistant.
+
+Every answer, yes or no, is written to `lessons.jsonl` beside the board, with the drawing it was about and the
+spot. That is the material a model of its own would one day be taught with.
+
 ## Not there yet
 
 - A habit sets options of `place`, `route` and `silk`. Net classes (a width or clearance for certain nets, classes
@@ -176,6 +199,8 @@ day teach a model of its own: many people's hand corrections, each with what the
   draws those nets again. Until tracks can be held like locked parts, take a net up and route the rest
   (`route --rest`) instead of routing anew.
 - The comparison is with the last restore point. A change made before the board ever had one is not seen.
+- The tool draws on the outer layers' way of changing sides: V goes from the front to the back and back again.
+  Inner layers are reached by starting on copper that is there.
 - A finishing pass looks at one layer at a time, and at copper only: pours, the silkscreen and parts are not in
   its pictures. Its candidates are found on the board as it is; run it after routing, since routing anew draws the
   spots the router's way again.

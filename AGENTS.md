@@ -72,7 +72,8 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | What a board says about itself: name, code, sticker frame, logo, and where they go | `engine/src/marks.rs` (`MarkParams`, `apply`), the codes in `engine/src/code2d.rs`, logos in `engine/src/svgin.rs` |
 | Proofs on paper: the panels, their colours, the PDF itself | `engine/src/proof.rs` |
 | What a person changed by hand, and the habits made of it | `engine/src/changes.rs` (`between`, `take`, `put_back`), `engine/src/habits.rs` (`OPTIONS`, `apply_route` …, `brief`, `work`, `finish_brief`, `finish`); see `docs/habits.md` |
-| Spots like one put right by hand, found by their pictures; copper edits checked before they are written | `engine/src/alike.rs` (`example`, `spots_of`, `Near::picture`, `find`, `png`), `engine/src/copper.rs` (`list`, `Edit::apply`, `judge`) |
+| Spots like one put right by hand, found by their pictures; copper edits checked before they are written | `engine/src/alike.rs` (`example`, `spots_of`, `Near::picture`, `find`, `png`), `engine/src/copper.rs` (`list`, `Edit::apply`, `judge`, `judge_with`); lessons `alike::record`, `refused` |
+| Drawing copper in the app, and the spots like it while you draw | `app/dist/trace.js` (`Tracer`: posture, clearance, vias, delete, hit rings), `app/src-tauri/src/lib.rs` (`copper_edit`, `hits_answer`, `hits_habit`, `Streak`) |
 | Revisions and releases | `engine/src/release.rs`, tags in `engine/src/project.rs` (`release`, `working_rev`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
