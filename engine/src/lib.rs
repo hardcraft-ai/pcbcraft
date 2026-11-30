@@ -26,6 +26,7 @@ pub mod jig;
 pub mod json;
 pub mod kicad;
 pub mod maker;
+pub mod memory;
 pub mod marks;
 pub mod parts;
 pub mod place;

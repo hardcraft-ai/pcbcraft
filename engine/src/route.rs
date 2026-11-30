@@ -2263,6 +2263,42 @@ impl Router {
     }
 
     /// The routing as tracks and vias.
+    /// The grid it works on: cells across, cells down, layers.
+    pub fn grid_size(&self) -> (usize, usize, usize) {
+        (self.nx, self.ny, self.nl)
+    }
+
+    /// Bytes its maps take: everything it holds per cell of the grid, and the rest roughly.
+    pub fn bytes(&self) -> usize {
+        fn v<T>(x: &[T]) -> usize {
+            std::mem::size_of_val(x)
+        }
+        let vv = |x: &[Vec<u16>]| x.iter().map(|y| v(y)).sum::<usize>();
+        let base = self.base.as_ref().map(|(t, w)| vv(t) + vv(w)).unwrap_or(0);
+        vv(&self.hard_t)
+            + vv(&self.hard_v)
+            + vv(&self.occ_t)
+            + vv(&self.occ_v)
+            + vv(&self.wish_t)
+            + vv(&self.plane_owner)
+            + base
+            + v(&self.hist_t)
+            + v(&self.hist_v)
+            + v(&self.mark_t)
+            + v(&self.mark_v)
+            + v(&self.gcost)
+            + v(&self.seen)
+            + v(&self.closed)
+            + v(&self.goal)
+            + v(&self.parent)
+            + v(&self.intree)
+            + v(&self.tdir)
+            + v(&self.fdir)
+            + v(&self.vblock)
+            + self.sharp.len() * 16
+            + self.heap.capacity() * 8
+    }
+
     pub fn emit(&self) -> (Vec<Track>, Vec<Via>) {
         let mut tracks = Vec::new();
         let mut vias = Vec::new();

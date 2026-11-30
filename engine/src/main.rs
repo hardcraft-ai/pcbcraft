@@ -632,6 +632,23 @@ fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// The memory a run took: the router's maps, and the most the process held.
+fn print_memory(r: Option<&route::Router>) {
+    use pcbcraft::memory;
+    let mut parts = Vec::new();
+    if let Some(r) = r {
+        let (nx, ny, nl) = r.grid_size();
+        parts.push(format!("the router's maps {} ({:.1} M cells)", memory::text(r.bytes() as u64), (nx * ny * nl) as f64 / 1e6));
+    }
+    if let Some(p) = memory::peak() {
+        let of = memory::installed().map(|m| format!(" of {}", memory::text(m))).unwrap_or_default();
+        parts.push(format!("at the most {}{of}", memory::text(p)));
+    }
+    if !parts.is_empty() {
+        println!("memory     {}", parts.join(", "));
+    }
+}
+
 /// What the habits that are on ask of a stage, said aloud, less what the command line says
 /// itself: the word given now is the last one.
 fn habit_options(a: &Args, stage: &str) -> Vec<(String, Option<String>)> {
@@ -760,6 +777,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         r.net_count(),
         t0.elapsed().as_secs_f64()
     );
+    print_memory(Some(&r));
     for w in &r.warnings {
         println!("  warning: {w}");
     }
@@ -1462,6 +1480,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(f) = a.get("svg") {
         std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
+    print_memory(None);
     println!("wrote {}", out.display());
     if !a.has("o") {
         let mut m = project::characterize(&b, &chk);

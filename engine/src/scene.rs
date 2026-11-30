@@ -257,6 +257,9 @@ pub fn route_event(r: &Router, st: &IterStat) -> Json {
         ("length", n(st.length)),
         ("vias_n", st.vias.into()),
         ("ms", (st.ms as usize).into()),
+        // Memory: the router's maps, and what the process holds now.
+        ("maps", (r.bytes() as f64).into()),
+        ("mem", crate::memory::now().map(|m| Json::from(m as f64)).unwrap_or(Json::Null)),
         ("tracks", tracks),
         ("vias", vias),
         ("conflicts", Json::Arr(r.conflict_points().iter().map(|(l, p)| arr(&[p.x, p.y, *l as f64])).collect())),

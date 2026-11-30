@@ -67,6 +67,7 @@ canvas#chart { width: 100%; height: 150px; display: block; background: #0d111a; 
 .big b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
 .big span { color: var(--dim); font-size: 11px; }
 .big .ok b { color: var(--good); } .big .no b { color: var(--bad); }
+#mem b { color: var(--text); font-weight: 600; } #mem .high { color: var(--bad); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; }
 th { text-align: right; color: var(--dim); font-weight: 500; padding: 3px 4px; position: sticky; top: 0; background: var(--panel2); }
 td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
@@ -163,6 +164,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 
   <section><h2><i>4</i>Route</h2><div>
     <label>Grid mm <select id="r_grid"><option>0.2</option><option selected>0.1</option><option>0.05</option></select></label>
+    <div class="hint" id="r_mem"></div>
     <div id="r_layers"></div>
     <label>Direction rule <small id="r_dir_v"></small><input id="r_dir" type="range" min="0" max="3" step="0.1" value="1" style="grid-column:1/3"></label>
     <label>Via cost mm <input id="r_via" type="number" step="0.5" min="0" value="2"></label>
@@ -239,6 +241,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   <section style="margin-top:0"><h2>Run</h2><div>
     <canvas id="chart" width="640" height="300"></canvas>
     <div class="big" id="big"></div>
+    <div class="hint" id="mem" title="What PCBCraft holds in memory: now, and the most since it started. Routing keeps a grid over every layer of the board; on a large board at a fine grid that is gigabytes. Beyond what the machine has, the system swaps and slows."></div>
     <ul class="warn" id="warn"></ul>
   </div></section>
   <section id="branchbox" style="display:none"><h2>Branches</h2><div>
