@@ -89,6 +89,14 @@ placement (parts only, to pick, drag and lock), then what is still unrouted, the
 cd app && npm install && sh rakenna.sh
 ```
 
+On macOS a build without a signing certificate is a new program to the system every time, and the system asks
+again for each permission the app was given before, such as reading a workspace on a removable disk. To keep your
+builds the same program, make a certificate once: Keychain Access, *Certificate Assistant*, *Create a
+Certificate*, name `PCBCraft local signing`, identity type *Self Signed Root*, certificate type *Code Signing*.
+`rakenna.sh` signs with it when the keychain has one by that name (another name: `PCBCRAFT_SIGN=NAME`). The first
+signing asks for the keychain password; *Always Allow* makes it the last time. Such a certificate says nothing to
+other machines: a build to hand out needs a Developer ID.
+
 It also runs unattended and saves pictures of the view:
 
 ```sh
