@@ -608,7 +608,7 @@ pub fn spots_brief(board: &Path, ex: &crate::alike::Example, found: &[crate::ali
     }
     s.push_str("\nSPOTS THAT LOOK LIKE IT, the likest first (how much the surroundings look like the example's; where the change is, how much it looks like the example before → after; 0…1):\n");
     for (k, f) in found.iter().enumerate() {
-        s.push_str(&format!("  {:>2}. {}  {:.2}; {:.2} → {:.2}, like example spot {}\n", k + 1, f.spot.text(now), f.context, f.before, f.after, f.example + 1));
+        s.push_str(&format!("  {:>2}. {}, its track {} mm wide  {:.2}; {:.2} → {:.2}, like example spot {}\n", k + 1, f.spot.text(now), crate::alike::width_at(now, &f.spot), f.context, f.before, f.after, f.example + 1));
     }
     let steps = [
         "".to_string(),
@@ -624,9 +624,10 @@ pub fn spots_brief(board: &Path, ex: &crate::alike::Example, found: &[crate::ali
         "   left.".into(),
         "3. Put it right the way the example shows, changing only the copper of the spot's own net near".into(),
         "   the spot, as little as serves:".into(),
-        format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:0.2:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m 'like the example: R3.1'"),
-        "   --drop takes tracks and vias up, --track lays a track through the points (layer, width,".into(),
-        "   net), --via 'NET:X,Y' sets a via of the board's size, --move moves a via. A new track must".into(),
+        format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m 'like the example: R3.1'"),
+        "   --drop takes tracks and vias up, --track lays a track through the points (layer, net) as wide".into(),
+        "   as the net is drawn there: take the example's way, never its width, which belongs to its own".into(),
+        "   net. --via 'NET:X,Y' sets a via of the net's size, --move moves a via. A new track must".into(),
         "   meet the old copper end to end, at the same points. The engine refuses a change that loses".into(),
         "   a connection or brings a new fault, and the board stays as it was: then try another way, or".into(),
         "   leave the spot. The numbers change with every change: list again before the next one.".into(),

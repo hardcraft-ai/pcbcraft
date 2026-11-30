@@ -69,6 +69,12 @@ impl Spot {
     }
 }
 
+/// The width a spot's own net is drawn with there: its widest track within the spot's reach on
+/// the spot's layer, or else the width of its class.
+pub fn width_at(b: &Board, s: &Spot) -> f64 {
+    b.tracks.iter().filter(|t| t.net == s.net && t.layer == s.layer && dist_pt_seg(s.at, t.a, t.b) <= s.radius).map(|t| t.width).fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w)))).unwrap_or_else(|| b.class_of(s.net).track_width)
+}
+
 fn round(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }

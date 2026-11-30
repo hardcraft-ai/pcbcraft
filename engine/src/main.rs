@@ -153,10 +153,11 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft copper BOARD --at X,Y [--radius R] [--point N]
                                            the tracks (t12), vias (v3) and pads within R mm (default 1.5),
                                            numbered for the edit below
-  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:WIDTH:NET:X,Y;X,Y…]… [--via NET:X,Y]…
+  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]…
                 [--move v3:X,Y]… [-m NOTE]
                                            put copper right a few pieces at a time: take tracks and vias
-                                           up, lay a track through points, set or move a via. Refused, and
+                                           up, lay a track through points (as wide as its net is drawn
+                                           where it starts, unless WIDTH is given), set or move a via. Refused, and
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
@@ -1889,20 +1890,26 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
     let layer = |l: &str| board.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer {l}: {}", board.layers.join(" ")));
     let net = |n: &str| board.net_id(n).ok_or_else(|| format!("no net named '{n}'"));
     for t in a.all("track") {
+        // LAYER:NET:POINTS, as wide as the net is drawn there; LAYER:WIDTH:NET:POINTS on purpose.
         let f: Vec<&str> = t.splitn(4, ':').collect();
-        if f.len() < 4 {
-            return Err(format!("--track '{t}': LAYER:WIDTH:NET:X,Y;X,Y…"));
+        let given = f.len() == 4 && f[1].parse::<f64>().is_ok();
+        let f: Vec<&str> = if given { f } else { t.splitn(3, ':').collect() };
+        if f.len() < 3 {
+            return Err(format!("--track '{t}': LAYER:NET:X,Y;X,Y… (or LAYER:WIDTH:NET:X,Y;X,Y…)"));
         }
-        let width: f64 = f[1].parse().map_err(|_| format!("--track: '{}' is not a width", f[1]))?;
-        let pts: Vec<_> = f[3].split(';').filter(|p| !p.trim().is_empty()).map(copper::parse_pt).collect::<Result<_, _>>()?;
+        let (l, n, pts) = if given { (layer(f[0])?, net(f[2])?, f[3]) } else { (layer(f[0])?, net(f[1])?, f[2]) };
+        let pts: Vec<_> = pts.split(';').filter(|p| !p.trim().is_empty()).map(copper::parse_pt).collect::<Result<_, _>>()?;
         if pts.len() < 2 {
             return Err(format!("--track '{t}': a track runs through two points at least"));
         }
-        e.tracks.push((layer(f[0])?, width, net(f[2])?, pts));
+        let width = if given { f[1].parse().unwrap() } else { pcbcraft::alike::width_at(&board, &pcbcraft::alike::Spot { at: pts[0], turn: 0.0, layer: l, net: n, radius: 0.3, pad: String::new() }) };
+        e.tracks.push((l, width, n, pts));
     }
     for v in a.all("via") {
         let (n, p) = v.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y"))?;
-        e.vias.push((copper::parse_pt(p)?, net(n)?, board.rules.via_dia, board.rules.via_drill));
+        let n = net(n)?;
+        let c = board.class_of(n);
+        e.vias.push((copper::parse_pt(p)?, n, c.via_dia, c.via_drill));
     }
     for m in a.all("move") {
         let (id, p) = m.split_once(':').ok_or_else(|| format!("--move '{m}': v3:X,Y"))?;
