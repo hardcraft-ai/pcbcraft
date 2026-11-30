@@ -183,12 +183,18 @@ The decision goes into the same file as the net classes:
 | `name` | The class. Net classes and component classes are named apart: an `Analog` of each is two things. |
 | `parts` | References. `*` stands for any run of characters, `?` for any one. A class given with parts is taken off every part that had it and put on these. |
 | `apart` | Classes whose parts this one should stand away from, and the room wished between the outlines of two parts, mm. |
+| `edge` | The edge of the board these parts stand at: `top`, `bottom`, `left` or `right`, as the board is seen from its front. For connectors that should all leave on one side. A part whose body reaches past its pins on one side (a connector's opening, a lamp's lens) is turned so that this front looks out over the edge, and is not turned again. |
+| `out_of` | Names of rule areas of the board that these parts keep out of. The area is a rule area drawn in KiCad and given a name; it need forbid nothing by itself. |
 | `why` | The reasoning, for whoever reviews the file. |
 
 `--apply` writes the classes onto the footprints of the board, as KiCad's own component classes, and each wish
 into the `.kicad_dru` as a `courtyard_clearance` rule of severity `warning`. The board file is written only when a
 part's classes change; the zone fills stay, since no copper moves. From there:
 
+- `pcbcraft place` puts the parts of a class with an `edge` at that edge, and keeps the parts of a class out of
+  the areas it names; in the rules file the area is a `disallow footprint` rule that KiCad's check reads too, and
+  the edge a remark that only the placer reads. A rule area that forbids footprints outright keeps every part the
+  placer moves out of it, class or none.
 - `pcbcraft place` pays for every millimetre missing between two parts that wish apart, as for that much wiring
   (`--shy`, default 1; 0 leaves the wishes out). Overlaps and the board's edge still come first. A board without
   component classes is placed exactly as before.

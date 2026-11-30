@@ -260,3 +260,35 @@ fn a_class_insulated_from_the_rest() {
     let high = |n: usize| n == a || n == b;
     assert!(!board.tracks.iter().filter(|t| high(t.net)).any(|t| board.tracks.iter().filter(|u| !high(u.net)).any(|u| near(t, u))));
 }
+
+/// A class may wish for an edge of the board and keep out of a named area: the placer puts its
+/// parts at that edge and outside the area, and the wishes travel in the design rules file.
+#[test]
+fn a_class_stands_at_its_edge_and_out_of_an_area() {
+    use pcbcraft::classes::{parse_part_specs, part_rules, read_part_edges, read_part_out_ofs};
+    use pcbcraft::json::Json;
+    let specs = parse_part_specs(&Json::parse(r#"{"component_classes": [{"name": "Plugs", "parts": ["U1", "U2"], "edge": "top", "out_of": ["under"]}]}"#).unwrap()).unwrap();
+    let rules = part_rules(&specs);
+    assert_eq!(read_part_edges(&rules), vec![("Plugs".to_string(), "top".to_string())]);
+    assert_eq!(read_part_out_ofs(&rules), vec![("Plugs".to_string(), "under".to_string())]);
+    assert!(parse_part_specs(&Json::parse(r#"{"component_classes": [{"name": "X", "edge": "north"}]}"#).unwrap()).is_err());
+
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let bb = board.bbox();
+    // The lower half of the board is the area; two parts are plugs.
+    let mid = (bb.lo.y + bb.hi.y) / 2.0;
+    board.areas.push(("under".to_string(), vec![pcbcraft::geom::Pt::new(bb.lo.x, mid), pcbcraft::geom::Pt::new(bb.hi.x, mid), bb.hi, pcbcraft::geom::Pt::new(bb.lo.x, bb.hi.y)]));
+    let plugs: Vec<usize> = (0..board.parts.len()).filter(|&i| !board.parts[i].locked).take(2).collect();
+    for &i in &plugs {
+        board.parts[i].classes = vec!["Plugs".to_string()];
+    }
+    board.part_edge = read_part_edges(&rules);
+    board.part_out_of = read_part_out_ofs(&rules);
+    let rep = place::place(&mut board, &PlaceParams::default(), &mut |_, _| true);
+    assert!(rep.overlap < 1e-6, "{}", rep.overlap);
+    for &i in &plugs {
+        let body = board.parts[i].abs_body();
+        assert!(body.lo.y - bb.lo.y < 3.0, "{} stands {:.1} mm from the top edge", board.parts[i].refdes, body.lo.y - bb.lo.y);
+        assert!(body.hi.y <= mid + 1e-6, "{} is in the area", board.parts[i].refdes);
+    }
+}

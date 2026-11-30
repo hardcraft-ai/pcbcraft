@@ -166,6 +166,8 @@ pub fn load(path: &Path) -> Result<(Board, Doc), String> {
         board.apart = crate::classes::read_aparts(&txt);
         board.among = crate::classes::read_amongs(&txt);
         board.part_apart = crate::classes::read_part_aparts(&txt);
+        board.part_out_of = crate::classes::read_part_out_ofs(&txt);
+        board.part_edge = crate::classes::read_part_edges(&txt);
     }
     Ok((board, doc))
 }
@@ -301,6 +303,10 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                     board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills });
                 }
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
+                // A rule area with a name can be spoken of by rules, whatever it forbids itself.
+                if let (Some(_), Some(name)) = (node.child("keepout"), node.child("name").and_then(|n| n.text(1)).filter(|n| !n.is_empty())) {
+                    board.areas.extend(zone_polys(node).into_iter().filter(|p| p.len() >= 3).map(|p| (name.to_string(), p)));
+                }
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
             "gr_text" => {
@@ -491,14 +497,14 @@ fn zone_polys(zone: &Sx) -> Vec<Vec<Pt>> {
 fn keepouts_of(zone: &Sx, layers: u32, frame: impl Fn(Pt) -> Pt) -> Vec<Keepout> {
     let Some(k) = zone.child("keepout") else { return Vec::new() };
     let not = |what: &str| k.child(what).and_then(|c| c.text(1)) == Some("not_allowed");
-    let (no_tracks, no_vias, no_pour) = (not("tracks"), not("vias"), not("copperpour"));
-    if layers == 0 || !(no_tracks || no_vias || no_pour) {
+    let (no_tracks, no_vias, no_pour, no_parts) = (not("tracks"), not("vias"), not("copperpour"), not("footprints"));
+    if layers == 0 || !(no_tracks || no_vias || no_pour || no_parts) {
         return Vec::new();
     }
     zone_polys(zone)
         .into_iter()
         .filter(|p| p.len() >= 3)
-        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias, no_pour })
+        .map(|p| Keepout { poly: p.into_iter().map(&frame).collect(), layers, no_tracks, no_vias, no_pour, no_parts })
         .collect()
 }
 

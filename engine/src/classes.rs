@@ -113,8 +113,15 @@ pub struct PartSpec {
     /// Classes whose parts this one should stand away from where there is room, and by how
     /// much, mm.
     pub apart: Vec<(String, f64)>,
+    /// The edge of the board these parts wish to stand at: top, bottom, left or right.
+    pub edge: Option<String>,
+    /// Named areas of the board (rule areas) these parts keep out of.
+    pub out_of: Vec<String>,
     pub why: String,
 }
+
+/// The edges a class may wish for, as the board is seen from its front.
+pub const EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
 
 /// Read the component classes asked for:
 /// `{"component_classes": [{"name": "Analog", "parts": ["U3", "R2?"],
@@ -133,7 +140,15 @@ pub fn parse_part_specs(j: &Json) -> Result<Vec<PartSpec>, String> {
             let from = a.get("from").map(names).filter(|f| !f.is_empty()).ok_or_else(|| format!("component class {name}: apart needs \"from\", the classes to stand away from"))?;
             apart.extend(from.into_iter().map(|f| (f, by)));
         }
-        out.push(PartSpec { parts: c.get("parts").map(names).unwrap_or_default(), apart, why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(), name });
+        let edge = c.get("edge").and_then(|e| e.as_str()).map(String::from);
+        if let Some(e) = edge.as_deref().filter(|e| !EDGES.contains(e)) {
+            return Err(format!("component class {name}: edge is one of {}, not {e}", EDGES.join(", ")));
+        }
+        let out_of = c.get("out_of").map(names).unwrap_or_default();
+        if let Some(a) = out_of.iter().find(|a| a.contains('\'') || a.contains('"') || a.contains('/')) {
+            return Err(format!("component class {name}: the area {a} has a quotation mark or a slash in its name"));
+        }
+        out.push(PartSpec { parts: c.get("parts").map(names).unwrap_or_default(), apart, edge, out_of, why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(), name });
     }
     Ok(out)
 }
@@ -184,8 +199,29 @@ pub fn part_rules(specs: &[PartSpec]) -> String {
                 c.name, c.name
             ));
         }
+        // An area closed to a class is a rule KiCad knows too. A wished edge is not: it is
+        // written as a remark, which KiCad passes over and the placer reads.
+        for area in &c.out_of {
+            s.push_str(&format!(
+                "(rule \"pcbcraft parts out of: {} / {area}\"\n\t(severity warning)\n\t(condition \"A.hasComponentClass('{}') && A.intersectsArea('{area}')\")\n\t(constraint disallow footprint))\n",
+                c.name, c.name
+            ));
+        }
+        if let Some(e) = &c.edge {
+            s.push_str(&format!("# pcbcraft parts edge {e}: {}\n", c.name));
+        }
     }
     s
+}
+
+/// The areas closed to component classes that a design rules file carries: class and area.
+pub fn read_part_out_ofs(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("(rule \"pcbcraft parts out of: ")).filter_map(|r| r.strip_suffix('"')).filter_map(|r| r.split_once(" / ")).map(|(c, a)| (c.to_string(), a.to_string())).collect()
+}
+
+/// The edges wished by component classes that a design rules file carries: class and edge.
+pub fn read_part_edges(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("# pcbcraft parts edge ")).filter_map(|r| r.split_once(": ")).filter(|(e, _)| EDGES.contains(e)).map(|(e, c)| (c.to_string(), e.to_string())).collect()
 }
 
 /// The wishes for component classes to stand apart that a design rules file carries, as

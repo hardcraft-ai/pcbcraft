@@ -112,7 +112,7 @@ fn text_property(name: &str, value: &str) -> Sx {
     )
 }
 
-fn layer_table(copper: usize) -> Sx {
+pub(crate) fn layer_table(copper: usize) -> Sx {
     let mut v = vec![Sx::List(vec![Sx::atom("0"), Sx::str("F.Cu"), Sx::atom("signal")])];
     for i in 1..copper.saturating_sub(1) {
         v.push(Sx::List(vec![Sx::atom((2 + 2 * i).to_string()), Sx::str(format!("In{i}.Cu")), Sx::atom("signal")]));

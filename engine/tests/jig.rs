@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A fixture from a board's test points: the mirror image of the board, with a probe under every
+//! point, a hole under every guide hole, and every net brought out.
+
+use pcbcraft::board::{Board, PadKind};
+use pcbcraft::geom::Pt;
+use pcbcraft::jig::{self, JigParams, Modules};
+use pcbcraft::route::{self, RouteParams};
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::testpoints::{self, TestPointParams};
+use pcbcraft::{drc, kicad};
+
+/// A made-up board with guide holes and test points on its back.
+fn board(guides: usize, pitch: f64) -> Board {
+    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    let holes = testpoints::add_guides(&b, &mut doc, guides, 1.6, 5.5);
+    assert_eq!(holes.len(), guides);
+    let p = TestPointParams { pitch, keep_clear: holes.iter().map(|h| (h.1, h.2.max(JigParams::default().guide_room()))).collect(), ..TestPointParams::default() };
+    let rep = testpoints::add(&b, &mut doc, &p);
+    assert!(rep.added.len() > 10, "{} points", rep.added.len());
+    let (b, _) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    // A hole keeps the points off it, nothing stands on anything else, and around every hole
+    // the board is bare.
+    assert_eq!(drc::check(&b).count("courtyard"), 0);
+    assert_eq!(b.keepouts.len(), guides);
+    b
+}
+
+#[test]
+fn a_probe_stands_under_every_point() {
+    let b = board(3, 0.0);
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    let points = b.parts.iter().filter(|q| q.refdes.starts_with("TP")).count();
+    assert_eq!(plan.points.len(), points);
+    assert!(plan.back && plan.other_side.is_empty() && plan.tight.is_empty(), "{:?}", plan.tight);
+    assert_eq!(plan.guides.len(), 3);
+    // Three corners hold the board one way only, and no point is under a pin's nut.
+    assert!(!plan.notes.iter().any(|n| n.contains("guide")), "{:?}", plan.notes);
+
+    let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).expect("the fixture parses");
+    let bb = b.bbox();
+    for q in b.parts.iter().filter(|q| q.refdes.starts_with("TP")) {
+        let probe = f.parts.iter().find(|x| x.refdes == q.refdes).expect("a probe of the same name");
+        let at = q.to_abs(q.pads[0].pos);
+        // Seen through the fixture the board is mirrored left to right.
+        assert!(probe.pos.dist(Pt::new(bb.lo.x + bb.hi.x - at.x, at.y)) < 1e-6, "{} at {:?}", q.refdes, probe.pos);
+        assert_eq!(probe.pads[0].kind, PadKind::Thru);
+        assert_eq!(f.nets[probe.pads[0].net], b.nets[q.pads[0].net]);
+        assert!(probe.locked);
+    }
+    let holes: Vec<_> = f.parts.iter().filter(|x| x.refdes.starts_with("LOC")).collect();
+    assert_eq!(holes.len(), 3);
+    assert!(holes.iter().all(|h| h.pads[0].kind == PadKind::NpThru && h.pads[0].drill == p.pin_mount));
+    // Every probed net comes out at one header pin, and the fixture holds all of it.
+    for net in 1..f.nets.len() {
+        let pins = f.parts.iter().filter(|x| x.refdes.starts_with('J')).flat_map(|x| x.pads.iter()).filter(|d| d.net == net).count();
+        assert_eq!(pins, 1, "{}", f.nets[net]);
+    }
+    let check = drc::check(&f);
+    assert_eq!((check.count("courtyard"), check.count("edge")), (0, 0), "{:?}", check.violations.first());
+
+    let map = jig::pin_map(&b, &plan, &p, "made-up");
+    assert_eq!(map.get("points").unwrap().as_arr().len(), points);
+    assert!(map.get("points").unwrap().as_arr().iter().all(|t| t.get("header").is_some() && t.get("pin").is_some()));
+    assert_eq!(map.get("guides").unwrap().as_arr().len(), 3);
+}
+
+#[test]
+fn the_fixture_routes() {
+    let b = board(3, 0.0);
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    let (mut f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).unwrap();
+    route::route(&mut f, &RouteParams::default(), &mut |_, _| true);
+    let check = drc::check(&f);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.first());
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+    // No track runs under the nut of a guide pin or the head of a mounting screw.
+    assert_eq!(f.keepouts.len(), 3 + 4);
+    assert_eq!(check.count("keepout"), 0, "{:?}", check.violations.first());
+    for h in f.parts.iter().filter(|x| x.refdes.starts_with("LOC")) {
+        assert!(f.tracks.iter().all(|t| pcbcraft::geom::dist_pt_seg(h.pos, t.a, t.b) >= p.guide_room() - 0.01), "{}", h.refdes);
+    }
+}
+
+#[test]
+fn points_too_near_for_the_probes_are_named() {
+    // Points made without a pitch stand 2 mm apart at the nearest: too near for the 2.54 mm
+    // probes, far enough for the next size down.
+    let b = board(2, 0.0);
+    let wide = JigParams { probe: jig::probe_named("p100").unwrap(), ..JigParams::default() };
+    let plan = jig::plan(&b, &wide).unwrap();
+    assert!(!plan.tight.is_empty());
+    assert!(plan.tight.iter().all(|t| t.2 < wide.reach()));
+    assert!(jig::plan(&b, &JigParams::default()).unwrap().tight.is_empty());
+    // Two holes hold the board, but not one way only.
+    assert!(plan.notes.iter().any(|n| n.contains("turned half a turn")), "{:?}", plan.notes);
+
+    // Points made for the probes fit them.
+    let b = board(2, 2.54);
+    assert!(jig::plan(&b, &wide).unwrap().tight.is_empty());
+}
+
+#[test]
+fn a_board_without_points_gets_no_fixture() {
+    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true })).unwrap();
+    assert!(jig::plan(&b, &JigParams::default()).is_err());
+}
+
+#[test]
+fn the_fixture_takes_its_size_from_the_grid() {
+    let b = board(3, 0.0);
+    let free = jig::plan(&b, &JigParams::default()).unwrap().outline;
+    let m = Modules { room: 40.0, ..Modules::default() };
+    let p = JigParams { modules: Some(m.clone()), ..JigParams::default() };
+    let plan = jig::plan(&b, &p).unwrap();
+    let (wide, deep) = plan.module.expect("a module");
+    let (w, h) = m.size(wide, deep);
+    assert!((plan.outline.w() - w).abs() < 1e-6 && (plan.outline.h() - h).abs() < 1e-6, "{:?}", plan.outline);
+    // The board has not moved, all it needs is inside, and the strip asked for is above it.
+    assert_eq!(plan.board, b.bbox());
+    assert!(plan.outline.lo.x <= free.lo.x + 1e-6 && plan.outline.hi.x >= free.hi.x - 1e-6 && (plan.outline.hi.y - free.hi.y).abs() < 1e-6);
+    let room = plan.room.expect("a strip");
+    assert!(room.h() >= 40.0 - 1e-6 && (room.hi.y - free.lo.y).abs() < 1e-6, "{room:?}");
+    assert!(plan.points.iter().all(|t| t.on.y > room.hi.y));
+    // No smaller module of the grid would have done, either way round.
+    for (a, c) in m.sizes.iter().filter(|s| s.0 * s.1 < wide * deep) {
+        for (x, y) in [m.size(*a, *c), m.size(*c, *a)] {
+            assert!(x < free.w() || y < free.h() + 40.0, "{a} x {c} holds it too");
+        }
+    }
+    // The fixture is that board, and the map says what a frame needs.
+    let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "made-up")).unwrap();
+    assert!((f.bbox().w() - w).abs() < 0.2 && (f.bbox().h() - h).abs() < 0.2, "{:?}", f.bbox());
+    let map = jig::pin_map(&b, &plan, &p, "made-up").pretty();
+    assert!(map.contains("\"module\"") && map.contains("\"fixture_outline\"") && map.contains("\"room\""));
+
+    // A size that is asked for and too small is refused, by its name.
+    let small = JigParams { modules: Some(Modules { fixed: Some((1, 1)), ..Modules::default() }), ..JigParams::default() };
+    assert!(jig::plan(&b, &small).unwrap_err().contains("1 x 1"));
+    // And one that is asked for and large enough is taken, though a smaller would do.
+    let large = JigParams { modules: Some(Modules { fixed: Some((12, 6)), ..Modules::default() }), ..JigParams::default() };
+    assert_eq!(jig::plan(&b, &large).unwrap().module, Some((12, 6)));
+}
+
+#[test]
+fn a_tester_is_seated_on_the_fixture() {
+    let b = board(3, 0.0);
+    let p = JigParams { headers: false, ..JigParams::default() };
+    let plan = jig::plan(&b, &p).unwrap();
+    // A tester's board as its schematic would give it: a part for every probe, all in one heap.
+    let heap = |plan: &jig::Plan| {
+        let (mut t, doc) = kicad::parse(&jig::board_text(&b, plan, &p, "made-up")).unwrap();
+        for q in t.parts.iter_mut() {
+            q.pos = Pt::new(0.0, 0.0);
+            q.locked = false;
+        }
+        kicad::parse(&kicad::to_string(&t, &doc, &kicad::SaveOptions::default())).unwrap()
+    };
+    let (mut t, mut doc) = heap(&plan);
+    assert_eq!(jig::seat(&mut t, &mut doc, &b, &plan, &p, "made-up").unwrap(), plan.points.len());
+    let (seated, _) = kicad::parse(&kicad::to_string(&t, &doc, &kicad::SaveOptions { outline: Some(plan.outline) })).unwrap();
+    for point in &plan.points {
+        let probe = seated.parts.iter().find(|q| q.refdes == point.refdes).unwrap();
+        assert!(probe.pos.dist(point.on) < 1e-6 && probe.locked, "{} at {:?}", point.refdes, probe.pos);
+    }
+    assert!((seated.bbox().w() - plan.outline.w()).abs() < 0.2);
+
+    // A tester that lacks a probe is refused, and the probe is named.
+    let mut fewer = plan.clone();
+    let gone = fewer.points.pop().unwrap();
+    let (mut t, mut doc) = heap(&fewer);
+    assert!(jig::seat(&mut t, &mut doc, &b, &plan, &p, "made-up").unwrap_err().contains(&gone.refdes));
+}
+
+#[test]
+fn a_shunt_gets_a_point_by_each_end() {
+    use pcbcraft::testpoints::{is_shunt, KELVIN, SHUNT_CLASS};
+    let (mut b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    // A two-pad part between two nets is made a shunt, as a class given to it would.
+    let k = (0..b.parts.len()).find(|&i| b.parts[i].pads.len() == 2 && b.parts[i].pads[0].net != 0 && b.parts[i].pads[1].net != 0 && b.parts[i].pads[0].net != b.parts[i].pads[1].net).expect("a part between two nets");
+    b.parts[k].classes = vec![SHUNT_CLASS.to_string()];
+    let shunt = b.parts[k].clone();
+    assert!(is_shunt(&shunt));
+    testpoints::add(&b, &mut doc, &TestPointParams::default());
+    let (mut b, _) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    b.parts.iter_mut().find(|q| q.refdes == shunt.refdes).unwrap().classes = vec![SHUNT_CLASS.to_string()];
+    // Each end has a point of its own net within reach of its pad.
+    for d in &shunt.pads {
+        let at = shunt.to_abs(d.pos);
+        assert!(b.parts.iter().any(|t| t.refdes.starts_with("TP") && t.pads[0].net == d.net && t.center().dist(at) <= KELVIN), "no point by {}", b.nets[d.net]);
+    }
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    assert_eq!(plan.shunts.len(), 1);
+    assert!(plan.shunts[0].ends.iter().all(|e| e.1.is_some()), "{:?}", plan.shunts);
+    assert!(!plan.notes.iter().any(|n| n.contains("shunt")), "{:?}", plan.notes);
+    assert!(jig::pin_map(&b, &plan, &p, "made-up").pretty().contains("\"shunts\""));
+}

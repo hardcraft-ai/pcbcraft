@@ -47,6 +47,8 @@ pub struct Keepout {
     pub no_vias: bool,
     /// No zone copper is poured here.
     pub no_pour: bool,
+    /// No part may stand here: the placer keeps the parts it moves out.
+    pub no_parts: bool,
 }
 
 /// A footprint's 3D model: the file as the footprint names it (library variables unresolved)
@@ -320,6 +322,13 @@ pub struct Board {
     /// Component classes whose parts should stand apart where there is room: the two class names
     /// and the distance wished for between the parts, mm. A wish too: the placer pays to come nearer.
     pub part_apart: Vec<(String, String, f64)>,
+    /// Areas closed to component classes: the class and the area's name. The placer keeps the
+    /// parts it moves out; what is locked there stays.
+    pub part_out_of: Vec<(String, String)>,
+    /// Edges wished by component classes: the class and top, bottom, left or right.
+    pub part_edge: Vec<(String, String)>,
+    /// Named rule areas of the board, with their outlines.
+    pub areas: Vec<(String, Vec<Pt>)>,
     /// Per side, front and back: the vias are open in the solder mask there, not covered by it.
     pub open_vias: [bool; 2],
     /// Silkscreen drawn on the board itself, not as part of a footprint.

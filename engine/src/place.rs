@@ -133,6 +133,9 @@ pub struct PlaceReport {
     pub close: usize,
 }
 
+/// What a millimetre between a part and the edge its class wishes for costs, in mm of wiring.
+const EDGE_PULL: f64 = 50.0;
+
 struct Item {
     movable: bool,
     pos: Pt,
@@ -148,6 +151,11 @@ struct Item {
     nets: Vec<usize>,
     /// Small two-pad part: lines up with its like.
     small: bool,
+    /// Areas this part keeps out of, as boxes, and the edge it wishes to stand at.
+    shut: Vec<Aabb>,
+    edge: Option<u8>,
+    /// The part has a front that was turned to its edge: it is moved but not turned any more.
+    faces: bool,
     /// Middle of the part, in its own frame and on the board. Parts are put on the grid, turned
     /// and lined up by their middle, not by the footprint's origin.
     mid_local: Pt,
@@ -286,6 +294,8 @@ struct State {
     scratch: Vec<Pt>,
     /// Per part, the parts it should stand apart from and the distance wished, mm.
     foes: Vec<Vec<(usize, f64)>>,
+    /// Areas of the board where no part may stand (rule areas that forbid footprints), as boxes.
+    keep_off: Vec<Aabb>,
 }
 
 impl State {
@@ -320,6 +330,10 @@ impl State {
     fn overhang(&self, a: &Item) -> f64 {
         let body = a.bb.grow(-a.halo);
         let mut p = (body.area() - body.overlap(&self.inner)).max(0.0);
+        // A part that may be moved keeps out of the areas closed to parts; what is locked there stays.
+        if a.movable {
+            p += self.keep_off.iter().chain(a.shut.iter()).map(|k| body.overlap(k)).sum::<f64>();
+        }
         if let Some(m) = &self.mask {
             p += m.share(&body) * body.area().max(1.0);
         }
@@ -333,7 +347,22 @@ impl State {
 
     /// What one part is short of all the distances wished of it, mm.
     fn crowd(&self, i: usize) -> f64 {
-        self.foes[i].iter().map(|&(j, by)| State::short(&self.items[i], &self.items[j], by)).sum()
+        self.foes[i].iter().map(|&(j, by)| State::short(&self.items[i], &self.items[j], by)).sum::<f64>() + self.off_edge(i)
+    }
+
+    /// How far a part stands from the edge its class wishes for, weighed so that the wish
+    /// holds against the pull of a connector's many wires, mm.
+    fn off_edge(&self, i: usize) -> f64 {
+        let a = &self.items[i];
+        let b = a.bb.grow(-a.halo);
+        let d = match a.edge {
+            Some(0) => b.lo.y - self.inner.lo.y,
+            Some(1) => self.inner.hi.y - b.hi.y,
+            Some(2) => b.lo.x - self.inner.lo.x,
+            Some(3) => self.inner.hi.x - b.hi.x,
+            _ => 0.0,
+        };
+        EDGE_PULL * d.max(0.0)
     }
 
     /// What two small parts gain from standing in one line: 1 when they share a row or a column
@@ -442,6 +471,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 pins,
                 nets,
                 small: is_small(part),
+                shut: Vec::new(),
+                edge: None,
+                faces: false,
                 mid_local: part.center_local(),
                 mid: Pt::default(),
             };
@@ -477,6 +509,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 pin_abs: Vec::new(),
                 nets: Vec::new(),
                 small: false,
+                shut: Vec::new(),
+                edge: None,
+                faces: false,
                 mid_local: Pt::default(),
                 mid: c,
             });
@@ -575,8 +610,42 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             }
         }
     }
+    // Areas closed to a part's classes, and the edge its classes wish for.
+    for i in 0..n_parts {
+        let classes = &board.parts[i].classes;
+        let shut = board
+            .part_out_of
+            .iter()
+            .filter(|w| classes.contains(&w.0))
+            .flat_map(|w| board.areas.iter().filter(move |a| a.0 == w.1))
+            .map(|a| a.1.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }))
+            .collect();
+        let edge = board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8);
+        items[i].shut = shut;
+        items[i].edge = edge;
+        // A part at an edge looks outwards. Its front is where its body reaches past its pins:
+        // a connector's opening, a lamp's lens. Turn that way once, and keep it so.
+        let it = &mut items[i];
+        if let (true, Some(e), false) = (it.movable, edge, it.pins.is_empty()) {
+            let pins = it.pins.iter().fold(Pt::default(), |a, p| a + p.0) * (1.0 / it.pins.len() as f64);
+            let front = it.body.center() - pins;
+            if front.x.abs().max(front.y.abs()) > 0.5 {
+                let out = [Pt::new(0.0, -1.0), Pt::new(0.0, 1.0), Pt::new(-1.0, 0.0), Pt::new(1.0, 0.0)][e as usize];
+                let turned = |r: f64| { let f = rot(front, r); f.x * out.x + f.y * out.y };
+                let best = [0.0, 90.0, 180.0, 270.0].into_iter().fold(0.0, |b: f64, r| if turned(r) > turned(b) + 1e-9 { r } else { b });
+                let mid = it.mid;
+                it.rot = best;
+                it.set_mid(mid);
+                it.update();
+                it.faces = true;
+            }
+        }
+    }
     let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
-    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes };
+    // Wishes cost time to weigh: they are looked at only on a board that has some.
+    let wishing = wished > 0 || items.iter().any(|it| it.edge.is_some());
+    let keep_off = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).map(|k| k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b })).collect();
+    let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes, keep_off };
     for n in 0..st.nets.len() {
         st.nets[n].len = st.net_len(n);
     }
@@ -671,7 +740,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     }
                 };
                 let crowd = |st: &State| {
-                    if wished == 0 {
+                    if !wishing {
                         0.0
                     } else if j == usize::MAX {
                         st.crowd(i)
@@ -695,7 +764,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     st.items[i].set_mid(mj);
                     st.items[j].set_mid(mi);
                     st.items[j].update();
-                } else if kind < 0.35 && p.rotate {
+                } else if kind < 0.35 && p.rotate && !st.items[i].faces {
                     // Turn about the middle.
                     let mid = st.items[i].mid;
                     st.items[i].rot += 90.0 * (1 + rng.below(3)) as f64;
