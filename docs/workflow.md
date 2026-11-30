@@ -371,6 +371,14 @@ A pour fits the copper it was poured around. When tracks, vias or parts change, 
 file it writes, and `fill` makes them anew; a change to the silkscreen or to the classes leaves them in place. Zones
 on inner plane layers are counted as whole without being poured, as before. `pcbcraft fab` pours before it plots.
 
+## Changes by hand, and habits
+
+Open the board in KiCad, put something right, save and close: PCBCraft notices that the file is not what it made,
+says what is different (`pcbcraft changes`, in the app a question when you come back) and asks what is to become of
+it. Take the change as it is, put the board back, or make a *habit* of it: a named way of doing things, for this
+board, the project or every project, that `place`, `route` and the placing of names follow while it is switched on.
+[habits.md](habits.md) has all of it.
+
 ## Restore points
 
 Every stage is kept with one line in `pcbcraft-log.jsonl`: stage, parameters, figures. The figures are what a result

@@ -9,8 +9,8 @@ use pcbcraft::json::Json;
 use pcbcraft::place::PlaceParams;
 use pcbcraft::project::{self, Project};
 use pcbcraft::route::{LayerRole, RouteParams, Router};
-use pcbcraft::{drc, kicad, place, scene, workspace};
-use std::path::PathBuf;
+use pcbcraft::{changes, drc, habits, kicad, place, scene, workspace};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -32,6 +32,14 @@ struct Session {
     history: History,
     /// A move worked out while the part was still in hand: where to, and the board it gave.
     preview: Option<(usize, f64, f64, f64, Board, pcbcraft::rework::MoveReport)>,
+    /// The board file as it was when it was last read or written here: when it was changed, and
+    /// its length. Another one on disk means somebody else wrote it.
+    seen: Option<(std::time::SystemTime, u64)>,
+}
+
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 /// One state of the board on the way back or forth: the board as text, and what made it.
@@ -78,6 +86,10 @@ fn advance(s: &mut Session, label: &str) {
 /// Put another board into the session, keeping the way back.
 fn swap(s: &mut Session, mut new: Session) {
     new.history = std::mem::take(&mut s.history);
+    // A board that did not come from the file says nothing about what the file was last seen as.
+    if new.seen.is_none() {
+        new.seen = s.seen;
+    }
     *s = new;
 }
 
@@ -91,7 +103,11 @@ struct App {
 fn load(path: PathBuf) -> Result<Session, String> {
     let (board, doc) = kicad::load(&path)?;
     let now = Step { label: "opened".into(), text: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()) };
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None })
+    // A file that somebody changed since its last restore point has not been seen yet: what is
+    // to become of the change is asked first.
+    let pending = changes::since_last_point(&path).ok().flatten().is_some_and(|c| !c.is_empty());
+    let seen = if pending { None } else { stamp(&path) };
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None, seen })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -106,7 +122,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
         board.among = pcbcraft::classes::read_amongs(&t);
         board.part_apart = pcbcraft::classes::read_part_aparts(&t);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None, seen: None })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -187,9 +203,23 @@ fn view(s: &Session) -> Json {
         ]),
     );
     j.set("dirty", s.dirty.into());
+    // The habits that hold here, without what was changed to learn them: that is long.
+    let lesson = |h: &habits::Habit| {
+        let mut j = h.to_json();
+        j.set("changes", h.changes.get("lines").cloned().unwrap_or(Json::Arr(Vec::new())));
+        j.set("open", h.open().into());
+        j
+    };
+    j.set("habits", Json::Arr(habits::for_board(&s.path).iter().map(lesson).collect()));
+    j.set("assistant", workspace::Settings::load().assistant.is_some().into());
     j.set("undo", s.history.undo.len().into());
     j.set("redo", s.history.redo.len().into());
     j
+}
+
+/// The file of the board in the session.
+fn path_of(session: &Arc<Mutex<Option<Session>>>) -> Result<PathBuf, String> {
+    Ok(session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.path.clone())
 }
 
 fn with<T>(state: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
@@ -242,6 +272,7 @@ fn startup_script() -> String {
         ("preview", val("--preview").unwrap_or_default().into()),
         ("undo", val("--undo").unwrap_or_default().into()),
         ("branch", val("--branch").unwrap_or_default().into()),
+        ("outside", val("--outside").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
     ])
     .write()
@@ -590,7 +621,8 @@ fn place_silk(height: f64, min_height: f64, over_vias: bool, pad_gap: f64, leade
     }
     with(&state, |s| {
         let min_height = min_height.max(0.3);
-        let p = pcbcraft::silk::SilkParams { min_height, height: height.max(min_height), over_vias, pad_gap: pad_gap.max(0.0), leader: leader.max(0.0), matrix };
+        let mut p = pcbcraft::silk::SilkParams { min_height, height: height.max(min_height), over_vias, pad_gap: pad_gap.max(0.0), leader: leader.max(0.0), matrix };
+        habits::apply_silk(&mut p, &habits::options(&s.path, "silk"))?;
         let plan = pcbcraft::silk::plan(&s.board, &p);
         pcbcraft::silk::apply(&s.board, &mut s.doc, &plan)?;
         let omitted: Vec<Json> = plan.omitted.iter().map(|&i| s.board.parts[i].refdes.as_str().into()).collect();
@@ -914,7 +946,9 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
 fn propose_size(params: String, state: State<App>) -> Result<String, String> {
     let j = Json::parse(&params)?;
     with(&state, |s| {
-        let (w, h) = place::propose_size(&s.board, &place_params(&s.board, &j));
+        let mut p = place_params(&s.board, &j);
+        habits::apply_place(&mut p, &habits::options(&s.path, "place"))?;
+        let (w, h) = place::propose_size(&s.board, &p);
         Ok(Json::obj(vec![("width", w.into()), ("height", h.into())]).write())
     })
 }
@@ -964,7 +998,8 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             }
         }
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
-        let p = place_params(&board, &j);
+        let mut p = place_params(&board, &j);
+        habits::apply_place(&mut p, &habits::options(&path_of(session)?, "place"))?;
         board.tracks.clear();
         board.vias.clear();
         let had_outline = !board.edges.is_empty();
@@ -1020,6 +1055,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
     spawn_run(app, &state, move |app, session, stop| {
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
         let mut p = route_params(&board, &j);
+        habits::apply_route(&mut p, &mut board, &habits::options(&path_of(session)?, "route"))?;
         // The rest: only the nets with something open are routed, around everything that stays.
         let rest = j.get("rest").and_then(|v| v.as_bool()).unwrap_or(false) && !board.tracks.is_empty();
         if rest {
@@ -1100,7 +1136,8 @@ fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(),
             let s = g.as_mut().ok_or("open a board first")?;
             (s.router.take().ok_or("route the board first: optimising continues from a routing made in this session")?, s.board.clone())
         };
-        let p = route_params(&board, &j);
+        let mut p = route_params(&board, &j);
+        habits::apply_route(&mut p, &mut board.clone(), &habits::options(&path_of(session)?, "route"))?;
         r.set_optimize(p.optimize_passes.max(1), p.opt_dir_penalty, p.opt_via_cost);
         let t0 = Instant::now();
         let (tap, flush) = live_tap(&app);
@@ -1201,7 +1238,8 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
     }
     let j = Json::parse(&params)?;
     with(&state, |s| {
-        let p = route_params(&s.board, &j);
+        let mut p = route_params(&s.board, &j);
+        habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
         let name = s.board.parts.get(index).map(|q| q.refdes.clone()).ok_or("no such part")?;
         // Worked out already while the part was in hand, when it was let go where it was shown.
         let ready = s.preview.take().filter(|v| v.0 == index && v.1 == x && v.2 == y && v.3 == rot && v.5.open.is_empty());
@@ -1242,6 +1280,7 @@ fn move_preview(index: usize, x: f64, y: f64, rot: f64, params: String, state: S
     let j = Json::parse(&params)?;
     with(&state, |s| {
         let mut p = route_params(&s.board, &j);
+        habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
         p.optimize_passes = 0;
         let mut board = s.board.clone();
         let rep = pcbcraft::rework::move_part_once(&mut board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
@@ -1345,6 +1384,128 @@ fn open_in_kicad(state: State<App>) -> Result<(), String> {
     })
 }
 
+/// Whether the board file was written by somebody else since it was last read or written here,
+/// and what they changed. While KiCad has the board open nothing is asked: it may write again.
+#[tauri::command]
+fn outside_change(state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Ok("null".into());
+    }
+    with(&state, |s| {
+        let now = stamp(&s.path);
+        if now.is_none() || now == s.seen {
+            return Ok("null".into());
+        }
+        // A board that came into the session without its file being read knows of no change.
+        if s.seen.is_none() && s.dirty {
+            s.seen = now;
+            return Ok("null".into());
+        }
+        let kicad = changes::open_in_kicad(&s.path);
+        let found = changes::since_last_point(&s.path)?.filter(|c| !c.is_empty());
+        let Some(c) = found else {
+            // Saved again with nothing different: nothing to ask. The board here stays.
+            if !kicad {
+                s.seen = now;
+            }
+            return Ok("null".into());
+        };
+        let mut j = c.to_json();
+        j.set("kicad", kicad.into());
+        j.set("dirty", s.dirty.into());
+        j.set("moved", Json::Arr(c.moved().into_iter().map(Json::from).collect()));
+        j.set("workspace", workspace::holds(&s.path).into());
+        j.set("project", workspace::project_root(&s.path).and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default().into());
+        Ok(j.write())
+    })
+}
+
+/// The board in the session read from its file again, after somebody else wrote it.
+fn reread(s: &mut Session) -> Result<String, String> {
+    let new = load(s.path.clone())?;
+    swap(s, new);
+    s.router = None;
+    advance(s, "edited by hand");
+    Ok(view(s).write())
+}
+
+/// What is done with a change by hand: "take" keeps it, "back" puts the board back, "habit"
+/// keeps it and makes a habit of it, "later" leaves the question for another time.
+#[tauri::command]
+fn outside_answer(answer: String, lock: bool, name: String, scope: String, said: String, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        if answer == "later" {
+            s.seen = stamp(&s.path);
+            return Ok(view(s).write());
+        }
+        if changes::open_in_kicad(&s.path) {
+            return Err("KiCad has the board open: close it there first, so that the two do not write over each other".into());
+        }
+        let c = changes::since_last_point(&s.path)?.ok_or("the board is as its last restore point has it")?;
+        match answer.as_str() {
+            "back" => {
+                changes::put_back(&s.path, &c)?;
+            }
+            "take" => {
+                changes::take(&s.path, &c, lock, "")?;
+            }
+            "habit" => {
+                let scope = habits::Scope::parse(&scope).ok_or("the habit holds for the board, the project or all projects")?;
+                habits::add(&s.path, &name, scope, &said, c.to_json())?;
+                changes::take(&s.path, &c, lock, "")?;
+            }
+            other => return Err(format!("no such answer: {other}")),
+        }
+        reread(s)
+    })
+}
+
+#[tauri::command]
+fn habit_switch(name: String, on: bool, state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        habits::switch(&s.path, &name, on)?;
+        Ok(view(s).write())
+    })
+}
+
+#[tauri::command]
+fn habit_drop(name: String, state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        habits::drop(&s.path, &name)?;
+        Ok(view(s).write())
+    })
+}
+
+/// Hand a habit to the person's assistant to be worked out. What the assistant says comes as
+/// "assistant" events, and "assistant_done" when it is through, with the board's view or the
+/// reason it failed.
+#[tauri::command]
+fn habit_work(name: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    let path = path_of(&state.session)?;
+    let session = state.session.clone();
+    std::thread::spawn(move || {
+        let r = habits::work(&path, &name, &mut |line| {
+            let _ = app.emit("assistant", Json::obj(vec![("name", name.as_str().into()), ("line", line.into())]).write());
+        });
+        let mut j = match session.lock() {
+            Ok(g) => g.as_ref().map(view).unwrap_or(Json::Null),
+            Err(_) => Json::Null,
+        };
+        let done = match r {
+            Ok(h) => Json::obj(vec![("name", h.name.as_str().into()), ("does", h.does.as_str().into()), ("needs", h.needs.as_str().into()), ("options", h.options_text().into())]),
+            Err(e) => Json::obj(vec![("name", name.as_str().into()), ("error", e.into())]),
+        };
+        if matches!(j, Json::Null) {
+            j = Json::obj(vec![]);
+        }
+        let _ = app.emit("assistant_done", Json::obj(vec![("habit", done), ("view", j)]).write());
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1353,6 +1514,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             startup_path,
             startup_script,
+            outside_change,
+            outside_answer,
+            habit_switch,
+            habit_drop,
+            habit_work,
             save_png,
             quit,
             workspace_list,

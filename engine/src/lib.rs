@@ -11,6 +11,7 @@
 pub mod board;
 pub mod calc;
 pub mod centre;
+pub mod changes;
 pub mod classes;
 pub mod code2d;
 pub mod drc;
@@ -19,6 +20,7 @@ pub mod enclosure;
 pub mod explore;
 pub mod fab;
 pub mod geom;
+pub mod habits;
 pub mod import;
 pub mod json;
 pub mod kicad;

@@ -154,18 +154,22 @@ impl Doc {
 
 pub fn load(path: &Path) -> Result<(Board, Doc), String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (mut board, doc) = parse(&src)?;
-    let pro = path.with_extension("kicad_pro");
-    if let Ok(txt) = std::fs::read_to_string(&pro) {
-        if let Ok(j) = Json::parse(&txt) {
-            rules_from_project(&j, &mut board);
-        }
+    let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+    from_texts(&src, read("kicad_pro").as_deref(), read("kicad_dru").as_deref())
+}
+
+/// A board from the text of its file, with the project file and the design rules file that lie
+/// beside it given as text too: the board as it was at some point in its history.
+pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Result<(Board, Doc), String> {
+    let (mut board, doc) = parse(src)?;
+    if let Some(j) = project.and_then(|t| Json::parse(t).ok()) {
+        rules_from_project(&j, &mut board);
     }
     // Wishes for classes to keep apart are written beside the project, as design rules.
-    if let Ok(txt) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
-        board.apart = crate::classes::read_aparts(&txt);
-        board.among = crate::classes::read_amongs(&txt);
-        board.part_apart = crate::classes::read_part_aparts(&txt);
+    if let Some(txt) = rules {
+        board.apart = crate::classes::read_aparts(txt);
+        board.among = crate::classes::read_amongs(txt);
+        board.part_apart = crate::classes::read_part_aparts(txt);
     }
     Ok((board, doc))
 }
