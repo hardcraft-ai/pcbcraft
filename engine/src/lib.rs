@@ -10,6 +10,7 @@
 
 pub mod board;
 pub mod calc;
+pub mod centre;
 pub mod classes;
 pub mod code2d;
 pub mod drc;

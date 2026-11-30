@@ -482,6 +482,7 @@ function routeParams(passes) {
     passes,
     opt_via_cost: +$('o_via').value,
     opt_dir_penalty: +$('o_dir').value,
+    centre: $('o_centre').checked,
     live: $('r_live').checked,
   };
 }

@@ -177,6 +177,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
+      --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
+                           sliding every stretch of track that has copper or the edge on both
+                           sides to the middle between them
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
@@ -576,6 +579,7 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("shy")? {
         p.shy = v.max(0.0);
     }
+    p.centre = !a.has("no-centre");
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -617,7 +621,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre"])?;
     if a.has("rest") {
         return route_rest(&a);
     }
@@ -645,6 +649,12 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     });
     if r.fans > 0 {
         println!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used);
+    }
+    if r.centred.moved > 0 {
+        println!("  centred    {} stretches of track slid to the middle between what they pass, the farthest by {:.2} mm", r.centred.moved, r.centred.farthest);
+    }
+    if r.centred.undone {
+        println!("  centred    nothing: the board checked worse with its tracks in the middle, and they were put back");
     }
     let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
     println!(
@@ -723,7 +733,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre"])?;
     let path = a.board()?;
     if !a.has("o") {
         workspace::guard(&path)?;
@@ -961,7 +971,7 @@ fn clock(seconds: f64) -> String {
 }
 
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "json", "hurry"])?;
+    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let p = route_params(&b, &a)?;
@@ -1056,7 +1066,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
