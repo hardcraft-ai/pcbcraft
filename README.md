@@ -84,6 +84,9 @@ table to go back to. Parts can be selected, moved, turned and locked by hand. It
 workspace; a board from elsewhere is taken in before it is opened, after asking. The branches of a project are a
 table beside the board: start one from what is on the screen, click another to open it.
 
+Every track long enough carries the name of its net, along the track and as high as the track is wide, the way
+KiCad shows them (*Net names* turns them off).
+
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
 placement (parts only, to pick, drag and lock), then what is still unrouted, then every copper layer on its own.
