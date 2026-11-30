@@ -84,6 +84,7 @@ The classes go into a file:
 |---|---|
 | `name` | The class. `Default` changes the default class. |
 | `track_width`, `clearance` | mm. What is left out is taken from the Default class. |
+| `among` | mm. The clearance among the class's own nets, where that is to be less than its `clearance` to everything else: see "A class insulated from the rest" below. |
 | `via_diameter`, `via_drill` | mm. |
 | `diff_pair_width`, `diff_pair_gap` | mm, for KiCad's pair router and its checks. |
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
@@ -94,7 +95,8 @@ The classes go into a file:
 
 `pcbcraft classes board.kicad_pcb --apply classes.json` writes the classes and their nets into the `.kicad_pro`
 (a class of the same name keeps the figures you did not give; its list of nets is replaced when you give one and
-kept when you give none; other classes are left alone) and the lengths that must agree into the `.kicad_dru` beside it, as `skew` rules that KiCad's own check
+kept when you give none; other classes are left alone, except that a net named outright for a class here leaves the
+class that named it before) and the lengths that must agree into the `.kicad_dru` beside it, as `skew` rules that KiCad's own check
 reads. Rules you wrote yourself in that file stay, and so do the rules of classes not in this file. It warns about
 a name that matches no net, a net asked into two classes, a figure below what the maker makes, nets that end on
 pads narrower than their track, and a clearance larger than the gaps between the pads themselves.
@@ -112,6 +114,23 @@ the bare figure. Up to 30 V that is 0.1 mm, less than any board's default, and n
 
 The voltage that counts is the one between two conductors, and a class's clearance holds against everything, the
 net's own neighbours at the same voltage included. That is on the safe side and costs room.
+
+### A class insulated from the rest
+
+A group of nets that must stand well away from everything else, but not from each other: the mains side of a board,
+the high side of an isolated converter. Give the class the distance to everything else as its `clearance` and the
+distance between its own conductors as `among`:
+
+```json
+{"name": "Mains", "clearance": 5.0, "among": 1.25, "track_width": 4.7,
+ "nets": ["AC_L", "AC_N", "AC_SW", "PE"],
+ "why": "230 V. 5 mm to the low voltage side by the product's safety standard; 1.25 mm between its own conductors."}
+```
+
+The router and `pcbcraft check` keep both figures as hard clearances. For KiCad the class carries the large
+clearance, so its zone fills and its check keep it too, and a rule in the `.kicad_dru` takes it back to the smaller
+figure between two nets that are both in the class. `--apply` warns where the pads themselves stand nearer than
+either figure allows: there the part's own geometry is tighter than what was asked, and no routing can mend that.
 
 These are spacings for function. Insulation that protects people (mains, anything that can be touched) follows the
 safety standard of the product, which asks for more and counts the path along the surface as well. That is not
@@ -168,7 +187,7 @@ The decision goes into the same file as the net classes:
 
 `--apply` writes the classes onto the footprints of the board, as KiCad's own component classes, and each wish
 into the `.kicad_dru` as a `courtyard_clearance` rule of severity `warning`. The board file is written only when a
-part's classes change; like every write of a board it drops the zone fills, which KiCad fills again. From there:
+part's classes change; the zone fills stay, since no copper moves. From there:
 
 - `pcbcraft place` pays for every millimetre missing between two parts that wish apart, as for that much wiring
   (`--shy`, default 1; 0 leaves the wishes out). Overlaps and the board's edge still come first. A board without

@@ -189,3 +189,46 @@ fn parts_stand_apart_where_they_can() {
     // A board without classes is placed as it always was, whatever is asked of shyness.
     assert_eq!(run(&plain, 0.0).3, run(&plain, 3.0).3);
 }
+
+/// A class that is insulated from the rest of the board keeps its large clearance to everything
+/// else and a small one among its own nets, in the check, in the router and in KiCad's rules; and
+/// a net given to a new class leaves the class that named it before.
+#[test]
+fn a_class_insulated_from_the_rest() {
+    let (mut board, doc) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true })).unwrap();
+    let seen = classes::digest(&board);
+    // Three nets that are neither supply nor ground: two for the insulated class, one outside it.
+    let plain: Vec<&classes::NetInfo> = seen.iter().filter(|i| i.signs.is_empty() && i.pads <= 4).take(3).collect();
+    assert_eq!(plain.len(), 3);
+    let asked = format!(r#"{{"classes": [{{"name": "High", "clearance": 2.0, "among": 0.3, "nets": ["{}", "{}"]}}]}}"#, plain[0].name, plain[1].name);
+    let specs = classes::parse_specs(&Json::parse(&asked).unwrap()).unwrap();
+    assert_eq!(specs[0].among, Some(0.3));
+
+    // An older class named one of the nets: it must not keep it.
+    let mut project = Json::parse(&format!(r#"{{"net_settings": {{"classes": [{{"name": "Default"}}, {{"name": "Old", "clearance": 0.2}}], "netclass_patterns": [{{"netclass": "Old", "pattern": "{}"}}]}}}}"#, plain[0].name)).unwrap();
+    classes::write_project(&mut project, &specs);
+    let patterns = project.path(&["net_settings", "netclass_patterns"]).unwrap().as_arr().to_vec();
+    assert!(patterns.iter().all(|p| p.get("netclass").and_then(|c| c.as_str()) != Some("Old")), "{patterns:?}");
+    kicad::rules_from_project(&Json::parse(&project.pretty()).unwrap(), &mut board);
+
+    // The rule for KiCad, and back from the rules file.
+    let rules = classes::merge_rules("", &classes::rules(&specs));
+    assert!(rules.contains("A.NetClass == 'High' && B.NetClass == 'High'") && rules.contains("(constraint clearance (min 0.3mm))"), "{rules}");
+    board.among = classes::read_amongs(&rules);
+    assert_eq!(board.among, vec![("High".to_string(), 0.3)]);
+
+    let (a, b, c) = (plain[0].net, plain[1].net, plain[2].net);
+    assert_eq!(board.pair_clearance(a, b), 0.3);
+    assert_eq!(board.pair_clearance(a, c), 2.0);
+    assert_eq!(board.pair_clearance(c, a), 2.0);
+
+    // Routed with it, the board keeps both figures: the check, which knows them, finds nothing.
+    route::route(&mut board, &RouteParams { grid: 0.2, ..RouteParams::default() }, &mut |_, _| true);
+    let _ = doc;
+    let rep = drc::check(&board);
+    assert_eq!(rep.count("clearance"), 0, "{:?}", rep.violations.iter().filter(|v| v.kind == "clearance").map(|v| v.what.clone()).collect::<Vec<_>>());
+    // And the large figure is really kept: no track of another net within 2 mm of a High track.
+    let near = |x: &Track, y: &Track| x.layer == y.layer && pcbcraft::geom::dist_seg_seg(x.a, x.b, y.a, y.b) - x.width / 2.0 - y.width / 2.0 < 2.0 - 1e-6;
+    let high = |n: usize| n == a || n == b;
+    assert!(!board.tracks.iter().filter(|t| high(t.net)).any(|t| board.tracks.iter().filter(|u| !high(u.net)).any(|u| near(t, u))));
+}

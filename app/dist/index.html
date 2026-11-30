@@ -105,6 +105,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label style="margin-top:8px">Copper layers <span style="display:flex;gap:6px"><select id="b_layers" style="flex:1"></select><button id="b_layers_set" disabled>Set</button></span></label>
     <label>Build-up <select id="b_stackup" style="grid-column:1/3"></select></label>
     <label title="Inner layers given over to solid copper. Ground gets the first plane, then the supplies in the order of how many pads hang on them. Layers that have zones already are left alone.">Planes <span style="display:flex;gap:6px"><select id="b_planes" style="flex:1"><option>1</option><option selected>2</option><option>3</option><option>4</option></select><button id="b_planes_set" disabled>Set</button></span></label>
+    <label title="Covered (tented) vias lie under the solder mask: they are drawn so, and names may be printed over them. Open vias show their bare rings, and no ink goes on them.">Vias <select id="b_vias" disabled><option value="covered">covered by solder mask</option><option value="open">open in the mask</option></select></label>
     <div class="hint" id="b_maker"></div>
     <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button><button id="kicad" disabled style="flex:0 0 auto">Open in KiCad</button></div>
   </div></section>

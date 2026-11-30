@@ -220,6 +220,23 @@ export class BoardView {
     return T * (1 - f);
   }
 
+  // How thick copper is drawn: one figure for tracks, pads and the rings of vias alike.
+  copperThick() {
+    return this.mode === 'real' ? 0.045 : 0.06;
+  }
+
+  // Where a pad or a via's ring stands on a layer: the slab its tracks lie in, and a hair more on
+  // the open side, so that a track running into it ends at its edge instead of lying on top.
+  padSlab(l) {
+    const n = this.data.layers.length;
+    const thick = this.copperThick();
+    const over = 0.003;
+    const y = this.layerY(l);
+    if (l === 0) return { top: y + 0.002 + thick + over, height: thick + over };
+    if (l === n - 1) return { top: y - 0.002, height: thick + over };
+    return { top: y + thick / 2 + over, height: thick + 2 * over };
+  }
+
   setScene(data, keepCamera = false) {
     this.data = data;
     const n = data.layers.length;
@@ -320,8 +337,13 @@ export class BoardView {
       this.capMesh.push(null);
       mat.userData.hidden = real && !outer;
     }
+    // On the board as it is made, a via covered by solder mask looks like a track under the
+    // mask and shows no hole; an open one shows its bare ring.
+    this.viasCovered = real && !(data.vias_open && data.vias_open[0]);
     this.viaMat = real
-      ? new THREE.MeshStandardMaterial({ color: 0xd8b452, metalness: 1, roughness: 0.32 })
+      ? this.viasCovered
+        ? new THREE.MeshPhysicalMaterial({ color: look.trace, roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.22 })
+        : new THREE.MeshStandardMaterial({ color: 0xd8b452, metalness: 1, roughness: 0.32 })
       : bare
         ? new THREE.MeshPhysicalMaterial({ color: 0xc9783f, metalness: 1, roughness: 0.28, clearcoat: 0.3 })
         : new THREE.MeshBasicMaterial({ color: 0xe5e7eb });
@@ -357,7 +379,8 @@ export class BoardView {
         }
         const k = `${hx},${hy},${r}`;
         if (!padGeo.has(k)) {
-          const pg = new THREE.ShapeGeometry(roundedRect(hx, hy, r), 6);
+          // A slab one unit deep hanging down from its top face; each pad gives it its thickness.
+          const pg = new THREE.ExtrudeGeometry(roundedRect(hx, hy, r), { depth: 1, bevelEnabled: false, curveSegments: 6 });
           pg.rotateX(Math.PI / 2);
           padGeo.set(k, pg);
         }
@@ -365,16 +388,19 @@ export class BoardView {
           if (!(mask & (1 << l))) continue;
           if (real && l !== 0 && l !== n - 1) continue;
           const m = new THREE.Mesh(padGeo.get(k), gold);
-          const y = this.layerY(l) + (l === 0 ? 0.045 : l === n - 1 ? -0.045 : 0);
-          m.position.set(px, y, py);
+          const slab = this.padSlab(l);
+          m.position.set(px, slab.top, py);
+          m.scale.y = slab.height;
           m.rotation.y = rad(prot);
           g.add(m);
         }
         if (drill > 0) {
-          const top = this.layerY(0);
-          const bot = this.layerY(n - 1);
-          // With only the copper showing, a plated hole is its barrel: copper from top to bottom.
-          const hole = new THREE.Mesh(new THREE.CylinderGeometry(drill / 2, drill / 2, top - bot + (bare ? 0.02 : 0.12), 16), bare ? this.viaMat : this.holeMat);
+          const top = this.padSlab(0).top;
+          const low = this.padSlab(n - 1);
+          const bot = low.top - low.height;
+          // With only the copper showing, a plated hole is its barrel: copper from top to bottom,
+          // closed by its pads. Otherwise it is a dark hole through them.
+          const hole = new THREE.Mesh(new THREE.CylinderGeometry(drill / 2, drill / 2, top - bot + (bare ? -0.004 : 0.02), 16), bare ? this.viaMat : this.holeMat);
           hole.position.set(px, (top + bot) / 2, py);
           g.add(hole);
         }
@@ -646,7 +672,7 @@ export class BoardView {
     const M = new THREE.Matrix4();
     const Q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const thick = real ? 0.045 : 0.06;
+    const thick = this.copperThick();
     const per = Array.from({ length: n }, () => []);
     for (const t of tracks) if (per[t[5]]) per[t[5]].push(t);
     if (!this.barGeo) {
@@ -686,17 +712,19 @@ export class BoardView {
       this.viaMesh = this.instanced(this.viaGeo, this.viaMat, vias.length);
       this.viaHole = this.instanced(this.viaGeo, this.holeMat, vias.length);
     }
-    const top = this.layerY(0);
-    const bot = this.layerY(n - 1);
+    // A via stands as high as the pads on both faces: a track ends at its rim too.
+    const top = this.padSlab(0).top;
+    const low = this.padSlab(n - 1);
+    const bot = low.top - low.height;
     Q.identity();
     vias.forEach((v, i) => {
-      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2], top - bot + 0.1, v[2]));
+      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2], top - bot, v[2]));
       this.viaMesh.setMatrixAt(i, M);
-      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[3], top - bot + 0.13, v[3]));
+      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[3], top - bot + 0.03, v[3]));
       this.viaHole.setMatrixAt(i, M);
     });
     this.viaMesh.count = this.viaHole.count = vias.length;
-    this.viaHole.visible = this.mode !== 'copper';
+    this.viaHole.visible = this.mode !== 'copper' && !this.viasCovered;
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
     if (this.net) this.glowNet();
   }

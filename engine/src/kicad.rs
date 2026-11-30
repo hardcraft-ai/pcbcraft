@@ -46,6 +46,22 @@ fn copper_mark(board: &Board) -> u64 {
 }
 
 impl Doc {
+    /// Say whether the vias are covered by solder mask (tented) or left open in it, on both
+    /// faces. That is a property of the whole board, kept in its setup.
+    pub fn set_vias_covered(&mut self, covered: bool) -> Result<(), String> {
+        let setup = self.root.child_mut("setup").and_then(|s| s.items_mut()).ok_or("the board file has no setup to keep this in")?;
+        let node = if covered { Sx::list("tenting", vec![Sx::atom("front"), Sx::atom("back")]) } else { Sx::list("tenting", vec![Sx::atom("none")]) };
+        match setup.iter().position(|c| c.head() == "tenting") {
+            Some(i) => setup[i] = node,
+            None => {
+                // Before the plot settings, where KiCad writes it.
+                let at = setup.iter().position(|c| c.head() == "pcbplotparams").unwrap_or(setup.len());
+                setup.insert(at, node);
+            }
+        }
+        Ok(())
+    }
+
     /// The footprint of part `i` in the file tree.
     pub fn part_node(&self, i: usize) -> Option<&Sx> {
         self.part_nodes.get(i).and_then(|&n| self.root.items().get(n))
@@ -100,6 +116,7 @@ pub fn load(path: &Path) -> Result<(Board, Doc), String> {
     // Wishes for classes to keep apart are written beside the project, as design rules.
     if let Ok(txt) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
         board.apart = crate::classes::read_aparts(&txt);
+        board.among = crate::classes::read_amongs(&txt);
         board.part_apart = crate::classes::read_part_aparts(&txt);
     }
     Ok((board, doc))
@@ -709,6 +726,11 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     for w in j.get("pcbcraft_apart").map(|w| w.as_arr()).unwrap_or(&[]) {
         if let (Some(a), Some(b), Some(by)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_str()), w.as_arr().get(2).and_then(|x| x.as_f64())) {
             board.apart.push((a.to_string(), b.to_string(), by));
+        }
+    }
+    for w in j.get("pcbcraft_among").map(|w| w.as_arr()).unwrap_or(&[]) {
+        if let (Some(c), Some(v)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_f64())) {
+            board.among.push((c.to_string(), v));
         }
     }
     for w in j.get("pcbcraft_part_apart").map(|w| w.as_arr()).unwrap_or(&[]) {

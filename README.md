@@ -33,6 +33,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
 | 10. Test points and fixture | `pcbcraft testpoints`, `pcbcraft jig` | A test pad on every named net and holes for guide pins; then a bed-of-nails fixture as a board of its own, a spring probe under every pad, with its pin map. |
 | 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
+| 12. A box | you or your AI, `pcbcraft enclosure` | A printed box around the board, drawn in a solid modeller from what the board asks of it, and checked against the board. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
 else is taken in first (`pcbcraft adopt`): a copy, sorted and committed with a record of where every file came from,
@@ -87,6 +88,14 @@ placement (parts only, to pick, drag and lock), then what is still unrouted, the
 ```sh
 cd app && npm install && sh rakenna.sh
 ```
+
+On macOS a build without a signing certificate is a new program to the system every time, and the system asks
+again for each permission the app was given before, such as reading a workspace on a removable disk. To keep your
+builds the same program, make a certificate once: Keychain Access, *Certificate Assistant*, *Create a
+Certificate*, name `PCBCraft local signing`, identity type *Self Signed Root*, certificate type *Code Signing*.
+`rakenna.sh` signs with it when the keychain has one by that name (another name: `PCBCRAFT_SIGN=NAME`). The first
+signing asks for the keychain password; *Always Allow* makes it the last time. Such a certificate says nothing to
+other machines: a build to hand out needs a Developer ID.
 
 It also runs unattended and saves pictures of the view:
 
@@ -145,11 +154,22 @@ clearance a voltage needs,
 `pcbcraft classes --apply` writes the classes into the KiCad project and the lengths that must agree into KiCad's
 design rules, and `pcbcraft tune` folds the shorter tracks of a pair into meanders after routing. A class can
 also wish to keep away from another (analog inputs from clocks): the router moves them apart where that costs no
-connection, and KiCad warns where they still run close. Parts are sorted the same way, into component classes
+connection, and KiCad warns where they still run close. A class can also be insulated from the rest: one large
+clearance to everything else, a smaller one among its own nets, as the mains side of a board needs. Parts are sorted
+the same way, into component classes
 (analog, fast digital, radio, and the parts with a foot in two of them), and the placer keeps the kinds apart that
 ask for it. The method is a
 skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is
 [docs/netclasses.md](docs/netclasses.md).
+
+**A box** for the board is drawn outside the program too, in a solid modeller driven by a script, by you or by
+your AI. `pcbcraft enclosure` lists what the board asks of a box, in one frame of coordinates with z up: the outline,
+the mounting holes, how high the parts stand (from their 3D models), and the connectors, lights, buttons and
+displays one by one, with the edge each looks out of. Given the drawn box as STL files it checks it against the
+board: closed solids, nothing where the board and its parts are, the room left around them, which connectors can be
+reached from outside, the thinnest wall, and what a way of printing (your own printer, or JLC3DP's resin and nylon)
+would refuse. The method, with a worked example for build123d, is the skill
+[skill/enclosure](skill/enclosure/SKILL.md).
 
 **Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
 above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little
@@ -190,7 +210,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a test fixture for a board | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 

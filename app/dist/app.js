@@ -179,6 +179,7 @@ function setBusy(b) {
   $('lock').disabled = b || view.selected < 0;
   $('b_layers_set').disabled = b || !has || backend.demo;
   $('b_planes_set').disabled = b || !has || backend.demo || (board?.layers.length ?? 0) < 4;
+  $('b_vias').disabled = b || !has || backend.demo;
   $('b_like').disabled = b || !has || backend.demo;
 }
 
@@ -235,6 +236,7 @@ function show(data, keepCamera = false) {
   const counts = [...new Set([2, 4, 6, 8, ...(data.maker_layers || []), data.layers.length])].sort((a, b) => a - b);
   $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
   stackupChoices();
+  $('b_vias').value = data.vias_open?.[0] ? 'open' : 'covered';
   $('b_maker').innerHTML = data.maker
     ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
     : '';
@@ -350,6 +352,16 @@ async function dropBranch(name) {
     status(String(e), true);
   }
 }
+$('b_vias').addEventListener('change', async () => {
+  if (!board || busy) return;
+  const covered = $('b_vias').value === 'covered';
+  try {
+    show(JSON.parse(await backend.call('set_vias', { covered })), true);
+    status(covered ? 'Vias are covered by solder mask: names may be printed over them.' : 'Vias are open in the mask: their rings show, and no ink goes on them. Place the names again to move ink off them.');
+  } catch (e) {
+    status(String(e), true);
+  }
+});
 $('br_new').addEventListener('click', newBranch);
 $('br_name').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') newBranch();

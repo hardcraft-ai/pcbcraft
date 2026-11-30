@@ -13,6 +13,7 @@ pub mod calc;
 pub mod classes;
 pub mod drc;
 pub mod eagle;
+pub mod enclosure;
 pub mod explore;
 pub mod fab;
 pub mod geom;

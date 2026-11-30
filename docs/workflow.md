@@ -330,6 +330,39 @@ front end, is not made yet.
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
 committed: it is made again from the board whenever it is wanted.
 
+## 12. A box
+
+PCBCraft does not draw the box. It is drawn in a solid modeller that runs from a script, by you or by your AI, so
+that the box is a file in the project that can be run again when the board changes. The program's part is the two
+ends of that work.
+
+`pcbcraft enclosure BOARD` lists what the board asks of a box (`--json` gives the same as data): the outline, the
+thickness, the mounting holes, the tallest part of each side, and one by one the connectors, the lights, buttons
+and displays, and whatever hangs over the edge, each with the box it takes. Heights and bodies come from the
+footprints' 3D models; a part without one gets its courtyard and a guessed height, marked `~`. Everything is in one
+frame: x to the right, y away from you, z up, the near left corner of the board at its bottom face as the origin.
+KiCad's y runs the other way, and a box drawn in KiCad's coordinates is a mirror image.
+
+`pcbcraft enclosure BOARD BASE.stl LID.stl --process NAME` checks a drawn box, each printed part its own file in
+that frame, standing where it does when the box is closed. Each must be a closed solid in one piece. Nothing of
+them may be where the board or a part's body is (inside the courtyard of a part without a model is reported as
+`near`, since the body is not known). It prints the least room over, under and beside the board, for every
+connector, light, button and display whether the way out is open or how much material is before it, the thinnest
+place found, and what the way of printing would not take. The ways of printing are data, `engine/makers/printing.json`:
+a printer of your own, and JLC3DP's resin, nylon and FDM as their design guideline gives them.
+
+What stands between the two is the skill [skill/enclosure](../skill/enclosure/SKILL.md): what to ask, what each way
+of printing wants of a design, rules for joints, screws and openings, and an example script for build123d that draws
+a tray and a lid around any board. Keep the script and its results in a folder `enclosure` at the top of the project.
+
+## Vias under the mask, or open
+
+Whether the vias are covered by solder mask (tented) or left open in it is a property of the board, set once:
+`pcbcraft layers board.kicad_pcb --vias covered` or `--vias open`, or the *Vias* choice under *Board* in the app. It
+is written into the board file where KiCad keeps it. Two things go by it: names are printed over covered vias and
+kept off open ones (`pcbcraft silk --place`), and the realistic view shows a covered via as a bump under the mask
+and an open one as a bare ring with its hole.
+
 ## Pours
 
 A zone is drawn by its outline; the copper in it is poured by KiCad. `pcbcraft fill board.kicad_pcb` has KiCad pour

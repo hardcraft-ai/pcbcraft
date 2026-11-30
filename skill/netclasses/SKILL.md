@@ -140,6 +140,13 @@ pcbcraft calc board.kicad_pcb --volts 48
 - Mains, and anything a person can touch above extra-low voltage: stop and say that this is safety insulation.
   Its distances come from the safety standard for the product (creepage along the surface as well as clearance),
   not from this table. Ask the user which standard and which distances apply, and use theirs.
+- With the user's distance in hand, make one class of all the nets on the high side (live, neutral, the switched
+  line after a relay, protective earth) with that distance as its `clearance` and the figure from `--volts` as
+  `among`, the clearance between its own conductors. The router, the check and KiCad then keep the large distance
+  to everything else and the small one inside the group. Do not use `apart` for insulation: that is a wish.
+- Read the warnings of `--apply` about pads to the user one by one. A relay whose coil pins stand nearer to its
+  contact pins than the distance asked, or a supply module with its output pin near a mains track, is a finding
+  about the part or the layout, not something to tune away.
 
 ### Fast digital lines
 
