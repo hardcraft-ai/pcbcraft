@@ -44,6 +44,17 @@ pub struct TestPointReport {
     pub no_room: Vec<usize>,
 }
 
+/// The component class that marks a part as a shunt: a resistor in the supply line of one part
+/// of the board, across which a fixture measures that part's current.
+pub const SHUNT_CLASS: &str = "Shunt";
+/// How near to a shunt's pad a test point must be to measure at the shunt itself, mm.
+pub const KELVIN: f64 = 3.0;
+
+/// A shunt: of the class, with two pads on two nets.
+pub fn is_shunt(q: &Part) -> bool {
+    q.classes.iter().any(|c| c == SHUNT_CLASS) && q.pads.len() == 2 && q.pads[0].net != NO_NET && q.pads[1].net != NO_NET && q.pads[0].net != q.pads[1].net
+}
+
 /// Is the net worth a test point? Named signals and supplies are; nets KiCad named by itself
 /// and pins left unconnected are not.
 pub fn interesting(name: &str) -> bool {
@@ -84,13 +95,29 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
     let layer = if p.back { board.layers.last().cloned().unwrap_or_else(|| "B.Cu".into()) } else { board.layers[0].clone() };
     let side = if p.back { "B" } else { "F" };
 
+    // What gets a point, and where it should be near. First both ends of every shunt, each by its
+    // own pad: the voltage across a shunt is measured at the shunt, not somewhere along its nets.
+    // Then every wanted net that has no point yet, near the middle of the net.
+    let mut jobs: Vec<(usize, Pt, Vec<Pt>)> = Vec::new();
+    for q in board.parts.iter().filter(|q| is_shunt(q)) {
+        for d in &q.pads {
+            let at = q.to_abs(d.pos);
+            let has = board.parts.iter().any(|t| t.refdes.starts_with("TP") && t.pads.iter().any(|x| x.net == d.net) && t.center().dist(at) <= KELVIN);
+            if !has {
+                jobs.push((d.net, at, vec![at]));
+            }
+        }
+    }
     for net in 1..board.nets.len() {
         let wanted = if p.nets.is_empty() { p.all && !board.nets[net].starts_with("unconnected-") || interesting(&board.nets[net]) } else { p.nets.contains(&net) };
-        if !wanted || pads[net].len() < 2 || has_tp.contains(&net) {
+        if !wanted || pads[net].len() < 2 || has_tp.contains(&net) || jobs.iter().any(|j| j.0 == net) {
             continue;
         }
-        // Nearest free spot to the middle of the net, searched in growing rings.
         let c = pads[net].iter().fold(Pt::default(), |a, b| a + *b) * (1.0 / pads[net].len() as f64);
+        jobs.push((net, c, pads[net].clone()));
+    }
+    for (net, c, near) in jobs {
+        // Nearest free spot to where the point should be, searched in growing rings.
         let home = Pt::new((c.x * 2.0).round() / 2.0, (c.y * 2.0).round() / 2.0);
         let free = |q: Pt| {
             let b = Aabb { lo: Pt::new(q.x - half, q.y - half), hi: Pt::new(q.x + half, q.y + half) };
@@ -107,7 +134,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
                 for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {
                     let q = Pt::new(home.x + dx as f64 * 0.5, home.y + dy as f64 * 0.5);
                     if free(q) {
-                        let d = pads[net].iter().map(|a| a.dist(q)).fold(f64::INFINITY, f64::min);
+                        let d = near.iter().map(|a| a.dist(q)).fold(f64::INFINITY, f64::min);
                         if best.is_none_or(|b| d < b.0) {
                             best = Some((d, q));
                         }

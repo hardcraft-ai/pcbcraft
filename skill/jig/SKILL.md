@@ -62,8 +62,10 @@ part of the board is worth knowing by itself.
   pad on each side of it, with the tracks taken from the resistor's own pads. Choose the value so that the largest
   current gives some tens of millivolts: less is lost in noise, more starves the part. A place for a 0 Ω link
   costs nothing and takes the shunt when it is wanted. A shunt is a change to the circuit, not only to the board:
-  it goes into the schematic, and the board follows. The tool does not put one in yet; do it with the user, in
-  their schematic editor or by their word.
+  it goes into the schematic, and the board follows. The tool does not put one in; do it with the user, in
+  their schematic editor or by their word. Then give the shunts the component class `Shunt` (the field
+  `Component Class` on the symbol, or `pcbcraft classes --apply`): `testpoints` puts a pad of its own by each end
+  of such a part, within 3 mm of it, and the pin map lists the shunt with its two points under `shunts`.
 - Nets that found no room are listed. Make room (move a part, a larger board) or leave the net out, with the user.
 
 ## 3. The fixture

@@ -173,3 +173,28 @@ fn a_tester_is_seated_on_the_fixture() {
     let (mut t, mut doc) = heap(&fewer);
     assert!(jig::seat(&mut t, &mut doc, &b, &plan, &p, "made-up").unwrap_err().contains(&gone.refdes));
 }
+
+#[test]
+fn a_shunt_gets_a_point_by_each_end() {
+    use pcbcraft::testpoints::{is_shunt, KELVIN, SHUNT_CLASS};
+    let (mut b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    // A two-pad part between two nets is made a shunt, as a class given to it would.
+    let k = (0..b.parts.len()).find(|&i| b.parts[i].pads.len() == 2 && b.parts[i].pads[0].net != 0 && b.parts[i].pads[1].net != 0 && b.parts[i].pads[0].net != b.parts[i].pads[1].net).expect("a part between two nets");
+    b.parts[k].classes = vec![SHUNT_CLASS.to_string()];
+    let shunt = b.parts[k].clone();
+    assert!(is_shunt(&shunt));
+    testpoints::add(&b, &mut doc, &TestPointParams::default());
+    let (mut b, _) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    b.parts.iter_mut().find(|q| q.refdes == shunt.refdes).unwrap().classes = vec![SHUNT_CLASS.to_string()];
+    // Each end has a point of its own net within reach of its pad.
+    for d in &shunt.pads {
+        let at = shunt.to_abs(d.pos);
+        assert!(b.parts.iter().any(|t| t.refdes.starts_with("TP") && t.pads[0].net == d.net && t.center().dist(at) <= KELVIN), "no point by {}", b.nets[d.net]);
+    }
+    let p = JigParams::default();
+    let plan = jig::plan(&b, &p).unwrap();
+    assert_eq!(plan.shunts.len(), 1);
+    assert!(plan.shunts[0].ends.iter().all(|e| e.1.is_some()), "{:?}", plan.shunts);
+    assert!(!plan.notes.iter().any(|n| n.contains("shunt")), "{:?}", plan.notes);
+    assert!(jig::pin_map(&b, &plan, &p, "made-up").pretty().contains("\"shunts\""));
+}

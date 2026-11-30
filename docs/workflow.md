@@ -300,6 +300,12 @@ corners, so that the board goes on the pins one way only. A hole is 0.1 mm large
 told), stands in a ring bare of copper where the pin's collar rests (`--collar`, its diameter, 5.5 mm), and keeps the test pads off the room the pin's
 nut takes on the fixture. Holes the board has already count: only the missing ones are made. Route again afterwards.
 
+A shunt is a resistor in the supply line of one part of the board, across which a fixture measures that part's
+current. A part of the component class `Shunt` (two pads on two nets) gets a test pad of its own by each end,
+within 3 mm of the pad, whatever points its nets have elsewhere: the voltage across a shunt is measured at the
+shunt, not along its tracks. The fixture's pin map lists every shunt with its value and its two points, and `jig`
+says when a shunt's end has no point near enough.
+
 `pcbcraft jig` lays out the fixture: a second board, which the first lies on with its probed side down. It is
 therefore the board's mirror image, left to right.
 

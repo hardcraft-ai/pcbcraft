@@ -175,6 +175,15 @@ pub struct Header {
     pub nets: Vec<usize>,
 }
 
+/// A shunt of the board: for each end its net and the point that measures it (the nearest one on
+/// that net, when it is at the shunt).
+#[derive(Clone, Debug)]
+pub struct Shunt {
+    pub refdes: String,
+    pub value: String,
+    pub ends: [(usize, Option<String>); 2],
+}
+
 #[derive(Clone, Debug)]
 pub struct Plan {
     /// The probed side of the board is its back.
@@ -191,6 +200,8 @@ pub struct Plan {
     /// The board's box and the fixture's, in the same coordinates.
     pub board: Aabb,
     pub outline: Aabb,
+    /// Shunts of the board whose ends are probed.
+    pub shunts: Vec<Shunt>,
     /// The module the fixture's size was taken from, in steps wide and deep.
     pub module: Option<(usize, usize)>,
     /// The strip of the fixture above the board's margin, free of probes.
@@ -240,7 +251,7 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
     let bb = board.bbox();
     let mirror = |a: Pt| Pt::new(bb.lo.x + bb.hi.x - a.x, a.y);
 
-    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), module: None, room: None };
+    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), shunts: Vec::new(), module: None, room: None };
     for q in &points {
         if q.pads[0].kind == PadKind::Smd && q.back != back {
             plan.other_side.push(q.refdes.clone());
@@ -263,6 +274,25 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
                 plan.tight.push((a.refdes.clone(), b.refdes.clone(), d));
             }
         }
+    }
+
+    // Shunts: each end is measured by the point nearest to its pad, when that point is at the shunt.
+    for q in board.parts.iter().filter(|q| crate::testpoints::is_shunt(q)) {
+        let end = |k: usize| {
+            let at = q.to_abs(q.pads[k].pos);
+            let near = plan.points.iter().filter(|t| t.net == q.pads[k].net).map(|t| (t.at.dist(at), t)).min_by(|a, b| a.0.total_cmp(&b.0));
+            (q.pads[k].net, near)
+        };
+        let ends = [end(0), end(1)];
+        for (net, near) in &ends {
+            match near {
+                None => plan.notes.push(format!("the shunt {} has no test point on {}: its current cannot be measured", q.refdes, board.nets[*net])),
+                Some((d, t)) if *d > crate::testpoints::KELVIN => plan.notes.push(format!("the shunt {}: {} on {} is {d:.1} mm from it, and measures the track's drop with the shunt's (pcbcraft testpoints puts a point by each end)", q.refdes, t.refdes, board.nets[*net])),
+                _ => {}
+            }
+        }
+        let named = ends.map(|(net, near)| (net, near.filter(|n| n.0 <= crate::testpoints::KELVIN).map(|n| n.1.refdes.clone())));
+        plan.shunts.push(Shunt { refdes: q.refdes.clone(), value: q.value.clone(), ends: named });
     }
 
     // Holes that fit the guide pins and belong to no net.
@@ -592,6 +622,17 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         ("points", Json::Arr(points)),
         ("guides", Json::Arr(guides)),
     ];
+    if !plan.shunts.is_empty() {
+        let shunts = plan
+            .shunts
+            .iter()
+            .map(|s| {
+                let end = |e: &(usize, Option<String>)| Json::obj(vec![("net", Json::str(board.nets[e.0].clone())), ("point", e.1.clone().map_or(Json::Null, Json::str))]);
+                Json::obj(vec![("ref", Json::str(s.refdes.clone())), ("value", Json::str(s.value.clone())), ("ends", Json::Arr(vec![end(&s.ends[0]), end(&s.ends[1])]))])
+            })
+            .collect();
+        v.push(("shunts", Json::Arr(shunts)));
+    }
     // What a frame is made from: the fixture's own box, its module, and the strip left free.
     v.push(("fixture_outline", Json::Arr(vec![pt(plan.outline.lo), pt(plan.outline.hi)])));
     if let (Some((wide, deep)), Some(m)) = (plan.module, &p.modules) {
