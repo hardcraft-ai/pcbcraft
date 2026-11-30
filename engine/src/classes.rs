@@ -30,6 +30,9 @@ pub struct ClassSpec {
     pub name: String,
     pub track_width: Option<f64>,
     pub clearance: Option<f64>,
+    /// The clearance among the class's own nets, where that is to be less than its clearance
+    /// to everything else.
+    pub among: Option<f64>,
     pub via_diameter: Option<f64>,
     pub via_drill: Option<f64>,
     pub diff_pair_width: Option<f64>,
@@ -48,7 +51,9 @@ pub struct ClassSpec {
 ///   "pairs": [["/USB_P", "/USB_N"]], "within": 0.5, "why": "..."}]}`.
 /// `pairs` with `within` is short for `"match": [{"nets": [...], "within": 0.5}]`, which also
 /// takes bundles of more than two nets. `"apart": {"from": ["Fast"], "by": 1.0}` asks for the
-/// class's tracks to keep that far from another class's where there is room.
+/// class's tracks to keep that far from another class's where there is room. `"among": 1.25`
+/// beside `"clearance": 5` makes the class keep 5 mm to everything else and 1.25 mm among its
+/// own nets.
 pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
     let list = j.get("classes").map(|c| c.as_arr()).filter(|c| !c.is_empty()).ok_or("no \"classes\" list in the file")?;
     let mut out = Vec::new();
@@ -84,6 +89,7 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
         out.push(ClassSpec {
             track_width: num("track_width")?,
             clearance: num("clearance")?,
+            among: num("among")?,
             via_diameter: num("via_diameter")?,
             via_drill: num("via_drill")?,
             diff_pair_width: num("diff_pair_width")?,
@@ -244,6 +250,10 @@ pub fn write_project(project: &mut Json, specs: &[ClassSpec]) {
     let mut patterns: Vec<Json> = settings.get("netclass_patterns").map(|p| p.as_arr().to_vec()).unwrap_or_default();
     // A class asked for with nets gets those in place of the ones it had. Without, it keeps them.
     patterns.retain(|p| !specs.iter().any(|s| s.name != "Default" && !s.nets.is_empty() && p.get("netclass").and_then(|n| n.as_str()) == Some(s.name.as_str())));
+    // A net named outright for a class leaves the class that named it before: KiCad would
+    // otherwise count it in both, and take its figures from the older one.
+    let named: Vec<String> = specs.iter().filter(|s| s.name != "Default").flat_map(|s| s.nets.iter()).filter(|n| !n.contains('*') && !n.contains('?')).flat_map(|n| [n.clone(), exact(n)]).collect();
+    patterns.retain(|p| !p.get("pattern").and_then(|x| x.as_str()).is_some_and(|x| named.iter().any(|n| n == x)));
     for s in specs.iter().filter(|s| s.name != "Default") {
         for n in &s.nets {
             let pattern = if n.contains('*') || n.contains('?') { n.clone() } else { exact(n) };
@@ -277,6 +287,13 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             cond.join(" || "),
             m.within
         ));
+    }
+    // The clearance among a class's own nets: a rule for KiCad that takes the class's larger
+    // clearance back between two nets that are both in it.
+    for c in specs {
+        if let Some(own) = c.among {
+            s.push_str(&format!("(rule \"pcbcraft among {own}: {}\"\n\t(condition \"A.NetClass == '{}' && B.NetClass == '{}'\")\n\t(constraint clearance (min {own}mm)))\n", c.name, c.name, c.name));
+        }
     }
     // A wish, not a rule: KiCad shows a warning where the two classes come nearer, and the
     // clearance of the classes stays what it is.
@@ -333,6 +350,11 @@ pub fn kept_rules(old: &str, named: &[&str], named_parts: &[&str]) -> String {
 /// The wishes for classes to keep apart that a design rules file carries, as `rules` wrote them.
 pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
     read_wishes(text, "(rule \"pcbcraft apart ")
+}
+
+/// The clearances classes keep among their own nets, as `rules` wrote them: class and mm.
+pub fn read_amongs(text: &str) -> Vec<(String, f64)> {
+    read_wishes(text, "(rule \"pcbcraft among ").into_iter().filter(|(a, b, _)| a == b).map(|(a, _, v)| (a, v)).collect()
 }
 
 /// Wishes of one kind, by the way their rules begin.
@@ -678,6 +700,8 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
             for a in pads.iter().filter(|p| mine.contains(&p.net)) {
                 for b in pads.iter().filter(|p| p.net != a.net && p.layers & a.layers != 0 && p.shape.c.dist(a.shape.c) < 20.0) {
                     let d = gap(a, b);
+                    // Two pads of the class itself need only what the class keeps among its own.
+                    let c = if mine.contains(&b.net) { s.among.unwrap_or(c) } else { c };
                     if d < c - 1e-9 {
                         let name = |p: &crate::board::AbsPad| format!("{}.{}", board.parts[p.part].refdes, board.parts[p.part].pads[p.pad].name);
                         tight.push((d, format!("{} and {} {:.2} mm", name(a), name(b), d.max(0.0))));
@@ -689,6 +713,14 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
                 let list: Vec<&str> = tight.iter().take(4).map(|t| t.1.as_str()).collect();
                 out.push(format!("class {}: its clearance of {c} mm is more than the pads themselves keep in {} places: {}{}", s.name, tight.len(), list.join(", "), if tight.len() > 4 { " …" } else { "" }));
             }
+        }
+        if let (Some(own), Some(c)) = (s.among, s.clearance) {
+            if own > c + 1e-9 {
+                out.push(format!("class {}: {own} mm among its own nets is more than the {c} mm it keeps to everything else, which makes no sense: the larger figure is the clearance, the smaller goes among", s.name));
+            }
+        }
+        if s.among.is_some() && s.clearance.is_none() {
+            out.push(format!("class {}: a clearance among its own nets is given without the clearance to everything else", s.name));
         }
         for (other, _) in &s.apart {
             if other != "Default" && !specs.iter().any(|x| &x.name == other) && !board.classes.iter().any(|x| &x.name == other) {

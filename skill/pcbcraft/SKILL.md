@@ -143,8 +143,10 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
 ## Things to know
 
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.
-- Nets with a zone on an inner layer are planes: their pads get a via, no tracks. Zones are not filled by pcbcraft;
-  `fab` fills them through KiCad, and in KiCad the user presses B.
+- Nets with a zone on an inner layer are planes: their pads get a via, no tracks. Zones are poured by KiCad:
+  `pcbcraft fill board.kicad_pcb` does it (and `fab` before plotting; in KiCad the user presses B). A pour on an
+  outer layer counts in `check` only when it is in the file; after routing or moving parts it is dropped and must be
+  made again. When `check` says a net "has a zone that is not filled", run `fill` before calling anything open.
 - After `testpoints` the board must be routed again.
 - KiCad's own design rule check has the last word:
   `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first).

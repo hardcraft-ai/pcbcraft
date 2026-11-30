@@ -146,7 +146,9 @@ clearance a voltage needs,
 `pcbcraft classes --apply` writes the classes into the KiCad project and the lengths that must agree into KiCad's
 design rules, and `pcbcraft tune` folds the shorter tracks of a pair into meanders after routing. A class can
 also wish to keep away from another (analog inputs from clocks): the router moves them apart where that costs no
-connection, and KiCad warns where they still run close. Parts are sorted the same way, into component classes
+connection, and KiCad warns where they still run close. A class can also be insulated from the rest: one large
+clearance to everything else, a smaller one among its own nets, as the mains side of a board needs. Parts are sorted
+the same way, into component classes
 (analog, fast digital, radio, and the parts with a foot in two of them), and the placer keeps the kinds apart that
 ask for it. The method is a
 skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is

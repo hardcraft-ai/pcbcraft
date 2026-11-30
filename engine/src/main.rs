@@ -211,6 +211,10 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM]
                                            add a test pad to every named net (with --all also to
                                            nets without a name of their own); route again afterwards
+  pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
+                                           check then counts what a pour joins: a ground pour on an outer
+                                           layer connects pads no track goes to. A pour is dropped again
+                                           when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
                                            bill of materials, placement list (default DIR: fab)
   pcbcraft enclosure BOARD [--all] [--json]
@@ -329,6 +333,7 @@ fn main() -> ExitCode {
         "new" | "import" => new_cmd(&argv[1..]),
         "fab" => fab_cmd(&argv[1..]),
         "enclosure" => enclosure_cmd(&argv[1..]),
+        "fill" => fill_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
@@ -419,7 +424,12 @@ fn print_check(b: &Board, rep: &drc::Report) {
         println!("  … {} more", rep.violations.len() - 15);
     }
     for (n, k) in rep.unconnected.iter().take(15) {
-        let zone = if b.zone_layers(*n) != 0 { " (has a zone: fill it in KiCad and check again)" } else { "" };
+        let filled = b.zones.iter().any(|z| z.net == *n && !z.fills.is_empty());
+        let zone = match (b.zone_layers(*n) != 0, filled) {
+            (true, false) => " (has a zone that is not filled: pcbcraft fill, and check again)",
+            (true, true) => " (its zone is filled and does not reach)",
+            _ => "",
+        };
         println!("  open       {} needs {} more link(s){}", b.net_name(*n), k, zone);
     }
     if rep.unconnected.len() > 15 {
@@ -669,12 +679,13 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
     // machine has no rules file to read them from.
-    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t))) {
-        Ok((w, pw)) if !w.is_empty() || !pw.is_empty() => {
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t), pcbcraft::classes::read_amongs(&t))) {
+        Ok((w, pw, own)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() => {
             let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
             let list = |w: &[(String, String, f64)]| Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect());
             j.set("pcbcraft_apart", list(&w));
             j.set("pcbcraft_part_apart", list(&pw));
+            j.set("pcbcraft_among", Json::Arr(own.iter().map(|(c, v)| Json::Arr(vec![c.as_str().into(), (*v).into()])).collect()));
             Some(j.write())
         }
         _ => project_src.clone(),
@@ -1803,6 +1814,24 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
         );
     }
     println!("edge: how far the part's body hangs over the board's edge (+) or stays inside it (-), for parts within {:.0} mm of it", enc::NEAR);
+
+fn fill_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    keep_original(&path, &out)?;
+    pcbcraft::fab::fill_zones(&path, &out)?;
+    // KiCad leaves the state of its windows beside what it saves.
+    let _ = std::fs::remove_file(out.with_extension("kicad_prl"));
+    let (b, _) = kicad::load(&out)?;
+    let pieces: usize = b.zones.iter().map(|z| z.fills.len()).sum();
+    println!("fill       {} zones poured by KiCad, {pieces} pieces of copper", b.zones.len());
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        save_point(&out, "fill", "zones poured", Json::Null, project::characterize(&b, &rep))?;
+    }
     Ok(true)
 }
 
@@ -2092,7 +2121,8 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     for c in &all {
         let members: Vec<&classes::NetInfo> = info.iter().filter(|i| i.class == c.name).collect();
         let few: Vec<&str> = members.iter().take(6).map(|i| i.name.as_str()).collect();
-        println!("  {:<12} track {} clearance {} via {}/{}  {} nets{}", c.name, c.track_width, c.clearance, c.via_dia, c.via_drill, members.len(), if c.name == "Default" || few.is_empty() { String::new() } else { format!(": {}{}", few.join(" "), if members.len() > 6 { " …" } else { "" }) });
+        let own = b.among_of(&c.name).map(|v| format!(" ({v} among its own)")).unwrap_or_default();
+        println!("  {:<12} track {} clearance {}{own} via {}/{}  {} nets{}", c.name, c.track_width, c.clearance, c.via_dia, c.via_drill, members.len(), if c.name == "Default" || few.is_empty() { String::new() } else { format!(": {}{}", few.join(" "), if members.len() > 6 { " …" } else { "" }) });
     }
     let matches = std::fs::read_to_string(&dru).map(|t| classes::read_matches(&t)).unwrap_or_default();
     // Lengths as they are matched: through the vias too, by the board's build-up.

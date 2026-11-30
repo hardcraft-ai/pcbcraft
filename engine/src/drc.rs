@@ -292,6 +292,53 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
+    // Where the file holds the copper KiCad poured, the pour itself says what it joins: every
+    // piece of it is one conductor, and whatever of its net stands in it (a via, a pad, the end
+    // of a track on its layer) is joined through it. This is how a ground pour on an outer layer
+    // connects, which no outline can tell.
+    for z in &board.zones {
+        for (l, poly) in &z.fills {
+            let bit = 1u32 << l;
+            let (mut lo, mut hi) = (poly[0], poly[0]);
+            for p in poly {
+                lo = Pt::new(lo.x.min(p.x), lo.y.min(p.y));
+                hi = Pt::new(hi.x.max(p.x), hi.y.max(p.y));
+            }
+            let within = |p: Pt| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && point_in_poly(p, poly);
+            let mut root: Option<usize> = None;
+            for (i, it) in items.iter().enumerate() {
+                if it.net != z.net {
+                    continue;
+                }
+                // The pour stops at a drilled hole and may reach a pad by narrow spokes only, so
+                // a pad or via is looked at all over its copper, not at its middle alone.
+                let touches = |shape: &RBox| {
+                    let bb = shape.aabb();
+                    (0..=6).any(|i| (0..=6).any(|j| {
+                        let q = Pt::new(bb.lo.x + bb.w() * i as f64 / 6.0, bb.lo.y + bb.h() * j as f64 / 6.0);
+                        shape.sdf(q) < -0.01 && within(q)
+                    }))
+                };
+                let hit = match it.kind {
+                    Kind::Via(v) => touches(&RBox::circle(board.vias[v].pos, board.vias[v].dia / 2.0)),
+                    Kind::Pad(p) => (ctx.pads[p].kind == PadKind::Thru || it.layers & bit != 0) && touches(&ctx.pads[p].shape),
+                    Kind::Seg(t) => board.tracks[t].layer == *l && (within(board.tracks[t].a) || within(board.tracks[t].b)),
+                };
+                if !hit {
+                    continue;
+                }
+                let ri = find(&mut uf, i);
+                match root {
+                    Some(r) => {
+                        let rr = find(&mut uf, r);
+                        uf[ri] = rr;
+                    }
+                    None => root = Some(ri),
+                }
+            }
+        }
+    }
+
     // Copper against the board edge.
     for it in &items {
         let (d, at) = match it.kind {
