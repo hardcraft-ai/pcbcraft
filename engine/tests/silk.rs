@@ -119,3 +119,18 @@ fn lines_and_open_vias() {
         assert!(b.vias.iter().all(|v| v.pos.dist(d.at) > 0.3), "a name on an open via");
     }
 }
+
+/// Whether the vias are covered by solder mask is the board's to say, and can be changed.
+#[test]
+fn vias_covered_or_open() {
+    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 8, seed: 1, layers: 2, placed: true });
+    let (board, mut doc) = pcbcraft::kicad::parse(&text).unwrap();
+    doc.set_vias_covered(false).unwrap();
+    let open = pcbcraft::kicad::to_string(&board, &doc, &pcbcraft::kicad::SaveOptions::default());
+    let (board, mut doc) = pcbcraft::kicad::parse(&open).unwrap();
+    assert_eq!(board.open_vias, [true, true]);
+    doc.set_vias_covered(true).unwrap();
+    let covered = pcbcraft::kicad::to_string(&board, &doc, &pcbcraft::kicad::SaveOptions::default());
+    assert_eq!(pcbcraft::kicad::parse(&covered).unwrap().0.open_vias, [false, false]);
+    assert_eq!(covered.matches("(tenting").count(), 1);
+}

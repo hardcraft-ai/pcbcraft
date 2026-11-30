@@ -63,11 +63,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            size, into the board
   pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
-  pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM]
+  pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM] [--vias covered|open]
                                            change the number of copper layers (2, 4, 6 …) and write the
                                            maker's layer build-up into the board; route again afterwards.
                                            With the number the board has already only the build-up changes,
-                                           and the tracks stay
+                                           and the tracks stay. --vias says whether the vias are covered
+                                           by solder mask (tented) or open in it: names are printed over
+                                           covered vias only, and the pictures show them so. Without N
+                                           it changes that alone
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
@@ -1896,14 +1899,29 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
 fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
-    let n: usize = a.pos.get(1).and_then(|s| s.parse().ok()).ok_or("number of copper layers missing")?;
     let (mut b, mut doc) = kicad::load(&path)?;
+    // Only the vias asked about: the layers and the build-up stay as they are.
+    let vias_only = a.pos.get(1).is_none() && a.has("vias");
+    let n: usize = match a.pos.get(1) {
+        Some(s) => s.parse().map_err(|_| format!("'{s}' is not a number of copper layers"))?,
+        None if vias_only => b.layers.len(),
+        None => return Err("number of copper layers missing".into()),
+    };
+    if let Some(v) = a.get("vias") {
+        let covered = match v {
+            "covered" | "tented" => true,
+            "open" => false,
+            other => return Err(format!("--vias {other}: say covered or open")),
+        };
+        doc.set_vias_covered(covered)?;
+        println!("vias       {}", if covered { "covered by solder mask on both faces" } else { "open in the solder mask on both faces" });
+    }
     // The same number of layers and another build-up: the copper stays as it is.
     let same = n == b.layers.len();
     if !same {
         pcbcraft::maker::set_copper_layers(&mut doc, n)?;
     }
-    if let Some(m) = maker_of(&a)? {
+    if let Some(m) = maker_of(&a)?.filter(|_| !vias_only) {
         let st = match a.get("stackup") {
             Some(name) => Some(m.stackup_named(n, name, a.num("thickness")?).ok_or_else(|| format!("{} has no {n}-layer build-up named '{name}': see pcbcraft stackups {n}", m.name))?),
             None => match a.num("thickness")? {
@@ -1931,7 +1949,12 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     print_maker(&nb, &a)?;
     println!("wrote {}{}", out.display(), if same { "" } else { " (route it again)" });
     if !a.has("o") {
-        save_point(&out, "layers", &format!("{n} layers"), Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
+        let note = match a.get("vias") {
+            Some(v) if vias_only => format!("vias {v}"),
+            Some(v) => format!("{n} layers, vias {v}"),
+            None => format!("{n} layers"),
+        };
+        save_point(&out, "layers", &note, Json::obj(vec![("layers", n.into())]), project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }

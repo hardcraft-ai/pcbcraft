@@ -327,6 +327,14 @@ What stands between the two is the skill [skill/enclosure](../skill/enclosure/SK
 of printing wants of a design, rules for joints, screws and openings, and an example script for build123d that draws
 a tray and a lid around any board. Keep the script and its results in a folder `enclosure` at the top of the project.
 
+## Vias under the mask, or open
+
+Whether the vias are covered by solder mask (tented) or left open in it is a property of the board, set once:
+`pcbcraft layers board.kicad_pcb --vias covered` or `--vias open`, or the *Vias* choice under *Board* in the app. It
+is written into the board file where KiCad keeps it. Two things go by it: names are printed over covered vias and
+kept off open ones (`pcbcraft silk --place`), and the realistic view shows a covered via as a bump under the mask
+and an open one as a bare ring with its hole.
+
 ## Pours
 
 A zone is drawn by its outline; the copper in it is poured by KiCad. `pcbcraft fill board.kicad_pcb` has KiCad pour

@@ -46,6 +46,22 @@ fn copper_mark(board: &Board) -> u64 {
 }
 
 impl Doc {
+    /// Say whether the vias are covered by solder mask (tented) or left open in it, on both
+    /// faces. That is a property of the whole board, kept in its setup.
+    pub fn set_vias_covered(&mut self, covered: bool) -> Result<(), String> {
+        let setup = self.root.child_mut("setup").and_then(|s| s.items_mut()).ok_or("the board file has no setup to keep this in")?;
+        let node = if covered { Sx::list("tenting", vec![Sx::atom("front"), Sx::atom("back")]) } else { Sx::list("tenting", vec![Sx::atom("none")]) };
+        match setup.iter().position(|c| c.head() == "tenting") {
+            Some(i) => setup[i] = node,
+            None => {
+                // Before the plot settings, where KiCad writes it.
+                let at = setup.iter().position(|c| c.head() == "pcbplotparams").unwrap_or(setup.len());
+                setup.insert(at, node);
+            }
+        }
+        Ok(())
+    }
+
     /// The footprint of part `i` in the file tree.
     pub fn part_node(&self, i: usize) -> Option<&Sx> {
         self.part_nodes.get(i).and_then(|&n| self.root.items().get(n))
