@@ -36,8 +36,9 @@ pub fn probe_named(name: &str) -> Option<Probe> {
 
 /// Copper around a probe's hole, mm on the diameter: enough to solder to.
 const RING: f64 = 0.4;
-/// Room a guide pin's nut takes around the pin's hole in the fixture, mm.
-const NUT: f64 = 1.5;
+/// Room a guide pin's nut takes around the pin's hole in the fixture, mm: a nut's corners stand
+/// about that far out from its thread.
+const NUT: f64 = 1.75;
 /// Pin headers: pitch, pad and drill, and pins in the largest one.
 const HEADER_PITCH: f64 = 2.54;
 const HEADER_PAD: f64 = 1.7;
@@ -56,6 +57,8 @@ pub struct JigParams {
     pub pin: f64,
     /// Hole in the fixture for the shank of a guide pin, mm.
     pub pin_mount: f64,
+    /// Diameter of the collar between a guide pin and its shank, which the board rests on, mm.
+    pub collar: f64,
     /// Room around the board on the fixture, mm.
     pub margin: f64,
     /// Pin headers that bring every probed net out.
@@ -64,7 +67,7 @@ pub struct JigParams {
 
 impl Default for JigParams {
     fn default() -> JigParams {
-        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.2, margin: 10.0, headers: true }
+        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.7, collar: 5.5, margin: 10.0, headers: true }
     }
 }
 
@@ -81,7 +84,7 @@ impl JigParams {
     /// Room around a guide hole that the pin's nut takes on the fixture, from the hole's
     /// middle, mm. Test points on the board keep out of it.
     pub fn guide_room(&self) -> f64 {
-        self.pin_mount / 2.0 + NUT
+        (self.pin_mount / 2.0 + NUT).max(self.collar / 2.0 + 0.25)
     }
 
     /// How near two probes may stand: what the probes allow, and what their pads on the fixture
@@ -435,6 +438,8 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         ("sockets", p.sockets.into()),
         ("probe_drill", p.drill().into()),
         ("guide_pin", p.pin.into()),
+        ("guide_collar", p.collar.into()),
+        ("guide_mount", p.pin_mount.into()),
         ("outline", Json::Arr(vec![pt(plan.board.lo), pt(plan.board.hi)])),
         ("points", Json::Arr(points)),
         ("guides", Json::Arr(guides)),

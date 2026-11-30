@@ -13,7 +13,7 @@ use pcbcraft::{drc, kicad};
 /// A made-up board with guide holes and test points on its back.
 fn board(guides: usize, pitch: f64) -> Board {
     let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
-    let holes = testpoints::add_guides(&b, &mut doc, guides, 1.6);
+    let holes = testpoints::add_guides(&b, &mut doc, guides, 1.6, 5.5);
     assert_eq!(holes.len(), guides);
     let p = TestPointParams { pitch, keep_clear: holes.iter().map(|h| (h.1, h.2.max(JigParams::default().guide_room()))).collect(), ..TestPointParams::default() };
     let rep = testpoints::add(&b, &mut doc, &p);

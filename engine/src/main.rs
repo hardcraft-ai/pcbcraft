@@ -209,18 +209,20 @@ pcbcraft: automatic placement and routing for KiCad boards
   round), for replaying in the viewer.
 
   pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM] [--pitch MM]
-                      [--guides [N]] [--pin MM] [--pin-mount MM]
+                      [--guides [N]] [--pin MM] [--collar MM] [--pin-mount MM]
                                            add a test pad to every named net (with --all also to
                                            nets without a name of their own); route again afterwards.
                                            --pitch keeps the pads that far apart, centre to centre,
                                            for the probes of a fixture (2.54 for P100; what is made
                                            without it suits P75). --guides makes holes for the guide
                                            pins of a fixture near three corners (or N), 0.1 mm larger
-                                           than the pin (--pin, default 1.6); the pads keep off the
-                                           room the pin's nut takes on the fixture (--pin-mount, the
-                                           hole for the pin's shank there, default 3.2)
-  pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--pin-mount MM]
-                      [--margin MM] [--no-headers] [--json]
+                                           than the pin (--pin, default 1.6), each in a ring bare of
+                                           copper for the pin's collar to rest on (--collar, its
+                                           diameter, default 5.5); the pads keep off the room the
+                                           pin's nut takes on the fixture (--pin-mount, the hole for
+                                           the pin's shank there, default 3.7)
+  pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--collar MM]
+                      [--pin-mount MM] [--margin MM] [--no-headers] [--json]
                                            a bed-of-nails fixture for the board, as a board of its own:
                                            a spring probe under every test point on the probed side
                                            (mirrored: the board lies on it face down), a hole for a
@@ -231,7 +233,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            other for the probes stop it. In the workspace the fixture
                                            goes to jig/ in the board's project; route it like any board.
                                            --sockets: probes in sockets, not soldered in. --pin-mount:
-                                           the hole for a guide pin's shank (default 3.2)
+                                           the hole for a guide pin's shank (default 3.7)
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -1731,15 +1733,18 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     }
     // The holes first: they must be near the corners, and the points find room around them.
     let pin = a.num("pin")?.unwrap_or(1.6);
-    let guides = match a.num("guides")? {
-        Some(n) => pcbcraft::testpoints::add_guides(&b, &mut doc, n as usize, pin),
-        None => Vec::new(),
-    };
     // Under a guide hole the fixture has the pin's nut: no probe can stand there.
     let mut fixture = pcbcraft::jig::JigParams { pin, ..Default::default() };
     if let Some(v) = a.num("pin-mount")? {
         fixture.pin_mount = v;
     }
+    if let Some(v) = a.num("collar")? {
+        fixture.collar = v;
+    }
+    let guides = match a.num("guides")? {
+        Some(n) => pcbcraft::testpoints::add_guides(&b, &mut doc, n as usize, pin, fixture.collar),
+        None => Vec::new(),
+    };
     p.keep_clear = guides.iter().map(|g| (g.1, g.2.max(fixture.guide_room()))).collect();
     let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
     // The new pads take room: tracks are dropped and the board must be routed again.
@@ -1783,6 +1788,9 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if let Some(v) = a.num("pin-mount")? {
         p.pin_mount = v;
+    }
+    if let Some(v) = a.num("collar")? {
+        p.collar = v;
     }
     if let Some(v) = a.num("margin")? {
         p.margin = v;

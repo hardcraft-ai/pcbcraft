@@ -184,7 +184,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
 }
 
 /// A round area on both outer layers where no track, via or pour may go: under a nut, a screw
-/// head or the shoulder of a guide pin, where metal rests on the board.
+/// head or the collar of a guide pin, where metal rests on the board.
 pub(crate) fn bare_ring(rng: &mut Rng, name: &str, at: Pt, r: f64) -> Sx {
     let pts = (0..16).map(|i| {
         let a = (i as f64 + 0.5) / 16.0 * std::f64::consts::TAU;
@@ -224,13 +224,13 @@ pub fn is_guide(pad: &Pad, pin: f64) -> bool {
 
 /// Make holes for the guide pins of a fixture, until the board has `count` of them: holes without
 /// copper near the corners, 0.1 mm larger than the pin, each in a ring kept bare of copper where
-/// the pin's shoulder rests. Three corners of four are taken in turn,
+/// the pin's collar (of diameter `collar`) rests. Three corners of four are taken in turn,
 /// so the board goes on the pins one way only. Returns the new holes: name, place and the room
 /// each needs around it. Like the points, they are in the file tree and not in the model.
-pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64) -> Vec<(String, Pt, f64)> {
+pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64, collar: f64) -> Vec<(String, Pt, f64)> {
     let drill = ((pin + 0.1) * 100.0).round() / 100.0;
-    // The pin's shoulder rests against the board around the hole.
-    let keep = drill / 2.0 + 1.0;
+    // The pin's collar rests against the board around the hole.
+    let keep = (drill / 2.0 + 1.0).max(collar / 2.0 + 0.25);
     let bb = board.bbox();
     let inset = board.rules.edge_clearance + keep + 0.5;
     let region = bb.grow(-inset);

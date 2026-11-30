@@ -24,7 +24,9 @@ caliper: listings round, and holes are drilled to a tenth.
 | Probe | soldered in, or pushed into a socket that is soldered in | `jig --sockets` |
 | Probe | barrel diameter, whole length, travel from free to fully pressed, spring force | the hole, and the height in step 4 |
 | Guide pin | diameter of the pin that goes through the board | `--pin` (the board's hole is made 0.1 mm larger) |
-| Guide pin | thread or shank that goes through the fixture, and the nut or shoulder around it | `--pin-mount` |
+| Guide pin | the collar between pin and shank, which the board rests on | `--collar` (its diameter: the board is kept bare of copper under it) |
+| Guide pin | thread or shank that goes through the fixture | `--pin-mount` (the hole: the thread and 0.2 mm) |
+| Guide pin | lengths: the pin, the collar, the thread | the height in step 4 |
 
 The tool's drills for a probe are round numbers with room for the plating. When the measured barrel says otherwise,
 say so to the user rather than order a fixture the probes do not go into.
@@ -48,7 +50,7 @@ This changes the user's board: do it on a branch (`pcbcraft branch`) or with the
   probe; `jig` lists them.
 - **Guide holes.** Three, near three corners, so the board goes on one way only. With two it also goes on turned
   half a turn and turned over, and `jig` says so. Each hole stands in a ring bare of copper, where the pin's
-  shoulder rests, and the test pads keep off the room the pin's nut takes on the fixture. A board that has holes
+  collar rests, and the test pads keep off the room the pin's nut takes on the fixture. A board that has holes
   already (without a net, 0.05 to 0.3 mm larger than the pin) keeps them: only what is missing is made.
 - Nets that found no room are listed. Make room (move a part, a larger board) or leave the net out, with the user.
 
@@ -90,8 +92,9 @@ user before the fixture is ordered, from the measurements of step 1:
 - that must be more than the tallest part on the probed side of the board, leads of through-hole parts included
   (`pcbcraft scene` lists the parts and their sides; heights are in the datasheets and the 3D models).
 
-What the board rests on must be at that height: the shoulders of the guide pins, set with their nuts, or posts of
-the frame. When the tallest part is higher than the probes reach, the ways out are longer probes, a cutout in the
+What the board rests on must be at that height: the collars of the guide pins, set with a nut on each side of the
+fixture, or posts of the frame. When the tallest part is higher than the probes reach, the ways out are longer
+probes, a cutout in the
 fixture under that part, or test points on the other side. That is the user's choice.
 
 Count the force: probes times the spring force of one. Sixty probes of one newton press the board up with the

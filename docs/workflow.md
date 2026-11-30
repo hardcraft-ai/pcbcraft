@@ -297,7 +297,7 @@ what can go wrong. A project whose own rules ask for larger texts than you gave 
 middle of the net. The pads it makes stand at least 2 mm apart, which suits spring probes of the P75 size and finer;
 `--pitch 2.54` spreads them for P100. `--guides` makes holes for the guide pins of a fixture: three, near three
 corners, so that the board goes on the pins one way only. A hole is 0.1 mm larger than the pin (`--pin`, 1.6 mm unless
-told), stands in a ring bare of copper where the pin's shoulder rests, and keeps the test pads off the room the pin's
+told), stands in a ring bare of copper where the pin's collar rests (`--collar`, its diameter, 5.5 mm), and keeps the test pads off the room the pin's
 nut takes on the fixture. Holes the board has already count: only the missing ones are made. Route again afterwards.
 
 `pcbcraft jig` lays out the fixture: a second board, which the first lies on with its probed side down. It is
@@ -307,7 +307,7 @@ therefore the board's mirror image, left to right.
 |---|---|
 | Probes | One under every test point of the side that has more of them, a plated hole to solder the probe into (`--sockets`: a larger hole for a socket). Points on the other side get none and are listed. |
 | Probe sizes | `--probe P50`, `P75` (default) or `P100`. Two points may be as near as the probes' pitch, or as their pads on the fixture need, whichever is more. Nearer pairs stop the command, named, with the size that would reach them. |
-| Guide pins | A hole for the pin's shank (`--pin-mount`, 3.2 mm) under every hole of the board that fits the pin and has no net, in a ring bare of copper for the nuts. None, one, or holes that also fit with the board turned round: a note says so. |
+| Guide pins | A hole for the pin's shank (`--pin-mount`, 3.7 mm for a 3.5 mm thread) under every hole of the board that fits the pin and has no net, in a ring bare of copper for the nuts. None, one, or holes that also fit with the board turned round: a note says so. |
 | Nets out | Pin headers along one edge, 2.54 mm, forty pins at most in each. One pin for a net, however many points it has. `--no-headers` leaves them out. |
 | Outline | The board's box and 10 mm around it (`--margin`), a strip for the headers, a 3.2 mm mounting hole in every corner. The board's own outline is printed on the fixture. |
 
