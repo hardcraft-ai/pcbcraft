@@ -65,19 +65,6 @@ pub fn move_part(board: &mut Board, index: usize, to: Pt, rot: f64, params: &Rou
     Ok(rep)
 }
 
-/// The first attempt alone, without the wider ones: quick enough to show while the part is still
-/// being moved.
-pub fn move_part_once(board: &mut Board, index: usize, to: Pt, rot: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
-    let t0 = std::time::Instant::now();
-    if index >= board.parts.len() {
-        return Err("no such part".into());
-    }
-    let before = board.clone();
-    let mut rep = attempt(&before, board, index, to, rot, 0.0, params, cb).inspect_err(|_| *board = before.clone())?;
-    rep.ms = t0.elapsed().as_millis();
-    Ok(rep)
-}
-
 /// One attempt: `around` mm of other nets' copper about the part is taken up besides what lies
 /// under it.
 fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, around: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {

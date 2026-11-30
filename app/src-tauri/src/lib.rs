@@ -31,7 +31,6 @@ struct Session {
     /// The way back: the board as it was before each of the last changes.
     history: History,
     /// A move worked out while the part was still in hand: where to, and the board it gave.
-    preview: Option<(usize, f64, f64, f64, Board, pcbcraft::rework::MoveReport)>,
     /// The board file as it was when it was last read or written here: when it was changed, and
     /// its length. Another one on disk means somebody else wrote it.
     seen: Option<(std::time::SystemTime, u64)>,
@@ -124,7 +123,7 @@ fn load(path: PathBuf) -> Result<Session, String> {
     // to become of the change is asked first.
     let pending = changes::since_last_point(&path).ok().flatten().is_some_and(|c| !c.is_empty());
     let seen = if pending { None } else { stamp(&path) };
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None, seen, streak: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, seen, streak: None })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -139,7 +138,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
         board.among = pcbcraft::classes::read_amongs(&t);
         board.part_apart = pcbcraft::classes::read_part_aparts(&t);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None, seen: None, streak: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), seen: None, streak: None })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -290,7 +289,6 @@ fn startup_script() -> String {
         ("pick", val("--pick").unwrap_or_default().into()),
         ("rip", args.iter().any(|a| a == "--rip").into()),
         ("rest", args.iter().any(|a| a == "--rest").into()),
-        ("preview", val("--preview").unwrap_or_default().into()),
         ("undo", val("--undo").unwrap_or_default().into()),
         ("branch", val("--branch").unwrap_or_default().into()),
         ("outside", val("--outside").unwrap_or_default().into()),
@@ -1271,16 +1269,7 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
         habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
         let name = s.board.parts.get(index).map(|q| q.refdes.clone()).ok_or("no such part")?;
         s.router = None;
-        // Worked out already while the part was in hand, when it was let go where it was shown.
-        let ready = s.preview.take().filter(|v| v.0 == index && v.1 == x && v.2 == y && v.3 == rot && v.5.open.is_empty());
-        let rep = match ready {
-            Some((_, _, _, _, board, rep)) => {
-                s.board = board;
-                rep
-            }
-            None => pcbcraft::rework::move_part(&mut s.board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?,
-        };
-        s.router = None;
+        let rep = pcbcraft::rework::move_part(&mut s.board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
         let open: usize = rep.open.iter().map(|o| o.1).sum();
         commit(s, "move", &format!("{name} moved"), Json::Null, vec![("seconds", (rep.ms as f64 / 1000.0).into())])?;
         let mut v = view(s);
@@ -1299,30 +1288,6 @@ fn move_part(index: usize, x: f64, y: f64, rot: f64, params: String, state: Stat
     })
 }
 
-/// A part still in hand on a routed board: what its tracks would look like if it were let go
-/// here. Nothing is changed; the copper comes back for showing, and the result is kept so that
-/// letting go at this spot costs nothing more. One quick attempt, without the wider ones.
-#[tauri::command]
-fn move_preview(index: usize, x: f64, y: f64, rot: f64, params: String, state: State<App>) -> Result<String, String> {
-    if state.busy.load(Ordering::SeqCst) {
-        return Err("a run is in progress".into());
-    }
-    let j = Json::parse(&params)?;
-    with(&state, |s| {
-        let mut p = route_params(&s.board, &j);
-        habits::apply_route(&mut p, &mut s.board.clone(), &habits::options(&s.path, "route"))?;
-        p.optimize_passes = 0;
-        // A moved part ends the routing kept for stage two; it goes now, before this one is made.
-        s.router = None;
-        let mut board = s.board.clone();
-        let rep = pcbcraft::rework::move_part_once(&mut board, index, pcbcraft::geom::Pt::new(x, y), rot, &p, &mut |_, _| true)?;
-        let (tracks, vias) = scene::copper(&board.tracks, &board.vias);
-        let open: usize = rep.open.iter().map(|o| o.1).sum();
-        s.preview = Some((index, x, y, rot, board, rep));
-        Ok(Json::obj(vec![("tracks", tracks), ("vias", vias), ("open", open.into())]).write())
-    })
-}
-
 /// Take up a net picked by hand, to make room. Of a plane net only the copper at the spot.
 #[tauri::command]
 fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, String> {
@@ -1336,7 +1301,6 @@ fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, Stri
             return Err(format!("{name} has no copper there"));
         }
         s.router = None;
-        s.preview = None;
         commit(s, "rip", &format!("{name} taken up"), Json::Null, Vec::new())?;
         let mut v = view(s);
         v.set("ripped", Json::obj(vec![("name", name.as_str().into()), ("tracks", tracks.into()), ("vias", vias.into())]));
@@ -1642,7 +1606,6 @@ fn copper_edit(edit: String, state: State<App>) -> Result<String, String> {
         }
         s.board = after;
         s.router = None;
-        s.preview = None;
         let note = j.get("note").and_then(|n| n.as_str()).unwrap_or(if drawn { "copper drawn by hand" } else { "copper taken up by hand" }).to_string();
         commit(s, "copper", &note, Json::Null, Vec::new())?;
         let to = project.points().last().map(|p| p.id).unwrap_or(0);
@@ -1801,7 +1764,6 @@ pub fn run() {
             undo,
             redo,
             move_part,
-            move_preview,
             rip_net,
             save_edits,
             restore_point,

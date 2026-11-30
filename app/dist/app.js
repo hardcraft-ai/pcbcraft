@@ -1072,34 +1072,6 @@ async function ripPicked() {
   }
 }
 
-// While a part is in hand on a routed board, its tracks are worked out for where it is now and
-// shown: one request at a time, the next one for wherever the part has got to meanwhile.
-let previewBusy = false;
-let previewWanted = null;
-async function preview(list) {
-  if (list.length !== 1 || !$('m_reroute').checked || backend.demo || busy || !(board.tracks || []).length) return;
-  const p = board.parts[list[0]];
-  previewWanted = { index: list[0], x: p.x, y: p.y, rot: p.rot };
-  if (previewBusy) return;
-  previewBusy = true;
-  while (previewWanted) {
-    const want = previewWanted;
-    previewWanted = null;
-    try {
-      const r = JSON.parse(await backend.call('move_preview', { ...want, params: JSON.stringify(routeParams(0)) }));
-      // Only while the part is still in hand: once it is put down the real result takes over.
-      if (view.drag || flat.drag) {
-        view.setCopper(r.tracks, r.vias);
-        flat.setCopper(r.tracks, r.vias);
-      }
-    } catch {
-      // No room here: the tracks stay as they were last shown, the drop will say why.
-    }
-  }
-  previewBusy = false;
-}
-view.onDrag = preview;
-flat.onDrag = preview;
 // A soft tick when a part in hand falls into line with a neighbour.
 view.onSnap = () => sound('tick');
 flat.onSnap = () => sound('tick');
@@ -1668,24 +1640,6 @@ async function script(s) {
         await wait;
         await shot('rest');
       }
-    }
-  }
-  if (s.preview) {
-    // --preview REF:DX,DY: a part held a little way off, its tracks following.
-    const [ref, by] = s.preview.split(':');
-    const [dx, dy] = (by || '0,0').split(',').map(Number);
-    const k = board.parts.findIndex((p) => p.ref === ref);
-    if (k >= 0) {
-      const p = board.parts[k];
-      view.select(k, false);
-      view.drag = { moving: [{ k, x: p.x, z: p.y }], moved: true };
-      p.x += dx;
-      p.y += dy;
-      view.parts[k].group.position.set(p.x, 0, p.y);
-      await preview([k]);
-      await sleep(300);
-      await shot('preview');
-      view.drag = null;
     }
   }
   if (s.hide) {
