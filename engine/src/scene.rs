@@ -28,8 +28,9 @@ pub fn positions(board: &Board) -> Json {
     Json::Arr(board.parts.iter().map(|p| arr(&[p.pos.x, p.pos.y, p.rot])).collect())
 }
 
+/// Links still to be made as `[x1, y1, x2, y2, net]`.
 pub fn lines(l: &[(Pt, Pt, usize)]) -> Json {
-    Json::Arr(l.iter().map(|(a, b, _)| arr(&[a.x, a.y, b.x, b.y])).collect())
+    Json::Arr(l.iter().map(|(a, b, net)| arr(&[a.x, a.y, b.x, b.y, *net as f64])).collect())
 }
 
 /// For each part, how many smaller parts on its side of the board stand inside its outline: a
