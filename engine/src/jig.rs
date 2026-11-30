@@ -399,6 +399,76 @@ fn pad(name: &str, shape: &str, at: Pt, size: f64, drill: f64, net: Option<(usiz
     Sx::list("pad", v)
 }
 
+/// What stands on a fixture besides its probes: the holes for the guide pins, its own mounting
+/// holes, and in print the outline of the board that goes on it and what it is.
+fn furniture(board: &Board, plan: &Plan, p: &JigParams, name: &str, rng: &mut Rng) -> Vec<Sx> {
+    let mut items: Vec<Sx> = Vec::new();
+    for g in &plan.guides {
+        let r = p.guide_room();
+        let value = format!("guide pin {} mm", p.pin);
+        items.push(part(rng, &format!("GuidePin_{}mm", p.pin), &g.refdes, &value, g.on, "F.SilkS", Pt::new(r, r), &["board_only", "exclude_from_pos_files"], vec![pad("", "circle", Pt::default(), p.pin_mount, p.pin_mount, None)]));
+        // The pin's nuts clamp the fixture from both sides: no copper under them.
+        items.push(crate::testpoints::bare_ring(rng, &g.refdes, g.on, r));
+    }
+    let o = plan.outline;
+    for (i, c) in [o.lo, Pt::new(o.hi.x, o.lo.y), Pt::new(o.lo.x, o.hi.y), o.hi].into_iter().enumerate() {
+        let inward = Pt::new(if c.x == o.lo.x { MOUNT_INSET } else { -MOUNT_INSET }, if c.y == o.lo.y { MOUNT_INSET } else { -MOUNT_INSET });
+        let r = MOUNT_DRILL / 2.0 + 1.6;
+        items.push(part(rng, "MountingHole_3.2mm", &format!("H{}", i + 1), "M3", c + inward, "F.Fab", Pt::new(r, r), &["board_only", "exclude_from_bom", "exclude_from_pos_files"], vec![pad("", "circle", Pt::default(), MOUNT_DRILL, MOUNT_DRILL, None)]));
+        items.push(crate::testpoints::bare_ring(rng, &format!("H{}", i + 1), c + inward, r));
+    }
+
+    // Where the board goes: its outline as seen through the fixture, and what it is.
+    let mirror = |a: Pt| Pt::new(plan.board.lo.x + plan.board.hi.x - a.x, a.y);
+    for (a, b) in &board.edges {
+        items.push(Sx::list("gr_line", vec![xy("start", mirror(*a)), xy("end", mirror(*b)), stroke(0.15), Sx::list("layer", vec![Sx::str("F.SilkS")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
+    }
+    let mut label = format!("{name}: {} side down, {}{}", if plan.back { "back" } else { "front" }, p.probe.name, if p.sockets { " in sockets" } else { "" });
+    if let Some((wide, deep)) = plan.module {
+        label += &format!(", module {wide} x {deep}");
+    }
+    items.push(Sx::list(
+        "gr_text",
+        vec![
+            Sx::str(label),
+            xy("at", Pt::new(o.center().x, o.lo.y + 2.5)),
+            Sx::list("layer", vec![Sx::str("F.SilkS")]),
+            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+            Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(1.5), Sx::num(1.5)]), Sx::list("thickness", vec![Sx::num(0.2)])])]),
+        ],
+    ));
+    items
+}
+
+/// Seat a tester on the fixture. The tester's board comes from a schematic of its own (`pcbcraft
+/// new`) and has a part named after every test point of the board under test: those go where the
+/// plan puts the probes and are locked there, and the fixture's holes and print are added. The
+/// rest of the tester's parts stay where they were, to be placed around the probes.
+pub fn seat(tester: &mut Board, doc: &mut crate::kicad::Doc, board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Result<usize, String> {
+    let missing: Vec<&str> = plan.points.iter().filter(|t| !tester.parts.iter().any(|q| q.refdes == t.refdes)).map(|t| t.refdes.as_str()).collect();
+    if !missing.is_empty() {
+        let shown = missing.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+        return Err(format!("the tester's board has no part for {} of the test points ({shown}{}): its schematic must have one for every probe", missing.len(), if missing.len() > 8 { " …" } else { "" }));
+    }
+    for t in &plan.points {
+        for q in tester.parts.iter_mut().filter(|q| q.refdes == t.refdes) {
+            if q.pads.len() != 1 {
+                return Err(format!("{} on the tester's board has {} pads: a probe has one", q.refdes, q.pads.len()));
+            }
+            if q.pads[0].net == NO_NET || tester.nets[q.pads[0].net].is_empty() {
+                return Err(format!("{} on the tester's board is connected to nothing", q.refdes));
+            }
+            q.pos = t.on;
+            q.rot = 0.0;
+            q.locked = true;
+        }
+    }
+    let mut rng = Rng::new(0x5345_4154 ^ plan.points.len() as u64);
+    let more = furniture(board, plan, p, name, &mut rng);
+    doc.root.items_mut().ok_or("the tester's board file is not a list")?.extend(more);
+    Ok(plan.points.len())
+}
+
 /// The fixture as a KiCad board file: probes, guide pin holes, headers and mounting holes in
 /// place, nothing routed. `name` is the board's name, printed on the fixture.
 pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> String {
@@ -433,13 +503,6 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         // nothing of them, in the bill of materials or the placement list.
         items.push(part(&mut rng, &probe, &t.refdes, &board.nets[t.net], t.on, "F.Fab", half, &["through_hole", "board_only", "exclude_from_pos_files"], vec![pad("1", "circle", Pt::default(), d, hole, Some((number(t.net), &board.nets[t.net])))]));
     }
-    for g in &plan.guides {
-        let r = p.guide_room();
-        let value = format!("guide pin {} mm", p.pin);
-        items.push(part(&mut rng, &format!("GuidePin_{}mm", p.pin), &g.refdes, &value, g.on, "F.SilkS", Pt::new(r, r), &["board_only", "exclude_from_pos_files"], vec![pad("", "circle", Pt::default(), p.pin_mount, p.pin_mount, None)]));
-        // The pin's nuts clamp the fixture from both sides: no copper under them.
-        items.push(crate::testpoints::bare_ring(&mut rng, &g.refdes, g.on, r));
-    }
     for h in &plan.headers {
         let rows = h.nets.len().div_ceil(2).max(2);
         let span = (rows - 1) as f64 * HEADER_PITCH;
@@ -456,33 +519,8 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let half = mid + Pt::new(HEADER_PITCH / 2.0 + 0.25, HEADER_PITCH / 2.0 + 0.25);
         items.push(part(&mut rng, &format!("PinHeader_2x{rows:02}_P2.54mm"), &h.refdes, &format!("Conn_02x{rows:02}"), h.at + mid, "F.SilkS", half, &["through_hole", "board_only"], pads));
     }
+    items.extend(furniture(board, plan, p, name, &mut rng));
     let o = plan.outline;
-    for (i, c) in [o.lo, Pt::new(o.hi.x, o.lo.y), Pt::new(o.lo.x, o.hi.y), o.hi].into_iter().enumerate() {
-        let inward = Pt::new(if c.x == o.lo.x { MOUNT_INSET } else { -MOUNT_INSET }, if c.y == o.lo.y { MOUNT_INSET } else { -MOUNT_INSET });
-        let r = MOUNT_DRILL / 2.0 + 1.6;
-        items.push(part(&mut rng, "MountingHole_3.2mm", &format!("H{}", i + 1), "M3", c + inward, "F.Fab", Pt::new(r, r), &["board_only", "exclude_from_bom", "exclude_from_pos_files"], vec![pad("", "circle", Pt::default(), MOUNT_DRILL, MOUNT_DRILL, None)]));
-        items.push(crate::testpoints::bare_ring(&mut rng, &format!("H{}", i + 1), c + inward, r));
-    }
-
-    // Where the board goes: its outline as seen through the fixture, and what it is.
-    let mirror = |a: Pt| Pt::new(plan.board.lo.x + plan.board.hi.x - a.x, a.y);
-    for (a, b) in &board.edges {
-        items.push(Sx::list("gr_line", vec![xy("start", mirror(*a)), xy("end", mirror(*b)), stroke(0.15), Sx::list("layer", vec![Sx::str("F.SilkS")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
-    }
-    let mut label = format!("{name}: {} side down, {}{}", if plan.back { "back" } else { "front" }, p.probe.name, if p.sockets { " in sockets" } else { "" });
-    if let Some((wide, deep)) = plan.module {
-        label += &format!(", module {wide} x {deep}");
-    }
-    items.push(Sx::list(
-        "gr_text",
-        vec![
-            Sx::str(label),
-            xy("at", Pt::new(o.center().x, o.lo.y + 2.5)),
-            Sx::list("layer", vec![Sx::str("F.SilkS")]),
-            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
-            Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(1.5), Sx::num(1.5)]), Sx::list("thickness", vec![Sx::num(0.2)])])]),
-        ],
-    ));
     items.push(Sx::list("gr_rect", vec![xy("start", o.lo), xy("end", o.hi), stroke(0.1), Sx::list("fill", vec![Sx::atom("no")]), Sx::list("layer", vec![Sx::str("Edge.Cuts")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
     Sx::list("kicad_pcb", items).write()
 }

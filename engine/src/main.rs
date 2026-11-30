@@ -226,7 +226,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the pin's shank there, default 3.7)
   pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--collar MM]
                       [--pin-mount MM] [--margin MM] [--no-headers] [--module auto|WxD]
-                      [--unit MM] [--room MM] [--json]
+                      [--unit MM] [--room MM] [--tester BOARD] [--json]
                                            a bed-of-nails fixture for the board, as a board of its own:
                                            a spring probe under every test point on the probed side
                                            (mirrored: the board lies on it face down), a hole for a
@@ -243,7 +243,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            smallest module that holds the board, 6x4 that many steps
                                            wide and deep. A step is 36 mm (--unit): twelve go across a
                                            19-inch rack. --room keeps a strip that wide free above the
-                                           board, for what the fixture carries besides probes
+                                           board, for what the fixture carries besides probes.
+                                           --tester seats a tester on the fixture: a board made from a
+                                           schematic of its own, with a part named after every test
+                                           point (TP1 …). Those parts go under the points and are
+                                           locked, the fixture's holes, outline and print are added, and
+                                           no headers are made; place and route the rest
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -1964,7 +1969,8 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["sockets", "no-headers", "json"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
-    let mut p = jig::JigParams { sockets: a.has("sockets"), headers: !a.has("no-headers"), ..Default::default() };
+    // A tester on the fixture takes the nets where it needs them: no headers then.
+    let mut p = jig::JigParams { sockets: a.has("sockets"), headers: !a.has("no-headers") && !a.has("tester"), ..Default::default() };
     if let Some(name) = a.get("probe") {
         p.probe = jig::probe_named(name).ok_or_else(|| format!("--probe: '{name}' is not one of {}", jig::PROBES.map(|q| q.name).join(", ")))?;
     }
@@ -2048,7 +2054,18 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&out, jig::board_text(&b, &plan, &p, &name)).map_err(|e| format!("{}: {e}", out.display()))?;
+    let text = match a.get("tester") {
+        Some(t) => {
+            let (mut tb, mut tdoc) = kicad::load(Path::new(t))?;
+            let seated = jig::seat(&mut tb, &mut tdoc, &b, &plan, &p, &name)?;
+            if !a.has("json") {
+                println!("  tester     {seated} probes of {t} seated and locked, {} parts left to place", tb.parts.iter().filter(|q| !q.locked).count());
+            }
+            kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline) })
+        }
+        None => jig::board_text(&b, &plan, &p, &name),
+    };
+    std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     let pins = out.with_extension("pins.json");
     std::fs::write(&pins, map.pretty() + "\n").map_err(|e| format!("{}: {e}", pins.display()))?;
     if !a.has("json") {

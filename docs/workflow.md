@@ -323,8 +323,13 @@ its restore points are commits of the same repository.
 
 What the tool leaves to you and your assistant: which nets are worth a point and which are harmed by one, the height
 the board rests at over the probes, what is wired to the headers, and the frame that presses the board down. The
-method is in [skill/jig/SKILL.md](../skill/jig/SKILL.md). A tester on the fixture itself, with its controller and
-front end, is not made yet.
+method is in [skill/jig/SKILL.md](../skill/jig/SKILL.md).
+
+A tester can live on the fixture itself. Its circuit is a schematic of your own, with a part named after every test
+point (`TP1` …) connected to what tests that net; `pcbcraft new` makes its board. `pcbcraft jig BOARD --tester
+TESTER.kicad_pcb` then puts each of those parts under its point and locks it, adds the guide holes, the mounting
+holes and the outline, and leaves the rest of the tester to `pcbcraft place` and `pcbcraft route`. The tool does
+not draw the tester's circuit: which controller, what front end for which net, is your design.
 
 ## 11. Manufacturing
 

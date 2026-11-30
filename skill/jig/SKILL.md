@@ -145,10 +145,19 @@ Two rules hold for every kind. Nothing of the tester may feed the board through 
 supply is off. And every line has a series resistor at the tester's end, so that a board with a fault does not take
 the tester with it.
 
-Today the fixture ends at its headers: wire them to a controller board and to instruments, and write the test as a
-program that reads the pin map. A tester that lives on the fixture itself (the front end and its controller drawn
-as a schematic and joined with the probe field) is not in the tool yet. Say so rather than draw one by hand into
-the fixture's board file: the next run of `jig` would not know about it.
+A fixture with headers is wired to a controller board and to instruments, and the test is a program that reads the
+pin map. A tester can also live on the fixture itself. Its circuit is a schematic of the user's own: the
+controller, the front end each kind of net needs, and one part named after every test point (`TP1` …) connected
+to it. `pcbcraft new` makes the tester's board from that schematic, and
+
+```sh
+pcbcraft jig board.kicad_pcb --tester tester.kicad_pcb --module auto --room 40
+```
+
+puts every such part under its point, locks it, and adds the holes, the outline and the print. Place and route
+the rest. The tool does not design the tester: never draw one by hand into a fixture's board file, since the next
+run of `jig` would not know about it. Tall parts of the tester (connectors, displays) belong in the strip that
+`--room` keeps free, not under the board.
 
 ## 6. The frame
 
