@@ -204,6 +204,7 @@ function show(data, keepCamera = false) {
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
   legend(data);
+  habits(data);
   const m = data.metrics || {};
   const pads = data.parts.reduce((n, p) => n + p.pads.length, 0);
   const r = data.rules;
@@ -607,6 +608,156 @@ backend.listen('progress', (ev) => {
     );
   }
   chart();
+});
+
+// A change made outside: the board file was written by another program (KiCad) since it was
+// read or written here. Asked about once KiCad has let go of the board.
+let outside = null;
+let kicadSaid = false;
+async function checkOutside() {
+  if (!board || busy || backend.demo || outside || answer) return;
+  let found;
+  try {
+    found = JSON.parse(await backend.call('outside_change'));
+  } catch {
+    return;
+  }
+  if (!found) return;
+  if (found.kicad) {
+    if (!kicadSaid) status(`KiCad has the board open and has saved changes (${esc(found.headline)}). You are asked what to do with them once it is closed there.`);
+    kicadSaid = true;
+    return;
+  }
+  kicadSaid = false;
+  outside = found;
+  $('out_title').textContent = `The board was changed outside PCBCraft: ${found.headline}`;
+  $('out_lines').innerHTML = found.lines.map((l) => `<li><b>${esc(l.slice(0, 5).trim())}</b> ${esc(l.slice(6))}</li>`).join('');
+  $('out_note').innerHTML = found.dirty
+    ? 'The board on the screen has results that were never saved to the file. They stay as restore points, but what is taken now is the file as it was changed outside.'
+    : 'Take them as they are, or make a habit of them: then this is how such things are done from now on.';
+  $('out_lock_row').style.display = found.moved.length ? 'grid' : 'none';
+  $('out_lock').checked = true;
+  $('out_habit').style.display = 'none';
+  $('out_teach').textContent = 'Make a habit of it…';
+  $('out_teach').disabled = $('out_back').disabled = !found.workspace;
+  for (const id of ['out_name', 'out_said']) $(id).value = '';
+  $('out_scope').value = 'board';
+  $('out_scope').options[1].textContent = found.project ? `every board of the project ${found.project}` : 'every board of this project';
+  $('out_how').innerHTML = board.assistant
+    ? 'Your assistant works out what the habit is to do, from what you changed and what you say here. You see what it came to under Habits, and can switch it off.'
+    : 'The habit is kept with what you changed and said. It does nothing until it is worked out: by your AI assistant with <code>pcbcraft habits … --show</code>, or by the one set with <code>pcbcraft home --assistant</code>.';
+  $('outside').style.display = 'grid';
+  sound('tick');
+}
+async function answerOutside(what) {
+  const args = { answer: what, lock: $('out_lock').checked && outside.moved.length > 0, name: $('out_name').value.trim(), scope: $('out_scope').value, said: $('out_said').value.trim() };
+  try {
+    const r = JSON.parse(await backend.call('outside_answer', args));
+    $('outside').style.display = 'none';
+    const was = outside;
+    outside = null;
+    show(r, true);
+    setBusy(false);
+    if (what === 'take') status(`Taken: <b>${esc(was.headline)}</b> changed by hand is the board now, and a restore point.`);
+    else if (what === 'back') status('The board is back as PCBCraft made it. What was changed by hand is kept as a restore point.');
+    else if (what === 'later') status('Not decided. The file keeps what was changed outside; the board here is as it was.');
+    else if (what === 'habit') {
+      status(`Taken, and the habit <b>${esc(args.name)}</b> is made.${r.assistant ? ' Your assistant is working it out …' : ' It does nothing until it is worked out.'}`);
+      if (r.assistant) workHabit(args.name);
+    }
+  } catch (e) {
+    $('out_note').innerHTML = `<span class="err">${esc(String(e))}</span>`;
+    sound('blong');
+  }
+}
+$('out_take').addEventListener('click', () => answerOutside('take'));
+$('out_back').addEventListener('click', () => answerOutside('back'));
+$('out_later').addEventListener('click', () => answerOutside('later'));
+$('out_teach').addEventListener('click', () => {
+  if ($('out_habit').style.display === 'none') {
+    $('out_habit').style.display = 'block';
+    $('out_teach').textContent = 'Make the habit';
+    $('out_name').focus();
+    return;
+  }
+  if (!$('out_name').value.trim()) {
+    $('out_name').focus();
+    return;
+  }
+  answerOutside('habit');
+});
+window.addEventListener('focus', () => setTimeout(checkOutside, 300));
+setInterval(checkOutside, 4000);
+
+// The habits that hold for the board: each with a tick to switch it off and on.
+const working = new Set();
+function habits(data) {
+  const list = data.habits || [];
+  $('habitbox').style.display = list.length ? 'block' : 'none';
+  const scope = { board: 'board', project: 'project', all: 'all projects' };
+  $('habits').innerHTML = list
+    .map((h, i) => {
+      const what = working.has(h.name)
+        ? 'the assistant is working it out …'
+        : h.open
+          ? 'not worked out yet: it does nothing'
+          : `${esc(h.does)}${Object.entries(h.options).filter(([, o]) => o.length).map(([s, o]) => ` <code>${esc(s)} ${esc(o.join(' '))}</code>`).join('')}${h.needs ? `<div class="needs">needs: ${esc(h.needs)}</div>` : ''}`;
+      const tip = [h.said ? `You said: ${h.said}` : '', `Learned on ${h.board}, ${h.made}:`, ...h.changes.slice(0, 12), h.why ? `Why: ${h.why}` : ''].filter(Boolean).join('\n');
+      const work = data.assistant && !working.has(h.name) ? `<button data-work="${i}" title="Hand it to your assistant to be worked out${h.open ? '' : ' anew'}">${h.open ? 'Work out' : '↻'}</button>` : '';
+      return `<div class="habit${h.on ? '' : ' off'}" title="${esc(tip)}"><div class="top"><input type="checkbox" data-on="${i}" ${h.on ? 'checked' : ''}><b>${esc(h.name)}</b><i>${scope[h.scope] || h.scope}</i>${work}<button data-drop="${i}" title="Drop this habit for good">×</button></div><div class="what">${what}</div></div>`;
+    })
+    .join('');
+  const call = async (cmd, args, said) => {
+    try {
+      show(JSON.parse(await backend.call(cmd, args)), true);
+      setBusy(false);
+      status(said);
+    } catch (e) {
+      status(String(e), true);
+    }
+  };
+  $('habits').querySelectorAll('[data-on]').forEach((b) =>
+    b.addEventListener('change', () => {
+      const h = list[+b.dataset.on];
+      call('habit_switch', { name: h.name, on: b.checked }, `The habit <b>${esc(h.name)}</b> is ${b.checked ? 'on' : 'off'}. Run the stage again to see what it changes.`);
+    }),
+  );
+  $('habits').querySelectorAll('[data-drop]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const h = list[+b.dataset.drop];
+      if (await ask(`Drop the habit <b>${esc(h.name)}</b> for good?\nTo try a run without it, untick it instead.`, 'Drop')) call('habit_drop', { name: h.name }, `The habit <b>${esc(h.name)}</b> is dropped.`);
+    }),
+  );
+  $('habits').querySelectorAll('[data-work]').forEach((b) => b.addEventListener('click', () => workHabit(list[+b.dataset.work].name)));
+}
+async function workHabit(name) {
+  if (working.has(name)) return;
+  working.add(name);
+  if (board) habits(board);
+  try {
+    await backend.call('habit_work', { name });
+  } catch (e) {
+    working.delete(name);
+    if (board) habits(board);
+    status(String(e), true);
+  }
+}
+backend.listen('assistant', (ev) => {
+  if (ev.line.trim()) status(`Assistant, on <b>${esc(ev.name)}</b>: ${esc(ev.line.slice(0, 200))}`);
+});
+backend.listen('assistant_done', (ev) => {
+  working.delete(ev.habit.name);
+  if (ev.view && ev.view.parts && !busy) {
+    show(ev.view, true);
+    setBusy(false);
+  } else if (board) habits(board);
+  if (ev.habit.error) {
+    status(esc(ev.habit.error), true);
+    sound('blong');
+  } else {
+    status(`The habit <b>${esc(ev.habit.name)}</b> is worked out: ${esc(ev.habit.does || ev.habit.options || '')}${ev.habit.needs ? ` It needs: ${esc(ev.habit.needs)}` : ''}`);
+    sound('bling');
+  }
 });
 
 backend.listen('warnings', (list) => {
@@ -1258,6 +1409,18 @@ async function script(s) {
     else {
       $('br_name').value = s.branch;
       await newBranch();
+    }
+  }
+  if (s.outside) {
+    // --outside take|back|later|habit:NAME:SCOPE:WHAT WAS MEANT: a board changed outside
+    // before it was opened, answered without a hand.
+    await checkOutside();
+    if (outside) {
+      const [what, name, scope, said] = s.outside.split(':');
+      $('out_name').value = name || '';
+      $('out_scope').value = scope || 'board';
+      $('out_said').value = said || '';
+      await answerOutside(what);
     }
   }
   if (s.view) document.querySelector(`[data-mode="${s.view}"]`)?.click();

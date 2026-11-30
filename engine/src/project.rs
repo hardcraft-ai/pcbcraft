@@ -178,6 +178,37 @@ impl Project {
         Ok(point)
     }
 
+    /// Whether the board, or the project and rules files beside it, differ from what the last
+    /// commit holds: edited outside PCBCraft since, or never recorded.
+    pub fn changed_outside(&self) -> bool {
+        if !self.is_repo() {
+            return false;
+        }
+        let mut args = vec!["status".to_string(), "--porcelain".to_string(), "--".to_string(), self.board_file.to_string_lossy().to_string()];
+        args.extend(["kicad_pro", "kicad_dru"].iter().map(|e| self.board_file.with_extension(e).to_string_lossy().to_string()));
+        let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.git(&args).map(|s| !s.is_empty()).unwrap_or(false)
+    }
+
+    /// A file of the project as the last commit holds it. None: it was not there, or there is
+    /// no commit yet.
+    pub fn last_text(&self, file: &Path) -> Option<String> {
+        let prefix = self.git(&["rev-parse", "--show-prefix"]).ok()?;
+        let name = file.file_name()?.to_string_lossy().to_string();
+        String::from_utf8(self.git_raw(&["show", &format!("HEAD:{prefix}{name}")], None).ok()?).ok()
+    }
+
+    /// Record one more file of the project, as it is now.
+    pub fn commit_file(&self, file: &Path, subject: &str) -> Result<(), String> {
+        self.ensure_repo()?;
+        let f = file.to_string_lossy().to_string();
+        self.git(&["add", "--", &f])?;
+        if self.git(&["status", "--porcelain", "--", &f])?.is_empty() {
+            return Ok(());
+        }
+        self.git(&["commit", "-q", "-m", subject, "--", &f]).map(|_| ())
+    }
+
     /// Call before the board file is written over. What is in the file now, when no restore
     /// point holds it yet (a board never touched by PCBCraft, or edited by hand since), becomes a
     /// point first: nothing a person made is lost to a run that went wrong.

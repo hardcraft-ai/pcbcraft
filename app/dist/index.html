@@ -97,6 +97,27 @@ td button { padding: 0 6px; font-size: 11px; }
 #ask .row { justify-content: flex-end; }
 #ask .row > * { flex: 0 0 auto; min-width: 96px; }
 ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 12px; }
+#outside { position: fixed; inset: 0; z-index: 19; display: none; place-items: center; background: rgba(11,14,20,.72); }
+#outside > div { width: min(680px, 92vw); max-height: 88vh; overflow-y: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+#outside h3 { margin: 0 0 8px; font-size: 15px; }
+#outside ul { margin: 0 0 8px; padding: 8px 10px 8px 24px; max-height: 32vh; overflow-y: auto; background: #0d111a; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#outside ul li b { color: var(--brass); font-weight: 600; }
+#outside .row { justify-content: flex-end; flex-wrap: wrap; }
+#outside .row > * { flex: 0 0 auto; }
+#outside textarea { width: 100%; min-height: 54px; resize: vertical; font: inherit; color: var(--text); background: #0d111a; border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; box-sizing: border-box; }
+#out_habit { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+#out_habit label { display: block; margin-top: 6px; color: var(--dim); }
+#out_habit label input, #out_habit label select, #out_habit label textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; color: var(--text); }
+.habit { border-top: 1px solid var(--line); padding: 6px 0; font-size: 12px; }
+.habit:first-child { border-top: 0; }
+.habit .top { display: flex; align-items: center; gap: 6px; }
+.habit .top b { flex: 1 1 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.habit .top i { font-style: normal; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.habit .top button { flex: 0 0 auto; min-width: 0; padding: 1px 7px; }
+.habit .what { color: var(--dim); margin: 2px 0 0 22px; }
+.habit .what code { color: var(--text); }
+.habit .what .needs { color: var(--brass); }
+.habit.off b, .habit.off .what { opacity: .5; }
 </style>
 </head>
 <body>
@@ -225,11 +246,28 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="row"><input id="br_name" placeholder="name of a new branch" spellcheck="false" autocapitalize="off"><button id="br_new" style="flex:0 0 auto">Branch off</button></div>
     <div class="hint">A branch is another take on this board with a history of its own: another layout, another outline. “Branch off” starts one from the board as it stands here. Click another branch to open it: this one is kept as it is.</div>
   </div></section>
+  <section id="habitbox" style="display:none"><h2>Habits</h2><div>
+    <div id="habits"></div>
+    <div class="hint">A habit is the way you want something done, learned from a change you made by hand. Place, Route and Place names follow the ones that are ticked: untick one and run again to see the difference.</div>
+  </div></section>
   <section><h2>Restore points</h2><div class="points">
     <table><thead><tr><th>#</th><th>stage</th><th>open</th><th>err</th><th>mm</th><th>vias</th><th>s</th><th></th></tr></thead><tbody id="points"></tbody></table>
     <div class="hint">Every finished stage is a commit in the board’s git repository. “Back” brings a point’s board file back.</div>
   </div></section>
 </aside>
+<div id="outside"><div>
+  <h3 id="out_title">The board was changed outside PCBCraft</h3>
+  <ul id="out_lines"></ul>
+  <div class="hint" id="out_note"></div>
+  <label class="check" id="out_lock_row"><input id="out_lock" type="checkbox" checked><span>lock the parts that were moved, so that placing again leaves them where you put them</span></label>
+  <div id="out_habit" style="display:none">
+    <label>Name of the habit <input id="out_name" placeholder="a few words: what it is about" spellcheck="false"></label>
+    <label>It holds for <select id="out_scope"><option value="board">this board only</option><option value="project">every board of this project</option><option value="all">every project of the workspace</option></select></label>
+    <label>What you meant (in your own words, any language)<textarea id="out_said" placeholder="for example: a decoupling capacitor belongs right next to the pin it serves"></textarea></label>
+    <div class="hint" id="out_how"></div>
+  </div>
+  <div class="row"><button id="out_back" title="The board goes back to what PCBCraft made. What you changed is kept as a restore point and can be brought back.">Put the board back</button><button id="out_later" title="Nothing is decided now. The board on the screen stays as it is; the file keeps what you changed until PCBCraft writes it again.">Later</button><button id="out_take" title="The board as you left it is the board from now on, and a restore point.">Take the changes</button><button id="out_teach" class="go" title="The changes are taken, and what they show becomes a habit: the way such things are done from now on. A habit can be switched off and on.">Make a habit of it…</button></div>
+</div></div>
 <div id="ask"><div><p id="ask_text"></p><div class="row"><button id="ask_no">Cancel</button><button id="ask_yes" class="go">OK</button></div></div></div>
 <script type="module" src="./app.js"></script>
 </body>

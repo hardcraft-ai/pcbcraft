@@ -119,6 +119,35 @@ is refused while links are missing or copper is too near; pass `--accept` only a
 hearing that it is as it should be. `pcbcraft check` tells where a board stands: released, or a trial of which
 revision. Details: `docs/marks.md`.
 
+## When the person changed the board by hand
+
+People open the board in KiCad and put things right. Before any stage, and whenever the user says they edited the
+board, look:
+
+```sh
+pcbcraft changes widget                     # what is different from the last restore point, in the board's terms
+```
+
+Read the lines to the user and ask what is to become of the change; do not decide for them:
+
+- `--take` keeps it (`--lock` also locks the parts they moved, so that placing leaves them);
+- `--back` puts the board back as PCBCraft made it (their version stays as a restore point);
+- `--habit "NAME" --scope board|project|all -m "what they said they meant"` keeps it and makes a habit of it: the
+  way such things are to be done from now on. Ask for the name and the scope; write their own words after `-m`.
+
+A new habit does nothing until it is worked out, and working it out is your job when you are asked to:
+
+```sh
+pcbcraft habits widget --show "NAME"        # what was changed and said, every option a habit may set, how to answer
+pcbcraft habits widget --set "NAME" '{"options": {"route": "--via-cost 5"}, "does": "…", "why": "…", "needs": ""}'
+```
+
+Follow what `--show` prints. Two things matter most. Find what the person meant, not what they did: one moved
+capacitor is a wish about capacitors. And when no option makes PCBCraft do it, say so under `needs`, exactly, and
+set no options: a habit that pretends is worse than one that waits for the engine. Then tell the user what the
+habit does, and that `pcbcraft habits widget --off "NAME"` and `--on` let them compare a run with it and without.
+`place`, `route` and `silk --place` follow the habits that are on and say which. Details: `docs/habits.md`.
+
 ## How much effort: ask, do not assume
 
 Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its

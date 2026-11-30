@@ -14,7 +14,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 pcbcraft: automatic placement and routing for KiCad boards
 
-  pcbcraft home   [--remote URL|none] [--label WxH|none] [--json]
+  pcbcraft home   [--remote URL|none] [--label WxH|none] [--assistant COMMAND|none] [--json]
                                            the workspace: the one folder where PCBCraft keeps every
                                            project it works on, each a git repository of its own
                                            (PCBCraft in your home folder, or where PCBCRAFT_HOME says),
@@ -22,7 +22,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a new project is to be pushed, with {name} for the project:
                                            git@host:you/{name}.git. --label is the size in mm of
                                            the sticker your boards get after assembly: room for it
-                                           is kept on every board that is marked
+                                           is kept on every board that is marked. --assistant names
+                                           the command of your own AI assistant, which gets its task
+                                           as its last argument, or where the command says {task},
+                                           and may run pcbcraft: it works out the habits you make of
+                                           your changes by hand
   pcbcraft adopt  FOLDER|FILE [--name NAME] [--max-mb N] [--with-ignored] [--as-converted] [--dry-run] [--json]
                                            take a KiCad project, or a board drawn in Eagle (.brd), into
                                            the workspace: its files are
@@ -336,6 +340,27 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
                                            a made-up board for trying things out
 
+  pcbcraft changes BOARD [--json]          what was changed by hand (in KiCad) since the last restore point:
+                                           parts that stand elsewhere, nets with other copper, the rest
+  pcbcraft changes BOARD --take [--lock] [-m NOTE]
+                                           keep them: the board as it is becomes a restore point; --lock
+                                           locks the parts that were moved, so that placing leaves them
+  pcbcraft changes BOARD --back            put the board back as it was; what was made by hand is kept
+                                           as a restore point
+  pcbcraft changes BOARD --habit NAME [--scope board|project|all] [-m WHAT YOU MEANT] [--lock]
+                                           keep them and make a habit of them: the way such things are
+                                           to be done from now on, on this board, on every board of the
+                                           project, or in every project of the workspace
+  pcbcraft habits BOARD [--json]           the habits that hold for the board, with what each does
+  pcbcraft habits BOARD --off NAME | --on NAME | --drop NAME
+                                           switch one off or on, to compare a run with it and without,
+                                           or drop it for good
+  pcbcraft habits BOARD --show NAME        what was changed and said, and how to work the habit out
+  pcbcraft habits BOARD --set NAME ANSWER  say what the habit does: options of place, route and silk,
+                                           as JSON or a file that holds it (--show says how)
+  pcbcraft habits BOARD --work NAME        hand it to your assistant (pcbcraft home --assistant COMMAND)
+                                           place, route and silk follow the habits that are on;
+                                           --no-habits runs one of them without
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
   pcbcraft restore BOARD N                 bring back restore point N
@@ -457,6 +482,8 @@ fn main() -> ExitCode {
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
+        "changes" => changes_cmd(&argv[1..]),
+        "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(true)
@@ -605,6 +632,21 @@ fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// What the habits that are on ask of a stage, said aloud, less what the command line says
+/// itself: the word given now is the last one.
+fn habit_options(a: &Args, stage: &str) -> Vec<(String, Option<String>)> {
+    if a.has("no-habits") {
+        return Vec::new();
+    }
+    let Ok(path) = a.board() else { return Vec::new() };
+    let asked = pcbcraft::habits::asked(&path, stage);
+    for (name, opts) in &asked {
+        let text: Vec<String> = opts.iter().map(|(k, v)| format!("--{k}{}", v.as_ref().map(|v| format!(" {v}")).unwrap_or_default())).collect();
+        println!("habit      '{name}': {}", text.join(" "));
+    }
+    asked.into_iter().flat_map(|x| x.1).filter(|(k, _)| !a.has(k)).collect()
+}
+
 fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     let mut p = RouteParams::default();
     if let Some(v) = a.num("grid")? {
@@ -649,7 +691,8 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     apply_rules(&mut b, a)?;
-    let p = route_params(&b, a)?;
+    let mut p = route_params(&b, a)?;
+    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
     let t0 = std::time::Instant::now();
     let (nets, router) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
     println!("route      {} net(s) with something open routed again, the rest kept, {:.1} s", nets.len(), t0.elapsed().as_secs_f64());
@@ -670,13 +713,14 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits"])?;
     if a.has("rest") {
         return route_rest(&a);
     }
     let (mut b, doc) = kicad::load(&a.board()?)?;
     apply_rules(&mut b, &a)?;
-    let p = route_params(&b, &a)?;
+    let mut p = route_params(&b, &a)?;
+    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
     b.tracks.clear();
@@ -1168,7 +1212,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn silk_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["place", "no-vias", "no-table"])?;
+    let a = Args::parse(argv, &["place", "no-vias", "no-table", "no-habits"])?;
     let few = |v: &[String]| {
         let mut s = v.iter().take(12).cloned().collect::<Vec<_>>().join(" ");
         if v.len() > 12 {
@@ -1180,7 +1224,7 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, mut doc) = kicad::load(&path)?;
     let min = a.num("min-height")?.unwrap_or(pcbcraft::silk::MIN_HEIGHT);
     if a.has("place") {
-        let p = pcbcraft::silk::SilkParams {
+        let mut p = pcbcraft::silk::SilkParams {
             min_height: min,
             height: a.num("height")?.unwrap_or(1.0).max(min),
             over_vias: !a.has("no-vias"),
@@ -1188,6 +1232,7 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
             leader: a.num("leader")?.unwrap_or(5.0),
             matrix: !a.has("no-table"),
         };
+        pcbcraft::habits::apply_silk(&mut p, &habit_options(&a, "silk"))?;
         let plan = pcbcraft::silk::plan(&b, &p);
         pcbcraft::silk::apply(&b, &mut doc, &plan)?;
         println!(
@@ -1344,7 +1389,7 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits"])?;
     let source = a.board()?;
     let mut turned = None;
     let (mut b, doc) = match a.get("sides") {
@@ -1369,7 +1414,8 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(n) = turned {
         println!("sides      {n} parts brought from the back to the front");
     }
-    let p = place_params(&b, &a)?;
+    let mut p = place_params(&b, &a)?;
+    pcbcraft::habits::apply_place(&mut p, &habit_options(&a, "place"))?;
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
     b.tracks.clear();
@@ -1679,6 +1725,125 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// What was changed by hand since the last restore point, and what is to become of it.
+fn changes_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::{changes, habits};
+    let a = Args::parse(argv, &["json", "take", "back", "lock"])?;
+    let path = a.board()?;
+    let found = changes::since_last_point(&path)?;
+    let busy = changes::open_in_kicad(&path);
+    if a.has("json") {
+        let mut j = found.as_ref().map(|c| c.to_json()).unwrap_or_else(|| changes::Changes::default().to_json());
+        j.set("changed", found.is_some().into());
+        j.set("open_in_kicad", busy.into());
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    let Some(c) = found else {
+        println!("changes    none: the board is as its last restore point has it");
+        return Ok(true);
+    };
+    if c.is_empty() {
+        println!("changes    the files were saved by another program, and nothing in them is different");
+    } else {
+        println!("changes    by hand since the last restore point: {}", c.headline());
+        for l in c.lines() {
+            println!("  {l}");
+        }
+    }
+    if busy {
+        println!("  note       KiCad has the board open: what it has not saved yet is not seen here");
+    }
+    let wants = a.has("take") || a.has("back") || a.has("habit");
+    if !wants {
+        if !c.is_empty() {
+            println!("next       --take keeps them (--lock holds the moved parts in place), --back puts the board back,");
+            println!("           --habit NAME [--scope board|project|all] [-m WHAT YOU MEANT] keeps them and makes a habit of them");
+        }
+        return Ok(true);
+    }
+    workspace::guard(&path)?;
+    if busy {
+        return Err("KiCad has the board open: close it there first, so that the two do not write over each other".into());
+    }
+    if a.has("back") {
+        let pt = changes::put_back(&path, &c)?;
+        println!("back       the board is as it was (#{}); what was made by hand is kept as the restore point before it", pt.id);
+        return Ok(true);
+    }
+    let scope = match a.get("scope") {
+        None => habits::Scope::Board,
+        Some(s) => habits::Scope::parse(s).ok_or("--scope: board, project or all")?,
+    };
+    // The habit first: a name that is taken is found out before anything is recorded.
+    let habit = match a.get("habit") {
+        Some(_) if c.is_empty() => return Err("nothing was changed that a habit could be made of".into()),
+        Some(name) => Some(habits::add(&path, name, scope, a.get("m").unwrap_or(""), c.to_json())?),
+        None => None,
+    };
+    let pt = changes::take(&path, &c, a.has("lock"), if habit.is_some() { "" } else { a.get("m").unwrap_or("") })?;
+    println!("taken      the board as it was made by hand is restore point #{}{}", pt.id, if a.has("lock") && !c.moved().is_empty() { format!("; locked: {}", c.moved().join(" ")) } else { String::new() });
+    if let Some(h) = habit {
+        println!("habit      '{}' for {}: not worked out yet, so it does nothing", h.name, h.scope.words());
+        println!("next       pcbcraft habits {} --show '{}' says what to do; --work '{}' hands it to your assistant", a.pos[0], h.name, h.name);
+    }
+    Ok(true)
+}
+
+/// The habits that hold for a board: listed, switched, worked out.
+fn habits_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::habits;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    if let Some(name) = a.get("show") {
+        print!("{}", habits::brief(&path, name)?);
+        return Ok(true);
+    }
+    let said = |h: &habits::Habit, what: &str| println!("habit      '{}' {what}", h.name);
+    if let Some(name) = a.get("on") {
+        said(&habits::switch(&path, name, true)?, "is on");
+    }
+    if let Some(name) = a.get("off") {
+        said(&habits::switch(&path, name, false)?, "is off");
+    }
+    if let Some(name) = a.get("drop") {
+        said(&habits::drop(&path, name)?, "is dropped");
+    }
+    if let Some(name) = a.get("set") {
+        let file = a.pos.get(1).ok_or("--set NAME ANSWER: the answer is missing, as JSON or as a file that holds it")?;
+        // The answer itself, or a file that holds it.
+        let text = if file.trim_start().starts_with('{') { file.clone() } else { std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))? };
+        let j = Json::parse(&text).map_err(|e| format!("the answer: {e}"))?;
+        let h = habits::set(&path, name, &j)?;
+        said(&h, "is worked out");
+    }
+    if let Some(name) = a.get("work") {
+        println!("assistant  working out '{name}' …");
+        let h = habits::work(&path, name, &mut |l| println!("  {l}"))?;
+        said(&h, "is worked out");
+    }
+    let all = habits::for_board(&path);
+    if a.has("json") {
+        println!("{}", Json::Arr(all.iter().map(|h| h.to_json()).collect()).pretty());
+        return Ok(true);
+    }
+    if all.is_empty() {
+        println!("habits     none: one is made of a change by hand (pcbcraft changes BOARD --habit NAME)");
+        return Ok(true);
+    }
+    println!("habits     {}, {} on", all.len(), all.iter().filter(|h| h.on).count());
+    for h in &all {
+        println!("  {:<3} {:<24} {:<8} {}", if h.on { "on" } else { "off" }, format!("'{}'", h.name), h.scope.name(), if h.open() { "not worked out yet: it does nothing".to_string() } else if h.does.is_empty() { h.options_text() } else { h.does.clone() });
+        if !h.open() && !h.does.is_empty() && !h.options_text().is_empty() {
+            println!("      {}", h.options_text());
+        }
+        if !h.needs.is_empty() {
+            println!("      needs: {}", h.needs);
+        }
+    }
+    Ok(true)
+}
+
 fn points_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let pts = Project::of(&a.board()?).points();
@@ -1730,6 +1895,10 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
         };
         workspace::Settings { label, ..workspace::Settings::load() }.save()?;
     }
+    if let Some(c) = a.get("assistant") {
+        let assistant = Some(c.trim()).filter(|c| !matches!(*c, "none" | "")).map(|c| c.to_string());
+        workspace::Settings { assistant, ..workspace::Settings::load() }.save()?;
+    }
     let root = workspace::root();
     let settings = workspace::Settings::load();
     let projects = workspace::projects();
@@ -1738,6 +1907,7 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
             ("root", root.to_string_lossy().to_string().into()),
             ("remote", settings.remote.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("label", settings.label.as_deref().map(Json::from).unwrap_or(Json::Null)),
+            ("assistant", settings.assistant.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("projects", Json::Arr(projects.iter().map(|p| p.to_json()).collect())),
         ]);
         println!("{}", j.pretty());
@@ -1753,6 +1923,9 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if let Some(l) = &settings.label {
         println!("sticker    room for one of {l} mm is kept on every board that is marked");
+    }
+    if let Some(c) = &settings.assistant {
+        println!("assistant  {c}  (works habits out: pcbcraft habits BOARD --work NAME)");
     }
     println!("projects   {}", projects.len());
     for p in &projects {

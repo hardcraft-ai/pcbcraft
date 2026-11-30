@@ -93,6 +93,10 @@ one name wears one colour on nets and parts alike, so a part standing away from 
 the switching ones, is seen at a glance. The classes stand as chips beside the buttons; pointing at one shows that
 class alone.
 
+A board you change by hand in KiCad is noticed when you come back: the app says what is different and asks whether
+to take it, put the board back, or make a habit of it, a named way of doing things that later runs follow and that
+can be switched off and on. See [docs/habits.md](docs/habits.md).
+
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
 placement (parts only, to pick, drag and lock), then what is still unrouted, then every copper layer on its own.
