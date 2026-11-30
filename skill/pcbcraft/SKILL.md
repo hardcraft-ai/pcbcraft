@@ -110,6 +110,9 @@ leaving the sticker out (`--label none`). Do not move parts to make room without
 KiCad stays where they put it; `--again` is only for when they ask for new spots. The name comes from the title
 block or the project; a long one gets a remark, and a shorter one is the user's to choose (`--name`).
 
+`pcbcraft proof board.kicad_pcb` writes the board at its true size as a PDF (A4, or `--paper a3`) for checking
+footprints against real parts before ordering; tell the user to print at 100 % and to measure the ruler on the page.
+
 `pcbcraft fab` is for trial runs and says so on the boards (`r4-x`). `pcbcraft release board.kicad_pcb` gives the
 next revision for good: it cannot be taken back, so **never release without being asked to in so many words**. It
 is refused while links are missing or copper is too near; pass `--accept` only after showing the user the list and

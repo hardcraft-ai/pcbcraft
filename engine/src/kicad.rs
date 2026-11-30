@@ -406,7 +406,9 @@ fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkTe
     let mut hang = Pt::default();
     if let Some(j) = node.child("effects").and_then(|e| e.child("justify")) {
         let has = |word: &str| (1..j.items().len()).any(|i| j.text(i) == Some(word));
-        let (hx, hy) = (text.chars().count().max(1) as f64 * width * 0.43, height / 2.0);
+        // A text of several lines hangs by its longest line.
+        let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0).max(1);
+        let (hx, hy) = (longest as f64 * width * 0.43, height / 2.0);
         let flip = if has("mirror") { -1.0 } else { 1.0 };
         hang.x = flip * if has("left") { hx } else if has("right") { -hx } else { 0.0 };
         hang.y = if has("top") { hy } else if has("bottom") { -hy } else { 0.0 };

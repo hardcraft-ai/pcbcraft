@@ -785,6 +785,44 @@ fn release_board(note: String, accept: bool, state: State<App>) -> Result<String
     })
 }
 
+/// Open a file with the program the system has for it.
+fn open_file(path: &std::path::Path) -> Result<(), String> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg("start").arg("");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The board as it is here on paper at its true size: a PDF in the fab folder, opened in the
+/// viewer of the system to be printed from there.
+#[tauri::command]
+fn make_proof(paper: String, state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        let paper = pcbcraft::proof::Paper::parse(&paper).ok_or("paper: a4 or a3")?;
+        let project = Project::of(&s.path);
+        let (mut rev, _) = pcbcraft::release::standing(&s.board, &s.path);
+        if s.dirty && project.has_rev(&s.board.rev) {
+            rev = project.working_rev(&s.board.rev);
+        }
+        let name = pcbcraft::marks::name_of(&s.board, &s.path);
+        let (file, made) = pcbcraft::release::write_proof(&s.board, &name, &rev, paper, &workspace::fab_dir(&s.path))?;
+        open_file(&file)?;
+        Ok(Json::obj(vec![
+            ("file", file.to_string_lossy().to_string().into()),
+            ("pages", made.pages.into()),
+            ("panels", made.panels.len().into()),
+            ("paper", paper.name().to_uppercase().into()),
+        ])
+        .write())
+    })
+}
+
 #[tauri::command]
 fn board_view(state: State<App>) -> Result<String, String> {
     with(&state, |s| Ok(view(s).write()))
@@ -1264,18 +1302,42 @@ fn open_in_kicad(state: State<App>) -> Result<(), String> {
         if s.dirty {
             return Err("KiCad opens the file, and the board here has changes that are not in it yet: save first".into());
         }
-        let mut cmd = if cfg!(target_os = "macos") {
+        // The board editor itself, not the project window in front of it; where that is not
+        // found, whatever the system opens a board file with.
+        let mut tries: Vec<std::process::Command> = Vec::new();
+        if cfg!(target_os = "macos") {
+            for app in ["/Applications/KiCad/PCB Editor.app", "/Applications/PCB Editor.app"] {
+                if std::path::Path::new(app).exists() {
+                    let mut c = std::process::Command::new("open");
+                    c.arg("-a").arg(app);
+                    tries.push(c);
+                }
+            }
             let mut c = std::process::Command::new("open");
             c.arg("-a").arg("KiCad");
-            c
+            tries.push(c);
         } else if cfg!(target_os = "windows") {
+            for v in ["9.0", "10.0", "8.0"] {
+                let exe = format!("C:\\Program Files\\KiCad\\{v}\\bin\\pcbnew.exe");
+                if std::path::Path::new(&exe).exists() {
+                    tries.push(std::process::Command::new(exe));
+                }
+            }
             let mut c = std::process::Command::new("cmd");
             c.arg("/C").arg("start").arg("");
-            c
+            tries.push(c);
         } else {
-            std::process::Command::new("xdg-open")
-        };
-        cmd.arg(&s.path).spawn().map(|_| ()).map_err(|e| e.to_string())
+            tries.push(std::process::Command::new("pcbnew"));
+            tries.push(std::process::Command::new("xdg-open"));
+        }
+        let mut last = String::from("no program to open the board with");
+        for mut cmd in tries {
+            match cmd.arg(&s.path).spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(last)
     })
 }
 
@@ -1298,6 +1360,7 @@ pub fn run() {
             open_board,
             board_from_schematic,
             make_fab,
+            make_proof,
             mark_board,
             release_board,
             set_layers,

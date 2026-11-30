@@ -257,6 +257,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            change to the board makes it a trial of the revision
                                            after: r4-x, in print too
   pcbcraft code   TEXT [--kind qr|dm]      a code for any text, shown in the terminal
+  pcbcraft proof  BOARD [--paper a4|a3] [-o FILE.pdf]
+                                           the board on paper at its true size, as a PDF: where the
+                                           parts stand, what is printed on each face, and every copper
+                                           layer, side by side on as many pages as it takes (default:
+                                           A4, into the fab folder). For laying real parts on, and
+                                           holding against a box. Print at 100 %; every page has a
+                                           ruler to check that the printer did
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -375,6 +382,7 @@ fn main() -> ExitCode {
         "enclosure" => enclosure_cmd(&argv[1..]),
         "fill" => fill_cmd(&argv[1..]),
         "code" => code_cmd(&argv[1..]),
+        "proof" => proof_cmd(&argv[1..]),
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -2030,6 +2038,32 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
         );
     }
     println!("edge: how far the part's body hangs over the board's edge (+) or stays inside it (-), for parts within {:.0} mm of it", enc::NEAR);
+    Ok(true)
+}
+
+fn proof_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let paper = a.get("paper").unwrap_or("a4");
+    let paper = pcbcraft::proof::Paper::parse(paper).ok_or_else(|| format!("--paper {paper}: say a4 or a3"))?;
+    let (name, rev) = (pcbcraft::marks::name_of(&b, &path), pcbcraft::release::standing(&b, &path).0);
+    let (file, made) = match a.get("o") {
+        // A file named outright: written there and nowhere else.
+        Some(o) => {
+            let made = pcbcraft::proof::proof(&b, paper, &format!("{name} {rev}"), &pcbcraft::release::today(), &drc::check(&b).airwires)?;
+            std::fs::write(o, &made.pdf).map_err(|e| format!("{o}: {e}"))?;
+            (PathBuf::from(o), made)
+        }
+        None => {
+            workspace::guard(&path)?;
+            pcbcraft::release::write_proof(&b, &name, &rev, paper, &workspace::fab_dir(&path))?
+        }
+    };
+    println!("proof      {name} {rev} at 1:1: {} panels on {} page(s) of {}, {}", made.panels.len(), made.pages, paper.name().to_uppercase(), if made.landscape { "lying" } else { "standing" });
+    println!("  panels     {}", made.panels.join("; "));
+    println!("  print      at 100 %, not fitted to the page, and measure the ruler at the top");
+    println!("wrote {}", file.display());
     Ok(true)
 }
 

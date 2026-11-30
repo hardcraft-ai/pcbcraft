@@ -306,6 +306,13 @@ placement list in the form JLCPCB takes them, into the `fab` folder at the top o
 committed: it is made again from the board whenever it is wanted. These are files for a trial run, and the boards
 made from them say so: `myboard r4-x`.
 
+`pcbcraft proof` puts the board on paper before any of that is ordered: a PDF for A4 or A3 (`--paper`) with the
+board at its true size in panels side by side, as in the flat view of the app: where the parts stand, by name; what
+is printed on each face, pads, holes and silkscreen, the back as seen from the back; and every copper layer on its
+own. Lay the real parts on it, hold it against the box. Print at 100 %, not fitted to the page: every page carries a
+ruler of 100 mm, and a second one upright, to measure that the printer did. A release keeps such a proof with its
+other files.
+
 `pcbcraft release` is the same for good: the board gets its next revision (`r4`), printed on it, the files are
 written into `releases/r4/` from exactly that board, and everything is committed under the git tag `r4`. Order a
 run that matters from a release, so that every board of it can be traced to one state of the project.
