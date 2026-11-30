@@ -121,6 +121,53 @@ Who does the working out is up to you:
 Without an assistant set, habits still work: they are made, kept and switched, and worked out whenever somebody
 does it.
 
+### A finishing pass: spots like the one you put right
+
+Much of what a person corrects by hand is a matter of taste at one spot: a track that comes into a pad square
+instead of at a slant, a via that stands back from its pad with a short straight track between, a track that keeps
+further from its neighbours where there is room. No option of the router says that, and writing it down as a rule
+is hard and seldom right. Showing it was easy, so the example is the rule.
+
+A habit worked out with `"finish": true` is followed as a finishing pass after routing:
+
+1. **The example.** The restore point the habit was made from holds the board as you left it, and the one before
+   it the board as PCBCraft made it. Where their copper differs are the spots you changed. A spot that touches a
+   pad of its net is about that pad; otherwise it is about a stretch of track.
+2. **Spots that look like it.** Every pad with track on it, or a point every millimetre along every track, is
+   pictured the way the example is: a small square of cells a tenth of a millimetre each, around the spot and turned
+   to face the way it faces (outward from its part for a pad, along the track for a track). A cell says what lies
+   there on the spot's layer: copper of the spot's own net, copper of another net, a via. A spot is a candidate when
+   its surroundings look much like the example's, and where your change is, it looks more like the example before
+   than after. No rule about angles or distances is written anywhere: the pictures are compared.
+
+   ```sh
+   pcbcraft habits lamp --alike "square into pads"     # the example's spots, and the spots like them, likest first
+   ```
+
+3. **Put right one by one.** Your assistant (the one named with `--assistant`) looks at each candidate, beside the
+   example before and after, judges whether it is really the same kind of spot, and if so puts it right the way the
+   example shows, with small edits of copper:
+
+   ```sh
+   pcbcraft copper lamp --at 133.1,96.4 --radius 1.5          # the tracks (t12), vias (v3) and pads there
+   pcbcraft render lamp --at 133.1,96.4 --radius 1.5 --layer F.Cu --net /GND -o spot.png
+   pcbcraft copper lamp --drop t133,t140 --move v18:132.0,96.38 --track 'F.Cu:0.2:/GND:133.096,96.38;132.0,96.38' -m "C3.1"
+   ```
+
+   An edit that loses a connection or brings a fault that was not there is refused, and the board stays as it was.
+   Every edit that is accepted is a restore point of its own, so each one can be taken back.
+
+`pcbcraft habits BOARD --finish NAME` starts the pass from the command line, and *Finish* beside the habit in the
+app does the same (save the board first: the pass works on the file). `--finish-brief NAME` prints what the
+assistant is told.
+
+On a board of 87 × 49 mm with 2300 mm of track, the search takes half a second; a pass over six candidates took
+the assistant two and a half minutes, put three right and left three with its reasons (no room for the via, a track
+that only looked alike).
+
+What is kept of every pass (your example, the spots found, which were put right and which left) is what would one
+day teach a model of its own: many people's hand corrections, each with what they said about it.
+
 ## Not there yet
 
 - A habit sets options of `place`, `route` and `silk`. Net classes (a width or clearance for certain nets, classes
@@ -129,3 +176,8 @@ does it.
   draws those nets again. Until tracks can be held like locked parts, take a net up and route the rest
   (`route --rest`) instead of routing anew.
 - The comparison is with the last restore point. A change made before the board ever had one is not seen.
+- A finishing pass looks at one layer at a time, and at copper only: pours, the silkscreen and parts are not in
+  its pictures. Its candidates are found on the board as it is; run it after routing, since routing anew draws the
+  spots the router's way again.
+- The assistant needs to be allowed to read the pictures it draws to look at them (with Claude Code:
+  `--allowedTools 'Bash(pcbcraft:*)' Read`); without that it judges from the numbers alone.

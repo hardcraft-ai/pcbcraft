@@ -148,6 +148,13 @@ set no options: a habit that pretends is worse than one that waits for the engin
 habit does, and that `pcbcraft habits widget --off "NAME"` and `--on` let them compare a run with it and without.
 `place`, `route` and `silk --place` follow the habits that are on and say which. Details: `docs/habits.md`.
 
+When the change was one of copper at a spot (how a track comes into a pad, where a via stands, how far a track
+keeps from its neighbours) and no option serves, the habit can be a finishing pass: `"finish": true` in `--set`.
+Then, after routing, `pcbcraft habits widget --finish-brief "NAME"` prints the example, the spots that look like it
+and how to put each right with `pcbcraft copper` (refused when a connection is lost or a fault is new). Look at each
+spot (`pcbcraft render widget --at X,Y --radius R --layer L --net NET -o spot.png`) beside the example's pictures,
+leave the ones that only look alike, and tell the user which you put right and which you left and why.
+
 ## How much effort: ask, do not assume
 
 Before the first routing of a board, run `pcbcraft probe board.kicad_pcb` (a few seconds) and show the user its

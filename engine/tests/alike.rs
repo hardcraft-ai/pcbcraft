@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The spot a person changed by hand is found from the restore points, spots like it are found
+//! by their pictures, and copper is put right piece by piece only where nothing breaks.
+
+#![cfg(unix)]
+
+use pcbcraft::alike;
+use pcbcraft::copper::{self, Edit};
+use pcbcraft::geom::Pt;
+use pcbcraft::habits::{self, Scope};
+use pcbcraft::json::Json;
+use pcbcraft::project::Project;
+use pcbcraft::route::{self, RouteParams};
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::{changes, kicad};
+
+#[test]
+fn spots_like_the_one_put_right_are_found() {
+    let home = std::env::temp_dir().join(format!("pcbcraft-alike-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::env::set_var("PCBCRAFT_HOME", &home);
+    for (k, v) in [("GIT_AUTHOR_NAME", "test"), ("GIT_AUTHOR_EMAIL", "test@example.org"), ("GIT_COMMITTER_NAME", "test"), ("GIT_COMMITTER_EMAIL", "test@example.org")] {
+        std::env::set_var(k, v);
+    }
+    let dir = home.join("lamp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("lamp.kicad_pcb");
+    let (mut b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 14, seed: 7, layers: 2, placed: true })).unwrap();
+    route::route(&mut b, &RouteParams { max_iter: 12, optimize_passes: 0, ..RouteParams::default() }, &mut |_, _| true);
+    std::fs::write(dir.join("lamp.kicad_pro"), "{}\n").unwrap();
+    kicad::save(&b, &doc, &file, &kicad::SaveOptions::default()).unwrap();
+    Project::of(&file).save_point("route", "", Json::Null, Json::obj(vec![])).unwrap();
+
+    // By hand: a track that ends on a pad gets a bend in the middle, half a millimetre aside.
+    let (mut b, doc) = kicad::load(&file).unwrap();
+    let pads = b.abs_pads();
+    let i = b.tracks.iter().position(|t| t.a.dist(t.b) > 2.0 && pads.iter().any(|p| p.net == t.net && (p.shape.sdf(t.a) <= 0.0 || p.shape.sdf(t.b) <= 0.0))).expect("a track ending on a pad");
+    let t = b.tracks[i].clone();
+    let d = t.b - t.a;
+    let mid = t.a + d * 0.5 + Pt::new(-d.y, d.x) * (0.5 / d.len());
+    b.tracks[i].b = mid;
+    b.tracks.push(pcbcraft::board::Track { a: mid, b: t.b, ..t.clone() });
+    kicad::save(&b, &doc, &file, &kicad::SaveOptions::default()).unwrap();
+    let c = changes::since_last_point(&file).unwrap().expect("the change is seen");
+    habits::add(&file, "bend", Scope::Board, "a bend", c.to_json()).unwrap();
+    let pt = changes::take(&file, &c, false, "").unwrap();
+
+    // The example is found from the habit's own record, and by the point it names.
+    let h = habits::for_board(&file).into_iter().find(|h| h.name == "bend").unwrap();
+    let ex = habits::example_of(&file, &h).unwrap();
+    assert_eq!(ex.points.1, pt.id);
+    assert!(!ex.spots.is_empty(), "the changed copper makes a spot");
+    assert!(alike::change_seen(&ex, 0) > 0.0, "the pictures see the change");
+    assert_eq!(alike::example(&file, pt.id, &[]).unwrap().points, ex.points);
+
+    // The board as it is now has the change: its own spot is no longer one to put right, while
+    // on the board before it is found, its picture the same as the example's.
+    let (now, _) = kicad::load(&file).unwrap();
+    let same = |f: &alike::Found| f.spot.at.dist(ex.spots[0].at) < 0.05 && f.spot.net == now.net_id(ex.before.net_name(ex.spots[0].net)).unwrap();
+    assert!(!alike::find(&now, &ex, 0.5, 50).iter().any(same), "the spot put right is not found again");
+    let before = alike::find(&ex.before, &ex, 0.5, 50);
+    assert!(before.iter().any(|f| same(f) && f.context > 0.99 && f.before > 0.99), "{:?}", before.iter().map(|f| (f.spot.at, f.context)).collect::<Vec<_>>());
+
+    // Copper by hand: a track split in two where it runs is no change to the connections; taking
+    // it up loses one, and is refused.
+    let j = now.tracks.iter().position(|t| t.a.dist(t.b) > 1.0).unwrap();
+    let t = now.tracks[j].clone();
+    let split = Edit { drop_tracks: vec![j], tracks: vec![(t.layer, t.width, t.net, vec![t.a, (t.a + t.b) * 0.5, t.b])], ..Edit::default() };
+    let after = split.apply(&now).unwrap();
+    assert_eq!(after.tracks.len(), now.tracks.len() + 1);
+    copper::judge(&now, &after).unwrap();
+    let gone = Edit { drop_tracks: vec![j], ..Edit::default() }.apply(&now).unwrap();
+    assert!(copper::judge(&now, &gone).unwrap_err().contains("connection is lost"));
+    assert!(Edit { drop_vias: vec![now.vias.len()], ..Edit::default() }.apply(&now).is_err(), "a via that is not there");
+    assert!(copper::list(&now, t.a, 0.5).iter().any(|l| l.starts_with(&format!("t{j} "))));
+
+    // A picture to look at is a PNG of the size asked for.
+    let png = alike::png(&now, t.a, 1.0, t.layer, t.net, 50.0);
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 100);
+    let _ = std::fs::remove_dir_all(&home);
+}

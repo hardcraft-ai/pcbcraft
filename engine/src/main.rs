@@ -146,6 +146,19 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft info   BOARD                    what is on the board
   pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
+  pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
+                                           a close look at one place: the copper of layer L (default the
+                                           front) within R mm (default 2), the net picked out, as a PNG;
+                                           --point draws the board as restore point N holds it
+  pcbcraft copper BOARD --at X,Y [--radius R] [--point N]
+                                           the tracks (t12), vias (v3) and pads within R mm (default 1.5),
+                                           numbered for the edit below
+  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:WIDTH:NET:X,Y;X,Y…]… [--via NET:X,Y]…
+                [--move v3:X,Y]… [-m NOTE]
+                                           put copper right a few pieces at a time: take tracks and vias
+                                           up, lay a track through points, set or move a via. Refused, and
+                                           nothing written, when a connection is lost or a fault is new;
+                                           otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
   pcbcraft lock   BOARD [PART]... [--class NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [-o OUT]
@@ -359,6 +372,16 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft habits BOARD --set NAME ANSWER  say what the habit does: options of place, route and silk,
                                            as JSON or a file that holds it (--show says how)
   pcbcraft habits BOARD --work NAME        hand it to your assistant (pcbcraft home --assistant COMMAND)
+  pcbcraft habits BOARD --alike NAME [--least L] [--most N] [--json]
+                                           the spots of the board that look like the one the person put
+                                           right when the habit was made, by their pictures and not by a
+                                           rule: much like it before (at least L, default 0.6), less like
+                                           it after; the likest N (default 20) first
+  pcbcraft habits BOARD --finish NAME [--most N]
+                                           a finishing pass: your assistant puts those spots right one
+                                           by one, the way the example shows (--finish-brief NAME prints
+                                           what it is told); for a habit worked out with \"finish\": true
+  pcbcraft habits BOARD --point NAME N     the habit's example is the change kept in restore point N
                                            place, route and silk follow the habits that are on;
                                            --no-habits runs one of them without
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
@@ -446,6 +469,7 @@ fn main() -> ExitCode {
         "info" => info(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
         "render" => render(&argv[1..]),
+        "copper" => copper_cmd(&argv[1..]),
         "scene" => scene_cmd(&argv[1..]),
         "synth" => synth_cmd(&argv[1..]),
         "home" => home_cmd(&argv[1..]),
@@ -604,10 +628,41 @@ fn write_svg(b: &Board, path: &Path) -> Result<(), String> {
     std::fs::write(path, svg::render(b, &rep.airwires)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The board, or the board as restore point --point holds it.
+fn board_at_point(a: &Args) -> Result<pcbcraft::board::Board, String> {
+    let path = a.board()?;
+    match a.get("point") {
+        None => Ok(kicad::load(&path)?.0),
+        Some(n) => {
+            let id: usize = n.parse().map_err(|_| format!("--point: '{n}' is not a number"))?;
+            Ok(kicad::from_texts(&Project::of(&path).point_text(id)?, None, None)?.0)
+        }
+    }
+}
+
 fn render(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
-    let (b, _) = kicad::load(&a.board()?)?;
+    let b = board_at_point(&a)?;
     let out = a.get("o").ok_or("-o FILE.svg missing")?;
+    if let Some(at) = a.get("at") {
+        let at = pcbcraft::copper::parse_pt(at)?;
+        let layer = match a.get("layer") {
+            None => 0,
+            Some(l) => b.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer {l}: {}", b.layers.join(" ")))?,
+        };
+        let net = match a.get("net") {
+            None => pcbcraft::board::NO_NET,
+            Some(n) => b.net_id(n).ok_or_else(|| format!("no net named '{n}'"))?,
+        };
+        let radius = a.num("radius")?.unwrap_or(2.0).clamp(0.2, 50.0);
+        let px = (600.0 / (2.0 * radius)).clamp(20.0, 200.0);
+        if let Some(dir) = Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(out, pcbcraft::alike::png(&b, at, radius, layer, net, px)).map_err(|e| format!("{out}: {e}"))?;
+        println!("wrote {out}: {:.1} mm around ({:.2}, {:.2}) on {}, {:.0} pixels per mm", 2.0 * radius, at.x, at.y, b.layers.get(layer).map(|s| s.as_str()).unwrap_or("?"), px);
+        return Ok(true);
+    }
     write_svg(&b, Path::new(out))?;
     println!("wrote {out}");
     Ok(true)
@@ -1803,8 +1858,80 @@ fn changes_cmd(argv: &[String]) -> Result<bool, String> {
     let pt = changes::take(&path, &c, a.has("lock"), if habit.is_some() { "" } else { a.get("m").unwrap_or("") })?;
     println!("taken      the board as it was made by hand is restore point #{}{}", pt.id, if a.has("lock") && !c.moved().is_empty() { format!("; locked: {}", c.moved().join(" ")) } else { String::new() });
     if let Some(h) = habit {
+        habits::set_point(&path, &h.name, pt.id)?;
         println!("habit      '{}' for {}: not worked out yet, so it does nothing", h.name, h.scope.words());
         println!("next       pcbcraft habits {} --show '{}' says what to do; --work '{}' hands it to your assistant", a.pos[0], h.name, h.name);
+    }
+    Ok(true)
+}
+
+/// Copper near a place listed, or put right a few pieces at a time.
+fn copper_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::copper::{self, Edit};
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    if let Some(at) = a.get("at") {
+        let b = board_at_point(&a)?;
+        let at = copper::parse_pt(at)?;
+        let r = a.num("radius")?.unwrap_or(1.5);
+        let lines = copper::list(&b, at, r);
+        println!("copper     within {r} mm of ({:.3}, {:.3}): {}", at.x, at.y, if lines.is_empty() { "nothing" } else { "" });
+        for l in lines {
+            println!("  {l}");
+        }
+        return Ok(true);
+    }
+    let (board, doc) = kicad::load(&path)?;
+    let mut e = Edit::default();
+    for d in a.all("drop") {
+        copper::parse_ids(&d, &mut e)?;
+    }
+    let layer = |l: &str| board.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer {l}: {}", board.layers.join(" ")));
+    let net = |n: &str| board.net_id(n).ok_or_else(|| format!("no net named '{n}'"));
+    for t in a.all("track") {
+        let f: Vec<&str> = t.splitn(4, ':').collect();
+        if f.len() < 4 {
+            return Err(format!("--track '{t}': LAYER:WIDTH:NET:X,Y;X,Y…"));
+        }
+        let width: f64 = f[1].parse().map_err(|_| format!("--track: '{}' is not a width", f[1]))?;
+        let pts: Vec<_> = f[3].split(';').filter(|p| !p.trim().is_empty()).map(copper::parse_pt).collect::<Result<_, _>>()?;
+        if pts.len() < 2 {
+            return Err(format!("--track '{t}': a track runs through two points at least"));
+        }
+        e.tracks.push((layer(f[0])?, width, net(f[2])?, pts));
+    }
+    for v in a.all("via") {
+        let (n, p) = v.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y"))?;
+        e.vias.push((copper::parse_pt(p)?, net(n)?, board.rules.via_dia, board.rules.via_drill));
+    }
+    for m in a.all("move") {
+        let (id, p) = m.split_once(':').ok_or_else(|| format!("--move '{m}': v3:X,Y"))?;
+        let i: usize = id.strip_prefix('v').and_then(|n| n.parse().ok()).ok_or_else(|| format!("--move: '{id}' is not a via: v3"))?;
+        e.move_vias.push((i, copper::parse_pt(p)?));
+    }
+    if e.is_empty() {
+        return Err("nothing to do: --at X,Y lists the copper near a place; --drop, --track, --via and --move change it".into());
+    }
+    let out = a.out(&path)?;
+    if out == path {
+        if pcbcraft::changes::since_last_point(&path)?.is_some_and(|c| !c.is_empty()) {
+            return Err("the board was changed by hand since the last restore point: say first what is done with that (pcbcraft changes)".into());
+        }
+        if pcbcraft::changes::open_in_kicad(&path) {
+            return Err("KiCad has the board open: close it there first, so that the two do not write over each other".into());
+        }
+    }
+    let after = e.apply(&board)?;
+    let said = copper::judge(&board, &after)?;
+    kicad::save(&after, &doc, &out, &kicad::SaveOptions::default())?;
+    println!("copper     {said}");
+    if out == path {
+        let note = a.get("m").map(|m| format!("copper by hand: {m}")).unwrap_or_else(|| "copper by hand".into());
+        let rep = drc::check(&after);
+        let pt = Project::of(&path).save_point("copper", &note, Json::Null, pcbcraft::project::characterize(&after, &rep))?;
+        println!("saved      restore point #{}", pt.id);
+    } else {
+        println!("wrote      {}", out.display());
     }
     Ok(true)
 }
@@ -1840,6 +1967,49 @@ fn habits_cmd(argv: &[String]) -> Result<bool, String> {
         println!("assistant  working out '{name}' …");
         let h = habits::work(&path, name, &mut |l| println!("  {l}"))?;
         said(&h, "is worked out");
+    }
+    if let Some(name) = a.get("point") {
+        let n = a.pos.get(1).ok_or("--point NAME N: the number of the restore point is missing")?;
+        let id: usize = n.parse().map_err(|_| format!("--point: '{n}' is not a number"))?;
+        pcbcraft::alike::example(&path, id, &[])?;
+        said(&habits::set_point(&path, name, id)?, &format!("was shown in restore point #{id}"));
+    }
+    if let Some(name) = a.get("alike") {
+        let h = habits::for_board(&path).into_iter().find(|h| h.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no habit called '{name}' here"))?;
+        let ex = habits::example_of(&path, &h)?;
+        let (now, _) = kicad::load(&path)?;
+        let least = a.num("least")?.unwrap_or(0.6);
+        let most = a.num("most")?.unwrap_or(20.0) as usize;
+        let found = pcbcraft::alike::find(&now, &ex, least, most);
+        if a.has("json") {
+            let spots = Json::Arr(ex.spots.iter().map(|s| s.to_json(&ex.before)).collect());
+            let j = Json::obj(vec![("before", ex.points.0.into()), ("after", ex.points.1.into()), ("example", spots), ("alike", Json::Arr(found.iter().map(|f| f.to_json(&now)).collect()))]);
+            println!("{}", j.pretty());
+            return Ok(true);
+        }
+        println!("example    restore point #{} → #{}: {} spot(s) changed by hand", ex.points.0, ex.points.1, ex.spots.len());
+        for (k, s) in ex.spots.iter().enumerate() {
+            println!("  {:>2}. {}, {:.1} mm around, the change is {:.0} % of its picture", k + 1, s.text(&ex.before), s.radius, 100.0 * pcbcraft::alike::change_seen(&ex, k));
+        }
+        if found.is_empty() {
+            println!("alike      none: no spot whose surroundings look at least {least} like the example's looks like it before it was put right");
+            return Ok(true);
+        }
+        println!("alike      {} spot(s), the likest first (surroundings like the example's; where the change is, like it before → after):", found.len());
+        for (k, f) in found.iter().enumerate() {
+            println!("  {:>2}. {}  {:.2}; {:.2} → {:.2}  (example spot {})", k + 1, f.spot.text(&now), f.context, f.before, f.after, f.example + 1);
+        }
+        return Ok(true);
+    }
+    if let Some(name) = a.get("finish-brief") {
+        print!("{}", habits::finish_brief(&path, name, a.num("most")?.unwrap_or(20.0) as usize)?);
+        return Ok(true);
+    }
+    if let Some(name) = a.get("finish") {
+        println!("assistant  a finishing pass with '{name}' …");
+        let n = habits::finish(&path, name, a.num("most")?.unwrap_or(20.0) as usize, &mut |l| println!("  {l}"))?;
+        println!("finish     {n} restore point(s) made");
+        return Ok(true);
     }
     let all = habits::for_board(&path);
     if a.has("json") {

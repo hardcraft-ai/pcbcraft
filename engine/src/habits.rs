@@ -78,12 +78,17 @@ pub struct Habit {
     pub why: String,
     /// What the engine cannot do yet that this habit would need.
     pub needs: String,
+    /// Followed as a finishing pass: spots that look like the one the person put right are found
+    /// on the board (`alike`) and put right one by one by the person's AI, the way they showed.
+    pub finish: bool,
+    /// The restore point that holds the board as the person left it; 0 when not known.
+    pub point: usize,
 }
 
 impl Habit {
     /// Nobody has said yet what it is to do.
     pub fn open(&self) -> bool {
-        self.options.iter().all(|o| o.1.is_empty()) && self.does.is_empty() && self.needs.is_empty()
+        self.options.iter().all(|o| o.1.is_empty()) && self.does.is_empty() && self.needs.is_empty() && !self.finish
     }
 
     /// Its options on one line: "route --via-cost 12; silk --height 1.2".
@@ -103,6 +108,8 @@ impl Habit {
             ("does", self.does.as_str().into()),
             ("why", self.why.as_str().into()),
             ("needs", self.needs.as_str().into()),
+            ("finish", self.finish.into()),
+            ("point", self.point.into()),
             ("changes", self.changes.clone()),
         ])
     }
@@ -121,6 +128,8 @@ impl Habit {
             does: text("does"),
             why: text("why"),
             needs: text("needs"),
+            finish: j.get("finish").and_then(|v| v.as_bool()).unwrap_or(false),
+            point: j.get("point").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
         })
     }
 }
@@ -375,6 +384,8 @@ pub fn add(board: &Path, name: &str, scope: Scope, said: &str, changes: Json) ->
         does: String::new(),
         why: String::new(),
         needs: String::new(),
+        finish: false,
+        point: 0,
     };
     let file = file_of(scope, board);
     let mut all = read(&file);
@@ -413,6 +424,14 @@ pub fn drop(board: &Path, name: &str) -> Result<Habit, String> {
     change(board, name, "dropped", |_| Ok(false))
 }
 
+/// Write down which restore point holds the board as the person left it for the habit.
+pub fn set_point(board: &Path, name: &str, point: usize) -> Result<Habit, String> {
+    change(board, name, &format!("shown in restore point #{point}"), |h| {
+        h.point = point;
+        Ok(true)
+    })
+}
+
 /// Say what a habit does: its options, and in words what follows from them and why; or what
 /// the engine lacks. `j` is `{"options": {"route": "--via-cost 12"}, "does": "…", "why": "…",
 /// "needs": "…"}`; what is left out stays as it was.
@@ -422,9 +441,13 @@ pub fn set(board: &Path, name: &str, j: &Json) -> Result<Habit, String> {
         None => None,
     };
     let text = |k: &str| j.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    let finish = j.get("finish").and_then(|v| v.as_bool());
     change(board, name, "worked out", |h| {
         if let Some(o) = options {
             h.options = o;
+        }
+        if let Some(f) = finish {
+            h.finish = f;
         }
         for (k, field) in [("does", &mut h.does), ("why", &mut h.why), ("needs", &mut h.needs)] {
             if let Some(t) = text(k) {
@@ -450,6 +473,9 @@ pub fn brief(board: &Path, name: &str) -> Result<String, String> {
     }
     if !h.open() {
         s.push_str(&format!("does       {}\n", if h.does.is_empty() { "-" } else { &h.does }));
+        if h.finish {
+            s.push_str("finish     yes: spots like the one shown are put right one by one, after routing\n");
+        }
         if !h.options_text().is_empty() {
             s.push_str(&format!("options    {}\n", h.options_text()));
         }
@@ -483,6 +509,7 @@ A habit makes a stage run as if options had been given to it. These are the opti
         "\nWrite the answer as JSON and hand it in, as the last argument or as a file that holds it:\n\
   pcbcraft habits {b} --set '{}' '{{\"options\": {{\"route\": \"--via-cost 4\"}}, \"does\": \"…\", \"why\": \"…\", \"needs\": \"\"}}'\n\
   options  per stage, as on the command line; leave a stage out to ask nothing of it\n\
+  finish   true when the habit is to be followed as a finishing pass (below)\n\
   does     one sentence: what PCBCraft does differently with this habit on\n\
   why      one or two sentences: how that follows from what the person changed\n\
   needs    what the engine lacks, when no option serves; empty otherwise\n\
@@ -490,32 +517,110 @@ A habit makes a stage run as if options had been given to it. These are the opti
 Rules for the answer:\n\
 - Change as little as serves: one or two options, by a moderate step. The person can switch the\n\
   habit off and on and compare runs; a later lesson can carry it further.\n\
-- If no option makes PCBCraft do what the person showed (a part that belongs next to a certain\n\
-  pin, a net that must keep the copper drawn by hand, a rule for one kind of part), set no\n\
-  options and say under \"needs\" exactly what the engine would have to be able to do. That is\n\
-  the honest answer and a useful one: it is read by the people who develop the engine.\n\
+- When no option serves but the change is one of copper at a spot (how a track comes into a\n\
+  pad, where a via stands, how far a track keeps from its neighbours), the habit can be a\n\
+  finishing pass: \"finish\": true. After routing, PCBCraft finds the spots of the board that look\n\
+  like the one the person put right (pcbcraft habits {b} --alike '{}'), and the person's AI puts\n\
+  them right one by one, the way the person showed, checked as it goes. No rule has to be\n\
+  written for it: the example is the rule. Say in \"does\" what is done at such a spot.\n\
+- If neither serves (a part that belongs next to a certain pin, a net that must keep the copper\n\
+  drawn by hand, a rule for one kind of part), set no options and say under \"needs\" exactly\n\
+  what the engine would have to be able to do. That is the honest answer and a useful one: it\n\
+  is read by the people who develop the engine.\n\
 - What belongs to net classes (a width, a clearance, nets kept apart) is not a habit: say so\n\
   under \"needs\" and name the class and figures, for pcbcraft classes --apply.\n\
 - Do not change the board, the project or any other file, and run no stage: the person does\n\
   that, with the habit on and off.\n",
-        h.name
+        h.name, h.name
     ));
     Ok(s)
 }
 
-/// Hand a habit to the assistant named in the workspace's settings, to be worked out. Every
-/// line the assistant says goes to `say`. Returns the habit as it is afterwards.
-pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit, String> {
+/// Where the pictures of a finishing pass go: a folder of the system's own for passing files,
+/// never the project, whose files are its history.
+pub fn look_dir(board: &Path) -> PathBuf {
+    let name = board.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    std::env::temp_dir().join("pcbcraft-look").join(name)
+}
+
+/// The example a habit was made of: the boards before and after, and the spots changed.
+pub fn example_of(board: &Path, h: &Habit) -> Result<crate::alike::Example, String> {
+    let names = |k: &str, f: &str| -> Vec<String> { h.changes.get(k).map(|l| l.as_arr()).unwrap_or(&[]).iter().filter_map(|x| x.get(f).and_then(|v| v.as_str()).map(String::from)).collect() };
+    let mut all = names("nets", "name");
+    all.extend(names("parts", "ref"));
+    crate::alike::example(board, h.point, &all)
+}
+
+/// What the person's AI is told for a finishing pass: the example, where to look at it, the
+/// spots that look like it, and how to put one right.
+pub fn finish_brief(board: &Path, name: &str, most: usize) -> Result<String, String> {
+    let h = for_board(board).into_iter().find(|h| h.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no habit called '{name}' here"))?;
+    let ex = example_of(board, &h)?;
+    let (now, _) = crate::kicad::load(board)?;
+    let found = crate::alike::find(&now, &ex, 0.6, most);
+    let b = board.display();
+    let look = look_dir(board);
+    let look = look.display();
+    let layer = |l: usize| ex.before.layers.get(l).cloned().unwrap_or_default();
+    let mut s = format!("FINISHING PASS: habit '{}' on {b}\n", h.name);
+    if !h.said.is_empty() {
+        s.push_str(&format!("The person said: {}\n", h.said));
+    }
+    if !h.does.is_empty() {
+        s.push_str(&format!("What is done at such a spot: {}\n", h.does));
+    }
+    s.push_str(&format!("\nTHE EXAMPLE: restore point #{} is the board before the person's change, #{} after it.\n", ex.points.0, ex.points.1));
+    for (k, sp) in ex.spots.iter().enumerate() {
+        let net = ex.before.net_name(sp.net);
+        s.push_str(&format!("  spot {}: {}\n", k + 1, sp.text(&ex.before)));
+        for (pt, when) in [(ex.points.0, "before"), (ex.points.1, "after")] {
+            s.push_str(&format!("    {when:<6}  pcbcraft copper {b} --point {pt} --at {:.3},{:.3} --radius {:.1}\n", sp.at.x, sp.at.y, sp.radius));
+            s.push_str(&format!("            pcbcraft render {b} --point {pt} --at {:.3},{:.3} --radius {:.1} --layer {} --net '{net}' -o {look}/example-{}-{when}.png\n", sp.at.x, sp.at.y, sp.radius, layer(sp.layer), k + 1));
+        }
+    }
+    if found.is_empty() {
+        s.push_str("\nNo spot of the board looks like the example before it was put right: there is nothing to do.\n");
+        return Ok(s);
+    }
+    s.push_str("\nSPOTS THAT LOOK LIKE IT, the likest first (how much the surroundings look like the example's; where the change is, how much it looks like the example before → after; 0…1):\n");
+    for (k, f) in found.iter().enumerate() {
+        s.push_str(&format!("  {:>2}. {}  {:.2}; {:.2} → {:.2}, like example spot {}\n", k + 1, f.spot.text(&now), f.context, f.before, f.after, f.example + 1));
+    }
+    let steps = [
+        "".to_string(),
+        "FOR EACH SPOT".into(),
+        format!("1. See what is there: pcbcraft copper {b} --at X,Y --radius R"),
+        "   lists its tracks (t12), vias (v3) and pads with their numbers, and".into(),
+        format!("   pcbcraft render {b} --at X,Y --radius R --layer L --net NET -o {look}/spot-K.png"),
+        "   draws it (the net picked out in bright orange, other nets darker, vias grey, a cyan cross".into(),
+        "   in the middle, ticks every millimetre), to set beside the example's pictures if you can".into(),
+        "   look at images.".into(),
+        "2. Judge whether it is the same kind of spot as the example, and whether the person would have".into(),
+        "   put it right too. A spot that only looks alike, or where the example's way does not fit, is".into(),
+        "   left.".into(),
+        "3. Put it right the way the example shows, changing only the copper of the spot's own net near".into(),
+        "   the spot, as little as serves:".into(),
+        format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:0.2:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m '{}: R3.1'", h.name),
+        "   --drop takes tracks and vias up, --track lays a track through the points (layer, width,".into(),
+        "   net), --via 'NET:X,Y' sets a via of the board's size, --move moves a via. A new track must".into(),
+        "   meet the old copper end to end, at the same points. The engine refuses a change that loses".into(),
+        "   a connection or brings a new fault, and the board stays as it was: then try another way, or".into(),
+        "   leave the spot. The numbers change with every change: list again before the next one.".into(),
+        "4. Change nothing else: no other command that writes, no other file.".into(),
+        "".into(),
+        "At the end say in a few lines how many spots were put right, and which were left and why.".into(),
+    ];
+    s.push_str(&(steps.join("\n") + "\n"));
+    Ok(s)
+}
+
+/// Hand a task to the assistant named in the workspace's settings, with the engine and the
+/// project at hand. Every line it says goes to `say`. Returns whether it ended well, and the
+/// last thing it said on its error stream.
+fn ask(board: &Path, task: &str, say: &mut dyn FnMut(&str)) -> Result<(bool, String), String> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let cmd = workspace::Settings::load().assistant.ok_or("no assistant is set: pcbcraft home --assistant 'COMMAND', a command that takes its task as its last argument (or where it says {task}) and may run pcbcraft")?;
-    let board = std::fs::canonicalize(board).unwrap_or_else(|_| board.to_path_buf());
-    brief(&board, name)?;
-    let task = format!(
-        "A person changed a circuit board by hand and asked PCBCraft to make a habit of it. Run this command, read what it prints, and do what it says under TO WORK THIS HABIT OUT:\n\npcbcraft habits '{}' --show '{}'\n\nUse only pcbcraft commands. When you have handed the answer in with --set, say in two sentences what the habit now does.",
-        board.display(),
-        name
-    );
     let mut c = if cfg!(windows) {
         let mut c = Command::new("cmd");
         let quoted = format!("\"{}\"", task.replace('"', "'").replace('\n', " "));
@@ -526,7 +631,7 @@ pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit
         // found the way it is there (a program started from the desktop has a bare PATH).
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());
         let mut c = Command::new(shell);
-        c.arg("-l").arg("-i").arg("-c").arg(if cmd.contains("{task}") { cmd.replace("{task}", "\"$1\"") } else { format!("{cmd} \"$1\"") }).arg("pcbcraft-assistant").arg(&task);
+        c.arg("-l").arg("-i").arg("-c").arg(if cmd.contains("{task}") { cmd.replace("{task}", "\"$1\"") } else { format!("{cmd} \"$1\"") }).arg("pcbcraft-assistant").arg(task);
         c
     };
     // The same engine as this one, whatever the shell would find, and the same workspace.
@@ -534,7 +639,7 @@ pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit
         let path = std::env::var("PATH").unwrap_or_default();
         c.env("PCBCRAFT_ENGINE_DIR", &dir).env("PATH", format!("{}{}{path}", dir.display(), if cfg!(windows) { ";" } else { ":" }));
     }
-    c.current_dir(Project::of(&board).dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.current_dir(Project::of(board).dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("the assistant did not start ({cmd}): {e}"))?;
     let err = child.stderr.take();
     let errs = std::thread::spawn(move || err.map(|e| BufReader::new(e).lines().map_while(Result::ok).collect::<Vec<_>>().join("\n")).unwrap_or_default());
@@ -545,10 +650,44 @@ pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit
     }
     let status = child.wait().map_err(|e| format!("the assistant: {e}"))?;
     let errs = errs.join().unwrap_or_default();
+    Ok((status.success(), errs.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()))
+}
+
+/// Hand a habit to the assistant named in the workspace's settings, to be worked out. Every
+/// line the assistant says goes to `say`. Returns the habit as it is afterwards.
+pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit, String> {
+    let board = std::fs::canonicalize(board).unwrap_or_else(|_| board.to_path_buf());
+    brief(&board, name)?;
+    let task = format!(
+        "A person changed a circuit board by hand and asked PCBCraft to make a habit of it. Run this command, read what it prints, and do what it says under TO WORK THIS HABIT OUT:\n\npcbcraft habits '{}' --show '{}'\n\nUse only pcbcraft commands. When you have handed the answer in with --set, say in two sentences what the habit now does.",
+        board.display(),
+        name
+    );
+    let (ok, last) = ask(&board, &task, say)?;
     let h = for_board(&board).into_iter().find(|h| h.name.eq_ignore_ascii_case(name)).ok_or("the habit is gone")?;
     if h.open() {
-        let last = errs.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-        return Err(format!("the assistant {} without working the habit out{}", if status.success() { "finished" } else { "failed" }, if last.is_empty() { String::new() } else { format!(": {last}") }));
+        return Err(format!("the assistant {} without working the habit out{}", if ok { "finished" } else { "failed" }, if last.is_empty() { String::new() } else { format!(": {last}") }));
     }
     Ok(h)
+}
+
+/// Hand a finishing pass to the assistant: the spots that look like the habit's example are put
+/// right one by one. Every line it says goes to `say`; returns the restore points it made.
+pub fn finish(board: &Path, name: &str, most: usize, say: &mut dyn FnMut(&str)) -> Result<usize, String> {
+    let board = std::fs::canonicalize(board).unwrap_or_else(|_| board.to_path_buf());
+    workspace::guard(&board)?;
+    finish_brief(&board, name, most)?;
+    let before = Project::of(&board).points().len();
+    let task = format!(
+        "A person showed by hand how a spot of a circuit board is to be made, and asked for the spots like it to be made that way too. Run this command, read what it prints, and do what it says:\n\npcbcraft habits '{}' --finish-brief '{}' --most {most}\n\nUse only pcbcraft commands, and write pictures only into {}.",
+        board.display(),
+        name,
+        look_dir(&board).display()
+    );
+    let (ok, last) = ask(&board, &task, say)?;
+    let made = Project::of(&board).points().len().saturating_sub(before);
+    if !ok && made == 0 {
+        return Err(format!("the assistant failed{}", if last.is_empty() { String::new() } else { format!(": {last}") }));
+    }
+    Ok(made)
 }
