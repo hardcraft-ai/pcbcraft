@@ -3,6 +3,7 @@
 
 import { BoardView, layerColor } from './view.js';
 import { LayerPanels } from './panels.js';
+import { classColours, cssOf } from './classes.js';
 
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__;
@@ -202,6 +203,7 @@ function show(data, keepCamera = false) {
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
+  legend(data);
   const m = data.metrics || {};
   const pads = data.parts.reduce((n, p) => n + p.pads.length, 0);
   const r = data.rules;
@@ -1099,6 +1101,49 @@ $('t_labels').addEventListener('click', (e) => {
 });
 $('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
 $('t_nets').addEventListener('click', (e) => view.set('showNets', e.target.classList.toggle('on')));
+
+// The classes of the board as a row of chips in their colours. Pointing at one shows that class
+// alone, in 3D and in the panels.
+function classesOnly(name) {
+  view.set('classOnly', name);
+  flat.classOnly = name;
+  flat.draw();
+  for (const c of $('legend').children) c.classList.toggle('on', !!name && c.dataset.name === name);
+}
+function legend(data) {
+  const cls = classColours(data);
+  const rows = new Map();
+  for (const r of cls.nets.filter((r) => r.count)) rows.set(r.name.toLowerCase(), { ...r, nets: r.count, parts: 0 });
+  for (const r of cls.parts) {
+    const row = rows.get(r.name.toLowerCase()) || { ...r, nets: 0, parts: 0 };
+    row.parts = r.count;
+    rows.set(r.name.toLowerCase(), row);
+  }
+  const apart = (list, what) => (r) =>
+    (list || [])
+      .filter(([a, b]) => [a, b].some((x) => x.toLowerCase() === r.name.toLowerCase()))
+      .map(([a, b, by]) => `${what} keep ${by} mm from ${a.toLowerCase() === r.name.toLowerCase() ? b : a} where there is room`);
+  const tip = (r) => {
+    const c = data.classes.find((c) => c.name === r.name);
+    return [c && r.nets ? `track ${c.track_width} mm, clearance ${c.clearance} mm` : '', ...apart(data.apart, 'its tracks')(r), ...apart(data.part_apart, 'its parts')(r), 'Point here to see this class alone.'].filter(Boolean).join('\n');
+  };
+  const count = (r) => [r.nets ? `${r.nets} net${r.nets === 1 ? '' : 's'}` : '', r.parts ? `${r.parts} part${r.parts === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+  const el = $('legend');
+  el.innerHTML = [...rows.values()].map((r) => `<span data-name="${esc(r.name)}" title="${esc(tip(r))}"><i style="background:${cssOf(r.colour)}"></i>${esc(r.name)} <small>${count(r)}</small></span>`).join('');
+  el.style.display = rows.size && view.showClasses ? 'flex' : 'none';
+  for (const c of el.children) {
+    c.addEventListener('pointerenter', () => classesOnly(c.dataset.name));
+    c.addEventListener('pointerleave', () => classesOnly(null));
+  }
+  if (view.classOnly) classesOnly(null);
+}
+$('t_classes').addEventListener('click', (e) => {
+  const on = e.target.classList.toggle('on');
+  view.set('showClasses', on);
+  flat.showClasses = on;
+  flat.draw();
+  $('legend').style.display = on && $('legend').children.length ? 'flex' : 'none';
+});
 $('t_flip').addEventListener('click', () => view.flip());
 $('t_fit').addEventListener('click', () => view.frame());
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));

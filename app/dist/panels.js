@@ -2,10 +2,12 @@
 // The board flat, in panels: first the placement (parts only, to be dragged about), then what is
 // still unrouted, then one panel per copper layer.
 
+import { classColours, cssOf, rimOf, shown } from './classes.js';
 import { layerColor } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 
 const rad = (d) => (d * Math.PI) / 180;
+const DARK = '#0b0e14';
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
 
 // The board outline as closed rings, chained from its segments end to end; cut-outs come out as
@@ -64,12 +66,16 @@ export class LayerPanels {
     this.onNet = () => {};
     this.onDrag = () => {};
     this.net = null;
+    // Net classes and component classes in their colours; `classOnly` names the one class to show.
+    this.showClasses = true;
+    this.classOnly = null;
     new ResizeObserver(() => this.layout()).observe(root);
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
   }
 
   setScene(data) {
     this.data = data;
+    this.cls = classColours(data);
     this.open = null;
     this.board = outlinePath(data.edges || []);
     const wanted = data.layers.length + 3;
@@ -192,9 +198,38 @@ export class LayerPanels {
     g.closePath();
   }
 
-  pads(g, part, bit, fill) {
+  // Whether a net's class is to be seen now.
+  classed(net) {
+    return this.showClasses && this.cls.net[net] != null && shown(this.classOnly, this.cls.name[net]);
+  }
+
+  // A part with a component class stands on a tile of the class's colour; one with a foot in
+  // two classes on a tile of two stripes.
+  tile(g, part, index, alpha) {
+    const kinds = this.showClasses ? part.classes || [] : [];
+    const [bx0, by0, bx1, by1] = part.body;
+    const grow = 0.3;
+    const w = (bx1 - bx0 + 2 * grow) / (kinds.length || 1);
+    kinds.forEach((name, k) => {
+      if (!shown(this.classOnly, name)) return;
+      const [x0, x1] = [bx0 - grow + k * w, bx0 - grow + (k + 1) * w];
+      g.beginPath();
+      [[x0, by0 - grow], [x1, by0 - grow], [x1, by1 + grow], [x0, by1 + grow]].forEach(([x, y], i) => {
+        const q = this.abs(part, x, y);
+        i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]);
+      });
+      g.closePath();
+      g.fillStyle = cssOf(this.cls.part[index][k], alpha);
+      g.fill();
+      g.strokeStyle = cssOf(this.cls.part[index][k], 0.9);
+      g.lineWidth = 0.08;
+      g.stroke();
+    });
+  }
+
+  pads(g, part, bit, fill, rims = false) {
     for (const d of part.pads) {
-      const [px, py, hx, hy, r, prot, mask, kind, , drill] = d;
+      const [px, py, hx, hy, r, prot, mask, kind, net, drill] = d;
       if (bit && !(mask & bit)) continue;
       const q = this.abs(part, px, py);
       g.save();
@@ -203,6 +238,16 @@ export class LayerPanels {
       g.fillStyle = kind === 2 ? '#1c2230' : fill;
       g.beginPath();
       g.roundRect(-hx, -hy, 2 * hx, 2 * hy, Math.min(r, hx, hy));
+      if (rims && kind !== 2 && this.classed(net)) {
+        // A pad of a net with a class wears a rim of the class's colour.
+        const rim = Math.max(rimOf(2 * Math.min(hx, hy)), this.rimLeast || 0);
+        g.strokeStyle = cssOf(this.cls.net[net]);
+        g.lineWidth = 3.2 * rim;
+        g.stroke();
+        g.strokeStyle = DARK;
+        g.lineWidth = 1.6 * rim;
+        g.stroke();
+      }
       g.fill();
       if (drill > 0 && kind !== 2) {
         g.fillStyle = '#0b0e14';
@@ -423,6 +468,7 @@ export class LayerPanels {
     for (const i of order) {
       const part = data.parts[i];
       const picked = this.selection.has(i);
+      this.tile(g, part, i, 0.3);
       this.outline(g, part);
       g.fillStyle = picked ? 'rgba(53, 184, 255, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
       g.fill();
@@ -500,12 +546,15 @@ export class LayerPanels {
     const l = p.layer;
     const color = hex(layerColor(l, n));
     const bit = 1 << l;
+    // A rim is never thinner than can be seen: the dark line and the colour a pixel each.
+    this.rimLeast = 1.25 / s;
     this.pours(g, l);
     // Part outlines on the outer layers, pads wherever they have copper.
     for (let i = 0; i < data.parts.length; i++) {
       const part = data.parts[i];
       if ((l === 0 && !part.back) || (l === n - 1 && part.back)) {
         const picked = this.selection.has(i);
+        this.tile(g, part, i, 0.2);
         this.outline(g, part);
         g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : '#2c3a55';
         g.lineWidth = picked || part.locked ? 0.22 : 0.08;
@@ -514,7 +563,40 @@ export class LayerPanels {
         this.pin1(g, part);
         this.lockMark(g, part);
       }
-      this.pads(g, part, bit, '#d9b45a');
+      this.pads(g, part, bit, '#d9b45a', true);
+    }
+    // The colour of its class along both edges of every track that has one, and around its vias.
+    const rims = new Map();
+    for (const t of data.tracks) {
+      if (t[5] !== l || !this.classed(t[6])) continue;
+      const key = `${t[4]} ${this.cls.net[t[6]]}`;
+      if (!rims.has(key)) rims.set(key, []);
+      rims.get(key).push(t);
+    }
+    // The tracks wear the colour of their layer: a dark line keeps the rim apart from them.
+    const rim = (w) => Math.max(rimOf(w), this.rimLeast);
+    for (const [width, colour] of [[3.2, null], [1.6, DARK]]) {
+      for (const list of rims.values()) {
+        g.strokeStyle = colour || cssOf(this.cls.net[list[0][6]]);
+        g.lineWidth = list[0][4] + width * rim(list[0][4]);
+        g.beginPath();
+        for (const t of list) {
+          g.moveTo(t[0], t[1]);
+          g.lineTo(t[2], t[3]);
+        }
+        g.stroke();
+      }
+    }
+    for (const v of data.vias) {
+      if (!this.classed(v[4])) continue;
+      g.fillStyle = cssOf(this.cls.net[v[4]]);
+      g.beginPath();
+      g.arc(v[0], v[1], v[2] / 2 + 1.6 * rim(v[2]), 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = DARK;
+      g.beginPath();
+      g.arc(v[0], v[1], v[2] / 2 + 0.8 * rim(v[2]), 0, Math.PI * 2);
+      g.fill();
     }
     let length = 0;
     g.strokeStyle = color;
