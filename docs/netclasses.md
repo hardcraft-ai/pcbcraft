@@ -213,6 +213,30 @@ KiCad keeps a footprint's component classes in step with the schematic: when a b
 schematic, classes written only onto the board may be taken off again. Running `--apply` once more puts them
 back. The lasting way is to give the symbols the field `Component Class` in the schematic.
 
+## Seeing the classes
+
+The app draws the classes in colour, in all three views (*Classes* in the bar above the board turns it off):
+
+- A net with a class wears the class's colour as a rim around its tracks, vias and pads. In the views where
+  the copper wears the colour of its layer a dark line keeps the rim apart from it.
+- A link still to be made wears the colour too, in 3D and in the *Unrouted* panel: before a track is laid it
+  shows where the mains, the supplies and the pairs will have to go. Links of nets without a class stay pink.
+- A part with a component class stands on a tile of the class's colour, a little larger than the part; a part of
+  two classes on a tile of two stripes.
+- A class of one name wears one colour, on nets and parts alike: the analog tracks and the analog parts are the
+  same green. Names that say what a class carries (mains, analog, radio, switching, fast, USB, supply) get the
+  same colour on every board; other names take theirs in the order they come.
+- The classes of the board stand as chips beside the buttons, each with the number of its nets and parts and,
+  as a tip, its figures and what it wishes to keep away from. Pointing at a chip shows that class alone.
+
+That is for the eye: a part of one colour standing among another, a lone track of a class far from the rest of
+it, an analog net running beside the switching ones. What the classes wish in millimetres, and where the board
+does not keep it, is said by `pcbcraft classes` under `near` and `close`.
+
+`pcbcraft scene` gives a viewer the same: `net_class` (per net, 0 for the default class, k for the k-th of
+`classes`), `classes` on every part, and the wishes as `apart` and `part_apart`. The app's list of open links names the net
+of each (`[x1, y1, x2, y2, net]`).
+
 ## Lengths that must agree
 
 After routing, `pcbcraft tune board.kicad_pcb` (in the app: *Match lengths*) makes the shorter nets of every match

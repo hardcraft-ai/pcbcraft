@@ -258,6 +258,15 @@ Run it after the last routing stage: routing a net again takes its meanders away
 Net after net is taken out and routed again around the others, with the direction rule relaxed and vias dearer. A new
 route is kept only when it connects as much and costs less. Sharp corners are priced out.
 
+Last of all the tracks are moved to the middle of the gaps they pass through. The search works on a grid and takes
+the first shortest way it finds: between two pads that is as often right beside one of them as in the middle. So
+every stretch of track that has copper or the board's edge on both sides, within a millimetre and a half of room,
+is slid sideways until it has the same room on either. Its ends move along the tracks that lead to it, which grow or
+shrink; every direction stays as it was, and tracks that run side by side through a channel end up evenly spaced
+in it. Only stretches between two corners move: what ends on a pad or a via, or carries a branch, stays. A track
+with room on one side is left alone, and nothing is brought nearer than the rules allow. `--no-centre` leaves the
+tracks where the search laid them.
+
 ## 8. Checks
 
 `pcbcraft check` is PCBCraft's own check. KiCad's check has the last word: open the board, fill the zones (B), run DRC.
@@ -346,9 +355,24 @@ not draw the tester's circuit: which controller, what front end for which net, i
 
 ## 11. Manufacturing
 
+First the board is told what it is: `pcbcraft mark` prints its name and revision on it in letters and as a code,
+keeps room for a sticker and adds a logo if you have one. [marks.md](marks.md) has all of it.
+
 `pcbcraft fab` writes Gerbers and drill files (plotted by KiCad, zones filled first), a bill of materials and a
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
-committed: it is made again from the board whenever it is wanted.
+committed: it is made again from the board whenever it is wanted. These are files for a trial run, and the boards
+made from them say so: `myboard r4-x`.
+
+`pcbcraft proof` puts the board on paper before any of that is ordered: a PDF for A4 or A3 (`--paper`) with the
+board at its true size in panels side by side, as in the flat view of the app: where the parts stand, by name; what
+is printed on each face, pads, holes and silkscreen, the back as seen from the back; and every copper layer on its
+own. Lay the real parts on it, hold it against the box. Print at 100 %, not fitted to the page: every page carries a
+ruler of 100 mm, and a second one upright, to measure that the printer did. A release keeps such a proof with its
+other files.
+
+`pcbcraft release` is the same for good: the board gets its next revision (`r4`), printed on it, the files are
+written into `releases/r4/` from exactly that board, and everything is committed under the git tag `r4`. Order a
+run that matters from a release, so that every board of it can be traced to one state of the project.
 
 ## 12. A box
 

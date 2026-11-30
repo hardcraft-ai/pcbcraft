@@ -29,10 +29,12 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 5. Placement again | `pcbcraft place` | Locked parts stay, the rest settle around them. Repeat as needed. |
 | 6. Routing, stage one | `pcbcraft route --passes 0` | Every net routed, one direction per layer: front horizontal, back vertical, inner layers in turn 45°, 135°, free, horizontal and vertical, planes left alone. |
 | 7. Check | you | Look at the result, in the app or in KiCad. |
-| 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. |
+| 8. Routing, stage two | `pcbcraft route` | Net after net re-routed around the others: shorter, fewer vias, no sharp corners. Then tracks are slid to the middle of the gaps they pass through. |
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards. Then KiCad's own check. |
 | 10. Test points and fixture | `pcbcraft testpoints`, `pcbcraft jig` | A test pad on every named net and holes for guide pins; then a bed-of-nails fixture as a board of its own, a spring probe under every pad, with its pin map. |
-| 11. Manufacturing | `pcbcraft fab` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. |
+| 11. Marks | `pcbcraft mark` | The board's name and revision printed on it in letters and as a QR code or Data Matrix, room kept for a sticker, a logo. |
+| 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. |
+| 11. Proof | `pcbcraft proof` | The board on A4 or A3 at its true size, as a PDF: parts, print and every copper layer side by side, to lay real parts on. |
 | 12. A box | you or your AI, `pcbcraft enclosure` | A printed box around the board, drawn in a solid modeller from what the board asks of it, and checked against the board. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
@@ -64,7 +66,8 @@ pcbcraft new   myboard                      # the board from the schematic, when
 pcbcraft place myboard --fit                # choose the board size too
 pcbcraft route myboard
 pcbcraft points myboard                     # every result so far, to compare and go back to
-pcbcraft fab   myboard
+pcbcraft fab   myboard                      # files for a trial run: the boards say myboard r1-x
+pcbcraft release myboard                    # the first revision: myboard r1 in print, its files kept under the tag r1
 ```
 
 In the workspace a project goes by its name, and a command without `-o` works on the board itself and saves a
@@ -80,6 +83,15 @@ placement and the routing happening live, the parameters as controls, the run as
 table to go back to. Parts can be selected, moved, turned and locked by hand. It opens with the projects of your
 workspace; a board from elsewhere is taken in before it is opened, after asking. The branches of a project are a
 table beside the board: start one from what is on the screen, click another to open it.
+
+Every track long enough carries the name of its net, along the track and as high as the track is wide, the way
+KiCad shows them (*Net names* turns them off).
+
+Net classes and component classes show in colour (*Classes* turns it off): a rim around the tracks, vias and pads of
+a net that has a class, the same colour on its links still to be made, a tile under a part that has one. A class of
+one name wears one colour on nets and parts alike, so a part standing away from its kind, or an analog track beside
+the switching ones, is seen at a glance. The classes stand as chips beside the buttons; pointing at one shows that
+class alone.
 
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
@@ -170,6 +182,12 @@ board: closed solids, nothing where the board and its parts are, the room left a
 reached from outside, the thinnest wall, and what a way of printing (your own printer, or JLC3DP's resin and nylon)
 would refuse. The method, with a worked example for build123d, is the skill
 [skill/enclosure](skill/enclosure/SKILL.md).
+
+**What the board is** stands on every board made: `pcbcraft mark` prints its name and revision (`myboard r3`) in
+letters and as a QR code or Data Matrix for a camera, keeps a frame free for the sticker that tells one assembled
+piece from another, and prints a logo from an SVG file if you give one. A revision is given by `pcbcraft release`,
+which prints it, makes the manufacturing files from exactly that board and tags the commit `r3`; until the next
+release the board is a trial and says `r4-x`. See [docs/marks.md](docs/marks.md).
 
 **Names** on the silkscreen are set by `pcbcraft silk --place`: every part's name beside the part where there is room,
 above or below first, then at a side. Where there is none a neighbour's name moves over, the name stands a little

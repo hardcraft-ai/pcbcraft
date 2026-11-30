@@ -88,12 +88,16 @@ pub struct Settings {
     /// Where the repository of a new project is to be pushed, with `{name}` for the project:
     /// `git@host:someone/{name}.git`. None: projects stay on this machine.
     pub remote: Option<String>,
+    /// The size of the sticker a frame is kept free for on every board, as 37x8.5 (mm). None:
+    /// no frame unless one is asked for.
+    pub label: Option<String>,
 }
 
 impl Settings {
     pub fn load() -> Settings {
         let j = std::fs::read_to_string(root().join(SETTINGS_FILE)).ok().and_then(|t| Json::parse(&t).ok());
-        Settings { remote: j.as_ref().and_then(|j| j.get("remote")).and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(|r| r.to_string()) }
+        let text = |k: &str| j.as_ref().and_then(|j| j.get(k)).and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(|r| r.to_string());
+        Settings { remote: text("remote"), label: text("label") }
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -102,6 +106,7 @@ impl Settings {
         let f = root.join(SETTINGS_FILE);
         let mut j = std::fs::read_to_string(&f).ok().and_then(|t| Json::parse(&t).ok()).filter(|j| matches!(j, Json::Obj(_))).unwrap_or_else(|| Json::obj(vec![]));
         j.set("remote", self.remote.as_deref().map(Json::from).unwrap_or(Json::Null));
+        j.set("label", self.label.as_deref().map(Json::from).unwrap_or(Json::Null));
         std::fs::write(&f, j.pretty() + "\n").map_err(|e| format!("{}: {e}", f.display()))
     }
 }

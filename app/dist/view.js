@@ -7,16 +7,20 @@ import { OrbitControls } from './vendor/OrbitControls.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
+import { classColours, rimOf, shown } from './classes.js';
 
 const T = 1.6; // board thickness, mm
+const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
-  green: { mask: 0x0c5a31, trace: 0x1c8a4c, silk: 0xf2f2ea },
-  black: { mask: 0x0b0c0e, trace: 0x1d2024, silk: 0xf2f2ea },
-  blue: { mask: 0x0c2f6b, trace: 0x1b4fa3, silk: 0xf2f2ea },
-  red: { mask: 0x7a1010, trace: 0xa82424, silk: 0xf2f2ea },
-  purple: { mask: 0x3a1463, trace: 0x5a2896, silk: 0xf4e6b0 },
-  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b },
+  // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
+  // the silkscreen nor lost on the mask.
+  green: { mask: 0x0c5a31, trace: 0x1c8a4c, silk: 0xf2f2ea, net: 0xffd84a },
+  black: { mask: 0x0b0c0e, trace: 0x1d2024, silk: 0xf2f2ea, net: 0xffd84a },
+  blue: { mask: 0x0c2f6b, trace: 0x1b4fa3, silk: 0xf2f2ea, net: 0xffd84a },
+  red: { mask: 0x7a1010, trace: 0xa82424, silk: 0xf2f2ea, net: 0xffd84a },
+  purple: { mask: 0x3a1463, trace: 0x5a2896, silk: 0xf4e6b0, net: 0x6ee7f5 },
+  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b, net: 0x1d4ed8 },
 };
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -154,6 +158,10 @@ export class BoardView {
     this.models = new Map();
     this.showModels = true;
     this.showLabels = true;
+    this.showNets = true;
+    // Net classes and component classes in their colours; `classOnly` names the one class to show.
+    this.showClasses = true;
+    this.classOnly = null;
     this.onSelect = () => {};
     this.onMove = () => {};
     this.onSnap = () => {};
@@ -323,6 +331,11 @@ export class BoardView {
     this.trackMat = [];
     this.trackMesh = [];
     this.capMesh = [];
+    (this.nameMesh || []).forEach((m) => m && m.geometry.dispose());
+    this.nameMesh = [];
+    // Names on the tracks: white on bare copper and on the layers pulled apart; on the board as
+    // it is made a colour of their own, so that they are not taken for print.
+    this.nameColor = real ? look.net : 0xffffff;
     for (let l = 0; l < n; l++) {
       const outer = l === 0 || l === n - 1;
       // Bare copper: polished on the outside, a shade deeper layer by layer inwards.
@@ -350,6 +363,20 @@ export class BoardView {
     this.holeMat = new THREE.MeshBasicMaterial({ color: 0x06070a });
     this.copper = new THREE.Group();
     this.viaMesh = null;
+    // The classes in their colours: a rim around the copper of a net, a tile under a part.
+    this.cls = classColours(data);
+    this.rimMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.rimMesh = [];
+    this.rimCap = [];
+    this.gapMesh = [];
+    this.gapCap = [];
+    this.viaRim = null;
+    this.classMarks = [];
+    const tint = new Map();
+    const tintOf = (colour) => {
+      if (!tint.has(colour)) tint.set(colour, new THREE.MeshBasicMaterial({ color: colour, toneMapped: false, side: THREE.DoubleSide }));
+      return tint.get(colour);
+    };
     this.root.add(this.copper);
     this.setCopper(data.tracks, data.vias);
 
@@ -361,6 +388,16 @@ export class BoardView {
     this.selection = new Set([...this.selection].filter((k) => k < data.parts.length));
     this.partGroup = new THREE.Group();
     this.root.add(this.partGroup);
+    // The ink on the board itself: drawings, texts, and what the board says about itself.
+    if (real) {
+      const ink = new THREE.Group();
+      const faces = data.layers.length;
+      for (const back of [false, true]) {
+        const face = back ? this.layerY(faces - 1) : this.layerY(0);
+        this.inkPart(ink, { silk: data.silk, texts: data.texts, ink: data.ink, back, rot: 0 }, face + (back ? -0.052 : 0.052), look.silk);
+      }
+      this.root.add(ink);
+    }
     data.parts.forEach((part, index) => {
       const g = new THREE.Group();
       g.userData.index = index;
@@ -393,6 +430,22 @@ export class BoardView {
           m.scale.y = slab.height;
           m.rotation.y = rad(prot);
           g.add(m);
+          if (this.cls.net[p[8]] != null) {
+            // A pad of a net with a class: the same shape a little larger under it, in the colour.
+            const rim = rimOf(2 * Math.min(hx, hy));
+            const kr = `${k},rim`;
+            if (!padGeo.has(kr)) {
+              const pg = new THREE.ExtrudeGeometry(roundedRect(hx + rim, hy + rim, r + rim), { depth: 1, bevelEnabled: false, curveSegments: 6 });
+              pg.rotateX(Math.PI / 2);
+              padGeo.set(kr, pg);
+            }
+            const ring = new THREE.Mesh(padGeo.get(kr), tintOf(this.cls.net[p[8]]));
+            ring.position.set(px, slab.top - slab.height * 0.25, py);
+            ring.scale.y = slab.height * 0.5;
+            ring.rotation.y = rad(prot);
+            g.add(ring);
+            this.classMarks.push({ mark: ring, name: this.cls.name[p[8]] });
+          }
         }
         if (drill > 0) {
           const top = this.padSlab(0).top;
@@ -424,6 +477,30 @@ export class BoardView {
       frame.visible = !real;
       g.add(frame);
       if (real) this.inkPart(g, part, yFace + side * 0.052, look.silk);
+      // A part with a component class stands on a tile of the class's colour; one with a foot
+      // in two classes on a tile of two stripes.
+      const kinds = part.classes || [];
+      kinds.forEach((name, k) => {
+        const colour = this.cls.part[index][k];
+        const grow = 0.3;
+        const tw = (w + 2 * grow) / kinds.length;
+        const [tx0, tx1] = [bx0 - grow + k * tw, bx0 - grow + (k + 1) * tw];
+        const ty = yFace + side * 0.009;
+        const tile = new THREE.Group();
+        const face = new THREE.Mesh(
+          new THREE.PlaneGeometry(tw, d + 2 * grow),
+          new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: real ? 0.5 : 0.3, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+        );
+        face.rotation.x = -Math.PI / 2;
+        face.position.set((tx0 + tx1) / 2, ty, (by0 + by1) / 2);
+        const rimLine = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints([[tx0, by0 - grow], [tx1, by0 - grow], [tx1, by1 + grow], [tx0, by1 + grow]].map(([x, z]) => new THREE.Vector3(x, ty + side * 0.002, z))),
+          new THREE.LineBasicMaterial({ color: colour, toneMapped: false }),
+        );
+        tile.add(face, rimLine);
+        g.add(tile);
+        this.classMarks.push({ mark: tile, name });
+      });
       // A solid frame around the part: brass when it is locked, blue when it is picked.
       const border = (color, grow, lift) => {
         const b = new THREE.Group();
@@ -502,9 +579,10 @@ export class BoardView {
       if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
     });
     this.markParts();
+    this.markClasses();
 
     // Missing connections and overlapping copper.
-    this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff4d8d, transparent: true, opacity: 0.85 }));
+    this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, toneMapped: false }));
     this.root.add(this.air);
     this.setAirwires(data.airwires || []);
     this.conflicts = new THREE.Points(
@@ -706,6 +784,8 @@ export class BoardView {
       caps.count = list.length * 2;
       bars.visible = caps.visible = show;
       bars.instanceMatrix.needsUpdate = caps.instanceMatrix.needsUpdate = true;
+      this.rimTracks(l, list, y, show);
+      this.nameTracks(l, list, y, show);
     }
     if (!this.viaMesh || this.viaMesh.instanceMatrix.count < vias.length) {
       if (this.viaMesh) this.copper.remove(this.viaMesh, this.viaHole);
@@ -726,7 +806,204 @@ export class BoardView {
     this.viaMesh.count = this.viaHole.count = vias.length;
     this.viaHole.visible = this.mode !== 'copper' && !this.viasCovered;
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
+    // A via of a net with a class: a ring of the colour around it on both faces.
+    const classed = this.showClasses ? vias.filter((v) => this.classed(v[4])) : [];
+    if (classed.length && (!this.viaRim || this.viaRim.instanceMatrix.count < classed.length)) {
+      if (this.viaRim) this.copper.remove(this.viaRim);
+      this.viaRim = this.instanced(this.viaGeo, this.rimMat, classed.length);
+      this.viaRim.receiveShadow = false;
+    }
+    if (this.viaRim) {
+      const C = new THREE.Color();
+      classed.forEach((v, i) => {
+        const wide = v[2] + 2 * rimOf(v[2]);
+        M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(wide, top - bot - thick, wide));
+        this.viaRim.setMatrixAt(i, M);
+        this.viaRim.setColorAt(i, C.setHex(this.cls.net[v[4]]));
+      });
+      this.viaRim.count = classed.length;
+      this.viaRim.visible = classed.length > 0;
+      this.viaRim.instanceMatrix.needsUpdate = true;
+      if (this.viaRim.instanceColor) this.viaRim.instanceColor.needsUpdate = true;
+    }
     if (this.net) this.glowNet();
+  }
+
+  // Whether a net's class is to be seen now.
+  classed(net) {
+    return this.cls.net[net] != null && shown(this.classOnly, this.cls.name[net]);
+  }
+
+  // The colour of its class along both edges of every track that has one: a band a little wider
+  // than the track and half as thick, lying inside it. Where the tracks wear the colour of their
+  // layer the rim is wider and a dark line keeps it apart from the track.
+  rimTracks(l, list, y, show) {
+    const mine = this.showClasses && show ? list.filter((t) => this.classed(t[6])) : [];
+    const lined = this.mode === 'layers';
+    const thick = this.copperThick();
+    const rim = (t) => rimOf(t[4]) * (lined ? 1.6 : 1);
+    // Rims of two classes may meet between two tracks: each class lies a hair apart in height.
+    const lift = (t) => ((this.cls.index[t[6]] % 7) - 3) * 0.0012;
+    this.band(this.rimMesh, this.rimCap, l, mine, (t) => t[4] + 2 * rim(t), (t) => this.cls.net[t[6]], (t) => y + lift(t), thick * 0.5);
+    this.band(this.gapMesh, this.gapCap, l, lined ? mine : [], (t) => t[4] + rim(t), () => 0x0b0e14, () => y, thick * 0.75);
+  }
+
+  // One band per track of a list, in its own width, colour and height.
+  band(barsOf, capsOf, l, mine, width, colour, height, thick) {
+    let bars = barsOf[l];
+    let caps = capsOf[l];
+    if (mine.length && (!bars || bars.instanceMatrix.count < mine.length)) {
+      if (bars) this.copper.remove(bars, caps);
+      bars = barsOf[l] = this.instanced(this.barGeo, this.rimMat, mine.length);
+      caps = capsOf[l] = this.instanced(this.capGeo, this.rimMat, mine.length * 2);
+      bars.receiveShadow = caps.receiveShadow = false;
+    }
+    if (!bars) return;
+    const M = new THREE.Matrix4();
+    const Q = new THREE.Quaternion();
+    const C = new THREE.Color();
+    const up = new THREE.Vector3(0, 1, 0);
+    mine.forEach((t, i) => {
+      const [ax, ay, bx, by] = t;
+      const wide = width(t);
+      const y = height(t);
+      const len = Math.hypot(bx - ax, by - ay);
+      Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
+      M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(Math.max(len, 1e-4), thick, wide));
+      bars.setMatrixAt(i, M);
+      M.compose(new THREE.Vector3(ax, y, ay), Q, new THREE.Vector3(wide, thick, wide));
+      caps.setMatrixAt(2 * i, M);
+      M.compose(new THREE.Vector3(bx, y, by), Q, new THREE.Vector3(wide, thick, wide));
+      caps.setMatrixAt(2 * i + 1, M);
+      C.setHex(colour(t));
+      bars.setColorAt(i, C);
+      caps.setColorAt(2 * i, C);
+      caps.setColorAt(2 * i + 1, C);
+    });
+    bars.count = mine.length;
+    caps.count = mine.length * 2;
+    bars.visible = caps.visible = mine.length > 0;
+    bars.instanceMatrix.needsUpdate = caps.instanceMatrix.needsUpdate = true;
+    if (bars.instanceColor) bars.instanceColor.needsUpdate = caps.instanceColor.needsUpdate = true;
+  }
+
+  // The marks of the classes on the parts: all of them, those of the one class picked, or none.
+  markClasses() {
+    for (const m of this.classMarks) m.mark.visible = this.showClasses && shown(this.classOnly, m.name);
+  }
+
+  // The names of all nets drawn once into one picture; a label on a track is a piece of it.
+  // A name in a sheet of the schematic goes by its last part, as in KiCad.
+  netAtlas() {
+    const nets = this.data.nets || [];
+    const key = nets.join('\n');
+    if (this.atlas && this.atlas.key === key) return this.atlas;
+    if (this.atlas) this.atlas.tex.dispose();
+    const short = nets.map((s) => (s || '').split('/').pop());
+    const W = 2048;
+    const face = (px) => `600 ${px}px ui-sans-serif, system-ui, Helvetica, Arial, sans-serif`;
+    const canvas = document.createElement('canvas');
+    const g = canvas.getContext('2d');
+    let px = 44;
+    let spots;
+    let H;
+    for (;;) {
+      // Rows of names, as many to a row as fit; smaller letters when there are many nets.
+      g.font = face(px);
+      const row = Math.ceil(px * 1.3);
+      let x = 0;
+      let y = 0;
+      spots = short.map((s) => {
+        if (!s) return null;
+        const w = Math.min(W, Math.ceil(g.measureText(s).width) + 10);
+        if (x + w > W) {
+          x = 0;
+          y += row;
+        }
+        x += w;
+        return { x: x - w, y, w, h: row };
+      });
+      H = y + row;
+      if (H <= 4096 || px <= 14) break;
+      px = Math.floor(px * 0.8);
+    }
+    canvas.width = W;
+    canvas.height = Math.min(H, 4096);
+    g.font = face(px);
+    g.fillStyle = '#fff';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    spots.forEach((p, i) => {
+      if (p && p.y + p.h <= canvas.height) g.fillText(short[i], p.x + p.w / 2, p.y + p.h / 2 + px * 0.04, p.w - 4);
+      else spots[i] = null;
+    });
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.atlas = { key, tex, spots, W, H: canvas.height };
+    return this.atlas;
+  }
+
+  // The name of its net on every track long enough to carry it, as KiCad shows them: along the
+  // track, as high as the track is wide, again and again on a long one, never on its head.
+  nameTracks(l, list, yTrack, show) {
+    const old = this.nameMesh[l];
+    if (old) {
+      this.copper.remove(old);
+      old.geometry.dispose();
+      this.nameMesh[l] = null;
+    }
+    if (!this.showNets || !show || !list.length) return;
+    const atlas = this.netAtlas();
+    const n = this.data.layers.length;
+    // On the board as it is made the back is read from behind: its names lie under the tracks
+    // and are mirrored. Everywhere else every layer is read from above.
+    const under = this.mode === 'real' && n > 1 && l === n - 1;
+    const y = yTrack + (under ? -1 : 1) * (this.copperThick() / 2 + 0.004);
+    const pos = [];
+    const uv = [];
+    for (const t of list) {
+      const [ax, ay, bx, by, w, , net] = t;
+      const spot = atlas.spots[net];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (!spot || len < 1e-6) continue;
+      const long = (w * spot.w) / spot.h;
+      if (len < long + w * 0.5) continue;
+      let dx = (bx - ax) / len;
+      let dz = (by - ay) / len;
+      // Read from left to right, and upwards on a track that stands (seen from behind, up is
+      // the other way).
+      if (dx < -1e-6 || (Math.abs(dx) <= 1e-6 && (under ? dz < 0 : dz > 0))) {
+        dx = -dx;
+        dz = -dz;
+      }
+      const [ux, uz] = under ? [-dz, dx] : [dz, -dx];
+      const [u0, u1] = [spot.x / atlas.W, (spot.x + spot.w) / atlas.W];
+      const [v1, v0] = [1 - spot.y / atlas.H, 1 - (spot.y + spot.h) / atlas.H];
+      const count = Math.max(1, Math.floor(len / Math.max(4 * long, 14 * w)));
+      for (let k = 0; k < count; k++) {
+        const f = (k + 0.5) / count;
+        const [cx, cz] = [ax + (bx - ax) * f, ay + (by - ay) * f];
+        const corner = (a, b) => [cx + (dx * a * long) / 2 + (ux * b * w) / 2, y, cz + (dz * a * long) / 2 + (uz * b * w) / 2];
+        const [bl, br, tr, tl] = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+        pos.push(...bl, ...br, ...tr, ...bl, ...tr, ...tl);
+        uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+      }
+    }
+    if (!pos.length) return;
+    if (!this.nameMat) {
+      this.nameMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    }
+    this.nameMat.map = atlas.tex;
+    this.nameMat.color.setHex(this.nameColor ?? 0xffffff);
+    this.nameMat.opacity = this.mode === 'real' ? 0.9 : 0.85;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const mesh = new THREE.Mesh(geo, this.nameMat);
+    mesh.renderOrder = 2;
+    this.nameMesh[l] = mesh;
+    this.copper.add(mesh);
   }
 
   setPositions(pos) {
@@ -740,14 +1017,23 @@ export class BoardView {
     });
   }
 
+  // A link still to be made wears the colour of its net's class, like the copper that is there.
   setAirwires(lines) {
     if (!this.air) return;
+    this.airLines = lines;
     const y = this.layerY(0) + 0.6;
     const pts = [];
-    for (const l of lines) pts.push(l[0], y, l[1], l[2], y, l[3]);
+    const tint = [];
+    const C = new THREE.Color();
+    for (const l of lines) {
+      pts.push(l[0], y, l[1], l[2], y, l[3]);
+      C.setHex(this.showClasses && this.classed(l[4]) ? this.cls.net[l[4]] : OPEN);
+      tint.push(C.r, C.g, C.b, C.r, C.g, C.b);
+    }
     this.air.geometry.dispose();
     this.air.geometry = new THREE.BufferGeometry();
     this.air.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.air.geometry.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
     this.air.visible = this.showAir;
   }
 
@@ -793,7 +1079,12 @@ export class BoardView {
       });
     else if (option === 'showLabels') this.parts.forEach((p) => p.label && (p.label.userData.holder.visible = value && this.showParts));
     else if (option === 'showAir') this.air.visible = value;
-    else if (option === 'layerOn') this.setCopper(this.data.tracks, this.data.vias);
+    else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
+    else if (option === 'showClasses' || option === 'classOnly') {
+      this.markClasses();
+      this.setCopper(this.data.tracks, this.data.vias);
+      this.setAirwires(this.airLines || []);
+    }
     else this.build();
   }
 
@@ -1028,6 +1319,25 @@ export class BoardView {
   // The silkscreen of a part as it would be printed: its drawing as flat strokes of ink, and
   // the texts that are not hidden.
   inkPart(g, part, y, color) {
+    // Filled shapes: [back, x, y, x, y …].
+    const fills = (part.ink || []).filter((a) => !!a[0] === !!part.back && a.length >= 7);
+    if (fills.length) {
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, side: THREE.DoubleSide });
+      const pos = [];
+      for (const a of fills) {
+        const pts = [];
+        for (let i = 1; i + 1 < a.length; i += 2) pts.push(new THREE.Vector2(a[i], a[i + 1]));
+        for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(pts, [])) {
+          for (const q of [pts[i], pts[j], pts[k]]) pos.push(q.x, y, q.y);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
     const strokes = (part.silk || []).filter((l) => !!l[5] === !!part.back);
     if (strokes.length) {
       if (!this.inkGeo) this.inkGeo = new THREE.BoxGeometry(1, 1, 1);

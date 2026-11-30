@@ -28,8 +28,9 @@ pub fn positions(board: &Board) -> Json {
     Json::Arr(board.parts.iter().map(|p| arr(&[p.pos.x, p.pos.y, p.rot])).collect())
 }
 
+/// Links still to be made as `[x1, y1, x2, y2, net]`.
 pub fn lines(l: &[(Pt, Pt, usize)]) -> Json {
-    Json::Arr(l.iter().map(|(a, b, _)| arr(&[a.x, a.y, b.x, b.y])).collect())
+    Json::Arr(l.iter().map(|(a, b, net)| arr(&[a.x, a.y, b.x, b.y, *net as f64])).collect())
 }
 
 /// For each part, how many smaller parts on its side of the board stand inside its outline: a
@@ -74,6 +75,8 @@ pub fn scene(board: &Board) -> Json {
         ("outline", (!board.edges.is_empty()).into()),
         ("edges", Json::Arr(board.edges.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
+        // The class of every net: 0 for the default one, k for `classes[k - 1]`.
+        ("net_class", Json::Arr((0..board.nets.len()).map(|i| board.net_class.get(i).copied().filter(|&k| k <= board.classes.len()).unwrap_or(0).into()).collect())),
         (
             "parts",
             Json::Arr(
@@ -92,6 +95,7 @@ pub fn scene(board: &Board) -> Json {
                             ("value", p.value.as_str().into()),
                             ("footprint", p.footprint.as_str().into()),
                             ("sheet", p.sheet.as_str().into()),
+                            ("classes", Json::Arr(p.classes.iter().map(|c| c.as_str().into()).collect())),
                             ("x", n(p.pos.x)),
                             ("y", n(p.pos.y)),
                             ("rot", n(p.rot)),
@@ -176,9 +180,46 @@ pub fn scene(board: &Board) -> Json {
                     .collect(),
             ),
         ),
+        // Classes that wish to keep apart, nets' and parts': the two names and the millimetres.
+        ("apart", Json::Arr(board.apart.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), n(*by)])).collect())),
+        ("part_apart", Json::Arr(board.part_apart.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), n(*by)])).collect())),
         ("zones", Json::Arr(board.zone_nets().iter().map(|&z| board.net_name(z).into()).collect())),
-        ("silk", Json::Arr(board.silk.iter().map(silk_line).collect())),
-        ("texts", Json::Arr(board.texts.iter().map(silk_text).collect())),
+        // The ink on the board itself, what the board says about itself included: strokes,
+        // texts, and filled shapes as [back, x, y, x, y …].
+        ("silk", Json::Arr(board.silk.iter().chain(board.marks.iter().flat_map(|m| &m.lines)).map(silk_line).collect())),
+        ("texts", Json::Arr(board.texts.iter().chain(board.marks.iter().flat_map(|m| &m.texts)).map(silk_text).collect())),
+        (
+            "ink",
+            Json::Arr(
+                board
+                    .ink
+                    .iter()
+                    .chain(board.marks.iter().flat_map(|m| &m.ink))
+                    .map(|a| Json::Arr(std::iter::once(Json::from(a.back)).chain(a.pts.iter().flat_map(|p| [n(p.x), n(p.y)])).collect()))
+                    .collect(),
+            ),
+        ),
+        ("name", board.title.as_str().into()),
+        ("rev", board.rev.as_str().into()),
+        (
+            "marks",
+            Json::Arr(
+                board
+                    .marks
+                    .iter()
+                    .filter(|m| !m.area.is_empty())
+                    .map(|m| {
+                        Json::obj(vec![
+                            ("kind", m.kind.as_str().into()),
+                            ("spec", Json::Arr(m.spec.iter().map(|s| s.as_str().into()).collect())),
+                            ("area", arr(&[m.area.lo.x, m.area.lo.y, m.area.hi.x, m.area.hi.y])),
+                            ("back", m.back.into()),
+                            ("text", m.texts.first().map(|t| t.text.as_str()).unwrap_or("").into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         (
             // Zones as drawn: where copper is poured, for which net, on which layers.
             "pours",
