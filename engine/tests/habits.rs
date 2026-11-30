@@ -33,6 +33,10 @@ fn a_change_by_hand_becomes_a_habit() {
     let home = std::env::temp_dir().join(format!("pcbcraft-habits-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PCBCRAFT_HOME", &home);
+    // Somebody to commit as, on a machine where git has not been told who its user is.
+    for (k, v) in [("GIT_AUTHOR_NAME", "test"), ("GIT_AUTHOR_EMAIL", "test@example.org"), ("GIT_COMMITTER_NAME", "test"), ("GIT_COMMITTER_EMAIL", "test@example.org")] {
+        std::env::set_var(k, v);
+    }
     let file = project(&home, "lamp", 4);
     assert!(changes::since_last_point(&file).unwrap().is_none(), "nothing was changed yet");
 
