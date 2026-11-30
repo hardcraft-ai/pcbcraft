@@ -92,6 +92,10 @@ for s in pcbcraft netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.
 git config --global user.name >/dev/null || echo "set git user.name and user.email: restore points are commits"
 ```
 
+Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
+`PATH=/opt/homebrew/opt/rustup/bin:$PATH`, and link the command where PATH reaches,
+`ln -s ~/.cargo/bin/pcbcraft /opt/homebrew/bin/`.
+
 To update: `git -C ~/src/pcbcraft pull` and the `cargo install` line again; the skills follow by their links.
 
 Then, in Claude Code: *"Take ~/kicad/myboard into PCBCraft and route it."* It takes a copy into your workspace
