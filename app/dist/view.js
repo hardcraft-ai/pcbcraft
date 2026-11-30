@@ -154,6 +154,7 @@ export class BoardView {
     this.models = new Map();
     this.showModels = true;
     this.showLabels = true;
+    this.showNets = true;
     this.onSelect = () => {};
     this.onMove = () => {};
     this.onSnap = () => {};
@@ -323,6 +324,10 @@ export class BoardView {
     this.trackMat = [];
     this.trackMesh = [];
     this.capMesh = [];
+    (this.nameMesh || []).forEach((m) => m && m.geometry.dispose());
+    this.nameMesh = [];
+    // Names on the tracks are light on a dark board and dark on a white one.
+    this.nameColor = real && look.silk < 0x808080 ? 0x1b1b1b : 0xffffff;
     for (let l = 0; l < n; l++) {
       const outer = l === 0 || l === n - 1;
       // Bare copper: polished on the outside, a shade deeper layer by layer inwards.
@@ -716,6 +721,7 @@ export class BoardView {
       caps.count = list.length * 2;
       bars.visible = caps.visible = show;
       bars.instanceMatrix.needsUpdate = caps.instanceMatrix.needsUpdate = true;
+      this.nameTracks(l, list, y, show);
     }
     if (!this.viaMesh || this.viaMesh.instanceMatrix.count < vias.length) {
       if (this.viaMesh) this.copper.remove(this.viaMesh, this.viaHole);
@@ -737,6 +743,121 @@ export class BoardView {
     this.viaHole.visible = this.mode !== 'copper' && !this.viasCovered;
     this.viaMesh.instanceMatrix.needsUpdate = this.viaHole.instanceMatrix.needsUpdate = true;
     if (this.net) this.glowNet();
+  }
+
+  // The names of all nets drawn once into one picture; a label on a track is a piece of it.
+  // A name in a sheet of the schematic goes by its last part, as in KiCad.
+  netAtlas() {
+    const nets = this.data.nets || [];
+    const key = nets.join('\n');
+    if (this.atlas && this.atlas.key === key) return this.atlas;
+    if (this.atlas) this.atlas.tex.dispose();
+    const short = nets.map((s) => (s || '').split('/').pop());
+    const W = 2048;
+    const face = (px) => `600 ${px}px ui-sans-serif, system-ui, Helvetica, Arial, sans-serif`;
+    const canvas = document.createElement('canvas');
+    const g = canvas.getContext('2d');
+    let px = 44;
+    let spots;
+    let H;
+    for (;;) {
+      // Rows of names, as many to a row as fit; smaller letters when there are many nets.
+      g.font = face(px);
+      const row = Math.ceil(px * 1.3);
+      let x = 0;
+      let y = 0;
+      spots = short.map((s) => {
+        if (!s) return null;
+        const w = Math.min(W, Math.ceil(g.measureText(s).width) + 10);
+        if (x + w > W) {
+          x = 0;
+          y += row;
+        }
+        x += w;
+        return { x: x - w, y, w, h: row };
+      });
+      H = y + row;
+      if (H <= 4096 || px <= 14) break;
+      px = Math.floor(px * 0.8);
+    }
+    canvas.width = W;
+    canvas.height = Math.min(H, 4096);
+    g.font = face(px);
+    g.fillStyle = '#fff';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    spots.forEach((p, i) => {
+      if (p && p.y + p.h <= canvas.height) g.fillText(short[i], p.x + p.w / 2, p.y + p.h / 2 + px * 0.04, p.w - 4);
+      else spots[i] = null;
+    });
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.atlas = { key, tex, spots, W, H: canvas.height };
+    return this.atlas;
+  }
+
+  // The name of its net on every track long enough to carry it, as KiCad shows them: along the
+  // track, as high as the track is wide, again and again on a long one, never on its head.
+  nameTracks(l, list, yTrack, show) {
+    const old = this.nameMesh[l];
+    if (old) {
+      this.copper.remove(old);
+      old.geometry.dispose();
+      this.nameMesh[l] = null;
+    }
+    if (!this.showNets || !show || !list.length) return;
+    const atlas = this.netAtlas();
+    const n = this.data.layers.length;
+    // On the board as it is made the back is read from behind: its names lie under the tracks
+    // and are mirrored. Everywhere else every layer is read from above.
+    const under = this.mode === 'real' && n > 1 && l === n - 1;
+    const y = yTrack + (under ? -1 : 1) * (this.copperThick() / 2 + 0.004);
+    const pos = [];
+    const uv = [];
+    for (const t of list) {
+      const [ax, ay, bx, by, w, , net] = t;
+      const spot = atlas.spots[net];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (!spot || len < 1e-6) continue;
+      const long = (w * spot.w) / spot.h;
+      if (len < long + w * 0.5) continue;
+      let dx = (bx - ax) / len;
+      let dz = (by - ay) / len;
+      // Read from left to right, and upwards on a track that stands (seen from behind, up is
+      // the other way).
+      if (dx < -1e-6 || (Math.abs(dx) <= 1e-6 && (under ? dz < 0 : dz > 0))) {
+        dx = -dx;
+        dz = -dz;
+      }
+      const [ux, uz] = under ? [-dz, dx] : [dz, -dx];
+      const [u0, u1] = [spot.x / atlas.W, (spot.x + spot.w) / atlas.W];
+      const [v1, v0] = [1 - spot.y / atlas.H, 1 - (spot.y + spot.h) / atlas.H];
+      const count = Math.max(1, Math.floor(len / Math.max(4 * long, 14 * w)));
+      for (let k = 0; k < count; k++) {
+        const f = (k + 0.5) / count;
+        const [cx, cz] = [ax + (bx - ax) * f, ay + (by - ay) * f];
+        const corner = (a, b) => [cx + (dx * a * long) / 2 + (ux * b * w) / 2, y, cz + (dz * a * long) / 2 + (uz * b * w) / 2];
+        const [bl, br, tr, tl] = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+        pos.push(...bl, ...br, ...tr, ...bl, ...tr, ...tl);
+        uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+      }
+    }
+    if (!pos.length) return;
+    if (!this.nameMat) {
+      this.nameMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    }
+    this.nameMat.map = atlas.tex;
+    this.nameMat.color.setHex(this.nameColor ?? 0xffffff);
+    // On the board as it is made the names are a help laid over it, not print: fainter.
+    this.nameMat.opacity = this.mode === 'real' ? 0.5 : 0.85;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const mesh = new THREE.Mesh(geo, this.nameMat);
+    mesh.renderOrder = 2;
+    this.nameMesh[l] = mesh;
+    this.copper.add(mesh);
   }
 
   setPositions(pos) {
@@ -803,7 +924,7 @@ export class BoardView {
       });
     else if (option === 'showLabels') this.parts.forEach((p) => p.label && (p.label.userData.holder.visible = value && this.showParts));
     else if (option === 'showAir') this.air.visible = value;
-    else if (option === 'layerOn') this.setCopper(this.data.tracks, this.data.vias);
+    else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
     else this.build();
   }
 

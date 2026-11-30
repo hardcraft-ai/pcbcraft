@@ -1097,6 +1097,7 @@ $('t_labels').addEventListener('click', (e) => {
   flat.draw();
 });
 $('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
+$('t_nets').addEventListener('click', (e) => view.set('showNets', e.target.classList.toggle('on')));
 $('t_flip').addEventListener('click', () => view.flip());
 $('t_fit').addEventListener('click', () => view.frame());
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
