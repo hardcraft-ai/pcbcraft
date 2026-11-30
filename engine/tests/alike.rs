@@ -74,6 +74,28 @@ fn spots_like_the_one_put_right_are_found() {
     assert!(Edit { drop_vias: vec![now.vias.len()], ..Edit::default() }.apply(&now).is_err(), "a via that is not there");
     assert!(copper::list(&now, t.a, 0.5).iter().any(|l| l.starts_with(&format!("t{j} "))));
 
+    // Drawn by hand in the app: the example is between two restore points, a spot answered no is
+    // kept as a lesson and not offered again for that example, one answered yes is kept too.
+    let first = Project::of(&file).points().first().unwrap().id;
+    let ex2 = alike::example_between(&file, first, pt.id).unwrap();
+    assert_eq!(ex2.spots.len(), ex.spots.len());
+    let offered = alike::find(&ex.before, &ex2, 0.5, 50);
+    let f = offered.first().expect("something is offered on the board before");
+    alike::record(&file, &ex2, f, false, "not one of those").unwrap();
+    alike::record(&file, &ex2, offered.last().unwrap(), true, "").unwrap();
+    let no = alike::refused(&file, first, pt.id);
+    assert_eq!(no.len(), 1);
+    assert!(no[0].1.dist(f.spot.at) < 0.01 && no[0].0 == ex2.before.net_name(f.spot.net));
+    assert!(alike::refused(&file, first, pt.id + 1).is_empty(), "another example has its own answers");
+    let lessons = std::fs::read_to_string(Project::of(&file).dir.join(alike::LESSONS)).unwrap();
+    assert_eq!(lessons.lines().count(), 2);
+    assert!(lessons.contains("\"said\":\"not one of those\""));
+
+    // Taking copper up by hand may leave a link open, as long as no fault comes; laying it again
+    // closes it.
+    assert!(copper::judge_with(&now, &gone, true).is_ok());
+    assert!(copper::open_links(&gone) > copper::open_links(&now));
+
     // A picture to look at is a PNG of the size asked for.
     let png = alike::png(&now, t.a, 1.0, t.layer, t.net, 50.0);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");

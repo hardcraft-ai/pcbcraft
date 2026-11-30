@@ -142,6 +142,58 @@ pub fn example(board: &Path, point: usize, names: &[String]) -> Result<Example, 
     Ok(Example { points: (points[i - 1].id, points[i].id), spots, before, after })
 }
 
+/// The example between two restore points: the board in `from` before the person's change, and
+/// in `to` after it.
+pub fn example_between(board: &Path, from: usize, to: usize) -> Result<Example, String> {
+    let project = Project::of(board);
+    let load = |id: usize| -> Result<Board, String> { crate::kicad::from_texts(&project.point_text(id)?, None, None).map(|(b, _)| b) };
+    let (before, after) = (load(from)?, load(to)?);
+    Ok(Example { spots: spots_of(&before, &after), points: (from, to), before, after })
+}
+
+/// What the person said of a spot that was offered as one like theirs: yes, put it right; or
+/// no, it is not one. Kept beside the board, a line each (`lessons.jsonl`), as what one day
+/// teaches a model of its own; a spot answered no is not offered again for the same example.
+pub fn record(board: &Path, ex: &Example, found: &Found, yes: bool, said: &str) -> Result<(), String> {
+    let project = Project::of(board);
+    let file = project.dir.join(LESSONS);
+    let mut j = Json::obj(vec![
+        ("time", crate::project::now_iso().into()),
+        ("board", board.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()),
+        ("example", Json::Arr(vec![ex.points.0.into(), ex.points.1.into()])),
+        ("spots", Json::Arr(ex.spots.iter().map(|s| s.to_json(&ex.before)).collect())),
+        ("spot", found.to_json(&ex.after)),
+        ("answer", (if yes { "yes" } else { "no" }).into()),
+    ]);
+    if !said.is_empty() {
+        j.set("said", said.into());
+    }
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    text.push_str(&(j.write() + "\n"));
+    std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    if project.is_repo() {
+        project.commit_file(&file, &format!("pcbcraft lesson: {} {}", if yes { "yes" } else { "no" }, found.spot.text(&ex.after)))?;
+    }
+    Ok(())
+}
+
+/// The file of answers beside a board.
+pub const LESSONS: &str = "lessons.jsonl";
+
+/// The spots answered no for the example between restore points `from` and `to`: (net name, place).
+pub fn refused(board: &Path, from: usize, to: usize) -> Vec<(String, Pt)> {
+    let text = std::fs::read_to_string(Project::of(board).dir.join(LESSONS)).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| Json::parse(l).ok())
+        .filter(|j| j.get("answer").and_then(|a| a.as_str()) == Some("no"))
+        .filter(|j| j.get("example").map(|e| e.as_arr().iter().filter_map(|v| v.as_f64()).map(|v| v as usize).collect::<Vec<_>>()) == Some(vec![from, to]))
+        .filter_map(|j| {
+            let s = j.get("spot")?;
+            Some((s.get("net")?.as_str()?.to_string(), Pt::new(s.get("x")?.as_f64()?, s.get("y")?.as_f64()?)))
+        })
+        .collect()
+}
+
 /// Copper as something to compare: (x1, y1, x2, y2, width, layer) in ten-thousandths, a via with
 /// the layer -1.
 type Key = (i64, i64, i64, i64, i64, i64);

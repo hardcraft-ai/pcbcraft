@@ -97,7 +97,8 @@ A board you change by hand in KiCad is noticed when you come back: the app says 
 to take it, put the board back, or make a habit of it, a named way of doing things that later runs follow and that
 can be switched off and on. A habit of copper at one spot (square into pads, vias clear of them) can be a finishing
 pass: the spots that look like the one you put right are found by their pictures and put right the same way by your
-AI, checked edit by edit. See [docs/habits.md](docs/habits.md).
+AI, checked edit by edit. In the app you can draw copper yourself (X): when you are done, the spots that look
+like what you drew are ringed, and you say yes or no to each. See [docs/habits.md](docs/habits.md).
 
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the

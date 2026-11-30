@@ -35,6 +35,18 @@ struct Session {
     /// The board file as it was when it was last read or written here: when it was changed, and
     /// its length. Another one on disk means somebody else wrote it.
     seen: Option<(std::time::SystemTime, u64)>,
+    /// Copper drawn by hand one change after another, and what looks like it.
+    streak: Option<Streak>,
+}
+
+/// Copper changed by hand in the app, change after change: the restore point it started from,
+/// the board then, and the spots of the board that look like what was done.
+struct Streak {
+    from: usize,
+    base: Board,
+    to: usize,
+    hits: Vec<pcbcraft::alike::Found>,
+    example: Vec<pcbcraft::alike::Spot>,
 }
 
 fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
@@ -86,6 +98,9 @@ fn advance(s: &mut Session, label: &str) {
 /// Put another board into the session, keeping the way back.
 fn swap(s: &mut Session, mut new: Session) {
     new.history = std::mem::take(&mut s.history);
+    if new.path == s.path {
+        new.streak = s.streak.take();
+    }
     // A board that did not come from the file says nothing about what the file was last seen as.
     if new.seen.is_none() {
         new.seen = s.seen;
@@ -98,6 +113,8 @@ struct App {
     session: Arc<Mutex<Option<Session>>>,
     stop: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
+    /// The assistant is putting spots right in the board file: the copper is its until it is done.
+    assisting: Arc<AtomicBool>,
 }
 
 fn load(path: PathBuf) -> Result<Session, String> {
@@ -107,7 +124,7 @@ fn load(path: PathBuf) -> Result<Session, String> {
     // to become of the change is asked first.
     let pending = changes::since_last_point(&path).ok().flatten().is_some_and(|c| !c.is_empty());
     let seen = if pending { None } else { stamp(&path) };
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None, seen })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: false, history: History { now, ..History::default() }, preview: None, seen, streak: None })
 }
 
 /// A session from a board given as text: the file at `path` is not read, only the project
@@ -122,7 +139,7 @@ fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
         board.among = pcbcraft::classes::read_amongs(&t);
         board.part_apart = pcbcraft::classes::read_part_aparts(&t);
     }
-    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None, seen: None })
+    Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), preview: None, seen: None, streak: None })
 }
 
 /// Write the board in memory to its file. What the file held is kept as a restore point first.
@@ -237,6 +254,10 @@ fn commit(s: &mut Session, stage: &str, note: &str, params: Json, extra: Vec<(&s
     swap(s, new);
     s.router = router;
     advance(s, stage);
+    // Anything but copper by hand ends the streak: what looked like it may not any more.
+    if stage != "copper" {
+        s.streak = None;
+    }
     let rep = drc::check(&s.board);
     let mut m = project::characterize(&s.board, &rep);
     for (k, v) in extra {
@@ -1219,6 +1240,7 @@ fn step(state: &State<App>, back: bool) -> Result<String, String> {
         }
         let new = from_text(s.path.clone(), &to.text)?;
         swap(s, new);
+        s.streak = None;
         let mut v = view(s);
         v.set("stepped", what.as_str().into());
         Ok(v.write())
@@ -1536,8 +1558,12 @@ fn habit_finish(name: String, app: AppHandle, state: State<App>) -> Result<(), S
         return Err("a run is in progress".into());
     }
     with(&state, |s| if s.dirty { Err("save the board first: the finishing pass works on the file".to_string()) } else { Ok(()) })?;
+    if state.assisting.swap(true, Ordering::SeqCst) {
+        return Err("the assistant is at work already".into());
+    }
     let path = path_of(&state.session)?;
     let session = state.session.clone();
+    let assisting = state.assisting.clone();
     std::thread::spawn(move || {
         let r = habits::finish(&path, &name, 20, &mut |line| {
             let _ = app.emit("assistant", Json::obj(vec![("name", name.as_str().into()), ("line", line.into())]).write());
@@ -1550,9 +1576,180 @@ fn habit_finish(name: String, app: AppHandle, state: State<App>) -> Result<(), S
             Ok(n) => Json::obj(vec![("name", name.as_str().into()), ("finished", n.into())]),
             Err(e) => Json::obj(vec![("name", name.as_str().into()), ("error", e.into())]),
         };
+        assisting.store(false, Ordering::SeqCst);
         let _ = app.emit("assistant_done", Json::obj(vec![("habit", done), ("view", j)]).write());
     });
     Ok(())
+}
+
+/// The spots like what was drawn by hand, for the page: each with its number in the list.
+fn hits_json(s: &Session) -> Json {
+    match &s.streak {
+        Some(k) => Json::obj(vec![
+            ("hits", Json::Arr(k.hits.iter().map(|f| f.to_json(&s.board)).collect())),
+            ("example", Json::Arr(k.example.iter().map(|e| e.to_json(&k.base)).collect())),
+        ]),
+        None => Json::obj(vec![("hits", Json::Arr(Vec::new())), ("example", Json::Arr(Vec::new()))]),
+    }
+}
+
+/// Copper drawn or taken up by hand: `edit` is `{"drop": ["t12", "v3"], "tracks": [[layer,
+/// width, net, [[x, y], …]]], "vias": [[x, y, net]], "note": "…"}`. A change that brings a fault
+/// is refused; taking copper up may leave links open, drawing may close them. Every change is a
+/// step back and a restore point. When the copper is whole again (no more links open than when
+/// the drawing began), the spots of the board that look like what was done are found.
+#[tauri::command]
+fn copper_edit(edit: String, state: State<App>) -> Result<String, String> {
+    use pcbcraft::copper::{self, Edit};
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    if state.assisting.load(Ordering::SeqCst) {
+        return Err("the assistant is putting spots right: wait until it is done".into());
+    }
+    let j = Json::parse(&edit).map_err(|e| format!("the edit: {e}"))?;
+    with(&state, |s| {
+        let mut e = Edit::default();
+        for d in j.get("drop").map(|d| d.as_arr()).unwrap_or(&[]) {
+            copper::parse_ids(d.as_str().unwrap_or(""), &mut e)?;
+        }
+        let pt = |p: &Json| -> Option<pcbcraft::geom::Pt> { Some(pcbcraft::geom::Pt::new(p.as_arr().first()?.as_f64()?, p.as_arr().get(1)?.as_f64()?)) };
+        for t in j.get("tracks").map(|t| t.as_arr()).unwrap_or(&[]) {
+            let a = t.as_arr();
+            let (layer, width, net) = (a.first().and_then(|v| v.as_f64()).ok_or("a track without a layer")? as usize, a.get(1).and_then(|v| v.as_f64()).ok_or("a track without a width")?, a.get(2).and_then(|v| v.as_f64()).ok_or("a track without a net")? as usize);
+            let pts: Vec<_> = a.get(3).map(|p| p.as_arr()).unwrap_or(&[]).iter().filter_map(pt).collect();
+            if pts.len() >= 2 {
+                e.tracks.push((layer, width, net, pts));
+            }
+        }
+        for v in j.get("vias").map(|v| v.as_arr()).unwrap_or(&[]) {
+            let a = v.as_arr();
+            let p = pt(v).ok_or("a via without a place")?;
+            let net = a.get(2).and_then(|n| n.as_f64()).ok_or("a via without a net")? as usize;
+            let (dia, drill) = { let c = s.board.class_of(net); (c.via_dia, c.via_drill) };
+            e.vias.push((p, net, dia, drill));
+        }
+        if e.is_empty() {
+            return Err("nothing to change".into());
+        }
+        let drawn = !e.tracks.is_empty() || !e.vias.is_empty();
+        let after = e.apply(&s.board)?;
+        let said = copper::judge_with(&s.board, &after, true)?;
+        let project = Project::of(&s.path);
+        if s.streak.is_none() {
+            let from = project.points().last().map(|p| p.id).unwrap_or(0);
+            s.streak = Some(Streak { from, base: s.board.clone(), to: from, hits: Vec::new(), example: Vec::new() });
+        }
+        s.board = after;
+        s.router = None;
+        s.preview = None;
+        let note = j.get("note").and_then(|n| n.as_str()).unwrap_or(if drawn { "copper drawn by hand" } else { "copper taken up by hand" }).to_string();
+        commit(s, "copper", &note, Json::Null, Vec::new())?;
+        let to = project.points().last().map(|p| p.id).unwrap_or(0);
+        let whole = copper::open_links(&s.board) <= s.streak.as_ref().map(|k| copper::open_links(&k.base)).unwrap_or(0);
+        if let Some(k) = s.streak.as_mut() {
+            k.to = to;
+            k.hits.clear();
+            k.example.clear();
+            if whole {
+                let spots = pcbcraft::alike::spots_of(&k.base, &s.board);
+                let ex = pcbcraft::alike::Example { before: k.base.clone(), after: s.board.clone(), points: (k.from, to), spots };
+                let no = pcbcraft::alike::refused(&s.path, k.from, to);
+                k.hits = pcbcraft::alike::find(&s.board, &ex, 0.6, 20).into_iter().filter(|f| !no.iter().any(|(n, p)| n == s.board.net_name(f.spot.net) && p.dist(f.spot.at) < 0.05)).collect();
+                k.example = ex.spots;
+            }
+        }
+        let mut v = view(s);
+        v.set("copper", said.as_str().into());
+        v.set("alike", hits_json(s));
+        Ok(v.write())
+    })
+}
+
+/// The person's word on spots offered as like what they drew: "no" leaves them and says so in
+/// the board's lessons; "yes" saves the board and hands them to the assistant to be put right
+/// like the example, in the background (events `assistant` and `assistant_done`).
+#[tauri::command]
+fn hits_answer(answer: String, which: Vec<usize>, said: String, app: AppHandle, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    if state.assisting.load(Ordering::SeqCst) && answer == "yes" {
+        return Err("the assistant is at work already".into());
+    }
+    let (path, ex, picked) = with(&state, |s| {
+        let k = s.streak.as_ref().ok_or("nothing was drawn by hand to compare with")?;
+        let picked: Vec<pcbcraft::alike::Found> = which.iter().filter_map(|&i| k.hits.get(i).cloned()).collect();
+        if picked.is_empty() {
+            return Err("none of those spots is offered".into());
+        }
+        let ex = pcbcraft::alike::Example { before: k.base.clone(), after: s.board.clone(), points: (k.from, k.to), spots: k.example.clone() };
+        Ok((s.path.clone(), ex, picked))
+    })?;
+    let yes = answer == "yes";
+    for f in &picked {
+        pcbcraft::alike::record(&path, &ex, f, yes, &said)?;
+    }
+    if !yes {
+        return with(&state, |s| {
+            if let Some(k) = s.streak.as_mut() {
+                k.hits.retain(|h| !picked.iter().any(|p| p.spot.net == h.spot.net && p.spot.at.dist(h.spot.at) < 0.05));
+            }
+            let mut v = view(s);
+            v.set("alike", hits_json(s));
+            Ok(v.write())
+        });
+    }
+    // The assistant works on the file: it is written first, as the person would save it.
+    with(&state, |s| {
+        if s.dirty {
+            write_file(s, "saved", "saved for the assistant to put spots right like the copper drawn by hand")?;
+        }
+        Ok(())
+    })?;
+    let session = state.session.clone();
+    let assisting = state.assisting.clone();
+    assisting.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let label = format!("{} spot(s) like the copper drawn by hand", picked.len());
+        let r = habits::finish_spots(&path, &ex, &picked, &said, &mut |line| {
+            let _ = app.emit("assistant", Json::obj(vec![("name", label.as_str().into()), ("line", line.into())]).write());
+        });
+        let j = match session.lock() {
+            Ok(mut g) => g
+                .as_mut()
+                .and_then(|s| {
+                    s.streak = None;
+                    reread(s).ok()
+                })
+                .and_then(|t| Json::parse(&t).ok())
+                .unwrap_or(Json::obj(vec![])),
+            Err(_) => Json::obj(vec![]),
+        };
+        let done = match r {
+            Ok(n) => Json::obj(vec![("name", label.as_str().into()), ("finished", n.into())]),
+            Err(e) => Json::obj(vec![("name", label.as_str().into()), ("error", e.into())]),
+        };
+        assisting.store(false, Ordering::SeqCst);
+        let _ = app.emit("assistant_done", Json::obj(vec![("habit", done), ("view", j)]).write());
+    });
+    with(&state, |s| Ok(view(s).write()))
+}
+
+/// Make a habit of the copper drawn by hand: a finishing pass whose example is the drawing.
+#[tauri::command]
+fn hits_habit(name: String, scope: String, said: String, state: State<App>) -> Result<String, String> {
+    with(&state, |s| {
+        let k = s.streak.as_ref().ok_or("nothing was drawn by hand to make a habit of")?;
+        let scope = habits::Scope::parse(&scope).ok_or("the habit holds for the board, the project or all projects")?;
+        let (from, to) = (k.from, k.to);
+        let c = changes::between(&k.base, &s.board);
+        habits::add(&s.path, &name, scope, &said, c.to_json())?;
+        habits::set_example(&s.path, &name, from, to, Some(true))?;
+        let mut v = view(s);
+        v.set("alike", hits_json(s));
+        Ok(v.write())
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1570,6 +1767,9 @@ pub fn run() {
             habit_drop,
             habit_work,
             habit_finish,
+            copper_edit,
+            hits_answer,
+            hits_habit,
             save_png,
             quit,
             workspace_list,

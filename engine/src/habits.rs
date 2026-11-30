@@ -83,6 +83,8 @@ pub struct Habit {
     pub finish: bool,
     /// The restore point that holds the board as the person left it; 0 when not known.
     pub point: usize,
+    /// The restore point that holds the board before the person's change; 0: the one before `point`.
+    pub from: usize,
 }
 
 impl Habit {
@@ -110,6 +112,7 @@ impl Habit {
             ("needs", self.needs.as_str().into()),
             ("finish", self.finish.into()),
             ("point", self.point.into()),
+            ("from", self.from.into()),
             ("changes", self.changes.clone()),
         ])
     }
@@ -130,6 +133,7 @@ impl Habit {
             needs: text("needs"),
             finish: j.get("finish").and_then(|v| v.as_bool()).unwrap_or(false),
             point: j.get("point").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
+            from: j.get("from").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
         })
     }
 }
@@ -386,6 +390,7 @@ pub fn add(board: &Path, name: &str, scope: Scope, said: &str, changes: Json) ->
         needs: String::new(),
         finish: false,
         point: 0,
+        from: 0,
     };
     let file = file_of(scope, board);
     let mut all = read(&file);
@@ -426,8 +431,19 @@ pub fn drop(board: &Path, name: &str) -> Result<Habit, String> {
 
 /// Write down which restore point holds the board as the person left it for the habit.
 pub fn set_point(board: &Path, name: &str, point: usize) -> Result<Habit, String> {
+    set_example(board, name, 0, point, None)
+}
+
+/// Write down where the habit's example is: the board before in restore point `from` (0: the
+/// one before `point`), after in `point`; with `finish`, whether it is followed as a finishing
+/// pass.
+pub fn set_example(board: &Path, name: &str, from: usize, point: usize, finish: Option<bool>) -> Result<Habit, String> {
     change(board, name, &format!("shown in restore point #{point}"), |h| {
         h.point = point;
+        h.from = from;
+        if let Some(f) = finish {
+            h.finish = f;
+        }
         Ok(true)
     })
 }
@@ -548,6 +564,9 @@ pub fn example_of(board: &Path, h: &Habit) -> Result<crate::alike::Example, Stri
     let names = |k: &str, f: &str| -> Vec<String> { h.changes.get(k).map(|l| l.as_arr()).unwrap_or(&[]).iter().filter_map(|x| x.get(f).and_then(|v| v.as_str()).map(String::from)).collect() };
     let mut all = names("nets", "name");
     all.extend(names("parts", "ref"));
+    if h.from > 0 && h.point > 0 {
+        return crate::alike::example_between(board, h.from, h.point);
+    }
     crate::alike::example(board, h.point, &all)
 }
 
@@ -558,16 +577,21 @@ pub fn finish_brief(board: &Path, name: &str, most: usize) -> Result<String, Str
     let ex = example_of(board, &h)?;
     let (now, _) = crate::kicad::load(board)?;
     let found = crate::alike::find(&now, &ex, 0.6, most);
+    Ok(spots_brief(board, &ex, &found, &now, &format!("habit '{}'", h.name), &h.said, &h.does))
+}
+
+/// The same for any example and spots: what the assistant is told to put them right.
+pub fn spots_brief(board: &Path, ex: &crate::alike::Example, found: &[crate::alike::Found], now: &Board, title: &str, said: &str, does: &str) -> String {
     let b = board.display();
     let look = look_dir(board);
     let look = look.display();
     let layer = |l: usize| ex.before.layers.get(l).cloned().unwrap_or_default();
-    let mut s = format!("FINISHING PASS: habit '{}' on {b}\n", h.name);
-    if !h.said.is_empty() {
-        s.push_str(&format!("The person said: {}\n", h.said));
+    let mut s = format!("FINISHING PASS: {title} on {b}\n");
+    if !said.is_empty() {
+        s.push_str(&format!("The person said: {said}\n"));
     }
-    if !h.does.is_empty() {
-        s.push_str(&format!("What is done at such a spot: {}\n", h.does));
+    if !does.is_empty() {
+        s.push_str(&format!("What is done at such a spot: {does}\n"));
     }
     s.push_str(&format!("\nTHE EXAMPLE: restore point #{} is the board before the person's change, #{} after it.\n", ex.points.0, ex.points.1));
     for (k, sp) in ex.spots.iter().enumerate() {
@@ -580,11 +604,11 @@ pub fn finish_brief(board: &Path, name: &str, most: usize) -> Result<String, Str
     }
     if found.is_empty() {
         s.push_str("\nNo spot of the board looks like the example before it was put right: there is nothing to do.\n");
-        return Ok(s);
+        return s;
     }
     s.push_str("\nSPOTS THAT LOOK LIKE IT, the likest first (how much the surroundings look like the example's; where the change is, how much it looks like the example before → after; 0…1):\n");
     for (k, f) in found.iter().enumerate() {
-        s.push_str(&format!("  {:>2}. {}  {:.2}; {:.2} → {:.2}, like example spot {}\n", k + 1, f.spot.text(&now), f.context, f.before, f.after, f.example + 1));
+        s.push_str(&format!("  {:>2}. {}  {:.2}; {:.2} → {:.2}, like example spot {}\n", k + 1, f.spot.text(now), f.context, f.before, f.after, f.example + 1));
     }
     let steps = [
         "".to_string(),
@@ -600,7 +624,7 @@ pub fn finish_brief(board: &Path, name: &str, most: usize) -> Result<String, Str
         "   left.".into(),
         "3. Put it right the way the example shows, changing only the copper of the spot's own net near".into(),
         "   the spot, as little as serves:".into(),
-        format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:0.2:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m '{}: R3.1'", h.name),
+        format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:0.2:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m 'like the example: R3.1'"),
         "   --drop takes tracks and vias up, --track lays a track through the points (layer, width,".into(),
         "   net), --via 'NET:X,Y' sets a via of the board's size, --move moves a via. A new track must".into(),
         "   meet the old copper end to end, at the same points. The engine refuses a change that loses".into(),
@@ -611,7 +635,7 @@ pub fn finish_brief(board: &Path, name: &str, most: usize) -> Result<String, Str
         "At the end say in a few lines how many spots were put right, and which were left and why.".into(),
     ];
     s.push_str(&(steps.join("\n") + "\n"));
-    Ok(s)
+    s
 }
 
 /// Hand a task to the assistant named in the workspace's settings, with the engine and the
@@ -669,6 +693,26 @@ pub fn work(board: &Path, name: &str, say: &mut dyn FnMut(&str)) -> Result<Habit
         return Err(format!("the assistant {} without working the habit out{}", if ok { "finished" } else { "failed" }, if last.is_empty() { String::new() } else { format!(": {last}") }));
     }
     Ok(h)
+}
+
+/// Hand chosen spots to the assistant to be put right like the example. Returns the restore
+/// points it made.
+pub fn finish_spots(board: &Path, ex: &crate::alike::Example, found: &[crate::alike::Found], said: &str, say: &mut dyn FnMut(&str)) -> Result<usize, String> {
+    let board = std::fs::canonicalize(board).unwrap_or_else(|_| board.to_path_buf());
+    workspace::guard(&board)?;
+    let (now, _) = crate::kicad::load(&board)?;
+    let brief = spots_brief(&board, ex, found, &now, "the change just made by hand", said, "");
+    let before = Project::of(&board).points().len();
+    let task = format!(
+        "A person showed by hand how a spot of a circuit board is to be made, and picked spots like it to be made that way too. Do what this says:\n\n{brief}\nUse only pcbcraft commands, and write pictures only into {}.",
+        look_dir(&board).display()
+    );
+    let (ok, last) = ask(&board, &task, say)?;
+    let made = Project::of(&board).points().len().saturating_sub(before);
+    if !ok && made == 0 {
+        return Err(format!("the assistant failed{}", if last.is_empty() { String::new() } else { format!(": {last}") }));
+    }
+    Ok(made)
 }
 
 /// Hand a finishing pass to the assistant: the spots that look like the habit's example are put

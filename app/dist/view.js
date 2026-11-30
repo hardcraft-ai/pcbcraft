@@ -171,6 +171,8 @@ export class BoardView {
     this.editable = true;
     this.ray = new THREE.Raycaster();
     this.drag = null;
+    // A tool that takes the pointer first when it is on: drawing copper (trace.js).
+    this.tool = null;
     // Ways to move the view sideways besides the right button: both buttons at once, the arrow
     // keys, a sideways swipe on a trackpad, and the wheel with Shift. (Shift-drag does it too.)
     canvas.addEventListener(
@@ -1163,6 +1165,10 @@ export class BoardView {
 
   pointerDown(e) {
     if (!this.data || e.button !== 0 || this.pan) return;
+    if (this.tool?.active) {
+      if (this.editable) this.tool.down(e);
+      return;
+    }
     const i = this.hitPart(e);
     this.down = { x: e.clientX, y: e.clientY, index: i, add: e.shiftKey || e.metaKey || e.ctrlKey };
     if (this.editable && !this.down.add && i >= 0 && this.selection.has(i) && !this.parts[i].part.locked) {
@@ -1189,6 +1195,7 @@ export class BoardView {
       return;
     }
     if (this.pan) return;
+    if (this.tool?.move(e)) return;
     if (!this.drag) return;
     const at = new THREE.Vector3();
     if (!this.pick(e).ray.intersectPlane(this.drag.plane, at)) return;

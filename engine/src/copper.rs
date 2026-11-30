@@ -109,10 +109,21 @@ impl Edit {
 /// Whether `after` may stand in for `before`: no connection lost, no fault that was not there.
 /// Ok says what changed; Err says why not.
 pub fn judge(before: &Board, after: &Board) -> Result<String, String> {
+    judge_with(before, after, false)
+}
+
+/// The links still open on a board.
+pub fn open_links(b: &Board) -> usize {
+    drc::check(b).unconnected.iter().map(|u| u.1).sum()
+}
+
+/// The same; with `rip` a connection may be lost (copper taken up by hand, to be drawn anew),
+/// but still no fault may come.
+pub fn judge_with(before: &Board, after: &Board, rip: bool) -> Result<String, String> {
     let (rb, ra) = (drc::check(before), drc::check(after));
     let open = |r: &Report| r.unconnected.iter().map(|u| u.1).sum::<usize>();
     let mut why = Vec::new();
-    if open(&ra) > open(&rb) {
+    if open(&ra) > open(&rb) && !rip {
         let lost: Vec<String> = ra.unconnected.iter().filter(|u| !rb.unconnected.iter().any(|o| o.0 == u.0 && o.1 >= u.1)).map(|u| after.net_name(u.0).to_string()).collect();
         why.push(format!("a connection is lost: {} link(s) open, {} before ({})", open(&ra), open(&rb), lost.join(" ")));
     }

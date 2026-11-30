@@ -3,6 +3,7 @@
 
 import { BoardView, layerColor } from './view.js';
 import { LayerPanels } from './panels.js';
+import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
 
 const $ = (id) => document.getElementById(id);
@@ -77,6 +78,8 @@ const backend = tauri
 const view = new BoardView($('view'));
 if (tauri) view.readModel = (path) => tauri.core.invoke('read_model', { path });
 const flat = new LayerPanels($('panels'));
+const tracer = new Tracer(view);
+view.tool = tracer;
 window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
 let busy = false;
@@ -203,6 +206,8 @@ function show(data, keepCamera = false) {
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
+  tracer.cancel();
+  if (data.alike) alike(data.alike);
   legend(data);
   habits(data);
   gridEstimate();
@@ -758,6 +763,93 @@ $('out_teach').addEventListener('click', () => {
 window.addEventListener('focus', () => setTimeout(checkOutside, 300));
 setInterval(checkOutside, 4000);
 
+// Copper drawn by hand. Every change goes to the engine, which takes it or says why not; the
+// spots of the board that look like what was done come back with it.
+function trackTool(on) {
+  if (on && (busy || !board || !view.editable)) return;
+  tracer.set(on);
+  $('t_track').classList.toggle('on', tracer.active);
+}
+$('t_track').addEventListener('click', () => trackTool(!tracer.active));
+tracer.onSay = (html, bad) => {
+  if (html) status(html, bad);
+  if (bad) sound('blong');
+};
+async function copperEdit(edit) {
+  try {
+    const r = JSON.parse(await backend.call('copper_edit', { edit: JSON.stringify(edit) }));
+    show(r, true);
+    setBusy(false);
+    const n = r.alike?.hits?.length || 0;
+    status(`${esc(edit.note || 'Copper changed')}: ${esc(r.copper || '')}${n ? `. <b>${n} spot${n === 1 ? '' : 's'}</b> of the board look like what you did: see <i>Like this</i> on the right.` : ''}`);
+    sound(n ? 'bling' : 'tick');
+  } catch (e) {
+    status(esc(String(e)), true);
+    sound('blong');
+  }
+}
+tracer.onCommit = (edit) => copperEdit(edit);
+tracer.onDelete = (ids, hit) => copperEdit({ drop: ids, note: `${hit.kind === 'via' ? 'A via' : 'A track'} of ${board?.nets?.[hit.net] || 'its net'} taken up` });
+
+// The spots like what was drawn: marked on the board, listed with yes and no.
+let hits = [];
+function alike(a) {
+  hits = a.hits || [];
+  tracer.marks = hits;
+  tracer.drawn();
+  $('alikebox').style.display = hits.length ? 'block' : 'none';
+  $('alike').innerHTML = hits
+    .map((h, i) => `<div class="hit" data-i="${i}"><span class="n">${i + 1}</span><span class="where">${esc(h.pad || 'track')} <i>${esc(h.net)}</i> ${esc(h.layer)}</span><span class="like" title="How much the surroundings look like yours; where you changed it, how much it looks like before → after">${Math.round(h.context * 100)} %</span><button data-yes="${i}" title="Yes: put it right the same way (your assistant does it)">✓</button><button data-no="${i}" title="No: it is not one; it is not offered again">✗</button></div>`)
+    .join('');
+  $('alike').querySelectorAll('.hit').forEach((d) => {
+    d.addEventListener('mouseenter', () => {
+      tracer.lit = +d.dataset.i;
+      tracer.drawn();
+    });
+    d.addEventListener('mouseleave', () => {
+      tracer.lit = -1;
+      tracer.drawn();
+    });
+  });
+  $('alike').querySelectorAll('[data-yes]').forEach((b) => b.addEventListener('click', () => answerHits('yes', [+b.dataset.yes])));
+  $('alike').querySelectorAll('[data-no]').forEach((b) => b.addEventListener('click', () => answerHits('no', [+b.dataset.no])));
+}
+async function answerHits(answer, which) {
+  try {
+    const r = JSON.parse(await backend.call('hits_answer', { answer, which, said: $('al_said').value.trim() }));
+    if (answer === 'no') {
+      show(r, true);
+      setBusy(false);
+      status(`Left as ${which.length === 1 ? 'it is' : 'they are'}, and noted: not offered again.`);
+      return;
+    }
+    hits = [];
+    alike({ hits: [] });
+    working.add('hits');
+    status(`Your assistant puts ${which.length} spot${which.length === 1 ? '' : 's'} right like your drawing … (the board is saved first)`);
+  } catch (e) {
+    status(esc(String(e)), true);
+    sound('blong');
+  }
+}
+$('al_yes').addEventListener('click', () => hits.length && answerHits('yes', hits.map((_, i) => i)));
+$('al_no').addEventListener('click', () => hits.length && answerHits('no', hits.map((_, i) => i)));
+$('al_habit').addEventListener('click', async () => {
+  const name = $('al_name').value.trim();
+  if (!name) {
+    $('al_name').focus();
+    return;
+  }
+  try {
+    const r = JSON.parse(await backend.call('hits_habit', { name, scope: $('al_scope').value, said: $('al_said').value.trim() }));
+    show(r, true);
+    setBusy(false);
+    status(`The habit <b>${esc(name)}</b> is made of your drawing: <i>Finish</i> beside it puts such spots right after a later routing.`);
+  } catch (e) {
+    status(esc(String(e)), true);
+  }
+});
+
 // The habits that hold for the board: each with a tick to switch it off and on.
 const working = new Set();
 function habits(data) {
@@ -818,6 +910,7 @@ backend.listen('assistant', (ev) => {
 });
 backend.listen('assistant_done', (ev) => {
   working.delete(ev.habit.name);
+  working.delete('hits');
   if (ev.view && ev.view.parts && !busy) {
     show(ev.view, true);
     setBusy(false);
@@ -1445,6 +1538,11 @@ window.addEventListener('keydown', (e) => {
     routeSmart();
     return;
   }
+  if (!typing && !e.metaKey && !e.ctrlKey && tracer.key(e)) {
+    e.preventDefault();
+    if (!tracer.active) $('t_track').classList.remove('on');
+    return;
+  }
   if (!typing && (e.key === 'Backspace' || e.key === 'Delete') && netPicked) {
     e.preventDefault();
     ripPicked();
@@ -1459,6 +1557,7 @@ window.addEventListener('keydown', (e) => {
     if (!flat.turnDragged(step)) view.rotateSelected(step);
   }
   if (e.key === 'l' || e.key === 'L') toggleLock();
+  if (e.key === 'x' || e.key === 'X') trackTool(!tracer.active);
   if (e.key === 'Escape') view.select(-1);
 });
 
