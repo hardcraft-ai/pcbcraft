@@ -162,10 +162,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune', 'mark', 'release']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
   if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
@@ -957,6 +957,15 @@ $('release').addEventListener('click', async () => {
     const r = data.released;
     $('warn').innerHTML = r.warnings.map((w) => `<li>${w}</li>`).join('');
     status(`Released <b>${r.name} ${r.rev}</b>. Its manufacturing files are in <b>${r.dir}</b>, kept in the project under the tag ${r.rev}.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+$('proof').addEventListener('click', async () => {
+  if (!board || busy) return;
+  try {
+    const r = JSON.parse(await backend.call('make_proof', { paper: $('proof_paper').value }));
+    status(`The board at its true size: ${r.panels} panels on ${r.pages} page${r.pages > 1 ? 's' : ''} of ${r.paper}, opened to be printed. Print at <b>100 %</b>, not fitted to the page, and measure the ruler at the top. The file is <b>${r.file}</b>.`);
   } catch (e) {
     status(String(e), true);
   }

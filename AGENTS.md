@@ -66,6 +66,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
 | What a board says about itself: name, code, sticker frame, logo, and where they go | `engine/src/marks.rs` (`MarkParams`, `apply`), the codes in `engine/src/code2d.rs`, logos in `engine/src/svgin.rs` |
+| Proofs on paper: the panels, their colours, the PDF itself | `engine/src/proof.rs` |
 | Revisions and releases | `engine/src/release.rs`, tags in `engine/src/project.rs` (`release`, `working_rev`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |

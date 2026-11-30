@@ -107,7 +107,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label title="Inner layers given over to solid copper. Ground gets the first plane, then the supplies in the order of how many pads hang on them. Layers that have zones already are left alone.">Planes <span style="display:flex;gap:6px"><select id="b_planes" style="flex:1"><option>1</option><option selected>2</option><option>3</option><option>4</option></select><button id="b_planes_set" disabled>Set</button></span></label>
     <label title="Covered (tented) vias lie under the solder mask: they are drawn so, and names may be printed over them. Open vias show their bare rings, and no ink goes on them.">Vias <select id="b_vias" disabled><option value="covered">covered by solder mask</option><option value="open">open in the mask</option></select></label>
     <div class="hint" id="b_maker"></div>
-    <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button><button id="kicad" disabled style="flex:0 0 auto">Open in KiCad</button></div>
+    <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button><button id="kicad" disabled style="flex:0 0 auto" title="The board file in KiCad's board editor">Open in KiCad</button></div>
   </div></section>
 
   <section><h2><i>2</i>Place</h2><div>
@@ -184,6 +184,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="hint">Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB. <b>Make fab files</b> writes them into the <b>fab</b> folder for a trial run: the boards say so (r4-x). <b>Release</b> gives the board its next revision, prints it on the board, and keeps the files that were made from it with a tag of that name in the project.</div>
     <div class="kv" id="rev_info"><span>—</span><span></span></div>
     <div class="row"><button id="fab" disabled>Make fab files</button><button id="release" disabled>Release…</button></div>
+    <div class="row"><select id="proof_paper" title="The sheet the proof is laid out for."><option value="a4">A4</option><option value="a3">A3</option></select><button id="proof" disabled style="flex:1" title="The board on paper at its true size: where the parts stand, what is printed on each face and every copper layer, side by side. A PDF, opened to be printed: at 100 %, not fitted to the page. Each page has a ruler to check.">Proof on paper</button></div>
   </div></section>
   <div class="row"><button id="stop" class="stop" disabled>Stop</button></div>
 </aside>

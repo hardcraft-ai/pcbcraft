@@ -99,6 +99,17 @@ pub fn fab(path: &Path, dir: &Path) -> Result<(String, bool, FabReport, MarkRepo
     Ok((rev, released, made, marked))
 }
 
+/// A proof of the board on paper, written into `dir` under the board's name and revision.
+pub fn write_proof(board: &Board, name: &str, rev: &str, paper: crate::proof::Paper, dir: &Path) -> Result<(PathBuf, crate::proof::Proof), String> {
+    let airwires = drc::check(board).airwires;
+    let made = crate::proof::proof(board, paper, format!("{name} {rev}").trim(), &today(), &airwires)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stem: String = format!("{name}-{rev}").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    let file = dir.join(format!("{stem}-proof-{}.pdf", paper.name()));
+    std::fs::write(&file, &made.pdf).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((file, made))
+}
+
 #[derive(Debug)]
 pub struct Released {
     pub name: String,
@@ -150,6 +161,11 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     // The zip holds the plots; the loose copies of them are not kept twice.
     if made.files.iter().any(|f| f.extension().is_some_and(|e| e == "zip")) {
         let _ = std::fs::remove_dir_all(dir.join("gerber"));
+    }
+    // And the board on paper as it was released, on the smallest sheet that holds it.
+    let (shown, _) = kicad::load(path)?;
+    if write_proof(&shown, &name, &rev, crate::proof::Paper::A4, &dir).is_err() {
+        let _ = write_proof(&shown, &name, &rev, crate::proof::Paper::A3, &dir);
     }
     proj.release(&rev, note, &dir)?;
     Ok(Released { name, rev, dir, marks: rep, fab: made, point: point.id })
