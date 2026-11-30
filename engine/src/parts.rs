@@ -752,7 +752,7 @@ pub mod digikey {
     }
 
     /// One product by DigiKey or manufacturer part number, from disk when asked before.
-    fn product(code: &str, p: &PartsParams) -> Result<Option<(Json, bool)>, String> {
+    pub fn product(code: &str, p: &PartsParams) -> Result<Option<(Json, bool)>, String> {
         let dir = cache_dir().with_file_name("digikey");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let file = dir.join(format!("{}.json", hash(code)));

@@ -666,6 +666,21 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            lists every new and gone piece with its place. Exit code 0:
                                            the same, 1: different
   pcbcraft version                         the version of this command and the commit it was built from
+  pcbcraft sourcing init ORG              a parts catalogue of its own for an organisation (parts/ORG,
+                                           a git repository); --org picks one, else home --org
+  pcbcraft sourcing add LINK|NUMBER [--mpn M] [--maker X] [--note T]
+                                           a part from a seller's or maker's page, a maker's number or a
+                                           JLCPCB code: the sellers are asked and every offer kept
+  pcbcraft sourcing list [WORD] [--qty N]  the catalogue: cheapest offer in stock for N, own stock
+  pcbcraft sourcing show PART [--history]  one part with every offer (and how they changed)
+  pcbcraft sourcing refresh [PART..]       ask the sellers again; price and stock changes recorded
+  pcbcraft sourcing stock [WORD] [--empty] lots on the shelf
+  pcbcraft sourcing stock PART --add N [--place BOX] [--price P] [--seller S] [--order O]
+  pcbcraft sourcing stock PART --take N    pieces used, oldest lot first
+  pcbcraft sourcing stock LOT --place BOX  a lot moved
+  pcbcraft sourcing stock --import FILE    lots from a JSON file ({\"lots\": [{mpn, seller, code, qty,
+                                           left, place, price, currency, date, order, note}]})
+                                           every sourcing command takes --json
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
   pcbcraft restore BOARD N                 bring back restore point N
@@ -966,6 +981,7 @@ fn main() -> ExitCode {
         "frame" => frame_cmd(&argv[1..]),
         "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
+        "sourcing" | "src" => sourcing_cmd(&argv[1..]),
         "version" | "--version" | "-V" => {
             println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PCBCRAFT_COMMIT").map(|c| format!("commit {}", &c[..c.len().min(7)])).unwrap_or_else(|| "a local build".into()));
             Ok(true)
@@ -5187,6 +5203,10 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
         let assistant = Some(c.trim()).filter(|c| !matches!(*c, "none" | "")).map(|c| c.to_string());
         workspace::Settings { assistant, ..workspace::Settings::load() }.save()?;
     }
+    if let Some(o) = a.get("org") {
+        let org = Some(o.trim()).filter(|o| !matches!(*o, "none" | "")).map(|o| o.to_string());
+        workspace::Settings { org, ..workspace::Settings::load() }.save()?;
+    }
     let root = workspace::root();
     let settings = workspace::Settings::load();
     let projects = workspace::projects();
@@ -5196,6 +5216,7 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
             ("remote", settings.remote.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("label", settings.label.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("assistant", settings.assistant.as_deref().map(Json::from).unwrap_or(Json::Null)),
+            ("org", settings.org.as_deref().map(Json::from).unwrap_or(Json::Null)),
             ("projects", Json::Arr(projects.iter().map(|p| p.to_json()).collect())),
         ]);
         println!("{}", j.pretty());
@@ -5214,6 +5235,10 @@ fn home_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if let Some(c) = &settings.assistant {
         println!("assistant  {c}  (works habits out: pcbcraft habits BOARD --work NAME)");
+    }
+    let orgs = pcbcraft::sourcing::orgs();
+    if !orgs.is_empty() {
+        println!("parts      {}{}", orgs.join(", "), settings.org.as_ref().map(|o| format!("  (used when none is named: {o})")).unwrap_or_default());
     }
     println!("projects   {}", projects.len());
     for p in &projects {
@@ -6680,6 +6705,202 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     Ok(found == total)
+}
+
+fn sourcing_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::sourcing::{self, num, text, Catalog};
+    let a = Args::parse(argv, &["json", "history", "empty"])?;
+    let sub = a.pos.first().map(|s| s.as_str()).unwrap_or("list");
+    let words: Vec<String> = a.pos.iter().skip(1).cloned().collect();
+    let json = a.has("json");
+    let money = |v: f64, cur: &str| if v >= 1.0 { format!("{v:.2} {cur}") } else { format!("{v:.4} {cur}") };
+    match sub {
+        "init" => {
+            let org = words.first().ok_or("pcbcraft sourcing init ORG")?;
+            let c = Catalog::init(org)?;
+            println!("catalogue  {} in {}", c.org, c.dir.display());
+            if workspace::Settings::load().org.is_none() && sourcing::orgs().len() == 1 {
+                println!("           the only one, so used when none is named (pcbcraft home --org to change)");
+            }
+            Ok(true)
+        }
+        "orgs" => {
+            for o in sourcing::orgs() {
+                println!("{o}");
+            }
+            Ok(true)
+        }
+        "add" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let input = words.first().ok_or("pcbcraft sourcing add LINK|NUMBER")?;
+            let r = sourcing::add(&cat, input, a.get("mpn"), a.get("maker"), a.get("note"))?;
+            if json {
+                let mut j = r.part.clone();
+                j.set("existing", r.existing.into());
+                j.set("said", Json::Arr(r.said.iter().map(|(s, w)| Json::obj(vec![("seller", s.as_str().into()), ("said", w.as_str().into())])).collect()));
+                println!("{}", j.pretty());
+                return Ok(true);
+            }
+            println!("{} {}  {}  {}", if r.existing { "updated" } else { "added  " }, text(&r.part, "id"), text(&r.part, "mpn"), text(&r.part, "maker"));
+            println!("           {}", text(&r.part, "description"));
+            for (s, w) in &r.said {
+                println!("  {s:<9} {w}");
+            }
+            Ok(true)
+        }
+        "list" | "ls" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let qty = a.num("qty")?.unwrap_or(1.0);
+            let want = words.join(" ").to_lowercase();
+            let parts: Vec<Json> = cat.parts().into_iter().filter(|p| want.is_empty() || [text(p, "id"), text(p, "description"), text(p, "maker"), text(p, "package")].iter().chain(sourcing::numbers(p).iter()).any(|t| t.to_lowercase().contains(&want))).collect();
+            if json {
+                let rows: Vec<Json> = parts
+                    .iter()
+                    .map(|p| {
+                        let mut j = p.clone();
+                        j.set("on_shelf", cat.on_shelf(&text(p, "id")).into());
+                        j
+                    })
+                    .collect();
+                println!("{}", Json::Arr(rows).pretty());
+                return Ok(true);
+            }
+            println!("catalogue  {}  {} parts{}", cat.org, parts.len(), if qty > 1.0 { format!(", prices for {qty}") } else { String::new() });
+            for p in &parts {
+                let id = text(p, "id");
+                let best = sourcing::best(p, qty).map(|(s, c, v, cur)| format!("{s} {c} {}", money(v, &cur))).unwrap_or_else(|| "no offer in stock".into());
+                let shelf = cat.on_shelf(&id);
+                let life = text(p, "lifecycle");
+                println!(
+                    "  {id} {}{:<22} {:<14} {:<36} {}{}",
+                    if p.get("preferred").and_then(|v| v.as_bool()).unwrap_or(false) { "*" } else { " " },
+                    text(p, "mpn"),
+                    text(p, "maker").chars().take(14).collect::<String>(),
+                    best,
+                    if shelf > 0.0 { format!("shelf {shelf}") } else { String::new() },
+                    if life.is_empty() || life == "Active" { String::new() } else { format!("  [{life}]") }
+                );
+            }
+            Ok(true)
+        }
+        "show" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let w = words.first().ok_or("pcbcraft sourcing show PART")?;
+            let p = cat.find(w).ok_or_else(|| format!("no part {w} in {}", cat.org))?;
+            let id = text(&p, "id");
+            let lots: Vec<Json> = cat.stock().into_iter().filter(|l| text(l, "part") == id).collect();
+            if json {
+                let mut j = p.clone();
+                j.set("lots", Json::Arr(lots));
+                j.set("history", Json::Arr(cat.history(&id)));
+                println!("{}", j.pretty());
+                return Ok(true);
+            }
+            println!("{id}  {}  {}{}", text(&p, "mpn"), text(&p, "maker"), if p.get("preferred").and_then(|v| v.as_bool()).unwrap_or(false) { "  (preferred)" } else { "" });
+            for k in ["description", "package", "category", "lifecycle", "datasheet", "note"] {
+                if !text(&p, k).is_empty() {
+                    println!("  {k:<11} {}", text(&p, k));
+                }
+            }
+            for l in p.get("links").map(|l| l.as_arr()).unwrap_or(&[]) {
+                println!("  link        {}", l.as_str().unwrap_or(""));
+            }
+            for s in p.get("sources").map(|l| l.as_arr()).unwrap_or(&[]) {
+                let breaks: Vec<String> = s.get("breaks").map(|b| b.as_arr()).unwrap_or(&[]).iter().filter_map(|b| Some(format!("{}: {}", b.as_arr().first()?.as_f64()?, b.as_arr().get(1)?.as_f64()?))).collect();
+                println!("  {:<9} {:<22} stock {:<9} {} {}  {}", text(s, "seller"), text(s, "code"), num(s, "stock"), text(s, "currency"), breaks.join("  "), text(s, "seen").get(..10).unwrap_or(""));
+            }
+            for l in &lots {
+                println!("  lot {}  {} of {} left  {}  {}", text(l, "id"), num(l, "left"), num(l, "qty"), if text(l, "place").is_empty() { "place unknown".to_string() } else { text(l, "place") }, text(l, "date"));
+            }
+            if a.has("history") {
+                for h in cat.history(&id) {
+                    let p1 = h.get("breaks").map(|b| b.as_arr()).and_then(|b| b.first()).and_then(|b| b.as_arr().get(1)).and_then(|v| v.as_f64());
+                    println!("  {}  {:<9} {:<20} stock {:<9} {}", text(&h, "at").get(..16).unwrap_or(""), text(&h, "seller"), text(&h, "code"), num(&h, "stock"), p1.map(|v| money(v, &text(&h, "currency"))).unwrap_or_default());
+                }
+            }
+            Ok(true)
+        }
+        "refresh" => {
+            let cat = Catalog::open(a.get("org"))?;
+            let changes = sourcing::refresh(&cat, &words, |s| eprintln!("  {s}"))?;
+            if json {
+                println!("{}", Json::Arr(changes.iter().map(|c| Json::obj(vec![("id", c.id.as_str().into()), ("seller", c.seller.as_str().into()), ("code", c.code.as_str().into()), ("what", c.what.as_str().into())])).collect()).pretty());
+                return Ok(true);
+            }
+            println!("refreshed  {}: {} changes", cat.org, changes.len());
+            for c in &changes {
+                println!("  {} {:<9} {:<20} {}", c.id, c.seller, c.code, c.what);
+            }
+            Ok(true)
+        }
+        "stock" => {
+            let cat = Catalog::open(a.get("org"))?;
+            if let Some(f) = a.get("import") {
+                let (taken, skipped, made) = sourcing::import_lots(&cat, Path::new(f))?;
+                println!("lots       {taken} taken in, {skipped} skipped (there already or without a number), {made} parts new to the catalogue");
+                return Ok(true);
+            }
+            let mut lots = cat.stock();
+            let w = words.first().cloned().unwrap_or_default();
+            if let Some(n) = a.num("add")? {
+                let p = cat.find(&w).ok_or_else(|| format!("no part {w} in {}: pcbcraft sourcing add first", cat.org))?;
+                let mut from = Json::obj(vec![]);
+                for k in ["place", "seller", "order", "note", "currency"] {
+                    if let Some(v) = a.get(k) {
+                        from.set(k, v.into());
+                    }
+                }
+                if let Some(v) = a.num("price")? {
+                    from.set("price", v.into());
+                }
+                let l = sourcing::lot(&lots, &text(&p, "id"), n, n, &from);
+                println!("lot        {} {} x {}  {}", text(&l, "id"), n, text(&p, "mpn"), text(&l, "place"));
+                lots.push(l);
+                cat.write_stock(&lots)?;
+                cat.commit(&format!("Lot for {}: {n}", text(&p, "id")))?;
+                return Ok(true);
+            }
+            if let Some(n) = a.num("take")? {
+                let p = cat.find(&w).ok_or_else(|| format!("no part {w} in {}", cat.org))?;
+                let got = sourcing::take(&mut lots, &text(&p, "id"), n);
+                cat.write_stock(&lots)?;
+                cat.commit(&format!("Taken {got} of {}", text(&p, "id")))?;
+                println!("taken      {got} of {} {}{}", text(&p, "id"), text(&p, "mpn"), if got < n { format!(" (only {got} were left of {n} wanted)") } else { String::new() });
+                return Ok(got >= n);
+            }
+            if let (Some(place), true) = (a.get("place"), w.starts_with('L')) {
+                let l = lots.iter_mut().find(|l| text(l, "id").eq_ignore_ascii_case(&w)).ok_or_else(|| format!("no lot {w}"))?;
+                l.set("place", place.into());
+                cat.write_stock(&lots)?;
+                cat.commit(&format!("Lot {w} to {place}"))?;
+                println!("lot        {w} -> {place}");
+                return Ok(true);
+            }
+            let parts = cat.parts();
+            let want = w.to_lowercase();
+            let shown: Vec<&Json> = lots
+                .iter()
+                .filter(|l| a.has("empty") || num(l, "left") > 0.0)
+                .filter(|l| {
+                    want.is_empty() || {
+                        let p = parts.iter().find(|p| text(p, "id") == text(l, "part"));
+                        [text(l, "place"), text(l, "part"), text(l, "code"), p.map(|p| text(p, "mpn")).unwrap_or_default(), p.map(|p| text(p, "description")).unwrap_or_default()].iter().any(|t| t.to_lowercase().contains(&want))
+                    }
+                })
+                .collect();
+            if json {
+                println!("{}", Json::Arr(shown.into_iter().cloned().collect()).pretty());
+                return Ok(true);
+            }
+            println!("stock      {}  {} lots", cat.org, shown.len());
+            for l in shown {
+                let p = parts.iter().find(|p| text(p, "id") == text(l, "part"));
+                println!("  {} {} {:>7} {:<22} {:<10} {}", text(l, "id"), text(l, "part"), num(l, "left"), p.map(|p| text(p, "mpn")).unwrap_or_default(), if text(l, "place").is_empty() { "?".to_string() } else { text(l, "place") }, p.map(|p| text(p, "description")).unwrap_or_default().chars().take(40).collect::<String>());
+            }
+            Ok(true)
+        }
+        other => Err(format!("pcbcraft sourcing: init, add, list, show, refresh or stock, not '{other}'")),
+    }
 }
 
 #[cfg(test)]

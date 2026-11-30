@@ -65,6 +65,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 |---|---|
 | Board manufacturer: limits, layer build-ups | `engine/makers/*.json`, registered in `engine/src/maker.rs` (`PROFILES`); `--maker NAME` |
 | Where parts are looked up, and how one is chosen | `engine/src/parts.rs`: the policies (cheapest, stocked, best), the fields read from the schematic, the second source |
+| The parts catalogue: sellers read, offers kept, price history, stock on the shelf | `engine/src/sourcing.rs` (`offer`, `SELLERS`, `read_link`); a new seller is one function beside `digikey` and `jlcpcb`; the method in `skill/sourcing/SKILL.md` |
 | Bill of materials, placement list, Gerbers | `engine/src/fab.rs` |
 | Placement: styles, spacing, alignment | `engine/src/place.rs` (`STYLES`, `PlaceParams`) |
 | Routing: layer directions, escapes, planes, costs | `engine/src/route.rs` (`RouteParams`), `engine/src/planes.rs` |

@@ -111,13 +111,15 @@ pub struct Settings {
     /// The command of the person's own AI assistant, which takes its task as its last argument
     /// and may run pcbcraft. None: habits are worked out by whoever is asked to, elsewhere.
     pub assistant: Option<String>,
+    /// The parts catalogue used when none is named (`parts/<org>`).
+    pub org: Option<String>,
 }
 
 impl Settings {
     pub fn load() -> Settings {
         let j = std::fs::read_to_string(root().join(SETTINGS_FILE)).ok().and_then(|t| Json::parse(&t).ok());
         let text = |k: &str| j.as_ref().and_then(|j| j.get(k)).and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(|r| r.to_string());
-        Settings { remote: text("remote"), label: text("label"), assistant: text("assistant") }
+        Settings { remote: text("remote"), label: text("label"), assistant: text("assistant"), org: text("org") }
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -128,6 +130,7 @@ impl Settings {
         j.set("remote", self.remote.as_deref().map(Json::from).unwrap_or(Json::Null));
         j.set("label", self.label.as_deref().map(Json::from).unwrap_or(Json::Null));
         j.set("assistant", self.assistant.as_deref().map(Json::from).unwrap_or(Json::Null));
+        j.set("org", self.org.as_deref().map(Json::from).unwrap_or(Json::Null));
         std::fs::write(&f, j.pretty() + "\n").map_err(|e| format!("{}: {e}", f.display()))
     }
 }

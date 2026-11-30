@@ -22,6 +22,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 1. Schematic | you, in KiCad | Symbols, footprints, net classes. |
 | 2. Board from the schematic | `pcbcraft new` | A board file with every footprint and net, no board editor needed. |
 | 3. Parts | `pcbcraft parts` | A part to buy for every part on the board, from JLCPCB's part search: cheapest, well stocked or best; optionally all small passives in one package size. |
+| 3. Catalogue | `pcbcraft sourcing` | Your own preferred parts, one catalogue per organisation: added from a link to a seller's or maker's page, offers from DigiKey and JLCPCB with price and stock tracked over time, and the pieces on your shelf. |
 | 3. Pattern | `pcbcraft like` | Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board. |
 | 3. Layers | `pcbcraft layers` | The number of copper layers, with the manufacturer's layer build-up written into the board. |
 | 3. Placement | `pcbcraft place` | Parts placed by simulated annealing in a chosen style, small parts in rows; board size proposed, you confirm it. |
