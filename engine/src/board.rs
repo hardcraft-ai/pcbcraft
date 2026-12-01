@@ -302,6 +302,8 @@ pub struct Board {
     pub vias: Vec<Via>,
     /// Board outline as line segments.
     pub edges: Vec<(Pt, Pt)>,
+    /// V-cuts of a panel, as straight lines across it.
+    pub vcuts: Vec<(Pt, Pt)>,
     pub rules: Rules,
     /// Copper zones: net and the layers it fills.
     pub zones: Vec<Zone>,

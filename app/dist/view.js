@@ -29,6 +29,109 @@ export function layerColor(l, n) {
   return l === n - 1 && n > 1 ? LAYER_COLORS[5] : LAYER_COLORS[Math.min(l, 4)];
 }
 
+// A V-cut as the maker scores it: a groove a third of the board deep from each side, 30 degrees
+// across, so a web of a third is left to break.
+const VCUT_DEPTH = T / 3;
+const VCUT_HALF = VCUT_DEPTH * Math.tan(rad(15));
+
+// The board scored along the panel's V-cuts. The substrate is drawn once for every piece between
+// the grooves, cut to it by clipping planes, and once more for the web under each groove; the
+// groove's slopes, bare glass fibre, are laid where the board is.
+function scored(geo, maskMat, edgeMat, vcuts, rings) {
+  const group = new THREE.Group();
+  // Board x and y are world x and z; up is world y.
+  const keep = (nx, ny, c) => new THREE.Plane(new THREE.Vector3(nx, 0, ny), -c); // n.p >= c
+  const cuts = vcuts.map(([ax, ay, bx, by]) => {
+    const len = Math.hypot(bx - ax, by - ay);
+    const [ux, uy] = [(bx - ax) / len, (by - ay) / len];
+    let [nx, ny] = [-uy, ux];
+    // Parallel cuts share one normal, so that they can be ordered along it.
+    if (nx < -1e-9 || (Math.abs(nx) < 1e-9 && ny < 0)) [nx, ny] = [-nx, -ny];
+    return { ax, ay, ux, uy, len, nx, ny, c: nx * ax + ny * ay };
+  });
+  const groups = [];
+  for (const k of cuts) {
+    const g = groups.find((q) => Math.abs(q[0].nx * k.ny - q[0].ny * k.nx) < 1e-6);
+    if (g) g.push(k);
+    else groups.push([k]);
+  }
+  // The pieces between the grooves: in each direction, the gaps between the cuts.
+  let cells = [[]];
+  for (const g of groups) {
+    g.sort((a, b) => a.c - b.c);
+    const gaps = [];
+    for (let i = 0; i <= g.length; i++) {
+      const planes = [];
+      if (i > 0) planes.push(keep(g[i - 1].nx, g[i - 1].ny, g[i - 1].c + VCUT_HALF));
+      if (i < g.length) planes.push(keep(-g[i].nx, -g[i].ny, -(g[i].c - VCUT_HALF)));
+      gaps.push(planes);
+    }
+    cells = cells.flatMap((cell) => gaps.map((planes) => [...cell, ...planes]));
+  }
+  const piece = (planes) => {
+    const mats = [maskMat, edgeMat].map((m) => {
+      const c = m.clone();
+      c.clippingPlanes = planes;
+      return c;
+    });
+    group.add(new THREE.Mesh(geo, mats));
+  };
+  for (const planes of cells) piece(planes);
+  const bare = edgeMat.clone();
+  bare.side = THREE.DoubleSide;
+  const pos = [];
+  for (const k of cuts) {
+    // The web: the board within the groove, its top and bottom a third in.
+    piece([
+      keep(k.nx, k.ny, k.c - VCUT_HALF),
+      keep(-k.nx, -k.ny, -(k.c + VCUT_HALF)),
+      new THREE.Plane(new THREE.Vector3(0, 1, 0), -VCUT_DEPTH),
+      new THREE.Plane(new THREE.Vector3(0, -1, 0), T - VCUT_DEPTH),
+    ]);
+    // The four slopes, along the stretches of the line where there is board.
+    for (const side of [-1, 1]) {
+      for (const [from, to] of insideAlong(rings, k, side * VCUT_HALF / 2)) {
+        const at = (t, off) => [k.ax + k.ux * t + k.nx * off, k.ay + k.uy * t + k.ny * off];
+        const [e0, e1, m0, m1] = [at(from, side * VCUT_HALF), at(to, side * VCUT_HALF), at(from, 0), at(to, 0)];
+        for (const [y, ym] of [[T, T - VCUT_DEPTH], [0, VCUT_DEPTH]]) {
+          const q = [[e0, y], [e1, y], [m1, ym], [e0, y], [m1, ym], [m0, ym]];
+          for (const [[x, z], h] of q) pos.push(x, h, z);
+        }
+      }
+    }
+  }
+  const slopes = new THREE.BufferGeometry();
+  slopes.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  slopes.computeVertexNormals();
+  group.add(new THREE.Mesh(slopes, bare));
+  return group;
+}
+
+// Where along a cut, offset `off` to one side, the line runs over the board: [from, to] pairs.
+function insideAlong(rings, k, off) {
+  const [px, py] = [k.ax + k.nx * off, k.ay + k.ny * off];
+  const ts = [];
+  for (const r of rings) {
+    for (let i = 0; i < r.length; i++) {
+      const [a, b] = [r[i], r[(i + 1) % r.length]];
+      // Where the segment crosses the line, as a distance along it.
+      const da = (a[0] - px) * k.nx + (a[1] - py) * k.ny;
+      const db = (b[0] - px) * k.nx + (b[1] - py) * k.ny;
+      if ((da < 0) === (db < 0)) continue;
+      const f = da / (da - db);
+      const [x, y] = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+      ts.push((x - px) * k.ux + (y - py) * k.uy);
+    }
+  }
+  ts.sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i + 1 < ts.length; i += 2) {
+    const [from, to] = [Math.max(ts[i], 0), Math.min(ts[i + 1], k.len)];
+    if (to > from) out.push([from, to]);
+  }
+  return out;
+}
+
 // Join outline segments into closed loops. Returns [] when the outline does not close.
 function loops(edges) {
   const key = (x, y) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
@@ -120,6 +223,8 @@ export class BoardView {
   constructor(canvas) {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    // The V-cuts of a panel are carved out of the board with clipping planes.
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.8;
@@ -294,7 +399,9 @@ export class BoardView {
     const n = data.layers.length;
 
     // Substrate with its solder mask.
-    let ls = loops(data.edges);
+    // The outline as the bit mills it, inner corners round; as drawn if that does not close.
+    let ls = data.mill && data.mill.length ? loops(data.mill) : [];
+    if (!ls.length) ls = loops(data.edges);
     const [x0, y0, x1, y1] = data.bbox;
     if (!ls.length) ls = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
     ls.sort((a, b) => area(b) - area(a));
@@ -316,10 +423,6 @@ export class BoardView {
       side: THREE.DoubleSide,
     });
     const edgeMat = new THREE.MeshStandardMaterial({ color: 0xb9a35a, roughness: 0.8, transparent: !real, opacity: real ? 1 : 0.1, depthWrite: real });
-    this.board = new THREE.Mesh(geo, [maskMat, edgeMat]);
-    this.board.receiveShadow = real;
-    this.board.visible = (data.outline || real) && !bare;
-    this.root.add(this.board);
     if (!data.outline) {
       // No outline yet: only a faint table to stand on.
       maskMat.transparent = true;
@@ -328,6 +431,10 @@ export class BoardView {
       edgeMat.transparent = true;
       edgeMat.opacity = 0.18;
     }
+    this.board = (data.vcuts || []).length ? scored(geo, maskMat, edgeMat, data.vcuts, ls) : new THREE.Mesh(geo, [maskMat, edgeMat]);
+    this.board.traverse((m) => (m.receiveShadow = real));
+    this.board.visible = (data.outline || real) && !bare;
+    this.root.add(this.board);
 
     // Copper: one instanced mesh of bars and one of round joints per layer.
     this.trackMat = [];

@@ -244,6 +244,8 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     }
 
     let mut part_nodes = Vec::new();
+    // KiKit draws a panel's V-cuts as lines on the comments layer, each with a V-CUT text.
+    let (mut notes, mut vcut_labels) = (Vec::new(), Vec::new());
     for (i, node) in root.items().iter().enumerate() {
         match node.head() {
             "footprint" | "module" => {
@@ -313,6 +315,12 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 }
             }
             h if h.starts_with("gr_") && layer_name(node) == Some("Edge.Cuts") => outline(node, &mut board.edges),
+            "gr_line" if layer_name(node) == Some("Cmts.User") => outline(node, &mut notes),
+            "gr_text" if layer_name(node) == Some("Cmts.User") => {
+                if node.text(1).is_some_and(|t| t.starts_with("V-CUT")) {
+                    vcut_labels.extend(node.child("at").and_then(|a| Some(Pt::new(a.f64(1)?, a.f64(2)?))));
+                }
+            }
             "gr_text" => {
                 let text = silk_text(node, node.text(1).unwrap_or(""), 0.0, false).map(|t| SilkText { placed: placed(node), ..t });
                 match (mark_of(node), text) {
@@ -355,6 +363,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
             _ => {}
         }
     }
+    board.vcuts = crate::mill::vcuts(&notes, &vcut_labels);
     let copper = copper_mark(&board);
     Ok((board, Doc { root, part_nodes, copper }))
 }
