@@ -29,6 +29,7 @@ pub mod json;
 pub mod kicad;
 pub mod maker;
 pub mod memory;
+pub mod mill;
 pub mod marks;
 pub mod parts;
 pub mod place;

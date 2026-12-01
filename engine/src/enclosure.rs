@@ -304,7 +304,7 @@ fn kind(part: &Part) -> &'static str {
 // The outline
 
 /// Closed lines made of the outline's segments, and how many loose ends were left over.
-fn loops(edges: &[(Pt, Pt)]) -> (Vec<Vec<Pt>>, usize) {
+pub(crate) fn loops(edges: &[(Pt, Pt)]) -> (Vec<Vec<Pt>>, usize) {
     // Ends that should meet may differ in the last digits: an arc's end is computed.
     const TOL: f64 = 0.005;
     let cell = |p: Pt| ((p.x / TOL).floor() as i64, (p.y / TOL).floor() as i64);

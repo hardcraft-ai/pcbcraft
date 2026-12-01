@@ -74,6 +74,10 @@ pub fn scene(board: &Board) -> Json {
         ("bbox", arr(&[bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y])),
         ("outline", (!board.edges.is_empty()).into()),
         ("edges", Json::Arr(board.edges.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
+        // The outline as the bit mills it, its inner corners rounded, and the panel's V-cuts.
+        ("mill", Json::Arr(crate::mill::milled(&board.edges, crate::mill::BIT).iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
+        ("bit", crate::mill::BIT.into()),
+        ("vcuts", Json::Arr(board.vcuts.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
         // The class of every net: 0 for the default one, k for `classes[k - 1]`.
         ("net_class", Json::Arr((0..board.nets.len()).map(|i| board.net_class.get(i).copied().filter(|&k| k <= board.classes.len()).unwrap_or(0).into()).collect())),

@@ -78,6 +78,7 @@ export class LayerPanels {
     this.cls = classColours(data);
     this.open = null;
     this.board = outlinePath(data.edges || []);
+    this.milled = data.mill && data.mill.length ? outlinePath(data.mill) : null;
     const wanted = data.layers.length + 3;
     if (this.panels.length !== wanted) {
       this.root.innerHTML = '';
@@ -339,19 +340,49 @@ export class LayerPanels {
       g.scale(s, s);
       g.lineCap = 'round';
       g.lineJoin = 'round';
-      g.strokeStyle = '#6f7f9c';
-      g.lineWidth = 0.15;
-      g.beginPath();
-      for (const e of data.edges) {
-        g.moveTo(e[0], e[1]);
-        g.lineTo(e[2], e[3]);
-      }
-      g.stroke();
+      this.drawCuts(g, data, x0, y0, x1, y1);
       if (p.kind === 'place') this.drawPlacement(g, p, s, dpr);
       else if (p.kind === 'open') this.drawOpen(g, p);
       else if (p.kind === 'silk') this.drawSilk(g, p);
       else this.drawLayer(g, p, s, dpr, n);
     });
+  }
+
+  // The outline as the bit mills it: a band as wide as the bit on the side it cuts away, the
+  // inner corners left round. Then the panel's V-cuts, a scored line straight across.
+  drawCuts(g, data, x0, y0, x1, y1) {
+    const bit = data.bit || 2;
+    if (this.milled) {
+      g.save();
+      const away = new Path2D();
+      away.rect(x0 - 2 * bit, y0 - 2 * bit, x1 - x0 + 4 * bit, y1 - y0 + 4 * bit);
+      away.addPath(this.milled);
+      g.clip(away, 'evenodd');
+      g.strokeStyle = 'rgba(232, 150, 60, 0.22)';
+      g.lineWidth = 2 * bit;
+      g.stroke(this.milled);
+      g.restore();
+    }
+    g.strokeStyle = this.milled ? '#c08a4a' : '#6f7f9c';
+    g.lineWidth = 0.15;
+    g.beginPath();
+    for (const e of this.milled ? data.mill : data.edges) {
+      g.moveTo(e[0], e[1]);
+      g.lineTo(e[2], e[3]);
+    }
+    g.stroke();
+    if (!(data.vcuts || []).length) return;
+    g.save();
+    g.strokeStyle = '#d070e0';
+    g.lineWidth = 0.3;
+    g.lineCap = 'butt';
+    g.beginPath();
+    for (const e of data.vcuts) {
+      g.moveTo(e[0], e[1]);
+      g.lineTo(e[2], e[3]);
+    }
+    g.stroke();
+    g.restore();
   }
 
   // Parts only: bodies to pick and drag, the front on top of the back.
