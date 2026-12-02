@@ -44,6 +44,33 @@ pub struct ClassSpec {
     pub apart: Vec<(String, f64)>,
     /// The reasoning, kept with the class for whoever reviews it.
     pub why: String,
+    /// The line's impedance, ohm: the track width follows from the build-up when none is given.
+    pub z0: Option<f64>,
+    /// The only copper layers its tracks may run on; empty for any.
+    pub layers: Vec<String>,
+    /// Some(false): its nets take no vias.
+    pub vias: Option<bool>,
+    /// The reference layer kept whole under its tracks, and how far beyond each edge of a track
+    /// nothing of another net may come on it, mm.
+    pub ground: Option<(String, f64)>,
+}
+
+/// What a class asks of the router beyond widths and clearances, as the design rules carry it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClassLimit {
+    pub class: String,
+    pub z0: Option<f64>,
+    pub layers: Vec<String>,
+    pub vias: bool,
+    pub ground: Option<(String, f64)>,
+}
+
+impl ClassSpec {
+    /// The limits, when it has any.
+    pub fn limit(&self) -> Option<ClassLimit> {
+        let l = ClassLimit { class: self.name.clone(), z0: self.z0, layers: self.layers.clone(), vias: self.vias != Some(false), ground: self.ground.clone() };
+        (l.z0.is_some() || !l.layers.is_empty() || !l.vias || l.ground.is_some()).then_some(l)
+    }
 }
 
 /// Read the classes asked for:
@@ -53,7 +80,9 @@ pub struct ClassSpec {
 /// takes bundles of more than two nets. `"apart": {"from": ["Fast"], "by": 1.0}` asks for the
 /// class's tracks to keep that far from another class's where there is room. `"among": 1.25`
 /// beside `"clearance": 5` makes the class keep 5 mm to everything else and 1.25 mm among its
-/// own nets.
+/// own nets. A radio line: `"z0": 50` (the width from the build-up), `"layers": ["F.Cu"]`,
+/// `"vias": 0`, `"ground": {"layer": "In1.Cu", "margin": 0.5}` (that layer kept whole under the
+/// line and that far beyond its edges).
 pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
     let list = j.get("classes").map(|c| c.as_arr()).filter(|c| !c.is_empty()).ok_or("no \"classes\" list in the file")?;
     let mut out = Vec::new();
@@ -98,6 +127,20 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             matches,
             apart,
             why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(),
+            z0: num("z0")?,
+            layers: c.get("layers").map(names).unwrap_or_default(),
+            vias: match c.get("vias") {
+                None | Some(Json::Null) => None,
+                Some(Json::Bool(b)) => Some(*b),
+                Some(v) => Some(v.as_f64().ok_or_else(|| format!("class {name}: vias is 0 (none) or true"))? != 0.0),
+            },
+            ground: match c.get("ground") {
+                None | Some(Json::Null) => None,
+                Some(g) => Some((
+                    g.get("layer").and_then(|l| l.as_str()).ok_or_else(|| format!("class {name}: ground needs \"layer\", the reference layer"))?.to_string(),
+                    g.get("margin").and_then(|m| m.as_f64()).filter(|m| *m >= 0.0).unwrap_or(0.0),
+                )),
+            },
             name,
         });
     }
@@ -331,6 +374,28 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             s.push_str(&format!("(rule \"pcbcraft among {own}: {}\"\n\t(condition \"A.NetClass == '{}' && B.NetClass == '{}'\")\n\t(constraint clearance (min {own}mm)))\n", c.name, c.name, c.name));
         }
     }
+    // A radio line's limits. Layers and vias are KiCad's own disallow rules; the impedance and
+    // the reference layer KiCad cannot check: rules it reads and ignores, for the router.
+    for c in specs {
+        let class = &c.name;
+        if !c.layers.is_empty() {
+            let off: Vec<String> = c.layers.iter().map(|l| format!("A.Layer != '{l}'")).collect();
+            s.push_str(&format!(
+                "(rule \"pcbcraft layers {}: {class}\"\n\t(condition \"A.NetClass == '{class}' && {}\")\n\t(constraint disallow track))\n",
+                c.layers.join(" "),
+                off.join(" && ")
+            ));
+        }
+        if c.vias == Some(false) {
+            s.push_str(&format!("(rule \"pcbcraft no vias: {class}\"\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint disallow via))\n"));
+        }
+        if let Some(z) = c.z0 {
+            s.push_str(&format!("(rule \"pcbcraft z0 {z}: {class}\"\n\t(severity ignore)\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint clearance (min 0mm)))\n"));
+        }
+        if let Some((layer, margin)) = &c.ground {
+            s.push_str(&format!("(rule \"pcbcraft ground {layer} {margin}: {class}\"\n\t(severity ignore)\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint clearance (min 0mm)))\n"));
+        }
+    }
     // A wish, not a rule: KiCad shows a warning where the two classes come nearer, and the
     // clearance of the classes stays what it is.
     for c in specs {
@@ -391,6 +456,145 @@ pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
 /// The clearances classes keep among their own nets, as `rules` wrote them: class and mm.
 pub fn read_amongs(text: &str) -> Vec<(String, f64)> {
     read_wishes(text, "(rule \"pcbcraft among ").into_iter().filter(|(a, b, _)| a == b).map(|(a, _, v)| (a, v)).collect()
+}
+
+/// A line of a class with limits, as it lies on the board.
+#[derive(Clone, Debug)]
+pub struct LineReport {
+    pub net: usize,
+    pub class: String,
+    pub z0: Option<f64>,
+    /// The class's width, and the narrowest and widest track of the net (a neck into a pad
+    /// shows as the narrowest).
+    pub width: f64,
+    pub narrowest: f64,
+    pub widest: f64,
+    pub layers: Vec<String>,
+    /// Tracks on layers the class does not allow.
+    pub off_layer: usize,
+    pub vias: usize,
+    /// Vias where the class allows none.
+    pub vias_against: bool,
+    pub length: f64,
+    /// The reference layer: copper of other nets under the line there, and line length with no
+    /// zone under it on that layer, mm.
+    pub ground: Option<(String, usize, f64)>,
+}
+
+/// Every net of a class with limits: how its line keeps them.
+pub fn lines(b: &Board) -> Vec<LineReport> {
+    use crate::geom::{dist_pt_seg, dist_seg_seg, point_in_poly};
+    let mut out = Vec::new();
+    let nl = b.layers.len();
+    for net in 1..b.nets.len() {
+        let class = b.class_of(net);
+        let Some(lim) = b.limits.iter().find(|l| l.class == class.name) else { continue };
+        let ts: Vec<_> = b.tracks.iter().filter(|t| t.net == net).collect();
+        if ts.is_empty() && b.net_pads().get(net).is_none_or(|p| p.len() < 2) {
+            continue;
+        }
+        let mut layers: Vec<String> = ts.iter().map(|t| b.layers[t.layer].clone()).collect();
+        layers.sort();
+        layers.dedup();
+        let vias = b.vias.iter().filter(|v| v.net == net).count();
+        let ground = lim.ground.as_ref().and_then(|(name, margin)| {
+            let gl = b.layers.iter().position(|l| l == name)?;
+            let under = b.tracks.iter().filter(|o| o.net != net && o.layer == gl).filter(|o| ts.iter().any(|t| dist_seg_seg(t.a, t.b, o.a, o.b) < t.width / 2.0 + margin + o.width / 2.0)).count()
+                + b.vias.iter().filter(|v| v.net != net && v.layer_mask(nl) & (1 << gl) != 0).filter(|v| ts.iter().any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + margin + v.dia / 2.0)).count();
+            // Length with no zone under it, in steps of a tenth of a millimetre.
+            let covered = |p| b.zones.iter().any(|z| z.layers & (1 << gl) != 0 && z.polys.iter().any(|poly| point_in_poly(p, poly)));
+            let bare: f64 = ts
+                .iter()
+                .map(|t| {
+                    let n = (t.a.dist(t.b) / 0.1).ceil().max(1.0) as usize;
+                    (0..n).filter(|&i| !covered(t.a + (t.b - t.a) * ((i as f64 + 0.5) / n as f64))).count() as f64 * t.a.dist(t.b) / n as f64
+                })
+                .sum();
+            Some((name.clone(), under, bare))
+        });
+        out.push(LineReport {
+            net,
+            class: class.name.clone(),
+            z0: lim.z0,
+            width: class.track_width,
+            narrowest: ts.iter().map(|t| t.width).fold(f64::INFINITY, f64::min),
+            widest: ts.iter().map(|t| t.width).fold(0.0, f64::max),
+            off_layer: ts.iter().filter(|t| !lim.layers.is_empty() && !lim.layers.contains(&b.layers[t.layer])).count(),
+            layers,
+            vias,
+            vias_against: !lim.vias && vias > 0,
+            length: ts.iter().map(|t| t.a.dist(t.b)).sum(),
+            ground,
+        });
+    }
+    out
+}
+
+impl LineReport {
+    /// One line of text for the check.
+    pub fn describe(&self, b: &Board) -> String {
+        let mut s = format!("{} ({}{})", b.net_name(self.net), self.class, self.z0.map_or(String::new(), |z| format!(", {z} Ω")));
+        if self.length == 0.0 {
+            return s + ": not laid yet";
+        }
+        let mm = |v: f64| (v * 1000.0).round() / 1000.0;
+        s += &format!(": {} mm", mm(self.width));
+        if self.narrowest < self.width - 1e-6 {
+            s += &format!(" (down to {} at a pad)", mm(self.narrowest));
+        }
+        s += &format!(" on {}, {:.1} mm, {} via{}", self.layers.join(" "), self.length, self.vias, if self.vias == 1 { "" } else { "s" });
+        if self.off_layer > 0 {
+            s += &format!("; {} tracks off its layers", self.off_layer);
+        }
+        if self.vias_against {
+            s += "; vias where the class allows none";
+        }
+        if let Some((layer, under, bare)) = &self.ground {
+            s += &match (under, *bare > 0.05) {
+                (0, false) => format!("; {layer} whole under it"),
+                (n, bare_part) => format!("; {layer}: {n} of other nets under it{}", if bare_part { format!(", {bare:.1} mm with no zone under it") } else { String::new() }),
+            };
+        }
+        s
+    }
+
+    /// Does it keep its limits?
+    pub fn ok(&self) -> bool {
+        self.off_layer == 0 && !self.vias_against && self.ground.as_ref().is_none_or(|g| g.1 == 0 && g.2 <= 0.05)
+    }
+}
+
+/// The limits of radio lines a design rules file carries, as `rules` wrote them.
+pub fn read_limits(text: &str) -> Vec<ClassLimit> {
+    let mut out: Vec<ClassLimit> = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l == RULES_END {
+            inside = false;
+        } else if begins(l) {
+            inside = true;
+        } else if let (true, Some(rest)) = (inside, l.strip_prefix("(rule \"pcbcraft ")) {
+            let Some((what, class)) = rest.trim_end_matches('"').split_once(": ") else { continue };
+            let words: Vec<&str> = what.split_whitespace().collect();
+            let known = matches!(words.as_slice(), ["layers", ..] | ["no", "vias"] | ["z0", _] | ["ground", _, _]);
+            if !known {
+                continue;
+            }
+            let i = out.iter().position(|c| c.class == class).unwrap_or_else(|| {
+                out.push(ClassLimit { class: class.to_string(), vias: true, ..Default::default() });
+                out.len() - 1
+            });
+            match words.as_slice() {
+                ["layers", ls @ ..] => out[i].layers = ls.iter().map(|s| s.to_string()).collect(),
+                ["no", "vias"] => out[i].vias = false,
+                ["z0", z] => out[i].z0 = z.parse().ok(),
+                ["ground", layer, margin] => out[i].ground = Some((layer.to_string(), margin.parse().unwrap_or(0.0))),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Wishes of one kind, by the way their rules begin.
