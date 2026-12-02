@@ -166,10 +166,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'lock_lines', 'unlock_lines', 'stitch', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('lock_lines').disabled = $('unlock_lines').disabled = $('stitch').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
   if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
@@ -1124,8 +1124,6 @@ async function setLock(indices, locked) {
   for (const k of indices) {
     const p = board?.parts[k];
     if (!p || p.locked === locked) continue;
-    // Held by locked copper: stays locked until the copper is freed.
-    if (!locked && p.held) continue;
     p.locked = locked;
     await edited(k);
   }
@@ -1178,32 +1176,6 @@ async function lockWhere(want) {
 $('lock_all').addEventListener('click', () => lockWhere(() => true));
 $('unlock_all').addEventListener('click', () => lockWhere(() => false));
 $('lock_chips').addEventListener('click', () => lockWhere((p) => (p.pads?.length ?? 0) > 4));
-// Radio lines: the picked net's, or every net whose class has limits.
-async function lockLines(lock) {
-  if (!board || busy) return;
-  try {
-    const r = JSON.parse(await backend.call('lock_lines', { net: netPicked?.net ?? null, lock }));
-    show(r, true);
-    const l = r.lines;
-    status(`${lock ? 'Locked' : 'Freed'}: copper of <b>${l.nets.join(' ')}</b>, ${l.pieces} pieces${l.held ? `; ${l.held} parts it ends on locked with it` : ''}. ${lock ? 'Routing and placing leave it alone.' : 'Its parts keep an ordinary lock.'}`);
-  } catch (e) {
-    status(String(e), true);
-  }
-}
-$('lock_lines').addEventListener('click', () => lockLines(true));
-$('unlock_lines').addEventListener('click', () => lockLines(false));
-$('stitch').addEventListener('click', async () => {
-  if (!board || busy) return;
-  try {
-    const r = JSON.parse(await backend.call('stitch_lines', { net: netPicked?.net ?? null, pitch: +$('st_pitch').value }));
-    show(r, true);
-    const st = r.stitched;
-    status(`Ground beside <b>${st.nets.join(' ')}</b>: <b>${st.vias}</b> vias (locked), ${st.left_out} places left out, ${st.zones} zones. KiCad fills the zones, or Manufacture does.`, st.vias === 0);
-    if (st.vias) sound('bling');
-  } catch (e) {
-    status(String(e), true);
-  }
-});
 $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'saved from the app' })), true);

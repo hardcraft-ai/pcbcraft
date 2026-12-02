@@ -65,3 +65,44 @@ fn vias_stand_along_both_sides_and_keep_clear() {
     let l = &classes::lines(&back)[0];
     assert!(l.ok() && l.beside == rep.vias, "{}", l.describe(&back));
 }
+
+/// The line as its class keeps it, with no lock: a routing that starts afresh leaves it, lays
+/// its ground anew and routes the rest around.
+#[test]
+fn routing_anew_keeps_the_line_and_lays_its_ground() {
+    let (mut b, mut doc) = board();
+    for t in b.tracks.iter_mut() {
+        t.locked = false;
+    }
+    // Ground beside it from an earlier routing, at another pitch: taken up and set anew.
+    let p = StitchParams { pitch: 2.0, gap: 0.0, ground: 3, pour: 1.0, under: Some((1, 0.5)) };
+    stitch::vias(&mut b, &[1], &p);
+    assert_eq!(b.vias.len(), 20);
+    let r = pcbcraft::route::route(&mut b, &pcbcraft::route::RouteParams::default(), &mut |_, _| true);
+    let line: Vec<_> = b.tracks.iter().filter(|t| t.net == 1).map(|t| (t.a.x, t.a.y, t.b.x, t.b.y)).collect();
+    assert_eq!(line, vec![(5.0, 10.0, 25.0, 10.0)]);
+    assert_eq!(b.vias.iter().filter(|v| v.net == 3).count(), 34, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.starts_with("ground beside RF_ANT: 34 vias")), "{:?}", r.warnings);
+    assert_eq!(drc::check(&b).missing_links(), 0);
+    // The zones follow: the ones made before are replaced, not added to.
+    assert_eq!(stitch::sync_zones(&mut b, &mut doc).unwrap(), 2);
+    assert_eq!(stitch::sync_zones(&mut b, &mut doc).unwrap(), 2);
+    let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    assert_eq!(text.matches("\"stitch RF_ANT\"").count(), 2);
+}
+
+/// A part of the line moved: the line no longer joins its pads. The router routes it within its
+/// class and says it is to be laid again.
+#[test]
+fn a_broken_line_is_routed_and_named() {
+    let (mut b, _) = board();
+    for t in b.tracks.iter_mut() {
+        t.locked = false;
+    }
+    let j1 = b.parts.iter().position(|p| p.refdes == "J1").unwrap();
+    b.parts[j1].pos = pcbcraft::geom::Pt::new(25.0, 14.0);
+    let r = pcbcraft::route::route(&mut b, &pcbcraft::route::RouteParams::default(), &mut |_, _| true);
+    assert!(r.warnings.iter().any(|w| w.contains("RF_ANT no longer joins its pads")), "{:?}", r.warnings);
+    assert_eq!(drc::check(&b).missing_links(), 0);
+    assert!(b.tracks.iter().filter(|t| t.net == 1).all(|t| t.layer == 0) && b.vias.iter().all(|v| v.net != 1));
+}

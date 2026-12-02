@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Ground beside a radio line: a row of vias to ground along each side of it, a ground pour
-//! around it on its own layer, and its reference layer made whole copper under it.
+//! around it on its own layer, and its reference layer made whole copper under it. A routing
+//! that starts afresh lays it anew for every line whose class has an impedance or a reference
+//! layer; `pcbcraft stitch` lays it for the lines named.
 //!
 //! The judgement (which line, how close, how dense) is the designer's or the AI's; this is the
 //! mechanical part: every via is checked against the copper around it, and one that does not
@@ -36,21 +38,83 @@ pub struct StitchReport {
 /// Name of the zones made here, followed by the line's net.
 pub const STITCH_NAME: &str = "stitch ";
 
+/// The lines that get their ground by themselves, each routing afresh: the nets of a class
+/// with an impedance or a reference layer, grouped by what their ground is. None when there is
+/// no ground net to stitch to.
+pub fn plan(board: &Board) -> Vec<(Vec<usize>, StitchParams)> {
+    let mut out: Vec<(Vec<usize>, StitchParams)> = Vec::new();
+    for net in 1..board.nets.len() {
+        let class = board.class_of(net).name;
+        let Some(lim) = board.limits.iter().find(|l| l.class == class && (l.z0.is_some() || l.ground.is_some())) else { continue };
+        if !board.tracks.iter().any(|t| t.net == net) {
+            continue;
+        }
+        let under = lim.ground.as_ref().and_then(|(l, m)| board.layers.iter().position(|x| x == l).map(|i| (i, *m)));
+        let ground = under
+            .and_then(|(l, _)| board.zones.iter().find(|z| z.layers & (1 << l) != 0 && z.net != 0 && !z.name.starts_with(STITCH_NAME)).map(|z| z.net))
+            .or_else(|| board.nets.iter().position(|x| x == "GND"));
+        let Some(ground) = ground else { continue };
+        match out.iter_mut().find(|(_, p)| p.ground == ground && p.under.map(|u| u.0) == under.map(|u| u.0)) {
+            Some((nets, _)) => nets.push(net),
+            None => out.push((vec![net], StitchParams { pitch: 1.0, gap: 0.0, ground, pour: 1.0, under })),
+        }
+    }
+    out
+}
+
+/// Ground beside the lines laid anew: the vias stitched before around them are taken up and
+/// set again where the lines now are. Before a routing that starts afresh, so that the rest goes
+/// round them. Returns a note per group of lines.
+pub fn renew(board: &mut Board) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (nets, p) in plan(board) {
+        let dia = board.rules.via_dia;
+        let near = |b: &Board, v: &Via| {
+            v.net == p.ground && v.locked && b.tracks.iter().filter(|t| nets.contains(&t.net)).any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + b.class_of(t.net).clearance.max(p.gap) + dia + 0.05)
+        };
+        let old: Vec<bool> = board.vias.iter().map(|v| near(board, v)).collect();
+        let mut i = 0;
+        board.vias.retain(|_| {
+            i += 1;
+            !old[i - 1]
+        });
+        let rep = vias(board, &nets, &p);
+        let names: Vec<&str> = nets.iter().map(|&n| board.net_name(n)).collect();
+        notes.push(format!("ground beside {}: {} vias to {}{}", names.join(" "), rep.vias, board.net_name(p.ground), if rep.left_out > 0 { format!(", {} places left out", rep.left_out) } else { String::new() }));
+    }
+    notes
+}
+
+/// The zones of the lines' ground, as the lines now lie: those made before are taken out of
+/// the file and the board, and made anew. Returns how many there are.
+pub fn sync_zones(board: &mut Board, doc: &mut Doc) -> Result<usize, String> {
+    let root = doc.root.items_mut().ok_or("bad board file")?;
+    root.retain(|n| !(n.head() == "zone" && n.child("name").and_then(|x| x.text(1)).is_some_and(|x| x.starts_with(STITCH_NAME))));
+    board.zones.retain(|z| !z.name.starts_with(STITCH_NAME));
+    let mut n = 0;
+    for (nets, p) in plan(board) {
+        n += zones(board, doc, &nets, &p)?;
+    }
+    Ok(n)
+}
+
+/// Vias, pour and reference copper at once, for `pcbcraft stitch`.
 pub fn stitch(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams) -> Result<StitchReport, String> {
+    let mut rep = vias(board, nets, p);
+    rep.zones = zones(board, doc, nets, p)?;
+    Ok(rep)
+}
+
+/// The vias along both sides of the lines.
+pub fn vias(board: &mut Board, nets: &[usize], p: &StitchParams) -> StitchReport {
     let mut rep = StitchReport::default();
-    let r = board.rules.clone();
-    let (dia, drill) = (r.via_dia, r.via_drill);
+    let (dia, drill) = (board.rules.via_dia, board.rules.via_drill);
     let pads = board.abs_pads();
     let keepouts = board.abs_keepouts();
     let nl = board.layers.len();
-    let mut zones: Vec<(usize, usize, Vec<Pt>, i64)> = Vec::new(); // (net, layer, outline, priority)
     for &net in nets {
         let line: Vec<_> = board.tracks.iter().filter(|t| t.net == net).cloned().collect();
-        if line.is_empty() {
-            continue;
-        }
-        let clearance = board.class_of(net).clearance;
-        let gap = if p.gap > 0.0 { p.gap } else { clearance };
+        let gap = if p.gap > 0.0 { p.gap } else { board.class_of(net).clearance };
         for t in &line {
             let len = t.a.dist(t.b);
             if len < 1e-6 {
@@ -73,6 +137,27 @@ pub fn stitch(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams
                     }
                 }
             }
+        }
+    }
+    rep
+}
+
+/// The pour around the lines on their layer and the whole copper under them on the reference
+/// layer, as zones in the file and on the board. Returns how many.
+pub fn zones(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams) -> Result<usize, String> {
+    let r = board.rules.clone();
+    let dia = r.via_dia;
+    let mut zones: Vec<(usize, usize, Vec<Pt>, i64)> = Vec::new(); // (net, layer, outline, priority)
+    for &net in nets {
+        let gap = if p.gap > 0.0 { p.gap } else { board.class_of(net).clearance };
+        for t in board.tracks.iter().filter(|t| t.net == net) {
+            let len = t.a.dist(t.b);
+            if len < 1e-6 {
+                continue;
+            }
+            let u = (t.b - t.a) * (1.0 / len);
+            let n = Pt::new(-u.y, u.x);
+            let off = t.width / 2.0 + gap + dia / 2.0;
             let band = |half: f64| -> Vec<Pt> {
                 let (a, b) = (t.a - u * half, t.b + u * half);
                 vec![a + n * half, b + n * half, b - n * half, a - n * half]
@@ -87,9 +172,11 @@ pub fn stitch(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams
     }
     let root = doc.root.items_mut().ok_or("bad board file")?;
     let ground = board.net_name(p.ground).to_string();
-    for (net, layer, poly, priority) in zones {
-        let mut rng = Rng::new(0x5354_4954 ^ ((layer as u64) << 40) ^ ((net as u64) << 20) ^ rep.zones as u64);
+    let count = zones.len();
+    for (k, (net, layer, poly, priority)) in zones.into_iter().enumerate() {
+        let mut rng = Rng::new(0x5354_4954 ^ ((layer as u64) << 40) ^ ((net as u64) << 20) ^ k as u64);
         let xy = |q: &Pt| Sx::list("xy", vec![Sx::num((q.x * 1e4).round() / 1e4), Sx::num((q.y * 1e4).round() / 1e4)]);
+        let name = format!("{STITCH_NAME}{}", board.net_name(net));
         root.push(Sx::list(
             "zone",
             vec![
@@ -97,7 +184,7 @@ pub fn stitch(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams
                 Sx::list("net_name", vec![Sx::str(ground.clone())]),
                 Sx::list("layer", vec![Sx::str(board.layers[layer].clone())]),
                 Sx::list("uuid", vec![Sx::str(rng.uuid())]),
-                Sx::list("name", vec![Sx::str(format!("{STITCH_NAME}{}", board.net_name(net)))]),
+                Sx::list("name", vec![Sx::str(name.clone())]),
                 Sx::list("hatch", vec![Sx::atom("edge"), Sx::num(0.5)]),
                 Sx::list("priority", vec![Sx::num(priority as f64)]),
                 // Solid to the ground pads and vias: no thermal spokes on a radio ground.
@@ -108,9 +195,10 @@ pub fn stitch(board: &mut Board, doc: &mut Doc, nets: &[usize], p: &StitchParams
                 Sx::list("polygon", vec![Sx::list("pts", poly.iter().map(xy).collect())]),
             ],
         ));
-        rep.zones += 1;
+        let area = (0..poly.len()).map(|i| poly[i].cross(poly[(i + 1) % poly.len()])).sum::<f64>().abs() / 2.0;
+        board.zones.push(crate::board::Zone { net: p.ground, layers: 1 << layer, area, polys: vec![poly], priority, fills: Vec::new(), name });
     }
-    Ok(rep)
+    Ok(count)
 }
 
 /// Does a ground via fit here: clear of the line by the gap, of every other net's copper by the
@@ -123,8 +211,12 @@ fn fits(board: &Board, pads: &[crate::board::AbsPad], keepouts: &[crate::board::
     line.iter().all(|t| dist_pt_seg(at, t.a, t.b) - t.width / 2.0 - half >= gap - 1e-9)
         && pads.iter().all(|pd| {
             let d = pd.shape.sdf(at) - half;
-            // Not in a ground pad either: the via would take its solder.
-            if pd.net == ground { d >= 0.0 } else { clear(pd.net, d) }
+            // Not in or close beside a ground pad either: the via would take its paste.
+            if pd.net == ground {
+                d >= if pd.kind == crate::board::PadKind::Smd { crate::drc::via_pad_gap(board, pd.layers) - 1e-9 } else { 0.0 }
+            } else {
+                clear(pd.net, d)
+            }
         })
         && board.tracks.iter().all(|t| clear(t.net, dist_pt_seg(at, t.a, t.b) - t.width / 2.0 - half))
         && board.vias.iter().all(|v| {

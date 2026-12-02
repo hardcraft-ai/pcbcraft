@@ -87,6 +87,8 @@ pub fn scene(board: &Board) -> Json {
         ("bit", crate::mill::BIT.into()),
         ("vcuts", Json::Arr(board.vcuts.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
+        // The radio lines and the like: nets whose class has limits, shown apart.
+        ("line_nets", Json::Arr(board.line_nets().iter().enumerate().filter(|(_, l)| **l).map(|(n, _)| n.into()).collect())),
         // The class of every net: 0 for the default one, k for `classes[k - 1]`.
         ("net_class", Json::Arr((0..board.nets.len()).map(|i| board.net_class.get(i).copied().filter(|&k| k <= board.classes.len()).unwrap_or(0).into()).collect())),
         (
@@ -95,8 +97,8 @@ pub fn scene(board: &Board) -> Json {
                 board
                     .parts
                     .iter()
-                    .zip(holds.iter().zip(board.held()))
-                    .map(|(p, (&holds, held))| {
+                    .zip(&holds)
+                    .map(|(p, &holds)| {
                         Json::obj(vec![
                             ("ref", p.refdes.as_str().into()),
                             ("holds", holds.into()),
@@ -113,7 +115,6 @@ pub fn scene(board: &Board) -> Json {
                             ("rot", n(p.rot)),
                             ("back", p.back.into()),
                             ("locked", p.locked.into()),
-                            ("held", held.map_or(Json::Null, |n| board.net_name(n).into())),
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
                             ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),
