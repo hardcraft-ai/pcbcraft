@@ -49,7 +49,7 @@ pub fn move_part(board: &mut Board, index: usize, to: Pt, rot: f64, params: &Rou
     let mut best: Option<(Board, MoveReport)> = None;
     for around in [0.0, 2.0, 6.0] {
         let mut trial = before.clone();
-        let mut rep = attempt(&before, &mut trial, index, to, rot, around, params, cb)?;
+        let mut rep = attempt(&before, &mut trial, index, to, rot, around, Some((params, &mut *cb)))?;
         rep.ms = t0.elapsed().as_millis();
         let open: usize = rep.open.iter().map(|o| o.1).sum();
         let done = open == 0;
@@ -65,9 +65,27 @@ pub fn move_part(board: &mut Board, index: usize, to: Pt, rot: f64, params: &Rou
     Ok(rep)
 }
 
+/// How a move routes the part's nets again: the parameters, and the listener of the rounds.
+type Reroute<'a, 'b> = (&'a RouteParams, &'b mut dyn FnMut(&Router, &IterStat) -> bool);
+
+/// Move a part and leave its nets open: the tracks that went to it are taken up, nothing is laid.
+/// For a board that is to be routed later, or by other means. Refuses as [`move_part`] does.
+pub fn move_part_unrouted(board: &mut Board, index: usize, to: Pt, rot: f64) -> Result<MoveReport, String> {
+    let t0 = std::time::Instant::now();
+    if index >= board.parts.len() {
+        return Err("no such part".into());
+    }
+    let before = board.clone();
+    let mut trial = before.clone();
+    let mut rep = attempt(&before, &mut trial, index, to, rot, 0.0, None)?;
+    rep.ms = t0.elapsed().as_millis();
+    *board = trial;
+    Ok(rep)
+}
+
 /// One attempt: `around` mm of other nets' copper about the part is taken up besides what lies
-/// under it.
-fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, around: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
+/// under it, and the nets are routed again when `route` gives the parameters for it.
+fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, around: f64, route: Option<Reroute>) -> Result<MoveReport, String> {
     let name = board.parts[index].refdes.clone();
     let old_pads: Vec<(usize, crate::geom::RBox, u32)> = before.abs_pads().into_iter().filter(|p| p.part == index).map(|p| (p.net, p.shape, p.layers)).collect();
     let own: Vec<usize> = {
@@ -189,11 +207,16 @@ fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, ar
         return Err(why);
     }
 
-    let mut p = params.clone();
-    p.keep = true;
-    p.only_nets = nets.clone();
     let (kept_tracks, kept_vias) = (board.tracks.len(), board.vias.len());
-    let router = route::route(board, &p, cb);
+    let open = match route {
+        Some((params, cb)) => {
+            let mut p = params.clone();
+            p.keep = true;
+            p.only_nets = nets.clone();
+            route::route(board, &p, cb).failed()
+        }
+        None => drc::check(board).unconnected.into_iter().filter(|u| nets.contains(&u.0)).collect(),
+    };
     Ok(MoveReport {
         others: nets.iter().filter(|n| !own.contains(n)).count(),
         nets,
@@ -202,7 +225,7 @@ fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, ar
         vias_removed: n_vias - kept_vias,
         tracks_added: board.tracks.len() - kept_tracks,
         vias_added: board.vias.len() - kept_vias,
-        open: router.failed(),
+        open,
         ms: 0,
     })
 }
