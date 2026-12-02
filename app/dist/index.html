@@ -279,6 +279,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   <section><h2>Restore points</h2><div class="points">
     <table><thead><tr><th>#</th><th>stage</th><th>open</th><th>err</th><th>mm</th><th>vias</th><th>s</th><th></th></tr></thead><tbody id="points"></tbody></table>
     <div class="hint">Every finished stage is a commit in the board’s git repository. “Back” brings a point’s board file back.</div>
+    <div class="row"><button id="start_over" disabled title="The board, project and rules as they were when the project was taken into the workspace, and no restore points. The git history keeps them all.">Start over</button><button id="remove_project" disabled title="Take the whole project out of the workspace, into the waste basket, from where it can be taken back.">Remove project…</button></div>
   </div></section>
 </aside>
 <div id="outside"><div>

@@ -10,12 +10,12 @@ use pcbcraft::{drc, kicad};
 
 #[test]
 fn the_limits_go_to_the_rules_and_come_back() {
-    let asked = Json::parse(r#"{"classes": [{"name": "RF", "z0": 50, "layers": ["F.Cu"], "vias": 0, "ground": {"layer": "In1.Cu", "margin": 0.5}, "nets": ["RF_*"]}]}"#).unwrap();
+    let asked = Json::parse(r#"{"classes": [{"name": "RF", "z0": 50, "layers": ["F.Cu"], "vias": 0, "ground": {"layer": "In1.Cu", "margin": 0.5, "pitch": 2, "gap": 0.25}, "nets": ["RF_*"]}]}"#).unwrap();
     let specs = classes::parse_specs(&asked).unwrap();
     let text = classes::merge_rules("", &classes::rules(&specs));
     assert!(text.contains("(constraint disallow via)") && text.contains("A.Layer != 'F.Cu'"), "{text}");
     let back = classes::read_limits(&text);
-    assert_eq!(back, vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)) }]);
+    assert_eq!(back, vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)), pitch: Some(2.0), gap: Some(0.25) }]);
     // Asked again, the class gets its rules anew; another class's stay.
     assert!(classes::kept_rules(&text, &["RF"], &[]).is_empty());
     assert!(!classes::kept_rules(&text, &["USB"], &[]).is_empty());
@@ -44,7 +44,7 @@ fn board(locked: bool) -> pcbcraft::board::Board {
     b.rules.clearance = 0.15;
     b.classes.push(NetClass { name: "RF".into(), clearance: 0.2, track_width: 0.4, via_dia: 0.6, via_drill: 0.3 });
     b.net_class = vec![0, 1, 0];
-    b.limits = vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)) }];
+    b.limits = vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)), ..Default::default() }];
     b
 }
 

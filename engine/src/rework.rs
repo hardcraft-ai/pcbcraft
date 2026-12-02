@@ -301,6 +301,10 @@ pub fn complete(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Rou
     let mut p = params.clone();
     p.keep = true;
     p.only_nets = nets.clone();
-    let router = route::route(board, &p, cb);
+    // The ground beside the radio lines yields, and comes back where there is room.
+    crate::stitch::take_up(board);
+    let mut router = route::route(board, &p, cb);
+    let notes = crate::stitch::renew(board);
+    router.warnings.extend(notes);
     (nets, Some(router))
 }
