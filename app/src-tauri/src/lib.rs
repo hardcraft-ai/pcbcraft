@@ -293,6 +293,7 @@ fn startup_script() -> String {
         ("branch", val("--branch").unwrap_or_default().into()),
         ("outside", val("--outside").unwrap_or_default().into()),
         ("quit", args.iter().any(|a| a == "--quit").into()),
+        ("build", env!("PCBCRAFT_BUILD").into()),
     ])
     .write()
 }
