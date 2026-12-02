@@ -423,8 +423,9 @@ other files.
 The app shows the board as the maker cuts it out. The outline is milled with a 2 mm bit: a band that wide is drawn
 on the side it takes away, and the corners that point into the board come out with the bit's 1 mm radius, in the 3D
 view too. A panel made with KiKit has its V-cuts drawn as lines on the comments layer, each with a "V-CUT" text at
-one end; PCBCraft reads them from there, draws them across the flat view, and in 3D scores the board from both sides,
-a third of its thickness deep at 30°. This is for the eye: the files for the maker keep the outline as drawn.
+one end; PCBCraft reads them from there, draws them across the flat view, and in 3D shows the board broken along
+them, the pieces 1.2 mm apart, so that the lines show at any zoom (the groove itself is a third of the board deep
+from each face). This is for the eye: the files for the maker keep the outline as drawn.
 
 `pcbcraft release` is the same for good: the board gets its next revision (`r4`), printed on it, the files are
 written into `releases/r4/` from exactly that board, and everything is committed under the git tag `r4`. Order a
