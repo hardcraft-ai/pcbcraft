@@ -1673,10 +1673,10 @@ async function script(s) {
 setBusy(false);
 propose();
 backend.call('startup_path').then(async (p) => {
-  if (!p) return listProjects();
   // A run without a person at the screen has nobody to answer questions.
   const s = backend.demo ? null : JSON.parse(await backend.call('startup_script'));
   if (s?.build) $('build').textContent = s.build;
+  if (!p) return listProjects();
   await openBoard(p, !!s && (s.auto.length > 0 || !!s.snapshot || s.quit));
   if (s) script(s);
 });
