@@ -476,6 +476,8 @@ pub struct LineReport {
     /// Vias where the class allows none.
     pub vias_against: bool,
     pub length: f64,
+    /// Vias of other nets standing beside it, within a few via widths: its stitching.
+    pub beside: usize,
     /// The reference layer: copper of other nets under the line there, and line length with no
     /// zone under it on that layer, mm.
     pub ground: Option<(String, usize, f64)>,
@@ -499,8 +501,11 @@ pub fn lines(b: &Board) -> Vec<LineReport> {
         let vias = b.vias.iter().filter(|v| v.net == net).count();
         let ground = lim.ground.as_ref().and_then(|(name, margin)| {
             let gl = b.layers.iter().position(|l| l == name)?;
-            let under = b.tracks.iter().filter(|o| o.net != net && o.layer == gl).filter(|o| ts.iter().any(|t| dist_seg_seg(t.a, t.b, o.a, o.b) < t.width / 2.0 + margin + o.width / 2.0)).count()
-                + b.vias.iter().filter(|v| v.net != net && v.layer_mask(nl) & (1 << gl) != 0).filter(|v| ts.iter().any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + margin + v.dia / 2.0)).count();
+            // The ground itself: the nets of the zones on that layer.
+            let own: Vec<usize> = b.zones.iter().filter(|z| z.layers & (1 << gl) != 0).map(|z| z.net).collect();
+            let other = |n: usize| n != net && !own.contains(&n);
+            let under = b.tracks.iter().filter(|o| other(o.net) && o.layer == gl).filter(|o| ts.iter().any(|t| dist_seg_seg(t.a, t.b, o.a, o.b) < t.width / 2.0 + margin + o.width / 2.0)).count()
+                + b.vias.iter().filter(|v| other(v.net) && v.layer_mask(nl) & (1 << gl) != 0).filter(|v| ts.iter().any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + margin + v.dia / 2.0)).count();
             // Length with no zone under it, in steps of a tenth of a millimetre.
             let covered = |p| b.zones.iter().any(|z| z.layers & (1 << gl) != 0 && z.polys.iter().any(|poly| point_in_poly(p, poly)));
             let bare: f64 = ts
@@ -524,6 +529,7 @@ pub fn lines(b: &Board) -> Vec<LineReport> {
             vias,
             vias_against: !lim.vias && vias > 0,
             length: ts.iter().map(|t| t.a.dist(t.b)).sum(),
+            beside: b.vias.iter().filter(|v| v.net != net && b.zones.iter().any(|z| z.net == v.net) && ts.iter().any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + class.clearance + 2.0 * v.dia)).count(),
             ground,
         });
     }
@@ -543,6 +549,9 @@ impl LineReport {
             s += &format!(" (down to {} at a pad)", mm(self.narrowest));
         }
         s += &format!(" on {}, {:.1} mm, {} via{}", self.layers.join(" "), self.length, self.vias, if self.vias == 1 { "" } else { "s" });
+        if self.beside > 0 {
+            s += &format!(", {} ground vias beside it", self.beside);
+        }
         if self.off_layer > 0 {
             s += &format!("; {} tracks off its layers", self.off_layer);
         }

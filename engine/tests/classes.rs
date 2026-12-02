@@ -123,7 +123,7 @@ fn matched_on_a_routed_board() {
     let before = drc::check(&board);
     let mut by_length: Vec<(f64, usize)> = (1..board.nets.len()).map(|n| (tune::length(&board, n, None), n)).filter(|(l, _)| *l > 6.0).collect();
     by_length.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let matches: Vec<Match> = by_length.chunks_exact(2).take(6).map(|c| Match { nets: vec![board.nets[c[0].1].clone(), board.nets[c[1].1].clone()], within: 0.2 }).collect();
+    let matches: Vec<Match> = by_length.as_chunks::<2>().0.iter().take(6).map(|c| Match { nets: vec![board.nets[c[0].1].clone(), board.nets[c[1].1].clone()], within: 0.2 }).collect();
     assert!(matches.len() >= 3, "{} nets long enough", by_length.len());
     let done = tune::tune(&mut board, &matches, None, &TuneParams::default());
     let after = drc::check(&board);

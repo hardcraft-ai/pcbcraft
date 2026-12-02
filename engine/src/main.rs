@@ -164,6 +164,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
+  pcbcraft stitch BOARD --net NAME... [--pitch MM] [--gap MM] [--gnd NET] [--pour MM | --no-pour]
+                 [--under LAYER [--margin MM]] [-o OUT]
+                                           ground beside a radio line laid by hand: vias to ground along
+                                           both sides every --pitch mm (1), --gap mm from its edge (its
+                                           clearance), each checked against the copper around it and
+                                           locked; a ground pour --pour mm beyond them on its layer (1);
+                                           and the reference layer its class keeps (ground in classes,
+                                           or --under) made whole copper under it
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -520,6 +528,7 @@ fn main() -> ExitCode {
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
+        "stitch" => stitch_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
@@ -684,6 +693,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
                                 ("layers", Json::Arr(l.layers.iter().map(|s| s.as_str().into()).collect())),
                                 ("length", r(l.length).into()),
                                 ("vias", l.vias.into()),
+                                ("beside", l.beside.into()),
                                 ("off_layer", l.off_layer.into()),
                                 ("ground", l.ground.as_ref().map_or(Json::Null, |(layer, under, bare)| Json::obj(vec![("layer", layer.as_str().into()), ("under", (*under).into()), ("bare_mm", r(*bare).into())]))),
                                 ("ok", l.ok().into()),
@@ -1950,6 +1960,58 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// Ground beside the lines of the nets named: vias along both sides, a pour around them, and
+/// the reference layer their class keeps made whole under them.
+fn stitch_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::stitch::{self, StitchParams};
+    let a = Args::parse(argv, &["no-pour"])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let pats = a.all("net");
+    let nets: Vec<usize> = (1..b.nets.len()).filter(|&n| pats.iter().any(|p| kicad::glob(p, &b.nets[n]))).collect();
+    if nets.is_empty() {
+        return Err("say which lines: --net NAME (RF_* and the like), nets with tracks".into());
+    }
+    let name_of = |n: &str| b.nets.iter().position(|x| x == n).ok_or_else(|| format!("no net '{n}'"));
+    // The ground: as named, else the net of the zone on the reference layer, else GND.
+    let limit = nets.iter().find_map(|&n| b.limits.iter().find(|l| l.class == b.class_of(n).name).and_then(|l| l.ground.clone()));
+    let under = match a.get("under") {
+        Some(l) => Some((b.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer '{l}'"))?, a.num("margin")?.unwrap_or(0.5))),
+        None => limit.as_ref().and_then(|(l, m)| b.layers.iter().position(|x| x == l).map(|i| (i, *m))),
+    };
+    let ground = match a.get("gnd") {
+        Some(n) => name_of(n)?,
+        None => under.and_then(|(l, _)| b.zones.iter().find(|z| z.layers & (1 << l) != 0).map(|z| z.net)).filter(|&n| n != 0).map_or_else(|| name_of("GND"), Ok)?,
+    };
+    let p = StitchParams { pitch: a.num("pitch")?.unwrap_or(1.0), gap: a.num("gap")?.unwrap_or(0.0), ground, pour: if a.has("no-pour") { 0.0 } else { a.num("pour")?.unwrap_or(1.0) }, under };
+    if p.pitch <= 0.0 {
+        return Err("--pitch must be above 0".into());
+    }
+    if !a.has("o") {
+        workspace::guard(&path)?;
+    }
+    let rep = stitch::stitch(&mut b, &mut doc, &nets, &p)?;
+    std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
+    let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
+    println!(
+        "stitch     {}: {} vias to {} every {} mm (locked), {} places left out, {} zones{}",
+        names.join(" "),
+        rep.vias,
+        b.net_name(ground),
+        p.pitch,
+        rep.left_out,
+        rep.zones,
+        p.under.map_or(String::new(), |(l, m)| format!("; {} kept whole {m} mm beyond the line", b.layers[l]))
+    );
+    println!("wrote {} (KiCad fills the zones, or pcbcraft fab does)", out.display());
+    if !a.has("o") {
+        let (nb, _) = kicad::load(&out)?;
+        save_point(&out, "stitch", &names.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }
