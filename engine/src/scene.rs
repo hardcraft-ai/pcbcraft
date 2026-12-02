@@ -95,11 +95,11 @@ pub fn scene(board: &Board) -> Json {
                 board
                     .parts
                     .iter()
-                    .zip(&holds)
-                    .map(|(p, &held)| {
+                    .zip(holds.iter().zip(board.held()))
+                    .map(|(p, (&holds, held))| {
                         Json::obj(vec![
                             ("ref", p.refdes.as_str().into()),
-                            ("holds", held.into()),
+                            ("holds", holds.into()),
                             // Silkscreen in the part's own frame: strokes [x1, y1, x2, y2, width, back]
                             // and texts [x, y, turn, height, letter width, stroke, back, hidden, text].
                             ("silk", Json::Arr(p.silk.iter().map(silk_line).collect())),
@@ -113,6 +113,7 @@ pub fn scene(board: &Board) -> Json {
                             ("rot", n(p.rot)),
                             ("back", p.back.into()),
                             ("locked", p.locked.into()),
+                            ("held", held.map_or(Json::Null, |n| board.net_name(n).into())),
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
                             ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),

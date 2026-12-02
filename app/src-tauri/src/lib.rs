@@ -502,8 +502,7 @@ fn take_after(path: String, state: State<App>) -> Result<String, String> {
         let txt = std::fs::read_to_string(&old).map_err(|e| format!("{path}: {e}"))?;
         let rep = pcbcraft::template::apply(&mut s.doc, &pcbcraft::sexpr::Sx::parse(&txt)?)?;
         pcbcraft::template::adopt_rules(&s.path.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
-        s.board.tracks.clear();
-        s.board.vias.clear();
+        s.board.drop_copper();
         s.router = None;
         let note = format!(
             "after {}: outline {} pieces, {} layers, {} fixed parts, {} zones",
@@ -620,8 +619,7 @@ fn set_planes(count: usize, state: State<App>) -> Result<String, String> {
         let rep = pcbcraft::planes::apply(&s.board, &mut s.doc, &plan)?;
         let made: Vec<String> = rep.made.iter().map(|(layer, net, pads)| format!("{layer}: {net} ({pads} pads)")).collect();
         if !rep.made.is_empty() {
-            s.board.tracks.clear();
-            s.board.vias.clear();
+            s.board.drop_copper();
             s.router = None;
             commit(s, "planes", &made.join(", "), Json::obj(vec![("count", count.into())]), Vec::new())?;
         }
@@ -1043,8 +1041,7 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut p = place_params(&board, &j);
         habits::apply_place(&mut p, &habits::options(&path_of(session)?, "place"))?;
         p.binds = pcbcraft::bind::for_file(&board, &path_of(session)?, &p.weak_nets);
-        board.tracks.clear();
-        board.vias.clear();
+        board.drop_copper();
         let had_outline = !board.edges.is_empty();
         let rep = place::place(&mut board, &p, &mut |b, st| {
             if st.step % 2 == 0 || st.step == st.steps {
@@ -1111,13 +1108,12 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         if rest {
             let open: Vec<usize> = drc::check(&board).unconnected.iter().map(|u| u.0).collect();
             let whole: Vec<usize> = open.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
-            board.tracks.retain(|t| !whole.contains(&t.net));
-            board.vias.retain(|v| !whole.contains(&v.net));
+            board.tracks.retain(|t| t.locked || !whole.contains(&t.net));
+            board.vias.retain(|v| v.locked || !whole.contains(&v.net));
             p.keep = true;
             p.only_nets = open;
         } else {
-            board.tracks.clear();
-            board.vias.clear();
+            board.drop_copper();
         }
         let kept = (board.tracks.clone(), board.vias.clone());
         let t0 = Instant::now();
@@ -1224,6 +1220,12 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
+        if let Some(net) = s.board.held().get(index).copied().flatten() {
+            let part = &s.board.parts[index];
+            if !locked || part.pos.x != x || part.pos.y != y || part.rot != rot {
+                return Err(format!("{} is held by the locked copper of {}: unlock that first", part.refdes, s.board.net_name(net)));
+            }
+        }
         let part = s.board.parts.get_mut(index).ok_or("no such part")?;
         let moved = part.pos.x != x || part.pos.y != y || part.rot != rot;
         part.pos = pcbcraft::geom::Pt::new(x, y);
@@ -1231,8 +1233,7 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
         part.locked = locked;
         if moved {
             // Tracks no longer meet the pads: the routing has to be made again.
-            s.board.tracks.clear();
-            s.board.vias.clear();
+            s.board.drop_copper();
             s.router = None;
         }
         s.dirty = true;

@@ -289,6 +289,18 @@ starts the whole board from bare pads.
 While a part is dragged, nothing is routed: its tracks are worked out once it is let go. Routing while the hand
 moves made the part stick on any but the simplest board.
 
+### Locked copper
+
+Copper laid by hand that must stay, such as an RF line drawn straight with `copper`, is locked:
+`pcbcraft lock board.kicad_pcb --net 'RF_*'` locks the tracks and vias of those nets (KiCad's own lock, so KiCad
+keeps it too). Nothing takes locked copper up: not routing, *Route anew*, `--rest`, placing, moving a part, new
+planes or test points. The router treats it as copper of its net that other nets go round, and a net that its locked
+copper joins completely is not routed again. The placer keeps parts off it on its side of the board.
+
+A part that locked copper ends on is held by it. It is locked when the board is read, `unlock` and *Unlock all*
+leave it, and the app will not move it. To move it, free the copper first: `pcbcraft unlock board.kicad_pcb --net
+'RF_*'`. After that the part has an ordinary lock.
+
 ### Lengths that must agree
 
 Where a net class asks for it (the two tracks of a pair, a bundle clocked together), `pcbcraft tune board.kicad_pcb`

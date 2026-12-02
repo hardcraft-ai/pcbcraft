@@ -333,8 +333,7 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
     // Routing only what is open keeps the copper there is; otherwise the branch starts bare.
     let rest = job.route.keep && job.place.is_none();
     if !rest {
-        board.tracks.clear();
-        board.vias.clear();
+        board.drop_copper();
     }
     if let Some(pp) = &job.place {
         let had_outline = !board.edges.is_empty();

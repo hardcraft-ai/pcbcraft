@@ -847,18 +847,16 @@ impl Router {
             hard_v.push(hv);
         }
 
-        // Copper that stays from an earlier routing, and where it ends: a pad of a plane net with
-        // such an end on it has its connection already.
+        // Copper that stays from an earlier routing or is locked, and where it ends: a pad of a
+        // plane net with such an end on it has its connection already.
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
-        if params.keep {
-            for t in b.tracks.iter().filter(|t| t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
-                stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
-                kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
-            }
-            for v in b.vias.iter().filter(|v| v.net < ALL as usize && v.net != NO_NET) {
-                stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, v.span.unwrap_or((0, nl - 1)), rules.hole_to_hole);
-                kept_ends.entry(v.net).or_default().push((v.pos, v.layer_mask(nl)));
-            }
+        for t in b.tracks.iter().filter(|t| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
+            stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
+            kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
+        }
+        for v in b.vias.iter().filter(|v| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET) {
+            stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, v.span.unwrap_or((0, nl - 1)), rules.hole_to_hole);
+            kept_ends.entry(v.net).or_default().push((v.pos, v.layer_mask(nl)));
         }
 
         // Nets and the cells where a track may end on each pad.
@@ -2589,13 +2587,13 @@ impl Router {
                 }
                 let (l, first) = self.pos(fan.stub[0]);
                 if first.dist(term.center) > 1e-6 {
-                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net });
+                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
                 }
                 if upto > 0 {
-                    tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: w, layer: l, net: ns.net });
+                    tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: w, layer: l, net: ns.net, locked: false });
                 }
                 if via_used {
-                    vias.push(Via { pos: self.pos(fan.stub[upto]).1, dia: vd, drill, net: ns.net, span: self.via_span(fan.span) });
+                    vias.push(Via { pos: self.pos(fan.stub[upto]).1, dia: vd, drill, net: ns.net, span: self.via_span(fan.span), locked: false });
                 }
             }
             for path in &ns.paths {
@@ -2611,7 +2609,7 @@ impl Router {
                         let (l, p) = self.pos(node);
                         let c = term.center;
                         if p.dist(c) > 1e-6 {
-                            tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net });
+                            tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net, locked: false });
                         }
                     }
                 };
@@ -2629,7 +2627,7 @@ impl Router {
                         }
                         let layers = nodes[i..=j].iter().map(|&n| n as usize / self.plane);
                         let (lo, hi) = layers.fold((self.nl, 0), |(lo, hi), l| (lo.min(l), hi.max(l)));
-                        vias.push(Via { pos: self.pos(nodes[i]).1, dia: vd, drill, net: ns.net, span: self.via_span(self.span(lo, hi)) });
+                        vias.push(Via { pos: self.pos(nodes[i]).1, dia: vd, drill, net: ns.net, span: self.via_span(self.span(lo, hi)), locked: false });
                         i = j;
                         continue;
                     }
@@ -2638,7 +2636,7 @@ impl Router {
                         j += 1;
                     }
                     let (l, a) = self.pos(nodes[i]);
-                    tracks.push(Track { a, b: self.pos(nodes[j]).1, width: w, layer: l, net: ns.net });
+                    tracks.push(Track { a, b: self.pos(nodes[j]).1, width: w, layer: l, net: ns.net, locked: false });
                     i = j;
                 }
             }
@@ -2724,21 +2722,30 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
 
 /// Route the board in both stages and put the result on it.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
+    // Locked copper is never taken up: it stands as copper of its net, and a net it joins
+    // completely is not routed at all.
+    let mut own;
+    let params = if !params.keep && (board.tracks.iter().any(|t| t.locked) || board.vias.iter().any(|v| v.locked)) {
+        own = params.clone();
+        own.skip_nets.extend(board.locked_nets());
+        board.drop_copper();
+        &own
+    } else {
+        params
+    };
     let mut r = Router::new(board, params);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
-    let kept = if params.keep { board.tracks.len() } else { 0 };
-    if params.keep {
-        // What was there stays; the new copper joins it.
-        board.tracks.extend(tracks);
-        board.vias.extend(vias);
-    } else {
-        board.tracks = tracks;
-        board.vias = vias;
+    let kept = if params.keep { board.tracks.len() } else { board.tracks.iter().filter(|t| t.locked).count() };
+    if !params.keep {
+        board.drop_copper();
     }
+    // What stays comes first; the new copper joins it.
+    board.tracks.extend(tracks);
+    board.vias.extend(vias);
     r.centred = centred(board, params, kept);
     r
 }

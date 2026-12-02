@@ -303,7 +303,8 @@ struct State {
     /// Per part, the parts it should stand apart from and the distance wished, mm.
     foes: Vec<Vec<(usize, f64)>>,
     /// Areas of the board where no part may stand (rule areas that forbid footprints), as boxes.
-    keep_off: Vec<Aabb>,
+    /// Areas closed to parts, and the sides they are closed on (1 front, 2 back, 3 both).
+    keep_off: Vec<(Aabb, u8)>,
 }
 
 impl State {
@@ -340,7 +341,7 @@ impl State {
         let mut p = (body.area() - body.overlap(&self.inner)).max(0.0);
         // A part that may be moved keeps out of the areas closed to parts; what is locked there stays.
         if a.movable {
-            p += self.keep_off.iter().chain(a.shut.iter()).map(|k| body.overlap(k)).sum::<f64>();
+            p += self.keep_off.iter().filter(|k| k.1 & a.side != 0).map(|k| &k.0).chain(a.shut.iter()).map(|k| body.overlap(k)).sum::<f64>();
         }
         if let Some(m) = &self.mask {
             p += m.share(&body) * body.area().max(1.0);
@@ -450,6 +451,33 @@ pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
     let w = (area * p.aspect).sqrt().max(widest + 2.0 * p.edge_margin);
     let h = (area / w).max((widest + 2.0 * p.edge_margin) / p.aspect.max(1.0));
     ((w / p.grid).ceil() * p.grid, (h / p.grid).ceil() * p.grid)
+}
+
+/// Locked copper on the outer layers as areas closed to parts on that side: a track in pieces of
+/// a millimetre or so, so that a slanting one does not close the square around it.
+fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
+    let nl = board.layers.len();
+    let room = board.rules.clearance;
+    let side = |l: usize| if l == 0 { 1 } else if l + 1 == nl { 2 } else { 0 };
+    let mut out = Vec::new();
+    for t in board.tracks.iter().filter(|t| t.locked && side(t.layer) != 0) {
+        let n = (t.a.dist(t.b) / 1.0).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let (a, b) = (t.a + (t.b - t.a) * (k as f64 / n as f64), t.a + (t.b - t.a) * ((k + 1) as f64 / n as f64));
+            let mut bb = Aabb::empty();
+            bb.add(a);
+            bb.add(b);
+            out.push((bb.grow(t.width / 2.0 + room), side(t.layer)));
+        }
+    }
+    for v in board.vias.iter().filter(|v| v.locked) {
+        let m = v.layer_mask(nl);
+        let s = (m & 1 != 0) as u8 | (((m >> (nl - 1)) & 1 != 0) as u8) << 1;
+        let mut bb = Aabb::empty();
+        bb.add(v.pos);
+        out.push((bb.grow(v.dia / 2.0 + room), s));
+    }
+    out
 }
 
 /// Place the unlocked parts of the board. The callback sees the board at every temperature step
@@ -668,7 +696,8 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
     let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
     // Wishes cost time to weigh: they are looked at only on a board that has some.
     let wishing = wished > 0 || items.iter().any(|it| it.edge.is_some());
-    let keep_off = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).map(|k| k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b })).collect();
+    let mut keep_off: Vec<(Aabb, u8)> = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).map(|k| (k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }), 3)).collect();
+    keep_off.extend(locked_copper(board));
     let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes, keep_off };
     for n in 0..st.nets.len() {
         st.nets[n].len = st.net_len(n);

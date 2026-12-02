@@ -163,7 +163,7 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     let mut gained = 0.0;
     let mut bumps = 0;
     // Longest runs first: a meander wants room, and one long one looks better than many short.
-    let mut order: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net).collect();
+    let mut order: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net && !board.tracks[i].locked).collect();
     order.sort_by(|&x, &y| {
         let len = |i: usize| board.tracks[i].a.dist(board.tracks[i].b);
         len(y).total_cmp(&len(x)).then(x.cmp(&y))
