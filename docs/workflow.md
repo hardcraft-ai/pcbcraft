@@ -66,6 +66,10 @@ fast ones. The sorting is a judgement from the schematic, made by you or by an A
 [netclasses.md](netclasses.md), and [the skill](../skill/netclasses/SKILL.md) for the method. Set the layer build-up
 and the planes first: every width for an impedance follows from them.
 
+A class track wider than a pad it ends on (a 50 Ω line of 0.37 mm to a 0.25 mm pin) keeps its width up to the pad:
+the router takes it to a grid point just off the pad and goes in with a stub as wide as the pad. `route` names such
+nets and pads. `--no-neck` puts the wide track onto the pad, as earlier versions did.
+
 ### Planes
 
 On a board of four layers or more, inner layers can be given over to solid copper:
