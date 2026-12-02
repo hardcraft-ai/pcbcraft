@@ -161,6 +161,10 @@ impl Maker {
             one(&format!("class {} track width", c.name), c.track_width, l.track);
             one(&format!("class {} clearance", c.name), c.clearance, l.space);
         }
+        let in_pads = crate::drc::vias_in_pads(board);
+        if in_pads > 0 {
+            out.push(format!("{in_pads} via(s) stand in a pad: order them filled and capped (via in pad) from {}", self.name));
+        }
         out
     }
 

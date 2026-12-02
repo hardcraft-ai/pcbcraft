@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A part whose balls stand too close for a via between them: the inner ones are reached through
+//! a via in the pad.
+
+use pcbcraft::route::{self, RouteParams};
+use pcbcraft::{drc, kicad};
+
+/// A small six-layer card with a 6 x 6 ball part at 0.4 mm pitch, two corners without a ball,
+/// ground on the first and last inner layers, and a test pad on the edge for every other ball.
+fn board() -> pcbcraft::board::Board {
+    let (cx, cy, pitch) = (11.0, 15.0, 0.4);
+    let mut nets = vec!["GND".to_string()];
+    let mut balls = String::new();
+    let mut pads = String::new();
+    let mut n = 0;
+    for row in 0..6 {
+        for col in 0..6 {
+            if (row, col) == (0, 0) || (row, col) == (5, 5) {
+                continue;
+            }
+            let ring = [row, col, 5 - row, 5 - col].into_iter().min().unwrap();
+            // The middle four and two of the outer ring are ground, the rest signals.
+            let net = if ring == 2 || (ring == 0 && (row, col) == (0, 3)) || (ring == 0 && (row, col) == (5, 2)) {
+                1
+            } else {
+                nets.push(format!("S{}", nets.len()));
+                let k = nets.len();
+                // Test pads in two rows along the top and bottom of the card.
+                let (x, y) = (2.0 + (n % 14) as f64 * 1.3, if n < 14 { 4.0 } else { 26.0 });
+                n += 1;
+                pads.push_str(&format!(
+                    r#"(footprint "tp" (layer "F.Cu") (at {x} {y}) (property "Reference" "TP{k}" (at 0 -1) (layer "F.SilkS")) (pad "1" smd circle (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask" "F.Paste") (net {k} "S{}")))"#,
+                    k - 1
+                ));
+                k
+            };
+            let (x, y) = ((col as f64 - 2.5) * pitch, (row as f64 - 2.5) * pitch);
+            balls.push_str(&format!(r#"(pad "{}{}" smd circle (at {x:.3} {y:.3}) (size 0.2 0.2) (layers "F.Cu" "F.Mask" "F.Paste") (net {net} "{}"))"#, (b'A' + row as u8) as char, col + 1, nets[net - 1]));
+        }
+    }
+    let netlist: String = nets.iter().enumerate().map(|(i, s)| format!(r#"(net {} "{s}")"#, i + 1)).collect();
+    let zone = |layer: &str| format!(r#"(zone (net 1) (net_name "GND") (layer "{layer}") (polygon (pts (xy 0 0) (xy 22 0) (xy 22 30) (xy 0 30))))"#);
+    let edge = |a: (f64, f64), b: (f64, f64)| format!(r#"(gr_line (start {} {}) (end {} {}) (layer "Edge.Cuts") (stroke (width 0.1)))"#, a.0, a.1, b.0, b.1);
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (8 "In3.Cu" signal) (10 "In4.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") {netlist}
+  (footprint "wlp" (layer "F.Cu") (at {cx} {cy}) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS")) {balls})
+  {pads} {} {} {} {} {} {})"#,
+        zone("In1.Cu"),
+        zone("In4.Cu"),
+        edge((0.0, 0.0), (22.0, 0.0)),
+        edge((22.0, 0.0), (22.0, 30.0)),
+        edge((22.0, 30.0), (0.0, 30.0)),
+        edge((0.0, 30.0), (0.0, 0.0)),
+    );
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.track_width = 0.09;
+    b.rules.clearance = 0.09;
+    b.rules.via_dia = 0.25;
+    b.rules.via_drill = 0.15;
+    b.rules.hole_to_hole = 0.2;
+    b.rules.edge_clearance = 0.3;
+    b
+}
+
+#[test]
+fn inner_balls_are_reached_through_a_via_in_the_pad() {
+    let mut b = board();
+    let r = route::route(&mut b, &RouteParams::default(), &mut |_, _| true);
+    let check = drc::check(&b);
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "clearance"));
+    assert_eq!(check.count("via_pad"), 0);
+    // The inner signal balls have their via in the pad.
+    let inner = b.abs_pads().into_iter().filter(|p| p.net != 1 && (p.shape.c.x - 11.0).abs() < 0.7 && (p.shape.c.y - 15.0).abs() < 0.7).count();
+    let in_pad = b.abs_pads().into_iter().filter(|p| b.vias.iter().any(|v| v.pos.dist(p.shape.c) < 0.01)).count();
+    assert!(in_pad >= inner, "{in_pad} vias in pads for {inner} inner balls");
+    assert!(r.in_pad >= inner);
+    assert_eq!(drc::vias_in_pads(&b), in_pad);
+}

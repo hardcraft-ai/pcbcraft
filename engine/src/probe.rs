@@ -74,6 +74,8 @@ pub struct Probe {
     pub crowding: f64,
     /// Links that not even crossing other nets gets through: fixed copper is in the way.
     pub walled: usize,
+    /// Balls of fine-pitch parts boxed in by their neighbours: reached only through a via in the pad.
+    pub in_pad: usize,
     pub warnings: Vec<String>,
     /// One round here, and the estimate for a whole run, seconds.
     pub round_s: f64,
@@ -131,6 +133,9 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
     if by_crowding > 0.6 {
         reasons.push(format!("after one round the nets overlap in {:.0} grid cells per net", crowding));
     }
+    if r.in_pad > 0 {
+        reasons.push(format!("{} pad(s) can only be reached by a via in the pad: the maker fills and caps those vias", r.in_pad));
+    }
     if st.missing > 0 {
         reasons.push(format!("{} link(s) have no way through the fixed copper, whatever the other nets do", st.missing));
     }
@@ -162,6 +167,7 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         fine_parts,
         crowding,
         walled: st.missing,
+        in_pad: r.in_pad,
         warnings: r.warnings.clone(),
         round_s,
         run_s: round_s * RUN_PER_ROUND,
@@ -195,6 +201,7 @@ impl Probe {
             ("fine_parts", self.fine_parts.into()),
             ("crowding", ((self.crowding * 10.0).round() / 10.0).into()),
             ("walled_links", self.walled.into()),
+            ("vias_in_pads", self.in_pad.into()),
             ("round_s", ((self.round_s * 100.0).round() / 100.0).into()),
             ("run_s", self.run_s.round().into()),
             ("difficulty", ((self.difficulty * 100.0).round() / 100.0).into()),
