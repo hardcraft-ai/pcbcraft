@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A part whose balls stand too close for a via between them: the inner ones are reached through
-//! a via in the pad.
+//! a via in the pad, through the board or, where vias may be blind, only as deep as needed.
 
 use pcbcraft::route::{self, RouteParams};
 use pcbcraft::{drc, kicad};
 
 /// A small six-layer card with a 6 x 6 ball part at 0.4 mm pitch, two corners without a ball,
 /// ground on the first and last inner layers, and a test pad on the edge for every other ball.
-fn board() -> pcbcraft::board::Board {
+fn board_doc() -> (pcbcraft::board::Board, kicad::Doc) {
     let (cx, cy, pitch) = (11.0, 15.0, 0.4);
     let mut nets = vec!["GND".to_string()];
     let mut balls = String::new();
@@ -54,14 +54,18 @@ fn board() -> pcbcraft::board::Board {
         edge((22.0, 30.0), (0.0, 30.0)),
         edge((0.0, 30.0), (0.0, 0.0)),
     );
-    let mut b = kicad::parse(&text).unwrap().0;
+    let (mut b, doc) = kicad::parse(&text).unwrap();
     b.rules.track_width = 0.09;
     b.rules.clearance = 0.09;
     b.rules.via_dia = 0.25;
     b.rules.via_drill = 0.15;
     b.rules.hole_to_hole = 0.2;
     b.rules.edge_clearance = 0.3;
-    b
+    (b, doc)
+}
+
+fn board() -> pcbcraft::board::Board {
+    board_doc().0
 }
 
 #[test]
@@ -78,4 +82,39 @@ fn inner_balls_are_reached_through_a_via_in_the_pad() {
     assert!(in_pad >= inner, "{in_pad} vias in pads for {inner} inner balls");
     assert!(r.in_pad >= inner);
     assert_eq!(drc::vias_in_pads(&b), in_pad);
+}
+
+#[test]
+fn blind_vias_go_only_as_deep_as_the_ring_needs() {
+    let (mut b, doc) = board_doc();
+    let params = RouteParams { blind: true, ..RouteParams::default() };
+    let r = route::route(&mut b, &params, &mut |_, _| true);
+    let check = drc::check(&b);
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "clearance"));
+    assert_eq!(check.count("via_pad"), 0);
+    assert!(r.in_pad > 0);
+    // The vias in the pads of the inner balls stop short of the back.
+    let nl = b.layers.len();
+    let near = |p: pcbcraft::geom::Pt| (p.x - 11.0).abs() < 0.7 && (p.y - 15.0).abs() < 0.7;
+    let in_pads: Vec<_> = b.vias.iter().filter(|v| near(v.pos)).collect();
+    assert!(!in_pads.is_empty());
+    // Only a via whose net goes on on the back runs through; it is the escape and the way down in one.
+    for v in in_pads.iter().filter(|v| v.through(nl)) {
+        assert!(b.tracks.iter().any(|t| t.net == v.net && t.layer == nl - 1 && (t.a.dist(v.pos) < 1e-6 || t.b.dist(v.pos) < 1e-6)), "{:?}", in_pads.iter().map(|v| v.span).collect::<Vec<_>>());
+    }
+    assert!(in_pads.iter().filter(|v| !v.through(nl)).count() > in_pads.len() / 2);
+    // Ground balls go down to the ground plane on In1 and no further.
+    assert!(in_pads.iter().filter(|v| v.net == 1).all(|v| v.span == Some((0, 1))));
+
+    // KiCad gets them as blind vias, and they read back the same.
+    let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    assert!(text.contains("(via blind"));
+    let back = kicad::parse(&text).unwrap().0;
+    let spans = |b: &pcbcraft::board::Board| {
+        let mut v: Vec<_> = b.vias.iter().map(|v| v.span).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(spans(&back), spans(&b));
 }

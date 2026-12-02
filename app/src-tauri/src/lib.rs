@@ -926,6 +926,7 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
         p.max_iter = v as usize;
     }
     p.centre = j.get("centre").and_then(|v| v.as_bool()).unwrap_or(true);
+    p.blind = j.get("blind").and_then(|v| v.as_bool()).unwrap_or(false);
     if let Some(v) = num(j, "via_cost") {
         p.via_cost = v;
     }

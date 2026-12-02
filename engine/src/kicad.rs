@@ -283,12 +283,20 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
             }
             "via" => {
                 if let Some(pos) = xy(node, "at") {
-                    board.vias.push(Via {
+                    // A blind, buried or micro via names the two layers it joins.
+                    let ends = node.child("layers").and_then(|ls| Some((layer_of(ls.text(1)?)?, layer_of(ls.text(2)?)?)));
+                    let span = ends.filter(|_| node.flag("blind") || node.flag("micro")).map(|(a, b)| (a.min(b), a.max(b)));
+                    let mut via = Via {
                         pos,
                         dia: num(node, "size", 0.6),
                         drill: num(node, "drill", 0.3),
                         net: num(node, "net", 0.0) as usize,
-                    });
+                        span,
+                    };
+                    if via.through(board.layers.len()) {
+                        via.span = None;
+                    }
+                    board.vias.push(via);
                 }
             }
             "zone" => {
@@ -1049,17 +1057,23 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     }
     let (first, last) = (board.layers[0].clone(), board.layers[board.layers.len() - 1].clone());
     for v in &board.vias {
-        items.push(Sx::list(
-            "via",
-            vec![
-                Sx::list("at", vec![Sx::num(q(v.pos.x)), Sx::num(q(v.pos.y))]),
-                Sx::list("size", vec![Sx::num(v.dia)]),
-                Sx::list("drill", vec![Sx::num(v.drill)]),
-                Sx::list("layers", vec![Sx::str(first.clone()), Sx::str(last.clone())]),
-                Sx::list("net", vec![Sx::num(v.net as f64)]),
-                Sx::list("uuid", vec![Sx::str(rng.uuid())]),
-            ],
-        ));
+        let mut body = Vec::new();
+        let (a, b) = match v.span {
+            Some((a, b)) if !v.through(board.layers.len()) => {
+                body.push(Sx::atom("blind"));
+                (board.layers[a].clone(), board.layers[b].clone())
+            }
+            _ => (first.clone(), last.clone()),
+        };
+        body.extend([
+            Sx::list("at", vec![Sx::num(q(v.pos.x)), Sx::num(q(v.pos.y))]),
+            Sx::list("size", vec![Sx::num(v.dia)]),
+            Sx::list("drill", vec![Sx::num(v.drill)]),
+            Sx::list("layers", vec![Sx::str(a), Sx::str(b)]),
+            Sx::list("net", vec![Sx::num(v.net as f64)]),
+            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+        ]);
+        items.push(Sx::list("via", body));
     }
     root.write()
 }

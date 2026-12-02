@@ -100,7 +100,7 @@ impl Edit {
             }
         }
         for &(pos, net, dia, drill) in &self.vias {
-            n.vias.push(Via { pos, dia, drill, net });
+            n.vias.push(Via { pos, dia, drill, net, span: None });
         }
         Ok(n)
     }

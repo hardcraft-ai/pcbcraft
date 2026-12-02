@@ -109,7 +109,7 @@ fn lines_and_open_vias() {
     // A via under every name of the first plan: covered, the names stay; open, they move off.
     let first = silk::plan(&b, &SilkParams::default());
     for d in first.decals.iter().flatten() {
-        b.vias.push(pcbcraft::board::Via { pos: d.at, dia: 0.6, drill: 0.3, net: 0 });
+        b.vias.push(pcbcraft::board::Via { pos: d.at, dia: 0.6, drill: 0.3, net: 0, span: None });
     }
     let covered = silk::plan(&b, &SilkParams::default());
     assert!(first.decals.iter().flatten().zip(covered.decals.iter().flatten()).all(|(x, y)| x.at.dist(y.at) < 1e-9));

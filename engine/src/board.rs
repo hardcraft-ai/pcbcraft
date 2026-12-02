@@ -157,6 +157,22 @@ pub struct Via {
     pub dia: f64,
     pub drill: f64,
     pub net: usize,
+    /// The copper layers it joins, first and last, for a blind or buried via. None: from the
+    /// front to the back.
+    pub span: Option<(usize, usize)>,
+}
+
+impl Via {
+    /// The layers it has copper on.
+    pub fn layer_mask(&self, nl: usize) -> u32 {
+        let (a, b) = self.span.unwrap_or((0, nl.max(1) - 1));
+        (a..=b.min(nl.max(1) - 1)).fold(0, |m, l| m | (1 << l))
+    }
+
+    /// Does it go through the whole board?
+    pub fn through(&self, nl: usize) -> bool {
+        self.span.is_none_or(|(a, b)| a == 0 && b + 1 >= nl)
+    }
 }
 
 #[derive(Clone, Debug)]

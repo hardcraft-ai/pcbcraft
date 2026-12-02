@@ -133,6 +133,15 @@ and capped by the maker; the check says so in its maker line, and `probe` counts
 this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
 still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
 
+Where the maker can press the board in several steps, `route --blind` (in the app, "blind and buried vias") lets a
+via join only the layers between the two it connects. The escape of a ball then goes only as deep as its ring needs:
+a ground ball down to its plane, a ball of the first inner ring to the first signal layer below, one of the second
+ring to the second, and so on, so that each ring has a layer of its own to leave on under the rings outside it. A
+via that goes on deeper from the same point is written as one via over all its layers. On a 6-layer test card with a
+10 x 10 part at 0.4 mm, through vias left 28 of 83 signals open; blind ones routed all in two seconds. Without the
+option nothing changes: every via goes through, as before. The check lists the drill pairs used, which is what the
+maker quotes the build-up from, and KiCad reads the vias as blind ones.
+
 ### Memory
 
 The router keeps a grid over every copper layer of the board, at the grid step (0.1 mm unless chosen otherwise),
