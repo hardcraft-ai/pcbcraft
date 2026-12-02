@@ -1124,6 +1124,8 @@ async function setLock(indices, locked) {
   for (const k of indices) {
     const p = board?.parts[k];
     if (!p || p.locked === locked) continue;
+    // Held by locked copper: stays locked until the copper is freed.
+    if (!locked && p.held) continue;
     p.locked = locked;
     await edited(k);
   }

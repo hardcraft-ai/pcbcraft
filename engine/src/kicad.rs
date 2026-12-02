@@ -261,7 +261,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
             }
             "segment" => {
                 if let (Some(a), Some(b), Some(l)) = (xy(node, "start"), xy(node, "end"), layer_name(node).and_then(layer_of)) {
-                    board.tracks.push(Track { a, b, width: num(node, "width", 0.2), layer: l, net: num(node, "net", 0.0) as usize });
+                    board.tracks.push(Track { a, b, width: num(node, "width", 0.2), layer: l, net: num(node, "net", 0.0) as usize, locked: node.flag("locked") });
                 }
             }
             "arc" => {
@@ -277,6 +277,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                             width: num(node, "width", 0.2),
                             layer: l,
                             net: num(node, "net", 0.0) as usize,
+                            locked: node.flag("locked"),
                         });
                     }
                 }
@@ -292,6 +293,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                         drill: num(node, "drill", 0.3),
                         net: num(node, "net", 0.0) as usize,
                         span,
+                        locked: node.flag("locked"),
                     };
                     if via.through(board.layers.len()) {
                         via.span = None;
@@ -373,6 +375,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     }
     board.vcuts = crate::mill::vcuts(&notes, &vcut_labels);
     let copper = copper_mark(&board);
+    board.hold_parts();
     Ok((board, Doc { root, part_nodes, copper }))
 }
 
@@ -1043,18 +1046,22 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
 
     let mut rng = Rng::new(0x5043_4243 ^ (board.tracks.len() as u64) << 20 ^ board.vias.len() as u64);
     let q = |v: f64| (v * 1e6).round() / 1e6;
+    let locked = || Sx::list("locked", vec![Sx::atom("yes")]);
     for t in &board.tracks {
-        items.push(Sx::list(
-            "segment",
-            vec![
-                Sx::list("start", vec![Sx::num(q(t.a.x)), Sx::num(q(t.a.y))]),
-                Sx::list("end", vec![Sx::num(q(t.b.x)), Sx::num(q(t.b.y))]),
-                Sx::list("width", vec![Sx::num(t.width)]),
-                Sx::list("layer", vec![Sx::str(board.layers[t.layer].clone())]),
-                Sx::list("net", vec![Sx::num(t.net as f64)]),
-                Sx::list("uuid", vec![Sx::str(rng.uuid())]),
-            ],
-        ));
+        let mut body = vec![
+            Sx::list("start", vec![Sx::num(q(t.a.x)), Sx::num(q(t.a.y))]),
+            Sx::list("end", vec![Sx::num(q(t.b.x)), Sx::num(q(t.b.y))]),
+            Sx::list("width", vec![Sx::num(t.width)]),
+        ];
+        if t.locked {
+            body.push(locked());
+        }
+        body.extend([
+            Sx::list("layer", vec![Sx::str(board.layers[t.layer].clone())]),
+            Sx::list("net", vec![Sx::num(t.net as f64)]),
+            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+        ]);
+        items.push(Sx::list("segment", body));
     }
     let (first, last) = (board.layers[0].clone(), board.layers[board.layers.len() - 1].clone());
     for v in &board.vias {
@@ -1066,6 +1073,9 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             }
             _ => (first.clone(), last.clone()),
         };
+        if v.locked {
+            body.push(locked());
+        }
         body.extend([
             Sx::list("at", vec![Sx::num(q(v.pos.x)), Sx::num(q(v.pos.y))]),
             Sx::list("size", vec![Sx::num(v.dia)]),

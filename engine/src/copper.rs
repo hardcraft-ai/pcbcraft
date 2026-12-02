@@ -95,12 +95,12 @@ impl Edit {
             }
             for w in pts.windows(2) {
                 if w[0].dist(w[1]) > 1e-6 {
-                    n.tracks.push(Track { a: w[0], b: w[1], width: *width, layer: *layer, net: *net });
+                    n.tracks.push(Track { a: w[0], b: w[1], width: *width, layer: *layer, net: *net, locked: false });
                 }
             }
         }
         for &(pos, net, dia, drill) in &self.vias {
-            n.vias.push(Via { pos, dia, drill, net, span: None });
+            n.vias.push(Via { pos, dia, drill, net, span: None, locked: false });
         }
         Ok(n)
     }

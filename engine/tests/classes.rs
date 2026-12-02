@@ -82,7 +82,7 @@ fn a_short_track_is_folded() {
     let mut b = Board { layers: vec!["F.Cu".into(), "B.Cu".into()], nets: vec!["".into(), "/A".into(), "/B".into()], net_class: vec![0; 3], ..Board::default() };
     let corners = [Pt::new(0.0, 0.0), Pt::new(40.0, 0.0), Pt::new(40.0, 30.0), Pt::new(0.0, 30.0)];
     b.edges = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
-    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net };
+    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net, locked: false };
     b.tracks = vec![track(Pt::new(5.0, 10.0), Pt::new(31.0, 10.0), 1), track(Pt::new(5.0, 20.0), Pt::new(25.0, 20.0), 2)];
     let m = [Match { nets: vec!["/A".into(), "/B".into()], within: 0.1 }];
     let done = tune::tune(&mut b, &m, None, &TuneParams::default());

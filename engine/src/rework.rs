@@ -174,14 +174,14 @@ fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, ar
     }
     let (n_tracks, n_vias) = (board.tracks.len(), board.vias.len());
     let mut i = 0;
-    board.tracks.retain(|_| {
+    board.tracks.retain(|t| {
         i += 1;
-        !gone_tracks.contains(&(i - 1))
+        t.locked || !gone_tracks.contains(&(i - 1))
     });
     let mut i = 0;
-    board.vias.retain(|_| {
+    board.vias.retain(|v| {
         i += 1;
-        !gone_vias.contains(&(i - 1))
+        v.locked || !gone_vias.contains(&(i - 1))
     });
 
     // Does it fit? Against the board with the part where it was and the same copper taken up,
@@ -270,14 +270,14 @@ pub fn rip_at(board: &mut Board, net: usize, at: Pt) -> (usize, usize) {
         }
     }
     let mut i = 0;
-    board.tracks.retain(|_| {
+    board.tracks.retain(|t| {
         i += 1;
-        !gone_tracks.contains(&(i - 1))
+        t.locked || !gone_tracks.contains(&(i - 1))
     });
     let mut i = 0;
-    board.vias.retain(|_| {
+    board.vias.retain(|v| {
         i += 1;
-        !gone_vias.contains(&(i - 1))
+        v.locked || !gone_vias.contains(&(i - 1))
     });
     (gone_tracks.len(), gone_vias.len())
 }
@@ -292,8 +292,8 @@ pub fn complete(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Rou
         return (nets, None);
     }
     let whole: Vec<usize> = nets.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
-    board.tracks.retain(|t| !whole.contains(&t.net));
-    board.vias.retain(|v| !whole.contains(&v.net));
+    board.tracks.retain(|t| t.locked || !whole.contains(&t.net));
+    board.vias.retain(|v| v.locked || !whole.contains(&v.net));
     let mut p = params.clone();
     p.keep = true;
     p.only_nets = nets.clone();

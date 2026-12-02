@@ -174,7 +174,7 @@ fn pass(board: &Board, pads: &[AbsPad], p: &CentreParams, moved: &mut HashSet<us
         ((b - a).dot(d) >= 0.15).then_some((a, b))
     };
     for (i, s) in tracks.iter().enumerate().skip(p.first) {
-        if s.net == 0 || s.a.dist(s.b) < 0.15 || branched[i] {
+        if s.net == 0 || s.locked || s.a.dist(s.b) < 0.15 || branched[i] {
             continue;
         }
         let other = |q: Pt| -> Option<(usize, bool)> {

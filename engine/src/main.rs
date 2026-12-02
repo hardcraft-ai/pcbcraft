@@ -164,13 +164,16 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
-  pcbcraft lock   BOARD [PART]... [--class NAME]... [-o OUT]
-  pcbcraft unlock BOARD [PART]... [--class NAME]... [-o OUT]
+  pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
+  pcbcraft unlock BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
                                            with * and ? as in J*) or by component class. A locked part is
                                            left alone by the placer, so that what must stay (connectors
                                            at their edge, mounting holes) stays while the rest is tried
-                                           in other ways. Tracks are kept
+                                           in other ways. Tracks are kept. --net locks the tracks and
+                                           vias of the nets named (RF_*): routing, placing and the other
+                                           steps that take copper up never touch them; a net its locked
+                                           copper joins completely is not routed again
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
@@ -861,8 +864,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
-    b.tracks.clear();
-    b.vias.clear();
+    b.drop_copper();
     print_info(&b);
     print_maker(&b, &a)?;
     let quiet = a.has("quiet");
@@ -1475,8 +1477,7 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
         return Ok(true);
     }
     // Tracks may lie where the planes now are.
-    b.tracks.clear();
-    b.vias.clear();
+    b.drop_copper();
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
@@ -1585,8 +1586,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let board_path = a.board()?;
     p.binds = pcbcraft::bind::for_file(&b, &source, &p.weak_nets);
     let out = a.out(&board_path)?;
-    b.tracks.clear();
-    b.vias.clear();
+    b.drop_copper();
     let had_outline = !b.edges.is_empty();
     print_info(&b);
     let quiet = a.has("quiet");
@@ -1862,17 +1862,43 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     let path = a.board()?;
     let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
-    let (patterns, classes) = (&a.pos[1..], a.all("class"));
-    if patterns.is_empty() && classes.is_empty() {
-        return Err("say which parts: references (J1, J*) or --class NAME".into());
+    let (patterns, classes, nets) = (&a.pos[1..], a.all("class"), a.all("net"));
+    if patterns.is_empty() && classes.is_empty() && nets.is_empty() {
+        return Err("say which parts: references (J1, J*) or --class NAME; or which copper: --net NAME".into());
     }
     let mut changed: Vec<String> = Vec::new();
-    for q in b.parts.iter_mut() {
+    let held = b.held();
+    for (i, q) in b.parts.iter_mut().enumerate() {
         let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c));
+        if let (true, false, Some(n)) = (named, lock, held[i]) {
+            println!("held       {} by the locked copper of {}: unlock --net first", q.refdes, b.nets[n]);
+            continue;
+        }
         if named && q.locked != lock {
             q.locked = lock;
             changed.push(q.refdes.clone());
         }
+    }
+    // The copper of the nets named: tracks and vias.
+    let named: Vec<usize> = (0..b.nets.len()).filter(|&n| n != 0 && nets.iter().any(|p| kicad::glob(p, &b.nets[n]))).collect();
+    let mut pieces = 0;
+    for t in b.tracks.iter_mut().filter(|t| named.contains(&t.net) && t.locked != lock) {
+        t.locked = lock;
+        pieces += 1;
+    }
+    for v in b.vias.iter_mut().filter(|v| named.contains(&v.net) && v.locked != lock) {
+        v.locked = lock;
+        pieces += 1;
+    }
+    if pieces > 0 {
+        let mut names: Vec<&str> = named.iter().filter(|&&n| b.tracks.iter().any(|t| t.net == n) || b.vias.iter().any(|v| v.net == n)).map(|&n| b.nets[n].as_str()).collect();
+        names.sort_unstable();
+        changed.push(format!("copper of {} ({pieces} pieces)", names.join(" ")));
+    }
+    // The parts the copper ends on are held by it.
+    let before: Vec<bool> = b.parts.iter().map(|p| p.locked).collect();
+    if b.hold_parts() > 0 {
+        changed.extend(b.parts.iter().zip(before).filter(|(p, was)| p.locked && !was).map(|(p, _)| p.refdes.clone()));
     }
     let word = if lock { "locked" } else { "unlocked" };
     if changed.is_empty() {
@@ -1880,7 +1906,13 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         return Ok(true);
     }
     std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
-    println!("{word}     {} parts: {}{}", changed.len(), changed.iter().take(12).cloned().collect::<Vec<_>>().join(" "), if changed.len() > 12 { " …" } else { "" });
+    let parts: Vec<&String> = changed.iter().filter(|c| !c.starts_with("copper ")).collect();
+    if !parts.is_empty() {
+        println!("{word}     {} parts: {}{}", parts.len(), parts.iter().take(12).map(|s| s.as_str()).collect::<Vec<_>>().join(" "), if parts.len() > 12 { " …" } else { "" });
+    }
+    for c in changed.iter().filter(|c| c.starts_with("copper ")) {
+        println!("{word}     {c}");
+    }
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
@@ -2726,8 +2758,7 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     p.keep_clear = guides.iter().map(|g| (g.1, g.2.max(fixture.guide_room()))).collect();
     let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
     // The new pads take room: tracks are dropped and the board must be routed again.
-    b.tracks.clear();
-    b.vias.clear();
+    b.drop_copper();
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
@@ -2968,8 +2999,7 @@ fn make_like(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
     let (mut b, mut doc) = kicad::load(board)?;
     let old_txt = std::fs::read_to_string(old).map_err(|e| format!("{}: {e}", old.display()))?;
     let rep = pcbcraft::template::apply(&mut doc, &pcbcraft::sexpr::Sx::parse(&old_txt)?)?;
-    b.tracks.clear();
-    b.vias.clear();
+    b.drop_copper();
     kicad::save(&b, &doc, out, &kicad::SaveOptions::default())?;
     let rules = pcbcraft::template::adopt_rules(&out.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
     println!(
@@ -3450,8 +3480,7 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
         let done = parts::apply(&b, &mut doc, &lines, &project);
         if !done.resized.is_empty() {
             // New footprints: the old tracks no longer meet the pads.
-            b.tracks.clear();
-            b.vias.clear();
+            b.drop_copper();
         }
         let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
