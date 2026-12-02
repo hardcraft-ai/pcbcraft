@@ -87,3 +87,35 @@ fn nothing_else_goes_under_a_locked_line_on_its_reference_layer() {
     // No zone is drawn under it: the check says how much of it has none.
     assert!(!l.ok() && l.describe(&b).contains("no zone under it"), "{}", l.describe(&b));
 }
+
+/// Radio lines go first and straight; the signal that crosses goes round or under them.
+#[test]
+fn the_line_goes_first_and_straight() {
+    let mut b = board(false);
+    route::route(&mut b, &RouteParams::default(), &mut |_, _| true);
+    assert_eq!(drc::check(&b).missing_links(), 0);
+    let l = &classes::lines(&b)[0];
+    assert!(l.bends == 0 && l.extra < 1e-6 && l.fault().is_none(), "{}", l.describe(&b));
+}
+
+/// A line kept from before that wanders is laid again, straight; one laid well stays.
+#[test]
+fn a_wandering_line_is_laid_again() {
+    let mut b = board(false);
+    let pt = pcbcraft::geom::Pt::new;
+    for (a, c) in [(pt(5.0, 10.0), pt(10.0, 15.0)), (pt(10.0, 15.0), pt(20.0, 15.0)), (pt(20.0, 15.0), pt(25.0, 10.0))] {
+        b.tracks.push(pcbcraft::board::Track { a, b: c, width: 0.4, layer: 0, net: 1, locked: false });
+    }
+    let l = &classes::lines(&b)[0];
+    assert!(l.fault().is_some_and(|f| f.contains("longer than straight")), "{}", l.describe(&b));
+    let r = route::route(&mut b, &RouteParams::default(), &mut |_, _| true);
+    assert!(r.warnings.iter().any(|w| w.contains("RF_ANT is") && w.ends_with("laid again")), "{:?}", r.warnings);
+    let l = &classes::lines(&b)[0];
+    assert!(l.bends == 0 && l.fault().is_none(), "{}", l.describe(&b));
+    // Laid well, it stays as it is the next time.
+    let before: Vec<_> = b.tracks.iter().filter(|t| t.net == 1).map(|t| (t.a.x, t.a.y, t.b.x, t.b.y)).collect();
+    let r = route::route(&mut b, &RouteParams::default(), &mut |_, _| true);
+    assert!(!r.warnings.iter().any(|w| w.contains("laid again")), "{:?}", r.warnings);
+    let after: Vec<_> = b.tracks.iter().filter(|t| t.net == 1).map(|t| (t.a.x, t.a.y, t.b.x, t.b.y)).collect();
+    assert_eq!(before, after);
+}

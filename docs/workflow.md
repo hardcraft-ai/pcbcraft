@@ -296,10 +296,18 @@ moves made the part stick on any but the simplest board.
 ### Radio lines, and locked copper
 
 The copper of a net whose class has limits (`z0`, `layers`, `vias`, `ground`: a radio line, laid by hand or by an
-AI with [the rf skill](../skill/rf/SKILL.md)) stays. Routing afresh (`route`, *Route anew*), placing and the other
-steps that take copper up leave it; the router treats it as copper of its net that other nets go round, and does not
-route a net it joins completely again. The placer keeps parts off it on its side of the board. The app shows these
-lines with a light blue halo.
+AI with [the rf skill](../skill/rf/SKILL.md)) stays while it is laid well. Routing afresh (`route`, *Route anew*),
+placing and the other steps that take copper up leave it; the router treats it as copper of its net that other nets
+go round, and does not route a net it joins completely again. The placer keeps parts off it on its side of the
+board. The app shows these lines with a light blue halo.
+
+Radio lines go first. A routing afresh lays every radio line that has no copper yet, no longer joins its pads (a part
+of it moved), or is laid badly (a corner of a right angle or more, more than a tenth and half a millimetre longer
+than the way through its pads, a track off its layers, a via) on a board that has nothing else on it yet, with turns
+six times dearer than for other nets and at least four optimising passes; then everything else is routed around
+them. The route says which lines it laid again and why. What a line cannot do because of where its parts stand (a
+shunt part whose ground pad is in its way) the router cannot mend: `check` keeps the line's row marked `line !`, with
+its bends and how much longer than straight it is, and the parts are to be placed again.
 
 Each routing afresh also lays their ground anew: the vias it set beside the lines before are taken up, and vias to
 ground are set along both sides of every line of a class with an impedance or a reference layer, every millimetre,
