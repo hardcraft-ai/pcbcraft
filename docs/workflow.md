@@ -305,6 +305,10 @@ A part that locked copper ends on is held by it. It is locked when the board is 
 leave it, and the app will not move it. To move it, free the copper first: `pcbcraft unlock board.kicad_pcb --net
 'RF_*'`. After that the part has an ordinary lock.
 
+In the app, *Lock lines* and *Unlock lines* do the same for the net picked (a click on one of its tracks), or with
+none picked for every net whose class has limits (`z0`, `layers`, `vias`, `ground`). Backspace does not take up
+locked copper.
+
 ### Ground beside a radio line
 
 A radio line laid by hand and locked gets its ground with `pcbcraft stitch board.kicad_pcb --net 'RF_*'`: vias to
@@ -314,7 +318,8 @@ against the copper around it and locked with the line; a ground pour a millimetr
 `--under LAYER`), whole copper on that layer under the line, as a zone above the plane in priority. A via that does
 not fit (too near a pad or another net) is left out and counted. KiCad fills the zones, or `pcbcraft fill` does.
 `check` then shows, on the line's row, how many ground vias stand beside it and whether its reference layer is
-whole under it.
+whole under it. In the app, *Ground vias* does this for the picked net, or for every radio line, at the pitch beside
+the button.
 
 ### Lengths that must agree
 
