@@ -2802,32 +2802,43 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
 
 /// Route the board in both stages and put the result on it.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
-    // Locked copper is never taken up: it stands as copper of its net, and a net it joins
-    // completely is not routed at all.
-    let mut own;
-    let params = if !params.keep && (board.tracks.iter().any(|t| t.locked) || board.vias.iter().any(|v| v.locked)) {
-        own = params.clone();
-        own.skip_nets.extend(board.locked_nets());
-        board.drop_copper();
-        &own
-    } else {
-        params
-    };
+    let mut params = params.clone();
+    clear_for(board, &mut params);
+    let params = &params;
     let mut r = Router::new(board, params);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
-    let kept = if params.keep { board.tracks.len() } else { board.tracks.iter().filter(|t| t.locked).count() };
+    let kept = lay(board, params, tracks, vias);
+    r.centred = centred(board, params, kept);
+    r
+}
+
+/// Before routing: a routing that starts afresh takes up all copper but the locked, which stands
+/// as copper of its net, and leaves out the nets their locked copper joins completely. Routing
+/// only what is open (`keep`) takes up nothing here.
+pub fn clear_for(board: &mut Board, params: &mut RouteParams) {
+    if params.keep {
+        return;
+    }
+    if board.tracks.iter().any(|t| t.locked) || board.vias.iter().any(|v| v.locked) {
+        params.skip_nets.extend(board.locked_nets());
+    }
+    board.drop_copper();
+}
+
+/// After routing: the router's copper joins what stayed, which comes first. Returns how many
+/// tracks stayed, for `centred`.
+pub fn lay(board: &mut Board, params: &RouteParams, tracks: Vec<Track>, vias: Vec<Via>) -> usize {
     if !params.keep {
         board.drop_copper();
     }
-    // What stays comes first; the new copper joins it.
+    let kept = board.tracks.len();
     board.tracks.extend(tracks);
     board.vias.extend(vias);
-    r.centred = centred(board, params, kept);
-    r
+    kept
 }
 
 /// The last step of stage two, on the board the router's copper has been put on: tracks to the
