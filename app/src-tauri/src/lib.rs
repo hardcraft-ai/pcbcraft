@@ -1180,16 +1180,18 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             p.keep = true;
             p.only_nets = open;
         } else {
-            board.drop_copper();
+            pcbcraft::route::clear_for(&mut board, &mut p);
         }
+        // What stays: the rest of the board, or the locked copper.
         let kept = (board.tracks.clone(), board.vias.clone());
+        let shows_kept = !kept.0.is_empty() || !kept.1.is_empty();
         let t0 = Instant::now();
         let live = j.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
         let (tap, flush) = live_tap(&app);
         let mut cb = |r: &Router, st: &pcbcraft::route::IterStat| {
             flush();
             let mut ev = scene::route_event(r, st);
-            if rest {
+            if shows_kept {
                 // The picture of the whole board: what stays, and what the router has laid.
                 let (mut t, mut v) = r.emit();
                 t.extend(kept.0.iter().cloned());
@@ -1211,14 +1213,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         }
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        let kept = if rest { board.tracks.len() } else { 0 };
-        if rest {
-            board.tracks.extend(tracks);
-            board.vias.extend(vias);
-        } else {
-            board.tracks = tracks;
-            board.vias = vias;
-        }
+        let kept = pcbcraft::route::lay(&mut board, &p, tracks, vias);
         r.centred = pcbcraft::route::centred(&mut board, &p, kept);
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
@@ -1264,9 +1259,12 @@ fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(),
         });
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        board.tracks = tracks;
-        board.vias = vias;
-        r.centred = pcbcraft::route::centred(&mut board, &p, 0);
+        // The routing held in memory started afresh: the locked copper stays beside it.
+        board.drop_copper();
+        let kept = board.tracks.len();
+        board.tracks.extend(tracks);
+        board.vias.extend(vias);
+        r.centred = pcbcraft::route::centred(&mut board, &p, kept);
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
