@@ -672,6 +672,27 @@ fn place_silk(height: f64, min_height: f64, over_vias: bool, pad_gap: f64, leade
     })
 }
 
+/// Take everything off the silkscreen: the parts' drawings and texts, and the board's. Names stay
+/// in the footprints, hidden.
+#[tauri::command]
+fn strip_silk(state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        // Through the text, so that what was moved by hand and not saved yet goes along.
+        let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline });
+        let (_, mut doc) = kicad::parse(&text)?;
+        let n = pcbcraft::silk::strip(&mut doc);
+        let new = from_text(s.path.clone(), &doc.root.write())?;
+        swap(s, new);
+        commit(s, "silk", &format!("silkscreen off: {n} things"), Json::obj(vec![("off", true.into())]), Vec::new())?;
+        let mut v = view(s);
+        v.set("silk_stripped", n.into());
+        Ok(v.write())
+    })
+}
+
 /// Make the nets of every match as long as its longest, by folding straight runs into meanders.
 /// The matches are the ones `pcbcraft classes --apply` wrote into the design rules file.
 #[tauri::command]
@@ -1754,6 +1775,7 @@ pub fn run() {
             set_vias,
             set_planes,
             place_silk,
+            strip_silk,
             match_lengths,
             take_after,
             read_model,

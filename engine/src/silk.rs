@@ -739,3 +739,34 @@ pub fn apply(board: &Board, doc: &mut Doc, plan: &Plan) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Take every drawing and text off the silkscreen, on the parts and on the board: lines, shapes
+/// and texts go, a part's reference and other fields stay in the footprint but are hidden.
+/// Returns how many things were taken off or hidden. The document is to be read again after.
+pub fn strip(doc: &mut Doc) -> usize {
+    const SILK: [&str; 4] = ["F.SilkS", "B.SilkS", "F.Silkscreen", "B.Silkscreen"];
+    let on_silk = |n: &Sx| n.child("layer").and_then(|l| l.text(1)).is_some_and(|l| SILK.contains(&l));
+    // Lines, shapes and texts of a footprint (fp_…) or of the board (gr_…).
+    let drawing = |n: &Sx, prefix: &str| n.head().starts_with(prefix);
+    let mut n = 0;
+    let Some(root) = doc.root.items_mut() else { return 0 };
+    for fp in root.iter_mut().filter(|c| c.head() == "footprint") {
+        let Some(items) = fp.items_mut() else { continue };
+        let before = items.len();
+        items.retain(|c| !(drawing(c, "fp_") && on_silk(c)));
+        n += before - items.len();
+        for prop in items.iter_mut().filter(|c| c.head() == "property" && on_silk(c)) {
+            if prop.flag("hide") {
+                continue;
+            }
+            if let Some(v) = prop.items_mut() {
+                v.retain(|c| c.head() != "hide");
+                v.push(Sx::list("hide", vec![Sx::atom("yes")]));
+                n += 1;
+            }
+        }
+    }
+    let before = root.len();
+    root.retain(|c| !(drawing(c, "gr_") && on_silk(c)) && !(c.head() == "group" && c.text(1) == Some(GROUP)));
+    n + before - root.len()
+}

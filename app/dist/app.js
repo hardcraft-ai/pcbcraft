@@ -166,10 +166,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
   if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
@@ -1165,6 +1165,17 @@ $('optimize').addEventListener('click', () => {
 });
 $('stop').addEventListener('click', () => backend.call('stop_run'));
 $('lock').addEventListener('click', toggleLock);
+// Every part at once: all locked, all free, or the chips locked and the small parts free.
+async function lockWhere(want) {
+  if (!board || busy) return;
+  const parts = board.parts.map((p, k) => [p, k]);
+  for (const locked of [true, false]) await setLock(parts.filter(([p, k]) => want(p, k) === locked).map(([, k]) => k), locked);
+  const n = board.parts.filter((p) => p.locked).length;
+  status(`<b>${n}</b> of ${board.parts.length} parts locked. Save keeps it in the file.`);
+}
+$('lock_all').addEventListener('click', () => lockWhere(() => true));
+$('unlock_all').addEventListener('click', () => lockWhere(() => false));
+$('lock_chips').addEventListener('click', () => lockWhere((p) => (p.pads?.length ?? 0) > 4));
 $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'saved from the app' })), true);
@@ -1330,6 +1341,16 @@ async function placeNames() {
   }
 }
 $('silk').addEventListener('click', placeNames);
+$('silk_off').addEventListener('click', async () => {
+  if (!board || busy) return;
+  try {
+    const r = JSON.parse(await backend.call('strip_silk'));
+    show(r, true);
+    status(`Silkscreen off: <b>${r.silk_stripped}</b> lines, shapes and texts taken off or hidden. <b>Undo</b> brings them back.`);
+  } catch (e) {
+    status(String(e), true);
+  }
+});
 
 // Lengths that a net class asks to agree.
 async function matchLengths() {
