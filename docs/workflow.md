@@ -125,6 +125,14 @@ other pad. The router then starts from the pad, the stub or the via, whichever s
 gives its room back after the first routing, and is not written to the board. On a plane net the escape is the
 connection to the plane.
 
+Some balls cannot get out at all. At 0.4 mm pitch no track passes between two balls and no via stands between four,
+so every ball inside the outer ring is boxed in. When a part's pitch leaves room for neither, each of its inner balls
+gets a via in the pad instead (a pad as large as the pitch, a thermal pad, is not counted as a ball). Its track then
+leaves on an inner layer, under the balls of the outer ring, which go out on the surface. Vias in pads must be filled
+and capped by the maker; the check says so in its maker line, and `probe` counts the pads that can only be reached
+this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
+still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
+
 ### Memory
 
 The router keeps a grid over every copper layer of the board, at the grid step (0.1 mm unless chosen otherwise),

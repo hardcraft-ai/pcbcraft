@@ -819,6 +819,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     });
     if r.fans > 0 {
         println!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used);
+        if r.in_pad > 0 {
+            println!("  in pads    {} of them in the pad: balls boxed in by their neighbours (filled and capped vias)", r.in_pad);
+        }
     }
     if r.centred.moved > 0 {
         println!("  centred    {} stretches of track slid to the middle between what they pass, the farthest by {:.2} mm", r.centred.moved, r.centred.farthest);

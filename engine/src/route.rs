@@ -343,6 +343,8 @@ pub struct Router {
     pub fans: usize,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
+    /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
+    pub in_pad: usize,
     /// What the centring after stage two did.
     pub centred: crate::centre::CentreReport,
     /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
@@ -1067,6 +1069,8 @@ impl Router {
         // neighbours take turns between a near and a far row, so that no via sits in the way of
         // the pin next to it. An escape is fixed copper from here on, like a pad.
         let mut fans = 0;
+        let mut in_pad = 0;
+        let mut placed_in_pad: Vec<(Pt, f64, f64, usize)> = Vec::new();
         let mut fdir = vec![0u8; plane * nl];
         let base = (hard_t.clone(), hard_v.clone());
         if params.fanout_pitch > 0.0 && roles.iter().filter(|r| **r != LayerRole::Plane).count() > 1 {
@@ -1097,8 +1101,68 @@ impl Router {
                     ext.add(part.pads[pads[i].pad].pos);
                 }
                 let (mid, hw, hh) = (ext.center(), (ext.w() / 2.0).max(1e-6), (ext.h() / 2.0).max(1e-6));
+                // Balls so close that neither a track passes between two of them nor a via stands
+                // between four: the ones inside the outer ring are reached only through a via in
+                // the pad, which the maker fills and caps.
+                // A pad as large as the pitch, such as a thermal pad in the middle, is no ball.
+                let ball = |i: usize| 2.0 * pads[i].shape.hx.max(pads[i].shape.hy) < pitch;
+                let inner = |i: usize| {
+                    let l = part.pads[pads[i].pad].pos - mid;
+                    ball(i) && l.x.abs() < hw - pitch / 4.0 && l.y.abs() < hh - pitch / 4.0
+                };
+                let boxed = mine.iter().any(|&i| inner(i)) && {
+                    let pr = mine.iter().filter(|&&i| ball(i)).map(|&i| pads[i].shape.hx.max(pads[i].shape.hy)).fold(0.0, f64::max);
+                    let sz = mine.iter().filter_map(|i| term_of.get(i)).map(|&(ni, _)| sizes[nets[ni].k]).fold(sizes[0], |a, c| if c.w + 2.0 * c.cl < a.w + 2.0 * a.cl { c } else { a });
+                    pitch - 2.0 * pr < sz.w + 2.0 * sz.cl && pitch * std::f64::consts::FRAC_1_SQRT_2 < pr + sz.cl + sz.vd / 2.0
+                };
+                if boxed {
+                    let sz_vd = |k: usize| sizes[k].vd;
+                    let sz_cl = |k: usize| sizes[k].cl;
+                    let sz_gap = |k: usize, net: usize| sizes[k].gap(&size_of(net));
+                    for &i in mine.iter().filter(|&&i| inner(i)) {
+                        let Some(&(ni, ti)) = term_of.get(&i) else { continue };
+                        if nets[ni].terms[ti].on_plane || nets[ni].terms[ti].fan.is_some() {
+                            continue;
+                        }
+                        let (net, k) = (nets[ni].net, nets[ni].k);
+                        let ap = &pads[i];
+                        let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
+                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else { continue };
+                        let v = start as usize % plane;
+                        // The map of vias is closed over every pad; this one is placed by hand, kept
+                        // clear of the other balls and of the vias already standing.
+                        let at = cell_pos(v);
+                        let pads_clear = pads.iter().enumerate().all(|(j, q)| {
+                            if j == i || q.shape.c.dist(at) > 3.0 {
+                                return true;
+                            }
+                            let need = if q.net == ap.net { crate::drc::via_pad_gap(b, q.layers) } else { sz_gap(k, q.net) };
+                            q.shape.sdf(at) >= sz_vd(k) / 2.0 + need - 1e-6
+                        });
+                        let vias_clear = b.vias.iter().map(|w| (w.pos, w.dia, w.drill, w.net)).chain(placed_in_pad.iter().copied()).all(|(p, dia, drill, n2)| {
+                            n2 == ap.net && p.dist(at) < 1e-6 || p.dist(at) >= (sz_vd(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole) - 1e-6
+                        });
+                        if !pads_clear || !vias_clear || !(0..nl).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net)) {
+                            continue;
+                        }
+                        placed_in_pad.push((at, sizes[k].vd, sizes[k].drill, ap.net));
+                        stamp_fan(&grid, &mut hard_t, &mut hard_v, &sizes, (nl, plane), (k, net as u16, layer), (at, at), rules.hole_to_hole);
+                        let term = &mut nets[ni].terms[ti];
+                        for l in 0..nl {
+                            if l != layer && roles[l] != LayerRole::Plane {
+                                term.cells.push((l * plane + v) as u32);
+                            }
+                        }
+                        term.fan = Some(Fan { stub: vec![(layer * plane + v) as u32], layer, a: at, v: at });
+                        fans += 1;
+                        in_pad += 1;
+                    }
+                }
                 let mut sides: Vec<(i32, i32, f64, usize)> = Vec::new(); // (side x, side y, place along the side, pad)
                 for &i in &mine {
+                    if boxed && inner(i) {
+                        continue; // reached through its pad, or not at all
+                    }
                     let l = part.pads[pads[i].pad].pos - mid;
                     let (fx, fy) = (l.x / hw, l.y / hh);
                     if fx.abs().max(fy.abs()) < 0.55 {
@@ -1298,6 +1362,7 @@ impl Router {
             warnings,
             fans,
             fans_used: fans,
+            in_pad,
             centred: Default::default(),
             walled: Vec::new(),
             entries: entered.len(),

@@ -171,6 +171,13 @@ fn find(uf: &mut [usize], mut i: usize) -> usize {
 pub const VIA_PAD_GAP: f64 = 0.15;
 pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
 
+/// Vias with their centre in a small surface pad, such as a ball's: meant so, and made only when
+/// filled and capped. Vias in a large pad, a thermal one, are left out: they are common open.
+pub fn vias_in_pads(board: &Board) -> usize {
+    let pads: Vec<_> = board.abs_pads().into_iter().filter(|p| p.kind == PadKind::Smd).collect();
+    board.vias.iter().filter(|v| pads.iter().any(|p| p.net == v.net && 2.0 * p.shape.hx.min(p.shape.hy) < 3.0 * v.dia && p.shape.sdf(v.pos) <= 0.0)).count()
+}
+
 /// The gap a via keeps from a surface pad on these layers, as the board covers its vias.
 pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
     let n = board.layers.len();
