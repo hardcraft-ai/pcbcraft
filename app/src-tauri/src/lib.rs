@@ -129,15 +129,8 @@ fn load(path: PathBuf) -> Result<Session, String> {
 /// A session from a board given as text: the file at `path` is not read, only the project
 /// settings next to it.
 fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
-    let (mut board, doc) = kicad::parse(text)?;
-    if let Some(j) = std::fs::read_to_string(path.with_extension("kicad_pro")).ok().and_then(|t| Json::parse(&t).ok()) {
-        kicad::rules_from_project(&j, &mut board);
-    }
-    if let Ok(t) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
-        board.apart = pcbcraft::classes::read_aparts(&t);
-        board.among = pcbcraft::classes::read_amongs(&t);
-        board.part_apart = pcbcraft::classes::read_part_aparts(&t);
-    }
+    let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+    let (board, doc) = kicad::from_texts(text, read("kicad_pro").as_deref(), read("kicad_dru").as_deref())?;
     Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), seen: None, streak: None })
 }
 
@@ -687,6 +680,80 @@ fn strip_silk(state: State<App>) -> Result<String, String> {
         commit(s, "silk", &format!("silkscreen off: {n} things"), Json::obj(vec![("off", true.into())]), Vec::new())?;
         let mut v = view(s);
         v.set("silk_stripped", n.into());
+        Ok(v.write())
+    })
+}
+
+/// The nets a line button works on: the one picked, else every net of a class with limits (a
+/// radio line's class) that has tracks.
+fn line_nets(b: &pcbcraft::board::Board, picked: Option<usize>) -> Vec<usize> {
+    match picked {
+        Some(n) => vec![n],
+        None => (1..b.nets.len()).filter(|&n| b.limits.iter().any(|l| l.class == b.class_of(n).name) && b.tracks.iter().any(|t| t.net == n)).collect(),
+    }
+}
+
+/// Lock or free the copper of radio lines: routing, placing and the rest leave locked copper
+/// alone, and the parts it ends on stay locked.
+#[tauri::command]
+fn lock_lines(net: Option<usize>, lock: bool, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let nets = line_nets(&s.board, net);
+        if nets.is_empty() {
+            return Err("no radio line to lock: pick a net (click one of its tracks), or give its class limits (z0, layers, vias, ground; see docs/netclasses.md)".into());
+        }
+        let mut pieces = 0;
+        for t in s.board.tracks.iter_mut().filter(|t| nets.contains(&t.net) && t.locked != lock) {
+            t.locked = lock;
+            pieces += 1;
+        }
+        for v in s.board.vias.iter_mut().filter(|v| nets.contains(&v.net) && v.locked != lock) {
+            v.locked = lock;
+            pieces += 1;
+        }
+        let held = if lock { s.board.hold_parts() } else { 0 };
+        let names: Vec<String> = nets.iter().map(|&n| s.board.net_name(n).to_string()).collect();
+        s.dirty = true;
+        commit(s, if lock { "lock" } else { "unlock" }, &format!("copper of {}", names.join(" ")), Json::Null, Vec::new())?;
+        let mut v = view(s);
+        v.set("lines", Json::obj(vec![("nets", Json::Arr(names.iter().map(|n| n.as_str().into()).collect())), ("pieces", pieces.into()), ("held", held.into()), ("lock", lock.into())]));
+        Ok(v.write())
+    })
+}
+
+/// Ground beside radio lines: vias along both sides, a pour, the reference layer whole under them.
+#[tauri::command]
+fn stitch_lines(net: Option<usize>, pitch: f64, state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        let nets = line_nets(&s.board, net);
+        if nets.is_empty() {
+            return Err("no radio line to stitch: lay it first, then pick it or give its class limits".into());
+        }
+        let b = &s.board;
+        let limit = nets.iter().find_map(|&n| b.limits.iter().find(|l| l.class == b.class_of(n).name).and_then(|l| l.ground.clone()));
+        let under = limit.as_ref().and_then(|(l, m)| b.layers.iter().position(|x| x == l).map(|i| (i, *m)));
+        let ground = under
+            .and_then(|(l, _)| b.zones.iter().find(|z| z.layers & (1 << l) != 0).map(|z| z.net))
+            .filter(|&n| n != 0)
+            .or_else(|| b.nets.iter().position(|x| x == "GND"))
+            .ok_or("no ground net: no zone on the reference layer and no net named GND")?;
+        let p = pcbcraft::stitch::StitchParams { pitch: if pitch > 0.0 { pitch } else { 1.0 }, gap: 0.0, ground, pour: 1.0, under };
+        // Through the text, so that what was moved by hand and not saved yet goes along.
+        let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline });
+        let Session { board: mut nb, mut doc, .. } = from_text(s.path.clone(), &text)?;
+        let rep = pcbcraft::stitch::stitch(&mut nb, &mut doc, &nets, &p)?;
+        let new = from_text(s.path.clone(), &kicad::to_string(&nb, &doc, &kicad::SaveOptions { outline: s.outline }))?;
+        swap(s, new);
+        let names: Vec<String> = nets.iter().map(|&n| s.board.net_name(n).to_string()).collect();
+        commit(s, "stitch", &names.join(" "), Json::obj(vec![("pitch", p.pitch.into())]), Vec::new())?;
+        let mut v = view(s);
+        v.set("stitched", Json::obj(vec![("nets", Json::Arr(names.iter().map(|n| n.as_str().into()).collect())), ("vias", rep.vias.into()), ("left_out", rep.left_out.into()), ("zones", rep.zones.into())]));
         Ok(v.write())
     })
 }
@@ -1323,6 +1390,9 @@ fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, Stri
         let name = s.board.net_name(net).to_string();
         let (tracks, vias) = pcbcraft::rework::rip_at(&mut s.board, net, pcbcraft::geom::Pt::new(x, y));
         if tracks + vias == 0 {
+            if s.board.tracks.iter().any(|t| t.net == net && t.locked) {
+                return Err(format!("{name} is locked: free its copper first (Unlock lines)"));
+            }
             return Err(format!("{name} has no copper there"));
         }
         s.router = None;
@@ -1777,6 +1847,8 @@ pub fn run() {
             set_planes,
             place_silk,
             strip_silk,
+            lock_lines,
+            stitch_lines,
             match_lengths,
             take_after,
             read_model,
