@@ -30,7 +30,9 @@ The radio nets get a class asked for by what the line must be, not by a width:
 - `layers` and `vias: 0` become KiCad's own rules too: KiCad's check flags a radio track on another layer, or a via.
 - `ground`: the layer under the line that is its return path, and how far beyond its edges it must be whole.
   Take the margin as at least three times the height of the line above that layer; a millimetre is plenty on a
-  four-layer card. On a two-layer card the reference is the back: `"layer": "B.Cu"`.
+  four-layer card. On a two-layer card the reference is the back: `"layer": "B.Cu"`. `"pitch"` sets how far apart
+  the ground vias beside the line stand (1 mm if not given; 2 mm is enough up to 2.4 GHz, keep 1 mm at 5 GHz),
+  `"gap"` how far from its edge.
 
 ## 2. The chain and its parts
 
@@ -44,7 +46,8 @@ filter, a balun) to the antenna feed or connector. The shunt parts hang from it 
 the antenna's application notes for their recommended layout; their distances and part order win over anything
 here.
 
-Place it first, by hand, with `pcbcraft move BOARD REF --to X,Y --rot DEG --no-route`:
+Keep each chain short and together: the router lays radio lines first, and a chain scattered over the board
+becomes long lines that take the room other nets need. Place it first, by hand, with `pcbcraft move BOARD REF --to X,Y --rot DEG --no-route`:
 
 - The chip where its RF pin faces the antenna, with nothing between them.
 - The series parts in a row along the line, pad to pad, turned so that the line runs straight through them.
@@ -72,9 +75,10 @@ leave it; the placer keeps other parts off it.
 ## 4. Its ground, and the rest
 
 `route` (and *Route anew* in the app) now does the rest by itself: it keeps the lines, takes up the ground vias it
-set before, sets them anew along both sides of every line (every millimetre; each checked against the copper
-around it, the ones that do not fit counted and left out), routes everything else around them, and makes the
-ground pour around each line and the whole copper under it on its reference layer. Its note says how many vias it
+set before, routes everything else around the lines, and then sets the ground vias anew along both sides of every
+line where there is room (at the class's pitch; each checked against the copper around it, the ones that do not fit
+counted and left out), and makes the ground pour around each line and the whole copper under it on its reference
+layer. The ground comes last so that it never leaves a connection open. Its note says how many vias it
 set: `ground beside /RF_ANT: 14 vias to GND, 3 places left out`. A long stretch with no vias beside it is a gap to
 close by moving a part. `pcbcraft stitch BOARD --net NAME --pitch MM` does the same for one line by hand, at
 another pitch (at 5 GHz keep to 1 mm; at 2.4 GHz 1 to 2 mm is plenty).

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Ground beside a radio line: a row of vias to ground along each side of it, a ground pour
 //! around it on its own layer, and its reference layer made whole copper under it. A routing
-//! that starts afresh lays it anew for every line whose class has an impedance or a reference
-//! layer; `pcbcraft stitch` lays it for the lines named.
+//! that starts afresh lays it anew, last, for every line whose class has an impedance or a
+//! reference layer; `pcbcraft stitch` lays it for the lines named.
 //!
 //! The judgement (which line, how close, how dense) is the designer's or the AI's; this is the
 //! mechanical part: every via is checked against the copper around it, and one that does not
@@ -54,21 +54,20 @@ pub fn plan(board: &Board) -> Vec<(Vec<usize>, StitchParams)> {
             .and_then(|(l, _)| board.zones.iter().find(|z| z.layers & (1 << l) != 0 && z.net != 0 && !z.name.starts_with(STITCH_NAME)).map(|z| z.net))
             .or_else(|| board.nets.iter().position(|x| x == "GND"));
         let Some(ground) = ground else { continue };
-        match out.iter_mut().find(|(_, p)| p.ground == ground && p.under.map(|u| u.0) == under.map(|u| u.0)) {
+        let p = StitchParams { pitch: lim.pitch.unwrap_or(1.0), gap: lim.gap.unwrap_or(0.0), ground, pour: 1.0, under };
+        match out.iter_mut().find(|(_, q)| q.ground == p.ground && q.under == p.under && q.pitch == p.pitch && q.gap == p.gap) {
             Some((nets, _)) => nets.push(net),
-            None => out.push((vec![net], StitchParams { pitch: 1.0, gap: 0.0, ground, pour: 1.0, under })),
+            None => out.push((vec![net], p)),
         }
     }
     out
 }
 
-/// Ground beside the lines laid anew: the vias stitched before around them are taken up and
-/// set again where the lines now are. Before a routing that starts afresh, so that the rest goes
-/// round them. Returns a note per group of lines.
-pub fn renew(board: &mut Board) -> Vec<String> {
-    let mut notes = Vec::new();
+/// Before a routing that starts afresh: the vias stitched beside the lines before are taken up,
+/// so that they are in nobody's way.
+pub fn take_up(board: &mut Board) {
+    let dia = board.rules.via_dia;
     for (nets, p) in plan(board) {
-        let dia = board.rules.via_dia;
         let near = |b: &Board, v: &Via| {
             v.net == p.ground && v.locked && b.tracks.iter().filter(|t| nets.contains(&t.net)).any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + b.class_of(t.net).clearance.max(p.gap) + dia + 0.05)
         };
@@ -78,9 +77,20 @@ pub fn renew(board: &mut Board) -> Vec<String> {
             i += 1;
             !old[i - 1]
         });
+    }
+}
+
+/// After the routing: ground beside every line, where there is room. Last, so that it never
+/// stands in the way of a connection; the lines went first, so they are where they should be.
+/// Returns a note per group of lines.
+pub fn renew(board: &mut Board) -> Vec<String> {
+    take_up(board);
+    let mut notes = Vec::new();
+    for (nets, p) in plan(board) {
         let rep = vias(board, &nets, &p);
         let names: Vec<&str> = nets.iter().map(|&n| board.net_name(n)).collect();
-        notes.push(format!("ground beside {}: {} vias to {}{}", names.join(" "), rep.vias, board.net_name(p.ground), if rep.left_out > 0 { format!(", {} places left out", rep.left_out) } else { String::new() }));
+        let few = if names.len() > 6 { format!("{} lines", names.len()) } else { names.join(" ") };
+        notes.push(format!("ground beside {few}: {} vias to {} every {} mm{}", rep.vias, board.net_name(p.ground), p.pitch, if rep.left_out > 0 { format!(", {} places left out", rep.left_out) } else { String::new() }));
     }
     notes
 }

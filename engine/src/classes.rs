@@ -53,6 +53,10 @@ pub struct ClassSpec {
     /// The reference layer kept whole under its tracks, and how far beyond each edge of a track
     /// nothing of another net may come on it, mm.
     pub ground: Option<(String, f64)>,
+    /// The vias to ground beside its tracks: from via to via, and from the track's edge to the
+    /// via's, mm. None for 1 mm and the class's clearance.
+    pub pitch: Option<f64>,
+    pub gap: Option<f64>,
 }
 
 /// What a class asks of the router beyond widths and clearances, as the design rules carry it.
@@ -63,12 +67,14 @@ pub struct ClassLimit {
     pub layers: Vec<String>,
     pub vias: bool,
     pub ground: Option<(String, f64)>,
+    pub pitch: Option<f64>,
+    pub gap: Option<f64>,
 }
 
 impl ClassSpec {
     /// The limits, when it has any.
     pub fn limit(&self) -> Option<ClassLimit> {
-        let l = ClassLimit { class: self.name.clone(), z0: self.z0, layers: self.layers.clone(), vias: self.vias != Some(false), ground: self.ground.clone() };
+        let l = ClassLimit { class: self.name.clone(), z0: self.z0, layers: self.layers.clone(), vias: self.vias != Some(false), ground: self.ground.clone(), pitch: self.pitch, gap: self.gap };
         (l.z0.is_some() || !l.layers.is_empty() || !l.vias || l.ground.is_some()).then_some(l)
     }
 }
@@ -81,8 +87,9 @@ impl ClassSpec {
 /// class's tracks to keep that far from another class's where there is room. `"among": 1.25`
 /// beside `"clearance": 5` makes the class keep 5 mm to everything else and 1.25 mm among its
 /// own nets. A radio line: `"z0": 50` (the width from the build-up), `"layers": ["F.Cu"]`,
-/// `"vias": 0`, `"ground": {"layer": "In1.Cu", "margin": 0.5}` (that layer kept whole under the
-/// line and that far beyond its edges).
+/// `"vias": 0`, `"ground": {"layer": "In1.Cu", "margin": 0.5, "pitch": 2, "gap": 0.25}` (that layer
+/// kept whole under the line and that far beyond its edges; the vias to ground beside it that far
+/// apart and from its edge).
 pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
     let list = j.get("classes").map(|c| c.as_arr()).filter(|c| !c.is_empty()).ok_or("no \"classes\" list in the file")?;
     let mut out = Vec::new();
@@ -140,6 +147,14 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
                     g.get("layer").and_then(|l| l.as_str()).ok_or_else(|| format!("class {name}: ground needs \"layer\", the reference layer"))?.to_string(),
                     g.get("margin").and_then(|m| m.as_f64()).filter(|m| *m >= 0.0).unwrap_or(0.0),
                 )),
+            },
+            pitch: match c.get("ground").and_then(|g| g.get("pitch")) {
+                None | Some(Json::Null) => None,
+                Some(v) => Some(v.as_f64().filter(|v| *v > 0.0).ok_or_else(|| format!("class {name}: ground pitch must be millimetres above 0"))?),
+            },
+            gap: match c.get("ground").and_then(|g| g.get("gap")) {
+                None | Some(Json::Null) => None,
+                Some(v) => Some(v.as_f64().filter(|v| *v > 0.0).ok_or_else(|| format!("class {name}: ground gap must be millimetres above 0"))?),
             },
             name,
         });
@@ -393,7 +408,14 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             s.push_str(&format!("(rule \"pcbcraft z0 {z}: {class}\"\n\t(severity ignore)\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint clearance (min 0mm)))\n"));
         }
         if let Some((layer, margin)) = &c.ground {
-            s.push_str(&format!("(rule \"pcbcraft ground {layer} {margin}: {class}\"\n\t(severity ignore)\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint clearance (min 0mm)))\n"));
+            let mut more = String::new();
+            if let Some(p) = c.pitch {
+                more += &format!(" pitch {p}");
+            }
+            if let Some(g) = c.gap {
+                more += &format!(" gap {g}");
+            }
+            s.push_str(&format!("(rule \"pcbcraft ground {layer} {margin}{more}: {class}\"\n\t(severity ignore)\n\t(condition \"A.NetClass == '{class}'\")\n\t(constraint clearance (min 0mm)))\n"));
         }
     }
     // A wish, not a rule: KiCad shows a warning where the two classes come nearer, and the
@@ -676,7 +698,7 @@ pub fn read_limits(text: &str) -> Vec<ClassLimit> {
         } else if let (true, Some(rest)) = (inside, l.strip_prefix("(rule \"pcbcraft ")) {
             let Some((what, class)) = rest.trim_end_matches('"').split_once(": ") else { continue };
             let words: Vec<&str> = what.split_whitespace().collect();
-            let known = matches!(words.as_slice(), ["layers", ..] | ["no", "vias"] | ["z0", _] | ["ground", _, _]);
+            let known = matches!(words.as_slice(), ["layers", ..] | ["no", "vias"] | ["z0", _] | ["ground", _, _, ..]);
             if !known {
                 continue;
             }
@@ -688,7 +710,16 @@ pub fn read_limits(text: &str) -> Vec<ClassLimit> {
                 ["layers", ls @ ..] => out[i].layers = ls.iter().map(|s| s.to_string()).collect(),
                 ["no", "vias"] => out[i].vias = false,
                 ["z0", z] => out[i].z0 = z.parse().ok(),
-                ["ground", layer, margin] => out[i].ground = Some((layer.to_string(), margin.parse().unwrap_or(0.0))),
+                ["ground", layer, margin, more @ ..] => {
+                    out[i].ground = Some((layer.to_string(), margin.parse().unwrap_or(0.0)));
+                    for kv in more.chunks(2) {
+                        match kv {
+                            ["pitch", v] => out[i].pitch = v.parse().ok(),
+                            ["gap", v] => out[i].gap = v.parse().ok(),
+                            _ => {}
+                        }
+                    }
+                }
                 _ => {}
             }
         }
