@@ -1021,6 +1021,7 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
         let mut p = place_params(&board, &j);
         habits::apply_place(&mut p, &habits::options(&path_of(session)?, "place"))?;
+        p.binds = pcbcraft::bind::for_file(&board, &path_of(session)?, &p.weak_nets);
         board.tracks.clear();
         board.vias.clear();
         let had_outline = !board.edges.is_empty();
