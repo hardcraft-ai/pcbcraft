@@ -331,6 +331,10 @@ pub struct Router {
     /// make an acute corner with the stub.
     sharp: HashMap<u32, u8>,
     vblock: Vec<u32>,
+    /// Per net: the layers its tracks may run on (a bit each) and whether it may take vias, from
+    /// its class's limits.
+    net_layers: Vec<u32>,
+    net_vias: Vec<bool>,
     vgen: u32,
     /// Keep-out discs `[from class][against class]`: track or via of one class against the
     /// centre line (t) or via centre (v) of another.
@@ -855,12 +859,35 @@ impl Router {
             hard_v.push(hv);
         }
 
+        // What a net's class allows: its layers, and vias or none.
+        let limit_of = |net: usize| {
+            let class = b.class_of(net).name;
+            b.limits.iter().find(|l| l.class == class)
+        };
+        let mut net_layers = vec![u32::MAX; b.nets.len().max(1)];
+        let mut net_vias = vec![true; b.nets.len().max(1)];
+        for net in 1..b.nets.len() {
+            if let Some(lim) = limit_of(net) {
+                if !lim.layers.is_empty() {
+                    net_layers[net] = lim.layers.iter().filter_map(|n| b.layers.iter().position(|l| l == n)).fold(0, |m, l| m | (1 << l));
+                }
+                net_vias[net] = lim.vias;
+            }
+        }
+
         // Copper that stays from an earlier routing or is locked, and where it ends: a pad of a
         // plane net with such an end on it has its connection already.
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
         for t in b.tracks.iter().filter(|t| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
             stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
             kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
+            // A line whose class keeps a reference layer whole: nothing of another net under it
+            // there, as far beyond its edges as the class asks.
+            if let Some((name, margin)) = limit_of(t.net).and_then(|l| l.ground.clone()) {
+                if let Some(gl) = b.layers.iter().position(|l| *l == name).filter(|&gl| gl != t.layer) {
+                    stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width + 2.0 * margin, gl), (t.a, t.b));
+                }
+            }
         }
         for v in b.vias.iter().filter(|v| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET) {
             stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, v.span.unwrap_or((0, nl - 1)), rules.hole_to_hole);
@@ -974,7 +1001,7 @@ impl Router {
                     let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
                     let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
                     for l in 0..nl {
-                        if ap.layers & (1 << l) == 0 {
+                        if ap.layers & net_layers[net] & (1 << l) == 0 {
                             continue;
                         }
                         for iy in iy0..=iy1 {
@@ -994,7 +1021,7 @@ impl Router {
                         let iy = (((sh.c.y - y0) / g).round().max(0.0) as usize).min(ny - 1);
                         for l in 0..nl {
                             let n = l * plane + iy * nx + ix;
-                            if ap.layers & (1 << l) != 0 && allowed(hard_t[k][n], net) {
+                            if ap.layers & net_layers[net] & (1 << l) != 0 && allowed(hard_t[k][n], net) {
                                 cells.push(n as u32);
                             }
                         }
@@ -1114,7 +1141,7 @@ impl Router {
             let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
             let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
             let mut found: Vec<u32> = Vec::new();
-            for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
+            for l in (0..nl).filter(|l| ap.layers & net_layers[net] & (1 << l) != 0) {
                 let mut cand: Vec<(f64, usize)> = Vec::new(); // (length of the stub, grid point)
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
@@ -1226,7 +1253,7 @@ impl Router {
         };
         if params.fanout_pitch > 0.0 && roles.iter().filter(|r| **r != LayerRole::Plane).count() > 1 {
             let mut term_of: HashMap<usize, (usize, usize)> = HashMap::new();
-            for (ni, ns) in nets.iter().enumerate() {
+            for (ni, ns) in nets.iter().enumerate().filter(|(_, ns)| net_vias[ns.net]) {
                 for (ti, t) in ns.terms.iter().enumerate() {
                     term_of.insert(t.pad, (ni, ti));
                 }
@@ -1499,6 +1526,8 @@ impl Router {
             plane_skip: vec![false; piece_net.len()],
             piece_net,
             vblock: vec![0; plane],
+            net_layers,
+            net_vias,
             vgen: 0,
             disc_tt,
             disc_tv,
@@ -1702,11 +1731,11 @@ impl Router {
                     self.heap.push(Reverse(((ng + h(jx, jy)).to_bits(), nn as u32)));
                 }
             }
-            if self.vblock[c] == self.vgen {
+            if self.vblock[c] == self.vgen || !self.net_vias[net as usize] {
                 continue;
             }
             for l2 in 0..self.nl {
-                if l2 == l {
+                if l2 == l || self.net_layers[net as usize] & (1 << l2) == 0 && self.roles[l2] != LayerRole::Plane {
                     continue;
                 }
                 let nn = l2 * plane + c;
