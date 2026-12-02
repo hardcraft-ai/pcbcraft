@@ -181,6 +181,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
       --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
+      --bind X             how hard a part that belongs to a chip pin (decoupling capacitor, crystal,
+                           pull-up) is pulled to it, default 3 (0 = not at all); such parts are then
+                           seated beside their pins. The schematic beside the board says which pin
       --shy X              what a millimetre missing between two parts that wish to stand apart
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
@@ -623,10 +626,41 @@ fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let (b, _) = kicad::load(&a.board()?)?;
     let rep = drc::check(&b);
+    let binds = pcbcraft::bind::for_file(&b, &a.board()?, &b.zone_nets());
     if a.has("json") {
-        println!("{}", rep.to_json(&b).pretty());
+        let mut j = rep.to_json(&b);
+        let d = pcbcraft::bind::distances(&b, &binds);
+        if !d.is_empty() {
+            let far = d.iter().map(|e| e.1).fold(0.0, f64::max);
+            let mean = d.iter().map(|e| e.1).sum::<f64>() / d.len() as f64;
+            let r = |v: f64| (v * 100.0).round() / 100.0;
+            j.set(
+                "bound",
+                Json::obj(vec![
+                    ("parts", d.len().into()),
+                    ("mean_mm", r(mean).into()),
+                    ("max_mm", r(far).into()),
+                    ("beyond", d.iter().filter(|e| e.1 > pcbcraft::bind::FAR).count().into()),
+                    (
+                        "each",
+                        Json::Arr(
+                            d.iter()
+                                .map(|&(i, v)| {
+                                    let to: Vec<String> = binds.iter().filter(|x| x.part == i).map(|x| format!("{}.{}", b.parts[x.owner].refdes, b.parts[x.owner].pads[x.pin].name)).collect();
+                                    Json::Arr(vec![b.parts[i].refdes.as_str().into(), r(v).into(), to.join(" ").into()])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ]),
+            );
+        }
+        println!("{}", j.pretty());
     } else {
         print_check(&b, &rep);
+        if let Some(line) = pcbcraft::bind::summary(&b, &binds) {
+            println!("bound      {line}");
+        }
         print_marks(&b, &a.board()?);
         print_maker(&b, &a)?;
     }
@@ -943,7 +977,14 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let (b, _) = kicad::load(&path)?;
     let mut rp = route_params(&b, &a)?;
-    let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
+    let pp = match a.has("place") {
+        true => {
+            let mut pp = place_params(&b, &a)?;
+            pp.binds = pcbcraft::bind::for_file(&b, &path, &pp.weak_nets);
+            Some(pp)
+        }
+        false => None,
+    };
     if a.has("rest") {
         if pp.is_some() {
             return Err("--rest keeps the copper there is; --place would move the parts from under it".into());
@@ -1496,6 +1537,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     p.rotate = !a.has("no-rotate");
     p.fit = a.has("fit");
     p.weak_nets = b.zone_nets();
+    if let Some(v) = a.num("bind")? {
+        p.bind_weight = v.max(0.0);
+    }
     Ok(p)
 }
 
@@ -1528,6 +1572,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let mut p = place_params(&b, &a)?;
     pcbcraft::habits::apply_place(&mut p, &habit_options(&a, "place"))?;
     let board_path = a.board()?;
+    p.binds = pcbcraft::bind::for_file(&b, &source, &p.weak_nets);
     let out = a.out(&board_path)?;
     b.tracks.clear();
     b.vias.clear();
@@ -1562,6 +1607,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     );
     if rep.small > 0 {
         println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
+    }
+    if let Some(line) = pcbcraft::bind::summary(&b, &p.binds) {
+        println!("bound      {line}; {} seated beside their pins", rep.seated);
     }
     if rep.wished > 0 {
         println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
@@ -1608,6 +1656,7 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("aspect", p.aspect.into()),
         ("group", p.group_weight.into()),
         ("align", p.align_weight.into()),
+        ("bind", p.bind_weight.into()),
         ("shy", p.shy.into()),
         ("rotate", p.rotate.into()),
     ])

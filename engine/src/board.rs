@@ -68,6 +68,8 @@ pub struct Part {
     pub footprint: String,
     /// Schematic sheet the part comes from, for example "/POWER/".
     pub sheet: String,
+    /// The symbol it was made from: the sheet instances down to it and its own id, as uuids.
+    pub path: String,
     /// Named fields from the schematic: datasheet, supplier part numbers and so on.
     pub fields: Vec<(String, String)>,
     /// Footprint attributes such as `smd`, `dnp`, `exclude_from_bom`.
