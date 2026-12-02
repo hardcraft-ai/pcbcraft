@@ -36,8 +36,9 @@ export function layerColor(l, n) {
 
 // A V-cut as the maker scores it: a groove a third of the board deep from each side, 30 degrees
 // across, so a web of a third is left to break.
-const VCUT_DEPTH = T / 3;
-const VCUT_HALF = VCUT_DEPTH * Math.tan(rad(15));
+// A V-cut is shown broken through: the pieces stand this far apart, mm, so that the line shows
+// at any zoom. (The groove itself is a third of the board deep from each face and 0.15 mm wide.)
+const VCUT_HALF = 0.6;
 
 // The board scored along the panel's V-cuts. The substrate is drawn once for every piece between
 // the grooves, cut to it by clipping planes, and once more for the web under each groove; the
@@ -86,22 +87,13 @@ function scored(geo, maskMat, edgeMat, vcuts, rings) {
   bare.side = THREE.DoubleSide;
   const pos = [];
   for (const k of cuts) {
-    // The web: the board within the groove, its top and bottom a third in.
-    piece([
-      keep(k.nx, k.ny, k.c - VCUT_HALF),
-      keep(-k.nx, -k.ny, -(k.c + VCUT_HALF)),
-      new THREE.Plane(new THREE.Vector3(0, 1, 0), -VCUT_DEPTH),
-      new THREE.Plane(new THREE.Vector3(0, -1, 0), T - VCUT_DEPTH),
-    ]);
-    // The four slopes, along the stretches of the line where there is board.
+    // The broken edges on both sides, where the line runs over the board.
     for (const side of [-1, 1]) {
-      for (const [from, to] of insideAlong(rings, k, side * VCUT_HALF / 2)) {
-        const at = (t, off) => [k.ax + k.ux * t + k.nx * off, k.ay + k.uy * t + k.ny * off];
-        const [e0, e1, m0, m1] = [at(from, side * VCUT_HALF), at(to, side * VCUT_HALF), at(from, 0), at(to, 0)];
-        for (const [y, ym] of [[T, T - VCUT_DEPTH], [0, VCUT_DEPTH]]) {
-          const q = [[e0, y], [e1, y], [m1, ym], [e0, y], [m1, ym], [m0, ym]];
-          for (const [[x, z], h] of q) pos.push(x, h, z);
-        }
+      for (const [from, to] of insideAlong(rings, k, side * VCUT_HALF)) {
+        const at = (t) => [k.ax + k.ux * t + k.nx * side * VCUT_HALF, k.ay + k.uy * t + k.ny * side * VCUT_HALF];
+        const [e0, e1] = [at(from), at(to)];
+        const q = [[e0, T], [e1, T], [e1, 0], [e0, T], [e1, 0], [e0, 0]];
+        for (const [[x, z], h] of q) pos.push(x, h, z);
       }
     }
   }
