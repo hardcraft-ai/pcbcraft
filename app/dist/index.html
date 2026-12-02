@@ -172,6 +172,8 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="kv" id="sel"><span>—</span><span>nothing selected</span></div>
     <div class="row"><button id="undo" disabled title="Back to before the last change: a move, a stage, a restore. Ctrl-Z or Cmd-Z. The last 40 changes are kept while the board is open.">Undo</button><button id="redo" disabled title="Forward again. Shift with Ctrl-Z or Cmd-Z.">Redo</button></div>
     <div class="row"><button id="lock" disabled>Lock</button></div>
+    <div class="row"><button id="lock_all" disabled title="Lock every part where it stands">Lock all</button><button id="unlock_all" disabled title="Free every part for placing">Unlock all</button></div>
+    <div class="row"><button id="lock_chips" disabled title="Lock every part with more than four pads, and free the rest: placing then moves only the resistors, capacitors and transistors around the chips">Lock chips, free the small ones</button></div>
   </div></section>
 
   <section><h2><i>4</i>Route</h2><div>
@@ -207,7 +209,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label title="A name with no room beside its part may stand this far off, joined to the part by a line. 0: no such names.">Line up to mm <input id="s_leader" type="number" step="0.5" min="0" value="5"></label>
     <label class="check"><input id="s_vias" type="checkbox" checked><span title="Vias covered by solder mask take ink like the rest of the board. Where the board leaves its vias open, ink stays off them whatever is ticked here.">print over covered vias</span></label>
     <label class="check"><input id="s_matrix" type="checkbox" checked><span title="Parts in a crowd that get no name of their own are named in a framed table beside the crowd, the names laid out as the parts stand.">tables beside crowded spots</span></label>
-    <div class="row"><button id="silk" class="go" disabled>Place names</button></div>
+    <div class="row"><button id="silk" class="go" disabled>Place names</button><button id="silk_off" disabled title="Takes every line, shape and text off the silkscreen, of the parts and of the board. A part's name stays in its footprint, hidden: Place names puts it back. Undo brings it all back.">Silkscreen off</button></div>
     <div class="hint">Every part’s name goes beside it where there is room: above or below first, then at a side. Where there is none a neighbour’s name moves over, the name stands off with a line, or a crowd gets a table. What still finds no room gets no name. Two sizes only, and nothing on pads, on other ink or under a part.</div>
   </div></section>
   <section><h2><i>7</i>Marks</h2><div>

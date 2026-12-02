@@ -94,6 +94,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
                                            which of them cannot be read where they are (on a pad, on
                                            another text, off the board, smaller than MM, default 0.8)
+  pcbcraft silk   BOARD --off [-o OUT]    take every line, shape and text off the silkscreen; a part's
+                                           name stays in its footprint, hidden
   pcbcraft silk   BOARD --place [-o OUT] [options]
                                            give every part its name on the silkscreen: beside the part
                                            where there is room (a neighbour's name moves over for it), a
@@ -1364,7 +1366,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn silk_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["place", "no-vias", "no-table", "no-habits"])?;
+    let a = Args::parse(argv, &["place", "no-vias", "no-table", "no-habits", "off"])?;
     let few = |v: &[String]| {
         let mut s = v.iter().take(12).cloned().collect::<Vec<_>>().join(" ");
         if v.len() > 12 {
@@ -1374,6 +1376,15 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let path = a.board()?;
     let (mut b, mut doc) = kicad::load(&path)?;
+    if a.has("off") {
+        let n = pcbcraft::silk::strip(&mut doc);
+        let (b2, doc2) = kicad::parse(&doc.root.write())?;
+        let out = a.out(&path)?;
+        save_over(&b2, &doc2, &path, &out, &kicad::SaveOptions::default())?;
+        println!("silk       {n} lines, shapes and texts taken off the silkscreen or hidden");
+        println!("wrote {}", out.display());
+        return Ok(true);
+    }
     let min = a.num("min-height")?.unwrap_or(pcbcraft::silk::MIN_HEIGHT);
     if a.has("place") {
         let mut p = pcbcraft::silk::SilkParams {
