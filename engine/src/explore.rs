@@ -61,6 +61,8 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("opt_via_cost", p.opt_via_cost.into()),
         ("fanout_pitch", p.fanout_pitch.into()),
         ("shy", p.shy.into()),
+        ("blind", p.blind.into()),
+        ("rest", p.keep.into()),
     ])
 }
 
@@ -89,6 +91,9 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     take!(opt_via_cost, "opt_via_cost");
     take!(fanout_pitch, "fanout_pitch");
     take!(shy, "shy");
+    let flag = |k: &str| j.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    p.blind = flag("blind");
+    p.keep = flag("rest");
     if let Some(l) = j.get("layers") {
         p.roles = l
             .as_arr()
@@ -312,8 +317,12 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
         Ok((board, doc))
     };
     let (mut board, mut doc) = load(board_src)?;
-    board.tracks.clear();
-    board.vias.clear();
+    // Routing only what is open keeps the copper there is; otherwise the branch starts bare.
+    let rest = job.route.keep && job.place.is_none();
+    if !rest {
+        board.tracks.clear();
+        board.vias.clear();
+    }
     if let Some(pp) = &job.place {
         let had_outline = !board.edges.is_empty();
         let mut pp = pp.clone();
@@ -333,10 +342,11 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
     if job.route.roles.len() != board.layers.len() && !job.route.roles.is_empty() {
         return Err("job: layer roles do not match the board".into());
     }
-    let router = route::route(&mut board, &job.route, &mut |_, _| !stop.load(Ordering::Relaxed));
+    let go = &mut |_: &route::Router, _: &route::IterStat| !stop.load(Ordering::Relaxed);
+    let router = if rest { crate::rework::complete(&mut board, &job.route, go).1 } else { Some(route::route(&mut board, &job.route, go)) };
     let mut m = figures(&board);
     m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
-    m.set("escapes", router.fans_used.into());
+    m.set("escapes", router.map_or(0, |r| r.fans_used).into());
     Ok(Outcome { board: kicad::to_string(&board, &doc, &kicad::SaveOptions::default()), metrics: m })
 }
 

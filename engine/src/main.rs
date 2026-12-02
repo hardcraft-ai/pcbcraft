@@ -84,12 +84,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            inwards; --net names the nets by hand, in order; --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
-  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY) [--rot DEG] [-o OUT]
+  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY) [--rot DEG] [--no-route] [-o OUT]
                                            move one part on a routed board and give it its tracks back:
                                            the tracks that went to it are taken up and only its nets are
                                            routed again, around everything that stays. Refused when the
                                            part would lie on another part or too near other copper.
-                                           Takes the options of route
+                                           With --no-route, or on a board without copper, its nets are
+                                           left open. Takes the options of route
   pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
                                            which of them cannot be read where they are (on a pad, on
                                            another text, off the board, smaller than MM, default 0.8)
@@ -217,7 +218,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the results ranked. The branches route the board as it is
                                            placed, each with other routing parameters; with --place each
                                            branch places with its own seed first (place options apply).
-                                           Takes the options of route. The best K (default 3) become
+                                           Takes the options of route, --rest too: then every branch
+                                           routes what is open around the copper there is. The best K (default 3) become
                                            restore points, the best one last; with -o DIR they are
                                            written there instead.
       --generations G      breed: the best K of each generation are the parents of the next, whose
@@ -767,6 +769,27 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     Ok(p)
 }
 
+/// What the router warns of, the plane nets, and every net that did not get through with the
+/// reason why.
+fn print_failed(b: &Board, r: &route::Router) {
+    for w in &r.warnings {
+        println!("  warning: {w}");
+    }
+    let planes: Vec<&str> = r.plane_nets().iter().map(|&n| b.net_name(n)).collect();
+    if !planes.is_empty() {
+        println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
+    }
+    for (n, k) in r.failed() {
+        let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
+        let why = match walled {
+            0 => "other nets are in the way",
+            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
+            _ => "partly fixed copper, partly other nets in the way",
+        };
+        println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
+    }
+}
+
 /// `route --rest`: route what is open, keep everything else.
 fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
@@ -778,9 +801,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let (nets, router) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
     println!("route      {} net(s) with something open routed again, the rest kept, {:.1} s", nets.len(), t0.elapsed().as_secs_f64());
     if let Some(r) = &router {
-        for (n, k) in r.failed() {
-            println!("  failed     {} ({} link(s))", b.net_name(n), k);
-        }
+        print_failed(&b, r);
     }
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
@@ -849,22 +870,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         t0.elapsed().as_secs_f64()
     );
     print_memory(Some(&r));
-    for w in &r.warnings {
-        println!("  warning: {w}");
-    }
-    let planes: Vec<&str> = r.plane_nets().iter().map(|&n| b.net_name(n)).collect();
-    if !planes.is_empty() {
-        println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
-    }
-    for (n, k) in r.failed() {
-        let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
-        let why = match walled {
-            0 => "other nets are in the way",
-            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
-            _ => "partly fixed copper, partly other nets in the way",
-        };
-        println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
-    }
+    print_failed(&b, &r);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -915,7 +921,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
     let path = a.board()?;
     if !a.has("o") {
         workspace::guard(&path)?;
@@ -936,8 +942,14 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
         _ => project_src.clone(),
     };
     let (b, _) = kicad::load(&path)?;
-    let rp = route_params(&b, &a)?;
+    let mut rp = route_params(&b, &a)?;
     let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
+    if a.has("rest") {
+        if pp.is_some() {
+            return Err("--rest keeps the copper there is; --place would move the parts from under it".into());
+        }
+        rp.keep = true;
+    }
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let threads = a.num("jobs")?.map(|v| v as usize).unwrap_or(if a.has("hurry") { all } else { explore::default_threads() });
     // An amount of effort by name sets the branches and generations; either can still be given.
@@ -1253,7 +1265,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
@@ -1270,14 +1282,17 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let rot = a.num("rot")?.unwrap_or(b.parts[index].rot);
     let p = route_params(&b, &a)?;
-    let rep = pcbcraft::rework::move_part(&mut b, index, to, rot, &p, &mut |_, _| true)?;
+    // A board without copper has nothing to give back: the part is only moved.
+    let unrouted = a.has("no-route") || (b.tracks.is_empty() && b.vias.is_empty());
+    let rep = if unrouted { pcbcraft::rework::move_part_unrouted(&mut b, index, to, rot)? } else { pcbcraft::rework::move_part(&mut b, index, to, rot, &p, &mut |_, _| true)? };
     println!(
-        "move       {name} from ({:.2}, {:.2}) to ({:.2}, {:.2}): {} net(s) routed again, {} tracks and {} vias taken up, {} and {} laid, {:.1} s",
+        "move       {name} from ({:.2}, {:.2}) to ({:.2}, {:.2}): {} net(s) {}, {} tracks and {} vias taken up, {} and {} laid, {:.1} s",
         from.x,
         from.y,
         to.x,
         to.y,
         rep.nets.len(),
+        if unrouted { "left open" } else { "routed again" },
         rep.tracks_removed,
         rep.vias_removed,
         rep.tracks_added,
@@ -1291,8 +1306,10 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
             if rep.widened > 0.0 { format!(": everything within {} mm of it", rep.widened) } else { ": their copper lay where it went".to_string() }
         );
     }
-    for (n, k) in &rep.open {
-        println!("  failed     {} ({} link(s))", b.net_name(*n), k);
+    if !unrouted {
+        for (n, k) in &rep.open {
+            println!("  failed     {} ({} link(s))", b.net_name(*n), k);
+        }
     }
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;

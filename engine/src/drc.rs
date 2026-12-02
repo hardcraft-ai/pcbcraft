@@ -89,7 +89,21 @@ impl Report {
                         .collect(),
                 ),
             ),
+            ("open", self.open_links(board)),
         ])
+    }
+
+    /// Where each missing link is: its two ends, with the pad standing at each end when there is one.
+    fn open_links(&self, board: &Board) -> Json {
+        let pads = board.abs_pads();
+        let end = |p: Pt, net: usize| {
+            let mut v = vec![("x", ((p.x * 1e4).round() / 1e4).into()), ("y", ((p.y * 1e4).round() / 1e4).into())];
+            if let Some(ap) = pads.iter().find(|ap| ap.net == net && ap.shape.sdf(p) <= 1e-6) {
+                v.push(("pad", format!("{}.{}", board.parts[ap.part].refdes, board.parts[ap.part].pads[ap.pad].name).into()));
+            }
+            Json::obj(v)
+        };
+        Json::Arr(self.airwires.iter().take(200).map(|&(a, b, net)| Json::obj(vec![("net", board.net_name(net).into()), ("from", end(a, net)), ("to", end(b, net))])).collect())
     }
 }
 
@@ -244,9 +258,9 @@ pub fn check(board: &Board) -> Report {
                     continue;
                 }
                 let same_net = a.net == b.net && a.net != NO_NET;
-                let both_pads = matches!((a.kind, b.kind), (Kind::Pad(_), Kind::Pad(_)));
-                if both_pads && !same_net {
-                    continue; // pad to pad spacing belongs to the footprints
+                let one_part = matches!((a.kind, b.kind), (Kind::Pad(p), Kind::Pad(q)) if ctx.pads[p].part == ctx.pads[q].part);
+                if one_part && !same_net {
+                    continue; // the spacing of a footprint's own pads is its maker's
                 }
                 let gap = ctx.gap(a, b);
                 if same_net {
