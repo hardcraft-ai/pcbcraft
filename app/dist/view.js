@@ -25,6 +25,11 @@ export const MASKS = {
 
 const rad = (d) => (d * Math.PI) / 180;
 
+// Whether a via has copper on layer l: a blind or buried one names its first and last layer.
+export function viaOn(v, l) {
+  return v.length < 7 || (v[5] <= l && l <= v[6]);
+}
+
 export function layerColor(l, n) {
   return l === n - 1 && n > 1 ? LAYER_COLORS[5] : LAYER_COLORS[Math.min(l, 4)];
 }
@@ -901,15 +906,19 @@ export class BoardView {
       this.viaMesh = this.instanced(this.viaGeo, this.viaMat, vias.length);
       this.viaHole = this.instanced(this.viaGeo, this.holeMat, vias.length);
     }
-    // A via stands as high as the pads on both faces: a track ends at its rim too.
-    const top = this.padSlab(0).top;
-    const low = this.padSlab(n - 1);
-    const bot = low.top - low.height;
+    // A via stands as high as the pads on the layers it joins, both faces for one that goes
+    // through: a track ends at its rim too.
+    const ends = (v) => {
+      const [a, b] = v.length < 7 ? [0, n - 1] : [v[5], v[6]];
+      const low = this.padSlab(b);
+      return [this.padSlab(a).top, low.top - low.height];
+    };
     Q.identity();
     vias.forEach((v, i) => {
-      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2], top - bot, v[2]));
+      const [vt, vb] = ends(v);
+      M.compose(new THREE.Vector3(v[0], (vt + vb) / 2, v[1]), Q, new THREE.Vector3(v[2], vt - vb, v[2]));
       this.viaMesh.setMatrixAt(i, M);
-      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[3], top - bot + 0.03, v[3]));
+      M.compose(new THREE.Vector3(v[0], (vt + vb) / 2, v[1]), Q, new THREE.Vector3(v[3], vt - vb + 0.03, v[3]));
       this.viaHole.setMatrixAt(i, M);
     });
     this.viaMesh.count = this.viaHole.count = vias.length;
@@ -926,7 +935,8 @@ export class BoardView {
       const C = new THREE.Color();
       classed.forEach((v, i) => {
         const wide = v[2] + 2 * rimOf(v[2]);
-        M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(wide, top - bot - thick, wide));
+        const [vt, vb] = ends(v);
+        M.compose(new THREE.Vector3(v[0], (vt + vb) / 2, v[1]), Q, new THREE.Vector3(wide, vt - vb - thick, wide));
         this.viaRim.setMatrixAt(i, M);
         this.viaRim.setColorAt(i, C.setHex(this.cls.net[v[4]]));
       });
@@ -1575,9 +1585,9 @@ export class BoardView {
       }
     });
     Q.identity();
-    const top = this.layerY(0);
-    const bot = this.layerY(this.data.layers.length - 1);
     vias.forEach((v, i) => {
+      const top = this.layerY(v.length < 7 ? 0 : v[5]);
+      const bot = this.layerY(v.length < 7 ? this.data.layers.length - 1 : v[6]);
       M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2] * 1.2, Math.abs(top - bot) + 0.12, v[2] * 1.2));
       bars.setMatrixAt(tracks.length + i, M);
       sparks.push(v[0], top + 0.08, v[1]);

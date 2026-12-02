@@ -3,7 +3,7 @@
 // still unrouted, then one panel per copper layer.
 
 import { classColours, cssOf, rimOf, shown } from './classes.js';
-import { layerColor } from './view.js';
+import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -627,7 +627,7 @@ export class LayerPanels {
       }
     }
     for (const v of data.vias) {
-      if (!this.classed(v[4])) continue;
+      if (!this.classed(v[4]) || !viaOn(v, l)) continue;
       g.fillStyle = cssOf(this.cls.net[v[4]]);
       g.beginPath();
       g.arc(v[0], v[1], v[2] / 2 + 1.6 * rim(v[2]), 0, Math.PI * 2);
@@ -657,6 +657,7 @@ export class LayerPanels {
       g.stroke();
     }
     for (const v of data.vias) {
+      if (!viaOn(v, l)) continue;
       g.fillStyle = '#e5e7eb';
       g.beginPath();
       g.arc(v[0], v[1], v[2] / 2, 0, Math.PI * 2);
@@ -748,7 +749,7 @@ export class LayerPanels {
         o.stroke();
       }
       for (const v of data.vias) {
-        if (v[4] === z.net) continue;
+        if (v[4] === z.net || !viaOn(v, l)) continue;
         o.beginPath();
         o.arc(v[0], v[1], v[2] / 2 + c, 0, Math.PI * 2);
         o.fill();

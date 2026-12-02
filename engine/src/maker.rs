@@ -165,6 +165,21 @@ impl Maker {
         if in_pads > 0 {
             out.push(format!("{in_pads} via(s) stand in a pad: order them filled and capped (via in pad) from {}", self.name));
         }
+        // Blind and buried vias: each pair of layers drilled is a pressing of its own.
+        let nl = board.layers.len();
+        let mut pairs: Vec<((usize, usize), usize)> = Vec::new();
+        for v in board.vias.iter().filter(|v| !v.through(nl)) {
+            let span = v.span.unwrap_or((0, nl - 1));
+            match pairs.iter_mut().find(|(s, _)| *s == span) {
+                Some((_, n)) => *n += 1,
+                None => pairs.push((span, 1)),
+            }
+        }
+        if !pairs.is_empty() {
+            pairs.sort();
+            let list: Vec<String> = pairs.iter().map(|&((a, b), n)| format!("{}-{} {n}", board.layers[a], board.layers[b])).collect();
+            out.push(format!("blind or buried vias in {} drill pair(s) ({}): order the board as HDI from {}", pairs.len(), list.join(", "), self.name));
+        }
         out
     }
 

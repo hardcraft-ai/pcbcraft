@@ -205,6 +205,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
                            sides to the middle between them
+      --blind              vias may be blind or buried: each joins only the layers between the two
+                           it connects, and the escape of a ball under a dense part goes only as
+                           deep as its ring needs (a board in several pressings, at a price)
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
@@ -748,6 +751,7 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
         p.shy = v.max(0.0);
     }
     p.centre = !a.has("no-centre");
+    p.blind = a.has("blind");
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -790,7 +794,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
     if a.has("rest") {
         return route_rest(&a);
     }
@@ -822,6 +826,10 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         if r.in_pad > 0 {
             println!("  in pads    {} of them in the pad: balls boxed in by their neighbours (filled and capped vias)", r.in_pad);
         }
+    }
+    let blind = b.vias.iter().filter(|v| !v.through(b.layers.len())).count();
+    if blind > 0 {
+        println!("  blind      {blind} of {} vias blind or buried", b.vias.len());
     }
     if r.centred.moved > 0 {
         println!("  centred    {} stretches of track slid to the middle between what they pass, the farthest by {:.2} mm", r.centred.moved, r.centred.farthest);
@@ -907,7 +915,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
     if !a.has("o") {
         workspace::guard(&path)?;
@@ -1145,7 +1153,7 @@ fn clock(seconds: f64) -> String {
 }
 
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre"])?;
+    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let p = route_params(&b, &a)?;
@@ -1245,7 +1253,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
@@ -1568,6 +1576,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("passes", p.optimize_passes.into()),
         ("fanout_pitch", p.fanout_pitch.into()),
         ("shy", p.shy.into()),
+        ("blind", p.blind.into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
     ])
 }

@@ -175,7 +175,8 @@ pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
 /// filled and capped. Vias in a large pad, a thermal one, are left out: they are common open.
 pub fn vias_in_pads(board: &Board) -> usize {
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|p| p.kind == PadKind::Smd).collect();
-    board.vias.iter().filter(|v| pads.iter().any(|p| p.net == v.net && 2.0 * p.shape.hx.min(p.shape.hy) < 3.0 * v.dia && p.shape.sdf(v.pos) <= 0.0)).count()
+    let nl = board.layers.len();
+    board.vias.iter().filter(|v| pads.iter().any(|p| p.net == v.net && p.layers & v.layer_mask(nl) != 0 && 2.0 * p.shape.hx.min(p.shape.hy) < 3.0 * v.dia && p.shape.sdf(v.pos) <= 0.0)).count()
 }
 
 /// The gap a via keeps from a surface pad on these layers, as the board covers its vias.
@@ -192,7 +193,6 @@ pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
 pub fn check(board: &Board) -> Report {
     let rules = &board.rules;
     let ctx = Ctx { b: board, pads: board.abs_pads() };
-    let all = board.all_layers();
     let mut items: Vec<Item> = Vec::new();
     for (i, p) in ctx.pads.iter().enumerate() {
         items.push(Item { kind: Kind::Pad(i), net: p.net, layers: p.layers, bb: p.shape.aabb() });
@@ -206,7 +206,7 @@ pub fn check(board: &Board) -> Report {
     for (i, v) in board.vias.iter().enumerate() {
         let mut bb = Aabb::empty();
         bb.add(v.pos);
-        items.push(Item { kind: Kind::Via(i), net: v.net, layers: all, bb: bb.grow(v.dia / 2.0) });
+        items.push(Item { kind: Kind::Via(i), net: v.net, layers: v.layer_mask(board.layers.len()), bb: bb.grow(v.dia / 2.0) });
     }
 
     let mut rep = Report { track_length: board.track_length(), vias: board.vias.len(), ..Default::default() };
@@ -312,7 +312,7 @@ pub fn check(board: &Board) -> Report {
             continue;
         }
         let (at, layers) = match it.kind {
-            Kind::Via(v) => (board.vias[v].pos, plane_mask),
+            Kind::Via(v) => (board.vias[v].pos, it.layers & plane_mask),
             Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru => (ctx.pads[p].shape.c, plane_mask),
             Kind::Pad(p) => (ctx.pads[p].shape.c, it.layers & plane_mask),
             Kind::Seg(_) => continue,
@@ -361,7 +361,7 @@ pub fn check(board: &Board) -> Report {
                     }))
                 };
                 let hit = match it.kind {
-                    Kind::Via(v) => touches(&RBox::circle(board.vias[v].pos, board.vias[v].dia / 2.0)),
+                    Kind::Via(v) => it.layers & bit != 0 && touches(&RBox::circle(board.vias[v].pos, board.vias[v].dia / 2.0)),
                     Kind::Pad(p) => (ctx.pads[p].kind == PadKind::Thru || it.layers & bit != 0) && touches(&ctx.pads[p].shape),
                     Kind::Seg(t) => board.tracks[t].layer == *l && (within(board.tracks[t].a) || within(board.tracks[t].b)),
                 };
@@ -424,7 +424,7 @@ pub fn check(board: &Board) -> Report {
                     let d = (0..n).map(|e| dist_seg_seg(t.a, t.b, k.poly[e], k.poly[(e + 1) % n])).fold(f64::INFINITY, f64::min);
                     (point_in_poly(t.a, &k.poly) || point_in_poly(t.b, &k.poly) || d < t.width / 2.0 - 1e-6).then_some(t.a)
                 }
-                Kind::Via(i) if k.no_vias => {
+                Kind::Via(i) if k.no_vias && it.layers & k.layers != 0 => {
                     let v = &board.vias[i];
                     (poly_sdf(v.pos, &k.poly) < v.dia / 2.0 - 1e-6).then_some(v.pos)
                 }

@@ -57,7 +57,7 @@ fn planes_are_made_and_used() {
         let mut b = board.clone();
         b.open_vias = [open, open];
         let before = drc::check(&b).count("via_pad");
-        b.vias.push(Via { pos: at, dia: 0.6, drill: 0.3, net: pad.net });
+        b.vias.push(Via { pos: at, dia: 0.6, drill: 0.3, net: pad.net, span: None });
         drc::check(&b).count("via_pad") - before
     };
     assert_eq!(with_via(beside(0.05, 0.6), false), 1);

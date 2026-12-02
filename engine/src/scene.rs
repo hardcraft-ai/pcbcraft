@@ -15,11 +15,19 @@ fn arr(v: &[f64]) -> Json {
     Json::Arr(v.iter().map(|x| n(*x)).collect())
 }
 
-/// Tracks as `[x1, y1, x2, y2, width, layer, net]` and vias as `[x, y, diameter, drill, net]`.
+/// Tracks as `[x1, y1, x2, y2, width, layer, net]` and vias as `[x, y, diameter, drill, net]`,
+/// with `first layer, last layer` after them for a blind or buried via.
 pub fn copper(tracks: &[Track], vias: &[Via]) -> (Json, Json) {
     (
         Json::Arr(tracks.iter().map(|t| arr(&[t.a.x, t.a.y, t.b.x, t.b.y, t.width, t.layer as f64, t.net as f64])).collect()),
-        Json::Arr(vias.iter().map(|v| arr(&[v.pos.x, v.pos.y, v.dia, v.drill, v.net as f64])).collect()),
+        Json::Arr(
+            vias.iter()
+                .map(|v| match v.span {
+                    Some((a, b)) => arr(&[v.pos.x, v.pos.y, v.dia, v.drill, v.net as f64, a as f64, b as f64]),
+                    None => arr(&[v.pos.x, v.pos.y, v.dia, v.drill, v.net as f64]),
+                })
+                .collect(),
+        ),
     )
 }
 

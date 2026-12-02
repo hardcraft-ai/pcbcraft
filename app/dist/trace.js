@@ -7,6 +7,7 @@
 // again before it is taken.
 
 import * as THREE from 'three';
+import { viaOn } from './view.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const GRID = 0.05;
@@ -136,7 +137,7 @@ export class Tracer {
       if (p.kind === 2 || !p.net || !this.onLayer(p, l)) continue;
       take(Math.max(0, this.padSdf(p, x, y)), { kind: 'pad', net: p.net, x: p.x, y: p.y, layer: l });
     }
-    this.data.vias.forEach((v, i) => take(Math.max(0, Math.hypot(x - v[0], y - v[1]) - v[2] / 2), { kind: 'via', index: i, net: v[4], x: v[0], y: v[1], layer: l }));
+    this.data.vias.forEach((v, i) => viaOn(v, l) && take(Math.max(0, Math.hypot(x - v[0], y - v[1]) - v[2] / 2), { kind: 'via', index: i, net: v[4], x: v[0], y: v[1], layer: l }));
     this.data.tracks.forEach((t, i) => {
       if (t[5] !== l) return;
       const d = segDist(x, y, t[0], t[1], t[2], t[3]) - t[4] / 2;
@@ -199,7 +200,7 @@ export class Tracer {
         if (segSeg(a, b, [t[0], t[1]], [t[2], t[3]]) < width / 2 + t[4] / 2 + nearer(t[6]) - 1e-4) return { what: 'a track', net: t[6], x: (t[0] + t[2]) / 2, y: (t[1] + t[3]) / 2 };
       }
       for (const v of this.data.vias) {
-        if (v[4] === net) continue;
+        if (v[4] === net || !viaOn(v, l)) continue;
         if (segDist(v[0], v[1], a[0], a[1], b[0], b[1]) < width / 2 + v[2] / 2 + nearer(v[4]) - 1e-4) return { what: 'a via', net: v[4], x: v[0], y: v[1] };
       }
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
