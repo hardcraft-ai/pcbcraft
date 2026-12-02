@@ -875,10 +875,11 @@ impl Router {
             }
         }
 
-        // Copper that stays from an earlier routing or is locked, and where it ends: a pad of a
-        // plane net with such an end on it has its connection already.
+        // Copper that stays (from an earlier routing, locked, a line), and where it ends: a pad of
+        // a plane net with such an end on it has its connection already. A routing that starts
+        // afresh has taken up the rest before (`clear_for`).
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
-        for t in b.tracks.iter().filter(|t| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
+        for t in b.tracks.iter().filter(|t| t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
             stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
             kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
             // A line whose class keeps a reference layer whole: nothing of another net under it
@@ -889,7 +890,7 @@ impl Router {
                 }
             }
         }
-        for v in b.vias.iter().filter(|v| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET) {
+        for v in b.vias.iter().filter(|v| v.net < ALL as usize && v.net != NO_NET) {
             stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, v.span.unwrap_or((0, nl - 1)), rules.hole_to_hole);
             kept_ends.entry(v.net).or_default().push((v.pos, v.layer_mask(nl)));
         }
@@ -2803,15 +2804,16 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
 /// Route the board in both stages and put the result on it.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
     let mut params = params.clone();
-    clear_for(board, &mut params);
+    let notes = clear_for(board, &mut params);
     let params = &params;
     let mut r = Router::new(board, params);
+    r.warnings.extend(notes);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
-    let kept = lay(board, params, tracks, vias);
+    let kept = lay(board, tracks, vias);
     r.centred = centred(board, params, kept);
     r
 }
@@ -2819,22 +2821,32 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
 /// Before routing: a routing that starts afresh takes up all copper but the locked, which stands
 /// as copper of its net, and leaves out the nets their locked copper joins completely. Routing
 /// only what is open (`keep`) takes up nothing here.
-pub fn clear_for(board: &mut Board, params: &mut RouteParams) {
+pub fn clear_for(board: &mut Board, params: &mut RouteParams) -> Vec<String> {
+    let mut notes = Vec::new();
     if params.keep {
-        return;
-    }
-    if board.tracks.iter().any(|t| t.locked) || board.vias.iter().any(|v| v.locked) {
-        params.skip_nets.extend(board.locked_nets());
+        return notes;
     }
     board.drop_copper();
+    // A line that no longer joins its pads (a part of it was moved) is routed by the router
+    // within its class's limits, and said so: it is to be laid again.
+    let joined = board.kept_nets();
+    let line = board.line_nets();
+    let broken: Vec<usize> = (1..board.nets.len()).filter(|&n| line[n] && !joined.contains(&n) && board.tracks.iter().any(|t| t.net == n && !t.locked)).collect();
+    if !broken.is_empty() {
+        board.tracks.retain(|t| t.locked || !broken.contains(&t.net));
+        board.vias.retain(|v| v.locked || !broken.contains(&v.net));
+        for &n in &broken {
+            notes.push(format!("line {} no longer joins its pads (a part of it moved): routed within its class, lay it again (skill rf)", board.net_name(n)));
+        }
+    }
+    params.skip_nets.extend(joined);
+    notes.extend(crate::stitch::renew(board));
+    notes
 }
 
-/// After routing: the router's copper joins what stayed, which comes first. Returns how many
-/// tracks stayed, for `centred`.
-pub fn lay(board: &mut Board, params: &RouteParams, tracks: Vec<Track>, vias: Vec<Via>) -> usize {
-    if !params.keep {
-        board.drop_copper();
-    }
+/// After routing: the router's copper joins what stayed (all of the board's copper after
+/// `clear_for`), which comes first. Returns how many tracks stayed, for `centred`.
+pub fn lay(board: &mut Board, tracks: Vec<Track>, vias: Vec<Via>) -> usize {
     let kept = board.tracks.len();
     board.tracks.extend(tracks);
     board.vias.extend(vias);

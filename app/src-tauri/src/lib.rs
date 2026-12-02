@@ -684,81 +684,6 @@ fn strip_silk(state: State<App>) -> Result<String, String> {
     })
 }
 
-/// The nets a line button works on: every net of a class with limits (a radio line's class)
-/// that has tracks, and the net picked when it is not one of them.
-fn line_nets(b: &pcbcraft::board::Board, picked: Option<usize>) -> Vec<usize> {
-    let mut nets: Vec<usize> = (1..b.nets.len()).filter(|&n| b.limits.iter().any(|l| l.class == b.class_of(n).name) && b.tracks.iter().any(|t| t.net == n)).collect();
-    if let Some(n) = picked.filter(|n| *n > 0 && *n < b.nets.len() && !nets.contains(n)) {
-        nets.push(n);
-    }
-    nets
-}
-
-/// Lock or free the copper of radio lines: routing, placing and the rest leave locked copper
-/// alone, and the parts it ends on stay locked.
-#[tauri::command]
-fn lock_lines(net: Option<usize>, lock: bool, state: State<App>) -> Result<String, String> {
-    if state.busy.load(Ordering::SeqCst) {
-        return Err("a run is in progress".into());
-    }
-    with(&state, |s| {
-        let nets = line_nets(&s.board, net);
-        if nets.is_empty() {
-            return Err("no radio line to lock: pick a net (click one of its tracks), or give its class limits (z0, layers, vias, ground; see docs/netclasses.md)".into());
-        }
-        let mut pieces = 0;
-        for t in s.board.tracks.iter_mut().filter(|t| nets.contains(&t.net) && t.locked != lock) {
-            t.locked = lock;
-            pieces += 1;
-        }
-        for v in s.board.vias.iter_mut().filter(|v| nets.contains(&v.net) && v.locked != lock) {
-            v.locked = lock;
-            pieces += 1;
-        }
-        let held = if lock { s.board.hold_parts() } else { 0 };
-        let names: Vec<String> = nets.iter().map(|&n| s.board.net_name(n).to_string()).collect();
-        s.dirty = true;
-        commit(s, if lock { "lock" } else { "unlock" }, &format!("copper of {}", names.join(" ")), Json::Null, Vec::new())?;
-        let mut v = view(s);
-        v.set("lines", Json::obj(vec![("nets", Json::Arr(names.iter().map(|n| n.as_str().into()).collect())), ("pieces", pieces.into()), ("held", held.into()), ("lock", lock.into())]));
-        Ok(v.write())
-    })
-}
-
-/// Ground beside radio lines: vias along both sides, a pour, the reference layer whole under them.
-#[tauri::command]
-fn stitch_lines(net: Option<usize>, pitch: f64, state: State<App>) -> Result<String, String> {
-    if state.busy.load(Ordering::SeqCst) {
-        return Err("a run is in progress".into());
-    }
-    with(&state, |s| {
-        let nets = line_nets(&s.board, net);
-        if nets.is_empty() {
-            return Err("no radio line to stitch: lay it first, then pick it or give its class limits".into());
-        }
-        let b = &s.board;
-        let limit = nets.iter().find_map(|&n| b.limits.iter().find(|l| l.class == b.class_of(n).name).and_then(|l| l.ground.clone()));
-        let under = limit.as_ref().and_then(|(l, m)| b.layers.iter().position(|x| x == l).map(|i| (i, *m)));
-        let ground = under
-            .and_then(|(l, _)| b.zones.iter().find(|z| z.layers & (1 << l) != 0).map(|z| z.net))
-            .filter(|&n| n != 0)
-            .or_else(|| b.nets.iter().position(|x| x == "GND"))
-            .ok_or("no ground net: no zone on the reference layer and no net named GND")?;
-        let p = pcbcraft::stitch::StitchParams { pitch: if pitch > 0.0 { pitch } else { 1.0 }, gap: 0.0, ground, pour: 1.0, under };
-        // Through the text, so that what was moved by hand and not saved yet goes along.
-        let text = kicad::to_string(&s.board, &s.doc, &kicad::SaveOptions { outline: s.outline });
-        let Session { board: mut nb, mut doc, .. } = from_text(s.path.clone(), &text)?;
-        let rep = pcbcraft::stitch::stitch(&mut nb, &mut doc, &nets, &p)?;
-        let new = from_text(s.path.clone(), &kicad::to_string(&nb, &doc, &kicad::SaveOptions { outline: s.outline }))?;
-        swap(s, new);
-        let names: Vec<String> = nets.iter().map(|&n| s.board.net_name(n).to_string()).collect();
-        commit(s, "stitch", &names.join(" "), Json::obj(vec![("pitch", p.pitch.into())]), Vec::new())?;
-        let mut v = view(s);
-        v.set("stitched", Json::obj(vec![("nets", Json::Arr(names.iter().map(|n| n.as_str().into()).collect())), ("vias", rep.vias.into()), ("left_out", rep.left_out.into()), ("zones", rep.zones.into())]));
-        Ok(v.write())
-    })
-}
-
 /// Make the nets of every match as long as its longest, by folding straight runs into meanders.
 /// The matches are the ones `pcbcraft classes --apply` wrote into the design rules file.
 #[tauri::command]
@@ -1173,6 +1098,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         habits::apply_route(&mut p, &mut board, &habits::options(&path_of(session)?, "route"))?;
         // The rest: only the nets with something open are routed, around everything that stays.
         let rest = j.get("rest").and_then(|v| v.as_bool()).unwrap_or(false) && !board.tracks.is_empty();
+        let mut notes = Vec::new();
         if rest {
             let open: Vec<usize> = drc::check(&board).unconnected.iter().map(|u| u.0).collect();
             let whole: Vec<usize> = open.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
@@ -1181,7 +1107,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             p.keep = true;
             p.only_nets = open;
         } else {
-            pcbcraft::route::clear_for(&mut board, &mut p);
+            notes = pcbcraft::route::clear_for(&mut board, &mut p);
         }
         // What stays: the rest of the board, or the locked copper.
         let kept = (board.tracks.clone(), board.vias.clone());
@@ -1205,6 +1131,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             !stop.load(Ordering::SeqCst)
         };
         let mut r = Router::new(&board, &p);
+        r.warnings.extend(notes);
         if live {
             r.set_tap(Some(tap));
         }
@@ -1214,7 +1141,7 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         }
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        let kept = pcbcraft::route::lay(&mut board, &p, tracks, vias);
+        let kept = pcbcraft::route::lay(&mut board, tracks, vias);
         r.centred = pcbcraft::route::centred(&mut board, &p, kept);
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
@@ -1223,6 +1150,10 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
+        if !rest {
+            // The lines' ground pour and reference copper, as the lines now lie.
+            pcbcraft::stitch::sync_zones(&mut s.board, &mut s.doc)?;
+        }
         // Stage two carries on from a routing of the whole board only.
         s.router = if rest { None } else { Some(r) };
         commit(
@@ -1286,12 +1217,6 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
-        if let Some(net) = s.board.held().get(index).copied().flatten() {
-            let part = &s.board.parts[index];
-            if !locked || part.pos.x != x || part.pos.y != y || part.rot != rot {
-                return Err(format!("{} is held by the locked copper of {}: unlock that first", part.refdes, s.board.net_name(net)));
-            }
-        }
         let part = s.board.parts.get_mut(index).ok_or("no such part")?;
         let moved = part.pos.x != x || part.pos.y != y || part.rot != rot;
         part.pos = pcbcraft::geom::Pt::new(x, y);
@@ -1390,7 +1315,7 @@ fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, Stri
         let (tracks, vias) = pcbcraft::rework::rip_at(&mut s.board, net, pcbcraft::geom::Pt::new(x, y));
         if tracks + vias == 0 {
             if s.board.tracks.iter().any(|t| t.net == net && t.locked) {
-                return Err(format!("{name} is locked: free its copper first (Unlock lines)"));
+                return Err(format!("{name} is locked there (in KiCad): free it there first"));
             }
             return Err(format!("{name} has no copper there"));
         }
@@ -1846,8 +1771,6 @@ pub fn run() {
             set_planes,
             place_silk,
             strip_silk,
-            lock_lines,
-            stitch_lines,
             match_lengths,
             take_after,
             read_model,

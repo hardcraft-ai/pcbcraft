@@ -604,6 +604,20 @@ export class LayerPanels {
       }
       this.pads(g, part, bit, '#d9b45a', true);
     }
+    // Radio lines, kept by their class: a halo under everything else of theirs, always shown.
+    const lineNets = new Set(data.line_nets || []);
+    if (lineNets.size) {
+      g.strokeStyle = 'rgba(94, 231, 255, 0.85)';
+      g.lineCap = 'round';
+      for (const t of data.tracks) {
+        if (t[5] !== l || !lineNets.has(t[6])) continue;
+        g.lineWidth = t[4] + 4.4 * Math.max(rimOf(t[4]), this.rimLeast) + 0.16;
+        g.beginPath();
+        g.moveTo(t[0], t[1]);
+        g.lineTo(t[2], t[3]);
+        g.stroke();
+      }
+    }
     // The colour of its class along both edges of every track that has one, and around its vias.
     const rims = new Map();
     for (const t of data.tracks) {

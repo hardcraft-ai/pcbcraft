@@ -1,6 +1,6 @@
 ---
 name: rf
-description: Lay the radio part of a KiCad board with pcbcraft before the rest is placed and routed - the chain from the radio chip through its matching network and filter to the antenna or connector, placed in a row, joined by straight lines of the right impedance on one layer without vias, locked so that nothing moves or reroutes them, with ground vias beside them and the reference layer whole under them. Use when a board has an antenna, a radio module or chip with an RF pin, a u.FL or SMA connector, a balun or a matching network, or when the user asks about RF layout, 50 ohm lines, stitching vias, or why the router made a radio line narrow or took it through vias.
+description: Lay the radio part of a KiCad board with pcbcraft before the rest is placed and routed - the chain from the radio chip through its matching network and filter to the antenna or connector, placed in a row, joined by straight lines of the right impedance on one layer without vias, which routing then keeps by their class and gives ground vias and a whole reference layer each time. Use when a board has an antenna, a radio module or chip with an RF pin, a u.FL or SMA connector, a balun or a matching network, or when the user asks about RF layout, 50 ohm lines, stitching vias, or why the router made a radio line narrow or took it through vias.
 ---
 
 # The radio line
@@ -8,8 +8,9 @@ description: Lay the radio part of a KiCad board with pcbcraft before the rest i
 The router is good at many nets that must all get through. A radio line is the opposite: a few millimetres of
 copper where the shape *is* the circuit. Its width sets the impedance, every via and bend adds a discontinuity,
 and a part standing a millimetre off the line adds a stub. So the line is laid by hand, by you, before the rest of
-the board, and then locked; the router works around it. `pcbcraft` does the mechanical parts: the width from the
-build-up, the rules KiCad and the router obey, the ground vias, and the check.
+the board. Its class is what keeps it: every routing afresh leaves the copper of a class with limits where it is,
+lays the ground beside it anew and routes the rest around it. `pcbcraft` does the mechanical parts: the width from
+the build-up, the rules KiCad and the router obey, the ground vias, and the check.
 
 Do this after the net classes (`skill/netclasses/SKILL.md`) and before `place`.
 
@@ -60,22 +61,24 @@ of the net is yet, the class's width is taken; give `F.Cu:0.37:NET:...` only to 
   The router does the same when it routes a class with a wider track than a pad (`route` names such pads).
 - No test pads, no branches, nothing else on the line.
 
-Then lock the copper: `pcbcraft lock BOARD --net '/RF_*' --net /ANT`. Locked copper is never taken up by
-routing, placing or anything else, and the parts it ends on stay locked until the copper is freed
-(`unlock --net`).
+No lock is needed: the class keeps the copper. Placing, routing afresh and the other steps that take copper up
+leave it; the placer keeps other parts off it.
 
-## 4. Its ground
+## 4. Its ground, and the rest
 
-`pcbcraft stitch BOARD --net '/RF_*' --net /ANT` puts ground vias along both sides of every line (every
-millimetre by default; at 2.4 GHz one every 1 to 2 mm is plenty, at 5 GHz keep to 1 mm), a ground pour around it on
-its layer, and whole copper under it on the reference layer its class keeps. Each via is checked against the
-copper around it; the ones that do not fit are counted and left out. Read the count: a long stretch with no vias
-beside it is a gap to close by hand (`copper --via GND:X,Y`) or by moving a part.
+`route` (and *Route anew* in the app) now does the rest by itself: it keeps the lines, takes up the ground vias it
+set before, sets them anew along both sides of every line (every millimetre; each checked against the copper
+around it, the ones that do not fit counted and left out), routes everything else around them, and makes the
+ground pour around each line and the whole copper under it on its reference layer. Its note says how many vias it
+set: `ground beside /RF_ANT: 14 vias to GND, 3 places left out`. A long stretch with no vias beside it is a gap to
+close by moving a part. `pcbcraft stitch BOARD --net NAME --pitch MM` does the same for one line by hand, at
+another pitch (at 5 GHz keep to 1 mm; at 2.4 GHz 1 to 2 mm is plenty).
 
-## 5. The rest, and the check
+If a part of the chain is moved later, the line no longer joins its pads. The router then routes that net within its
+class (one layer, no vias) so that nothing is left open, and says so: `line /RF_ANT no longer joins its pads`.
+That is the sign to lay the line again with this skill.
 
-Now `place` (the locked parts stay; others keep off the locked copper on its side) and `route`. A net its locked
-copper joins completely is not routed again. Then:
+## 5. The check
 
 ```
 pcbcraft check BOARD
@@ -89,5 +92,5 @@ before trusting the last of these. `check --json` gives the same as a `lines` li
 ## What not to do
 
 - Do not let the router lay a radio line. It will get it connected; it will not get it right.
-- Do not lock a line before it is right: the lock makes everything else go round it, mistakes included.
+- Do not leave a line as the router made it after a part moved: lay it again (step 3).
 - Do not stitch over the antenna's keep-out, and do not pour ground under a chip antenna.
