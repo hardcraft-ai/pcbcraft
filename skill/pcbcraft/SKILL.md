@@ -85,6 +85,8 @@ of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board
 (a USB connector, an antenna, a regulator, a converter), and before `place`: the classes are in the project file
 and on the footprints from then on.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
+A radio line (antenna, RF pin, u.FL) is laid by hand before the rest, locked and given its ground:
+`skill/rf/SKILL.md`.
 
 ## A box for the board
 
