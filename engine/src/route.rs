@@ -22,6 +22,13 @@ use std::time::Instant;
 const FREE: u16 = 0;
 const ALL: u16 = u16::MAX;
 const SRC: u8 = 255;
+/// Optimising passes at least for the radio lines routed first: there are few, and they are
+/// worth the time.
+const FIRST_PASSES: usize = 4;
+
+/// How many times dearer a turn is for a radio line than for other nets.
+const STRAIGHT: f32 = 6.0;
+
 /// The most a wish to keep apart weighs on one cell: two nets right beside it.
 const WISH_MOST: u16 = 4;
 const MOVES: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
@@ -335,6 +342,9 @@ pub struct Router {
     /// its class's limits.
     net_layers: Vec<u32>,
     net_vias: Vec<bool>,
+    /// Per net: how much dearer a turn is than usual. A radio line (its class has an impedance)
+    /// goes straight wherever it can.
+    net_turn: Vec<f32>,
     vgen: u32,
     /// Keep-out discs `[from class][against class]`: track or via of one class against the
     /// centre line (t) or via centre (v) of another.
@@ -866,8 +876,12 @@ impl Router {
         };
         let mut net_layers = vec![u32::MAX; b.nets.len().max(1)];
         let mut net_vias = vec![true; b.nets.len().max(1)];
+        let mut net_turn = vec![1.0f32; b.nets.len().max(1)];
         for net in 1..b.nets.len() {
             if let Some(lim) = limit_of(net) {
+                if lim.z0.is_some() {
+                    net_turn[net] = STRAIGHT;
+                }
                 if !lim.layers.is_empty() {
                     net_layers[net] = lim.layers.iter().filter_map(|n| b.layers.iter().position(|l| l == n)).fold(0, |m, l| m | (1 << l));
                 }
@@ -1529,6 +1543,7 @@ impl Router {
             vblock: vec![0; plane],
             net_layers,
             net_vias,
+            net_turn,
             vgen: 0,
             disc_tt,
             disc_tv,
@@ -1697,7 +1712,7 @@ impl Router {
                 }
                 if pd < 8 {
                     let diff = (d as i32 - pd as i32).rem_euclid(8);
-                    cost += self.turn[diff.min(8 - diff) as usize];
+                    cost += self.turn[diff.min(8 - diff) as usize] * self.net_turn[net as usize];
                 } else if pd == SRC && self.intree[n] == self.tgen {
                     // A branch must not leave the net's own track at a sharp angle either.
                     let sharp = (1u8 << ((d + 1) % 8)) | (1u8 << ((d + 7) % 8));
@@ -2827,18 +2842,45 @@ pub fn clear_for(board: &mut Board, params: &mut RouteParams) -> Vec<String> {
         return notes;
     }
     board.drop_copper();
-    // A line that no longer joins its pads (a part of it was moved) is routed by the router
-    // within its class's limits, and said so: it is to be laid again.
+    // A line kept from before stays when it is laid well. One that no longer joins its pads (a
+    // part of it was moved), or that turns sharply, wanders, leaves its layers or takes a via, is
+    // taken up and laid again below. Locked copper stays whatever it is.
     let joined = board.kept_nets();
     let line = board.line_nets();
-    let broken: Vec<usize> = (1..board.nets.len()).filter(|&n| line[n] && !joined.contains(&n) && board.tracks.iter().any(|t| t.net == n && !t.locked)).collect();
-    if !broken.is_empty() {
-        board.tracks.retain(|t| t.locked || !broken.contains(&t.net));
-        board.vias.retain(|v| v.locked || !broken.contains(&v.net));
-        for &n in &broken {
-            notes.push(format!("line {} no longer joins its pads (a part of it moved): routed within its class, lay it again (skill rf)", board.net_name(n)));
+    let reports = crate::classes::lines(board);
+    let mut redo: Vec<usize> = Vec::new();
+    for n in (1..board.nets.len()).filter(|&n| line[n] && board.tracks.iter().any(|t| t.net == n && !t.locked)) {
+        let why = if !joined.contains(&n) {
+            Some("no longer joins its pads (a part of it moved)".to_string())
+        } else {
+            reports.iter().find(|r| r.net == n).and_then(|r| r.fault())
+        };
+        if let Some(why) = why {
+            notes.push(format!("line {} {why}: laid again", board.net_name(n)));
+            redo.push(n);
         }
     }
+    board.tracks.retain(|t| t.locked || !redo.contains(&t.net));
+    board.vias.retain(|v| v.locked || !redo.contains(&v.net));
+    // Radio lines first, on a board that has nothing else on it yet: each takes the straightest
+    // way there is, and everything else goes round them afterwards.
+    let joined = board.kept_nets();
+    let first: Vec<usize> = (1..board.nets.len()).filter(|&n| line[n] && !joined.contains(&n) && !params.skip_nets.contains(&n)).collect();
+    if !first.is_empty() {
+        let mut p1 = params.clone();
+        p1.skip_nets = (0..board.nets.len()).filter(|n| !first.contains(n)).collect();
+        p1.optimize_passes = p1.optimize_passes.max(FIRST_PASSES);
+        let mut r = Router::new(board, &p1);
+        r.negotiate(&mut |_, _| true);
+        r.optimize(&mut |_, _| true);
+        let (tracks, vias) = r.emit();
+        lay(board, tracks, vias);
+        let open = r.failed().len();
+        let names: Vec<&str> = first.iter().map(|&n| board.net_name(n)).collect();
+        notes.push(format!("radio lines first: {}{}", names.join(" "), if open > 0 { format!(", {open} left open") } else { String::new() }));
+        notes.extend(r.warnings.iter().cloned());
+    }
+    let joined = board.kept_nets();
     params.skip_nets.extend(joined);
     notes.extend(crate::stitch::renew(board));
     notes
