@@ -55,12 +55,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            stands to the one being left; --new starts a branch from
                                            where the board stands now
   pcbcraft erc    SCHEMATIC [--json]       KiCad's electrical rules check on a schematic: every error listed
-  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD] [--accept-erc]
+  pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD] [--accept-erc] [--force]
                                            board file from a KiCad schematic: every footprint and net,
                                            ready for placing (needs KiCad installed). The schematic is
                                            checked first, and no board is made from one with electrical
                                            rule errors unless --accept-erc is given
   pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
+                 [--interval S]
                                            find a part to buy for every part, from JLCPCB's part search
                                            (asked slowly, answers kept on disk); what JLCPCB does not have
                                            is looked up at DigiKey (DIGIKEY_CLIENT_ID and
@@ -236,7 +237,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
 
-  pcbcraft explore BOARD [--branches N] [--place] [--generations G] [--keep K] [--jobs J] [-o DIR]
+  pcbcraft explore BOARD [--branches N] [--place] [--generations G] [--keep K] [--jobs J] [--stale S] [-o DIR]
                                            many branches at once, each on its own processor core, and
                                            the results ranked. The branches route the board as it is
                                            placed, each with other routing parameters; with --place each
@@ -258,7 +259,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a quick look before work is spent: one round of routing, an
                                            estimate of how hard the board is and why, how long a run takes
                                            here, and what each amount of effort would run and cost in time
-  pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--once]
+  pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
                                            receives: a job is a board file and numbers.
@@ -336,6 +337,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --module MM          side of one square of the code, default 0.5
       --dark-ink           the ink is the dark colour (a white board printed in black); otherwise
                            the code is a patch of light ink with the dark squares left open
+                           (--light-ink says so outright)
       --label WxH|none     keep a frame free for a sticker of this size in mm, put on after
                            assembly: what was fitted, the serial number (default: the workspace's)
       --logo FILE.svg|none a drawing of one colour, --logo-width MM wide (default 10). Paths and
@@ -607,6 +609,53 @@ fn usage_index() -> String {
     out
 }
 
+/// The options a command takes: those its help names, those of the commands whose options it
+/// takes too, and the few every command knows. None for a command that hands its words on.
+fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
+    if matches!(cmd, "try" | "help" | "--help" | "-h") {
+        return None;
+    }
+    let also: &[&str] = match cmd {
+        "move" | "probe" => &["route"],
+        "explore" | "worker" => &["route", "place"],
+        "release" => &["mark"],
+        "habits" | "habit" | "changes" => &["place", "route", "silk"],
+        _ => &[],
+    };
+    let mut text = usage_of(cmd)?;
+    for c in also {
+        text.push_str(&usage_of(c).unwrap_or_default());
+    }
+    let mut known: std::collections::BTreeSet<String> = ["maker", "quiet", "help"].iter().map(|s| s.to_string()).collect();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while let Some(k) = text[i..].find("--") {
+        let start = i + k + 2;
+        let end = start + text[start..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(text.len() - start);
+        if end > start && b[start].is_ascii_alphabetic() {
+            known.insert(text[start..end].to_string());
+        }
+        i = end.max(start);
+    }
+    Some(known)
+}
+
+/// How many letters apart two words are.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut prev = row[0];
+        row[0] = i;
+        for j in 1..=b.len() {
+            let here = row[j];
+            row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + usize::from(a[i - 1] != b[j - 1]));
+            prev = here;
+        }
+    }
+    row[b.len()]
+}
+
 fn main() -> ExitCode {
     // Output cut short by a reader that has seen enough (| head) ends the run quietly.
     #[cfg(unix)]
@@ -634,6 +683,20 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         };
+    }
+    // An option the command does not know is a mistake, not something to pass over in silence.
+    if let Some(known) = known_options(cmd) {
+        for w in &argv[1..] {
+            let Some(name) = w.strip_prefix("--") else { continue };
+            if !name.is_empty() && !known.contains(name) {
+                let near = known.iter().min_by_key(|k| edit_distance(k, name)).filter(|k| { let d = edit_distance(k, name); d <= 2 && d * 3 <= name.len() });
+                eprintln!(
+                    "pcbcraft: {cmd} has no option --{name}{}; pcbcraft {cmd} --help lists them",
+                    near.map(|k| format!(" (did you mean --{k}?)")).unwrap_or_default()
+                );
+                return ExitCode::from(2);
+            }
+        }
     }
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
@@ -4413,4 +4476,23 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     Ok(found == total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_knows_the_options_its_help_names() {
+        let route = known_options("route").unwrap();
+        for o in ["link", "width", "anew", "rest", "grid", "maker", "quiet"] {
+            assert!(route.contains(o), "route --{o}");
+        }
+        assert!(!route.contains("seed"), "route has no seed; place has");
+        assert!(known_options("explore").unwrap().contains("seed"), "explore takes the options of place");
+        assert!(known_options("release").unwrap().contains("dark-ink"), "release takes the options of mark");
+        assert!(known_options("try").is_none());
+        assert_eq!(edit_distance("lnk", "link"), 1);
+        assert_eq!(edit_distance("pich", "pitch"), 1);
+    }
 }
