@@ -1827,9 +1827,10 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
         v.dedup();
         v
     };
-    for l in 1..b.layers.len().saturating_sub(1) {
+    let inner_layers = b.layers.len().saturating_sub(2);
+    for (l, name) in b.layers.iter().enumerate().skip(1).take(inner_layers) {
         let nets = zone_nets(l);
-        println!("  now      {}: {}", b.layers[l], if nets.is_empty() { "no zone: free for signals or a plane".to_string() } else { format!("zones of {}", nets.join(", ")) });
+        println!("  now      {}: {}", name, if nets.is_empty() { "no zone: free for signals or a plane".to_string() } else { format!("zones of {}", nets.join(", ")) });
     }
     if a.has("list") {
         return Ok(true);
