@@ -122,5 +122,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" \
-            --notes "Install the command and the skills with: curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh"
+          {
+            echo "Install, or update, the command and the skills (macOS on Apple silicon, Linux):"
+            echo
+            echo '```sh'
+            echo 'curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh'
+            echo '```'
+            echo
+            echo "Windows: unpack pcbcraft-windows-x86_64.zip onto your PATH. The app for macOS is the disk image; it is not signed yet, so open it the first time with a right click and Open."
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" --notes-file notes.md
