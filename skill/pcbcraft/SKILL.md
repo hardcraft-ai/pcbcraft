@@ -72,6 +72,17 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+## Try, look, keep or drop
+
+`pcbcraft try route widget --link SDA --on F.Cu` runs any command that writes the board on a copy and tells what it
+changed and how the check moved (open links, errors), leaving the board as it was. Try several ways side by side
+this way; `--keep` on the one to take makes it the board, as a restore point. Undo of what was kept is
+`pcbcraft restore widget N`.
+
+Every command that saves a restore point records its command line. `pcbcraft session widget --script redo.sh`
+writes them out as a script; after a change of the schematic, or for a branch, `BOARD=widget sh redo.sh` runs the
+same steps again. Points made in the app or by hand in KiCad have no command: the script says where they were.
+
 ## Where does a part fit
 
 `pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` lists the nearest places where C12 fits by the board's

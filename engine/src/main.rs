@@ -427,6 +427,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --reach mm (0.5) clear of it keeping its clearance, and if not,
                                            what is in the way, how far and how far it must be. A pad with
                                            no way out on a layer is walled in, and the line says by what
+  pcbcraft session BOARD [--since N] [--script FILE] [--json]
+                                           the commands that made the board, restore point by restore point,
+                                           as a script that runs them again (after a change of the
+                                           schematic, on a branch, on another board: BOARD=… sh FILE).
+                                           Each line with what it gave; points made in the app or by hand
+                                           have no command and say so. --since N starts after point N
+  pcbcraft try    COMMAND BOARD ARGS… [--keep]
+                                           run a command that writes the board on a copy, then say what it
+                                           changed (diff) and how the check moved, and leave the board as
+                                           it was; --keep takes the result as a restore point. For
+                                           example: pcbcraft try route widget --link SDA --on F.Cu
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
@@ -576,6 +587,7 @@ fn main() -> ExitCode {
         unsafe { signal(13, 0) };
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    project::set_command(argv.clone());
     let Some(cmd) = argv.first() else {
         print!("{}", usage_index());
         return ExitCode::SUCCESS;
@@ -638,6 +650,8 @@ fn main() -> ExitCode {
         "diff" => diff_cmd(&argv[1..]),
         "room" => room_cmd(&argv[1..]),
         "exits" => exits_cmd(&argv[1..]),
+        "session" => session_cmd(&argv[1..]),
+        "try" => try_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -2176,6 +2190,132 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
 fn pair(v: &str, what: &str) -> Result<pcbcraft::geom::Pt, String> {
     let (x, y) = v.split_once(',').ok_or_else(|| format!("{what} wants X,Y in mm"))?;
     Ok(pcbcraft::geom::Pt::new(x.trim().parse().map_err(|_| format!("{what}: bad X"))?, y.trim().parse().map_err(|_| format!("{what}: bad Y"))?))
+}
+
+/// A word as the shell reads it back: quoted when it has to be.
+fn shell_word(w: &str) -> String {
+    if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:,=+@%".contains(c)) {
+        w.to_string()
+    } else {
+        format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
+/// The commands that made the board, as a script.
+fn session_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let since = a.num("since")?.map(|v| v as usize).unwrap_or(0);
+    let points: Vec<project::Point> = Project::of(&path).points().into_iter().filter(|p| p.id > since).collect();
+    let summary = |m: &Json| {
+        let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        format!("{} open, {} errors, {:.0} mm, {} vias", n("unconnected_links"), n("clearance") + n("edge") + n("courtyard") + n("keepout"), n("track_mm"), n("vias"))
+    };
+    if a.has("json") {
+        let j = Json::Arr(
+            points
+                .iter()
+                .map(|p| Json::obj(vec![("id", p.id.into()), ("stage", p.stage.as_str().into()), ("note", p.note.as_str().into()), ("cmd", Json::Arr(p.cmd.iter().map(|c| c.as_str().into()).collect())), ("result", summary(&p.metrics).into())]))
+                .collect(),
+        );
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    // The board as the commands named it is the script's BOARD.
+    let mut out = format!("#!/bin/sh\n# The commands that made {} (pcbcraft session), point by point.\n# Run again: BOARD=board-or-project sh this-file\nset -e\nBOARD=\"${{BOARD:-{}}}\"\n", path.display(), path.display());
+    let (mut with, mut without) = (0, 0);
+    for p in &points {
+        let note = if p.note.is_empty() { String::new() } else { format!(" ({})", p.note) };
+        out.push_str(&format!("\n# #{} {}{note}: {}\n", p.id, p.stage, summary(&p.metrics)));
+        if p.cmd.len() < 2 {
+            without += 1;
+            out.push_str("# no command recorded: made in the app, by hand in KiCad, or before commands were recorded\n");
+            continue;
+        }
+        with += 1;
+        let board_arg = &p.cmd[1];
+        let words: Vec<String> = p.cmd.iter().enumerate().map(|(i, w)| if i > 0 && w == board_arg { "\"$BOARD\"".to_string() } else { shell_word(w) }).collect();
+        out.push_str(&format!("pcbcraft {}\n", words.join(" ")));
+    }
+    match a.get("script") {
+        Some(f) => {
+            std::fs::write(f, &out).map_err(|e| format!("{f}: {e}"))?;
+            println!("session    {} point(s) since #{since}: {with} with their command, {without} without; wrote {f}", points.len());
+        }
+        None => print!("{out}"),
+    }
+    Ok(true)
+}
+
+/// Run a command on a copy of the board, and tell what it changed.
+fn try_cmd(argv: &[String]) -> Result<bool, String> {
+    let keep = argv.iter().any(|w| w == "--keep");
+    let inner: Vec<String> = argv.iter().filter(|w| *w != "--keep").cloned().collect();
+    let (cmd, rest) = inner.split_first().ok_or("pcbcraft try COMMAND BOARD ARGS…")?;
+    if matches!(cmd.as_str(), "try" | "session" | "diff" | "check" | "room" | "exits" | "help") {
+        return Err(format!("{cmd} changes nothing: run it as it is"));
+    }
+    // The board is the command's first word, as every command takes it.
+    let bi = rest.iter().position(|w| !w.starts_with('-'));
+    let bi = bi.filter(|&i| i == 0).ok_or("pcbcraft try COMMAND BOARD ARGS…: the board comes right after the command")?;
+    let probe = Args { pos: vec![rest[bi].clone()], opts: HashMap::new() };
+    let board = probe.board()?;
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-try-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let copy = tmp.join("board.kicad_pcb");
+    let out = tmp.join("tried.kicad_pcb");
+    for (ext, to) in [("kicad_pcb", &copy), ("kicad_pro", &copy.with_extension("kicad_pro")), ("kicad_dru", &copy.with_extension("kicad_dru"))] {
+        let f = board.with_extension(ext);
+        if f.exists() {
+            std::fs::copy(&f, to).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+    }
+    let mut args: Vec<String> = vec![cmd.clone()];
+    let mut skip_o = false;
+    for (k, w) in rest.iter().enumerate() {
+        if skip_o {
+            skip_o = false;
+            continue;
+        }
+        if w == "-o" {
+            skip_o = true;
+            continue;
+        }
+        args.push(if k == bi { copy.to_string_lossy().to_string() } else { w.clone() });
+    }
+    args.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let run = std::process::Command::new(&me).args(&args).status().map_err(|e| format!("{cmd}: {e}"))?;
+    if !out.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("{cmd} wrote nothing (exit {}): nothing to try", run.code().unwrap_or(-1)));
+    }
+    println!("try        {cmd} on a copy (exit {}); the board is as it was", run.code().unwrap_or(-1));
+    let (before, _) = kicad::load(&board)?;
+    let (after, after_doc) = kicad::load(&out)?;
+    let c = pcbcraft::changes::between(&before, &after);
+    let pz = pcbcraft::changes::pieces(&before, &after);
+    println!("diff       {}", c.headline());
+    for l in c.lines().iter().take(12) {
+        println!("  {l}");
+    }
+    println!("copper     tracks +{} -{}, vias +{} -{}", pz.added_tracks.len(), pz.removed_tracks.len(), pz.added_vias.len(), pz.removed_vias.len());
+    let (cb, ca) = (drc::check(&before), drc::check(&after));
+    let open = |r: &drc::Report| r.unconnected.iter().map(|u| u.1).sum::<usize>();
+    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("courtyard") + r.count("keepout");
+    println!("check      open links {} -> {}, errors {} -> {}, via by pad {} -> {}", open(&cb), open(&ca), errs(&cb), errs(&ca), cb.count("via_pad"), ca.count("via_pad"));
+    if keep {
+        workspace::guard(&board)?;
+        save_over(&after, &after_doc, &out, &board, &kicad::SaveOptions::default())?;
+        // The point records the command that was tried, as it would have been run on the board.
+        project::set_command(inner.iter().filter(|w| *w != "-o").cloned().collect());
+        save_point(&board, cmd, "kept from try", Json::Null, project::characterize(&after, &ca))?;
+        println!("kept       the result is the board now");
+    } else {
+        println!("kept       nothing; run it again with --keep to take it");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(errs(&ca) <= errs(&cb) && open(&ca) <= open(&cb))
 }
 
 /// A pad by its name, REF.PAD: the part's index and the pad's.
