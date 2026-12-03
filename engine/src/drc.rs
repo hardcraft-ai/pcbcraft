@@ -450,6 +450,43 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
+    // Parts in areas where no part may stand: the board's own, and those other parts carry (the
+    // free area under an antenna). A part's own area is no bar to itself.
+    let nl = board.layers.len();
+    let mut no_parts: Vec<(Option<usize>, Keepout)> = board.keepouts.iter().filter(|k| k.no_parts).map(|k| (None, k.clone())).collect();
+    for (pi, part) in board.parts.iter().enumerate() {
+        for k in part.keepouts.iter().filter(|k| k.no_parts) {
+            no_parts.push((Some(pi), Keepout { poly: k.poly.iter().map(|p| part.to_abs(*p)).collect(), ..k.clone() }));
+        }
+    }
+    for (owner, k) in no_parts.iter().filter(|(_, k)| k.poly.len() >= 3) {
+        for (pi, part) in board.parts.iter().enumerate() {
+            if Some(pi) == *owner {
+                continue;
+            }
+            let side: u32 = if part.is_through() { u32::MAX } else if part.back { 1 << (nl - 1) } else { 1 };
+            if side & k.layers == 0 {
+                continue;
+            }
+            let body = part.abs_body();
+            let corners = [body.lo, body.hi, Pt::new(body.lo.x, body.hi.y), Pt::new(body.hi.x, body.lo.y)];
+            let boxed = RBox { c: body.center(), hx: body.w() / 2.0, hy: body.h() / 2.0, r: 0.0, rot: 0.0 };
+            let n = k.poly.len();
+            let crosses = (0..n).any(|e| boxed.dist_seg(k.poly[e], k.poly[(e + 1) % n]) < -1e-6);
+            if corners.iter().any(|c| point_in_poly(*c, &k.poly)) || k.poly.iter().any(|v| boxed.sdf(*v) < -1e-6) || crosses {
+                let whose = owner.map(|o| format!(" of {}", board.parts[o].refdes)).unwrap_or_default();
+                rep.violations.push(Violation {
+                    kind: "keepout",
+                    nets: (NO_NET, NO_NET),
+                    at: body.center(),
+                    actual: 0.0,
+                    required: 0.0,
+                    what: format!("part {} in an area{whose} where no part may stand", part.refdes),
+                });
+            }
+        }
+    }
+
     // Connectivity: every net's pads must end up in one piece of copper.
     let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); board.nets.len()];
     for (i, it) in items.iter().enumerate() {
