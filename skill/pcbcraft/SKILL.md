@@ -227,12 +227,13 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
 - After `testpoints` the board must be routed again. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
 - KiCad's own design rule check has the last word:
-  `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first). Count warnings
-  too: a project can set clearance, courtyard and its own rules to "warning", and then real faults are not errors.
+  `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first); the JSON lists `violations`
+  (each with `type` and `severity`) and `unconnected_items`. Count warnings too: a project can set clearance, courtyard and its own rules to "warning", and then real faults are not errors.
   Report them by type. On a board made by `pcbcraft synth` the footprints come from a library named `pcbcraft`
   that KiCad does not know (`lib_footprint_issues`); that is expected.
 - The rules come from the `.kicad_pro` beside the board. A board copied without it is checked and routed by KiCad's
-  defaults, and the output says so (`rules      no … .kicad_pro`): copy the project file along.
+  defaults, and the output says so (`rules      no … .kicad_pro`): copy the project file along. A board written
+  with `-o` takes the project file along to the new place by itself.
 - `pcbcraft render board.kicad_pcb -o board.svg` makes a picture you can look at.
 - Differential pairs, length matching and moving parts to the back side are not supported yet. Say so rather than
   work around it.

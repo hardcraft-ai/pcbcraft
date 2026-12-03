@@ -1749,10 +1749,22 @@ fn place_params_json(p: &PlaceParams) -> Json {
     ])
 }
 
+/// A board written elsewhere takes its project's rules along (.kicad_pro, .kicad_dru), so that
+/// KiCad and the next command check it by the same rules. What is there already is left alone.
+fn carry_project(from: &Path, out: &Path) {
+    for ext in ["kicad_pro", "kicad_dru"] {
+        let (src, dst) = (from.with_extension(ext), out.with_extension(ext));
+        if src.exists() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
+            println!("rules      {} copied beside the output, so that KiCad checks it by the project's rules", dst.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+        }
+    }
+}
+
 /// Write a board. When that goes over the board it was read from, what is on disk is kept as a
 /// restore point first, unless a point holds it already.
 fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad::SaveOptions) -> Result<(), String> {
     keep_original(from, out)?;
+    carry_project(from, out);
     // A board that was released is not that revision any more once it is changed: what it
     // says of itself moves on to a trial of the next.
     if let Some((nb, nd, rev)) = pcbcraft::release::moved_on(b, doc, out)? {
