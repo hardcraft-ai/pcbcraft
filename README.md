@@ -81,22 +81,34 @@ with `-o`.
 PCBCraft is meant to be driven by your AI assistant: you say what you want, it runs the command. To set that up
 with Claude Code (any assistant that runs shell commands and reads skills will do the same):
 
-**Needs** git, Rust ([rustup.rs](https://rustup.rs)) to build the command, and KiCad 9 for schematics, the
-manufacturing files and KiCad's own check. On macOS KiCad is found in `/Applications/KiCad` without anything set.
+**Needs** git, and KiCad 9 for schematics, the manufacturing files and KiCad's own check. On macOS KiCad is found
+in `/Applications/KiCad` without anything set.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh
+```
+
+That puts the `pcbcraft` command into `~/.local/bin` (it says if that is not on your PATH) and the skills into
+`~/.claude/skills`, from the latest release (macOS on Apple silicon, Linux x86-64; `PCBCRAFT_VERSION=v0.0.3` for a
+given one). The same line updates both. `pcbcraft version` says which you have; say it in an issue. Restore points
+are git commits, so git must know who you are (`git config --global user.name`).
+
+**From source** (other systems, or to change the code): Rust ([rustup.rs](https://rustup.rs)), then
 
 ```sh
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
 for s in pcbcraft netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
-git config --global user.name >/dev/null || echo "set git user.name and user.email: restore points are commits"
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
 `PATH=/opt/homebrew/opt/rustup/bin:$PATH`, and link the command where PATH reaches,
-`ln -s ~/.cargo/bin/pcbcraft /opt/homebrew/bin/`.
+`ln -s ~/.cargo/bin/pcbcraft /opt/homebrew/bin/`. To update: `git -C ~/src/pcbcraft pull` and the `cargo install`
+line again; the skills follow by their links.
 
-To update: `git -C ~/src/pcbcraft pull` and the `cargo install` line again; the skills follow by their links.
+The app (macOS) is in each release as a disk image; it is not signed by a developer certificate yet, so the first
+time open it with a right click and Open.
 
 Then, in Claude Code: *"Take ~/kicad/myboard into PCBCraft and route it."* It takes a copy into your workspace
 (`~/PCBCraft`; the folder you named is never written to), checks the schematic, makes the board if there is none

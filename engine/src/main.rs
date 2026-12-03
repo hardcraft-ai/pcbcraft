@@ -480,6 +480,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            copper that went in red and moved parts as arrows. --json
                                            lists every new and gone piece with its place. Exit code 0:
                                            the same, 1: different
+  pcbcraft version                         the version of this command and the commit it was built from
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
   pcbcraft restore BOARD N                 bring back restore point N
@@ -612,7 +613,7 @@ fn usage_index() -> String {
 /// The options a command takes: those its help names, those of the commands whose options it
 /// takes too, and the few every command knows. None for a command that hands its words on.
 fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
-    if matches!(cmd, "try" | "help" | "--help" | "-h") {
+    if matches!(cmd, "try" | "help" | "--help" | "-h" | "version" | "--version" | "-V") {
         return None;
     }
     let also: &[&str] = match cmd {
@@ -750,6 +751,10 @@ fn main() -> ExitCode {
         "fence" => fence_cmd(&argv[1..]),
         "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
+        "version" | "--version" | "-V" => {
+            println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PCBCRAFT_COMMIT").map(|c| format!("commit {}", &c[..c.len().min(7)])).unwrap_or_else(|| "a local build".into()));
+            Ok(true)
+        }
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
                 print!("{}", usage_index());
