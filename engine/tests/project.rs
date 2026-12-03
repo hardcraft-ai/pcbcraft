@@ -42,5 +42,11 @@ fn the_file_is_the_persons() {
     project.restore(before.id).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert_eq!(project.points().len(), 4);
+
+    // A point keeps the command line that made it, to be run again (pcbcraft session).
+    pcbcraft::project::set_command(vec!["route".into(), "board.kicad_pcb".into(), "--link".into(), "SDA".into()]);
+    let p = project.save_point("route", "", Json::Null, Json::Null).unwrap();
+    let read = project.points().into_iter().find(|q| q.id == p.id).unwrap();
+    assert_eq!(read.cmd, vec!["route", "board.kicad_pcb", "--link", "SDA"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

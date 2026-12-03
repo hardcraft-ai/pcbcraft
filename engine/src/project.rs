@@ -32,6 +32,23 @@ pub struct Point {
     pub note: String,
     pub params: Json,
     pub metrics: Json,
+    /// The command line that made it (without the program's name), when it came from the
+    /// pcbcraft command: what `session` writes out to be run again.
+    pub cmd: Vec<String>,
+}
+
+/// The command line of this run, set by the pcbcraft command; the app leaves it empty.
+static COMMAND: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Set by the pcbcraft command at start, and by `try --keep` to the command it tried.
+pub fn set_command(argv: Vec<String>) {
+    if let Ok(mut c) = COMMAND.lock() {
+        *c = argv;
+    }
+}
+
+fn command() -> Vec<String> {
+    COMMAND.lock().map(|c| c.clone()).unwrap_or_default()
 }
 
 impl Point {
@@ -43,6 +60,7 @@ impl Point {
             ("note", self.note.clone().into()),
             ("params", self.params.clone()),
             ("metrics", self.metrics.clone()),
+            ("cmd", Json::Arr(self.cmd.iter().map(|a| a.as_str().into()).collect())),
         ])
     }
 
@@ -54,6 +72,10 @@ impl Point {
             note: j.get("note").and_then(|n| n.as_str()).unwrap_or("").to_string(),
             params: j.get("params").cloned().unwrap_or(Json::Null),
             metrics: j.get("metrics").cloned().unwrap_or(Json::Null),
+            cmd: match j.get("cmd") {
+                Some(Json::Arr(v)) => v.iter().filter_map(|a| a.as_str().map(String::from)).collect(),
+                _ => Vec::new(),
+            },
         })
     }
 }
@@ -143,7 +165,7 @@ impl Project {
         self.ensure_repo()?;
         let mut points = self.points();
         let id = self.next_id(&points);
-        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
+        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics, cmd: command() };
         points.push(point.clone());
         let log: String = points.iter().map(|p| p.to_json().write() + "\n").collect();
         std::fs::write(self.log_path(), log).map_err(|e| format!("{}: {e}", self.log_path().display()))?;
@@ -233,7 +255,7 @@ impl Project {
         self.ensure_repo()?;
         let mut points = self.points();
         let id = self.next_id(&points);
-        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics };
+        let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics, cmd: command() };
         let blob = String::from_utf8_lossy(&self.git_raw(&["hash-object", "-w", "--stdin"], Some(board_text.as_bytes()))?).trim().to_string();
         let tree = String::from_utf8_lossy(&self.git_raw(&["mktree"], Some(format!("100644 blob {blob}\t{DRAFT_FILE}\n").as_bytes()))?).trim().to_string();
         let n = |k: &str| point.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
