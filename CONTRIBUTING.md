@@ -30,7 +30,8 @@ Every source file starts with an SPDX licence identifier, for example `// SPDX-L
 
 A change to placement or routing is judged by figures, not by eye:
 
-- `cargo test --release` runs the whole chain on made-up boards and must pass.
+- `sh rakenna.sh ci` does what the continuous integration does (build, tests, clippy, a made-up board through the
+  whole chain, every recipe on its test boards) and must pass; `cargo test --release` alone runs the tests.
 - Routed boards must pass `pcbcraft check` and, where KiCad is at hand, KiCad's own design rule check.
 - Say in the pull request which boards you tried and what changed in open connections, vias and track length.
 
