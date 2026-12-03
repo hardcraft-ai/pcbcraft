@@ -36,8 +36,8 @@ workspace of its own, and measures what it left: links open, rule errors, nets t
 touched, copper that was there and it took up, copper used (track length, a via counted as 2 mm), time. It holds
 the recipe to its `expect` line, and sets it against the job's record (`jobs/JOB.record.json`, the best so far on
 each board) in that order: a recipe that leaves fewer links open is better, whatever copper it uses; with the same
-open and errors, the one that touched less of the rest is better; and so on. Copper within half a percent and
-time within a fifth are the same. Each recipe gets a verdict: BETTER, the same, WORSE or MIXED, board by board.
+open and errors, the one that touched less of the rest is better; and so on. Copper within half a percent is the
+same; time counts only when it doubles and by a second or more (machines differ). Each recipe gets a verdict: BETTER, the same, WORSE or MIXED, board by board.
 
 The continuous integration runs every recipe and writes the table to the run's summary; a recipe that breaks or
 misses its promise fails it. When a better recipe is merged, `pcbcraft recipes recipes NAME --record` writes the
