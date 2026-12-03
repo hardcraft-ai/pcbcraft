@@ -195,6 +195,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
+  pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…] [-o OUT]
+                                           add what joins up the nets named and touch nothing else: their
+                                           own copper stays and is built on, every other net's stays where
+                                           it is. --avoid keeps the new copper out of a rectangle, --on to
+                                           those layers (one layer: no vias). Per net: links open before
+                                           and after, pieces kept, tracks and vias added, and why one failed
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
@@ -919,6 +925,87 @@ fn print_failed(b: &Board, r: &route::Router) {
     }
 }
 
+/// `route --link`: add what joins up the nets named, and touch nothing else.
+fn route_link(a: &Args) -> Result<bool, String> {
+    use pcbcraft::board::Keepout;
+    use pcbcraft::geom::Pt;
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    apply_rules(&mut b, a)?;
+    let mut p = route_params(&b, a)?;
+    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+    // The nets: by name, by a pad on them (U1.12), or every open one.
+    let mut nets: Vec<usize> = Vec::new();
+    for v in a.all("link") {
+        for w in v.split(',').map(|w| w.trim()).filter(|w| !w.is_empty()) {
+            let found: Vec<usize> = if w == "open" {
+                drc::check(&b).unconnected.iter().map(|u| u.0).collect()
+            } else if let Some(n) = b.net_id(w).or_else(|| b.net_id(&format!("/{w}"))) {
+                vec![n]
+            } else if let Some((r, pad)) = w.split_once('.') {
+                let part = b.parts.iter().find(|q| q.refdes == r).ok_or_else(|| format!("--link {w}: no part {r}"))?;
+                let pd = part.pads.iter().find(|q| q.name == pad).ok_or_else(|| format!("--link {w}: {r} has no pad {pad}"))?;
+                if pd.net == pcbcraft::board::NO_NET {
+                    return Err(format!("--link {w}: the pad is on no net"));
+                }
+                vec![pd.net]
+            } else {
+                return Err(format!("--link {w}: no net, pad (REF.PAD) or 'open' by that name"));
+            };
+            for n in found {
+                if !nets.contains(&n) {
+                    nets.push(n);
+                }
+            }
+        }
+    }
+    // Fences for the new copper: areas to keep out of, and layers it may not use.
+    let bb = b.bbox().grow(5.0);
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Pt::new(x0, y0), Pt::new(x1, y0), Pt::new(x1, y1), Pt::new(x0, y1)];
+    let all = b.all_layers();
+    let mut fence: Vec<Keepout> = Vec::new();
+    for v in a.all("avoid") {
+        let n: Vec<f64> = v.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("--avoid {v}: X1,Y1,X2,Y2 in mm"))).collect::<Result<_, _>>()?;
+        let [x0, y0, x1, y1] = n[..] else { return Err(format!("--avoid {v}: X1,Y1,X2,Y2 in mm")) };
+        fence.push(Keepout { poly: rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)), layers: all, no_tracks: true, no_vias: true, no_pour: false, no_parts: false });
+    }
+    if let Some(on) = a.get("on") {
+        let mut allowed = 0u32;
+        for l in on.split(',').map(|l| l.trim()) {
+            let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
+            allowed |= 1 << i;
+        }
+        let whole = rect(bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y);
+        fence.push(Keepout { poly: whole.clone(), layers: all & !allowed, no_tracks: true, no_vias: false, no_pour: false, no_parts: false });
+        if allowed.count_ones() == 1 {
+            fence.push(Keepout { poly: whole, layers: all, no_tracks: false, no_vias: true, no_pour: false, no_parts: false });
+        }
+    }
+    let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
+    for &(n, before, after, kept, tracks, vias) in &rep.nets {
+        let state = match (before, after) {
+            (0, _) => "whole already, left as it was".to_string(),
+            (_, 0) => format!("{before} link(s) open → joined"),
+            _ => format!("{before} link(s) open → {after} still open"),
+        };
+        println!("  {:<10} {state}; its {kept} piece(s) kept, {tracks} track(s) and {vias} via(s) added", b.net_name(n));
+    }
+    if let Some(r) = &router {
+        print_failed(&b, r);
+    }
+    let out = a.out(&path)?;
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let chk = drc::check(&b);
+    print_check(&b, &chk);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
+        save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &chk))?;
+    }
+    Ok(rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
+}
+
 /// `route --rest`: route what is open, keep everything else.
 fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
@@ -946,6 +1033,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
     note_rules(&a.board()?);
+    if a.has("link") {
+        return route_link(&a);
+    }
     if a.has("rest") {
         return route_rest(&a);
     }

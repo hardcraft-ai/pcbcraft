@@ -89,8 +89,12 @@ only its nets again. A refusal names what the part would lie on; tell the user, 
 ## Links missing on a routed board
 
 When a routed board has a few connections open (a schematic change, tracks taken off by hand), do not route it
-again: `pcbcraft route board.kicad_pcb --rest` routes only the nets that have something open and keeps every net that
-is complete as it is. A net with something open is laid again as a whole, its old copper included. `pcbcraft check
+again. `pcbcraft route board.kicad_pcb --link NET` (or `--link U1.12` by a pad on it, `--link open` for every open
+net, several `--link` at once) adds what joins those nets up and touches nothing else: their own copper stays and is
+built on, every other net's copper stays where it is. Bound it with `--avoid X1,Y1,X2,Y2` (keep the new copper out
+of a rectangle) and `--on F.Cu,In1.Cu` (only those layers; one layer means no vias). Its output gives, per net, the
+links open before and after, the pieces kept and what was added. `--rest` is the older, blunter way: it lays every
+net with something open again as a whole. `pcbcraft check
 board.kicad_pcb --json` lists each open link with its net, both ends and the pad at each end; look at a spot with
 `pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. A pad walled in by other nets' copper
 cannot be reached without moving that copper: report it rather than take other nets up.

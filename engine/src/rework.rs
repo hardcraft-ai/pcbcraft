@@ -300,3 +300,74 @@ pub fn complete(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Rou
     let router = route::route(board, &p, cb);
     (nets, Some(router))
 }
+
+/// What `link` did to each net it was given.
+#[derive(Debug, Default)]
+pub struct LinkReport {
+    /// Net, links open before, links open after, pieces of its copper kept, tracks and vias added.
+    pub nets: Vec<(usize, usize, usize, usize, usize, usize)>,
+    pub ms: u128,
+}
+
+/// Add to the copper of `nets` what joins it up, and touch nothing else: their own copper stays
+/// as it is and becomes the start of the new, the copper of every other net stays where it is.
+/// `fence` are areas the new copper keeps out of (for the time of this routing only). A net that is
+/// already whole is left as it is.
+pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (LinkReport, Option<Router>) {
+    let t0 = std::time::Instant::now();
+    let open_of = |b: &Board| -> HashMap<usize, usize> { drc::check(b).unconnected.iter().map(|u| (u.0, u.1)).collect() };
+    let before = open_of(board);
+    let todo: Vec<usize> = nets.iter().cloned().filter(|n| before.contains_key(n)).collect();
+    let mut rep = LinkReport::default();
+    let kept_of = |b: &Board, n: usize| b.tracks.iter().filter(|t| t.net == n).count() + b.vias.iter().filter(|v| v.net == n).count();
+    let kept: HashMap<usize, usize> = nets.iter().map(|&n| (n, kept_of(board, n))).collect();
+    let (t_before, v_before): (HashMap<usize, usize>, HashMap<usize, usize>) =
+        (nets.iter().map(|&n| (n, board.tracks.iter().filter(|t| t.net == n).count())).collect(), nets.iter().map(|&n| (n, board.vias.iter().filter(|v| v.net == n).count())).collect());
+    let mut router = None;
+    if !todo.is_empty() {
+        // Their own copper is held for the time of the routing: the router builds on it and
+        // takes none of it up.
+        let held: HashSet<(i64, i64, i64, i64, usize)> = board
+            .tracks
+            .iter()
+            .filter(|t| !t.locked && todo.contains(&t.net))
+            .map(|t| {
+                let (a, b) = (key(t.a), key(t.b));
+                (a.0, a.1, b.0, b.1, t.net)
+            })
+            .collect();
+        let held_vias: HashSet<((i64, i64), usize)> = board.vias.iter().filter(|v| !v.locked && todo.contains(&v.net)).map(|v| (key(v.pos), v.net)).collect();
+        for t in board.tracks.iter_mut().filter(|t| todo.contains(&t.net)) {
+            t.locked = true;
+        }
+        for v in board.vias.iter_mut().filter(|v| todo.contains(&v.net)) {
+            v.locked = true;
+        }
+        let fences = board.keepouts.len();
+        board.keepouts.extend(fence.iter().cloned());
+        let mut p = params.clone();
+        p.keep = true;
+        p.only_nets = todo.clone();
+        router = Some(route::route(board, &p, cb));
+        board.keepouts.truncate(fences);
+        for t in board.tracks.iter_mut() {
+            let (a, b) = (key(t.a), key(t.b));
+            if t.locked && held.contains(&(a.0, a.1, b.0, b.1, t.net)) {
+                t.locked = false;
+            }
+        }
+        for v in board.vias.iter_mut() {
+            if v.locked && held_vias.contains(&(key(v.pos), v.net)) {
+                v.locked = false;
+            }
+        }
+    }
+    let after = open_of(board);
+    for &n in nets {
+        let tracks = board.tracks.iter().filter(|t| t.net == n).count();
+        let vias = board.vias.iter().filter(|v| v.net == n).count();
+        rep.nets.push((n, before.get(&n).copied().unwrap_or(0), after.get(&n).copied().unwrap_or(0), kept[&n], tracks.saturating_sub(t_before[&n]), vias.saturating_sub(v_before[&n])));
+    }
+    rep.ms = t0.elapsed().as_millis();
+    (rep, router)
+}
