@@ -67,7 +67,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            DIGIKEY_CLIENT_SECRET in the environment). --apply writes the
                                            part numbers, the supplier, and footprints of a new passive
                                            size, into the board
-  pcbcraft like   BOARD OLD_BOARD [-o OUT] take the size and shape, layers and build-up, design rules and
+  pcbcraft like   BOARD OLD_BOARD [-o OUT]
+                                           take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM] [--vias covered|open]
                                            change the number of copper layers (2, 4, 6 …) and write the
@@ -94,7 +95,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
                                            which of them cannot be read where they are (on a pad, on
                                            another text, off the board, smaller than MM, default 0.8)
-  pcbcraft silk   BOARD --off [-o OUT]    take every line, shape and text off the silkscreen; a part's
+  pcbcraft silk   BOARD --off [-o OUT]     take every line, shape and text off the silkscreen; a part's
                                            name stays in its footprint, hidden
   pcbcraft silk   BOARD --place [-o OUT] [options]
                                            give every part its name on the silkscreen: beside the part
@@ -164,7 +165,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
-  pcbcraft start-over BOARD                 back to the board, project and rules as the project was taken
+  pcbcraft start-over BOARD
+                                           back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
                                            history keeps every one
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
@@ -239,7 +241,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            or a path) so that other machines can take some: see worker
       --effort NAME        look, normal, thorough or relentless: the branches and generations that
                            `pcbcraft probe` lists for that name. --hurry uses every core.
-  pcbcraft probe  BOARD [--hurry] [--json] a quick look before work is spent: one round of routing, an
+  pcbcraft probe  BOARD [--hurry] [--json]
+                                           a quick look before work is spent: one round of routing, an
                                            estimate of how hard the board is and why, how long a run takes
                                            here, and what each amount of effort would run and cost in time
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--once]
@@ -305,7 +308,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            files are named after the board and its revision. A board
                                            that is not a release is made as a trial of the next
                                            revision, and the boards say so in print: r4-x
-  pcbcraft mark   BOARD [-o OUT] [options] print on the board what it is: its name and revision in
+  pcbcraft mark   BOARD [-o OUT] [options]
+                                           print on the board what it is: its name and revision in
                                            letters, and the same as a code a camera reads. Each mark
                                            gets a clear spot near the edge, off pads, parts and other
                                            ink, on the front where there is room, else on the back;
@@ -473,12 +477,87 @@ impl Args {
     }
 }
 
+/// The help of one command: its lines of USAGE, with what holds for every command.
+fn usage_of(cmd: &str) -> Option<String> {
+    let cmd = match cmd {
+        "drc" => "check",
+        "import" => "new",
+        "fixture" => "jig",
+        "habit" => "habits",
+        c => c,
+    };
+    let mut out = String::new();
+    let mut inside = false;
+    for line in USAGE.lines() {
+        if let Some(rest) = line.strip_prefix("  pcbcraft ") {
+            inside = rest.split_whitespace().next() == Some(cmd);
+        } else if !line.starts_with("    ") {
+            inside = false;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let common = USAGE.rsplit_once("\n\n").map(|(_, t)| t).unwrap_or("");
+    Some(format!("{out}\n{common}"))
+}
+
+/// One line for each command: its name and the start of what it does.
+fn usage_index() -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = String::from("pcbcraft: automatic placement and routing for KiCad boards\n\n");
+    let lines: Vec<&str> = USAGE.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("  pcbcraft ") else { continue };
+        let Some(name) = rest.split_whitespace().next() else { continue };
+        if seen.iter().any(|n| n == name) {
+            continue;
+        }
+        seen.push(name.to_string());
+        // The description starts in column 43: on this line, or on a later one when the usage
+        // runs on (lock and unlock share theirs).
+        let col = |l: &str| (l.len() > 43 && l.is_char_boundary(43) && l[..43].ends_with("  ") && !l[43..].starts_with(' ')).then(|| l[43..].trim().to_string());
+        let what = std::iter::once(*line)
+            .chain(lines[i + 1..].iter().copied().take_while(|l| l.starts_with(' ')))
+            .find_map(col)
+            .unwrap_or_default();
+        out.push_str(&format!("  {name:<11} {what}\n"));
+    }
+    out.push_str("\npcbcraft help COMMAND (or pcbcraft COMMAND --help) for one command, pcbcraft help all for everything\n");
+    out
+}
+
 fn main() -> ExitCode {
+    // Output cut short by a reader that has seen enough (| head) ends the run quietly.
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+        }
+        // SIGPIPE back to its default: end the process.
+        unsafe { signal(13, 0) };
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first() else {
-        print!("{USAGE}");
+        print!("{}", usage_index());
         return ExitCode::SUCCESS;
     };
+    if cmd != "help" && argv[1..].iter().any(|s| s == "--help" || s == "-h") {
+        return match usage_of(cmd) {
+            Some(u) => {
+                print!("{u}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("pcbcraft: unknown command '{cmd}'\n\n{}", usage_index());
+                ExitCode::from(2)
+            }
+        };
+    }
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
@@ -523,11 +602,18 @@ fn main() -> ExitCode {
         "restore" => restore_cmd(&argv[1..]),
         "changes" => changes_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
-        "help" | "--help" | "-h" => {
-            print!("{USAGE}");
-            Ok(true)
-        }
-        other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
+        "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
+            None => {
+                print!("{}", usage_index());
+                Ok(true)
+            }
+            Some("all") => {
+                print!("{USAGE}");
+                Ok(true)
+            }
+            Some(c) => usage_of(c).map(|u| print!("{u}")).map(|_| true).ok_or_else(|| format!("unknown command '{c}'\n\n{}", usage_index())),
+        },
+        other => Err(format!("unknown command '{other}'\n\n{}", usage_index())),
     };
     match r {
         Ok(true) => ExitCode::SUCCESS,
@@ -628,9 +714,19 @@ fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// A board without its project file is checked and routed by KiCad's default rules: say so.
+fn note_rules(board: &Path) {
+    if !board.with_extension("kicad_pro").exists() {
+        println!("rules      no {} beside the board: KiCad's default rules and classes are used, not the project's", board.with_extension("kicad_pro").file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    }
+}
+
 fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let (b, _) = kicad::load(&a.board()?)?;
+    if !a.has("json") {
+        note_rules(&a.board()?);
+    }
     let rep = drc::check(&b);
     if a.has("json") {
         println!("{}", rep.to_json(&b).pretty());
@@ -825,6 +921,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
+    note_rules(&a.board()?);
     if a.has("rest") {
         return route_rest(&a);
     }
@@ -931,6 +1028,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
     let path = a.board()?;
+    note_rules(&path);
     if !a.has("o") {
         workspace::guard(&path)?;
     }
@@ -1182,8 +1280,12 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let cores = a.num("jobs")?.map(|v| v as usize).unwrap_or(if hurry { all } else { explore::default_threads() });
     let levels = pcbcraft::probe::levels(pr.run_s, cores, hurry);
+    // Parts on each other: the board is not placed yet, and its figures say little.
+    let overlaps = drc::check(&b).count("courtyard");
     if a.has("json") {
         let mut j = pr.to_json();
+        j.set("courtyard_overlaps", overlaps.into());
+        j.set("placed", (overlaps == 0).into());
         j.set("cores", cores.into());
         j.set("hurry", hurry.into());
         j.set(
@@ -1218,6 +1320,9 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         pr.fine_parts
     );
     println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    if overlaps > 0 {
+        println!("placed     not yet: {overlaps} courtyard overlap(s). The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again");
+    }
     println!("difficulty {} ({:.2}): an estimate from one round, not a promise", pr.grade(), pr.difficulty);
     for r in &pr.reasons {
         println!("  because  {r}");
@@ -1547,7 +1652,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let out = a.out(&board_path)?;
     b.drop_copper();
     let had_outline = !b.edges.is_empty();
+    let old_outline = b.bbox();
     print_info(&b);
+    note_rules(&board_path);
     let quiet = a.has("quiet");
     let mut rec = Recorder::new(a.get("record"), &b)?;
     let rep = place::place(&mut b, &p, &mut |pb, st| {
@@ -1582,6 +1689,20 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
     }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
+    if let Some(r) = &opts.outline {
+        if had_outline {
+            println!(
+                "outline    replaced: was {:.1} x {:.1} mm, now {:.1} x {:.1} mm ({}); leave out --fit and --size to keep it",
+                old_outline.w(),
+                old_outline.h(),
+                r.w(),
+                r.h(),
+                if p.fit { "--fit" } else { "--size" }
+            );
+        } else {
+            println!("outline    drawn: {:.1} x {:.1} mm (the board had none)", r.w(), r.h());
+        }
+    }
     save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
     println!("check      courtyard overlaps {}, airwires {:.1} mm", chk.count("courtyard"), b.airwire_length());
