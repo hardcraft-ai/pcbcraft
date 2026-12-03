@@ -121,4 +121,6 @@ jobs:
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" --notes "Install the command and the skills: curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh"
+        run: |
+          gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" \
+            --notes "Install the command and the skills with: curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh"

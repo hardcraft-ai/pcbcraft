@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.
 ```
 
 That puts the `pcbcraft` command into `~/.local/bin` (it says if that is not on your PATH) and the skills into
-`~/.claude/skills`, from the latest release (macOS on Apple silicon, Linux x86-64; `PCBCRAFT_VERSION=v0.0.3` for a
+`~/.claude/skills`, from the latest release (macOS on Apple silicon, Linux x86-64; `PCBCRAFT_VERSION=v0.0.4` for a
 given one). The same line updates both. `pcbcraft version` says which you have; say it in an issue. Restore points
 are git commits, so git must know who you are (`git config --global user.name`).
 
