@@ -21,7 +21,7 @@ The radio nets get a class asked for by what the line must be, not by a width:
 ```json
 {"name": "RF", "z0": 50, "layers": ["F.Cu"], "vias": 0,
  "ground": {"layer": "In1.Cu", "margin": 0.5},
- "nets": ["/RF_*", "/ANT", "Net-(C12-Pad2)"], "why": "2.4 GHz chain from U3 to the antenna, 50 ohm, over the ground on In1"}
+ "nets": ["/RF_*", "/ANT"], "why": "2.4 GHz chain from U3 to the antenna, 50 ohm, over the ground on In1"}
 ```
 
 - `z0`: `classes --apply` works the width out from the board's build-up on the first layer named, and prints it
@@ -34,13 +34,8 @@ The radio nets get a class asked for by what the line must be, not by a width:
 
 ## 2. The chain and its parts
 
-Find every chain, not only the first: a board often has several radios. Start from each antenna, antenna
-connector (U.FL, SMA, IPEX) and RF pin of a chip or module, and walk the two-pin parts between them; every net
-on the way belongs to the line, whatever its name (`RF_*`, `ANT`, or an unnamed `Net-(C101-Pad2)`). Bias chokes
-and supply feeds (a large inductor to a supply pin, `VDD_PA`, `VR_PA`) end the walk: the net beyond them is a
-supply. List the chains with their nets before writing the class, and check the count against the radios in the
-schematic. From the chip's RF pin the chain runs through series parts (matching inductors and capacitors, a
-filter, a balun) to the antenna feed or connector. The shunt parts hang from it to ground. Read the chip's and
+Find the chain in the schematic: from the chip's RF pin, through series parts (matching inductors and capacitors,
+a filter, a balun), to the antenna feed or connector. The shunt parts hang from it to ground. Read the chip's and
 the antenna's application notes for their recommended layout; their distances and part order win over anything
 here.
 
