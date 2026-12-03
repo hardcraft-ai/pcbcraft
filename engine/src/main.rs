@@ -465,6 +465,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            under it on its reference layer is whole (and where it is not:
                                            no ground, or another net's copper), and how far it runs with no
                                            ground via within --reach mm (1) of it
+  pcbcraft frame  BOARD [--margin MM] [--no-tags] [--no-rulers] [--pins MM|none] [--no-legend] [--name NAME]
+                                           a frame round a prototype board, --margin mm (20) on every side,
+                                           holding what helps to look at it and measure on it: codes in the
+                                           corners on both sides (NAME F1-F4, B1-B4 mirrored), rulers in mm
+                                           along two edges, three guide pin holes for a fixture (1.7 mm, for
+                                           the 1.6 mm pins of pcbcraft jig; placed so the board goes in one
+                                           way only), and a legend. The outline grows by the margin; copper
+                                           is not touched. A second run replaces the frame
   pcbcraft fence  BOARD NET… [--ground NET] [--pitch MM] [--gap MM] [--side both|left|right] [-o OUT]
                                            vias to ground in a row along the line's tracks, every --pitch
                                            mm (1), --gap mm (the clearance) from its edge: each kept clear
@@ -749,6 +757,7 @@ fn main() -> ExitCode {
         "try" => try_cmd(&argv[1..]),
         "recipes" => recipes_cmd(&argv[1..]),
         "fence" => fence_cmd(&argv[1..]),
+        "frame" => frame_cmd(&argv[1..]),
         "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "version" | "--version" | "-V" => {
@@ -2555,6 +2564,43 @@ fn recipes_cmd(argv: &[String]) -> Result<bool, String> {
         println!("{}", Json::Arr(json_rows).pretty());
     }
     Ok(ok)
+}
+
+fn frame_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["no-tags", "no-rulers", "no-legend"])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (b, mut doc) = kicad::load(&path)?;
+    let name = a.get("name").map(|n| n.trim().to_string()).unwrap_or_else(|| pcbcraft::marks::name_of(&b, &path));
+    let pins = match a.get("pins") {
+        Some("none") => None,
+        Some(v) => Some(v.parse::<f64>().map_err(|_| format!("--pins: '{v}' is not a diameter in mm"))?),
+        None => Some(1.7),
+    };
+    let p = pcbcraft::frame::FrameParams { margin: a.num("margin")?.unwrap_or(20.0), tags: !a.has("no-tags"), rulers: !a.has("no-rulers"), pins, legend: !a.has("no-legend"), name };
+    let rep = pcbcraft::frame::apply(&b, &mut doc, &p)?;
+    keep_original(&path, &out)?;
+    std::fs::write(&out, doc.root.write()).map_err(|e| format!("{}: {e}", out.display()))?;
+    carry_project(&path, &out);
+    println!("frame      board {:.1} x {:.1} mm in a frame of {} mm: {:.1} x {:.1} mm", rep.inner.w(), rep.inner.h(), p.margin, rep.outer.w(), rep.outer.h());
+    if !rep.tags.is_empty() {
+        let names: Vec<&str> = rep.tags.iter().map(|t| t.0.as_str()).collect();
+        println!("  codes    {}", names.join(", "));
+    }
+    if rep.ruler_mm > 0.0 {
+        println!("  rulers   mm along the top and the left, from the board's corner");
+    }
+    for (n, at, d) in &rep.holes {
+        println!("  hole     {n} {d} mm at ({:.2}, {:.2}): a guide pin for a fixture", at.x, at.y);
+    }
+    let (after, _) = kicad::load(&out)?;
+    let chk = drc::check(&after);
+    print_check(&after, &chk);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        save_point(&out, "frame", &format!("{} mm", p.margin), Json::Null, project::characterize(&after, &chk))?;
+    }
+    Ok(true)
 }
 
 /// The ground net: named, or the one called GND.

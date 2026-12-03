@@ -75,6 +75,14 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+## A frame for a prototype
+
+A prototype board can be a couple of centimetres larger on every side; the margin costs nothing on a small batch.
+`pcbcraft frame widget` (`--margin 20`) puts codes in its corners on both sides for a camera or glasses to find the
+board, rulers in millimetres, three guide pin holes that `pcbcraft jig` uses (so the board goes into its fixture one
+way only), and a legend. Offer it for prototypes and development boards, not for production ones; run it after
+routing and `mark`, and again to change the margin.
+
 ## Try, look, keep or drop
 
 `pcbcraft try route widget --link SDA --on F.Cu` runs any command that writes the board on a copy and tells what it
