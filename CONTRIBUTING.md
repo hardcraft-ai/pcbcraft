@@ -34,9 +34,31 @@ A change to placement or routing is judged by figures, not by eye:
 - Routed boards must pass `pcbcraft check` and, where KiCad is at hand, KiCad's own design rule check.
 - Say in the pull request which boards you tried and what changed in open connections, vias and track length.
 
+## From an AI assistant
+
+PCBCraft is meant to be driven by its users' own assistants, and they find the best ways of doing things. Those come
+back here in three forms:
+
+- **A recipe** (`recipes/`, see [recipes/README.md](recipes/README.md)): the commands that did a job, as a script on
+  `$BOARD` with lines that say how it is checked on a made-up board. `pcbcraft session BOARD --script FILE` writes
+  the commands of a session that worked; take the board's own names out. Open a pull request with the folder, or an
+  issue with the *recipe* form.
+- **Words for a skill** (`skill/*/SKILL.md`): what an assistant should know or do, with the run that showed it.
+- **A wish for the command line** (issue, *CLI* form): what you tried, what it said, what was missing.
+
+What is checked before a recipe or skill change is merged:
+
+1. Original work, and none of the person's design in it.
+2. `sh recipes/check.sh NAME` passes: the recipe does on its made-up board what its `expect` line says. The
+   continuous integration runs every recipe on every push.
+3. A fresh assistant that has only the skill and `pcbcraft help` does the job at least as well with the change as
+   without it: the same or fewer calls, nothing guessed that the change says.
+4. A recipe that does a job better than one already there replaces it, with the figures in the pull request.
+
 ## Pull request checklist
 
 - [ ] Only original work, nothing copied from other projects or documents.
 - [ ] Sources of ideas listed as references.
 - [ ] New dependencies listed in NOTICE, SPDX identifier in new files.
 - [ ] Tests pass; results checked as above.
+- [ ] A recipe: `sh recipes/check.sh NAME` passes.

@@ -41,6 +41,10 @@ jobs:
           ../engine/target/release/${{ matrix.exe }} place demo.kicad_pcb -o placed.kicad_pcb --quiet
           ../engine/target/release/${{ matrix.exe }} route placed.kicad_pcb -o routed.kicad_pcb --quiet --svg routed.svg
           ../engine/target/release/${{ matrix.exe }} check routed.kicad_pcb
+      - name: recipes on made-up boards
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: PCBCRAFT="$PWD/engine/target/release/pcbcraft" sh recipes/check.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pcbcraft-${{ matrix.name }}

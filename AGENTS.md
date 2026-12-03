@@ -96,6 +96,13 @@ engine, a test on a made-up board (`engine/src/synth.rs`) for anything the route
 change on more than one board and one placement before trusting it: `pcbcraft explore --place` with a handful of
 seeds finds mistakes that a single board hides.
 
+## Sending improvements back
+
+When a way of doing a job worked better than the skill says, or the command line was missing something, send it
+back: a recipe (`recipes/`, checked by `sh recipes/check.sh`), words for a skill, or a wish for the command line.
+[CONTRIBUTING.md](CONTRIBUTING.md#from-an-ai-assistant) says how and what is checked. Ask the person first; their
+board stays out of it.
+
 ## Ground rules
 
 - Licences: code Apache-2.0, documentation CC BY 4.0. See [README.md](README.md#licences) and [NOTICE](NOTICE).
