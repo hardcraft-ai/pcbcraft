@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the pcbcraft command and its skills from the latest release (or PCBCRAFT_VERSION=v0.0.4).
+# Install the pcbcraft command and its skills from the latest release (or PCBCRAFT_VERSION=v0.0.5).
 #   curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh
 # The command goes to ~/.local/bin (or PCBCRAFT_BIN), the skills to ~/.local/share/pcbcraft and are linked
 # into ~/.claude/skills. Running it again updates both. Nothing else is touched.
