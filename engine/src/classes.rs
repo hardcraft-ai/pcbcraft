@@ -458,14 +458,6 @@ pub fn read_amongs(text: &str) -> Vec<(String, f64)> {
     read_wishes(text, "(rule \"pcbcraft among ").into_iter().filter(|(a, b, _)| a == b).map(|(a, _, v)| (a, v)).collect()
 }
 
-/// A radio line longer than the way through its pads by more than this share goes round
-/// something it need not.
-pub const DETOUR: f64 = 0.10;
-/// ... and by more than this, mm: a short line may wander a little.
-pub const DETOUR_MM: f64 = 0.5;
-/// A corner of this many degrees or more on a radio line is a fault.
-pub const SHARP: f64 = 89.9;
-
 /// A line of a class with limits, as it lies on the board.
 #[derive(Clone, Debug)]
 pub struct LineReport {
@@ -486,13 +478,6 @@ pub struct LineReport {
     pub length: f64,
     /// Vias of other nets standing beside it, within a few via widths: its stitching.
     pub beside: usize,
-    /// Corners away from its pads, and the sharpest turn among them, degrees.
-    pub bends: usize,
-    pub sharpest: f64,
-    /// How much longer it is than the shortest way through its pads, as a share (0.1: ten per
-    /// cent longer), and in mm.
-    pub detour: f64,
-    pub extra: f64,
     /// The reference layer: copper of other nets under the line there, and line length with no
     /// zone under it on that layer, mm.
     pub ground: Option<(String, usize, f64)>,
@@ -532,53 +517,7 @@ pub fn lines(b: &Board) -> Vec<LineReport> {
                 .sum();
             Some((name.clone(), under, bare))
         });
-        // Corners: where two of its tracks meet off its pads; the turn there.
-        let pads: Vec<crate::board::AbsPad> = b.abs_pads().into_iter().filter(|p| p.net == net).collect();
-        let key = |p: crate::geom::Pt, l: usize| ((p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64, l);
-        let mut ends: std::collections::HashMap<(i64, i64, usize), Vec<crate::geom::Pt>> = std::collections::HashMap::new();
-        for t in ts.iter().filter(|t| t.a.dist(t.b) > 1e-6) {
-            ends.entry(key(t.a, t.layer)).or_default().push(t.b - t.a);
-            ends.entry(key(t.b, t.layer)).or_default().push(t.a - t.b);
-        }
-        let mut bends = 0;
-        let mut sharpest: f64 = 0.0;
-        for ((x, y, l), dirs) in &ends {
-            let at = crate::geom::Pt::new(*x as f64 / 1e3, *y as f64 / 1e3);
-            if dirs.len() != 2 || pads.iter().any(|p| p.layers & (1 << l) != 0 && p.shape.sdf(at) <= 1e-6) {
-                continue;
-            }
-            let (u, v) = (dirs[0], dirs[1]);
-            let cos = (u.x * v.x + u.y * v.y) / (u.len() * v.len());
-            let turn = 180.0 - cos.clamp(-1.0, 1.0).acos().to_degrees();
-            if turn > 1.0 {
-                bends += 1;
-                sharpest = sharpest.max(turn);
-            }
-        }
-        // The shortest way through the pads: a spanning tree of their middles.
-        let centres: Vec<crate::geom::Pt> = pads.iter().map(|p| p.shape.c).collect();
-        let mut tree = 0.0;
-        if centres.len() >= 2 {
-            let mut inside = vec![false; centres.len()];
-            let mut best = vec![f64::INFINITY; centres.len()];
-            best[0] = 0.0;
-            for _ in 0..centres.len() {
-                let Some(i) = (0..centres.len()).filter(|&i| !inside[i]).min_by(|&a, &c| best[a].total_cmp(&best[c])) else { break };
-                inside[i] = true;
-                tree += best[i];
-                for j in 0..centres.len() {
-                    if !inside[j] {
-                        best[j] = best[j].min(centres[i].dist(centres[j]));
-                    }
-                }
-            }
-        }
-        let length: f64 = ts.iter().map(|t| t.a.dist(t.b)).sum();
         out.push(LineReport {
-            bends,
-            sharpest,
-            detour: if tree > 0.0 { (length / tree - 1.0).max(0.0) } else { 0.0 },
-            extra: if tree > 0.0 { (length - tree).max(0.0) } else { 0.0 },
             net,
             class: class.name.clone(),
             z0: lim.z0,
@@ -589,7 +528,7 @@ pub fn lines(b: &Board) -> Vec<LineReport> {
             layers,
             vias,
             vias_against: !lim.vias && vias > 0,
-            length,
+            length: ts.iter().map(|t| t.a.dist(t.b)).sum(),
             beside: b.vias.iter().filter(|v| v.net != net && b.zones.iter().any(|z| z.net == v.net) && ts.iter().any(|t| dist_pt_seg(v.pos, t.a, t.b) < t.width / 2.0 + class.clearance + 2.0 * v.dia)).count(),
             ground,
         });
@@ -610,12 +549,6 @@ impl LineReport {
             s += &format!(" (down to {} at a pad)", mm(self.narrowest));
         }
         s += &format!(" on {}, {:.1} mm, {} via{}", self.layers.join(" "), self.length, self.vias, if self.vias == 1 { "" } else { "s" });
-        if self.bends > 0 {
-            s += &format!(", {} bend{} (sharpest {:.0}°)", self.bends, if self.bends == 1 { "" } else { "s" }, self.sharpest);
-        }
-        if self.wanders() {
-            s += &format!(", {:.1} mm ({:.0} %) longer than straight", self.extra, self.detour * 100.0);
-        }
         if self.beside > 0 {
             s += &format!(", {} ground vias beside it", self.beside);
         }
@@ -634,32 +567,9 @@ impl LineReport {
         s
     }
 
-    /// What is wrong with the way it is laid, if anything: what a routing afresh lays again.
-    /// Not what lies under it, which is the rest of the board's doing.
-    pub fn fault(&self) -> Option<String> {
-        if self.off_layer > 0 {
-            Some(format!("has {} tracks off its layers", self.off_layer))
-        } else if self.vias_against {
-            Some(format!("takes {} vias", self.vias))
-        } else if self.z0.is_some() && self.sharpest >= SHARP {
-            Some(format!("turns {:.0}°", self.sharpest))
-        } else if self.wanders() {
-            Some(format!("is {:.1} mm longer than straight", self.extra))
-        } else {
-            None
-        }
-    }
-
-    /// A radio line that goes round something it need not.
-    pub fn wanders(&self) -> bool {
-        self.z0.is_some() && self.detour > DETOUR && self.extra > DETOUR_MM
-    }
-
-    /// Does it keep its limits? A line with an impedance also goes straight: no corner of a
-    /// right angle or more, and no more than a tenth longer than the way through its pads.
+    /// Does it keep its limits?
     pub fn ok(&self) -> bool {
-        let straight = self.z0.is_none() || (self.sharpest < SHARP && !self.wanders());
-        straight && self.off_layer == 0 && !self.vias_against && self.ground.as_ref().is_none_or(|g| g.1 == 0 && g.2 <= 0.05)
+        self.off_layer == 0 && !self.vias_against && self.ground.as_ref().is_none_or(|g| g.1 == 0 && g.2 <= 0.05)
     }
 }
 

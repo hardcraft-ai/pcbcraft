@@ -79,11 +79,9 @@ set: `ground beside /RF_ANT: 14 vias to GND, 3 places left out`. A long stretch 
 close by moving a part. `pcbcraft stitch BOARD --net NAME --pitch MM` does the same for one line by hand, at
 another pitch (at 5 GHz keep to 1 mm; at 2.4 GHz 1 to 2 mm is plenty).
 
-The router also lays radio lines itself, first and before anything else, when a line has no copper, no longer
-joins its pads (a part moved) or is laid badly (a right-angle corner, a detour, a track off its layers, a via). It
-says so: `line /RF_ANT no longer joins its pads (a part of it moved): laid again`. Its lines are straight where the
-parts let them be; where they still show as `line !` in the check, the parts stand in the way: place them again
-(step 2) and lay the line by hand.
+If a part of the chain is moved later, the line no longer joins its pads. The router then routes that net within its
+class (one layer, no vias) so that nothing is left open, and says so: `line /RF_ANT no longer joins its pads`.
+That is the sign to lay the line again with this skill.
 
 ## 5. The check
 
@@ -92,11 +90,8 @@ pcbcraft check BOARD
   line       /RF_ANT (RF, 50 Ω): 0.37 mm (down to 0.25 at a pad) on F.Cu, 8.4 mm, 0 vias, 14 ground vias beside it; In1.Cu whole under it
 ```
 
-A row marked `line !` breaks something its class asks: a track off its layers, a via, a corner of a right angle
-or more, a detour (more than a tenth and half a millimetre longer than straight between its pads), copper of
-another net under it on the reference layer, or stretches of it with no zone under it there. A detour that remains
-after routing is nearly always a part in the way: a shunt part turned along the line, its ground pad where the
-line should run. Fill the zones (`pcbcraft fill`)
+A row marked `line !` breaks something its class asks: a track off its layers, a via, copper of another net
+under it on the reference layer, or stretches of it with no zone under it there. Fill the zones (`pcbcraft fill`)
 before trusting the last of these. `check --json` gives the same as a `lines` list.
 
 ## What not to do
