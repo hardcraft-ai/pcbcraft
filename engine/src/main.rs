@@ -157,13 +157,15 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft copper BOARD --at X,Y [--radius R] [--point N]
                                            the tracks (t12), vias (v3) and pads within R mm (default 1.5),
                                            numbered for the edit below
-  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]…
+  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]… [--open-ok]
                 [--move v3:X,Y]… [-m NOTE]
                                            put copper right a few pieces at a time: take tracks and vias
                                            up, lay a track through points (as wide as its net is drawn
                                            where it starts, unless WIDTH is given), set or move a via. Refused, and
-                                           nothing written, when a connection is lost or a fault is new;
-                                           otherwise the board is written and kept as a restore point
+                                           nothing written, when a connection is lost or a fault is new
+                                           (--open-ok: taking copper up may leave links open, a fault is
+                                           still refused); otherwise the board is written and kept as a
+                                           restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
   pcbcraft start-over BOARD
                                            back to the board, project and rules as the project was taken
@@ -438,6 +440,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            changed (diff) and how the check moved, and leave the board as
                                            it was; --keep takes the result as a restore point. For
                                            example: pcbcraft try route widget --link SDA --on F.Cu
+  pcbcraft recipes DIR [NAME…] [--record] [--summary FILE] [--json]
+                                           put the recipes in DIR (recipes/) to the test: each on every test
+                                           board of its job (DIR/jobs/JOB.targets), held to its expect line,
+                                           and set against the job's record, the best so far on each board
+                                           (DIR/jobs/JOB.record.json): better, the same or worse, by open
+                                           links, errors, other nets touched, copper taken up, copper (a
+                                           via as 2 mm), time.
+                                           --record keeps what beat the record; --summary writes the table
+                                           as Markdown (for CI). Exit 1: a recipe broke or missed its promise
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
@@ -652,6 +663,7 @@ fn main() -> ExitCode {
         "exits" => exits_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
+        "recipes" => recipes_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -2318,6 +2330,94 @@ fn try_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(errs(&ca) <= errs(&cb) && open(&ca) <= open(&cb))
 }
 
+/// Recipes on their test boards, against the record.
+fn recipes_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::bench;
+    let a = Args::parse(argv, &["record", "json"])?;
+    let dir = PathBuf::from(a.pos.first().ok_or("pcbcraft recipes DIR [NAME…]")?);
+    let only: Vec<&String> = a.pos.iter().skip(1).collect();
+    let all = bench::recipes(&dir)?;
+    let chosen: Vec<&bench::Recipe> = all.iter().filter(|r| only.is_empty() || only.contains(&&r.name)).collect();
+    if chosen.is_empty() {
+        return Err(format!("no recipe {} in {}", only.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "), dir.display()));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut jobs: Vec<&str> = chosen.iter().map(|r| r.job.as_str()).collect();
+    jobs.sort();
+    jobs.dedup();
+    let mut md = String::from("## Recipes on their test boards\n\n| job | recipe | board | open | errors | others touched | taken up | copper mm | vias | s | against the record |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+    let mut json_rows = Vec::new();
+    let mut ok = true;
+    for job in jobs {
+        let targets = bench::targets(&dir, job)?;
+        let mut rec = bench::record(&dir, job);
+        let mut changed = false;
+        for r in chosen.iter().filter(|r| r.job == job) {
+            let (mut better, mut same, mut worse, mut new) = (0, 0, 0, 0);
+            for t in &targets {
+                let (s, unmet) = bench::run(&exe, r, t)?;
+                let held = rec.iter().find(|x| x.0 == t.name);
+                let verdict = match held {
+                    None => {
+                        new += 1;
+                        "first".to_string()
+                    }
+                    Some((_, who, best)) => match s.against(best) {
+                        -1 => {
+                            better += 1;
+                            format!("better than {who}")
+                        }
+                        0 => {
+                            same += 1;
+                            format!("as {who}")
+                        }
+                        _ => {
+                            worse += 1;
+                            format!("worse than {who}")
+                        }
+                    },
+                };
+                let promise = if unmet.is_empty() { String::new() } else { format!("; NOT AS PROMISED: {}", unmet.join("; ")) };
+                ok &= unmet.is_empty();
+                println!(
+                    "{:<14} {:<18} {:<16} open {:>3}, errors {:>2}, others {:>2}, taken {:>3}, {:>8.1} mm, {:>3} vias, {:>5.1} s  {verdict}{promise}",
+                    job, r.name, t.name, s.open, s.errors, s.others, s.taken, s.mm, s.vias, s.seconds
+                );
+                md.push_str(&format!("| {job} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {:.1} | {verdict}{promise} |\n", r.name, t.name, s.open, s.errors, s.others, s.taken, s.mm, s.vias, s.seconds));
+                json_rows.push(Json::obj(vec![("job", job.into()), ("recipe", r.name.as_str().into()), ("target", t.name.as_str().into()), ("score", s.to_json()), ("verdict", verdict.as_str().into()), ("unmet", Json::Arr(unmet.iter().map(|u| u.as_str().into()).collect()))]));
+                if a.has("record") && unmet.is_empty() && held.is_none_or(|h| s.against(&h.2) < 0) {
+                    rec.retain(|x| x.0 != t.name);
+                    rec.push((t.name.clone(), r.name.clone(), s.clone()));
+                    changed = true;
+                }
+            }
+            let overall = match (better, worse) {
+                (0, 0) if new > 0 && same == 0 => "first on its boards".to_string(),
+                (0, 0) => "the same as the record".to_string(),
+                (b, 0) => format!("BETTER: better on {b}, the same on {same} board(s)"),
+                (0, w) => format!("WORSE: worse on {w}, the same on {same} board(s)"),
+                (b, w) => format!("MIXED: better on {b}, worse on {w}, the same on {same} board(s)"),
+            };
+            println!("{:<14} {:<18} {overall}", job, r.name);
+            md.push_str(&format!("| {job} | **{}** | all | | | | | | | | **{overall}** |\n", r.name));
+        }
+        if changed {
+            rec.sort_by(|x, y| x.0.cmp(&y.0));
+            bench::write_record(&dir, job, &rec)?;
+            println!("{:<14} record written: {}", job, dir.join("jobs").join(format!("{job}.record.json")).display());
+        }
+    }
+    if let Some(f) = a.get("summary") {
+        let mut prev = std::fs::read_to_string(f).unwrap_or_default();
+        prev.push_str(&md);
+        std::fs::write(f, prev).map_err(|e| format!("{f}: {e}"))?;
+    }
+    if a.has("json") {
+        println!("{}", Json::Arr(json_rows).pretty());
+    }
+    Ok(ok)
+}
+
 /// A pad by its name, REF.PAD: the part's index and the pad's.
 fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
     let (r, pad) = name.split_once('.').ok_or_else(|| format!("{name}: a pad is named REF.PAD (U1.12)"))?;
@@ -2668,7 +2768,7 @@ fn changes_cmd(argv: &[String]) -> Result<bool, String> {
 /// Copper near a place listed, or put right a few pieces at a time.
 fn copper_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::copper::{self, Edit};
-    let a = Args::parse(argv, &["json"])?;
+    let a = Args::parse(argv, &["json", "open-ok"])?;
     let path = a.board()?;
     if let Some(at) = a.get("at") {
         let b = board_at_point(&a)?;
@@ -2728,7 +2828,8 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     let after = e.apply(&board)?;
-    let said = copper::judge(&board, &after)?;
+    // --open-ok: copper taken up on purpose may leave links open; a fault is still refused.
+    let said = copper::judge_with(&board, &after, a.has("open-ok"))?;
     kicad::save(&after, &doc, &out, &kicad::SaveOptions::default())?;
     println!("copper     {said}");
     if out == path {

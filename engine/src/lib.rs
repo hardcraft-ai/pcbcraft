@@ -11,6 +11,7 @@
 pub mod alike;
 pub mod board;
 pub mod calc;
+pub mod bench;
 pub mod centre;
 pub mod changes;
 pub mod classes;

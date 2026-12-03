@@ -1,0 +1,45 @@
+[
+  {
+    "target": "four-layer-50",
+    "recipe": "small-board",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 663.9,
+      "vias": 24,
+      "seconds": 1.2,
+      "broke": false
+    }
+  },
+  {
+    "target": "two-layer-40",
+    "recipe": "small-board",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 557.5,
+      "vias": 34,
+      "seconds": 0.8,
+      "broke": false
+    }
+  },
+  {
+    "target": "two-layer-60",
+    "recipe": "small-board",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 1001.1,
+      "vias": 60,
+      "seconds": 1.7,
+      "broke": false
+    }
+  }
+]
+

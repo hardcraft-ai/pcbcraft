@@ -1,0 +1,5 @@
+# Routed boards with the tracks of a part or two taken up.
+two-layer-40: synth --parts 40 --seed 7 --layers 2 --placed ; route $BOARD --quiet ; move $BOARD U2 --by 0,0 --no-route
+two-layer-80: synth --parts 80 --seed 3 --layers 2 --placed ; route $BOARD --quiet ; move $BOARD U4 --by 0,0 --no-route
+four-layer-60: synth --parts 60 --seed 11 --layers 4 --placed ; route $BOARD --quiet ; move $BOARD U1 --by 0,0 --no-route ; move $BOARD R3 --by 0,0 --no-route
+two-layer-60-cut: synth --parts 60 --seed 2 --layers 2 --placed ; route $BOARD --quiet ; copper $BOARD --drop t40,t90,t150,t210,t270 --open-ok
