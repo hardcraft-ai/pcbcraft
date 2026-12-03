@@ -49,8 +49,9 @@ back here in three forms:
 What is checked before a recipe or skill change is merged:
 
 1. Original work, and none of the person's design in it.
-2. `sh recipes/check.sh NAME` passes: the recipe does on its made-up board what its `expect` line says. The
-   continuous integration runs every recipe on every push.
+2. `sh recipes/check.sh NAME` passes: on every test board of its job the recipe does what its `expect` line
+   says. The continuous integration runs every recipe on every push and writes each one's verdict against the
+   job's record (better, the same, worse) to the run's summary.
 3. A fresh assistant that has only the skill and `pcbcraft help` does the job at least as well with the change as
    without it: the same or fewer calls, nothing guessed that the change says.
 4. A recipe that does a job better than one already there replaces it, with the figures in the pull request.

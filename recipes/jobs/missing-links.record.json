@@ -1,0 +1,59 @@
+[
+  {
+    "target": "four-layer-60",
+    "recipe": "missing-links",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 1081.3,
+      "vias": 46,
+      "seconds": 0.8,
+      "broke": false
+    }
+  },
+  {
+    "target": "two-layer-40",
+    "recipe": "missing-links",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 760.1,
+      "vias": 39,
+      "seconds": 0.2,
+      "broke": false
+    }
+  },
+  {
+    "target": "two-layer-60-cut",
+    "recipe": "missing-links",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "mm": 973.4,
+      "vias": 33,
+      "seconds": 0.1,
+      "broke": false
+    }
+  },
+  {
+    "target": "two-layer-80",
+    "recipe": "missing-links",
+    "score": {
+      "open": 0,
+      "errors": 1,
+      "others": 0,
+      "taken": 0,
+      "mm": 1497.8,
+      "vias": 60,
+      "seconds": 0.7,
+      "broke": false
+    }
+  }
+]
+

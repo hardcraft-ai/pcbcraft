@@ -1,6 +1,6 @@
 #!/bin/sh
-# check: synth --parts 40 --seed 7 --layers 2
-# expect: open 0, errors 0
+# job: small-board
+# expect: open 0, new-errors 0
 #
 # A small board from unplaced parts to routed, keeping the outline it has.
 set -e

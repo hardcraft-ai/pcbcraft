@@ -1,8 +1,6 @@
 #!/bin/sh
-# check: synth --parts 40 --seed 7 --layers 2 --placed
-# setup: route "$BOARD" --quiet
-# setup: move "$BOARD" U2 --by 0,0 --no-route
-# expect: open 0, errors 0, same-copper-except open
+# job: missing-links
+# expect: open 0, new-errors 0, same-copper-except open
 #
 # Links missing on a routed board: join them up and touch nothing else.
 set -e

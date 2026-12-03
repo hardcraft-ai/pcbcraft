@@ -1,0 +1,4 @@
+# Unplaced parts inside an outline.
+two-layer-40: synth --parts 40 --seed 7 --layers 2
+two-layer-60: synth --parts 60 --seed 2 --layers 2
+four-layer-50: synth --parts 50 --seed 5 --layers 4
