@@ -684,14 +684,13 @@ fn strip_silk(state: State<App>) -> Result<String, String> {
     })
 }
 
-/// The nets a line button works on: every net of a class with limits (a radio line's class)
-/// that has tracks, and the net picked when it is not one of them.
+/// The nets a line button works on: the one picked, else every net of a class with limits (a
+/// radio line's class) that has tracks.
 fn line_nets(b: &pcbcraft::board::Board, picked: Option<usize>) -> Vec<usize> {
-    let mut nets: Vec<usize> = (1..b.nets.len()).filter(|&n| b.limits.iter().any(|l| l.class == b.class_of(n).name) && b.tracks.iter().any(|t| t.net == n)).collect();
-    if let Some(n) = picked.filter(|n| *n > 0 && *n < b.nets.len() && !nets.contains(n)) {
-        nets.push(n);
+    match picked {
+        Some(n) => vec![n],
+        None => (1..b.nets.len()).filter(|&n| b.limits.iter().any(|l| l.class == b.class_of(n).name) && b.tracks.iter().any(|t| t.net == n)).collect(),
     }
-    nets
 }
 
 /// Lock or free the copper of radio lines: routing, placing and the rest leave locked copper
