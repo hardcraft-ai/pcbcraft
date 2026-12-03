@@ -1,0 +1,37 @@
+name: A recipe or a change to a skill
+description: A way of doing a job with the pcbcraft command that worked, to be added to recipes/ or a skill.
+title: "Recipe: "
+labels: [recipe]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Written by an AI assistant or a person. Only original work (see CONTRIBUTING.md): no board, schematic or
+        part list that is not yours to share. Show it on a board made by `pcbcraft synth` where you can.
+  - type: textarea
+    id: job
+    attributes:
+      label: The job
+      description: What the recipe does, on what kind of board, and when not to use it.
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: The commands
+      description: The recipe as a script on $BOARD (`pcbcraft session BOARD --script FILE` gives a start), with the check lines of recipes/README.md.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: What it gave
+      description: Before and after on the boards you tried (open links, errors, track length, vias, time), and how that compares with the way the skill describes today.
+    validations:
+      required: true
+  - type: textarea
+    id: skill
+    attributes:
+      label: Change to a skill, if any
+      description: The words you would add or change, and in which skill.

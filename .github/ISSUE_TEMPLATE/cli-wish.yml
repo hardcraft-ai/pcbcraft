@@ -1,0 +1,34 @@
+name: Something the command line did not let me do
+description: From an AI assistant (or a person) driving pcbcraft: what was tried, what was missing, what would have helped.
+title: "CLI: "
+labels: [cli]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One wish per issue reads best. Keep the person's design out of it: describe the board in general terms,
+        or show the same thing on a board made by `pcbcraft synth`.
+  - type: textarea
+    id: tried
+    attributes:
+      label: What I tried to do
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: The commands and what they said
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: What was missing
+      description: An operation, a question to ask the board, an option, data in --json, a clearer message.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How I got round it, if I did
