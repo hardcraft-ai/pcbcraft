@@ -293,28 +293,33 @@ starts the whole board from bare pads.
 While a part is dragged, nothing is routed: its tracks are worked out once it is let go. Routing while the hand
 moves made the part stick on any but the simplest board.
 
-### Radio lines, and locked copper
+### Locked copper
 
-The copper of a net whose class has limits (`z0`, `layers`, `vias`, `ground`: a radio line, laid by hand or by an
-AI with [the rf skill](../skill/rf/SKILL.md)) stays. Routing afresh (`route`, *Route anew*), placing and the other
-steps that take copper up leave it; the router treats it as copper of its net that other nets go round, and does not
-route a net it joins completely again. The placer keeps parts off it on its side of the board. The app shows these
-lines with a light blue halo.
+Copper laid by hand that must stay, such as an RF line drawn straight with `copper`, is locked:
+`pcbcraft lock board.kicad_pcb --net 'RF_*'` locks the tracks and vias of those nets (KiCad's own lock, so KiCad
+keeps it too). Nothing takes locked copper up: not routing, *Route anew*, `--rest`, placing, moving a part, new
+planes or test points. The router treats it as copper of its net that other nets go round, and a net that its locked
+copper joins completely is not routed again. The placer keeps parts off it on its side of the board.
 
-Each routing afresh also lays their ground anew: the vias it set beside the lines before are taken up, and vias to
-ground are set along both sides of every line of a class with an impedance or a reference layer, every millimetre,
-the line's clearance from its edge, each checked against the copper around it (those that do not fit are left out
-and counted in the route's notes). Then the rest is routed around them, and the board gets a ground pour a
-millimetre beyond the vias on the line's layer and whole copper under the line on the reference layer its class
-keeps, as zones above the plane in priority, replaced each time. KiCad fills the zones, or `pcbcraft fill` does.
-`pcbcraft stitch board.kicad_pcb --net NAME [--pitch MM] [--gap MM] [--under LAYER]` does the same by hand for
-the nets named.
+A part that locked copper ends on is held by it. It is locked when the board is read, `unlock` and *Unlock all*
+leave it, and the app will not move it. To move it, free the copper first: `pcbcraft unlock board.kicad_pcb --net
+'RF_*'`. After that the part has an ordinary lock.
 
-A line that no longer joins its pads (a part of it was moved) is routed by the router within its class, and the
-route says so: it is to be laid again.
+In the app, *Lock lines* and *Unlock lines* do the same for every net whose class has limits (`z0`, `layers`,
+`vias`, `ground`), and for the net picked (a click on one of its tracks) when it is another. Backspace does not take up
+locked copper.
 
-Other copper that must stay can be locked as KiCad locks it: `pcbcraft lock board.kicad_pcb --net NAME` (and
-`unlock`). Nothing takes locked copper up, Backspace in the app included.
+### Ground beside a radio line
+
+A radio line laid by hand and locked gets its ground with `pcbcraft stitch board.kicad_pcb --net 'RF_*'`: vias to
+ground along both sides every millimetre (`--pitch`), the line's clearance from its edge (`--gap`), each checked
+against the copper around it and locked with the line; a ground pour a millimetre beyond them on the line's layer
+(`--pour`, or `--no-pour`); and, where the line's class keeps a reference layer (`"ground"` in the classes file, or
+`--under LAYER`), whole copper on that layer under the line, as a zone above the plane in priority. A via that does
+not fit (too near a pad or another net) is left out and counted. KiCad fills the zones, or `pcbcraft fill` does.
+`check` then shows, on the line's row, how many ground vias stand beside it and whether its reference layer is
+whole under it. In the app, *Ground vias* does this for every radio line, and the picked net if it is another, at the
+pitch beside the button.
 
 ### Lengths that must agree
 

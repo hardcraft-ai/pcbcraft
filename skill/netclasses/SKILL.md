@@ -184,8 +184,8 @@ would disturb it:
 - A radio line keeps apart from the same classes, by the same reasoning: `"apart"` on its class too.
 - A radio line is asked for by what it must be, not by a width: `"z0": 50` (the width follows from the build-up),
   `"layers": ["F.Cu"]`, `"vias": 0`, and `"ground": {"layer": "In1.Cu", "margin": 0.5}` for the reference layer
-  kept whole under it. Lay the line by hand (`copper`; see `skill/rf/SKILL.md`); its class keeps it, and each routing
-  afresh gives it its ground and routes the rest around it: `check` shows a `line` row per net with its width, layers, vias, ground vias beside it,
+  kept whole under it. Lay the line by hand (`copper`), lock it (`lock --net`), give it its ground (`stitch --net`),
+  then route the rest: `check` shows a `line` row per net with its width, layers, vias, ground vias beside it,
   length and what lies under it.
 - It is a wish. The router keeps it where it can without giving up a connection, and KiCad warns where it is not
   kept. After routing, `pcbcraft classes board.kicad_pcb` lists where the two come near (`near`): read that list

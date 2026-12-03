@@ -234,8 +234,6 @@ pub struct Zone {
     /// The copper KiCad poured, when the file holds it and the copper around it has not changed
     /// since: one outline per piece, with the layer it is on.
     pub fills: Vec<(usize, Vec<Pt>)>,
-    /// Its name in the file, empty for none.
-    pub name: String,
 }
 
 /// Pad placed on the board.
@@ -374,30 +372,58 @@ pub struct Board {
 }
 
 impl Board {
-    /// Per net: is it a radio line or the like, by its class: a class with limits (an impedance,
-    /// its layers, no vias, a reference layer). Such copper is laid by hand or by an AI, and stays.
-    pub fn line_nets(&self) -> Vec<bool> {
-        (0..self.nets.len()).map(|n| n != 0 && !self.limits.is_empty() && self.limits.iter().any(|l| l.class == self.class_of(n).name)).collect()
-    }
-
-    /// Take up the copper that may be taken up: all but what is locked (in KiCad, or as the
-    /// ground beside a line) and the copper of the lines.
+    /// Take up the copper that may be taken up: all but what is locked.
     pub fn drop_copper(&mut self) {
-        let line = self.line_nets();
-        self.tracks.retain(|t| t.locked || line.get(t.net).copied().unwrap_or(false));
-        self.vias.retain(|v| v.locked || line.get(v.net).copied().unwrap_or(false));
+        self.tracks.retain(|t| t.locked);
+        self.vias.retain(|v| v.locked);
     }
 
-    /// The nets the copper that stays joins completely: nothing is left to route on them.
-    pub fn kept_nets(&self) -> Vec<usize> {
-        let mut only = self.clone();
-        only.drop_copper();
-        let mut nets: Vec<usize> = only.tracks.iter().map(|t| t.net).chain(only.vias.iter().map(|v| v.net)).collect();
+    /// For each part, a net whose locked copper ends on one of its pads. Such a part is held by
+    /// that copper: it stays locked as long as the copper is.
+    pub fn held(&self) -> Vec<Option<usize>> {
+        let nl = self.layers.len();
+        let mut out = vec![None; self.parts.len()];
+        let ends: Vec<(Pt, u32, usize)> = self
+            .tracks
+            .iter()
+            .filter(|t| t.locked)
+            .flat_map(|t| [(t.a, 1u32 << t.layer, t.net), (t.b, 1u32 << t.layer, t.net)])
+            .chain(self.vias.iter().filter(|v| v.locked).map(|v| (v.pos, v.layer_mask(nl), v.net)))
+            .collect();
+        if ends.is_empty() {
+            return out;
+        }
+        for p in self.abs_pads() {
+            if out[p.part].is_none() {
+                out[p.part] = ends.iter().find(|e| e.2 == p.net && e.1 & p.layers != 0 && p.shape.sdf(e.0) <= 1e-6).map(|e| e.2);
+            }
+        }
+        out
+    }
+
+    /// Lock the parts locked copper holds. Returns how many were not locked before.
+    pub fn hold_parts(&mut self) -> usize {
+        let mut n = 0;
+        let held = self.held();
+        for (p, h) in self.parts.iter_mut().zip(held) {
+            if h.is_some() && !p.locked {
+                p.locked = true;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The nets that locked copper joins completely: nothing is left to route on them.
+    pub fn locked_nets(&self) -> Vec<usize> {
+        let mut nets: Vec<usize> = self.tracks.iter().filter(|t| t.locked).map(|t| t.net).chain(self.vias.iter().filter(|v| v.locked).map(|v| v.net)).collect();
         nets.sort_unstable();
         nets.dedup();
         if nets.is_empty() {
             return nets;
         }
+        let mut only = self.clone();
+        only.drop_copper();
         let open: Vec<usize> = crate::drc::check(&only).unconnected.iter().map(|u| u.0).collect();
         nets.retain(|n| *n != 0 && !open.contains(n));
         nets

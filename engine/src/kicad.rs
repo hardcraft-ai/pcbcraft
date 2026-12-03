@@ -317,7 +317,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                         .filter_map(|f| Some((layer_name(f).and_then(layer_of)?, f.child("pts")?.children("xy").filter_map(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?))).collect::<Vec<Pt>>())))
                         .filter(|(_, poly)| poly.len() >= 3)
                         .collect();
-                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills, name: node.child("name").and_then(|x| x.text(1)).unwrap_or("").to_string() });
+                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills });
                 }
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
                 // A rule area with a name can be spoken of by rules, whatever it forbids itself.
@@ -376,6 +376,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     }
     board.vcuts = crate::mill::vcuts(&notes, &vcut_labels);
     let copper = copper_mark(&board);
+    board.hold_parts();
     Ok((board, Doc { root, part_nodes, copper }))
 }
 
@@ -857,9 +858,6 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     }
     board.classes = classes;
     // Wishes handed along with the project settings, for a run that has no files to read.
-    if let Some(t) = j.get("pcbcraft_rules").and_then(|t| t.as_str()) {
-        board.limits = crate::classes::read_limits(t);
-    }
     for w in j.get("pcbcraft_apart").map(|w| w.as_arr()).unwrap_or(&[]) {
         if let (Some(a), Some(b), Some(by)) = (w.as_arr().first().and_then(|x| x.as_str()), w.as_arr().get(1).and_then(|x| x.as_str()), w.as_arr().get(2).and_then(|x| x.as_f64())) {
             board.apart.push((a.to_string(), b.to_string(), by));

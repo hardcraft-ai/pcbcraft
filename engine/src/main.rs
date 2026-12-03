@@ -179,9 +179,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            left alone by the placer, so that what must stay (connectors
                                            at their edge, mounting holes) stays while the rest is tried
                                            in other ways. Tracks are kept. --net locks the tracks and
-                                           vias of the nets named, as KiCad does: routing, placing and
-                                           the other steps that take copper up leave them. A radio
-                                           line needs no lock: its class keeps it (see classes)
+                                           vias of the nets named (RF_*): routing, placing and the other
+                                           steps that take copper up never touch them; a net its locked
+                                           copper joins completely is not routed again
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
@@ -902,7 +902,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("rest") {
         return route_rest(&a);
     }
-    let (mut b, mut doc) = kicad::load(&a.board()?)?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
@@ -953,8 +953,6 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     );
     print_memory(Some(&r));
     print_failed(&b, &r);
-    // The lines' ground pour and reference copper, as the lines now lie.
-    pcbcraft::stitch::sync_zones(&mut b, &mut doc)?;
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -1014,18 +1012,13 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
     // machine has no rules file to read them from.
-    let dru = std::fs::read_to_string(path.with_extension("kicad_dru")).ok();
-    let branch_src = match dru.as_deref().map(|t| (pcbcraft::classes::read_aparts(t), pcbcraft::classes::read_part_aparts(t), pcbcraft::classes::read_amongs(t), pcbcraft::classes::read_limits(t))) {
-        Some((w, pw, own, lim)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() || !lim.is_empty() => {
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t), pcbcraft::classes::read_amongs(&t))) {
+        Ok((w, pw, own)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() => {
             let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
             let list = |w: &[(String, String, f64)]| Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect());
             j.set("pcbcraft_apart", list(&w));
             j.set("pcbcraft_part_apart", list(&pw));
             j.set("pcbcraft_among", Json::Arr(own.iter().map(|(c, v)| Json::Arr(vec![c.as_str().into(), (*v).into()])).collect()));
-            // Radio lines' limits: the rules as written, read again on the other side.
-            if !lim.is_empty() {
-                j.set("pcbcraft_rules", dru.as_deref().unwrap_or("").into());
-            }
             Some(j.write())
         }
         _ => project_src.clone(),
@@ -1918,8 +1911,13 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         return Err("say which parts: references (J1, J*) or --class NAME; or which copper: --net NAME".into());
     }
     let mut changed: Vec<String> = Vec::new();
-    for q in b.parts.iter_mut() {
+    let held = b.held();
+    for (i, q) in b.parts.iter_mut().enumerate() {
         let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c));
+        if let (true, false, Some(n)) = (named, lock, held[i]) {
+            println!("held       {} by the locked copper of {}: unlock --net first", q.refdes, b.nets[n]);
+            continue;
+        }
         if named && q.locked != lock {
             q.locked = lock;
             changed.push(q.refdes.clone());
@@ -1940,6 +1938,11 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         let mut names: Vec<&str> = named.iter().filter(|&&n| b.tracks.iter().any(|t| t.net == n) || b.vias.iter().any(|v| v.net == n)).map(|&n| b.nets[n].as_str()).collect();
         names.sort_unstable();
         changed.push(format!("copper of {} ({pieces} pieces)", names.join(" ")));
+    }
+    // The parts the copper ends on are held by it.
+    let before: Vec<bool> = b.parts.iter().map(|p| p.locked).collect();
+    if b.hold_parts() > 0 {
+        changed.extend(b.parts.iter().zip(before).filter(|(p, was)| p.locked && !was).map(|(p, _)| p.refdes.clone()));
     }
     let word = if lock { "locked" } else { "unlocked" };
     if changed.is_empty() {

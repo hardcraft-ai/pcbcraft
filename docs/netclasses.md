@@ -94,7 +94,7 @@ The classes go into a file:
 | `z0` | Ohm. A line asked for by its impedance: with no `track_width`, `--apply` works the width out from the build-up on the class's first layer (the front if none is given) and says what it took. |
 | `layers` | The only copper layers its tracks may run on: `["F.Cu"]`. A rule for KiCad and a limit for the router. |
 | `vias` | `0`: its nets take no vias. A rule for KiCad and a limit for the router. |
-| `ground` | `{"layer": "In1.Cu", "margin": 0.5}`: that layer is kept whole under the class's tracks, with nothing of another net within `margin` mm of their edges. The router keeps out, and lays ground vias beside the line and whole copper under it each time it routes afresh; `check` says on a `line` row what lies under each line and how much of it has no zone under it. |
+| `ground` | `{"layer": "In1.Cu", "margin": 0.5}`: that layer is kept whole under the class's laid (locked) tracks, with nothing of another net within `margin` mm of their edges. The router keeps out; `check` says on a `line` row what lies under each line and how much of it has no zone under it. |
 | `why` | The reasoning, for whoever reviews the file. Not written into the project. |
 
 `pcbcraft classes board.kicad_pcb --apply classes.json` writes the classes and their nets into the `.kicad_pro`

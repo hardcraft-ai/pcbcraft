@@ -88,3 +88,14 @@ fn placing_keeps_parts_off_the_locked_line() {
     let gap = (bb.lo.y - 10.0).max(10.0 - bb.hi.y);
     assert!(gap > 0.45, "C1 at {:?} on the line", c1.pos);
 }
+
+#[test]
+fn the_line_holds_its_parts() {
+    // U1 is not locked in the file, but the locked line ends on its pad.
+    let (b, _) = board();
+    let i = b.parts.iter().position(|p| p.refdes == "U1").unwrap();
+    assert!(b.parts[i].locked);
+    assert_eq!(b.held()[i], Some(1));
+    let c1 = b.parts.iter().position(|p| p.refdes == "C1").unwrap();
+    assert_eq!(b.held()[c1], None);
+}

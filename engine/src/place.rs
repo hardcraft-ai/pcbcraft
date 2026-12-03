@@ -453,17 +453,14 @@ pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
     ((w / p.grid).ceil() * p.grid, (h / p.grid).ceil() * p.grid)
 }
 
-/// The copper that stays (locked, a line) on the outer layers as areas closed to parts on that
-/// side: a track in pieces of a millimetre or so, so that a slanting one does not close the
-/// square around it.
+/// Locked copper on the outer layers as areas closed to parts on that side: a track in pieces of
+/// a millimetre or so, so that a slanting one does not close the square around it.
 fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
     let nl = board.layers.len();
     let room = board.rules.clearance;
     let side = |l: usize| if l == 0 { 1 } else if l + 1 == nl { 2 } else { 0 };
     let mut out = Vec::new();
-    let line = board.line_nets();
-    let stays = |net: usize, locked: bool| locked || line.get(net).copied().unwrap_or(false);
-    for t in board.tracks.iter().filter(|t| stays(t.net, t.locked) && side(t.layer) != 0) {
+    for t in board.tracks.iter().filter(|t| t.locked && side(t.layer) != 0) {
         let n = (t.a.dist(t.b) / 1.0).ceil().max(1.0) as usize;
         for k in 0..n {
             let (a, b) = (t.a + (t.b - t.a) * (k as f64 / n as f64), t.a + (t.b - t.a) * ((k + 1) as f64 / n as f64));
@@ -473,7 +470,7 @@ fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
             out.push((bb.grow(t.width / 2.0 + room), side(t.layer)));
         }
     }
-    for v in board.vias.iter().filter(|v| stays(v.net, v.locked)) {
+    for v in board.vias.iter().filter(|v| v.locked) {
         let m = v.layer_mask(nl);
         let s = (m & 1 != 0) as u8 | (((m >> (nl - 1)) & 1 != 0) as u8) << 1;
         let mut bb = Aabb::empty();
