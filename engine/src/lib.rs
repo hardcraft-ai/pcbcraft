@@ -45,7 +45,6 @@ pub mod route;
 pub mod scene;
 pub mod share;
 pub mod silk;
-pub mod stitch;
 pub mod sexpr;
 pub mod svg;
 pub mod svgin;
