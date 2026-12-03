@@ -169,7 +169,6 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
     if let Some(txt) = rules {
         board.apart = crate::classes::read_aparts(txt);
         board.among = crate::classes::read_amongs(txt);
-        board.limits = crate::classes::read_limits(txt);
         board.part_apart = crate::classes::read_part_aparts(txt);
         board.part_out_of = crate::classes::read_part_out_ofs(txt);
         board.part_edge = crate::classes::read_part_edges(txt);

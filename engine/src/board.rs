@@ -344,8 +344,6 @@ pub struct Board {
     /// nets at one high voltage is insulated from the rest of the board without being pushed
     /// apart from each other.
     pub among: Vec<(String, f64)>,
-    /// What radio lines and the like ask beyond widths: layers, vias, a whole reference layer.
-    pub limits: Vec<crate::classes::ClassLimit>,
     /// Component classes whose parts should stand apart where there is room: the two class names
     /// and the distance wished for between the parts, mm. A wish too: the placer pays to come nearer.
     pub part_apart: Vec<(String, String, f64)>,

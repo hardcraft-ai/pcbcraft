@@ -611,9 +611,6 @@ fn print_check(b: &Board, rep: &drc::Report) {
     if rep.unconnected.len() > 15 {
         println!("  … {} more", rep.unconnected.len() - 15);
     }
-    for l in pcbcraft::classes::lines(b) {
-        println!("  {:<10} {}", if l.ok() { "line" } else { "line !" }, l.describe(b));
-    }
 }
 
 /// The maker named on the command line: JLCPCB unless told otherwise, none with `--maker none`.
@@ -664,33 +661,6 @@ fn check(argv: &[String]) -> Result<bool, String> {
                         ),
                     ),
                 ]),
-            );
-        }
-        let lines = pcbcraft::classes::lines(&b);
-        if !lines.is_empty() {
-            let r = |v: f64| (v * 1000.0).round() / 1000.0;
-            j.set(
-                "lines",
-                Json::Arr(
-                    lines
-                        .iter()
-                        .map(|l| {
-                            Json::obj(vec![
-                                ("net", b.net_name(l.net).into()),
-                                ("class", l.class.as_str().into()),
-                                ("z0", l.z0.map_or(Json::Null, Json::from)),
-                                ("width", r(l.width).into()),
-                                ("narrowest", if l.length > 0.0 { r(l.narrowest).into() } else { Json::Null }),
-                                ("layers", Json::Arr(l.layers.iter().map(|s| s.as_str().into()).collect())),
-                                ("length", r(l.length).into()),
-                                ("vias", l.vias.into()),
-                                ("off_layer", l.off_layer.into()),
-                                ("ground", l.ground.as_ref().map_or(Json::Null, |(layer, under, bare)| Json::obj(vec![("layer", layer.as_str().into()), ("under", (*under).into()), ("bare_mm", r(*bare).into())]))),
-                                ("ok", l.ok().into()),
-                            ])
-                        })
-                        .collect(),
-                ),
             );
         }
         println!("{}", j.pretty());
@@ -3127,20 +3097,7 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         let asked = Json::parse(&text).map_err(|e| format!("{file}: {e}"))?;
         let part_specs = classes::parse_part_specs(&asked)?;
         // A file may hold only component classes.
-        let mut specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
-        // A line asked for by its impedance gets the width the build-up gives it on its layer.
-        for s in specs.iter_mut().filter(|s| s.z0.is_some() && s.track_width.is_none()) {
-            let z = s.z0.unwrap_or_default();
-            let (st, from) = stack_for(&b, &doc, &a)?;
-            let name = s.layers.first().cloned().unwrap_or_else(|| b.layers[0].clone());
-            let layer = b.layers.iter().position(|l| *l == name).ok_or_else(|| format!("class {}: no copper layer '{name}'", s.name))?;
-            let seat = pcbcraft::calc::seat(&st, layer, b.plane_layer_mask()).ok_or_else(|| format!("class {}: {name} has no reference layer in the build-up", s.name))?;
-            let w = pcbcraft::calc::width_for(|w| seat.z0(w), z, 0.02, 10.0).ok_or_else(|| format!("class {}: no width gives {z} Ω on {name}", s.name))?;
-            let w = (w * 1000.0).round() / 1000.0;
-            let over: Vec<&str> = seat.refs.iter().map(|&r| b.layers[r].as_str()).collect();
-            println!("  z0         {}: {z} Ω on {name} over {} is {w} mm wide (build-up {from}){}", s.name, over.join(" and "), if seat.assumed { "; no plane drawn, neighbouring layers taken" } else { "" });
-            s.track_width = Some(w);
-        }
+        let specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
         let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
         for w in classes::check(&b, &specs, limits) {
             println!("  warning    {w}");

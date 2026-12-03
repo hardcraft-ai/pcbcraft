@@ -182,10 +182,6 @@ would disturb it:
   larger wish never costs a connection, and the nearer two tracks come inside it the more the router pays, so
   there is no harm in asking. What tracks cannot do, the placing of the parts must: see step 4.
 - A radio line keeps apart from the same classes, by the same reasoning: `"apart"` on its class too.
-- A radio line is asked for by what it must be, not by a width: `"z0": 50` (the width follows from the build-up),
-  `"layers": ["F.Cu"]`, `"vias": 0`, and `"ground": {"layer": "In1.Cu", "margin": 0.5}` for the reference layer
-  kept whole under it. Lay the line by hand (`copper`), lock it (`lock --net`), then route the rest: `check` shows a
-  `line` row per net with its width, layers, vias, length and what lies under it.
 - It is a wish. The router keeps it where it can without giving up a connection, and KiCad warns where it is not
   kept. After routing, `pcbcraft classes board.kicad_pcb` lists where the two come near (`near`): read that list
   to the user. Where a converter's analog and digital pins stand side by side, nearness at the part cannot be
