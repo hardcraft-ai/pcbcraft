@@ -835,7 +835,7 @@ fn print_check(b: &Board, rep: &drc::Report) {
         let filled = b.zones.iter().any(|z| z.net == *n && !z.fills.is_empty());
         let zone = match (b.zone_layers(*n) != 0, filled) {
             (true, false) => " (has a zone that is not filled: pcbcraft fill, and check again)",
-            (true, true) => " (its zone is filled and does not reach)",
+            (true, true) => " (its zone is filled and does not reach: after a change of copper fill again, pcbcraft fill)",
             _ => "",
         };
         println!("  open       {} needs {} more link(s){}", b.net_name(*n), k, zone);
@@ -1149,6 +1149,16 @@ fn route_link(a: &Args) -> Result<bool, String> {
                 b.net_class.resize(n + 1, 0);
             }
             b.net_class[n] = b.classes.len();
+        }
+    }
+    // Pads too narrow for the width asked: the track cannot leave them at full width.
+    if let Some(w) = a.num("width")? {
+        for ap in b.abs_pads().iter().filter(|ap| nets.contains(&ap.net)) {
+            let narrow = 2.0 * ap.shape.hx.min(ap.shape.hy);
+            if narrow + 1e-6 < w {
+                let part = &b.parts[ap.part];
+                println!("  neck?      pad {}.{} is {:.2} mm across, narrower than {w} mm: the track will meet it at full width, wider than the pad; for a neck lay one out of it first (copper --track LAYER:{:.2}:NET:…)", part.refdes, part.pads[ap.pad].name, narrow, narrow);
+            }
         }
     }
     let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
@@ -1805,6 +1815,17 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     if ranked.is_empty() {
         println!("  none: no ground or supply net with three pads or more was found");
     }
+    // What the inner layers carry now.
+    let zone_nets = |l: usize| -> Vec<String> {
+        let mut v: Vec<String> = b.zones.iter().filter(|z| z.layers & (1 << l) != 0).map(|z| b.net_name(z.net).to_string()).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    for l in 1..b.layers.len().saturating_sub(1) {
+        let nets = zone_nets(l);
+        println!("  now      {}: {}", b.layers[l], if nets.is_empty() { "no zone: free for signals or a plane".to_string() } else { format!("zones of {}", nets.join(", ")) });
+    }
     if a.has("list") {
         return Ok(true);
     }
@@ -1819,7 +1840,8 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  plane    {layer}: {net} ({pads} pads)");
     }
     for layer in &rep.skipped {
-        println!("  kept     {layer} has zones already: left as it is");
+        let l = b.layers.iter().position(|x| x == layer).unwrap_or(0);
+        println!("  kept     {layer} has zones of {} already: left as it is", zone_nets(l).join(", "));
     }
     if rep.made.is_empty() {
         return Ok(true);
@@ -3309,7 +3331,12 @@ fn adopt_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(r) = &rep.remote {
         println!("  remote     origin = {r} (nothing pushed: make the repository there and push when you want it there)");
     }
-    println!("The original folder was not changed. From here on the project lives in the workspace.");
+    if let Some(bd) = &rep.board {
+        if rep.written && !bd.with_extension("kicad_pro").exists() {
+            println!("  warning    no project file (.kicad_pro) came with the board: KiCad's default rules and classes are used until there is one");
+        }
+    }
+    println!("The original folder was not changed. From here on the project lives in the workspace as {}: pcbcraft check {}", rep.name, rep.name);
     Ok(rep.netlist != "differs")
 }
 

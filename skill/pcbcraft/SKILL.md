@@ -42,6 +42,9 @@ pcbcraft branch widget                      # every branch with its last result:
 pcbcraft branch widget main                 # back; narrow keeps what it had
 ```
 
+A board handed to you outside the workspace: take it in first (`pcbcraft adopt FOLDER`), and work on the
+project by its name; every step then keeps a restore point, and `-o` is not needed.
+
 ## The usual run
 
 ```sh
@@ -132,6 +135,8 @@ know what such a line needs. What each kind asks:
 
 The steps, in this order, before the rest of the board is routed:
 
+0. **Which pads it joins.** `pcbcraft line BOARD NET` lists the pads on the net; if they are not what you were
+   told (the radio's pin, the connector), ask before laying anything.
 1. **The build-up first.** The width comes from the layers: `pcbcraft calc BOARD` shows them; set the board's real
    build-up (`pcbcraft layers`) if it still has KiCad's default.
 2. **Ground under it.** A whole plane on the layer next to the line's: `pcbcraft planes BOARD --net GND`.
@@ -145,7 +150,8 @@ The steps, in this order, before the rest of the board is routed:
    (the matches come from the classes). The router does not yet keep the two tracks side by side: say so.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
    checked against the copper around it and standing in ground, the others left out and counted by why. A pitch of
-   1 to 2 mm is enough far above 2.4 GHz.
+   1 to 2 mm is enough far above 2.4 GHz. Run it again after the rest is routed (step 8): places that were free
+   may be taken, and new tracks may have left room; it adds only where there is none yet.
 7. **Look at it.** `pcbcraft line BOARD RF_OUT` gives its length, its widths on each layer with the impedance each
    gives there, its vias, where the ground under it is broken and by what, and the longest stretch with no ground
    via beside it (`--json` the same as data). A break under the line is fixed by moving what cuts the plane

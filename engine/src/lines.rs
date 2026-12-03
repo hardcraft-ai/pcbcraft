@@ -117,6 +117,8 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
 #[derive(Clone, Debug, Default)]
 pub struct LineReport {
     pub net: String,
+    /// The pads on it: where it starts and ends, and what hangs on it.
+    pub pads: Vec<String>,
     pub length: f64,
     /// Length at each width on each layer, with the impedance that width gives there.
     pub runs: Vec<(String, f64, f64, Option<f64>)>,
@@ -139,7 +141,8 @@ pub fn report(board: &Board, net: usize, ground: usize, stack: Option<&Stackup>,
     let planes = board.plane_layer_mask();
     let mut r = LineReport { net: board.net_name(net).to_string(), ..Default::default() };
     let tracks: Vec<_> = board.tracks.iter().filter(|t| t.net == net).collect();
-    r.length = tracks.iter().map(|t| t.a.dist(t.b)).sum();
+    r.length = tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>() + 0.0;
+    r.pads = pads.iter().filter(|a| a.net == net).map(|a| format!("{}.{}", board.parts[a.part].refdes, board.parts[a.part].pads[a.pad].name)).collect();
     r.vias = board.vias.iter().filter(|v| v.net == net).count();
     // Widths per layer.
     let mut runs: Vec<(usize, i64, f64)> = Vec::new();
@@ -228,7 +231,8 @@ impl LineReport {
             .iter()
             .map(|(l, w, len, z)| format!("{} {:.1} mm at {w} mm{}", l.trim_end_matches(".Cu"), len, z.map(|z| format!(" ≈ {z:.0} Ω")).unwrap_or_default()))
             .collect();
-        out.push(format!("{}: {:.1} mm, {} via(s); {}", self.net, self.length, self.vias, runs.join(", ")));
+        out.push(format!("{}: {:.1} mm, {} via(s); {}", self.net, self.length, self.vias, if runs.is_empty() { "no copper yet".to_string() } else { runs.join(", ") }));
+        out.push(format!("  pads {}", self.pads.join(" ")));
         if self.broken > 0.0 {
             let where_: Vec<String> = self.breaks.iter().take(6).map(|(p, w)| format!("{w} at ({:.2}, {:.2})", p.x, p.y)).collect();
             out.push(format!("  reference broken under {:.1} mm: {}", self.broken, where_.join("; ")));
@@ -242,6 +246,7 @@ impl LineReport {
     pub fn to_json(&self) -> Json {
         Json::obj(vec![
             ("net", self.net.as_str().into()),
+            ("pads", Json::Arr(self.pads.iter().map(|p| p.as_str().into()).collect())),
             ("length", ((self.length * 100.0).round() / 100.0).into()),
             ("vias", self.vias.into()),
             (
