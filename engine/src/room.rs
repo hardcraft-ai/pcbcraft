@@ -209,3 +209,123 @@ impl Found {
         ])
     }
 }
+
+/// One way out of a pad: a direction on one layer, and what stands in it.
+#[derive(Clone, Debug)]
+pub struct Exit {
+    pub layer: usize,
+    /// Degrees, 0 to the right (+x), 90 down (+y), as on the board.
+    pub dir: f64,
+    /// What a track leaving this way runs into first, with how far apart they would be and how
+    /// far apart they must be. None: the way is open.
+    pub blocked: Option<(String, f64, f64)>,
+    /// How far beyond the pad's edge a track gets this way (up to 5 mm), and what stops it there.
+    pub free: f64,
+    pub stop: Option<String>,
+}
+
+/// The ways out of a pad: for each of eight directions on each of the pad's copper layers,
+/// whether a track of `width` leaving the pad that way gets `reach` mm clear of it while keeping
+/// its clearance to every other net's copper, and if not, what is in the way.
+pub fn exits(board: &Board, part: usize, pad: usize, width: f64, reach: f64) -> Vec<Exit> {
+    let pads = board.abs_pads();
+    let Some(me) = pads.iter().find(|a| a.part == part && a.pad == pad) else { return Vec::new() };
+    let net = me.net;
+    let nl = board.layers.len();
+    let other = |n: usize| net == NO_NET || n == NO_NET || n != net;
+    let names = |n: usize| if n == NO_NET { "no net".to_string() } else { board.net_name(n).to_string() };
+    let mut out = Vec::new();
+    for l in (0..nl).filter(|l| me.layers & (1 << l) != 0) {
+        for k in 0..8 {
+            let dir = 45.0 * k as f64;
+            let (s, c) = dir.to_radians().sin_cos();
+            let d = Pt::new(c, s);
+            // From the middle of the pad to `reach` beyond its edge in this direction.
+            let mut edge = 0.0;
+            while me.shape.sdf(me.shape.c + d * edge) < 0.0 && edge < 20.0 {
+                edge += 0.01;
+            }
+            let first_block = |len: f64| -> Option<(String, f64, f64)> {
+                let (a, e) = (me.shape.c, me.shape.c + d * (edge + len));
+                let mut worst: Option<(String, f64, f64)> = None;
+                let mut note = |what: String, gap: f64, need: f64| {
+                    if gap < need - 1e-6 && worst.as_ref().is_none_or(|w| gap - need < w.1 - w.2) {
+                        worst = Some((what, gap.max(0.0), need));
+                    }
+                };
+                for o in pads.iter().filter(|o| !(o.part == part && o.pad == pad) && o.layers & (1 << l) != 0 && other(o.net)) {
+                    let gap = o.shape.dist_seg(a, e) - width / 2.0;
+                    let need = if o.kind == PadKind::NpThru { board.rules.hole_clearance } else { board.pair_clearance(net, o.net) };
+                    let p = &board.parts[o.part];
+                    note(format!("pad {}.{} ({})", p.refdes, p.pads[o.pad].name, names(o.net)), gap, need);
+                }
+                for t in board.tracks.iter().filter(|t| t.layer == l && other(t.net)) {
+                    let gap = crate::geom::dist_seg_seg(a, e, t.a, t.b) - (width + t.width) / 2.0;
+                    note(format!("track {} at ({:.2}, {:.2})", names(t.net), t.a.x, t.a.y), gap, board.pair_clearance(net, t.net));
+                }
+                for v in board.vias.iter().filter(|v| v.layer_mask(nl) & (1 << l) != 0 && other(v.net)) {
+                    let gap = crate::geom::dist_pt_seg(v.pos, a, e) - (width + v.dia) / 2.0;
+                    note(format!("via {} at ({:.2}, {:.2})", names(v.net), v.pos.x, v.pos.y), gap, board.pair_clearance(net, v.net));
+                }
+                if let Some(ed) = board.edges.iter().map(|ed| crate::geom::dist_seg_seg(a, e, ed.0, ed.1) - width / 2.0).reduce(f64::min) {
+                    note("the board edge".into(), ed, board.rules.edge_clearance);
+                }
+                worst
+            };
+            let blocked = first_block(reach);
+            // How far it goes: in steps of a tenth, to 5 mm.
+            let (mut free, mut stop) = (0.0, None);
+            let mut len = 0.1;
+            while len <= 5.0 + 1e-9 {
+                if let Some(w) = first_block(len) {
+                    stop = Some(w.0);
+                    break;
+                }
+                free = len;
+                len += 0.1;
+            }
+            out.push(Exit { layer: l, dir, blocked, free, stop });
+        }
+    }
+    out
+}
+
+/// The directions as a person names them.
+pub fn compass(dir: f64) -> &'static str {
+    ["E", "SE", "S", "SW", "W", "NW", "N", "NE"][((dir / 45.0).round() as usize) % 8]
+}
+
+/// The ways out in a line per layer: which are open, and for a pad with none, what walls it in.
+pub fn exits_lines(board: &Board, ex: &[Exit]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut layers: Vec<usize> = ex.iter().map(|e| e.layer).collect();
+    layers.dedup();
+    for l in layers {
+        let here: Vec<&Exit> = ex.iter().filter(|e| e.layer == l).collect();
+        let open: Vec<String> = here
+            .iter()
+            .filter(|e| e.blocked.is_none())
+            .map(|e| match &e.stop {
+                Some(w) => format!("{} for {:.1} mm, then {w}", compass(e.dir), e.free),
+                None => format!("{} 5 mm and more", compass(e.dir)),
+            })
+            .collect();
+        if !open.is_empty() {
+            lines.push(format!("{}: open {}", board.layers[l], open.join("; ")));
+        } else {
+            // Walled in: say what stands where, nearest first, each thing once.
+            let mut seen: Vec<String> = Vec::new();
+            let mut walls: Vec<(&Exit, &(String, f64, f64))> = here.iter().filter_map(|e| e.blocked.as_ref().map(|b| (*e, b))).collect();
+            walls.sort_by(|a, b| a.1 .1.total_cmp(&b.1 .1));
+            let mut parts = Vec::new();
+            for (e, (what, gap, need)) in walls {
+                if !seen.contains(what) {
+                    seen.push(what.clone());
+                    parts.push(format!("{} {what} {:.3}/{} mm", compass(e.dir), gap, need));
+                }
+            }
+            lines.push(format!("{}: walled in by {}", board.layers[l], parts.join(", ")));
+        }
+    }
+    lines
+}

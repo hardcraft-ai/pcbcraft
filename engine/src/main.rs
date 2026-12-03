@@ -421,6 +421,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --step is the grid searched (0.25); --apart MM counts two
                                            places closer than that as one (half the courtyard). Also
                                            how many places the courtyards, copper, edge and keep-outs refused
+  pcbcraft exits  BOARD REF.PAD [--width MM] [--reach MM] [--json]
+                                           the ways out of a pad: for eight directions on each of its
+                                           layers, whether a track of its net's width (or --width) gets
+                                           --reach mm (0.5) clear of it keeping its clearance, and if not,
+                                           what is in the way, how far and how far it must be. A pad with
+                                           no way out on a layer is walled in, and the line says by what
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
@@ -631,6 +637,7 @@ fn main() -> ExitCode {
         "changes" => changes_cmd(&argv[1..]),
         "diff" => diff_cmd(&argv[1..]),
         "room" => room_cmd(&argv[1..]),
+        "exits" => exits_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -922,6 +929,32 @@ fn print_failed(b: &Board, r: &route::Router) {
             _ => "partly fixed copper, partly other nets in the way",
         };
         println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
+        walled_ends(b, n);
+    }
+}
+
+/// For a net left open: the pads at the ends of its open links whose ways out all end within
+/// 1.5 mm, with what ends them: the copper to move to free the pad.
+fn walled_ends(b: &Board, net: usize) {
+    use pcbcraft::room;
+    let chk = drc::check(b);
+    let pads = b.abs_pads();
+    let mut seen = Vec::new();
+    for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net).take(4) {
+        for end in [p, q] {
+            let Some(ap) = pads.iter().find(|ap| ap.net == n && ap.shape.sdf(end) <= 1e-6) else { continue };
+            if seen.contains(&(ap.part, ap.pad)) {
+                continue;
+            }
+            seen.push((ap.part, ap.pad));
+            let ex = room::exits(b, ap.part, ap.pad, b.class_of(net).track_width, 0.5);
+            if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
+                let part = &b.parts[ap.part];
+                for l in room::exits_lines(b, &ex) {
+                    println!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name);
+                }
+            }
+        }
     }
 }
 
@@ -2143,6 +2176,61 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
 fn pair(v: &str, what: &str) -> Result<pcbcraft::geom::Pt, String> {
     let (x, y) = v.split_once(',').ok_or_else(|| format!("{what} wants X,Y in mm"))?;
     Ok(pcbcraft::geom::Pt::new(x.trim().parse().map_err(|_| format!("{what}: bad X"))?, y.trim().parse().map_err(|_| format!("{what}: bad Y"))?))
+}
+
+/// A pad by its name, REF.PAD: the part's index and the pad's.
+fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
+    let (r, pad) = name.split_once('.').ok_or_else(|| format!("{name}: a pad is named REF.PAD (U1.12)"))?;
+    let pi = b.parts.iter().position(|p| p.refdes == r).ok_or_else(|| format!("{name}: no part {r}"))?;
+    let di = b.parts[pi].pads.iter().position(|p| p.name == pad).ok_or_else(|| format!("{name}: {r} has no pad {pad}"))?;
+    Ok((pi, di))
+}
+
+/// The ways out of a pad.
+fn exits_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::room;
+    let a = Args::parse(argv, &["json"])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let name = a.pos.get(1).ok_or("pcbcraft exits BOARD REF.PAD")?;
+    let (pi, di) = pad_by_name(&b, name)?;
+    let net = b.parts[pi].pads[di].net;
+    let width = a.num("width")?.unwrap_or_else(|| b.class_of(net).track_width);
+    let reach = a.num("reach")?.unwrap_or(0.5);
+    let ex = room::exits(&b, pi, di, width, reach);
+    let open = ex.iter().filter(|e| e.blocked.is_none()).count();
+    if a.has("json") {
+        let j = Json::obj(vec![
+            ("pad", name.as_str().into()),
+            ("net", b.net_name(net).into()),
+            ("width", width.into()),
+            ("reach", reach.into()),
+            (
+                "exits",
+                Json::Arr(
+                    ex.iter()
+                        .map(|e| {
+                            let mut v = vec![("layer", b.layers[e.layer].as_str().into()), ("dir", room::compass(e.dir).into()), ("open", e.blocked.is_none().into())];
+                            if let Some((what, gap, need)) = &e.blocked {
+                                v.extend([("by", what.as_str().into()), ("gap", ((gap * 1e4).round() / 1e4).into()), ("needs", (*need).into())]);
+                            }
+                            v.push(("free_mm", ((e.free * 10.0).round() / 10.0).into()));
+                            if let Some(w) = &e.stop {
+                                v.push(("stopped_by", w.as_str().into()));
+                            }
+                            Json::obj(v)
+                        })
+                        .collect(),
+                ),
+            ),
+        ]);
+        println!("{}", j.pretty());
+        return Ok(open > 0);
+    }
+    println!("exits      {name} ({}), a {width} mm track {reach} mm out: {open} of {} ways open", b.net_name(net), ex.len());
+    for l in room::exits_lines(&b, &ex) {
+        println!("  {l}");
+    }
+    Ok(open > 0)
 }
 
 /// Where a part fits, nearest first.

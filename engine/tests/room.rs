@@ -80,3 +80,20 @@ fn an_area_where_no_part_may_stand() {
     let (b, _) = kicad::parse(BOARD).unwrap();
     assert_eq!(drc::check(&b).count("keepout"), 0);
 }
+
+/// The ways out of a pad: a track 5 mm below stops the way down there, and names itself.
+#[test]
+fn the_ways_out_of_a_pad_name_what_ends_them() {
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let pi = b.parts.iter().position(|p| p.refdes == "R1").unwrap();
+    let ex = room::exits(&b, pi, 0, 0.2, 0.5);
+    assert_eq!(ex.len(), 8, "eight ways on its one layer");
+    let down = ex.iter().find(|e| room::compass(e.dir) == "S").unwrap();
+    assert!(down.blocked.is_none());
+    assert!(down.stop.as_deref().is_some_and(|s| s.contains("track B")), "{down:?}");
+    assert!(down.free > 3.5 && down.free < 4.8, "{down:?}");
+    // To the right lies its own part's other pad, of another net, 0.8 mm off: the way ends there.
+    let right = ex.iter().find(|e| room::compass(e.dir) == "E").unwrap();
+    assert!(right.stop.as_deref().is_some_and(|w| w.contains("R1.2")), "{right:?}");
+    assert!(right.free < 0.8, "{right:?}");
+}
