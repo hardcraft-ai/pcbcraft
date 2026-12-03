@@ -1875,6 +1875,15 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Back to the board as it was taken in, with no restore points listed.
+fn start_over_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    pcbcraft::project::Project::of(&path).start_over()?;
+    println!("start over {}: the board, project and rules as they were taken in, no restore points (the git history keeps them)", path.display());
+    Ok(true)
+}
+
 fn point_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
