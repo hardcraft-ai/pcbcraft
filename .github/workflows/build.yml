@@ -1,10 +1,12 @@
 name: build
 
+# Pushes are checked on the developers' own machines (sh rakenna.sh ci) before they are merged; the hosted
+# machines run for pull requests, release tags, and by hand.
 on:
   push:
-    branches: [main, "wip/**"]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
