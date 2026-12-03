@@ -66,10 +66,6 @@ fast ones. The sorting is a judgement from the schematic, made by you or by an A
 [netclasses.md](netclasses.md), and [the skill](../skill/netclasses/SKILL.md) for the method. Set the layer build-up
 and the planes first: every width for an impedance follows from them.
 
-A class track wider than a pad it ends on (a 50 Ω line of 0.37 mm to a 0.25 mm pin) keeps its width up to the pad:
-the router takes it to a grid point just off the pad and goes in with a stub as wide as the pad. `route` names such
-nets and pads. `--no-neck` puts the wide track onto the pad, as earlier versions did.
-
 ### Planes
 
 On a board of four layers or more, inner layers can be given over to solid copper:
@@ -103,21 +99,6 @@ yours.
 
 Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped` (each schematic sheet an island) and
 `grid` (coarse grid, parts the same way round).
-
-Some small parts belong to one pin of a chip: a decoupling capacitor to the supply pin it serves, a crystal to its two
-pins, a pull-up or a series resistor to the pin whose line it carries. Their nets cannot say where they go, since
-supply and ground run everywhere, so the placer reads it from the schematic beside the board: a capacitor between a
-supply and ground belongs to the supply pin of a chip of its sheet that it is drawn nearest to. Without a schematic,
-the capacitors of a sheet take its chip's supply pins in turn. Any other resistor, capacitor, inductor, ferrite or
-crystal belongs to a pin when one of its nets has exactly one chip pin on it. A field `PCBCraft_pin` on the symbol
-("U1.12") settles it by hand. Connectors and jumpers are never bound unless the field says so.
-
-The placing pulls each such part to its pin, and after the cooling seats it beside the pin: on the chip's side the
-pin is on, turned with the pad of the pin's net towards the chip, the smallest capacitor of a pin nearest, the next
-behind it. Small parts that belong to no pin make way. `--bind W` sets how hard the pull is (default 3, 0 turns it
-off). `place` and `check` say how far the bound parts stand from their pins, and `check --json` lists each part with
-its pin. On Loratemp's main board the parts stood 28 mm from their pins on average after the old placing and 5.7 mm
-after this one; the board then routed with 13 % less track and 11 % fewer vias.
 
 ## 5. Your check
 
@@ -293,38 +274,17 @@ starts the whole board from bare pads.
 While a part is dragged, nothing is routed: its tracks are worked out once it is let go. Routing while the hand
 moves made the part stick on any but the simplest board.
 
-### Radio lines, and locked copper
+### Locked copper
 
-The copper of a net whose class has limits (`z0`, `layers`, `vias`, `ground`: a radio line, laid by hand or by an
-AI with [the rf skill](../skill/rf/SKILL.md)) stays while it is laid well. Routing afresh (`route`, *Route anew*),
-placing and the other steps that take copper up leave it; the router treats it as copper of its net that other nets
-go round, and does not route a net it joins completely again. The placer keeps parts off it on its side of the
-board. The app shows these lines with a light blue halo.
+Copper laid by hand that must stay, such as an RF line drawn straight with `copper`, is locked:
+`pcbcraft lock board.kicad_pcb --net 'RF_*'` locks the tracks and vias of those nets (KiCad's own lock, so KiCad
+keeps it too). Nothing takes locked copper up: not routing, *Route anew*, `--rest`, placing, moving a part, new
+planes or test points. The router treats it as copper of its net that other nets go round, and a net that its locked
+copper joins completely is not routed again. The placer keeps parts off it on its side of the board.
 
-Radio lines go first. A routing afresh lays every radio line that has no copper yet, no longer joins its pads (a part
-of it moved), or is laid badly (a corner of a right angle or more, more than a tenth and half a millimetre longer
-than the way through its pads, a track off its layers, a via) on a board that has nothing else on it yet, with turns
-six times dearer than for other nets and at least four optimising passes; then everything else is routed around
-them. The route says which lines it laid again and why. What a line cannot do because of where its parts stand (a
-shunt part whose ground pad is in its way) the router cannot mend: `check` keeps the line's row marked `line !`, with
-its bends and how much longer than straight it is, and the parts are to be placed again.
-
-Each routing also lays their ground anew, last: the vias it set beside the lines before are taken up before the
-routing, so that they are in nobody's way, and after it vias to ground are set along both sides of every line of a
-class with an impedance or a reference layer where there is room: every millimetre, the line's clearance from its
-edge (or the class's `"pitch"` and `"gap"` in `"ground"`), each checked against the copper around it (those that do
-not fit are left out and counted in the route's notes). The ground never leaves a connection open; on a crowded board
-a longer pitch leaves the lines more vias. The board also gets a ground pour a millimetre beyond the vias on the
-line's layer and whole copper under the line on the reference layer its class keeps, as zones above the plane in
-priority, replaced each time. `route --rest` does the same around what it routes. KiCad fills the zones, or `pcbcraft fill` does.
-`pcbcraft stitch board.kicad_pcb --net NAME [--pitch MM] [--gap MM] [--under LAYER]` does the same by hand for
-the nets named.
-
-A line that no longer joins its pads (a part of it was moved) is routed by the router within its class, and the
-route says so: it is to be laid again.
-
-Other copper that must stay can be locked as KiCad locks it: `pcbcraft lock board.kicad_pcb --net NAME` (and
-`unlock`). Nothing takes locked copper up, Backspace in the app included.
+A part that locked copper ends on is held by it. It is locked when the board is read, `unlock` and *Unlock all*
+leave it, and the app will not move it. To move it, free the copper first: `pcbcraft unlock board.kicad_pcb --net
+'RF_*'`. After that the part has an ordinary lock.
 
 ### Lengths that must agree
 

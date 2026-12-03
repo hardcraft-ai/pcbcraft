@@ -22,13 +22,6 @@ use std::time::Instant;
 const FREE: u16 = 0;
 const ALL: u16 = u16::MAX;
 const SRC: u8 = 255;
-/// Optimising passes at least for the radio lines routed first: there are few, and they are
-/// worth the time.
-const FIRST_PASSES: usize = 4;
-
-/// How many times dearer a turn is for a radio line than for other nets.
-const STRAIGHT: f32 = 6.0;
-
 /// The most a wish to keep apart weighs on one cell: two nets right beside it.
 const WISH_MOST: u16 = 4;
 const MOVES: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
@@ -131,9 +124,6 @@ pub struct RouteParams {
     /// of its net on it is taken as connected. This is how a moved part gets its tracks back
     /// without the rest of the board being touched.
     pub keep: bool,
-    /// A pad too narrow for its class's track is entered by a narrow stub, and the track keeps
-    /// its width up to it. Off: the whole net falls back to the default width.
-    pub neck: bool,
     pub only_nets: Vec<usize>,
     /// Parts whose pads lie closer together than this (mm, centre to centre) get an escape via
     /// for every pin before routing. 0 turns it off.
@@ -172,7 +162,6 @@ impl Default for RouteParams {
             auto_planes: true,
             skip_nets: Vec::new(),
             keep: false,
-            neck: true,
             only_nets: Vec::new(),
             fanout_pitch: 0.8,
             shy: 1.0,
@@ -211,9 +200,6 @@ struct Term {
     /// The pad is too small for a grid point of its own: its cells lie next to it, and the stub
     /// from the pad's middle to each of them is fixed copper.
     entry: bool,
-    /// The width of the entry stub of a pad too narrow for its class's track: the track narrows
-    /// to it only on the way into the pad. 0 when the stub is as wide as the track.
-    neck: f64,
     /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
     /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
@@ -338,13 +324,6 @@ pub struct Router {
     /// make an acute corner with the stub.
     sharp: HashMap<u32, u8>,
     vblock: Vec<u32>,
-    /// Per net: the layers its tracks may run on (a bit each) and whether it may take vias, from
-    /// its class's limits.
-    net_layers: Vec<u32>,
-    net_vias: Vec<bool>,
-    /// Per net: how much dearer a turn is than usual. A radio line (its class has an impedance)
-    /// goes straight wherever it can.
-    net_turn: Vec<f32>,
     vgen: u32,
     /// Keep-out discs `[from class][against class]`: track or via of one class against the
     /// centre line (t) or via centre (v) of another.
@@ -684,9 +663,8 @@ impl Router {
             });
         }
         // A class with a wide track gets a narrow twin: the default track and via with the class's
-        // own clearance. A pad too narrow for the wide track is entered by a stub of the twin's
-        // width; a net whose wide track cannot come near such a pad falls back to the twin, and
-        // so keeps the spacing its class asks for.
+        // own clearance. A net whose wide track cannot reach a pad falls back to the twin, and so
+        // keeps the spacing its class asks for.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
             let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, ..sizes[0] };
@@ -869,42 +847,14 @@ impl Router {
             hard_v.push(hv);
         }
 
-        // What a net's class allows: its layers, and vias or none.
-        let limit_of = |net: usize| {
-            let class = b.class_of(net).name;
-            b.limits.iter().find(|l| l.class == class)
-        };
-        let mut net_layers = vec![u32::MAX; b.nets.len().max(1)];
-        let mut net_vias = vec![true; b.nets.len().max(1)];
-        let mut net_turn = vec![1.0f32; b.nets.len().max(1)];
-        for net in 1..b.nets.len() {
-            if let Some(lim) = limit_of(net) {
-                if lim.z0.is_some() {
-                    net_turn[net] = STRAIGHT;
-                }
-                if !lim.layers.is_empty() {
-                    net_layers[net] = lim.layers.iter().filter_map(|n| b.layers.iter().position(|l| l == n)).fold(0, |m, l| m | (1 << l));
-                }
-                net_vias[net] = lim.vias;
-            }
-        }
-
-        // Copper that stays (from an earlier routing, locked, a line), and where it ends: a pad of
-        // a plane net with such an end on it has its connection already. A routing that starts
-        // afresh has taken up the rest before (`clear_for`).
+        // Copper that stays from an earlier routing or is locked, and where it ends: a pad of a
+        // plane net with such an end on it has its connection already.
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
-        for t in b.tracks.iter().filter(|t| t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
+        for t in b.tracks.iter().filter(|t| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
             stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
             kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
-            // A line whose class keeps a reference layer whole: nothing of another net under it
-            // there, as far beyond its edges as the class asks.
-            if let Some((name, margin)) = limit_of(t.net).and_then(|l| l.ground.clone()) {
-                if let Some(gl) = b.layers.iter().position(|l| *l == name).filter(|&gl| gl != t.layer) {
-                    stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width + 2.0 * margin, gl), (t.a, t.b));
-                }
-            }
         }
-        for v in b.vias.iter().filter(|v| v.net < ALL as usize && v.net != NO_NET) {
+        for v in b.vias.iter().filter(|v| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET) {
             stamp_kept_via(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (v.net as u16, size_of(v.net), v.dia, v.drill), v.pos, v.span.unwrap_or((0, nl - 1)), rules.hole_to_hole);
             kept_ends.entry(v.net).or_default().push((v.pos, v.layer_mask(nl)));
         }
@@ -1016,7 +966,7 @@ impl Router {
                     let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
                     let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
                     for l in 0..nl {
-                        if ap.layers & net_layers[net] & (1 << l) == 0 {
+                        if ap.layers & (1 << l) == 0 {
                             continue;
                         }
                         for iy in iy0..=iy1 {
@@ -1036,7 +986,7 @@ impl Router {
                         let iy = (((sh.c.y - y0) / g).round().max(0.0) as usize).min(ny - 1);
                         for l in 0..nl {
                             let n = l * plane + iy * nx + ix;
-                            if ap.layers & net_layers[net] & (1 << l) != 0 && allowed(hard_t[k][n], net) {
+                            if ap.layers & (1 << l) != 0 && allowed(hard_t[k][n], net) {
                                 cells.push(n as u32);
                             }
                         }
@@ -1047,34 +997,10 @@ impl Router {
             };
             let mut k = net_k[net];
             let mut tc = term_cells(k);
-            let mut necked: Vec<usize> = Vec::new();
-            if params.neck && k != 0 && narrow_of[k] != k {
-                // The pads narrower than the wide track. It keeps its width up to them when it
-                // can come within a stub's reach of each, and a narrow stub enters the pad.
-                necked = (0..tc.len()).filter(|&i| 2.0 * pads[tc[i].0].shape.hx.min(pads[tc[i].0].shape.hy) < sizes[k].w - 1e-9).collect();
-                let near = |i: usize| {
-                    let ap = &pads[tc[i].0];
-                    let bbx = ap.shape.aabb().grow(1.5 * g);
-                    let (ix0, ix1) = (((bbx.lo.x - x0) / g).floor().max(0.0) as usize, (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1));
-                    let (iy0, iy1) = (((bbx.lo.y - y0) / g).floor().max(0.0) as usize, (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1));
-                    (0..nl).filter(|l| ap.layers & (1 << l) != 0).any(|l| {
-                        (iy0..=iy1).any(|iy| {
-                            (ix0..=ix1).any(|ix| (1e-9..=1.5 * g).contains(&ap.shape.sdf(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g))) && allowed(hard_t[k][l * plane + iy * nx + ix], net))
-                        })
-                    })
-                };
-                if necked.iter().all(|&i| near(i)) {
-                    for &i in &necked {
-                        tc[i].1.clear();
-                    }
-                } else {
-                    necked.clear();
-                }
-            }
-            if necked.is_empty() && k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+                // A wide class that cannot reach a pad: the net falls back to the default width.
                 let narrow = term_cells(narrow_of[k]);
                 if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
-                    // A wide class that cannot reach a pad: the net falls back to the default width.
                     warnings.push(format!(
                         "net {} routed at the default width {} mm: its class width {} mm does not fit every pad",
                         b.net_name(net),
@@ -1085,25 +1011,13 @@ impl Router {
                     tc = narrow;
                 }
             }
-            // The neck is as wide as the pad, never narrower than the default track.
-            let neck_of = |i: usize| (2.0 * pads[tc[i].0].shape.hx.min(pads[tc[i].0].shape.hy)).max(sizes[0].w).min(sizes[k].w);
-            if !necked.is_empty() {
-                warnings.push(format!(
-                    "net {} keeps its class width {} mm and narrows to the pad's width only into {}",
-                    b.net_name(net),
-                    sizes[k].w,
-                    necked.iter().map(|&i| { let ap = &pads[tc[i].0]; format!("{}.{}", b.parts[ap.part].refdes, b.parts[ap.part].pads[ap.pad].name) }).collect::<Vec<_>>().join(" ")
-                ));
-            }
             let mut terms: Vec<Term> = Vec::new();
-            let tc_neck: Vec<f64> = (0..tc.len()).map(|i| if necked.contains(&i) { neck_of(i) } else { 0.0 }).collect();
-            for (i, (pi, cells)) in tc.into_iter().enumerate() {
+            for (pi, cells) in tc {
                 // The plane reaches a through-hole pad that stands in it: it needs no via.
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                let neck = tc_neck[i];
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck, on_plane: stands });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands });
             }
             // Pads without a grid point. In a net that is routed they get one more chance below.
             let bare = (0..terms.len()).filter(|&ti| terms[ti].cells.is_empty() && !terms[ti].on_plane);
@@ -1144,10 +1058,7 @@ impl Router {
         for (ni, ti) in no_cell {
             let (net, k) = (nets[ni].net, nets[ni].k);
             let sz = sizes[k];
-            // A necked pad's stub is as wide as the pad; the grid end is the wide track's. The maps
-            // get it at the track's width, which keeps others farther than they need be.
-            let neck = nets[ni].terms[ti].neck;
-            let half = if neck > 0.0 { neck / 2.0 } else { sz.w / 2.0 };
+            let half = sz.w / 2.0;
             let ap = &pads[nets[ni].terms[ti].pad];
             let (sh, a) = (ap.shape, ap.shape.c);
             let bbx = sh.aabb().grow(reach);
@@ -1156,14 +1067,12 @@ impl Router {
             let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
             let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
             let mut found: Vec<u32> = Vec::new();
-            for l in (0..nl).filter(|l| ap.layers & net_layers[net] & (1 << l) != 0) {
+            for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
                 let mut cand: Vec<(f64, usize)> = Vec::new(); // (length of the stub, grid point)
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
                         let c = iy * nx + ix;
-                        // A necked pad's stub ends off the pad: the wide track starts there.
-                        let d = sh.sdf(cell_pos(c));
-                        if d <= reach && (neck == 0.0 || d > 1e-9) && allowed(hard_t[k][l * plane + c], net) {
+                        if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
                             cand.push((cell_pos(c).dist(a), c));
                         }
                     }
@@ -1268,7 +1177,7 @@ impl Router {
         };
         if params.fanout_pitch > 0.0 && roles.iter().filter(|r| **r != LayerRole::Plane).count() > 1 {
             let mut term_of: HashMap<usize, (usize, usize)> = HashMap::new();
-            for (ni, ns) in nets.iter().enumerate().filter(|(_, ns)| net_vias[ns.net]) {
+            for (ni, ns) in nets.iter().enumerate() {
                 for (ti, t) in ns.terms.iter().enumerate() {
                     term_of.insert(t.pad, (ni, ti));
                 }
@@ -1541,9 +1450,6 @@ impl Router {
             plane_skip: vec![false; piece_net.len()],
             piece_net,
             vblock: vec![0; plane],
-            net_layers,
-            net_vias,
-            net_turn,
             vgen: 0,
             disc_tt,
             disc_tv,
@@ -1712,7 +1618,7 @@ impl Router {
                 }
                 if pd < 8 {
                     let diff = (d as i32 - pd as i32).rem_euclid(8);
-                    cost += self.turn[diff.min(8 - diff) as usize] * self.net_turn[net as usize];
+                    cost += self.turn[diff.min(8 - diff) as usize];
                 } else if pd == SRC && self.intree[n] == self.tgen {
                     // A branch must not leave the net's own track at a sharp angle either.
                     let sharp = (1u8 << ((d + 1) % 8)) | (1u8 << ((d + 7) % 8));
@@ -1747,11 +1653,11 @@ impl Router {
                     self.heap.push(Reverse(((ng + h(jx, jy)).to_bits(), nn as u32)));
                 }
             }
-            if self.vblock[c] == self.vgen || !self.net_vias[net as usize] {
+            if self.vblock[c] == self.vgen {
                 continue;
             }
             for l2 in 0..self.nl {
-                if l2 == l || self.net_layers[net as usize] & (1 << l2) == 0 && self.roles[l2] != LayerRole::Plane {
+                if l2 == l {
                     continue;
                 }
                 let nn = l2 * plane + c;
@@ -2681,8 +2587,7 @@ impl Router {
                 }
                 let (l, first) = self.pos(fan.stub[0]);
                 if first.dist(term.center) > 1e-6 {
-                    let width = if term.neck > 0.0 { term.neck } else { w };
-                    tracks.push(Track { a: term.center, b: first, width, layer: l, net: ns.net, locked: false });
+                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
                 }
                 if upto > 0 {
                     tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: w, layer: l, net: ns.net, locked: false });
@@ -2704,8 +2609,7 @@ impl Router {
                         let (l, p) = self.pos(node);
                         let c = term.center;
                         if p.dist(c) > 1e-6 {
-                            let width = if term.neck > 0.0 { term.neck } else { w };
-                            tracks.push(Track { a: c, b: p, width, layer: l, net: ns.net, locked: false });
+                            tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net, locked: false });
                         }
                     }
                 };
@@ -2819,81 +2723,38 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
 /// Route the board in both stages and put the result on it.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
     let mut params = params.clone();
-    let notes = clear_for(board, &mut params);
+    clear_for(board, &mut params);
     let params = &params;
     let mut r = Router::new(board, params);
-    r.warnings.extend(notes);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
         r.optimize(cb);
     }
     let (tracks, vias) = r.emit();
-    let kept = lay(board, tracks, vias);
+    let kept = lay(board, params, tracks, vias);
     r.centred = centred(board, params, kept);
-    if !params.keep {
-        let notes = crate::stitch::renew(board);
-        r.warnings.extend(notes);
-    }
     r
 }
 
 /// Before routing: a routing that starts afresh takes up all copper but the locked, which stands
 /// as copper of its net, and leaves out the nets their locked copper joins completely. Routing
 /// only what is open (`keep`) takes up nothing here.
-pub fn clear_for(board: &mut Board, params: &mut RouteParams) -> Vec<String> {
-    let mut notes = Vec::new();
+pub fn clear_for(board: &mut Board, params: &mut RouteParams) {
     if params.keep {
-        return notes;
+        return;
+    }
+    if board.tracks.iter().any(|t| t.locked) || board.vias.iter().any(|v| v.locked) {
+        params.skip_nets.extend(board.locked_nets());
     }
     board.drop_copper();
-    // The ground beside the lines is laid again after the routing (`stitch::renew`).
-    crate::stitch::take_up(board);
-    // A line kept from before stays when it is laid well. One that no longer joins its pads (a
-    // part of it was moved), or that turns sharply, wanders, leaves its layers or takes a via, is
-    // taken up and laid again below. Locked copper stays whatever it is.
-    let joined = board.kept_nets();
-    let line = board.line_nets();
-    let reports = crate::classes::lines(board);
-    let mut redo: Vec<usize> = Vec::new();
-    for n in (1..board.nets.len()).filter(|&n| line[n] && board.tracks.iter().any(|t| t.net == n && !t.locked)) {
-        let why = if !joined.contains(&n) {
-            Some("no longer joins its pads (a part of it moved)".to_string())
-        } else {
-            reports.iter().find(|r| r.net == n).and_then(|r| r.fault())
-        };
-        if let Some(why) = why {
-            notes.push(format!("line {} {why}: laid again", board.net_name(n)));
-            redo.push(n);
-        }
-    }
-    board.tracks.retain(|t| t.locked || !redo.contains(&t.net));
-    board.vias.retain(|v| v.locked || !redo.contains(&v.net));
-    // Radio lines first, on a board that has nothing else on it yet: each takes the straightest
-    // way there is, and everything else goes round them afterwards.
-    let joined = board.kept_nets();
-    let first: Vec<usize> = (1..board.nets.len()).filter(|&n| line[n] && !joined.contains(&n) && !params.skip_nets.contains(&n)).collect();
-    if !first.is_empty() {
-        let mut p1 = params.clone();
-        p1.skip_nets = (0..board.nets.len()).filter(|n| !first.contains(n)).collect();
-        p1.optimize_passes = p1.optimize_passes.max(FIRST_PASSES);
-        let mut r = Router::new(board, &p1);
-        r.negotiate(&mut |_, _| true);
-        r.optimize(&mut |_, _| true);
-        let (tracks, vias) = r.emit();
-        lay(board, tracks, vias);
-        let open = r.failed().len();
-        let names: Vec<&str> = first.iter().map(|&n| board.net_name(n)).collect();
-        notes.push(format!("radio lines first: {}{}", names.join(" "), if open > 0 { format!(", {open} left open") } else { String::new() }));
-        notes.extend(r.warnings.iter().cloned());
-    }
-    let joined = board.kept_nets();
-    params.skip_nets.extend(joined);
-    notes
 }
 
-/// After routing: the router's copper joins what stayed (all of the board's copper after
-/// `clear_for`), which comes first. Returns how many tracks stayed, for `centred`.
-pub fn lay(board: &mut Board, tracks: Vec<Track>, vias: Vec<Via>) -> usize {
+/// After routing: the router's copper joins what stayed, which comes first. Returns how many
+/// tracks stayed, for `centred`.
+pub fn lay(board: &mut Board, params: &RouteParams, tracks: Vec<Track>, vias: Vec<Via>) -> usize {
+    if !params.keep {
+        board.drop_copper();
+    }
     let kept = board.tracks.len();
     board.tracks.extend(tracks);
     board.vias.extend(vias);

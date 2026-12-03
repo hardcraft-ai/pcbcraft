@@ -79,7 +79,7 @@ fn local_branches() {
     let jobs = explore::variants(4, &RouteParams::default(), None, 1);
     let stop = AtomicBool::new(false);
     let mut heard = 0;
-    let results = explore::run_local(std::slice::from_ref(&src), None, &jobs, 4, &stop, &mut |_, _| heard += 1);
+    let results = explore::run_local(&[src.clone()], None, &jobs, 4, &stop, &mut |_, _| heard += 1);
     assert_eq!(heard, 4);
     for (job, r) in jobs.iter().zip(&results) {
         let alone = explore::run(&src, None, job, &stop).unwrap();
@@ -109,7 +109,7 @@ fn shared_queue() {
     let src = board();
     let jobs = explore::variants(4, &RouteParams::default(), None, 1);
     let owner = Queue::open(&remote).unwrap();
-    owner.publish("test", std::slice::from_ref(&src), None, &jobs).unwrap();
+    owner.publish("test", &[src.clone()], None, &jobs).unwrap();
 
     let options = || WorkOptions { threads: 2, poll: 1, idle: None, only: None, once: true, help: false, stale: 900 };
     let stop = AtomicBool::new(false);
@@ -135,7 +135,7 @@ fn shared_queue() {
     }
 
     // A machine that claims and never delivers does not hold the run up: the owner helps.
-    owner.publish("slow", std::slice::from_ref(&src), None, &jobs[..2]).unwrap();
+    owner.publish("slow", &[src.clone()], None, &jobs[..2]).unwrap();
     let mut gone = Queue::open(&remote).unwrap();
     gone.id = "gone".to_string();
     gone.sync().unwrap();

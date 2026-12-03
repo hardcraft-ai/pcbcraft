@@ -11,7 +11,6 @@ import { classColours, rimOf, shown } from './classes.js';
 
 const T = 1.6; // board thickness, mm
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
-const LINE_GLOW = 0x5ee7ff; // a radio line or the like: kept by its class, laid by hand or by an AI
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
   // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
@@ -475,10 +474,6 @@ export class BoardView {
     this.rimMat = new THREE.MeshBasicMaterial({ toneMapped: false });
     this.rimMesh = [];
     this.rimCap = [];
-    // Nets whose class keeps their copper (radio lines): a halo of their own, always shown.
-    this.lineNets = new Set(data.line_nets || []);
-    this.lineMesh = [];
-    this.lineCap = [];
     this.gapMesh = [];
     this.gapCap = [];
     this.viaRim = null;
@@ -962,10 +957,6 @@ export class BoardView {
     const lift = (t) => ((this.cls.index[t[6]] % 7) - 3) * 0.0012;
     this.band(this.rimMesh, this.rimCap, l, mine, (t) => t[4] + 2 * rim(t), (t) => this.cls.net[t[6]], (t) => y + lift(t), thick * 0.5);
     this.band(this.gapMesh, this.gapCap, l, lined ? mine : [], (t) => t[4] + rim(t), () => 0x0b0e14, () => y, thick * 0.75);
-    // Radio lines: a wider halo under the class's rim, whether classes are shown or not, so that
-    // what routing keeps is seen at a glance.
-    const lines = show && this.lineNets.size ? list.filter((t) => this.lineNets.has(t[6])) : [];
-    this.band(this.lineMesh, this.lineCap, l, lines, (t) => t[4] + 2 * rim(t) + 0.16, () => LINE_GLOW, () => y - 0.001, thick * 0.4);
   }
 
   // One band per track of a list, in its own width, colour and height.

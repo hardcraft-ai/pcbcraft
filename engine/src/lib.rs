@@ -9,7 +9,6 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 pub mod alike;
-pub mod bind;
 pub mod board;
 pub mod calc;
 pub mod centre;
@@ -45,7 +44,6 @@ pub mod route;
 pub mod scene;
 pub mod share;
 pub mod silk;
-pub mod stitch;
 pub mod sexpr;
 pub mod svg;
 pub mod svgin;

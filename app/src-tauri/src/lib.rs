@@ -129,8 +129,15 @@ fn load(path: PathBuf) -> Result<Session, String> {
 /// A session from a board given as text: the file at `path` is not read, only the project
 /// settings next to it.
 fn from_text(path: PathBuf, text: &str) -> Result<Session, String> {
-    let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
-    let (board, doc) = kicad::from_texts(text, read("kicad_pro").as_deref(), read("kicad_dru").as_deref())?;
+    let (mut board, doc) = kicad::parse(text)?;
+    if let Some(j) = std::fs::read_to_string(path.with_extension("kicad_pro")).ok().and_then(|t| Json::parse(&t).ok()) {
+        kicad::rules_from_project(&j, &mut board);
+    }
+    if let Ok(t) = std::fs::read_to_string(path.with_extension("kicad_dru")) {
+        board.apart = pcbcraft::classes::read_aparts(&t);
+        board.among = pcbcraft::classes::read_amongs(&t);
+        board.part_apart = pcbcraft::classes::read_part_aparts(&t);
+    }
     Ok(Session { path, board, doc, outline: None, router: None, dirty: true, history: History::default(), seen: None, streak: None })
 }
 
@@ -1033,7 +1040,6 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
         let mut p = place_params(&board, &j);
         habits::apply_place(&mut p, &habits::options(&path_of(session)?, "place"))?;
-        p.binds = pcbcraft::bind::for_file(&board, &path_of(session)?, &p.weak_nets);
         board.drop_copper();
         let had_outline = !board.edges.is_empty();
         let rep = place::place(&mut board, &p, &mut |b, st| {
@@ -1098,18 +1104,15 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         habits::apply_route(&mut p, &mut board, &habits::options(&path_of(session)?, "route"))?;
         // The rest: only the nets with something open are routed, around everything that stays.
         let rest = j.get("rest").and_then(|v| v.as_bool()).unwrap_or(false) && !board.tracks.is_empty();
-        let mut notes = Vec::new();
         if rest {
             let open: Vec<usize> = drc::check(&board).unconnected.iter().map(|u| u.0).collect();
             let whole: Vec<usize> = open.iter().cloned().filter(|&n| board.plane_layers(n) == 0).collect();
             board.tracks.retain(|t| t.locked || !whole.contains(&t.net));
             board.vias.retain(|v| v.locked || !whole.contains(&v.net));
-            // The ground beside the radio lines yields, and comes back after.
-            pcbcraft::stitch::take_up(&mut board);
             p.keep = true;
             p.only_nets = open;
         } else {
-            notes = pcbcraft::route::clear_for(&mut board, &mut p);
+            pcbcraft::route::clear_for(&mut board, &mut p);
         }
         // What stays: the rest of the board, or the locked copper.
         let kept = (board.tracks.clone(), board.vias.clone());
@@ -1133,7 +1136,6 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
             !stop.load(Ordering::SeqCst)
         };
         let mut r = Router::new(&board, &p);
-        r.warnings.extend(notes);
         if live {
             r.set_tap(Some(tap));
         }
@@ -1143,11 +1145,8 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         }
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        let kept = pcbcraft::route::lay(&mut board, tracks, vias);
+        let kept = pcbcraft::route::lay(&mut board, &p, tracks, vias);
         r.centred = pcbcraft::route::centred(&mut board, &p, kept);
-        // Ground beside the radio lines, last, where there is room.
-        let notes = pcbcraft::stitch::renew(&mut board);
-        r.warnings.extend(notes);
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
@@ -1155,10 +1154,6 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
-        if !rest {
-            // The lines' ground pour and reference copper, as the lines now lie.
-            pcbcraft::stitch::sync_zones(&mut s.board, &mut s.doc)?;
-        }
         // Stage two carries on from a routing of the whole board only.
         s.router = if rest { None } else { Some(r) };
         commit(
@@ -1196,15 +1191,12 @@ fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(),
         });
         r.set_tap(None);
         let (tracks, vias) = r.emit();
-        // The routing held in memory started afresh: the locked copper stays beside it, and the
-        // ground beside the radio lines is laid again around the new tracks.
+        // The routing held in memory started afresh: the locked copper stays beside it.
         board.drop_copper();
-        pcbcraft::stitch::take_up(&mut board);
         let kept = board.tracks.len();
         board.tracks.extend(tracks);
         board.vias.extend(vias);
         r.centred = pcbcraft::route::centred(&mut board, &p, kept);
-        let _ = pcbcraft::stitch::renew(&mut board);
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
@@ -1225,6 +1217,12 @@ fn edit_part(index: usize, x: f64, y: f64, rot: f64, locked: bool, state: State<
         return Err("a run is in progress".into());
     }
     with(&state, |s| {
+        if let Some(net) = s.board.held().get(index).copied().flatten() {
+            let part = &s.board.parts[index];
+            if !locked || part.pos.x != x || part.pos.y != y || part.rot != rot {
+                return Err(format!("{} is held by the locked copper of {}: unlock that first", part.refdes, s.board.net_name(net)));
+            }
+        }
         let part = s.board.parts.get_mut(index).ok_or("no such part")?;
         let moved = part.pos.x != x || part.pos.y != y || part.rot != rot;
         part.pos = pcbcraft::geom::Pt::new(x, y);
@@ -1322,9 +1320,6 @@ fn rip_net(net: usize, x: f64, y: f64, state: State<App>) -> Result<String, Stri
         let name = s.board.net_name(net).to_string();
         let (tracks, vias) = pcbcraft::rework::rip_at(&mut s.board, net, pcbcraft::geom::Pt::new(x, y));
         if tracks + vias == 0 {
-            if s.board.tracks.iter().any(|t| t.net == net && t.locked) {
-                return Err(format!("{name} is locked there (in KiCad): free it there first"));
-            }
             return Err(format!("{name} has no copper there"));
         }
         s.router = None;

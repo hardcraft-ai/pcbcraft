@@ -167,14 +167,6 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft start-over BOARD                 back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
                                            history keeps every one
-  pcbcraft stitch BOARD --net NAME... [--pitch MM] [--gap MM] [--gnd NET] [--pour MM | --no-pour]
-                 [--under LAYER [--margin MM]] [-o OUT]
-                                           ground beside a radio line laid by hand: vias to ground along
-                                           both sides every --pitch mm (1), --gap mm from its edge (its
-                                           clearance), each checked against the copper around it and
-                                           locked; a ground pour --pour mm beyond them on its layer (1);
-                                           and the reference layer its class keeps (ground in classes,
-                                           or --under) made whole copper under it
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -182,9 +174,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            left alone by the placer, so that what must stay (connectors
                                            at their edge, mounting holes) stays while the rest is tried
                                            in other ways. Tracks are kept. --net locks the tracks and
-                                           vias of the nets named, as KiCad does: routing, placing and
-                                           the other steps that take copper up leave them. A radio
-                                           line needs no lock: its class keeps it (see classes)
+                                           vias of the nets named (RF_*): routing, placing and the other
+                                           steps that take copper up never touch them; a net its locked
+                                           copper joins completely is not routed again
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
@@ -197,9 +189,6 @@ pcbcraft: automatic placement and routing for KiCad boards
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
       --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
-      --bind X             how hard a part that belongs to a chip pin (decoupling capacitor, crystal,
-                           pull-up) is pulled to it, default 3 (0 = not at all); such parts are then
-                           seated beside their pins. The schematic beside the board says which pin
       --shy X              what a millimetre missing between two parts that wish to stand apart
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
@@ -225,9 +214,6 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
                            sides to the middle between them
-      --no-neck            a pad narrower than its class's track gets the wide track onto it, as
-                           before; by default the track keeps its width up to the pad and a stub
-                           as wide as the pad goes in
       --blind              vias may be blind or buried: each joins only the layers between the two
                            it connects, and the escape of a ball under a dense part goes only as
                            deep as its ring needs (a board in several pressings, at a price)
@@ -531,7 +517,6 @@ fn main() -> ExitCode {
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
-        "stitch" => stitch_cmd(&argv[1..]),
         "start-over" => start_over_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
@@ -624,9 +609,6 @@ fn print_check(b: &Board, rep: &drc::Report) {
     if rep.unconnected.len() > 15 {
         println!("  … {} more", rep.unconnected.len() - 15);
     }
-    for l in pcbcraft::classes::lines(b) {
-        println!("  {:<10} {}", if l.ok() { "line" } else { "line !" }, l.describe(b));
-    }
 }
 
 /// The maker named on the command line: JLCPCB unless told otherwise, none with `--maker none`.
@@ -650,73 +632,10 @@ fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let (b, _) = kicad::load(&a.board()?)?;
     let rep = drc::check(&b);
-    let binds = pcbcraft::bind::for_file(&b, &a.board()?, &b.zone_nets());
     if a.has("json") {
-        let mut j = rep.to_json(&b);
-        let d = pcbcraft::bind::distances(&b, &binds);
-        if !d.is_empty() {
-            let far = d.iter().map(|e| e.1).fold(0.0, f64::max);
-            let mean = d.iter().map(|e| e.1).sum::<f64>() / d.len() as f64;
-            let r = |v: f64| (v * 100.0).round() / 100.0;
-            j.set(
-                "bound",
-                Json::obj(vec![
-                    ("parts", d.len().into()),
-                    ("mean_mm", r(mean).into()),
-                    ("max_mm", r(far).into()),
-                    ("beyond", d.iter().filter(|e| e.1 > pcbcraft::bind::FAR).count().into()),
-                    (
-                        "each",
-                        Json::Arr(
-                            d.iter()
-                                .map(|&(i, v)| {
-                                    let to: Vec<String> = binds.iter().filter(|x| x.part == i).map(|x| format!("{}.{}", b.parts[x.owner].refdes, b.parts[x.owner].pads[x.pin].name)).collect();
-                                    Json::Arr(vec![b.parts[i].refdes.as_str().into(), r(v).into(), to.join(" ").into()])
-                                })
-                                .collect(),
-                        ),
-                    ),
-                ]),
-            );
-        }
-        let lines = pcbcraft::classes::lines(&b);
-        if !lines.is_empty() {
-            let r = |v: f64| (v * 1000.0).round() / 1000.0;
-            j.set(
-                "lines",
-                Json::Arr(
-                    lines
-                        .iter()
-                        .map(|l| {
-                            Json::obj(vec![
-                                ("net", b.net_name(l.net).into()),
-                                ("class", l.class.as_str().into()),
-                                ("z0", l.z0.map_or(Json::Null, Json::from)),
-                                ("width", r(l.width).into()),
-                                ("narrowest", if l.length > 0.0 { r(l.narrowest).into() } else { Json::Null }),
-                                ("layers", Json::Arr(l.layers.iter().map(|s| s.as_str().into()).collect())),
-                                ("length", r(l.length).into()),
-                                ("vias", l.vias.into()),
-                                ("beside", l.beside.into()),
-                                ("bends", l.bends.into()),
-                                ("sharpest", r(l.sharpest).into()),
-                                ("detour", r(l.detour).into()),
-                                ("extra_mm", r(l.extra).into()),
-                                ("off_layer", l.off_layer.into()),
-                                ("ground", l.ground.as_ref().map_or(Json::Null, |(layer, under, bare)| Json::obj(vec![("layer", layer.as_str().into()), ("under", (*under).into()), ("bare_mm", r(*bare).into())]))),
-                                ("ok", l.ok().into()),
-                            ])
-                        })
-                        .collect(),
-                ),
-            );
-        }
-        println!("{}", j.pretty());
+        println!("{}", rep.to_json(&b).pretty());
     } else {
         print_check(&b, &rep);
-        if let Some(line) = pcbcraft::bind::summary(&b, &binds) {
-            println!("bound      {line}");
-        }
         print_marks(&b, &a.board()?);
         print_maker(&b, &a)?;
     }
@@ -844,7 +763,6 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     p.centre = !a.has("no-centre");
     p.blind = a.has("blind");
-    p.neck = !a.has("no-neck");
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -906,11 +824,11 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind", "no-neck"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
     if a.has("rest") {
         return route_rest(&a);
     }
-    let (mut b, mut doc) = kicad::load(&a.board()?)?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
@@ -961,8 +879,6 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     );
     print_memory(Some(&r));
     print_failed(&b, &r);
-    // The lines' ground pour and reference copper, as the lines now lie.
-    pcbcraft::stitch::sync_zones(&mut b, &mut doc)?;
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -1013,7 +929,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "no-neck", "rest"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
     let path = a.board()?;
     if !a.has("o") {
         workspace::guard(&path)?;
@@ -1022,32 +938,20 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let project_src = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
     // Wishes for classes to keep apart go along with the project settings: a branch on another
     // machine has no rules file to read them from.
-    let dru = std::fs::read_to_string(path.with_extension("kicad_dru")).ok();
-    let branch_src = match dru.as_deref().map(|t| (pcbcraft::classes::read_aparts(t), pcbcraft::classes::read_part_aparts(t), pcbcraft::classes::read_amongs(t), pcbcraft::classes::read_limits(t))) {
-        Some((w, pw, own, lim)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() || !lim.is_empty() => {
+    let branch_src = match std::fs::read_to_string(path.with_extension("kicad_dru")).map(|t| (pcbcraft::classes::read_aparts(&t), pcbcraft::classes::read_part_aparts(&t), pcbcraft::classes::read_amongs(&t))) {
+        Ok((w, pw, own)) if !w.is_empty() || !pw.is_empty() || !own.is_empty() => {
             let mut j = project_src.as_deref().and_then(|t| Json::parse(t).ok()).unwrap_or_else(|| Json::obj(vec![]));
             let list = |w: &[(String, String, f64)]| Json::Arr(w.iter().map(|(a, b, by)| Json::Arr(vec![a.as_str().into(), b.as_str().into(), (*by).into()])).collect());
             j.set("pcbcraft_apart", list(&w));
             j.set("pcbcraft_part_apart", list(&pw));
             j.set("pcbcraft_among", Json::Arr(own.iter().map(|(c, v)| Json::Arr(vec![c.as_str().into(), (*v).into()])).collect()));
-            // Radio lines' limits: the rules as written, read again on the other side.
-            if !lim.is_empty() {
-                j.set("pcbcraft_rules", dru.as_deref().unwrap_or("").into());
-            }
             Some(j.write())
         }
         _ => project_src.clone(),
     };
     let (b, _) = kicad::load(&path)?;
     let mut rp = route_params(&b, &a)?;
-    let pp = match a.has("place") {
-        true => {
-            let mut pp = place_params(&b, &a)?;
-            pp.binds = pcbcraft::bind::for_file(&b, &path, &pp.weak_nets);
-            Some(pp)
-        }
-        false => None,
-    };
+    let pp = if a.has("place") { Some(place_params(&b, &a)?) } else { None };
     if a.has("rest") {
         if pp.is_some() {
             return Err("--rest keeps the copper there is; --place would move the parts from under it".into());
@@ -1269,7 +1173,7 @@ fn clock(seconds: f64) -> String {
 }
 
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind", "no-neck"])?;
+    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let p = route_params(&b, &a)?;
@@ -1369,7 +1273,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-neck", "no-route"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
@@ -1608,9 +1512,6 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     p.rotate = !a.has("no-rotate");
     p.fit = a.has("fit");
     p.weak_nets = b.zone_nets();
-    if let Some(v) = a.num("bind")? {
-        p.bind_weight = v.max(0.0);
-    }
     Ok(p)
 }
 
@@ -1643,7 +1544,6 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let mut p = place_params(&b, &a)?;
     pcbcraft::habits::apply_place(&mut p, &habit_options(&a, "place"))?;
     let board_path = a.board()?;
-    p.binds = pcbcraft::bind::for_file(&b, &source, &p.weak_nets);
     let out = a.out(&board_path)?;
     b.drop_copper();
     let had_outline = !b.edges.is_empty();
@@ -1677,9 +1577,6 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     );
     if rep.small > 0 {
         println!("tidiness   {} of {} small parts stand in line with a neighbour", rep.in_line, rep.small);
-    }
-    if let Some(line) = pcbcraft::bind::summary(&b, &p.binds) {
-        println!("bound      {line}; {} seated beside their pins", rep.seated);
     }
     if rep.wished > 0 {
         println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
@@ -1726,7 +1623,6 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("aspect", p.aspect.into()),
         ("group", p.group_weight.into()),
         ("align", p.align_weight.into()),
-        ("bind", p.bind_weight.into()),
         ("shy", p.shy.into()),
         ("rotate", p.rotate.into()),
     ])
@@ -1926,8 +1822,13 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         return Err("say which parts: references (J1, J*) or --class NAME; or which copper: --net NAME".into());
     }
     let mut changed: Vec<String> = Vec::new();
-    for q in b.parts.iter_mut() {
+    let held = b.held();
+    for (i, q) in b.parts.iter_mut().enumerate() {
         let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c));
+        if let (true, false, Some(n)) = (named, lock, held[i]) {
+            println!("held       {} by the locked copper of {}: unlock --net first", q.refdes, b.nets[n]);
+            continue;
+        }
         if named && q.locked != lock {
             q.locked = lock;
             changed.push(q.refdes.clone());
@@ -1949,6 +1850,11 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         names.sort_unstable();
         changed.push(format!("copper of {} ({pieces} pieces)", names.join(" ")));
     }
+    // The parts the copper ends on are held by it.
+    let before: Vec<bool> = b.parts.iter().map(|p| p.locked).collect();
+    if b.hold_parts() > 0 {
+        changed.extend(b.parts.iter().zip(before).filter(|(p, was)| p.locked && !was).map(|(p, _)| p.refdes.clone()));
+    }
     let word = if lock { "locked" } else { "unlocked" };
     if changed.is_empty() {
         println!("{word}     nothing: no part named so stands otherwise");
@@ -1965,67 +1871,6 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
-    }
-    Ok(true)
-}
-
-/// Back to the board as it was taken in, with no restore points listed.
-fn start_over_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &[])?;
-    let path = a.board()?;
-    pcbcraft::project::Project::of(&path).start_over()?;
-    println!("start over {}: the board, project and rules as they were taken in, no restore points (the git history keeps them)", path.display());
-    Ok(true)
-}
-
-/// Ground beside the lines of the nets named: vias along both sides, a pour around them, and
-/// the reference layer their class keeps made whole under them.
-fn stitch_cmd(argv: &[String]) -> Result<bool, String> {
-    use pcbcraft::stitch::{self, StitchParams};
-    let a = Args::parse(argv, &["no-pour"])?;
-    let path = a.board()?;
-    let out = a.out(&path)?;
-    let (mut b, mut doc) = kicad::load(&path)?;
-    let pats = a.all("net");
-    let nets: Vec<usize> = (1..b.nets.len()).filter(|&n| pats.iter().any(|p| kicad::glob(p, &b.nets[n]))).collect();
-    if nets.is_empty() {
-        return Err("say which lines: --net NAME (RF_* and the like), nets with tracks".into());
-    }
-    let name_of = |n: &str| b.nets.iter().position(|x| x == n).ok_or_else(|| format!("no net '{n}'"));
-    // The ground: as named, else the net of the zone on the reference layer, else GND.
-    let limit = nets.iter().find_map(|&n| b.limits.iter().find(|l| l.class == b.class_of(n).name).and_then(|l| l.ground.clone()));
-    let under = match a.get("under") {
-        Some(l) => Some((b.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer '{l}'"))?, a.num("margin")?.unwrap_or(0.5))),
-        None => limit.as_ref().and_then(|(l, m)| b.layers.iter().position(|x| x == l).map(|i| (i, *m))),
-    };
-    let ground = match a.get("gnd") {
-        Some(n) => name_of(n)?,
-        None => under.and_then(|(l, _)| b.zones.iter().find(|z| z.layers & (1 << l) != 0).map(|z| z.net)).filter(|&n| n != 0).map_or_else(|| name_of("GND"), Ok)?,
-    };
-    let p = StitchParams { pitch: a.num("pitch")?.unwrap_or(1.0), gap: a.num("gap")?.unwrap_or(0.0), ground, pour: if a.has("no-pour") { 0.0 } else { a.num("pour")?.unwrap_or(1.0) }, under };
-    if p.pitch <= 0.0 {
-        return Err("--pitch must be above 0".into());
-    }
-    if !a.has("o") {
-        workspace::guard(&path)?;
-    }
-    let rep = stitch::stitch(&mut b, &mut doc, &nets, &p)?;
-    std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
-    let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
-    println!(
-        "stitch     {}: {} vias to {} every {} mm (locked), {} places left out, {} zones{}",
-        names.join(" "),
-        rep.vias,
-        b.net_name(ground),
-        p.pitch,
-        rep.left_out,
-        rep.zones,
-        p.under.map_or(String::new(), |(l, m)| format!("; {} kept whole {m} mm beyond the line", b.layers[l]))
-    );
-    println!("wrote {} (KiCad fills the zones, or pcbcraft fab does)", out.display());
-    if !a.has("o") {
-        let (nb, _) = kicad::load(&out)?;
-        save_point(&out, "stitch", &names.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
     }
     Ok(true)
 }
@@ -3203,20 +3048,7 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         let asked = Json::parse(&text).map_err(|e| format!("{file}: {e}"))?;
         let part_specs = classes::parse_part_specs(&asked)?;
         // A file may hold only component classes.
-        let mut specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
-        // A line asked for by its impedance gets the width the build-up gives it on its layer.
-        for s in specs.iter_mut().filter(|s| s.z0.is_some() && s.track_width.is_none()) {
-            let z = s.z0.unwrap_or_default();
-            let (st, from) = stack_for(&b, &doc, &a)?;
-            let name = s.layers.first().cloned().unwrap_or_else(|| b.layers[0].clone());
-            let layer = b.layers.iter().position(|l| *l == name).ok_or_else(|| format!("class {}: no copper layer '{name}'", s.name))?;
-            let seat = pcbcraft::calc::seat(&st, layer, b.plane_layer_mask()).ok_or_else(|| format!("class {}: {name} has no reference layer in the build-up", s.name))?;
-            let w = pcbcraft::calc::width_for(|w| seat.z0(w), z, 0.02, 10.0).ok_or_else(|| format!("class {}: no width gives {z} Ω on {name}", s.name))?;
-            let w = (w * 1000.0).round() / 1000.0;
-            let over: Vec<&str> = seat.refs.iter().map(|&r| b.layers[r].as_str()).collect();
-            println!("  z0         {}: {z} Ω on {name} over {} is {w} mm wide (build-up {from}){}", s.name, over.join(" and "), if seat.assumed { "; no plane drawn, neighbouring layers taken" } else { "" });
-            s.track_width = Some(w);
-        }
+        let specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
         let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
         for w in classes::check(&b, &specs, limits) {
             println!("  warning    {w}");

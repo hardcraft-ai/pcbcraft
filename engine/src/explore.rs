@@ -134,8 +134,6 @@ pub fn place_to_json(p: &PlaceParams) -> Json {
         ("orient", p.orient_weight.into()),
         ("align", p.align_weight.into()),
         ("shy", p.shy.into()),
-        ("bind", p.bind_weight.into()),
-        ("binds", Json::Arr(p.binds.iter().map(|b| Json::Arr(vec![b.part.into(), b.pad.into(), b.owner.into(), b.pin.into()])).collect())),
     ])
 }
 
@@ -162,17 +160,6 @@ pub fn place_from_json(j: &Json) -> PlaceParams {
     take!(orient_weight, "orient");
     take!(align_weight, "align");
     take!(shy, "shy");
-    take!(bind_weight, "bind");
-    if let Some(list) = j.get("binds") {
-        p.binds = list
-            .as_arr()
-            .iter()
-            .filter_map(|b| {
-                let v: Vec<usize> = b.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as usize).collect();
-                (v.len() == 4).then(|| crate::bind::Bind { part: v[0], pad: v[1], owner: v[2], pin: v[3] })
-            })
-            .collect();
-    }
     if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
         p.rotate = v;
     }
@@ -356,9 +343,6 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
     }
     let go = &mut |_: &route::Router, _: &route::IterStat| !stop.load(Ordering::Relaxed);
     let router = if rest { crate::rework::complete(&mut board, &job.route, go).1 } else { Some(route::route(&mut board, &job.route, go)) };
-    if !rest {
-        crate::stitch::sync_zones(&mut board, &mut doc)?;
-    }
     let mut m = figures(&board);
     m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
     m.set("escapes", router.map_or(0, |r| r.fans_used).into());
