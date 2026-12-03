@@ -87,6 +87,11 @@ board.kicad_pcb --json` lists each open link with its net, both ends and the pad
 `pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. A pad walled in by other nets' copper
 cannot be reached without moving that copper: report it rather than take other nets up.
 
+To show what a run changed, keep a copy of the board before it and compare:
+`pcbcraft diff before.kicad_pcb after.kicad_pcb` lists moved parts and, for each net whose copper differs, the pieces
+kept, new and gone, and how many nets kept their copper as it was (`--json` with every piece and its place, exit code
+1 when they differ). `--svg diff.svg` draws it for a person: new copper green, gone copper red, moved parts as arrows.
+
 ## Net classes
 
 Which nets are pairs, radio lines or supplies, and how wide each must be, is decided before routing; which parts
