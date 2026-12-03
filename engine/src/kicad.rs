@@ -259,47 +259,10 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 board.parts.push(part);
                 part_nodes.push(i);
             }
-            "segment" => {
-                if let (Some(a), Some(b), Some(l)) = (xy(node, "start"), xy(node, "end"), layer_name(node).and_then(layer_of)) {
-                    board.tracks.push(Track { a, b, width: num(node, "width", 0.2), layer: l, net: num(node, "net", 0.0) as usize, locked: node.flag("locked") });
-                }
-            }
-            "arc" => {
-                // Track arc: kept as short straight pieces.
-                if let (Some(s), Some(m), Some(e), Some(l)) =
-                    (xy(node, "start"), xy(node, "mid"), xy(node, "end"), layer_name(node).and_then(layer_of))
-                {
-                    let pts = arc_points(s, m, e);
-                    for w in pts.windows(2) {
-                        board.tracks.push(Track {
-                            a: w[0],
-                            b: w[1],
-                            width: num(node, "width", 0.2),
-                            layer: l,
-                            net: num(node, "net", 0.0) as usize,
-                            locked: node.flag("locked"),
-                        });
-                    }
-                }
-            }
-            "via" => {
-                if let Some(pos) = xy(node, "at") {
-                    // A blind, buried or micro via names the two layers it joins.
-                    let ends = node.child("layers").and_then(|ls| Some((layer_of(ls.text(1)?)?, layer_of(ls.text(2)?)?)));
-                    let span = ends.filter(|_| node.flag("blind") || node.flag("micro")).map(|(a, b)| (a.min(b), a.max(b)));
-                    let mut via = Via {
-                        pos,
-                        dia: num(node, "size", 0.6),
-                        drill: num(node, "drill", 0.3),
-                        net: num(node, "net", 0.0) as usize,
-                        span,
-                        locked: node.flag("locked"),
-                    };
-                    if via.through(board.layers.len()) {
-                        via.span = None;
-                    }
-                    board.vias.push(via);
-                }
+            "segment" | "arc" | "via" => {
+                let (tracks, via) = copper_of_node(node, &board.layers);
+                board.tracks.extend(tracks);
+                board.vias.extend(via);
             }
             "zone" => {
                 let net = num(node, "net", 0.0) as usize;
@@ -503,6 +466,59 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
         }
         _ => {}
     }
+}
+
+/// The copper one segment, arc or via of the file stands for in the model. An arc is kept as
+/// short straight pieces.
+fn copper_of_node(node: &Sx, layers: &[String]) -> (Vec<Track>, Option<Via>) {
+    let layer_of = |name: &str| layers.iter().position(|l| l == name);
+    let net = num(node, "net", 0.0) as usize;
+    let locked = node.flag("locked");
+    let width = num(node, "width", 0.2);
+    match node.head() {
+        "segment" => match (xy(node, "start"), xy(node, "end"), layer_name(node).and_then(layer_of)) {
+            (Some(a), Some(b), Some(layer)) => (vec![Track { a, b, width, layer, net, locked }], None),
+            _ => (Vec::new(), None),
+        },
+        "arc" => match (xy(node, "start"), xy(node, "mid"), xy(node, "end"), layer_name(node).and_then(layer_of)) {
+            (Some(s), Some(m), Some(e), Some(layer)) => {
+                let pts = arc_points(s, m, e);
+                (pts.windows(2).map(|w| Track { a: w[0], b: w[1], width, layer, net, locked }).collect(), None)
+            }
+            _ => (Vec::new(), None),
+        },
+        "via" => {
+            let Some(pos) = xy(node, "at") else { return (Vec::new(), None) };
+            // A blind, buried or micro via names the two layers it joins.
+            let ends = node.child("layers").and_then(|ls| Some((layer_of(ls.text(1)?)?, layer_of(ls.text(2)?)?)));
+            let span = ends.filter(|_| node.flag("blind") || node.flag("micro")).map(|(a, b)| (a.min(b), a.max(b)));
+            let mut via = Via { pos, dia: num(node, "size", 0.6), drill: num(node, "drill", 0.3), net, span, locked };
+            if via.through(layers.len()) {
+                via.span = None;
+            }
+            (Vec::new(), Some(via))
+        }
+        _ => (Vec::new(), None),
+    }
+}
+
+/// A piece of copper as something to find again: tracks either way round, to a ten-thousandth.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Piece {
+    Track(i64, i64, i64, i64, i64, usize, usize, bool),
+    Via(i64, i64, i64, i64, usize, Option<(usize, usize)>, bool),
+}
+
+fn piece_of_track(t: &Track) -> Piece {
+    let k = |v: f64| (v * 1e4).round() as i64;
+    let (p, q) = ((k(t.a.x), k(t.a.y)), (k(t.b.x), k(t.b.y)));
+    let (p, q) = if p <= q { (p, q) } else { (q, p) };
+    Piece::Track(p.0, p.1, q.0, q.1, k(t.width), t.layer, t.net, t.locked)
+}
+
+fn piece_of_via(v: &Via) -> Piece {
+    let k = |v: f64| (v * 1e4).round() as i64;
+    Piece::Via(k(v.pos.x), k(v.pos.y), k(v.dia), k(v.drill), v.net, v.span, v.locked)
 }
 
 fn is_teardrop(zone: &Sx) -> bool {
@@ -1013,8 +1029,51 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         }
     }
 
-    // Old routing, its teardrops and stale fills go; new routing is appended.
-    items.retain(|n| !matches!(n.head(), "segment" | "via" | "arc") && !(n.head() == "zone" && is_teardrop(n)));
+    // Copper the model still has stays in the file as it was read, node for node: an arc stays an
+    // arc and keeps its uuid. A node with any piece gone goes; what the model has new is appended.
+    let mut left: std::collections::HashMap<Piece, usize> = std::collections::HashMap::new();
+    for p in board.tracks.iter().map(piece_of_track).chain(board.vias.iter().map(piece_of_via)) {
+        *left.entry(p).or_default() += 1;
+    }
+    let mut touched: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    items.retain(|n| {
+        if !matches!(n.head(), "segment" | "via" | "arc") {
+            return true;
+        }
+        let (tracks, via) = copper_of_node(n, &board.layers);
+        let pieces: Vec<Piece> = tracks.iter().map(piece_of_track).chain(via.iter().map(piece_of_via)).collect();
+        let mut need: std::collections::HashMap<Piece, usize> = std::collections::HashMap::new();
+        for p in &pieces {
+            *need.entry(*p).or_default() += 1;
+        }
+        let stays = !pieces.is_empty() && need.iter().all(|(p, c)| left.get(p).copied().unwrap_or(0) >= *c);
+        if stays {
+            for (p, c) in need {
+                *left.get_mut(&p).unwrap() -= c;
+            }
+        } else {
+            touched.insert(num(n, "net", 0.0) as usize);
+        }
+        stays
+    });
+    let mut new_tracks = Vec::new();
+    for t in &board.tracks {
+        if let Some(c) = left.get_mut(&piece_of_track(t)).filter(|c| **c > 0) {
+            *c -= 1;
+            touched.insert(t.net);
+            new_tracks.push(t);
+        }
+    }
+    let mut new_vias = Vec::new();
+    for v in &board.vias {
+        if let Some(c) = left.get_mut(&piece_of_via(v)).filter(|c| **c > 0) {
+            *c -= 1;
+            touched.insert(v.net);
+            new_vias.push(v);
+        }
+    }
+    // A teardrop goes with the copper of its net: it stays where that copper is as it was.
+    items.retain(|n| !(n.head() == "zone" && is_teardrop(n) && touched.contains(&(num(n, "net", 0.0) as usize))));
     for n in items.iter_mut() {
         if n.head() == "zone" && !fills_hold {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
@@ -1044,9 +1103,17 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     }
 
     let mut rng = Rng::new(0x5043_4243 ^ (board.tracks.len() as u64) << 20 ^ board.vias.len() as u64);
+    // Fresh uuids must not repeat ones the file keeps.
+    let mut taken: std::collections::HashSet<String> = items.iter().filter_map(|n| n.child("uuid").and_then(|u| u.text(1)).map(String::from)).collect();
+    let mut fresh = move |rng: &mut Rng| loop {
+        let u = rng.uuid();
+        if taken.insert(u.clone()) {
+            break u;
+        }
+    };
     let q = |v: f64| (v * 1e6).round() / 1e6;
     let locked = || Sx::list("locked", vec![Sx::atom("yes")]);
-    for t in &board.tracks {
+    for t in new_tracks {
         let mut body = vec![
             Sx::list("start", vec![Sx::num(q(t.a.x)), Sx::num(q(t.a.y))]),
             Sx::list("end", vec![Sx::num(q(t.b.x)), Sx::num(q(t.b.y))]),
@@ -1058,12 +1125,12 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         body.extend([
             Sx::list("layer", vec![Sx::str(board.layers[t.layer].clone())]),
             Sx::list("net", vec![Sx::num(t.net as f64)]),
-            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+            Sx::list("uuid", vec![Sx::str(fresh(&mut rng))]),
         ]);
         items.push(Sx::list("segment", body));
     }
     let (first, last) = (board.layers[0].clone(), board.layers[board.layers.len() - 1].clone());
-    for v in &board.vias {
+    for v in new_vias {
         let mut body = Vec::new();
         let (a, b) = match v.span {
             Some((a, b)) if !v.through(board.layers.len()) => {
@@ -1081,7 +1148,7 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             Sx::list("drill", vec![Sx::num(v.drill)]),
             Sx::list("layers", vec![Sx::str(a), Sx::str(b)]),
             Sx::list("net", vec![Sx::num(v.net as f64)]),
-            Sx::list("uuid", vec![Sx::str(rng.uuid())]),
+            Sx::list("uuid", vec![Sx::str(fresh(&mut rng))]),
         ]);
         items.push(Sx::list("via", body));
     }
