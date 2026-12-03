@@ -97,8 +97,10 @@ links open before and after, the pieces kept and what was added. No `probe` is n
 name the output with `-o` (the project file goes along); a refusal comes before any routing. `--rest` is the older, blunter way: it lays every
 net with something open again as a whole. `pcbcraft check
 board.kicad_pcb --json` lists each open link with its net, both ends and the pad at each end; look at a spot with
-`pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. A pad walled in by other nets' copper
-cannot be reached without moving that copper: report it rather than take other nets up.
+`pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. `pcbcraft exits board.kicad_pcb U1.45`
+gives the ways out of a pad: per layer and direction, how far a track of its width gets and what stops it (a failed
+`route` prints this for the pads that are walled in). A pad walled in by other nets' copper cannot be reached without
+moving that copper: report which copper, rather than take other nets up.
 
 To show what a run changed, keep a copy of the board before it and compare:
 `pcbcraft diff before.kicad_pcb after.kicad_pcb` (each with its `.kicad_pro` beside it, or rules are not compared) lists moved parts and, for each net whose copper differs, the pieces
