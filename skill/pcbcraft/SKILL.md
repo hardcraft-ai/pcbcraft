@@ -47,7 +47,7 @@ pcbcraft branch widget main                 # back; narrow keeps what it had
 ```sh
 pcbcraft new board.kicad_sch          # board from the schematic (KiCad 9 must be installed)
 pcbcraft parts board.kicad_pcb --apply  # part numbers from JLCPCB (slow on purpose: one question every 3 s)
-pcbcraft place board.kicad_pcb --fit  # place, and choose the board size
+pcbcraft place board.kicad_pcb --fit  # place, and choose the board size (replaces an outline there is: leave --fit out to keep it)
 pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
 pcbcraft silk board.kicad_pcb --place # every part's name on the silkscreen
@@ -56,6 +56,7 @@ pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber z
 ```
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
+`pcbcraft help` lists the commands, `pcbcraft COMMAND --help` gives one in full.
 
 ## The schematic first
 
@@ -76,6 +77,15 @@ wants it otherwise. Do it before routing: making planes removes the tracks.
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
 `pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
 only its nets again. A refusal names what the part would lie on; tell the user, do not force it.
+
+## Links missing on a routed board
+
+When a routed board has a few connections open (a schematic change, tracks taken off by hand), do not route it
+again: `pcbcraft route board.kicad_pcb --rest` routes only the nets that have something open and keeps every net that
+is complete as it is. A net with something open is laid again as a whole, its old copper included. `pcbcraft check
+board.kicad_pcb --json` lists each open link with its net, both ends and the pad at each end; look at a spot with
+`pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. A pad walled in by other nets' copper
+cannot be reached without moving that copper: report it rather than take other nets up.
 
 ## Net classes
 
@@ -168,6 +178,17 @@ the nets that stay open afterwards (`stubborn` and `failed` lines in the output)
 thorough, two for relentless, three for relentless in a hurry. In a hurry they may work side by side; otherwise one
 at a time. `pcbcraft probe --json` gives the same as data.
 
+## When there is no one to ask
+
+Run as a helper with no user at hand (a script, another agent, a task given in advance), keep to what was asked and
+decide the open questions this way, and say in the report what you decided:
+
+- Schematic errors: do not pass `--accept-erc` unless the task says the schematic is accepted; report the errors.
+- Effort: run `probe`, then the level whose time fits the time the task gives; `normal` when it gives none.
+- Board size: keep the outline (`place` without `--fit` and `--size`) unless the task asks for a size or a smaller board.
+- Nothing for good: no `release`, no push, no repository at a service.
+- A board outside the workspace: `adopt` it, or work with `-o` in a folder of your own.
+
 ## When the result is not good
 
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
@@ -206,7 +227,13 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
 - After `testpoints` the board must be routed again. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
 - KiCad's own design rule check has the last word:
-  `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first).
+  `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first); the JSON lists `violations`
+  (each with `type` and `severity`) and `unconnected_items`. Count warnings too: a project can set clearance, courtyard and its own rules to "warning", and then real faults are not errors.
+  Report them by type. On a board made by `pcbcraft synth` the footprints come from a library named `pcbcraft`
+  that KiCad does not know (`lib_footprint_issues`); that is expected.
+- The rules come from the `.kicad_pro` beside the board. A board copied without it is checked and routed by KiCad's
+  defaults, and the output says so (`rules      no … .kicad_pro`): copy the project file along. A board written
+  with `-o` takes the project file along to the new place by itself.
 - `pcbcraft render board.kicad_pcb -o board.svg` makes a picture you can look at.
 - Differential pairs, length matching and moving parts to the back side are not supported yet. Say so rather than
   work around it.
