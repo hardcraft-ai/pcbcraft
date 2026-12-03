@@ -54,3 +54,29 @@ fn the_nearest_refusal_names_what_is_in_the_way() {
     assert!(f.spots.is_empty());
     assert!(f.first_refusal.unwrap().contains("courtyard of R1"));
 }
+
+/// A rule area where no part may stand: check reports a part in it, room keeps out of it.
+#[test]
+fn an_area_where_no_part_may_stand() {
+    let area = r#"(zone (net 0) (net_name "") (layers "F.Cu") (name "no parts") (hatch edge 0.5)
+      (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints not_allowed))
+      (polygon (pts (xy 12 12) (xy 18 12) (xy 18 18) (xy 12 18))))"#;
+    let text = BOARD.replacen("(segment", &format!("{area}\n  (segment"), 1);
+    let (b, _) = kicad::parse(&text).unwrap();
+    let rep = drc::check(&b);
+    let hits: Vec<_> = rep.violations.iter().filter(|v| v.kind == "keepout").map(|v| v.what.clone()).collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].contains("R2"));
+    let i = b.parts.iter().position(|p| p.refdes == "R2").unwrap();
+    let f = room::find(&b, &b.parts[i], Some(i), &params(Pt::new(15.0, 15.0)));
+    assert!(!f.spots.is_empty());
+    for s in &f.spots {
+        let mut moved = b.clone();
+        moved.parts[i].pos = s.pos;
+        moved.parts[i].rot = s.rot;
+        assert_eq!(drc::check(&moved).count("keepout"), 0, "spot {:?} is in the area", s.mid);
+    }
+    // Without the area R2 is where it may be.
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    assert_eq!(drc::check(&b).count("keepout"), 0);
+}
