@@ -151,12 +151,12 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &FrameParams) -> Result<FrameRepor
         for back in [false, true] {
             shape(root, &mut rng, &mut made, "gr_line", vec![xy("start", Pt::new(inner.lo.x, y0)), xy("end", Pt::new(inner.hi.x, y0))], 0.12, None, back);
             shape(root, &mut rng, &mut made, "gr_line", vec![xy("start", Pt::new(x0, inner.lo.y)), xy("end", Pt::new(x0, inner.hi.y))], 0.12, None, back);
-            let tick = |k: usize| if k % 10 == 0 { 1.6 } else if k % 5 == 0 { 1.0 } else { 0.6 };
+            let tick = |k: usize| if k.is_multiple_of(10) { 1.6 } else if k.is_multiple_of(5) { 1.0 } else { 0.6 };
             let nx = inner.w().floor() as usize;
             for k in 0..=nx {
                 let x = inner.lo.x + k as f64;
                 shape(root, &mut rng, &mut made, "gr_line", vec![xy("start", Pt::new(x, y0)), xy("end", Pt::new(x, y0 - tick(k)))], 0.12, None, back);
-                if k % 10 == 0 && k > 0 {
+                if k.is_multiple_of(10) && k > 0 {
                     text(root, &mut rng, &mut made, &k.to_string(), Pt::new(x, y0 - 2.6), 1.0, back, false);
                 }
             }
@@ -164,7 +164,7 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &FrameParams) -> Result<FrameRepor
             for k in 0..=ny {
                 let y = inner.lo.y + k as f64;
                 shape(root, &mut rng, &mut made, "gr_line", vec![xy("start", Pt::new(x0, y)), xy("end", Pt::new(x0 - tick(k), y))], 0.12, None, back);
-                if k % 10 == 0 && k > 0 {
+                if k.is_multiple_of(10) && k > 0 {
                     text(root, &mut rng, &mut made, &k.to_string(), Pt::new(x0 - 3.0, y), 1.0, back, false);
                 }
             }
