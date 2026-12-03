@@ -93,14 +93,15 @@ again. `pcbcraft route board.kicad_pcb --link NET` (or `--link U1.12` by a pad o
 net, several `--link` at once) adds what joins those nets up and touches nothing else: their own copper stays and is
 built on, every other net's copper stays where it is. Bound it with `--avoid X1,Y1,X2,Y2` (keep the new copper out
 of a rectangle) and `--on F.Cu,In1.Cu` (only those layers; one layer means no vias). Its output gives, per net, the
-links open before and after, the pieces kept and what was added. `--rest` is the older, blunter way: it lays every
+links open before and after, the pieces kept and what was added. No `probe` is needed first. On a board outside the workspace
+name the output with `-o` (the project file goes along); a refusal comes before any routing. `--rest` is the older, blunter way: it lays every
 net with something open again as a whole. `pcbcraft check
 board.kicad_pcb --json` lists each open link with its net, both ends and the pad at each end; look at a spot with
 `pcbcraft render board.kicad_pcb --at X,Y --radius R --net NET -o spot.png`. A pad walled in by other nets' copper
 cannot be reached without moving that copper: report it rather than take other nets up.
 
 To show what a run changed, keep a copy of the board before it and compare:
-`pcbcraft diff before.kicad_pcb after.kicad_pcb` lists moved parts and, for each net whose copper differs, the pieces
+`pcbcraft diff before.kicad_pcb after.kicad_pcb` (each with its `.kicad_pro` beside it, or rules are not compared) lists moved parts and, for each net whose copper differs, the pieces
 kept, new and gone, and how many nets kept their copper as it was (`--json` with every piece and its place, exit code
 1 when they differ). `--svg diff.svg` draws it for a person: new copper green, gone copper red, moved parts as arrows.
 

@@ -930,6 +930,8 @@ fn route_link(a: &Args) -> Result<bool, String> {
     use pcbcraft::board::Keepout;
     use pcbcraft::geom::Pt;
     let path = a.board()?;
+    // Where it goes is settled before any work is spent.
+    let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
@@ -994,7 +996,6 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if let Some(r) = &router {
         print_failed(&b, r);
     }
-    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
@@ -1009,6 +1010,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
 /// `route --rest`: route what is open, keep everything else.
 fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
+    let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
@@ -1019,7 +1021,6 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     if let Some(r) = &router {
         print_failed(&b, r);
     }
-    let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2228,7 +2229,22 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let (before, _) = kicad::load(Path::new(before_path))?;
     let (after, _) = kicad::load(Path::new(after_path))?;
-    let c = changes::between(&before, &after);
+    let mut c = changes::between(&before, &after);
+    // Rules and classes come from the project file beside a board: with one of them missing the
+    // two boards are read by different rules, and that is no change of the boards.
+    let missing: Vec<&String> = [before_path, after_path].into_iter().filter(|p| !Path::new(p).with_extension("kicad_pro").exists()).collect();
+    let mut rules_note = None;
+    if !missing.is_empty() {
+        let rule_like = |n: &str| ["design rules", "net class", "a net class", "the net class", "nets in another class", "what the classes"].iter().any(|k| n.starts_with(k));
+        let before_len = c.notes.len();
+        c.notes.retain(|n| !rule_like(n));
+        let names: Vec<String> = missing.iter().map(|p| Path::new(p).with_extension("kicad_pro").file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        rules_note = Some(format!(
+            "rules and classes not compared: no {} beside the board{}",
+            names.join(", no "),
+            if c.notes.len() < before_len { " (the differences they would show come from that)" } else { "" }
+        ));
+    }
     let pz = changes::pieces(&before, &after);
     // Nets with copper on either board whose copper is just as it was.
     let with_copper: std::collections::BTreeSet<&str> = before
@@ -2258,6 +2274,7 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
         let via = |b: &Board, v: &pcbcraft::board::Via| Json::obj(vec![("net", b.net_name(v.net).into()), ("at", Json::Arr(vec![v.pos.x.into(), v.pos.y.into()])), ("dia", v.dia.into())]);
         let mut j = c.to_json();
         j.set("same", c.is_empty().into());
+        j.set("rules_compared", rules_note.is_none().into());
         j.set("nets_with_copper", with_copper.len().into());
         j.set("nets_untouched", untouched.into());
         j.set(
@@ -2273,6 +2290,9 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
         println!("{}", j.pretty());
         return Ok(c.is_empty());
     }
+    if let Some(n) = &rules_note {
+        println!("rules      {n}");
+    }
     if c.is_empty() {
         println!("diff       the same: no part, copper, outline, zone or rule differs");
         return Ok(true);
@@ -2282,13 +2302,13 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  {l}");
     }
     println!(
-        "copper     tracks +{} -{}, vias +{} -{}; {} of {} nets with copper kept it as it was",
+        "copper     tracks +{} -{}, vias +{} -{}; nets with copper on either board {}, of them unchanged {}",
         pz.added_tracks.len(),
         pz.removed_tracks.len(),
         pz.added_vias.len(),
         pz.removed_vias.len(),
-        untouched,
-        with_copper.len()
+        with_copper.len(),
+        untouched
     );
     if let Some(f) = a.get("svg") {
         println!("wrote {f}");
