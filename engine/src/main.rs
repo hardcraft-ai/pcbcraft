@@ -197,12 +197,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
-  pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…] [-o OUT]
+  pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
+                 [--width MM] [--gap MM] [--anew] [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
                                            own copper stays and is built on, every other net's stays where
                                            it is. --avoid keeps the new copper out of a rectangle, --on to
-                                           those layers (one layer: no vias). Per net: links open before
-                                           and after, pieces kept, tracks and vias added, and why one failed
+                                           those layers (one layer: no vias). --width and --gap: the new
+                                           copper this wide and this far from other nets (an impedance
+                                           line; a pad too small for the width needs a neck laid first
+                                           with copper --track). --anew takes the nets' copper up first
+                                           and lays them again. Per net: links open before and after,
+                                           pieces kept, tracks and vias added, and why one failed
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
@@ -449,6 +454,21 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            via as 2 mm), time.
                                            --record keeps what beat the record; --summary writes the table
                                            as Markdown (for CI). Exit 1: a recipe broke or missed its promise
+  pcbcraft line   BOARD NET… [--ground NET] [--reach MM] [--json]
+                                           what a line is (a radio line, one of a pair, a fast signal); for
+                                           several nets (a pair, a bundle) also how far their lengths part,
+                                           in mm and ps (pcbcraft tune matches them). Of each: its
+                                           length, its widths on each layer with the impedance each gives
+                                           there (from the board's build-up), its vias, whether the ground
+                                           under it on its reference layer is whole (and where it is not:
+                                           no ground, or another net's copper), and how far it runs with no
+                                           ground via within --reach mm (1) of it
+  pcbcraft fence  BOARD NET… [--ground NET] [--pitch MM] [--gap MM] [--side both|left|right] [-o OUT]
+                                           vias to ground in a row along the line's tracks, every --pitch
+                                           mm (1), --gap mm (the clearance) from its edge: each kept clear
+                                           of every other net's copper, the edge, other holes and areas
+                                           without vias, and standing in a ground zone, or left out and
+                                           counted by why
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
@@ -664,6 +684,8 @@ fn main() -> ExitCode {
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
         "recipes" => recipes_cmd(&argv[1..]),
+        "fence" => fence_cmd(&argv[1..]),
+        "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -1042,7 +1064,32 @@ fn route_link(a: &Args) -> Result<bool, String> {
             fence.push(Keepout { poly: whole, layers: all, no_tracks: false, no_vias: true, no_pour: false, no_parts: false });
         }
     }
+    // --anew: the nets' own copper is taken up first (what is locked stays), and they are laid again.
+    if a.has("anew") {
+        b.tracks.retain(|t| t.locked || !nets.contains(&t.net));
+        b.vias.retain(|v| v.locked || !nets.contains(&v.net));
+    }
+    // A width and a gap for this routing only: the nets go into a class of their own for it, and
+    // the project's classes are left as they are.
+    let classes_before = (b.classes.clone(), b.net_class.clone());
+    if a.has("width") || a.has("gap") {
+        for &n in &nets {
+            let base = b.class_of(n);
+            b.classes.push(pcbcraft::board::NetClass {
+                name: format!("link {}", b.net_name(n)),
+                clearance: a.num("gap")?.unwrap_or(base.clearance),
+                track_width: a.num("width")?.unwrap_or(base.track_width),
+                via_dia: base.via_dia,
+                via_drill: base.via_drill,
+            });
+            if b.net_class.len() <= n {
+                b.net_class.resize(n + 1, 0);
+            }
+            b.net_class[n] = b.classes.len();
+        }
+    }
     let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    (b.classes, b.net_class) = classes_before;
     println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
     for &(n, before, after, kept, tracks, vias) in &rep.nets {
         let state = match (before, after) {
@@ -1091,7 +1138,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind", "anew"])?;
     note_rules(&a.board()?);
     if a.has("link") {
         return route_link(&a);
@@ -2380,8 +2427,9 @@ fn recipes_cmd(argv: &[String]) -> Result<bool, String> {
                 let promise = if unmet.is_empty() { String::new() } else { format!("; NOT AS PROMISED: {}", unmet.join("; ")) };
                 ok &= unmet.is_empty();
                 println!(
-                    "{:<14} {:<18} {:<16} open {:>3}, errors {:>2}, others {:>2}, taken {:>3}, {:>8.1} mm, {:>3} vias, {:>5.1} s  {verdict}{promise}",
-                    job, r.name, t.name, s.open, s.errors, s.others, s.taken, s.mm, s.vias, s.seconds
+                    "{:<14} {:<18} {:<16} open {:>3}, errors {:>2}, others {:>2}, taken {:>3}, {:>8.1} mm, {:>3} vias, {:>5.1} s{}  {verdict}{promise}",
+                    job, r.name, t.name, s.open, s.errors, s.others, s.taken, s.mm, s.vias, s.seconds,
+                    if r.line.is_some() { format!(", line: ground broken {:.1} mm, longest bare {:.1} mm", s.line_broken, s.line_bare) } else { String::new() }
                 );
                 md.push_str(&format!("| {job} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {:.1} | {verdict}{promise} |\n", r.name, t.name, s.open, s.errors, s.others, s.taken, s.mm, s.vias, s.seconds));
                 json_rows.push(Json::obj(vec![("job", job.into()), ("recipe", r.name.as_str().into()), ("target", t.name.as_str().into()), ("score", s.to_json()), ("verdict", verdict.as_str().into()), ("unmet", Json::Arr(unmet.iter().map(|u| u.as_str().into()).collect()))]));
@@ -2416,6 +2464,106 @@ fn recipes_cmd(argv: &[String]) -> Result<bool, String> {
         println!("{}", Json::Arr(json_rows).pretty());
     }
     Ok(ok)
+}
+
+/// The ground net: named, or the one called GND.
+fn ground_of(b: &Board, a: &Args) -> Result<usize, String> {
+    let name = a.get("ground").unwrap_or("GND");
+    b.net_id(name).or_else(|| b.net_id(&format!("/{name}"))).ok_or_else(|| format!("no ground net '{name}': name it with --ground"))
+}
+
+/// The nets named on the command line (after the board), by name or with a leading /.
+fn nets_named(b: &Board, a: &Args) -> Result<Vec<usize>, String> {
+    let mut v = Vec::new();
+    for w in a.pos.iter().skip(1).flat_map(|w| w.split(',')).filter(|w| !w.is_empty()) {
+        v.push(b.net_id(w).or_else(|| b.net_id(&format!("/{w}"))).ok_or_else(|| format!("no net '{w}'"))?);
+    }
+    if v.is_empty() {
+        return Err("name the line's nets after the board".into());
+    }
+    Ok(v)
+}
+
+fn line_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (b, doc) = kicad::load(&path)?;
+    let ground = ground_of(&b, &a)?;
+    let nets = nets_named(&b, &a)?;
+    let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
+    let reach = a.num("reach")?.unwrap_or(1.0);
+    let reps: Vec<_> = nets.iter().map(|&n| pcbcraft::lines::report(&b, n, ground, stack.as_ref(), reach)).collect();
+    if a.has("json") {
+        println!("{}", Json::Arr(reps.iter().map(|r| r.to_json()).collect()).pretty());
+    } else {
+        for r in &reps {
+            for l in r.lines() {
+                println!("line       {l}");
+            }
+        }
+        // Several nets: a pair or a bundle, and how far their lengths part.
+        if reps.len() > 1 {
+            let (lo, hi) = reps.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), r| (lo.min(r.length), hi.max(r.length)));
+            let planes = b.plane_layer_mask();
+            let delay = stack.as_ref().and_then(|st| pcbcraft::calc::seat(st, 0, planes)).map(|s| s.delay(b.class_of(nets[0]).track_width));
+            let longest = reps.iter().max_by(|x, y| x.length.total_cmp(&y.length)).unwrap();
+            let shortest = reps.iter().min_by(|x, y| x.length.total_cmp(&y.length)).unwrap();
+            println!(
+                "lengths    {} longest {:.2} mm, {} shortest {:.2} mm: apart by {:.2} mm{}",
+                longest.net,
+                hi,
+                shortest.net,
+                lo,
+                hi - lo,
+                delay.map(|d| format!(", about {:.1} ps on the front", (hi - lo) * d)).unwrap_or_default()
+            );
+        }
+    }
+    Ok(reps.iter().all(|r| r.broken == 0.0))
+}
+
+fn fence_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let ground = ground_of(&b, &a)?;
+    let nets = nets_named(&b, &a)?;
+    let gc = b.class_of(ground);
+    let p = pcbcraft::lines::FenceParams {
+        ground,
+        pitch: a.num("pitch")?.unwrap_or(1.0),
+        gap: a.num("gap")?.unwrap_or(0.0),
+        side: match a.get("side").unwrap_or("both") {
+            "both" => 0,
+            "left" => -1,
+            "right" => 1,
+            o => return Err(format!("--side: both, left or right, not '{o}'")),
+        },
+        dia: gc.via_dia,
+        drill: gc.via_drill,
+    };
+    let r = pcbcraft::lines::fence(&mut b, &nets, &p);
+    println!(
+        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}; {} place(s) had one already",
+        r.placed,
+        b.net_name(ground),
+        r.near_copper,
+        r.edge,
+        r.keepout,
+        r.hole,
+        r.no_ground,
+        r.had_one
+    );
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let chk = drc::check(&b);
+    print_check(&b, &chk);
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
+        save_point(&out, "fence", &names.join(" "), Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(r.placed > 0 && chk.count("clearance") == 0)
 }
 
 /// A pad by its name, REF.PAD: the part's index and the pad's.

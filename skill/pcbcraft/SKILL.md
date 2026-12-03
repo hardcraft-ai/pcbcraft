@@ -118,7 +118,45 @@ To show what a run changed, keep a copy of the board before it and compare:
 kept, new and gone, and how many nets kept their copper as it was (`--json` with every piece and its place, exit code
 1 when they differ). `--svg diff.svg` draws it for a person: new copper green, gone copper red, moved parts as arrows.
 
+## Impedance lines: radio, USB, Ethernet, fast signals
+
+A line that must keep an impedance is laid by you, step by step, with the command line; the autorouter does not
+know what such a line needs. What each kind asks:
+
+| Line | Impedance | What matters most |
+|---|---|---|
+| Radio (antenna, RF chain) | 50 Ω single | short, one layer, no vias, whole ground under it, ground vias beside it |
+| USB 2.0 high speed | 90 Ω pair | the two tracks together, the same length, whole ground under them |
+| Ethernet (after the magnetics) | 100 Ω pair | as USB; keep it apart from the rest |
+| Fast single-ended (LVTTL, clocks, SPI over a few cm) | about 50 Ω | whole ground under it; a series resistor at the driver; short |
+
+The steps, in this order, before the rest of the board is routed:
+
+1. **The build-up first.** The width comes from the layers: `pcbcraft calc BOARD` shows them; set the board's real
+   build-up (`pcbcraft layers`) if it still has KiCad's default.
+2. **Ground under it.** A whole plane on the layer next to the line's: `pcbcraft planes BOARD --net GND`.
+3. **The width.** `pcbcraft calc BOARD --z0 50` (with `--coplanar GAP` when ground runs beside it on its own
+   layer; a pair: `--diff 90 --gap GAP`). Use the width for the line's layer.
+4. **A neck where a pad is smaller than the width.** Lay the short narrow piece from the pad yourself:
+   `pcbcraft copper BOARD --track F.Cu:0.2:RF_OUT:X1,Y1;X2,Y2`, only as far as the full width does not fit.
+5. **The line, alone.** `pcbcraft route BOARD --link RF_OUT --width 0.37 --gap 0.3 --on F.Cu` (one layer: no
+   vias). `--anew` lays a line again that was routed before. A pair: each of its two nets the same way;
+   `pcbcraft line BOARD USB_DP USB_DN` says how far their lengths part (mm and ps), `pcbcraft tune` matches them
+   (the matches come from the classes). The router does not yet keep the two tracks side by side: say so.
+6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
+   checked against the copper around it and standing in ground, the others left out and counted by why. A pitch of
+   1 to 2 mm is enough far above 2.4 GHz.
+7. **Look at it.** `pcbcraft line BOARD RF_OUT` gives its length, its widths on each layer with the impedance each
+   gives there, its vias, where the ground under it is broken and by what, and the longest stretch with no ground
+   via beside it (`--json` the same as data). A break under the line is fixed by moving what cuts the plane
+   (`exits`, `room`, `route --link NET --avoid …` for the crossing net), not by living with it.
+8. **The rest around it.** `pcbcraft route BOARD --link open` routes everything else and leaves the line as it is.
+
+Say plainly what the tool did not do: a ground pour beside the line on its own layer is drawn in KiCad for now;
+the placement of a matching network is the person's.
+
 ## Net classes
+
 
 Which nets are pairs, radio lines or supplies, and how wide each must be, is decided before routing; which parts
 are analog, fast digital or radio, and must stand apart, before placing. That is a job
