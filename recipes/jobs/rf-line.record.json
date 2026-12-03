@@ -1,0 +1,35 @@
+[
+  {
+    "target": "four-layer-40",
+    "recipe": "rf-line",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "line_broken": 0,
+      "line_bare": 1.1,
+      "mm": 653.2,
+      "vias": 51,
+      "seconds": 0.7,
+      "broke": false
+    }
+  },
+  {
+    "target": "four-layer-60",
+    "recipe": "rf-line",
+    "score": {
+      "open": 0,
+      "errors": 0,
+      "others": 0,
+      "taken": 0,
+      "line_broken": 0,
+      "line_bare": 0.7,
+      "mm": 937.5,
+      "vias": 50,
+      "seconds": 0.8,
+      "broke": false
+    }
+  }
+]
+

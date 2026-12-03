@@ -35,6 +35,10 @@ pub struct Score {
     pub others: usize,
     /// Pieces of copper that were on the board and are gone: work taken up rather than built on.
     pub taken: usize,
+    /// For a recipe that lays an impedance line (`# line: NET`): mm of it over broken ground, and
+    /// its longest stretch without a ground via beside it.
+    pub line_broken: f64,
+    pub line_bare: f64,
     pub mm: f64,
     pub vias: usize,
     pub seconds: f64,
@@ -52,7 +56,18 @@ impl Score {
     /// half a percent and time within a fifth or half a second are the same.
     pub fn against(&self, o: &Score) -> i32 {
         let ord = |a: usize, b: usize| (a as i64 - b as i64).signum() as i32;
-        for c in [ord(self.broke as usize, o.broke as usize), ord(self.open, o.open), ord(self.errors, o.errors), ord(self.others, o.others), ord(self.taken, o.taken)] {
+        for c in [ord(self.broke as usize, o.broke as usize), ord(self.open, o.open), ord(self.errors, o.errors)] {
+            if c != 0 {
+                return c;
+            }
+        }
+        // The line's ground: a tenth of a millimetre either way is the same.
+        for (a, b) in [(self.line_broken, o.line_broken), (self.line_bare, o.line_bare)] {
+            if (a - b).abs() > 0.1 {
+                return if a < b { -1 } else { 1 };
+            }
+        }
+        for c in [ord(self.others, o.others), ord(self.taken, o.taken)] {
             if c != 0 {
                 return c;
             }
@@ -73,6 +88,8 @@ impl Score {
             ("errors", self.errors.into()),
             ("others", self.others.into()),
             ("taken", self.taken.into()),
+            ("line_broken", ((self.line_broken * 10.0).round() / 10.0).into()),
+            ("line_bare", ((self.line_bare * 10.0).round() / 10.0).into()),
             ("mm", ((self.mm * 10.0).round() / 10.0).into()),
             ("vias", self.vias.into()),
             ("seconds", ((self.seconds * 10.0).round() / 10.0).into()),
@@ -87,6 +104,8 @@ impl Score {
             errors: n("errors")? as usize,
             others: n("others").unwrap_or(0.0) as usize,
             taken: n("taken").unwrap_or(0.0) as usize,
+            line_broken: n("line_broken").unwrap_or(0.0),
+            line_bare: n("line_bare").unwrap_or(0.0),
             mm: n("mm")?,
             vias: n("vias")? as usize,
             seconds: n("seconds").unwrap_or(0.0),
@@ -101,8 +120,11 @@ pub struct Recipe {
     pub name: String,
     pub dir: PathBuf,
     pub job: String,
-    /// What the board must be after it: `open N`, `errors N`, `new-errors N`, `same-copper-except open`.
+    /// What the board must be after it: `open N`, `errors N`, `new-errors N`, `same-copper-except open`,
+    /// `line-broken MM`.
     pub expect: Vec<(String, String)>,
+    /// The impedance line it lays, measured after it (`# line: NET`).
+    pub line: Option<String>,
 }
 
 fn header(text: &str, key: &str) -> Vec<String> {
@@ -127,7 +149,8 @@ pub fn recipes(dir: &Path) -> Result<Vec<Recipe>, String> {
                 None => (e, String::new()),
             })
             .collect();
-        out.push(Recipe { name, dir: d, job, expect });
+        let line = header(&text, "line").into_iter().next();
+        out.push(Recipe { name, dir: d, job, expect, line });
     }
     Ok(out)
 }
@@ -198,11 +221,23 @@ pub fn run(exe: &Path, r: &Recipe, t: &Target) -> Result<(Score, Vec<String>), S
         errors: rep.count("clearance") + rep.count("edge") + rep.count("courtyard") + rep.count("keepout"),
         others,
         taken: c.nets.iter().map(|n| n.removed).sum(),
+        line_broken: 0.0,
+        line_bare: 0.0,
         mm: after.track_length(),
         vias: after.vias.len(),
         seconds,
         broke: !o.status.success(),
     };
+    let mut score = score;
+    if let Some(l) = &r.line {
+        let net = after.net_id(l).or_else(|| after.net_id(&format!("/{l}")));
+        let ground = after.net_id("GND").or_else(|| after.net_id("/GND"));
+        if let (Some(n), Some(g)) = (net, ground) {
+            let lr = crate::lines::report(&after, n, g, None, 1.0);
+            score.line_broken = lr.broken;
+            score.line_bare = lr.longest_bare;
+        }
+    }
     // What it promised.
     let mut unmet = Vec::new();
     if score.broke {
@@ -220,6 +255,12 @@ pub fn run(exe: &Path, r: &Recipe, t: &Target) -> Result<(Score, Vec<String>), S
                 let touched: Vec<&str> = c.nets.iter().map(|n| n.name.as_str()).filter(|n| !allowed.contains(*n) && !allowed.contains(n.trim_start_matches('/'))).collect();
                 if !touched.is_empty() {
                     unmet.push(format!("copper of {} changed", touched.join(" ")));
+                }
+            }
+            "line-broken" => {
+                let mm: f64 = v.parse().unwrap_or(0.0);
+                if score.line_broken > mm + 1e-6 {
+                    unmet.push(format!("the line has no whole ground under {:.1} mm", score.line_broken));
                 }
             }
             "open" | "errors" | "new-errors" => {}
@@ -251,7 +292,7 @@ mod tests {
     use super::*;
 
     fn s(open: usize, errors: usize, others: usize, taken: usize, mm: f64, vias: usize, seconds: f64) -> Score {
-        Score { open, errors, others, taken, mm, vias, seconds, broke: false }
+        Score { open, errors, others, taken, line_broken: 0.0, line_bare: 0.0, mm, vias, seconds, broke: false }
     }
 
     #[test]

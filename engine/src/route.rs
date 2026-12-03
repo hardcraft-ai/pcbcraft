@@ -1140,7 +1140,10 @@ impl Router {
             };
             let mut k = net_k[net];
             let mut tc = term_cells(k);
-            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+            // A pad that copper of the net already leaves (a neck laid by hand) needs no grid point
+            // of its own at the class width: the track starts on that copper.
+            let necked = |pi: usize| kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & pads[pi].layers != 0 && pads[pi].shape.sdf(p) <= 1e-6));
+            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty() && !necked(t.0)) {
                 // A wide class that cannot reach a pad: the net falls back to the default width.
                 let narrow = term_cells(narrow_of[k]);
                 if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
