@@ -124,9 +124,6 @@ pub struct RouteParams {
     /// of its net on it is taken as connected. This is how a moved part gets its tracks back
     /// without the rest of the board being touched.
     pub keep: bool,
-    /// A pad too narrow for its class's track is entered by a narrow stub, and the track keeps
-    /// its width up to it. Off: the whole net falls back to the default width.
-    pub neck: bool,
     pub only_nets: Vec<usize>,
     /// Parts whose pads lie closer together than this (mm, centre to centre) get an escape via
     /// for every pin before routing. 0 turns it off.
@@ -165,7 +162,6 @@ impl Default for RouteParams {
             auto_planes: true,
             skip_nets: Vec::new(),
             keep: false,
-            neck: true,
             only_nets: Vec::new(),
             fanout_pitch: 0.8,
             shy: 1.0,
@@ -204,9 +200,6 @@ struct Term {
     /// The pad is too small for a grid point of its own: its cells lie next to it, and the stub
     /// from the pad's middle to each of them is fixed copper.
     entry: bool,
-    /// The width of the entry stub of a pad too narrow for its class's track: the track narrows
-    /// to it only on the way into the pad. 0 when the stub is as wide as the track.
-    neck: f64,
     /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
     /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
@@ -670,9 +663,8 @@ impl Router {
             });
         }
         // A class with a wide track gets a narrow twin: the default track and via with the class's
-        // own clearance. A pad too narrow for the wide track is entered by a stub of the twin's
-        // width; a net whose wide track cannot come near such a pad falls back to the twin, and
-        // so keeps the spacing its class asks for.
+        // own clearance. A net whose wide track cannot reach a pad falls back to the twin, and so
+        // keeps the spacing its class asks for.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
             let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, ..sizes[0] };
@@ -1005,34 +997,10 @@ impl Router {
             };
             let mut k = net_k[net];
             let mut tc = term_cells(k);
-            let mut necked: Vec<usize> = Vec::new();
-            if params.neck && k != 0 && narrow_of[k] != k {
-                // The pads narrower than the wide track. It keeps its width up to them when it
-                // can come within a stub's reach of each, and a narrow stub enters the pad.
-                necked = (0..tc.len()).filter(|&i| 2.0 * pads[tc[i].0].shape.hx.min(pads[tc[i].0].shape.hy) < sizes[k].w - 1e-9).collect();
-                let near = |i: usize| {
-                    let ap = &pads[tc[i].0];
-                    let bbx = ap.shape.aabb().grow(1.5 * g);
-                    let (ix0, ix1) = (((bbx.lo.x - x0) / g).floor().max(0.0) as usize, (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1));
-                    let (iy0, iy1) = (((bbx.lo.y - y0) / g).floor().max(0.0) as usize, (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1));
-                    (0..nl).filter(|l| ap.layers & (1 << l) != 0).any(|l| {
-                        (iy0..=iy1).any(|iy| {
-                            (ix0..=ix1).any(|ix| (1e-9..=1.5 * g).contains(&ap.shape.sdf(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g))) && allowed(hard_t[k][l * plane + iy * nx + ix], net))
-                        })
-                    })
-                };
-                if necked.iter().all(|&i| near(i)) {
-                    for &i in &necked {
-                        tc[i].1.clear();
-                    }
-                } else {
-                    necked.clear();
-                }
-            }
-            if necked.is_empty() && k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty()) {
+                // A wide class that cannot reach a pad: the net falls back to the default width.
                 let narrow = term_cells(narrow_of[k]);
                 if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
-                    // A wide class that cannot reach a pad: the net falls back to the default width.
                     warnings.push(format!(
                         "net {} routed at the default width {} mm: its class width {} mm does not fit every pad",
                         b.net_name(net),
@@ -1043,25 +1011,13 @@ impl Router {
                     tc = narrow;
                 }
             }
-            // The neck is as wide as the pad, never narrower than the default track.
-            let neck_of = |i: usize| (2.0 * pads[tc[i].0].shape.hx.min(pads[tc[i].0].shape.hy)).max(sizes[0].w).min(sizes[k].w);
-            if !necked.is_empty() {
-                warnings.push(format!(
-                    "net {} keeps its class width {} mm and narrows to the pad's width only into {}",
-                    b.net_name(net),
-                    sizes[k].w,
-                    necked.iter().map(|&i| { let ap = &pads[tc[i].0]; format!("{}.{}", b.parts[ap.part].refdes, b.parts[ap.part].pads[ap.pad].name) }).collect::<Vec<_>>().join(" ")
-                ));
-            }
             let mut terms: Vec<Term> = Vec::new();
-            let tc_neck: Vec<f64> = (0..tc.len()).map(|i| if necked.contains(&i) { neck_of(i) } else { 0.0 }).collect();
-            for (i, (pi, cells)) in tc.into_iter().enumerate() {
+            for (pi, cells) in tc {
                 // The plane reaches a through-hole pad that stands in it: it needs no via.
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                let neck = tc_neck[i];
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck, on_plane: stands });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands });
             }
             // Pads without a grid point. In a net that is routed they get one more chance below.
             let bare = (0..terms.len()).filter(|&ti| terms[ti].cells.is_empty() && !terms[ti].on_plane);
@@ -1102,10 +1058,7 @@ impl Router {
         for (ni, ti) in no_cell {
             let (net, k) = (nets[ni].net, nets[ni].k);
             let sz = sizes[k];
-            // A necked pad's stub is as wide as the pad; the grid end is the wide track's. The maps
-            // get it at the track's width, which keeps others farther than they need be.
-            let neck = nets[ni].terms[ti].neck;
-            let half = if neck > 0.0 { neck / 2.0 } else { sz.w / 2.0 };
+            let half = sz.w / 2.0;
             let ap = &pads[nets[ni].terms[ti].pad];
             let (sh, a) = (ap.shape, ap.shape.c);
             let bbx = sh.aabb().grow(reach);
@@ -1119,9 +1072,7 @@ impl Router {
                 for iy in iy0..=iy1 {
                     for ix in ix0..=ix1 {
                         let c = iy * nx + ix;
-                        // A necked pad's stub ends off the pad: the wide track starts there.
-                        let d = sh.sdf(cell_pos(c));
-                        if d <= reach && (neck == 0.0 || d > 1e-9) && allowed(hard_t[k][l * plane + c], net) {
+                        if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
                             cand.push((cell_pos(c).dist(a), c));
                         }
                     }
@@ -2636,8 +2587,7 @@ impl Router {
                 }
                 let (l, first) = self.pos(fan.stub[0]);
                 if first.dist(term.center) > 1e-6 {
-                    let width = if term.neck > 0.0 { term.neck } else { w };
-                    tracks.push(Track { a: term.center, b: first, width, layer: l, net: ns.net, locked: false });
+                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
                 }
                 if upto > 0 {
                     tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: w, layer: l, net: ns.net, locked: false });
@@ -2659,8 +2609,7 @@ impl Router {
                         let (l, p) = self.pos(node);
                         let c = term.center;
                         if p.dist(c) > 1e-6 {
-                            let width = if term.neck > 0.0 { term.neck } else { w };
-                            tracks.push(Track { a: c, b: p, width, layer: l, net: ns.net, locked: false });
+                            tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net, locked: false });
                         }
                     }
                 };

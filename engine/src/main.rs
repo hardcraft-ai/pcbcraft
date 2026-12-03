@@ -214,9 +214,6 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
                            sides to the middle between them
-      --no-neck            a pad narrower than its class's track gets the wide track onto it, as
-                           before; by default the track keeps its width up to the pad and a stub
-                           as wide as the pad goes in
       --blind              vias may be blind or buried: each joins only the layers between the two
                            it connects, and the escape of a ball under a dense part goes only as
                            deep as its ring needs (a board in several pressings, at a price)
@@ -796,7 +793,6 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     p.centre = !a.has("no-centre");
     p.blind = a.has("blind");
-    p.neck = !a.has("no-neck");
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -858,7 +854,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind", "no-neck"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind"])?;
     if a.has("rest") {
         return route_rest(&a);
     }
@@ -963,7 +959,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "no-neck", "rest"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
     let path = a.board()?;
     if !a.has("o") {
         workspace::guard(&path)?;
@@ -1214,7 +1210,7 @@ fn clock(seconds: f64) -> String {
 }
 
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind", "no-neck"])?;
+    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let p = route_params(&b, &a)?;
@@ -1314,7 +1310,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-neck", "no-route"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
