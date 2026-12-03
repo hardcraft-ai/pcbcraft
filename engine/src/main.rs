@@ -402,6 +402,19 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft habits BOARD --point NAME N     the habit's example is the change kept in restore point N
                                            place, route and silk follow the habits that are on;
                                            --no-habits runs one of them without
+  pcbcraft room   BOARD (REF | --footprint LIB:NAME|FILE.kicad_mod) [--near X,Y] [--count N] [--within MM]
+                 [--step MM] [--rot any|keep|DEG,DEG…] [--apart MM] [--json]
+                                           where a part fits, nearest first: the N places (5) within MM
+                                           (10) of X,Y (default: where the part stands) where its
+                                           courtyard is clear of the others and inside the outline,
+                                           its pads keep their clearance to other nets' copper and the
+                                           edge, and no keep-out forbids parts. A question only: nothing
+                                           moves. Each place with the move that puts the part there.
+                                           --footprint asks for a part that is not on the board yet.
+                                           --rot any (default) tries four turns, the part's own first;
+                                           --step is the grid searched (0.25); --apart MM counts two
+                                           places closer than that as one (half the courtyard). Also
+                                           how many places the courtyards, copper, edge and keep-outs refused
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
@@ -611,6 +624,7 @@ fn main() -> ExitCode {
         "restore" => restore_cmd(&argv[1..]),
         "changes" => changes_cmd(&argv[1..]),
         "diff" => diff_cmd(&argv[1..]),
+        "room" => room_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -1393,10 +1407,6 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, doc) = kicad::load(&path)?;
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
     let index = b.parts.iter().position(|p| &p.refdes == name).ok_or_else(|| format!("no part named {name}"))?;
-    let pair = |v: &str, what: &str| -> Result<pcbcraft::geom::Pt, String> {
-        let (x, y) = v.split_once(',').ok_or_else(|| format!("{what} wants X,Y in mm"))?;
-        Ok(pcbcraft::geom::Pt::new(x.trim().parse().map_err(|_| format!("{what}: bad X"))?, y.trim().parse().map_err(|_| format!("{what}: bad Y"))?))
-    };
     let from = b.parts[index].pos;
     let to = match (a.get("to"), a.get("by")) {
         (Some(v), _) => pair(v, "--to")?,
@@ -2038,6 +2048,87 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// What was changed by hand since the last restore point, and what is to become of it.
+/// A point given as X,Y in mm.
+fn pair(v: &str, what: &str) -> Result<pcbcraft::geom::Pt, String> {
+    let (x, y) = v.split_once(',').ok_or_else(|| format!("{what} wants X,Y in mm"))?;
+    Ok(pcbcraft::geom::Pt::new(x.trim().parse().map_err(|_| format!("{what}: bad X"))?, y.trim().parse().map_err(|_| format!("{what}: bad Y"))?))
+}
+
+/// Where a part fits, nearest first.
+fn room_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::room;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let (part, skip, name) = match (a.get("footprint"), a.pos.get(1)) {
+        (Some(fp), _) => (kicad::footprint(fp, &b.layers)?, None, fp.to_string()),
+        (None, Some(r)) => {
+            let i = b.parts.iter().position(|p| &p.refdes == r).ok_or_else(|| format!("no part {r} on the board"))?;
+            (b.parts[i].clone(), Some(i), r.clone())
+        }
+        (None, None) => return Err("pcbcraft room BOARD REF, or --footprint LIB:NAME".into()),
+    };
+    let near = match a.get("near") {
+        Some(v) => pair(v, "--near")?,
+        None if skip.is_some() => part.abs_body().center(),
+        None => return Err("--near X,Y: where to look for room".into()),
+    };
+    let own = if skip.is_some() { part.rot } else { 0.0 };
+    let rots = match a.get("rot").unwrap_or("any") {
+        "any" => (0..4).map(|k| norm_rot(own + 90.0 * k as f64)).collect(),
+        "keep" => vec![own],
+        list => list.split(',').map(|v| v.trim().parse::<f64>().map_err(|_| format!("--rot: '{v}' is not an angle"))).collect::<Result<Vec<_>, _>>()?,
+    };
+    let half = part.body.w().min(part.body.h()) / 2.0;
+    let step = a.num("step")?.unwrap_or(0.25);
+    let p = room::Params {
+        near,
+        count: a.num("count")?.map(|v| v as usize).unwrap_or(5).max(1),
+        within: a.num("within")?.unwrap_or(10.0),
+        step,
+        rots,
+        apart: a.num("apart")?.unwrap_or(half.max(step)),
+    };
+    let t0 = std::time::Instant::now();
+    let found = room::find(&b, &part, skip, &p);
+    if a.has("json") {
+        let mut j = found.to_json(&name);
+        j.set("near", Json::Arr(vec![near.x.into(), near.y.into()]));
+        j.set("ms", (t0.elapsed().as_millis() as usize).into());
+        println!("{}", j.pretty());
+        return Ok(!found.spots.is_empty());
+    }
+    println!(
+        "room       {name} ({:.2} x {:.2} mm courtyard) near ({:.2}, {:.2}): {} place(s) within {} mm, {} tried in {} ms",
+        found.size.0,
+        found.size.1,
+        near.x,
+        near.y,
+        found.spots.len(),
+        p.within,
+        found.tried,
+        t0.elapsed().as_millis()
+    );
+    println!("refused    courtyard {}, copper {}, edge {}, keep-out {}", found.courtyard, found.copper, found.edge, found.keepout);
+    if let Some(w) = &found.first_refusal {
+        println!("nearest    {w}");
+    }
+    for (i, s) in found.spots.iter().enumerate() {
+        let mv = if skip.is_some() { format!("   pcbcraft move {} {name} --to {:.4},{:.4} --rot {}", path.display(), s.pos.x, s.pos.y, s.rot) } else { String::new() };
+        println!("  {:>2}  middle ({:.2}, {:.2}) rot {:>3}  {:.2} mm away{mv}", i + 1, s.mid.x, s.mid.y, s.rot, s.dist);
+    }
+    Ok(!found.spots.is_empty())
+}
+
+fn norm_rot(r: f64) -> f64 {
+    let r = r.rem_euclid(360.0);
+    if (r - 360.0).abs() < 1e-9 {
+        0.0
+    } else {
+        r
+    }
+}
+
 /// Two boards side by side: what came, what went, what stayed.
 fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::changes;

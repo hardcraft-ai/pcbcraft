@@ -38,6 +38,7 @@ pub mod probe;
 pub mod proof;
 pub mod release;
 pub mod rework;
+pub mod room;
 pub mod project;
 pub mod rng;
 pub mod route;

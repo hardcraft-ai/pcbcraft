@@ -72,6 +72,14 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+## Where does a part fit
+
+`pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` lists the nearest places where C12 fits by the board's
+rules (courtyards, clearance of its pads to other nets' copper, the edge, keep-outs), nearest first, each with the
+`move` that puts it there. Nothing moves. For a part not on the board yet: `--footprint
+Capacitor_SMD:C_0805_2012Metric` (or a `.kicad_mod` file). The `nearest` line says why the closest place did not fit
+and what is in the way; `--json` gives the same as data. Ask this before moving a part, rather than moving and checking.
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:

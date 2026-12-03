@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Room for a part: the nearest places where it fits, and why the nearest that did not was refused.
+
+use pcbcraft::geom::Pt;
+use pcbcraft::{drc, kicad, room};
+
+const BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "test")
+  (setup (pad_to_mask_clearance 0))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "R" (layer "F.Cu") (at 5 5) (property "Reference" "R1" (at 0 -1.5) (layer "F.SilkS"))
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (footprint "R" (layer "F.Cu") (at 15 15) (property "Reference" "R2" (at 0 -1.5) (layer "F.SilkS"))
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (segment (start 0.5 10) (end 19.5 10) (width 0.3) (layer "F.Cu") (net 2) (uuid "s1"))
+)"#;
+
+fn params(near: Pt) -> room::Params {
+    room::Params { near, count: 4, within: 6.0, step: 0.25, rots: vec![0.0, 90.0], apart: 0.8 }
+}
+
+#[test]
+fn the_places_found_pass_the_check() {
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let i = b.parts.iter().position(|p| p.refdes == "R2").unwrap();
+    let f = room::find(&b, &b.parts[i], Some(i), &params(Pt::new(10.0, 10.0)));
+    assert_eq!(f.spots.len(), 4, "{f:?}");
+    assert!(f.spots.windows(2).all(|w| w[0].dist <= w[1].dist), "nearest first");
+    for s in &f.spots {
+        let mut moved = b.clone();
+        moved.parts[i].pos = s.pos;
+        moved.parts[i].rot = s.rot;
+        let rep = drc::check(&moved);
+        let bad: Vec<_> = rep.violations.iter().filter(|v| matches!(v.kind, "clearance" | "courtyard" | "edge") && v.what.contains("R2")).map(|v| v.what.clone()).collect();
+        assert!(bad.is_empty(), "spot {:?}: {bad:?}", s.mid);
+    }
+}
+
+#[test]
+fn the_nearest_refusal_names_what_is_in_the_way() {
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let i = b.parts.iter().position(|p| p.refdes == "R2").unwrap();
+    // Pad 1 of R2 is on net A: on the track of B it does not fit.
+    let f = room::find(&b, &b.parts[i], Some(i), &params(Pt::new(10.0, 10.0)));
+    let why = f.first_refusal.expect("the point itself is on the track");
+    assert!(why.contains("track B"), "{why}");
+    // On R1 the courtyard is in the way.
+    let f = room::find(&b, &b.parts[i], Some(i), &room::Params { within: 0.01, ..params(Pt::new(5.0, 5.0)) });
+    assert!(f.spots.is_empty());
+    assert!(f.first_refusal.unwrap().contains("courtyard of R1"));
+}
