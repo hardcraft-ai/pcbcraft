@@ -53,10 +53,6 @@ pub struct PlaceParams {
     /// What a millimetre missing from a wished distance between two parts costs, in mm of wiring.
     /// Parts whose component classes wish to stand apart do, where the board has the room.
     pub shy: f64,
-    /// Small parts that belong to a chip pin ([`crate::bind`]), and how hard each pad is pulled to
-    /// its pin, in mm of wiring per mm.
-    pub binds: Vec<crate::bind::Bind>,
-    pub bind_weight: f64,
 }
 
 pub const STYLES: [&str; 5] = ["balanced", "compact", "roomy", "grouped", "grid"];
@@ -101,8 +97,6 @@ impl Default for PlaceParams {
             orient_weight: 0.0,
             align_weight: 2.5,
             shy: 1.0,
-            binds: Vec::new(),
-            bind_weight: 3.0,
         }
     }
 }
@@ -137,8 +131,6 @@ pub struct PlaceReport {
     /// Pairs of parts that wish to stand apart, and how many of them stand nearer than wished.
     pub wished: usize,
     pub close: usize,
-    /// Parts that belong to a pin and were set beside it after the cooling.
-    pub seated: usize,
 }
 
 /// What a millimetre between a part and the edge its class wishes for costs, in mm of wiring.
@@ -572,22 +564,6 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         }
     }
 
-    // A part that belongs to a chip pin is pulled to it, pad to pin, harder than any net pulls.
-    if p.bind_weight > 0.0 {
-        // A pad's place among the part's pins: pads without a net are no pins.
-        let pin_of = |part: usize, pad: usize| -> Option<usize> {
-            let pads = &board.parts.get(part)?.pads;
-            (pad < pads.len() && pads[pad].net != NO_NET).then(|| pads[..pad].iter().filter(|d| d.net != NO_NET).count())
-        };
-        for b in &p.binds {
-            let (Some(k1), Some(k2)) = (pin_of(b.part, b.pad), pin_of(b.owner, b.pin)) else { continue };
-            let n = nets.len();
-            nets.push(NetP { pins: vec![(b.part, k1), (b.owner, k2)], w: p.bind_weight, len: 0.0 });
-            items[b.part].nets.push(n);
-            items[b.owner].nets.push(n);
-        }
-    }
-
     // Parts of one schematic sheet hold together like a net between their centres.
     if p.group_weight > 0.0 {
         let mut sheets: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -912,12 +888,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         ];
     }
     write_back(&st, board);
-    // Parts that belong to a pin take their place beside it, where there is room.
-    let seated = if p.bind_weight > 0.0 { crate::bind::seat(board, &p.binds, p.spacing, p.edge_margin) } else { 0 };
     let (small, in_line) = st.lined_up();
     let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
     PlaceReport {
-        seated,
         small,
         in_line,
         wished,

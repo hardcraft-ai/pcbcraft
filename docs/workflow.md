@@ -100,21 +100,6 @@ yours.
 Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped` (each schematic sheet an island) and
 `grid` (coarse grid, parts the same way round).
 
-Some small parts belong to one pin of a chip: a decoupling capacitor to the supply pin it serves, a crystal to its two
-pins, a pull-up or a series resistor to the pin whose line it carries. Their nets cannot say where they go, since
-supply and ground run everywhere, so the placer reads it from the schematic beside the board: a capacitor between a
-supply and ground belongs to the supply pin of a chip of its sheet that it is drawn nearest to. Without a schematic,
-the capacitors of a sheet take its chip's supply pins in turn. Any other resistor, capacitor, inductor, ferrite or
-crystal belongs to a pin when one of its nets has exactly one chip pin on it. A field `PCBCraft_pin` on the symbol
-("U1.12") settles it by hand. Connectors and jumpers are never bound unless the field says so.
-
-The placing pulls each such part to its pin, and after the cooling seats it beside the pin: on the chip's side the
-pin is on, turned with the pad of the pin's net towards the chip, the smallest capacitor of a pin nearest, the next
-behind it. Small parts that belong to no pin make way. `--bind W` sets how hard the pull is (default 3, 0 turns it
-off). `place` and `check` say how far the bound parts stand from their pins, and `check --json` lists each part with
-its pin. On Loratemp's main board the parts stood 28 mm from their pins on average after the old placing and 5.7 mm
-after this one; the board then routed with 13 % less track and 11 % fewer vias.
-
 ## 5. Your check
 
 Move what has a fixed place and lock it: connectors, mounting holes, anything the enclosure decides. In the app: click,
