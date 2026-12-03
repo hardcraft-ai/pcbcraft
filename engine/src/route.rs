@@ -203,6 +203,10 @@ struct Term {
     /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
     /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
+    /// For a terminal made of several pads and the copper that joins them: where a track that
+    /// ends on each of its cells is led (the middle of that cell's pad, or the nearest point on
+    /// the copper). None: to `center`.
+    anchors: Option<HashMap<u32, Pt>>,
 }
 
 /// The escape of a pad on a dense part: a short stub straight out of the pad and a via, set
@@ -403,6 +407,145 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
 }
 
 /// Copper kept from an earlier routing: a track of its own width, fixed in the maps of every class.
+/// The terminals of a net with copper that stays: pads joined by that copper become one
+/// terminal, together with the grid points on the copper itself.
+#[allow(clippy::type_complexity)]
+fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad], free: impl Fn(u32) -> bool, (x0, y0, g, nx, ny, nl, plane): (f64, f64, f64, usize, usize, usize, usize)) -> Vec<Term> {
+    let tracks: Vec<&Track> = b.tracks.iter().filter(|t| t.net == net && (keep || t.locked) && t.layer < nl).collect();
+    let vias: Vec<&Via> = b.vias.iter().filter(|v| v.net == net && (keep || v.locked)).collect();
+    // Items: the terminals, then the tracks, then the vias.
+    let (nt, ntr) = (terms.len(), tracks.len());
+    let n = nt + ntr + vias.len();
+    let mut uf: Vec<usize> = (0..n).collect();
+    fn root(uf: &mut [usize], mut i: usize) -> usize {
+        while uf[i] != i {
+            uf[i] = uf[uf[i]];
+            i = uf[i];
+        }
+        i
+    }
+    let join = |uf: &mut Vec<usize>, a: usize, c: usize| {
+        let (ra, rc) = (root(uf, a), root(uf, c));
+        uf[ra] = rc;
+    };
+    let pad_layers = |ti: usize| pads[terms[ti].pad].layers;
+    for (ti, t) in terms.iter().enumerate() {
+        let sh = pads[t.pad].shape;
+        for (j, tr) in tracks.iter().enumerate() {
+            if pad_layers(ti) & (1 << tr.layer) != 0 && sh.dist_seg(tr.a, tr.b) <= tr.width / 2.0 + 1e-6 {
+                join(&mut uf, ti, nt + j);
+            }
+        }
+        for (j, v) in vias.iter().enumerate() {
+            if pad_layers(ti) & v.layer_mask(nl) != 0 && sh.sdf(v.pos) <= v.dia / 2.0 + 1e-6 {
+                join(&mut uf, ti, nt + ntr + j);
+            }
+        }
+    }
+    for i in 0..ntr {
+        for j in i + 1..ntr {
+            let (p, q) = (tracks[i], tracks[j]);
+            if p.layer == q.layer && dist_seg_seg(p.a, p.b, q.a, q.b) <= (p.width + q.width) / 2.0 * 0.5 + 1e-6 {
+                join(&mut uf, nt + i, nt + j);
+            }
+        }
+        for (j, v) in vias.iter().enumerate() {
+            let tr = tracks[i];
+            if v.layer_mask(nl) & (1 << tr.layer) != 0 && dist_pt_seg(v.pos, tr.a, tr.b) <= (tr.width + v.dia) / 2.0 * 0.5 + 1e-6 {
+                join(&mut uf, nt + i, nt + ntr + j);
+            }
+        }
+    }
+    // The grid points on a piece of copper, on its layers, each with the point it leads to.
+    let on_copper = |bb: Aabb, layers: u32, inside: &dyn Fn(Pt) -> Option<Pt>, out: &mut Vec<(u32, Pt)>| {
+        let ix0 = ((bb.lo.x - x0) / g).floor().max(0.0) as usize;
+        let ix1 = (((bb.hi.x - x0) / g).ceil().max(0.0) as usize).min(nx - 1);
+        let iy0 = ((bb.lo.y - y0) / g).floor().max(0.0) as usize;
+        let iy1 = (((bb.hi.y - y0) / g).ceil().max(0.0) as usize).min(ny - 1);
+        for l in (0..nl).filter(|l| layers & (1 << l) != 0) {
+            for iy in iy0..=iy1 {
+                for ix in ix0..=ix1 {
+                    let c = (l * plane + iy * nx + ix) as u32;
+                    if let Some(to) = inside(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g)).filter(|_| free(c)) {
+                        out.push((c, to));
+                    }
+                }
+            }
+        }
+    };
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for ti in 0..nt {
+        groups.entry(root(&mut uf, ti)).or_default().push(ti);
+    }
+    let mut extra: HashMap<usize, Vec<(u32, Pt)>> = HashMap::new();
+    let nearest = |p: Pt, a: Pt, e: Pt| {
+        let d = e - a;
+        let l2 = d.x * d.x + d.y * d.y;
+        if l2 < 1e-18 {
+            return a;
+        }
+        let t = (((p.x - a.x) * d.x + (p.y - a.y) * d.y) / l2).clamp(0.0, 1.0);
+        a + d * t
+    };
+    for (j, tr) in tracks.iter().enumerate() {
+        let r = root(&mut uf, nt + j);
+        if groups.contains_key(&r) {
+            let mut bb = Aabb::empty();
+            bb.add(tr.a);
+            bb.add(tr.b);
+            let reach = (tr.width / 2.0).max(g * 0.75);
+            on_copper(bb.grow(reach), 1 << tr.layer, &|p| (dist_pt_seg(p, tr.a, tr.b) <= reach + 1e-9).then(|| nearest(p, tr.a, tr.b)), extra.entry(r).or_default());
+        }
+    }
+    for (j, v) in vias.iter().enumerate() {
+        let r = root(&mut uf, nt + ntr + j);
+        if groups.contains_key(&r) {
+            let mut bb = Aabb::empty();
+            bb.add(v.pos);
+            let reach = (v.dia / 2.0).max(g * 0.75);
+            on_copper(bb.grow(reach), v.layer_mask(nl), &|p| (p.dist(v.pos) <= reach + 1e-9).then_some(v.pos), extra.entry(r).or_default());
+        }
+    }
+    let mut slots: Vec<Option<Term>> = terms.into_iter().map(Some).collect();
+    let mut keys: Vec<usize> = groups.keys().cloned().collect();
+    keys.sort_by_key(|r| groups[r][0]);
+    let mut out = Vec::new();
+    for r in keys {
+        let members = &groups[&r];
+        let mut first = slots[members[0]].take().unwrap();
+        if members.len() == 1 && !extra.contains_key(&r) {
+            out.push(first);
+            continue;
+        }
+        // Each cell leads to its own pad's middle, or onto the copper it lies on; a pad's own
+        // cells come first.
+        let mut anchors: HashMap<u32, Pt> = HashMap::new();
+        for &c in &first.cells {
+            anchors.entry(c).or_insert(first.center);
+        }
+        for &m in &members[1..] {
+            let t = slots[m].take().unwrap();
+            for &c in &t.cells {
+                anchors.entry(c).or_insert(t.center);
+            }
+            first.cells.extend(t.cells);
+        }
+        for (c, to) in extra.remove(&r).unwrap_or_default() {
+            if let std::collections::hash_map::Entry::Vacant(e) = anchors.entry(c) {
+                e.insert(to);
+                first.cells.push(c);
+            }
+        }
+        first.cells.sort_unstable();
+        first.cells.dedup();
+        first.anchors = Some(anchors);
+        first.pad_cells = first.cells.len();
+        first.fan = None;
+        out.push(first);
+    }
+    out
+}
+
 fn stamp_kept_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, of, w, layer): (u16, Size, f64, usize), (a, e): (Pt, Pt)) {
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
@@ -1017,7 +1160,16 @@ impl Router {
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands, anchors: None });
+            }
+            // Copper of the net that stays joins the pads it touches into one terminal, and is part
+            // of it: a track may start anywhere on it. Only the islands are then joined, and the
+            // copper there is is built on, not laid a second time.
+            if !is_plane && kept_ends.contains_key(&net) {
+                terms = join_kept(terms, b, net, params.keep, &pads, |n| allowed(hard_t[k][n as usize], net), (x0, y0, g, nx, ny, nl, plane));
+                if terms.len() < 2 {
+                    continue;
+                }
             }
             // Pads without a grid point. In a net that is routed they get one more chance below.
             let bare = (0..terms.len()).filter(|&ti| terms[ti].cells.is_empty() && !terms[ti].on_plane);
@@ -2607,7 +2759,10 @@ impl Router {
                             return;
                         }
                         let (l, p) = self.pos(node);
-                        let c = term.center;
+                        let c = match &term.anchors {
+                            Some(m) => *m.get(&node).unwrap_or(&p),
+                            None => term.center,
+                        };
                         if p.dist(c) > 1e-6 {
                             tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net, locked: false });
                         }
