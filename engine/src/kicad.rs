@@ -568,6 +568,36 @@ fn layer_mask(node: &Sx, copper: &[String]) -> u32 {
     m
 }
 
+/// A footprint from a library: a .kicad_mod file, or LIB:NAME looked up in KiCad's own library
+/// folder (KICAD9_FOOTPRINT_DIR, or where KiCad installs it). The part stands at the origin.
+pub fn footprint(spec: &str, copper: &[String]) -> Result<Part, String> {
+    let path = if spec.ends_with(".kicad_mod") {
+        std::path::PathBuf::from(spec)
+    } else {
+        let (lib, name) = spec.split_once(':').ok_or_else(|| format!("footprint '{spec}': a .kicad_mod file or LIB:NAME"))?;
+        let mut dirs: Vec<std::path::PathBuf> = ["KICAD9_FOOTPRINT_DIR", "KICAD_FOOTPRINT_DIR"].iter().filter_map(|v| std::env::var(v).ok()).map(Into::into).collect();
+        dirs.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints".into());
+        dirs.push("/usr/share/kicad/footprints".into());
+        dirs.push("C:\\Program Files\\KiCad\\9.0\\share\\kicad\\footprints".into());
+        dirs.iter()
+            .map(|d| d.join(format!("{lib}.pretty")).join(format!("{name}.kicad_mod")))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("footprint {spec} not found in KiCad's library folder (set KICAD9_FOOTPRINT_DIR, or give the .kicad_mod file)"))?
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sx = Sx::parse(&text)?;
+    if !matches!(sx.head(), "footprint" | "module") {
+        return Err(format!("{}: not a footprint", path.display()));
+    }
+    let mut part = parse_footprint(&sx, copper);
+    part.pos = Pt::default();
+    part.rot = 0.0;
+    if part.footprint.is_empty() {
+        part.footprint = spec.to_string();
+    }
+    Ok(part)
+}
+
 fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     let at = fp.child("at");
     let pos = at.and_then(|a| Some(Pt::new(a.f64(1)?, a.f64(2)?))).unwrap_or_default();
