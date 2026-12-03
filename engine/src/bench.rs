@@ -53,7 +53,7 @@ impl Score {
     }
 
     /// Better (-1), the same (0) or worse (1) than `o`, by the order that matters. Copper within
-    /// half a percent and time within a fifth or half a second are the same.
+    /// half a percent is the same, and time unless it doubles and differs by a second.
     pub fn against(&self, o: &Score) -> i32 {
         let ord = |a: usize, b: usize| (a as i64 - b as i64).signum() as i32;
         for c in [ord(self.broke as usize, o.broke as usize), ord(self.open, o.open), ord(self.errors, o.errors)] {
@@ -76,7 +76,10 @@ impl Score {
         if (a - b).abs() > 0.005 * b.max(1.0) {
             return if a < b { -1 } else { 1 };
         }
-        if (self.seconds - o.seconds).abs() > (0.2 * o.seconds).max(0.5) {
+        // Time differs between machines and with what else they do: only twice as fast or slow, and by a
+        // second or more, counts.
+        let (fast, slow) = (self.seconds.min(o.seconds), self.seconds.max(o.seconds));
+        if slow > 2.0 * fast && slow - fast > 1.0 {
             return if self.seconds < o.seconds { -1 } else { 1 };
         }
         0
@@ -303,8 +306,10 @@ mod tests {
         // Touching other nets or taking up copper loses to a recipe that does not.
         assert_eq!(s(0, 0, 1, 0, 900.0, 40, 1.0).against(&base), 1);
         assert_eq!(s(0, 0, 0, 39, 990.0, 50, 1.0).against(&base), 1);
-        // Copper within half a percent and time within a fifth are the same.
+        // Copper within half a percent, and time short of double and a second, are the same.
         assert_eq!(s(0, 0, 0, 0, 1004.0, 50, 1.1).against(&base), 0);
+        assert_eq!(s(0, 0, 0, 0, 1000.0, 50, 1.8).against(&base), 0);
+        assert_eq!(s(0, 0, 0, 0, 1000.0, 50, 3.0).against(&base), 1);
         assert_eq!(s(0, 0, 0, 0, 980.0, 50, 1.0).against(&base), -1);
         let mut broke = base.clone();
         broke.broke = true;
