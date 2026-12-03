@@ -309,14 +309,12 @@ them. The route says which lines it laid again and why. What a line cannot do be
 shunt part whose ground pad is in its way) the router cannot mend: `check` keeps the line's row marked `line !`, with
 its bends and how much longer than straight it is, and the parts are to be placed again.
 
-Each routing also lays their ground anew, last: the vias it set beside the lines before are taken up before the
-routing, so that they are in nobody's way, and after it vias to ground are set along both sides of every line of a
-class with an impedance or a reference layer where there is room: every millimetre, the line's clearance from its
-edge (or the class's `"pitch"` and `"gap"` in `"ground"`), each checked against the copper around it (those that do
-not fit are left out and counted in the route's notes). The ground never leaves a connection open; on a crowded board
-a longer pitch leaves the lines more vias. The board also gets a ground pour a millimetre beyond the vias on the
-line's layer and whole copper under the line on the reference layer its class keeps, as zones above the plane in
-priority, replaced each time. `route --rest` does the same around what it routes. KiCad fills the zones, or `pcbcraft fill` does.
+Each routing afresh also lays their ground anew: the vias it set beside the lines before are taken up, and vias to
+ground are set along both sides of every line of a class with an impedance or a reference layer, every millimetre,
+the line's clearance from its edge, each checked against the copper around it (those that do not fit are left out
+and counted in the route's notes). Then the rest is routed around them, and the board gets a ground pour a
+millimetre beyond the vias on the line's layer and whole copper under the line on the reference layer its class
+keeps, as zones above the plane in priority, replaced each time. KiCad fills the zones, or `pcbcraft fill` does.
 `pcbcraft stitch board.kicad_pcb --net NAME [--pitch MM] [--gap MM] [--under LAYER]` does the same by hand for
 the nets named.
 

@@ -2830,10 +2830,6 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
     let (tracks, vias) = r.emit();
     let kept = lay(board, tracks, vias);
     r.centred = centred(board, params, kept);
-    if !params.keep {
-        let notes = crate::stitch::renew(board);
-        r.warnings.extend(notes);
-    }
     r
 }
 
@@ -2846,8 +2842,6 @@ pub fn clear_for(board: &mut Board, params: &mut RouteParams) -> Vec<String> {
         return notes;
     }
     board.drop_copper();
-    // The ground beside the lines is laid again after the routing (`stitch::renew`).
-    crate::stitch::take_up(board);
     // A line kept from before stays when it is laid well. One that no longer joins its pads (a
     // part of it was moved), or that turns sharply, wanders, leaves its layers or takes a via, is
     // taken up and laid again below. Locked copper stays whatever it is.
@@ -2888,6 +2882,7 @@ pub fn clear_for(board: &mut Board, params: &mut RouteParams) -> Vec<String> {
     }
     let joined = board.kept_nets();
     params.skip_nets.extend(joined);
+    notes.extend(crate::stitch::renew(board));
     notes
 }
 

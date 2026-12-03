@@ -33,7 +33,7 @@ fn board() -> (pcbcraft::board::Board, kicad::Doc) {
     b.rules.hole_to_hole = 0.25;
     b.classes.push(NetClass { name: "RF".into(), clearance: 0.2, track_width: 0.4, via_dia: 0.5, via_drill: 0.25 });
     b.net_class = vec![0, 1, 0, 0];
-    b.limits = vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)), ..Default::default() }];
+    b.limits = vec![ClassLimit { class: "RF".into(), z0: Some(50.0), layers: vec!["F.Cu".into()], vias: false, ground: Some(("In1.Cu".into(), 0.5)) }];
     (b, doc)
 }
 
@@ -105,21 +105,4 @@ fn a_broken_line_is_routed_and_named() {
     assert!(r.warnings.iter().any(|w| w.contains("RF_ANT no longer joins its pads")), "{:?}", r.warnings);
     assert_eq!(drc::check(&b).missing_links(), 0);
     assert!(b.tracks.iter().filter(|t| t.net == 1).all(|t| t.layer == 0) && b.vias.iter().all(|v| v.net != 1));
-}
-
-/// The ground comes last: a signal that must pass beside the line gets through, and the vias
-/// take what room is left, at the pitch the class asks for.
-#[test]
-fn the_ground_never_leaves_a_connection_open() {
-    let (mut b, _) = board();
-    for t in b.tracks.iter_mut() {
-        t.locked = false;
-    }
-    b.limits[0].pitch = Some(2.0);
-    let r = pcbcraft::route::route(&mut b, &pcbcraft::route::RouteParams::default(), &mut |_, _| true);
-    assert_eq!(drc::check(&b).missing_links(), 0, "{:?}", r.warnings);
-    assert_eq!(drc::check(&b).count("clearance"), 0);
-    let note = r.warnings.iter().find(|w| w.starts_with("ground beside RF_ANT")).unwrap();
-    assert!(note.contains("every 2 mm"), "{note}");
-    assert!(b.vias.iter().filter(|v| v.net == 3).count() <= 20);
 }

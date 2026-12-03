@@ -164,9 +164,6 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
-  pcbcraft start-over BOARD                 back to the board, project and rules as the project was taken
-                                           into the workspace, with no restore points listed; the git
-                                           history keeps every one
   pcbcraft stitch BOARD --net NAME... [--pitch MM] [--gap MM] [--gnd NET] [--pour MM | --no-pour]
                  [--under LAYER [--margin MM]] [-o OUT]
                                            ground beside a radio line laid by hand: vias to ground along
@@ -532,7 +529,6 @@ fn main() -> ExitCode {
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
         "stitch" => stitch_cmd(&argv[1..]),
-        "start-over" => start_over_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
@@ -1966,15 +1962,6 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
     }
-    Ok(true)
-}
-
-/// Back to the board as it was taken in, with no restore points listed.
-fn start_over_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &[])?;
-    let path = a.board()?;
-    pcbcraft::project::Project::of(&path).start_over()?;
-    println!("start over {}: the board, project and rules as they were taken in, no restore points (the git history keeps them)", path.display());
     Ok(true)
 }
 

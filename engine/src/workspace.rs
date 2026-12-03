@@ -207,28 +207,6 @@ pub fn project_root(path: &Path) -> Option<PathBuf> {
     Some(root.join(first))
 }
 
-/// Take a project out of the workspace: its folder goes to the waste basket, from where it can
-/// still be taken back. Returns where it went.
-pub fn remove_project(dir: &Path) -> Result<PathBuf, String> {
-    let root = real(&root());
-    let dir = real(dir);
-    if dir.parent() != Some(root.as_path()) {
-        return Err(format!("{} is not a project of the workspace", dir.display()));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no home folder")?;
-    let bin = if home.join(".Trash").is_dir() { home.join(".Trash") } else { home.join(".local/share/Trash/files") };
-    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let mut to = bin.join(&name);
-    let mut k = 2;
-    while to.exists() {
-        to = bin.join(format!("{name} {k}"));
-        k += 1;
-    }
-    std::fs::rename(&dir, &to).map_err(|e| format!("{} → {}: {e}", dir.display(), to.display()))?;
-    Ok(to)
-}
-
 /// Where the manufacturing files of a board go: `fab` at the top of its project, or next to a
 /// board that is in no project.
 pub fn fab_dir(board: &Path) -> PathBuf {

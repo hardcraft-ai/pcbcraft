@@ -166,10 +166,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'start_over', 'remove_project', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('start_over').disabled = $('remove_project').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
   if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
@@ -1176,30 +1176,6 @@ async function lockWhere(want) {
 $('lock_all').addEventListener('click', () => lockWhere(() => true));
 $('unlock_all').addEventListener('click', () => lockWhere(() => false));
 $('lock_chips').addEventListener('click', () => lockWhere((p) => (p.pads?.length ?? 0) > 4));
-// For trying things out: back to the beginning, or the project gone.
-$('start_over').addEventListener('click', async () => {
-  if (!board || busy) return;
-  if (!window.confirm('Start over: the board, project and rules go back to how they were when the project was taken in, and the restore points are cleared from the list.\n\nWhat is not saved is lost. The git history keeps every point.')) return;
-  try {
-    show(JSON.parse(await backend.call('start_over')), true);
-    status('Started over: the board as it was taken in, no restore points.');
-  } catch (e) {
-    status(String(e), true);
-  }
-});
-$('remove_project').addEventListener('click', async () => {
-  if (!board || busy) return;
-  const name = board.project || 'this project';
-  if (!window.confirm(`Remove ${name}?\n\nThe whole project folder goes to the waste basket, with its history and branches. It can be taken back from there.`)) return;
-  try {
-    const to = await backend.call('remove_project');
-    board = null;
-    showProjects();
-    status(`${name} removed: it is in the waste basket (${to}).`);
-  } catch (e) {
-    status(String(e), true);
-  }
-});
 $('save').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('save_edits', { note: 'saved from the app' })), true);

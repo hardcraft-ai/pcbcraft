@@ -286,35 +286,6 @@ impl Project {
         self.save_point("restore", &format!("back to #{id} {}", old.stage), old.params.clone(), old.metrics.clone())
     }
 
-    /// Back to the board as it was taken in: the board, project and rules files of the first
-    /// commit, and an empty list of restore points. The git history keeps every point there was.
-    pub fn start_over(&self) -> Result<(), String> {
-        crate::workspace::guard(&self.dir)?;
-        let first = self.git(&["rev-list", "--max-parents=0", "HEAD"])?;
-        let first = first.lines().last().ok_or("the project has no history to start over from")?.to_string();
-        let prefix = self.git(&["rev-parse", "--show-prefix"])?;
-        let mut files = vec![LOG_FILE.to_string()];
-        for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
-            let f = self.board_file.with_extension(ext);
-            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            match self.git_raw(&["show", &format!("{first}:{prefix}{name}")], None) {
-                Ok(bytes) => std::fs::write(&f, bytes).map_err(|e| format!("{}: {e}", f.display()))?,
-                // Rules written later than the taking in go: the board had none then.
-                Err(_) if ext == "kicad_dru" && f.exists() => std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?,
-                Err(_) => continue,
-            }
-            files.push(f.to_string_lossy().to_string());
-        }
-        std::fs::write(self.log_path(), "").map_err(|e| format!("{}: {e}", self.log_path().display()))?;
-        let mut add = vec!["add", "-A", "--"];
-        add.extend(files.iter().map(|s| s.as_str()));
-        self.git(&add)?;
-        let mut commit = vec!["commit", "-q", "--allow-empty", "-m", "pcbcraft start over: the board as it was taken in, no restore points", "--"];
-        commit.extend(files.iter().map(|s| s.as_str()));
-        self.git(&commit)?;
-        Ok(())
-    }
-
     /// The branch the project is on.
     pub fn branch(&self) -> Result<String, String> {
         self.git(&["symbolic-ref", "--short", "HEAD"])
