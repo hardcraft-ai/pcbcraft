@@ -402,6 +402,15 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft habits BOARD --point NAME N     the habit's example is the change kept in restore point N
                                            place, route and silk follow the habits that are on;
                                            --no-habits runs one of them without
+  pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
+                                           what differs between two boards, in the board's terms: parts
+                                           moved, turned, added or gone; for each net whose copper
+                                           differs, its pieces kept, new and gone; the outline, zones,
+                                           rules and classes; and how many nets kept their copper as it
+                                           was. --svg draws AFTER with the copper that came in green, the
+                                           copper that went in red and moved parts as arrows. --json
+                                           lists every new and gone piece with its place. Exit code 0:
+                                           the same, 1: different
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
   pcbcraft restore BOARD N                 bring back restore point N
@@ -601,6 +610,7 @@ fn main() -> ExitCode {
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
         "changes" => changes_cmd(&argv[1..]),
+        "diff" => diff_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
             None => {
@@ -2028,6 +2038,139 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// What was changed by hand since the last restore point, and what is to become of it.
+/// Two boards side by side: what came, what went, what stayed.
+fn diff_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::changes;
+    let a = Args::parse(argv, &["json"])?;
+    let [before_path, after_path] = a.pos.as_slice() else {
+        return Err("pcbcraft diff BEFORE AFTER: two boards".into());
+    };
+    let (before, _) = kicad::load(Path::new(before_path))?;
+    let (after, _) = kicad::load(Path::new(after_path))?;
+    let c = changes::between(&before, &after);
+    let pz = changes::pieces(&before, &after);
+    // Nets with copper on either board whose copper is just as it was.
+    let with_copper: std::collections::BTreeSet<&str> = before
+        .tracks
+        .iter()
+        .map(|t| before.net_name(t.net))
+        .chain(before.vias.iter().map(|v| before.net_name(v.net)))
+        .chain(after.tracks.iter().map(|t| after.net_name(t.net)))
+        .chain(after.vias.iter().map(|v| after.net_name(v.net)))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let untouched = with_copper.iter().filter(|n| !c.nets.iter().any(|x| x.name == **n)).count();
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, diff_svg(&after, &c, &pz)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    if a.has("json") {
+        const MOST: usize = 500;
+        let track = |b: &Board, t: &pcbcraft::board::Track| {
+            Json::obj(vec![
+                ("net", b.net_name(t.net).into()),
+                ("layer", b.layers.get(t.layer).map(|l| l.as_str()).unwrap_or("").into()),
+                ("from", Json::Arr(vec![t.a.x.into(), t.a.y.into()])),
+                ("to", Json::Arr(vec![t.b.x.into(), t.b.y.into()])),
+                ("width", t.width.into()),
+            ])
+        };
+        let via = |b: &Board, v: &pcbcraft::board::Via| Json::obj(vec![("net", b.net_name(v.net).into()), ("at", Json::Arr(vec![v.pos.x.into(), v.pos.y.into()])), ("dia", v.dia.into())]);
+        let mut j = c.to_json();
+        j.set("same", c.is_empty().into());
+        j.set("nets_with_copper", with_copper.len().into());
+        j.set("nets_untouched", untouched.into());
+        j.set(
+            "pieces",
+            Json::obj(vec![
+                ("new_tracks", Json::Arr(pz.added_tracks.iter().take(MOST).map(|t| track(&after, t)).collect())),
+                ("gone_tracks", Json::Arr(pz.removed_tracks.iter().take(MOST).map(|t| track(&before, t)).collect())),
+                ("new_vias", Json::Arr(pz.added_vias.iter().take(MOST).map(|v| via(&after, v)).collect())),
+                ("gone_vias", Json::Arr(pz.removed_vias.iter().take(MOST).map(|v| via(&before, v)).collect())),
+                ("cut_at", MOST.into()),
+            ]),
+        );
+        println!("{}", j.pretty());
+        return Ok(c.is_empty());
+    }
+    if c.is_empty() {
+        println!("diff       the same: no part, copper, outline, zone or rule differs");
+        return Ok(true);
+    }
+    println!("diff       {}", c.headline());
+    for l in c.lines() {
+        println!("  {l}");
+    }
+    println!(
+        "copper     tracks +{} -{}, vias +{} -{}; {} of {} nets with copper kept it as it was",
+        pz.added_tracks.len(),
+        pz.removed_tracks.len(),
+        pz.added_vias.len(),
+        pz.removed_vias.len(),
+        untouched,
+        with_copper.len()
+    );
+    if let Some(f) = a.get("svg") {
+        println!("wrote {f}");
+    }
+    Ok(false)
+}
+
+/// AFTER as a picture, dimmed, with what came in green, what went in red and moved parts as arrows.
+fn diff_svg(after: &Board, c: &pcbcraft::changes::Changes, pz: &pcbcraft::changes::Pieces) -> String {
+    use std::fmt::Write as _;
+    let base = svg::render(after, &[]);
+    let bb = after.bbox().grow(2.0);
+    let u = bb.w().max(bb.h()) / 300.0;
+    let mut o = String::new();
+    let _ = write!(o, r##"<rect x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" fill="#000" opacity="0.5"/>"##, bb.lo.x, bb.lo.y, bb.w(), bb.h());
+    for (list, colour) in [(&pz.removed_tracks, "#ff4d5e"), (&pz.added_tracks, "#3dff8f")] {
+        let _ = write!(o, r##"<g stroke="{colour}" stroke-linecap="round" fill="none">"##);
+        for t in list.iter() {
+            let _ = write!(o, r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}" stroke-width="{:.3}"/>"#, t.a.x, t.a.y, t.b.x, t.b.y, t.width.max(2.0 * u));
+        }
+        o.push_str("</g>");
+    }
+    for (list, colour) in [(&pz.removed_vias, "#ff4d5e"), (&pz.added_vias, "#3dff8f")] {
+        for v in list.iter() {
+            let _ = write!(o, r##"<circle cx="{:.3}" cy="{:.3}" r="{:.3}" fill="none" stroke="{colour}" stroke-width="{:.3}"/>"##, v.pos.x, v.pos.y, v.dia / 2.0 + u, 1.5 * u);
+        }
+    }
+    for p in &c.parts {
+        match (p.from, p.to) {
+            (Some(a), Some(b)) if a.0.dist(b.0) > 0.005 => {
+                let _ = write!(
+                    o,
+                    r##"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}" stroke="#ffb020" stroke-width="{:.3}" stroke-dasharray="{:.3} {:.3}"/><circle cx="{:.3}" cy="{:.3}" r="{:.3}" fill="#ffb020"/>"##,
+                    a.0.x, a.0.y, b.0.x, b.0.y, 1.5 * u, 4.0 * u, 3.0 * u, b.0.x, b.0.y, 3.0 * u
+                );
+            }
+            (None, Some(b)) => {
+                let _ = write!(o, r##"<circle cx="{:.3}" cy="{:.3}" r="{:.3}" fill="none" stroke="#3dff8f" stroke-width="{:.3}"/>"##, b.0.x, b.0.y, 8.0 * u, 2.0 * u);
+            }
+            (Some(a), None) => {
+                let r = 6.0 * u;
+                let _ = write!(o, r##"<path d="M{:.3} {:.3}l{:.3} {:.3}M{:.3} {:.3}l{:.3} {:.3}" stroke="#ff4d5e" stroke-width="{:.3}"/>"##, a.0.x - r, a.0.y - r, 2.0 * r, 2.0 * r, a.0.x + r, a.0.y - r, -2.0 * r, 2.0 * r, 2.0 * u);
+            }
+            _ => {}
+        }
+        if let Some(b) = p.to.or(p.from) {
+            let _ = write!(o, r##"<text x="{:.3}" y="{:.3}" font-size="{:.3}" fill="#ffd27a" font-family="monospace">{}</text>"##, b.0.x + 4.0 * u, b.0.y - 4.0 * u, 9.0 * u, p.refdes);
+        }
+    }
+    let fs = 6.0 * u;
+    let _ = write!(
+        o,
+        r##"<g font-family="sans-serif" font-size="{fs:.3}"><text x="{:.3}" y="{:.3}" fill="#3dff8f">+ {} tracks, {} vias</text><text x="{:.3}" y="{:.3}" fill="#ff4d5e">− {} tracks, {} vias</text><text x="{:.3}" y="{:.3}" fill="#ffb020">{} part(s) changed</text></g>"##,
+        bb.lo.x + fs, bb.lo.y + 1.5 * fs, pz.added_tracks.len(), pz.added_vias.len(),
+        bb.lo.x + fs, bb.lo.y + 2.8 * fs, pz.removed_tracks.len(), pz.removed_vias.len(),
+        bb.lo.x + fs, bb.lo.y + 4.1 * fs, c.parts.len()
+    );
+    match base.rfind("</svg>") {
+        Some(i) => format!("{}{o}{}", &base[..i], &base[i..]),
+        None => base,
+    }
+}
+
 fn changes_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::{changes, habits};
     let a = Args::parse(argv, &["json", "take", "back", "lock"])?;

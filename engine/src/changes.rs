@@ -46,6 +46,43 @@ pub struct NetChange {
     pub class: String,
     pub before: Copper,
     pub after: Copper,
+    /// Pieces of copper (tracks and vias) that stayed as they were, came and went.
+    pub kept: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// The copper that came and the copper that went, piece by piece, between two boards.
+#[derive(Clone, Debug, Default)]
+pub struct Pieces {
+    pub added_tracks: Vec<crate::board::Track>,
+    pub removed_tracks: Vec<crate::board::Track>,
+    pub added_vias: Vec<crate::board::Via>,
+    pub removed_vias: Vec<crate::board::Via>,
+}
+
+fn track_key(t: &crate::board::Track) -> PieceKey {
+    let (p, q) = ((key(t.a.x), key(t.a.y)), (key(t.b.x), key(t.b.y)));
+    let (p, q) = if p <= q { (p, q) } else { (q, p) };
+    (p.0, p.1, q.0, q.1, key(t.width), t.layer as i64)
+}
+
+fn via_key(v: &crate::board::Via) -> PieceKey {
+    (key(v.pos.x), key(v.pos.y), key(v.dia), key(v.drill), -1, -1)
+}
+
+/// Every track and via that is in one board and not in the other, nets matched by name.
+pub fn pieces(before: &Board, after: &Board) -> Pieces {
+    let named = |b: &Board, net: usize| b.nets.get(net).cloned().unwrap_or_default();
+    let mut p = Pieces::default();
+    let tracks = |b: &Board| -> BTreeSet<(String, PieceKey)> { b.tracks.iter().map(|t| (named(b, t.net), track_key(t))).collect() };
+    let vias = |b: &Board| -> BTreeSet<(String, PieceKey)> { b.vias.iter().map(|v| (named(b, v.net), via_key(v))).collect() };
+    let (tb, ta, vb, va) = (tracks(before), tracks(after), vias(before), vias(after));
+    p.added_tracks = after.tracks.iter().filter(|t| !tb.contains(&(named(after, t.net), track_key(t)))).cloned().collect();
+    p.removed_tracks = before.tracks.iter().filter(|t| !ta.contains(&(named(before, t.net), track_key(t)))).cloned().collect();
+    p.added_vias = after.vias.iter().filter(|v| !vb.contains(&(named(after, v.net), via_key(v)))).cloned().collect();
+    p.removed_vias = before.vias.iter().filter(|v| !va.contains(&(named(before, v.net), via_key(v)))).cloned().collect();
+    p
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,6 +97,8 @@ pub struct Changes {
 type Outline = Vec<(i64, i64)>;
 type Stroke = (i64, i64, i64, i64, bool);
 type Lettering = (String, i64, i64, i64, bool);
+/// One track or via as something to compare.
+type PieceKey = (i64, i64, i64, i64, i64, i64);
 
 fn key(v: f64) -> i64 {
     (v * 1e4).round() as i64
@@ -94,16 +133,9 @@ fn copper_of(b: &Board, net: usize) -> Copper {
 }
 
 /// The copper of a net as something to compare: every track and via, wherever in the file.
-fn shape_of(b: &Board, net: usize) -> BTreeSet<(i64, i64, i64, i64, i64, i64)> {
-    let mut s = BTreeSet::new();
-    for t in b.tracks.iter().filter(|t| t.net == net) {
-        let (p, q) = ((key(t.a.x), key(t.a.y)), (key(t.b.x), key(t.b.y)));
-        let (p, q) = if p <= q { (p, q) } else { (q, p) };
-        s.insert((p.0, p.1, q.0, q.1, key(t.width), t.layer as i64));
-    }
-    for v in b.vias.iter().filter(|v| v.net == net) {
-        s.insert((key(v.pos.x), key(v.pos.y), key(v.dia), key(v.drill), -1, -1));
-    }
+fn shape_of(b: &Board, net: usize) -> BTreeSet<PieceKey> {
+    let mut s: BTreeSet<_> = b.tracks.iter().filter(|t| t.net == net).map(track_key).collect();
+    s.extend(b.vias.iter().filter(|v| v.net == net).map(via_key));
     s
 }
 
@@ -154,8 +186,18 @@ pub fn between(before: &Board, after: &Board) -> Changes {
     let (on, nn) = (index(before), index(after));
     for (name, &i) in &nn {
         let Some(&o) = on.get(name) else { continue };
-        if shape_of(before, o) != shape_of(after, i) {
-            c.nets.push(NetChange { name: name.clone(), class: after.class_of(i).name, before: copper_of(before, o), after: copper_of(after, i) });
+        let (sb, sa) = (shape_of(before, o), shape_of(after, i));
+        if sb != sa {
+            let kept = sb.intersection(&sa).count();
+            c.nets.push(NetChange {
+                name: name.clone(),
+                class: after.class_of(i).name,
+                before: copper_of(before, o),
+                after: copper_of(after, i),
+                kept,
+                added: sa.len() - kept,
+                removed: sb.len() - kept,
+            });
         }
     }
     let gone: Vec<&str> = on.keys().filter(|n| !nn.contains_key(*n)).map(|n| n.as_str()).collect();
@@ -324,7 +366,7 @@ impl Changes {
         }
         for n in &self.nets {
             let class = if n.class == "Default" || n.class.is_empty() { String::new() } else { format!(" ({})", n.class) };
-            out.push(format!("net   {}{}: {} → {}", n.name, class, copper_text(&n.before), copper_text(&n.after)));
+            out.push(format!("net   {}{}: {} → {}; pieces kept {}, new {}, gone {}", n.name, class, copper_text(&n.before), copper_text(&n.after), n.kept, n.added, n.removed));
         }
         out.extend(self.notes.iter().map(|n| format!("else  {n}")));
         out
@@ -348,7 +390,7 @@ impl Changes {
             ("headline", self.headline().into()),
             ("lines", Json::Arr(self.lines().into_iter().map(Json::from).collect())),
             ("parts", Json::Arr(self.parts.iter().map(|p| Json::obj(vec![("ref", p.refdes.as_str().into()), ("what", p.what.as_str().into()), ("from", at(p.from)), ("to", at(p.to))])).collect())),
-            ("nets", Json::Arr(self.nets.iter().map(|n| Json::obj(vec![("name", n.name.as_str().into()), ("class", n.class.as_str().into()), ("before", copper(&n.before)), ("after", copper(&n.after))])).collect())),
+            ("nets", Json::Arr(self.nets.iter().map(|n| Json::obj(vec![("name", n.name.as_str().into()), ("class", n.class.as_str().into()), ("before", copper(&n.before)), ("after", copper(&n.after)), ("kept", n.kept.into()), ("added", n.added.into()), ("removed", n.removed.into())])).collect())),
             ("notes", Json::Arr(self.notes.iter().map(|n| n.as_str().into()).collect())),
         ])
     }
