@@ -164,6 +164,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            nothing written, when a connection is lost or a fault is new;
                                            otherwise the board is written and kept as a restore point
   pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
+  pcbcraft start-over BOARD                 back to the board, project and rules as the project was taken
+                                           into the workspace, with no restore points listed; the git
+                                           history keeps every one
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -514,6 +517,7 @@ fn main() -> ExitCode {
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
+        "start-over" => start_over_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),

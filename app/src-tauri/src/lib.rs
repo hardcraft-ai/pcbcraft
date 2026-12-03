@@ -1356,6 +1356,35 @@ fn restore_point(id: usize, state: State<App>) -> Result<String, String> {
     })
 }
 
+/// Back to the board as it was taken into the workspace, with no restore points. The file is
+/// written and the board read again.
+#[tauri::command]
+fn start_over(state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(&state, |s| {
+        Project::of(&s.path).start_over()?;
+        let new = load(s.path.clone())?;
+        *s = new;
+        Ok(view(s).write())
+    })
+}
+
+/// Take the open board's project out of the workspace, into the waste basket.
+#[tauri::command]
+fn remove_project(state: State<App>) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let mut g = state.session.lock().map_err(|e| e.to_string())?;
+    let s = g.as_ref().ok_or("open a board first")?;
+    let dir = workspace::project_root(&s.path).ok_or("the board is in no project of the workspace")?;
+    let to = workspace::remove_project(&dir)?;
+    *g = None;
+    Ok(to.to_string_lossy().to_string())
+}
+
 /// Open the board in KiCad for a closer look or hand work.
 #[tauri::command]
 fn open_in_kicad(state: State<App>) -> Result<(), String> {
@@ -1774,6 +1803,8 @@ pub fn run() {
             set_planes,
             place_silk,
             strip_silk,
+            start_over,
+            remove_project,
             match_lengths,
             take_after,
             read_model,
