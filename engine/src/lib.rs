@@ -22,6 +22,7 @@ pub mod eagle;
 pub mod enclosure;
 pub mod explore;
 pub mod fab;
+pub mod frame;
 pub mod geom;
 pub mod habits;
 pub mod import;
