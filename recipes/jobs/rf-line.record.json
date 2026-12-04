@@ -8,10 +8,10 @@
       "others": 0,
       "taken": 0,
       "line_broken": 0,
-      "line_bare": 1.1,
-      "mm": 653.2,
-      "vias": 51,
-      "seconds": 0.7,
+      "line_bare": 0.6,
+      "mm": 707,
+      "vias": 50,
+      "seconds": 0.8,
       "broke": false
     }
   },
@@ -24,10 +24,10 @@
       "others": 0,
       "taken": 0,
       "line_broken": 0,
-      "line_bare": 0.7,
-      "mm": 937.5,
-      "vias": 50,
-      "seconds": 0.8,
+      "line_bare": 0.4,
+      "mm": 1000.4,
+      "vias": 53,
+      "seconds": 0.9,
       "broke": false
     }
   }

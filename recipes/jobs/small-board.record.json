@@ -7,7 +7,9 @@
       "errors": 0,
       "others": 0,
       "taken": 0,
-      "mm": 663.9,
+      "line_broken": 0,
+      "line_bare": 0,
+      "mm": 722.4,
       "vias": 24,
       "seconds": 1.2,
       "broke": false
@@ -21,7 +23,9 @@
       "errors": 0,
       "others": 0,
       "taken": 0,
-      "mm": 557.5,
+      "line_broken": 0,
+      "line_bare": 0,
+      "mm": 611.9,
       "vias": 34,
       "seconds": 0.8,
       "broke": false
@@ -35,7 +39,9 @@
       "errors": 0,
       "others": 0,
       "taken": 0,
-      "mm": 1001.1,
+      "line_broken": 0,
+      "line_bare": 0,
+      "mm": 1075.1,
       "vias": 60,
       "seconds": 1.7,
       "broke": false

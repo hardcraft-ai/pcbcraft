@@ -107,6 +107,17 @@ A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pa
 `--clear U1:0.3` keeps the courtyard that far from U1's, to leave the ways out of the pins at its rim free
 (`exits U1.E4` shows them). `pcbcraft pads board.kicad_pcb U1 C12.1 /SDA --json` gives where pads are, as data.
 
+## Tracks into pads
+
+A track should leave a surface pad from its middle and along its length, run straight a little way and only then
+turn: small parts take solder and heat evenly and stand up less, a radio line goes on without a step, and a pin in a
+fine row keeps the most room from the pins beside it. `route` (whole board, `--link`, `--rest`) lays the new
+tracks so where there is room; `--no-axial` leaves them as the search laid them. `check` names the pads a track
+still comes into from the side, at a slant or off the middle line (a wish, not a fault).
+`pcbcraft entries board.kicad_pcb [NET…]` lists them by kind with the track's name, and `--fix` lays each again
+where there is room, refusing the whole if anything would break. Round pads, pads as narrow as their track (a
+supply track or pour) and pads with a via in them are not asked of.
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
