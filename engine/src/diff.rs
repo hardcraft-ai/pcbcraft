@@ -51,6 +51,28 @@ fn corners(p: &crate::board::Part) -> [Pt; 4] {
     [p.body.lo, Pt::new(p.body.hi.x, p.body.lo.y), p.body.hi, Pt::new(p.body.lo.x, p.body.hi.y)].map(|q| p.to_abs(q))
 }
 
+/// What of a part a change is about, as boxes: its body, or its names on the silkscreen when only
+/// they moved.
+fn shapes(b: &Board, c: &changes::PartChange) -> Vec<[Pt; 4]> {
+    let Some(p) = b.parts.iter().find(|p| p.refdes == c.refdes) else {
+        return Vec::new();
+    };
+    if !c.what.starts_with("texts") {
+        return vec![corners(p)];
+    }
+    p.texts
+        .iter()
+        .filter(|t| !t.hidden)
+        .map(|t| {
+            let (hw, hh) = (0.5 * t.width.max(t.height * 0.8) * t.text.chars().count() as f64, 0.5 * t.height);
+            let at = p.to_abs(t.pos);
+            let r = (p.rot + t.rot).to_radians();
+            let (c, s) = (r.cos(), -r.sin());
+            [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| Pt::new(at.x + x * c - y * s, at.y + x * s + y * c))
+        })
+        .collect()
+}
+
 fn box_of(pts: &[Pt]) -> Aabb {
     let mut b = Aabb::empty();
     for p in pts {
@@ -77,11 +99,11 @@ pub fn compare(before: &Board, after: &Board) -> Diff {
 /// The changes between two boards gathered into places.
 pub fn gather(changes: Changes, pieces: Pieces, before: &Board, after: &Board) -> Diff {
     let mut items = Vec::new();
-    let find = |b: &Board, r: &str| b.parts.iter().find(|p| p.refdes == r).map(corners);
+    let find = |b: &Board, c: &changes::PartChange| Some(shapes(b, c).concat()).filter(|v| !v.is_empty());
     for c in &changes.parts {
         let line = changes.lines().into_iter().find(|l| l.starts_with(&format!("part  {} ", c.refdes))).map(|l| l.trim_start_matches("part  ").to_string());
-        let was = c.from.and_then(|_| find(before, &c.refdes)).map(|q| box_of(&q));
-        let is = c.to.and_then(|_| find(after, &c.refdes)).map(|q| box_of(&q));
+        let was = c.from.and_then(|_| find(before, c)).map(|q| box_of(&q));
+        let is = c.to.and_then(|_| find(after, c)).map(|q| box_of(&q));
         match (was, is) {
             // Moved far: where it went from and where it came to are places of their own.
             (Some(w), Some(i)) if w.gap(&i) > NEAR => {
@@ -201,10 +223,10 @@ pub fn html(d: &Diff, before: &Board, after: &Board, from: &str, to: &str) -> St
     let (mut gone, mut came) = (Marks::default(), Marks::default());
     for c in &d.changes.parts {
         if c.from.is_some() {
-            gone.boxes.extend(before.parts.iter().find(|p| p.refdes == c.refdes).map(corners));
+            gone.boxes.extend(shapes(before, c));
         }
         if c.to.is_some() {
-            came.boxes.extend(after.parts.iter().find(|p| p.refdes == c.refdes).map(corners));
+            came.boxes.extend(shapes(after, c));
         }
     }
     gone.lines = d.pieces.removed_tracks.iter().map(|t| (t.a, t.b, t.width)).collect();

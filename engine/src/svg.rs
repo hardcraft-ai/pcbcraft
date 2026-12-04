@@ -57,6 +57,26 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
     }
     s.push_str("</g>");
 
+    // Zones: their poured copper faint under the tracks, an outline where not poured.
+    for l in (0..nl).rev() {
+        let mut g = String::new();
+        for z in board.zones.iter().filter(|z| z.layers & (1 << l) != 0) {
+            let poured: Vec<&Vec<Pt>> = z.fills.iter().filter(|(fl, _)| *fl == l).map(|(_, p)| p).collect();
+            if poured.is_empty() {
+                for poly in &z.polys {
+                    let _ = write!(g, r#"<path d="{}" fill="none" stroke-width="0.08" stroke-dasharray="0.4 0.3"/>"#, path_of(poly));
+                }
+            } else {
+                let d: String = poured.iter().map(|p| path_of(p)).collect();
+                let _ = write!(g, r#"<path d="{d}" fill-rule="evenodd" stroke="none"/>"#);
+            }
+        }
+        if !g.is_empty() {
+            let c = layer_color(l, nl);
+            let _ = write!(s, r#"<g fill="{c}" fill-opacity="0.18" stroke="{c}">{g}</g>"#);
+        }
+    }
+
     // Copper from the back layer up, so the front ends on top.
     for l in (0..nl).rev() {
         let _ = write!(s, r#"<g stroke="{}" stroke-linecap="round" fill="none" opacity="0.85">"#, layer_color(l, nl));
@@ -109,10 +129,63 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
         );
     }
 
+    // Silkscreen over it all, the front white and the back faint: its strokes, areas and texts.
+    for back in [true, false] {
+        let _ = write!(s, r##"<g stroke="#f4f4f5" fill="#f4f4f5" stroke-linecap="round" opacity="{}">"##, if back { 0.25 } else { 0.7 });
+        let line = |s: &mut String, a: Pt, b: Pt, w: f64| {
+            let _ = write!(s, r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}" stroke-width="{:.3}"/>"#, a.x, a.y, b.x, b.y, w);
+        };
+        for l in board.silk.iter().filter(|l| l.back == back) {
+            line(&mut s, l.a, l.b, l.width);
+        }
+        for p in &board.parts {
+            for l in p.silk.iter().filter(|l| l.back == back) {
+                line(&mut s, p.to_abs(l.a), p.to_abs(l.b), l.width);
+            }
+        }
+        for a in board.ink.iter().filter(|a| a.back == back) {
+            let _ = write!(s, r#"<path d="{}" stroke="none"/>"#, path_of(&a.pts));
+        }
+        let text = |s: &mut String, t: &SilkText, at: Pt, rot: f64| {
+            let _ = write!(
+                s,
+                r#"<text x="{:.3}" y="{:.3}" font-size="{:.3}" font-family="sans-serif" stroke="none" text-anchor="middle" dominant-baseline="central" transform="rotate({:.2} {:.3} {:.3})">{}</text>"#,
+                at.x,
+                at.y,
+                t.height,
+                -rot,
+                at.x,
+                at.y,
+                t.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+            );
+        };
+        for t in board.texts.iter().filter(|t| t.back == back && !t.hidden) {
+            text(&mut s, t, t.pos, t.rot);
+        }
+        for p in &board.parts {
+            for t in p.texts.iter().filter(|t| t.back == back && !t.hidden && t.reference) {
+                text(&mut s, t, p.to_abs(t.pos), p.rot + t.rot);
+            }
+        }
+        s.push_str("</g>");
+    }
+
     s.push_str(r##"<g stroke="#ff4d8d" stroke-width="0.1" stroke-dasharray="0.4 0.3">"##);
     for (a, b, _) in airwires {
         let _ = write!(s, r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}"/>"#, a.x, a.y, b.x, b.y);
     }
     s.push_str("</g></svg>\n");
     s
+}
+
+/// A closed outline as SVG path data.
+fn path_of(pts: &[Pt]) -> String {
+    let mut d = String::new();
+    for (i, p) in pts.iter().enumerate() {
+        let _ = write!(d, "{}{:.3} {:.3}", if i == 0 { "M" } else { "L" }, p.x, p.y);
+    }
+    if !d.is_empty() {
+        d.push('Z');
+    }
+    d
 }
