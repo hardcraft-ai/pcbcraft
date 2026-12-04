@@ -336,6 +336,13 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
 - `testpoints` keeps the copper: it takes up only what comes too near a new point and names those nets;
   `route --link open` then lays them and the points' own links. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
+- Machine assembly (JLCPCB SMT) wants fiducials: `pcbcraft fiducial BOARD` puts three on each side with parts to
+  place, in three corners of four (so the board turned round or over looks different), copper 1 mm in a 2 mm mask
+  opening with 3 mm kept bare (a keep-out and the courtyard hold it), not in the BOM nor the placement file. On a
+  KiKit panel run it on the panel, after KiKit: the marks go on the rails (strips past the V-cuts without a board's
+  copper; `--rail X0,Y0,X1,Y1` names them by hand) and the boards need none. `check` lists the marks and what is
+  wrong with them (fewer than 3, lying alike turned round, something in the bare area, mask too small) as a wish, not
+  a fault. `--remove` takes away the marks it made; `--at X,Y` puts them where told.
 - KiCad's own check, the board held to its schematic, from here: `pcbcraft check BOARD --kicad` counts what it
   finds by kind (rules, unconnected, parity). A footprint missing its symbol's fields (KiCad 10 counts them):
   `pcbcraft fields BOARD` brings them over. `fill` gives zones that overlap on a layer priorities of their own

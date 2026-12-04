@@ -75,6 +75,35 @@ impl Doc {
         Ok(())
     }
 
+    /// Take parts out of the board and of the file tree alike.
+    pub fn remove_parts(&mut self, board: &mut Board, gone: &[usize]) {
+        let nodes: Vec<usize> = gone.iter().filter_map(|&i| self.part_nodes.get(i).copied()).collect();
+        // The fills stay true without the parts: where they stood is only left unfilled.
+        let held = copper_mark(board) == self.copper;
+        let mut i = 0;
+        board.parts.retain(|_| {
+            i += 1;
+            !gone.contains(&(i - 1))
+        });
+        let mut i = 0;
+        self.part_nodes.retain(|_| {
+            i += 1;
+            !gone.contains(&(i - 1))
+        });
+        let Some(items) = self.root.items_mut() else { return };
+        let mut i = 0;
+        items.retain(|_| {
+            i += 1;
+            !nodes.contains(&(i - 1))
+        });
+        for n in self.part_nodes.iter_mut() {
+            *n -= nodes.iter().filter(|&&m| m < *n).count();
+        }
+        if held {
+            self.copper = copper_mark(board);
+        }
+    }
+
     /// Take things out of the top of the tree. The parts keep their places in it.
     pub fn retain(&mut self, keep: impl Fn(&Sx) -> bool) {
         let Some(items) = self.root.items_mut() else { return };
