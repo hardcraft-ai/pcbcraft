@@ -246,6 +246,7 @@ class BoardPanel {
   constructor(context, file, panel) {
     this.file = file;
     this.faults = [];
+    this.memory = context.workspaceState;
     const dir = page(context);
     const options = { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(dir), vscode.Uri.file(context.extensionPath)] };
     this.overlay = vscode.Uri.file(path.join(context.extensionPath, 'overlay.js'));
@@ -326,6 +327,8 @@ class BoardPanel {
   }
 
   async receive(m) {
+    if (m.type === 'view_ask') return this.emit('view_state', this.memory.get('view:' + this.file) || {});
+    if (m.type === 'view_state') return this.memory.update('view:' + this.file, m.state);
     if (m.type === 'show') return this.showClaude(m).catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type !== 'call') return;
     let value, error;

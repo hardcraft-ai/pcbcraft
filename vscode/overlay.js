@@ -209,3 +209,69 @@
     requestAnimationFrame(frame);
   });
 })();
+
+// The view kept over a reload of the window: the camera, the mode, the layers and buttons shown
+// and the mask, saved by the extension for this board and set again when the board is first shown.
+(() => {
+  const host = window.__pcbcraftHost;
+  const TOGGLES = ['t_parts', 't_labels', 't_nets', 't_classes', 't_air'];
+  const $ = (id) => document.getElementById(id);
+  const on = (el) => !!el && el.classList.contains('on');
+  let wanted = null;
+  let restored = false;
+  let last = '';
+  const now = () => {
+    const v = window.pcbcraft?.view;
+    if (!v || !v.data) return null;
+    const c = v.camera.position, t = v.controls.target;
+    return {
+      cam: [c.x, c.y, c.z].map((n) => +n.toFixed(3)),
+      target: [t.x, t.y, t.z].map((n) => +n.toFixed(3)),
+      mode: document.querySelector('[data-mode].on')?.dataset.mode || 'real',
+      toggles: Object.fromEntries(TOGGLES.map((id) => [id, on($(id))])),
+      layers: [...document.querySelectorAll('#layerbtns button')].map(on),
+      mask: $('t_mask')?.value,
+    };
+  };
+  const apply = (s) => {
+    const v = window.pcbcraft?.view;
+    if (s.mask && $('t_mask') && $('t_mask').value !== s.mask) {
+      $('t_mask').value = s.mask;
+      $('t_mask').dispatchEvent(new Event('change'));
+    }
+    for (const id of TOGGLES) if (id in (s.toggles || {}) && on($(id)) !== s.toggles[id]) $(id)?.click();
+    const lb = [...document.querySelectorAll('#layerbtns button')];
+    if (s.layers && s.layers.length === lb.length) lb.forEach((b, i) => on(b) !== s.layers[i] && b.click());
+    if (s.mode && document.querySelector('[data-mode].on')?.dataset.mode !== s.mode) document.querySelector('[data-mode="' + s.mode + '"]')?.click();
+    if (v && s.cam && s.target) {
+      v.camera.position.set(...s.cam);
+      v.controls.target.set(...s.target);
+      v.controls.update();
+    }
+  };
+  host.on('view_state', ({ payload }) => (wanted = payload));
+  // Asked when the page is up, so the answer is not lost before it listens.
+  window.addEventListener('DOMContentLoaded', () => host.post({ type: 'view_ask' }));
+  let since = 0;
+  setInterval(() => {
+    const v = window.pcbcraft?.view;
+    if (!v || !v.data) return;
+    if (!restored) {
+      // The board is up: once it has settled and the kept view has come, the view as it was left.
+      since ||= Date.now();
+      if (!wanted && Date.now() - since < 3000) return;
+      restored = true;
+      setTimeout(() => {
+        if (wanted && wanted.cam) apply(wanted);
+        last = JSON.stringify(now());
+      }, 400);
+      return;
+    }
+    const s = now();
+    const j = JSON.stringify(s);
+    if (s && j !== last) {
+      last = j;
+      host.post({ type: 'view_state', state: s });
+    }
+  }, 1000);
+})();
