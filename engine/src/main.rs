@@ -149,7 +149,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
   pcbcraft info   BOARD                    what is on the board
-  pcbcraft check  BOARD [--json]           design rule check: clearances, connections, courtyards
+  pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -448,6 +448,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the pad nearest (--near U1.E5 is that pin's centre).
                                            --clear U2:0.3 keeps the courtyard that far from U2's, for
                                            the ways out of pins at a part's rim
+  pcbcraft fields BOARD [--schematic SCH] [-o OUT]
+                                           every field of the schematic's symbols onto their footprints,
+                                           as KiCad's update from the schematic does for fields (its check
+                                           holds a footprint to its symbol's fields): missing ones added
+                                           hidden, differing values taken from the symbol; nothing else
+                                           changes. The schematic is the board's own .kicad_sch by default
   pcbcraft entries BOARD [NET]... [--fix] [--json] [-o OUT]
                                            the surface pads a track comes into from the side, at a slant
                                            or off the pad's middle line, by kind, for the nets named (all
@@ -782,6 +788,7 @@ fn main() -> ExitCode {
         "exits" => exits_cmd(&argv[1..]),
         "pads" => pads_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
+        "fields" => fields_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
         "recipes" => recipes_cmd(&argv[1..]),
@@ -937,8 +944,11 @@ fn note_rules(board: &Path) {
 }
 
 fn check(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["json"])?;
+    let a = Args::parse(argv, &["json", "kicad"])?;
     let (b, doc) = kicad::load(&a.board()?)?;
+    if a.has("kicad") {
+        return kicad_check(&a.board()?, a.has("json"));
+    }
     if !a.has("json") {
         note_rules(&a.board()?);
     }
@@ -963,6 +973,53 @@ fn check(argv: &[String]) -> Result<bool, String> {
 
 /// The length matches of the board's classes that are out of range: their nets, the range, and the
 /// lengths, through the vias too by the build-up, as `tune` and `line` measure them.
+/// KiCad's own check of the board, with the board held to its schematic, counted by kind.
+fn kicad_check(path: &Path, json: bool) -> Result<bool, String> {
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-drc-{}.json", std::process::id()));
+    let mut args = vec!["pcb", "drc", "--format", "json", "--severity-error", "--severity-warning"];
+    let sch = path.with_extension("kicad_sch");
+    if sch.exists() {
+        args.push("--schematic-parity");
+    }
+    let (o, p) = (tmp.to_string_lossy().to_string(), path.to_string_lossy().to_string());
+    args.extend(["-o", o.as_str(), p.as_str()]);
+    kicad::run_cli(&args)?;
+    let text = std::fs::read_to_string(&tmp).map_err(|e| format!("KiCad's report: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    if json {
+        println!("{text}");
+    }
+    let j = Json::parse(&text)?;
+    let version = j.get("kicad_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+    let mut bad = false;
+    for (key, what) in [("violations", "rules"), ("unconnected_items", "unconnected"), ("schematic_parity", "parity")] {
+        let list = j.get(key).map(|l| l.as_arr().to_vec()).unwrap_or_default();
+        let mut kinds: Vec<(String, String, usize)> = Vec::new();
+        for v in &list {
+            let (t, sev) = (v.get("type").and_then(|x| x.as_str()).unwrap_or("?"), v.get("severity").and_then(|x| x.as_str()).unwrap_or("error"));
+            match kinds.iter_mut().find(|k| k.0 == t) {
+                Some(k) => k.2 += 1,
+                None => kinds.push((t.to_string(), sev.to_string(), 1)),
+            }
+            bad |= sev == "error";
+        }
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
+        if !json {
+            let parts: Vec<String> = kinds.iter().map(|(t, sev, n)| format!("{t} {n}{}", if sev == "warning" { " (warning)" } else { "" })).collect();
+            println!("kicad      {what}: {}", if parts.is_empty() { "none".to_string() } else { parts.join(", ") });
+            for v in list.iter().take(3) {
+                let d = v.get("description").and_then(|x| x.as_str()).unwrap_or("");
+                let items: Vec<&str> = v.get("items").map(|i| i.as_arr().iter().filter_map(|x| x.get("description").and_then(|d| d.as_str())).collect()).unwrap_or_default();
+                println!("  {d}: {}", items.join(" – "));
+            }
+        }
+    }
+    if !json {
+        println!("kicad      checked by KiCad {version}{}", if sch.exists() { ", the board held to its schematic" } else { "; no schematic beside the board, so not held to one" });
+    }
+    Ok(!bad)
+}
+
 /// A length match out of range: its nets, the millimetres allowed, and their lengths.
 type Skew = (Vec<String>, f64, Vec<f64>);
 
@@ -2988,6 +3045,38 @@ fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
     Ok((pi, di))
 }
 
+/// The symbols' fields onto their footprints.
+fn fields_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let sch = a.get("schematic").map(PathBuf::from).unwrap_or_else(|| path.with_extension("kicad_sch"));
+    if !sch.exists() {
+        return Err(format!("{}: no schematic there; give it with --schematic", sch.display()));
+    }
+    let out = a.out(&path)?;
+    let (b, mut doc) = kicad::load(&path)?;
+    let rep = pcbcraft::import::sync_fields(&mut doc.root, &sch)?;
+    let list = |v: &[(String, usize)]| if v.is_empty() { "none".to_string() } else { v.iter().map(|(n, k)| format!("{n} {k}")).collect::<Vec<_>>().join(", ") };
+    println!("fields     from {}: added {}; changed {}", sch.display(), list(&rep.added), list(&rep.changed));
+    if !rep.no_symbol.is_empty() {
+        println!("  no symbol  {} part(s) on the board: {}", rep.no_symbol.len(), rep.no_symbol.iter().take(10).cloned().collect::<Vec<_>>().join(" "));
+    }
+    if !rep.no_part.is_empty() {
+        println!("  no part    {} symbol(s) not on the board: {}", rep.no_part.len(), rep.no_part.iter().take(10).cloned().collect::<Vec<_>>().join(" "));
+    }
+    if rep.added.is_empty() && rep.changed.is_empty() {
+        println!("nothing to write: the footprints have their symbols' fields");
+        return Ok(true);
+    }
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let chk = drc::check(&b);
+        save_point(&out, "fields", "the symbols' fields onto the footprints", Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(true)
+}
+
 /// How tracks come into pads, and laid again along them on asking.
 fn entries_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::entries;
@@ -4156,7 +4245,18 @@ fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let out = a.out(&path)?;
     keep_original(&path, &out)?;
-    pcbcraft::fab::fill_zones(&path, &out)?;
+    carry_project(&path, &out);
+    // Zones that overlap on a layer get priorities of their own first, as KiCad 10 asks.
+    let (b0, mut doc0) = kicad::load(&path)?;
+    let shared = kicad::distinct_zone_priorities(&mut doc0.root);
+    let from = if shared > 0 {
+        kicad::save(&b0, &doc0, &out, &kicad::SaveOptions::default())?;
+        println!("zones      {shared} pair(s) of zones overlapped with one priority: every zone has a priority of its own now, in the order they had");
+        out.clone()
+    } else {
+        path.clone()
+    };
+    pcbcraft::fab::fill_zones(&from, &out)?;
     // KiCad leaves the state of its windows beside what it saves.
     let _ = std::fs::remove_file(out.with_extension("kicad_prl"));
     let (b, _) = kicad::load(&out)?;

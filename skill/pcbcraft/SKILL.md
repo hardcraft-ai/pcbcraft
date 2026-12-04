@@ -333,6 +333,10 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
 - `testpoints` keeps the copper: it takes up only what comes too near a new point and names those nets;
   `route --link open` then lays them and the points' own links. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
+- KiCad's own check, the board held to its schematic, from here: `pcbcraft check BOARD --kicad` counts what it
+  finds by kind (rules, unconnected, parity). A footprint missing its symbol's fields (KiCad 10 counts them):
+  `pcbcraft fields BOARD` brings them over. `fill` gives zones that overlap on a layer priorities of their own
+  first, as KiCad 10 asks. Boards saved by KiCad 10 (nets named where used) are read and written back as they are.
 - KiCad's own design rule check has the last word:
   `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first); the JSON lists `violations`
   (each with `type` and `severity`) and `unconnected_items`. Count warnings too: a project can set clearance, courtyard and its own rules to "warning", and then real faults are not errors.
