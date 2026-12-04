@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -43,6 +43,12 @@
         "command": "pcbcraft.fault",
         "title": "Show a fault on the board",
         "category": "PCBCraft"
+      },
+      {
+        "command": "pcbcraft.diff",
+        "title": "What changed on the board",
+        "category": "PCBCraft",
+        "icon": "$(git-compare)"
       }
     ],
     "menus": {
@@ -51,12 +57,24 @@
           "command": "pcbcraft.open",
           "when": "resourceExtname == '.kicad_pcb'",
           "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.diff",
+          "when": "resourceExtname == '.kicad_pcb'",
+          "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
           "command": "pcbcraft.open",
           "when": "resourceExtname == '.kicad_pcb'"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "pcbcraft.diff",
+          "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
         }
       ]
     },

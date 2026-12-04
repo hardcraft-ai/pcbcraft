@@ -538,7 +538,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            of every other net's copper, the edge, other holes and areas
                                            without vias, and standing in a ground zone, or left out and
                                            counted by why
-  pcbcraft diff   BEFORE AFTER [--json] [--svg FILE]
+  pcbcraft diff   BEFORE AFTER [--json] [--svg FILE] [-o FILE.html]
+  pcbcraft diff   BOARD [FROM [TO]] [...]  the same for two states of one board: FROM and TO are anything
+                                           git names (HEAD, HEAD~2, a branch, a commit), point:N, or work
+                                           for the file as it lies; defaults HEAD and work. -o writes a
+                                           page of each place that changed, before and after, the change
+                                           picked out
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
                                            differs, its pieces kept, new and gone; the outline, zones,
@@ -1131,6 +1136,42 @@ fn render(argv: &[String]) -> Result<bool, String> {
     write_svg(&b, Path::new(out))?;
     println!("wrote {out}");
     Ok(true)
+}
+
+/// A state of the board: the file as it lies ("work"), another board file, a restore point
+/// ("point:N") or anything git names (HEAD, HEAD~2, a branch, a commit). With it, whether the
+/// state has its project file, which carries the rules and classes.
+fn board_state(path: &Path, what: &str) -> Result<(pcbcraft::board::Board, bool), String> {
+    let pro = |p: &Path| p.with_extension("kicad_pro").exists();
+    if what == "work" {
+        return Ok((kicad::load(path)?.0, pro(path)));
+    }
+    if what.ends_with(".kicad_pcb") && Path::new(what).is_file() {
+        return Ok((kicad::load(Path::new(what))?.0, pro(Path::new(what))));
+    }
+    if let Some(n) = what.strip_prefix("point:") {
+        let id: usize = n.parse().map_err(|_| format!("'{what}': point:N wants a number"))?;
+        let text = Project::of(path).point_text(id)?;
+        let side = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+        let (p, r) = (side("kicad_pro"), side("kicad_dru"));
+        return Ok((kicad::from_texts(&text, p.as_deref(), r.as_deref())?.0, p.is_some()));
+    }
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{what}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        String::from_utf8(out.stdout).map_err(|_| format!("{what}: not text"))
+    };
+    let prefix = git(&["rev-parse", "--show-prefix"])?;
+    let at = |ext: &str| {
+        let name = path.with_extension(ext).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        git(&["show", &format!("{what}:{}{name}", prefix.trim())])
+    };
+    let text = at("kicad_pcb")?;
+    let (p, r) = (at("kicad_pro").ok(), at("kicad_dru").ok());
+    Ok((kicad::from_texts(&text, p.as_deref(), r.as_deref())?.0, p.is_some()))
 }
 
 fn net_list(b: &Board, names: &[String]) -> Result<Vec<usize>, String> {
@@ -3435,15 +3476,21 @@ fn norm_rot(r: f64) -> f64 {
 fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::changes;
     let a = Args::parse(argv, &["json"])?;
-    let [before_path, after_path] = a.pos.as_slice() else {
-        return Err("pcbcraft diff BEFORE AFTER: two boards".into());
+    // Two board files; or one board and two of its states, by default the last commit and the
+    // file as it lies.
+    let two_files = a.pos.len() == 2 && a.pos.iter().all(|p| p.ends_with(".kicad_pcb") && Path::new(p).is_file());
+    let (from, to, board) = if two_files {
+        (a.pos[0].clone(), a.pos[1].clone(), PathBuf::from(&a.pos[0]))
+    } else {
+        let board = a.board()?;
+        (a.pos.get(1).cloned().unwrap_or_else(|| "HEAD".into()), a.pos.get(2).cloned().unwrap_or_else(|| "work".into()), board)
     };
-    let (before, _) = kicad::load(Path::new(before_path))?;
-    let (after, _) = kicad::load(Path::new(after_path))?;
+    let (before, before_pro) = board_state(&board, &from)?;
+    let (after, after_pro) = board_state(&board, &to)?;
     let mut c = changes::between(&before, &after);
     // Rules and classes come from the project file beside a board: with one of them missing the
     // two boards are read by different rules, and that is no change of the boards.
-    let missing: Vec<&String> = [before_path, after_path].into_iter().filter(|p| !Path::new(p).with_extension("kicad_pro").exists()).collect();
+    let missing: Vec<&String> = [(&from, before_pro), (&to, after_pro)].into_iter().filter(|(_, has)| !has).map(|(n, _)| n).collect();
     let mut rules_note = None;
     if !missing.is_empty() {
         let rule_like = |n: &str| ["design rules", "net class", "a net class", "the net class", "nets in another class", "what the classes"].iter().any(|k| n.starts_with(k));
@@ -3471,6 +3518,10 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(f) = a.get("svg") {
         std::fs::write(f, diff_svg(&after, &c, &pz)).map_err(|e| format!("{f}: {e}"))?;
     }
+    let places = pcbcraft::diff::gather(c.clone(), pz.clone(), &before, &after);
+    if let Some(f) = a.get("o") {
+        std::fs::write(f, pcbcraft::diff::html(&places, &before, &after, &from, &to)).map_err(|e| format!("{f}: {e}"))?;
+    }
     if a.has("json") {
         const MOST: usize = 500;
         let track = |b: &Board, t: &pcbcraft::board::Track| {
@@ -3486,6 +3537,9 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
         let mut j = c.to_json();
         j.set("same", c.is_empty().into());
         j.set("rules_compared", rules_note.is_none().into());
+        j.set("from", from.as_str().into());
+        j.set("to", to.as_str().into());
+        j.set("places", places.places_json());
         j.set("nets_with_copper", with_copper.len().into());
         j.set("nets_untouched", untouched.into());
         j.set(
@@ -3508,9 +3562,12 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
         println!("diff       the same: no part, copper, outline, zone or rule differs");
         return Ok(true);
     }
-    println!("diff       {}", c.headline());
+    println!("diff       {} → {}: {}", from, to, c.headline());
     for l in c.lines() {
         println!("  {l}");
+    }
+    for (i, s) in places.spots.iter().enumerate() {
+        println!("place {:>3}  around ({:.1}, {:.1}), {:.1} × {:.1} mm: {}", i + 1, s.area.center().x, s.area.center().y, s.area.w(), s.area.h(), s.lines.join("; "));
     }
     println!(
         "copper     tracks +{} -{}, vias +{} -{}; nets with copper on either board {}, of them unchanged {}",
@@ -3523,6 +3580,9 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     );
     if let Some(f) = a.get("svg") {
         println!("wrote {f}");
+    }
+    if let Some(f) = a.get("o") {
+        println!("wrote {f}: each place before and after, the change picked out");
     }
     Ok(false)
 }

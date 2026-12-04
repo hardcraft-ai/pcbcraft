@@ -147,6 +147,12 @@ To show what a run changed, keep a copy of the board before it and compare:
 `pcbcraft diff before.kicad_pcb after.kicad_pcb` (each with its `.kicad_pro` beside it, or rules are not compared) lists moved parts and, for each net whose copper differs, the pieces
 kept, new and gone, and how many nets kept their copper as it was (`--json` with every piece and its place, exit code
 1 when they differ). `--svg diff.svg` draws it for a person: new copper green, gone copper red, moved parts as arrows.
+`pcbcraft diff BOARD [FROM [TO]]` does the same for two states of one board out of git: FROM and TO are anything git
+names (HEAD, HEAD~1, a branch, a commit), `point:N` or `work` for the file as it lies; the defaults are HEAD and work,
+what is not committed yet. The changes are gathered into places (the JSON's `places`, the text's `place` lines), and
+`-o diff.html` writes a page a person reads as a diff of code: each place as a detail before and after, the change
+picked out. Show a person what you changed this way rather than in words, after a change and before a commit. In VS
+Code, **PCBCraft: What changed on the board** gives that page for any commit of the board.
 
 ## Impedance lines: radio, USB, Ethernet, fast signals
 

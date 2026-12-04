@@ -21,6 +21,7 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.open', (uri) => open(context, uri)),
     vscode.commands.registerCommand('pcbcraft.check', () => panels.forEach((p) => p.check())),
     vscode.commands.registerCommand('pcbcraft.fault', showFault),
+    vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
     // Open With… on a board file: the board in this editor's own tab.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.board',
@@ -83,17 +84,25 @@ function page(context) {
   return dir;
 }
 
-async function open(context, uri) {
-  let file = uri?.fsPath || vscode.window.activeTextEditor?.document.uri.fsPath;
+/// The board a command is about: the one clicked, the tab in front, the one open, or one picked.
+async function whichBoard(uri) {
+  let file = uri?.fsPath || [...panels.values()].find((p) => p.panel.active)?.file || vscode.window.activeTextEditor?.document.uri.fsPath;
+  if ((!file || !file.endsWith('.kicad_pcb')) && panels.size === 1) file = [...panels.keys()][0];
   if (!file || !file.endsWith('.kicad_pcb')) {
     const found = await vscode.workspace.findFiles('**/*.kicad_pcb', '**/{node_modules,.git,backups}/**', 50);
     const pick = await vscode.window.showQuickPick(
       found.map((u) => ({ label: path.basename(u.fsPath), description: vscode.workspace.asRelativePath(u), u })),
       { placeHolder: 'Which board?' },
     );
-    if (!pick) return;
+    if (!pick) return null;
     file = pick.u.fsPath;
   }
+  return file;
+}
+
+async function open(context, uri) {
+  const file = await whichBoard(uri);
+  if (!file) return;
   const had = panels.get(file);
   if (had) return had.panel.reveal(vscode.ViewColumn.Beside);
   try {
@@ -109,6 +118,59 @@ async function showFault() {
   if (!items.length) return vscode.window.showInformationMessage('PCBCraft: no faults with a place on the open boards.');
   const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Show which fault on the board?', matchOnDescription: true });
   if (pick) pick.p.look(pick.f.x, pick.f.y);
+}
+
+function git(dir, args) {
+  return new Promise((resolve, reject) => cp.execFile('git', ['-C', dir, ...args], { maxBuffer: 1 << 26 }, (err, out, errs) => (err ? reject((errs || err.message).trim()) : resolve(out))));
+}
+
+/// What changed on the board, as a diff of code: each place before and after, the change picked
+/// out. Between the last commit and the file as it lies, or what a commit of it changed.
+async function showDiff(context, uri) {
+  const file = await whichBoard(uri);
+  if (!file) return;
+  const dir = path.dirname(file);
+  let commits;
+  try {
+    commits = (await git(dir, ['log', '-n', '60', '--format=%h%x09%s%x09%ar', '--', path.basename(file)])).trim().split('\n').filter(Boolean);
+  } catch (e) {
+    return vscode.window.showErrorMessage(`PCBCraft: ${path.basename(file)} has no git history to compare with: ${e}`);
+  }
+  const dirty = (await git(dir, ['status', '--porcelain', '--', path.basename(file)]).catch(() => '')).trim() !== '';
+  const items = [];
+  if (dirty) items.push({ label: '$(edit) Not committed yet', description: 'the last commit → the file as it is', from: 'HEAD', to: 'work' });
+  for (const c of commits) {
+    const [h, s, when] = c.split('\t');
+    items.push({ label: `$(git-commit) ${h}`, description: s, detail: when, from: `${h}~1`, to: h });
+  }
+  if (!items.length) return vscode.window.showInformationMessage('PCBCraft: the board has no commits to compare.');
+  const pick = items.length === 1 ? items[0] : await vscode.window.showQuickPick(items, { placeHolder: `What changed on ${path.basename(file)}: which change?`, matchOnDescription: true });
+  if (!pick) return;
+  const out = path.join(os.tmpdir(), `pcbcraft-diff-${process.pid}-${Date.now()}.html`);
+  try {
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'PCBCraft: comparing the board' }, () => run(['diff', file, pick.from, pick.to, '-o', out]));
+  } catch (e) {
+    return vscode.window.showErrorMessage(`PCBCraft diff: ${e}`);
+  }
+  const html = fs.readFileSync(out, 'utf8');
+  fs.rmSync(out, { force: true });
+  const name = pick.to === 'work' ? 'not committed' : pick.to;
+  const panel = vscode.window.createWebviewPanel('pcbcraft.diff', `Δ ${path.basename(file, '.kicad_pcb')} ${name}`, vscode.ViewColumn.Active, { enableScripts: true });
+  const nonce = Math.random().toString(36).slice(2);
+  // A place clicked: the board's tab goes there, opened when it is not.
+  const script = `<script nonce="${nonce}">const host=acquireVsCodeApi();document.querySelectorAll('.spot[data-x]').forEach(d=>{d.style.cursor='pointer';d.title='Show this place on the board';d.addEventListener('click',()=>host.postMessage({x:+d.dataset.x,y:+d.dataset.y}))});</script>`;
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'">`;
+  panel.webview.html = html.replace('<head>', `<head>${csp}`).replace('</body>', `${script}</body>`);
+  panel.webview.onDidReceiveMessage(async (m) => {
+    const had = panels.has(file);
+    if (!had) await open(context, vscode.Uri.file(file));
+    const p = panels.get(file);
+    if (p) {
+      p.panel.reveal(vscode.ViewColumn.Beside, true);
+      // A board just opened is read first.
+      setTimeout(() => p.look(m.x, m.y), had ? 0 : 2500);
+    }
+  });
 }
 
 class BoardPanel {

@@ -17,6 +17,7 @@ pub mod changes;
 pub mod classes;
 pub mod copper;
 pub mod code2d;
+pub mod diff;
 pub mod drc;
 pub mod eagle;
 pub mod enclosure;
