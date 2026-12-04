@@ -222,8 +222,9 @@ fn path_of(pts: &[Pt]) -> String {
 /// it was cut.
 fn clip(poly: &[Pt], b: &Aabb) -> Vec<Pt> {
     let mut out = poly.to_vec();
-    let sides: [(fn(Pt, &Aabb) -> f64, usize); 4] = [(|p, b| p.x - b.lo.x, 0), (|p, b| b.hi.x - p.x, 0), (|p, b| p.y - b.lo.y, 1), (|p, b| b.hi.y - p.y, 1)];
-    for (inside, _) in sides {
+    // How far inside each side of the box a point is.
+    let sides: [fn(Pt, &Aabb) -> f64; 4] = [|p, b| p.x - b.lo.x, |p, b| b.hi.x - p.x, |p, b| p.y - b.lo.y, |p, b| b.hi.y - p.y];
+    for inside in sides {
         if out.is_empty() {
             break;
         }
