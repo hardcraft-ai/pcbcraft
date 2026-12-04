@@ -23,6 +23,23 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.open', (uri) => open(context, uri)),
     vscode.commands.registerCommand('pcbcraft.check', () => panels.forEach((p) => p.check())),
     vscode.commands.registerCommand('pcbcraft.fault', showFault),
+    // Open With… on a board file: the board in this editor's own tab.
+    vscode.window.registerCustomEditorProvider(
+      'pcbcraft.board',
+      {
+        openCustomDocument: (uri) => ({ uri, dispose() {} }),
+        resolveCustomEditor: (doc, panel) => {
+          const file = doc.uri.fsPath;
+          panels.get(file)?.panel.dispose();
+          try {
+            panels.set(file, new BoardPanel(context, file, panel));
+          } catch (e) {
+            vscode.window.showErrorMessage(String(e.message || e));
+          }
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
   );
 }
 
@@ -97,15 +114,13 @@ async function showFault() {
 }
 
 class BoardPanel {
-  constructor(context, file) {
+  constructor(context, file, panel) {
     this.file = file;
     this.faults = [];
     const dir = page(context);
-    this.panel = vscode.window.createWebviewPanel('pcbcraft', `PCBCraft · ${path.basename(file, '.kicad_pcb')}`, vscode.ViewColumn.Beside, {
-      enableScripts: true,
-      retainContextWhenHidden: true,
-      localResourceRoots: [vscode.Uri.file(dir)],
-    });
+    const options = { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(dir)] };
+    this.panel = panel || vscode.window.createWebviewPanel('pcbcraft', `PCBCraft · ${path.basename(file, '.kicad_pcb')}`, vscode.ViewColumn.Beside, options);
+    this.panel.webview.options = options;
     this.panel.webview.html = this.html(dir);
     this.panel.webview.onDidReceiveMessage((m) => this.receive(m));
     this.panel.onDidDispose(() => this.dispose());
@@ -192,19 +207,19 @@ class BoardPanel {
     this.panel.webview.postMessage({ type: 'event', event, payload });
   }
 
-  /// Draw the board again when its file is written. Editors write a new file and rename it over
-  /// the old one, so the folder is watched, not the file.
+  /// Draw the board again when its file is written. The file's time is asked for every second:
+  /// events of the file system do not come from every disk, and editors write a new file and
+  /// rename it over the old one.
   watch() {
-    const dir = path.dirname(this.file);
-    const name = path.basename(this.file);
     let timer = null;
     let last = mtime(this.file);
-    this.watcher = fs.watch(dir, (_, f) => {
-      if (f && f !== name) return;
+    this.timer = setInterval(() => {
+      const now = mtime(this.file);
+      if (!now || now === last) return;
       clearTimeout(timer);
+      // Once the writing is over: the time stays the same for a moment.
       timer = setTimeout(async () => {
-        const now = mtime(this.file);
-        if (!now || now === last) return;
+        if (mtime(this.file) !== now) return;
         last = now;
         try {
           this.emit('reload', await run(['scene', this.file, '--view']));
@@ -213,7 +228,7 @@ class BoardPanel {
         }
         this.check();
       }, 400);
-    });
+    }, 1000);
   }
 
   /// pcbcraft check into the Problems panel: each fault with its place on the board.
@@ -254,7 +269,7 @@ class BoardPanel {
   }
 
   dispose() {
-    this.watcher?.close();
+    clearInterval(this.timer);
     diagnostics.delete(vscode.Uri.file(this.file));
     panels.delete(this.file);
   }
