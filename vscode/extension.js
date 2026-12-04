@@ -305,6 +305,13 @@ class BoardPanel {
     seg.className = 'seg';
     seg.innerHTML = '<button id="t_claude" title="The view as you see it, the parts you picked and the net, into the chat with Claude">Show Claude</button>';
     bar.appendChild(seg);
+    // The board on paper at its true size, and the project in KiCad.
+    const more = document.createElement('div');
+    more.className = 'seg';
+    more.innerHTML = '<button id="t_proof" title="The board at its true size on paper, as a PDF opened to be printed: print at 100 %, the ruler on each page tells">Proof on paper</button><button id="t_kicad" title="The project in KiCad, its schematic and board a click away">KiCad</button>';
+    bar.appendChild(more);
+    more.querySelector('#t_proof').addEventListener('click', () => host.postMessage({ type: 'proof' }));
+    more.querySelector('#t_kicad').addEventListener('click', () => host.postMessage({ type: 'kicad' }));
     seg.firstChild.addEventListener('click', () => {
       const P = window.pcbcraft;
       const b = P?.board();
@@ -329,6 +336,8 @@ class BoardPanel {
   async receive(m) {
     if (m.type === 'view_ask') return this.emit('view_state', this.memory.get('view:' + this.file) || {});
     if (m.type === 'view_state') return this.memory.update('view:' + this.file, m.state);
+    if (m.type === 'proof') return this.proof().catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
+    if (m.type === 'kicad') return this.kicad().catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type === 'show') return this.showClaude(m).catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type !== 'call') return;
     let value, error;
@@ -472,6 +481,29 @@ class BoardPanel {
       }
     }
     diagnostics.set(vscode.Uri.file(this.file), list);
+  }
+
+  /// The board as it stands in the tab, at its true size on paper: a PDF kept in the repository's
+  /// git folder (nothing left in the person's work), opened in the system's viewer to be printed.
+  async proof() {
+    const gitdir = (await git(path.dirname(this.file), ['rev-parse', '--absolute-git-dir']).catch(() => '')).trim();
+    const dir = gitdir ? path.join(gitdir, 'pcbcraft', 'proof') : path.join(os.tmpdir(), 'pcbcraft-proof');
+    fs.mkdirSync(dir, { recursive: true });
+    const paper = vscode.workspace.getConfiguration('pcbcraft').get('paper', 'a4');
+    const r = JSON.parse(await this.ask('make_proof', { paper, dir }));
+    vscode.window.showInformationMessage(`PCBCraft: ${r.pages} page(s) of ${r.paper} opened to be printed. Print at 100 %, not fitted to the page, and measure the ruler at the top.`);
+  }
+
+  /// The project in KiCad's own window, schematic and board a click away: the .kicad_pro beside
+  /// the board, or the board itself where there is none.
+  async kicad() {
+    const pro = this.file.replace(/\.kicad_pcb$/, '.kicad_pro');
+    const target = fs.existsSync(pro) ? pro : this.file;
+    if (process.platform === 'darwin') {
+      await new Promise((resolve, reject) => cp.execFile('open', ['-a', 'KiCad', target], (e) => (e ? cp.execFile('open', [target], (e2) => (e2 ? reject(e2) : resolve())) : resolve())));
+    } else {
+      await vscode.env.openExternal(vscode.Uri.file(target));
+    }
   }
 
   /// What the person points at, as a note and a picture beside the board's repository (in its
