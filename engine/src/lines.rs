@@ -83,7 +83,7 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
                     continue;
                 }
                 let at = along + n * (off * s);
-                let v = Via { pos: at, dia: p.dia, drill: p.drill, net: p.ground, span: None, locked: false };
+                let v = Via { pos: at, dia: p.dia, drill: p.drill, net: p.ground, span: None, locked: true };
                 // Already one of the ground's, here or just placed.
                 if board.vias.iter().chain(placed.iter()).any(|o| o.net == p.ground && o.pos.dist(at) < p.pitch * 0.6) {
                     rep.had_one += 1;
@@ -103,10 +103,24 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
                     rep.by_pad += 1;
                     continue;
                 }
-                // A pad with nothing on it yet needs room for one track past the via.
-                if unrouted.iter().any(|a| a.shape.sdf(at) - r < board.pair_clearance(p.ground, a.net) + board.class_of(a.net).track_width + board.class_of(a.net).clearance - 1e-6) {
-                    rep.way_out += 1;
-                    continue;
+                // A pad with nothing on it yet keeps a way out: the via may not close its last one.
+                let close: Vec<(usize, usize, f64)> = unrouted
+                    .iter()
+                    .filter(|a| a.shape.sdf(at) - r < board.pair_clearance(p.ground, a.net) + 2.0 * board.class_of(a.net).track_width + board.class_of(a.net).clearance)
+                    .map(|a| (a.part, a.pad, board.class_of(a.net).track_width))
+                    .collect();
+                if !close.is_empty() {
+                    let n0 = board.vias.len();
+                    board.vias.extend(placed.iter().cloned());
+                    let open = |b: &Board, &(part, pad, w): &(usize, usize, f64)| crate::room::exits(b, part, pad, w, 0.5).iter().any(|e| e.blocked.is_none());
+                    let before: Vec<bool> = close.iter().map(|c| open(board, c)).collect();
+                    board.vias.push(v.clone());
+                    let shut = close.iter().zip(&before).any(|(c, was)| *was && !open(board, c));
+                    board.vias.truncate(n0);
+                    if shut {
+                        rep.way_out += 1;
+                        continue;
+                    }
                 }
                 let hole = board.vias.iter().chain(placed.iter()).any(|o| o.pos.dist(at) - (o.drill + p.drill) / 2.0 < rules.hole_to_hole - 1e-6)
                     || pads.iter().any(|a| a.drill > 0.0 && a.shape.c.dist(at) - (a.drill + p.drill) / 2.0 < rules.hole_to_hole - 1e-6);

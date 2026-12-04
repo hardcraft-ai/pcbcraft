@@ -175,6 +175,10 @@ impl Aabb {
         let dy = (self.lo.y - o.hi.y).max(o.lo.y - self.hi.y).max(0.0);
         dx.hypot(dy)
     }
+    pub fn contains(&self, p: Pt) -> bool {
+        p.x >= self.lo.x && p.x <= self.hi.x && p.y >= self.lo.y && p.y <= self.hi.y
+    }
+
     pub fn overlap(&self, o: &Aabb) -> f64 {
         let w = self.hi.x.min(o.hi.x) - self.lo.x.max(o.lo.x);
         let h = self.hi.y.min(o.hi.y) - self.lo.y.max(o.lo.y);

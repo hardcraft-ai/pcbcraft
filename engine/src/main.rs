@@ -418,8 +418,9 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft habits BOARD --point NAME N     the habit's example is the change kept in restore point N
                                            place, route and silk follow the habits that are on;
                                            --no-habits runs one of them without
-  pcbcraft room   BOARD (REF | --footprint LIB:NAME|FILE.kicad_mod) [--near X,Y] [--count N] [--within MM]
-                 [--step MM] [--rot any|keep|DEG,DEG…] [--apart MM] [--json]
+  pcbcraft room   BOARD (REF | --footprint LIB:NAME|FILE.kicad_mod) [--near X,Y|REF.PAD] [--count N]
+                 [--within MM] [--step MM] [--rot any|keep|DEG,DEG…] [--apart MM] [--pad NAME]
+                 [--clear REF:MM]… [--json]
                                            where a part fits, nearest first: the N places (5) within MM
                                            (10) of X,Y (default: where the part stands) where its
                                            courtyard is clear of the others and inside the outline,
@@ -431,6 +432,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --step is the grid searched (0.25); --apart MM counts two
                                            places closer than that as one (half the courtyard). Also
                                            how many places the courtyards, copper, edge and keep-outs refused
+                                           --pad NAME ranks by where that pad of the part stands, not
+                                           its middle: the part serving a pin, with the turn that brings
+                                           the pad nearest (--near U1.E5 is that pin's centre).
+                                           --clear U2:0.3 keeps the courtyard that far from U2's, for
+                                           the ways out of pins at a part's rim
+  pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
+                                           where pads are: part, pad, net, centre, size, turn, layers
+                                           and kind, for the parts, pads and nets named (all without)
   pcbcraft exits  BOARD REF.PAD [--width MM] [--reach MM] [--json]
                                            the ways out of a pad: for eight directions on each of its
                                            layers, whether a track of its net's width (or --width) gets
@@ -754,6 +763,7 @@ fn main() -> ExitCode {
         "diff" => diff_cmd(&argv[1..]),
         "room" => room_cmd(&argv[1..]),
         "exits" => exits_cmd(&argv[1..]),
+        "pads" => pads_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
         "recipes" => recipes_cmd(&argv[1..]),
@@ -837,6 +847,9 @@ fn print_check(b: &Board, rep: &drc::Report) {
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
         rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
     );
+    if rep.waiting > 0 {
+        println!("waiting    {} part(s) beside the board, not placed yet: {} fault(s) among them not counted", rep.waiting, rep.waiting_faults);
+    }
     if b.edges.is_empty() {
         println!("outline    none: the board has no edge (Edge.Cuts), so nothing was checked against it; KiCad's check will refuse it. place --fit or like draws one");
     }
@@ -1091,6 +1104,20 @@ fn walled_ends(b: &Board, net: usize) {
                 for l in room::exits_lines(b, &ex) {
                     println!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name);
                 }
+                // The tracks and vias that wall it in may move: laid again with this net, they
+                // make room for it.
+                let mut walls: Vec<String> = ex
+                    .iter()
+                    .filter_map(|e| e.blocked.as_ref().map(|x| x.0.as_str()).or(e.stop.as_deref()))
+                    .filter_map(|w| w.strip_prefix("track ").or_else(|| w.strip_prefix("via ")))
+                    .filter_map(|w| w.rsplit_once(" at (").map(|x| x.0.to_string()))
+                    .collect();
+                walls.sort();
+                walls.dedup();
+                if !walls.is_empty() {
+                    let links: Vec<String> = std::iter::once(b.net_name(net).to_string()).chain(walls).map(|n| format!("--link {n}")).collect();
+                    println!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", links.join(" "));
+                }
             }
         }
     }
@@ -1155,16 +1182,59 @@ fn route_link(a: &Args) -> Result<bool, String> {
         }
     }
     // --anew: the nets' own copper is taken up first (what is locked stays), and they are laid again.
+    // A neck, narrower than the line, out of one of its pads, was laid on purpose and stays.
+    let pads_now = b.abs_pads();
+    let line_width = |n: usize| -> Result<f64, String> { Ok(a.num("width")?.unwrap_or_else(|| b.class_of(n).track_width)) };
+    let mut necks: Vec<pcbcraft::board::Track> = Vec::new();
+    for t in b.tracks.iter().filter(|t| nets.contains(&t.net)) {
+        // Out of a pad narrower than the line, and no wider than that pad.
+        let w = line_width(t.net)?;
+        let at_pad = pads_now.iter().any(|ap| {
+            let across = 2.0 * ap.shape.hx.min(ap.shape.hy);
+            ap.net == t.net && ap.layers & (1 << t.layer) != 0 && across + 1e-6 < w && t.width <= across + 1e-6 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6)
+        });
+        if at_pad && t.width < w - 1e-6 && t.a.dist(t.b) < 3.0 {
+            necks.push(t.clone());
+        }
+    }
     if a.has("anew") {
-        b.tracks.retain(|t| t.locked || !nets.contains(&t.net));
+        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
         b.vias.retain(|v| v.locked || !nets.contains(&v.net));
+        if !necks.is_empty() {
+            println!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len());
+        }
     }
     // A width and a gap for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
+    let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
     if a.has("width") || a.has("gap") {
+        let mut noted: Vec<String> = Vec::new();
         for &n in &nets {
             let base = b.class_of(n);
+            if let Some(g) = a.num("gap")?.filter(|g| *g < base.clearance - 1e-9 && !noted.contains(&base.name)) {
+                println!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name);
+                noted.push(base.name.clone());
+            }
+            // The class's wishes to keep apart go with it into the one for this routing.
+            let name = format!("link {}", b.net_name(n));
+            let wishes: Vec<(String, String, f64)> = b
+                .apart
+                .iter()
+                .filter_map(|(x, y, d)| match (x == &base.name, y == &base.name) {
+                    (true, _) => Some((name.clone(), y.clone(), *d)),
+                    (_, true) => Some((x.clone(), name.clone(), *d)),
+                    _ => None,
+                })
+                .collect();
+            b.apart.extend(wishes);
+            // So do its rules of layers and vias.
+            if let Some(l) = b.class_layers.iter().find(|(c, _)| *c == base.name).map(|x| x.1.clone()) {
+                b.class_layers.push((name.clone(), l));
+            }
+            if b.class_no_vias.contains(&base.name) {
+                b.class_no_vias.push(name.clone());
+            }
             b.classes.push(pcbcraft::board::NetClass {
                 name: format!("link {}", b.net_name(n)),
                 clearance: a.num("gap")?.unwrap_or(base.clearance),
@@ -1182,14 +1252,39 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if let Some(w) = a.num("width")? {
         for ap in b.abs_pads().iter().filter(|ap| nets.contains(&ap.net)) {
             let narrow = 2.0 * ap.shape.hx.min(ap.shape.hy);
-            if narrow + 1e-6 < w {
+            let has_neck = necks.iter().any(|k| k.net == ap.net && (ap.shape.sdf(k.a) <= 1e-6 || ap.shape.sdf(k.b) <= 1e-6));
+            if narrow + 1e-6 < w && !has_neck {
                 let part = &b.parts[ap.part];
                 println!("  neck?      pad {}.{} is {:.2} mm across, narrower than {w} mm: the track will meet it at full width, wider than the pad; for a neck lay one out of it first (copper --track LAYER:{:.2}:NET:…)", part.refdes, part.pads[ap.pad].name, narrow, narrow);
             }
         }
     }
+    let start = b.clone();
     let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    (b.apart, b.class_layers, b.class_no_vias) = apart_before;
+    // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
+    let straight = pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid);
+    if straight > 0 {
+        println!("  straight   {straight} jog(s) at pads off the {} mm grid taken out: the runs meet the pads' middles", p.grid);
+    }
     (b.classes, b.net_class) = classes_before;
+    // A fault the new copper brought, by the project's own rules: the net it came with is taken
+    // back to what it was, as copper refuses a new fault, and stays open with the fault named.
+    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).collect() };
+    let mut start_ruled = start.clone();
+    (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
+    let old = faults(&start_ruled);
+    let new: Vec<drc::Violation> = faults(&b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
+    let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
+    backed.dedup();
+    for &n in &backed {
+        b.tracks.retain(|t| t.net != n);
+        b.vias.retain(|v| v.net != n);
+        b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
+        b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
+        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+        println!("  taken back {}: its new copper brought a fault, so it stays as it was: {}", b.net_name(n), why.join("; "));
+    }
     println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
     for &(n, before, after, kept, tracks, vias) in &rep.nets {
         let state = match (before, after) {
@@ -1210,7 +1305,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
         save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &chk))?;
     }
-    Ok(rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
+    Ok(backed.is_empty() && rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
 }
 
 /// `route --rest`: route what is open, keep everything else.
@@ -2261,7 +2356,15 @@ fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
         _ => false,
     };
     if same {
-        workspace::guard(out)?;
+        // Outside the workspace there is no restore point to take it back by: the board itself
+        // is not written over there, -o or not.
+        if !workspace::holds(out) {
+            return Err(format!(
+                "{} is outside the workspace ({}), and PCBCraft does not write over a board there, -o or not: nothing could take it back. Take the project in (pcbcraft adopt FOLDER) to change it in place with restore points, or write to another file",
+                out.display(),
+                workspace::root().display()
+            ));
+        }
         if let Some(pt) = Project::of(out).keep_before_change()? {
             println!("point      #{} saved (the board as it was before this run)", pt.id);
         }
@@ -2395,24 +2498,46 @@ fn session_cmd(argv: &[String]) -> Result<bool, String> {
     }
     // The board as the commands named it is the script's BOARD.
     let mut out = format!("#!/bin/sh\n# The commands that made {} (pcbcraft session), point by point.\n# Run again: BOARD=board-or-project sh this-file\nset -e\nBOARD=\"${{BOARD:-{}}}\"\n", path.display(), path.display());
-    let (mut with, mut without) = (0, 0);
+    let (mut with, mut without, mut detours) = (0, 0, 0);
+    // The way the board went: a restore to an earlier point leaves out what came after that
+    // point, so the script goes the way that was kept, not the detours.
+    let mut steps: Vec<(usize, String)> = Vec::new();
     for p in &points {
-        let note = if p.note.is_empty() { String::new() } else { format!(" ({})", p.note) };
-        out.push_str(&format!("\n# #{} {}{note}: {}\n", p.id, p.stage, summary(&p.metrics)));
-        if p.cmd.len() < 2 {
-            without += 1;
-            out.push_str("# no command recorded: made in the app, by hand in KiCad, or before commands were recorded\n");
-            continue;
+        if p.stage == "restore" {
+            if let Some(k) = p.note.strip_prefix("back to #").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()) {
+                let n0 = steps.len();
+                steps.retain(|(id, _)| *id <= k);
+                detours += n0 - steps.len();
+                steps.push((p.id, format!("\n# #{} back to #{k}: the {} step(s) after it left out\n", p.id, n0 - steps.len())));
+                continue;
+            }
         }
-        with += 1;
-        let board_arg = &p.cmd[1];
-        let words: Vec<String> = p.cmd.iter().enumerate().map(|(i, w)| if i > 0 && w == board_arg { "\"$BOARD\"".to_string() } else { shell_word(w) }).collect();
-        out.push_str(&format!("pcbcraft {}\n", words.join(" ")));
+        let note = if p.note.is_empty() { String::new() } else { format!(" ({})", p.note) };
+        let mut text = format!("\n# #{} {}{note}: {}\n", p.id, p.stage, summary(&p.metrics));
+        if p.stage == "before" {
+            // The board as it stood before a command changed it: the command is the next point's.
+            text.push_str("# the board as it was before the next command (changed by hand or elsewhere)\n");
+        } else if p.cmd.len() < 2 {
+            without += 1;
+            text.push_str("# no command recorded: made in the app, by hand in KiCad, or before commands were recorded\n");
+        } else {
+            with += 1;
+            let board_arg = &p.cmd[1];
+            let words: Vec<String> = p.cmd.iter().enumerate().map(|(i, w)| if i > 0 && w == board_arg { "\"$BOARD\"".to_string() } else { shell_word(w) }).collect();
+            text.push_str(&format!("pcbcraft {}\n", words.join(" ")));
+        }
+        steps.push((p.id, text));
+    }
+    if since == 0 && !points.first().is_some_and(|p| matches!(p.stage.as_str(), "new" | "import" | "adopt")) {
+        out.push_str("\n# The board's first state was not made by a command here: start from a copy of it as it was at the first point.\n");
+    }
+    for (_, t) in &steps {
+        out.push_str(t);
     }
     match a.get("script") {
         Some(f) => {
             std::fs::write(f, &out).map_err(|e| format!("{f}: {e}"))?;
-            println!("session    {} point(s) since #{since}: {with} with their command, {without} without; wrote {f}", points.len());
+            println!("session    {} point(s) since #{since}: {with} with their command, {without} without, {detours} left out as detours undone by restore; wrote {f}", points.len());
         }
         None => print!("{out}"),
     }
@@ -2695,7 +2820,7 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let r = pcbcraft::lines::fence(&mut b, &nets, &p);
     println!(
-        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}, beside a ground pad {}, in a pad's way out {}; {} place(s) had one already",
+        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}, beside a ground pad {}, in a pad's way out {}; {} place(s) had one already. They are locked: taking up and --anew leave them (pcbcraft unlock BOARD --net {} frees them)",
         r.placed,
         b.net_name(ground),
         r.near_copper,
@@ -2705,7 +2830,8 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
         r.no_ground,
         r.by_pad,
         r.way_out,
-        r.had_one
+        r.had_one,
+        b.net_name(ground)
     );
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
@@ -2724,6 +2850,68 @@ fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
     let pi = b.parts.iter().position(|p| p.refdes == r).ok_or_else(|| format!("{name}: no part {r}"))?;
     let di = b.parts[pi].pads.iter().position(|p| p.name == pad).ok_or_else(|| format!("{name}: {r} has no pad {pad}"))?;
     Ok((pi, di))
+}
+
+/// Where pads are, as lines or as data.
+fn pads_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let pads = b.abs_pads();
+    let names = &a.pos[1..];
+    for n in names {
+        let known = b.parts.iter().any(|p| &p.refdes == n) || pad_by_name(&b, n).is_ok() || b.net_id(n).is_some();
+        if !known {
+            return Err(format!("{n}: no part, pad (REF.PAD) or net by that name"));
+        }
+    }
+    let picked: Vec<_> = pads
+        .iter()
+        .filter(|p| {
+            let part = &b.parts[p.part];
+            names.is_empty() || names.iter().any(|n| *n == part.refdes || *n == format!("{}.{}", part.refdes, part.pads[p.pad].name) || (p.net != pcbcraft::board::NO_NET && n == b.net_name(p.net)))
+        })
+        .collect();
+    let layers = |m: u32| b.layers.iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, l)| l.as_str()).collect::<Vec<_>>();
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    if a.has("json") {
+        let list: Vec<Json> = picked
+            .iter()
+            .map(|p| {
+                let part = &b.parts[p.part];
+                let pad = &part.pads[p.pad];
+                Json::obj(vec![
+                    ("ref", part.refdes.as_str().into()),
+                    ("pad", pad.name.as_str().into()),
+                    ("net", b.net_name(p.net).into()),
+                    ("x", r3(p.shape.c.x).into()),
+                    ("y", r3(p.shape.c.y).into()),
+                    ("w", r3(2.0 * p.shape.hx).into()),
+                    ("h", r3(2.0 * p.shape.hy).into()),
+                    ("rot", r3(pcbcraft::geom::norm_angle(p.shape.rot)).into()),
+                    ("layers", Json::Arr(layers(p.layers).into_iter().map(Json::from).collect())),
+                    ("kind", format!("{:?}", pad.kind).to_lowercase().into()),
+                ])
+            })
+            .collect();
+        println!("{}", Json::Arr(list).pretty());
+    } else {
+        for p in &picked {
+            let part = &b.parts[p.part];
+            println!(
+                "pad        {}.{} {} ({:.3}, {:.3}) {:.2} × {:.2} mm, turned {:.0}°, {}",
+                part.refdes,
+                part.pads[p.pad].name,
+                b.net_name(p.net),
+                p.shape.c.x,
+                p.shape.c.y,
+                2.0 * p.shape.hx,
+                2.0 * p.shape.hy,
+                pcbcraft::geom::norm_angle(p.shape.rot),
+                layers(p.layers).join(" ")
+            );
+        }
+    }
+    Ok(true)
 }
 
 /// The ways out of a pad.
@@ -2788,6 +2976,11 @@ fn room_cmd(argv: &[String]) -> Result<bool, String> {
         (None, None) => return Err("pcbcraft room BOARD REF, or --footprint LIB:NAME".into()),
     };
     let near = match a.get("near") {
+        // A pad by name: its centre.
+        Some(v) if v.contains('.') && !v.contains(',') => {
+            let (pi, di) = pad_by_name(&b, v)?;
+            b.parts[pi].to_abs(b.parts[pi].pads[di].pos)
+        }
         Some(v) => pair(v, "--near")?,
         None if skip.is_some() => part.abs_body().center(),
         None => return Err("--near X,Y: where to look for room".into()),
@@ -2807,6 +3000,19 @@ fn room_cmd(argv: &[String]) -> Result<bool, String> {
         step,
         rots,
         apart: a.num("apart")?.unwrap_or(half.max(step)),
+        pad: match a.get("pad") {
+            Some(n) => Some(part.pads.iter().position(|p| p.name == n).ok_or_else(|| format!("--pad {n}: {name} has no pad by that name"))?),
+            None => None,
+        },
+        clear: a
+            .all("clear")
+            .iter()
+            .map(|c| {
+                let (r, d) = c.split_once(':').ok_or_else(|| format!("--clear {c}: REF:MM"))?;
+                let i = b.parts.iter().position(|p| p.refdes == r).ok_or_else(|| format!("--clear {c}: no part {r}"))?;
+                Ok((i, d.parse::<f64>().map_err(|_| format!("--clear {c}: REF:MM"))?))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
     };
     let t0 = std::time::Instant::now();
     let found = room::find(&b, &part, skip, &p);
@@ -2834,7 +3040,8 @@ fn room_cmd(argv: &[String]) -> Result<bool, String> {
     }
     for (i, s) in found.spots.iter().enumerate() {
         let mv = if skip.is_some() { format!("   pcbcraft move {} {name} --to {:.4},{:.4} --rot {}", path.display(), s.pos.x, s.pos.y, s.rot) } else { String::new() };
-        println!("  {:>2}  middle ({:.2}, {:.2}) rot {:>3}  {:.2} mm away{mv}", i + 1, s.mid.x, s.mid.y, s.rot, s.dist);
+        let by = a.get("pad").map(|n| format!("pad {n} ")).unwrap_or_default();
+        println!("  {:>2}  middle ({:.2}, {:.2}) rot {:>3}  {by}{:.2} mm away{mv}", i + 1, s.mid.x, s.mid.y, s.rot, s.dist);
     }
     Ok(!found.spots.is_empty())
 }
@@ -3810,7 +4017,7 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let a = Args::parse(&argv, &["all", "front"])?;
     let path = a.board()?;
-    let (mut b, mut doc) = kicad::load(&path)?;
+    let (b, mut doc) = kicad::load(&path)?;
     let mut p = pcbcraft::testpoints::TestPointParams { all: a.has("all"), back: !a.has("front"), nets: net_list(&b, &a.all("net"))?, ..Default::default() };
     if let Some(v) = a.num("size")? {
         p.size = v;
@@ -3834,10 +4041,29 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     };
     p.keep_clear = guides.iter().map(|g| (g.1, g.2.max(fixture.guide_room()))).collect();
     let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
-    // The new pads take room: tracks are dropped and the board must be routed again.
-    b.drop_copper();
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    // The new pads take room: the copper of other nets that comes too near one is taken up, the
+    // rest stays, and what was taken up is named.
+    let (mut nb, nd) = kicad::load(&out)?;
+    let new_pads: Vec<_> = nb.abs_pads().into_iter().filter(|ap| rep.added.iter().any(|(r, _, _)| *r == nb.parts[ap.part].refdes)).collect();
+    let (cl, nl) = (|a: usize, c: usize| nb.pair_clearance(a, c), nb.layers.len());
+    let drop_t: Vec<bool> = nb.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
+    // A via of the point's own net beside it takes its paste, as the check counts it.
+    let by_pad = |ap: &pcbcraft::board::AbsPad, v: &pcbcraft::board::Via| ap.net == v.net && ap.kind == pcbcraft::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < drc::via_pad_gap(&nb, ap.layers) - 1e-6;
+    let drop_v: Vec<bool> = nb.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
+    let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
+    if nt + nv > 0 {
+        let mut taken: Vec<usize> = nb.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(nb.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();
+        let (mut it, mut iv) = (drop_t.iter(), drop_v.iter());
+        nb.tracks.retain(|_| !*it.next().unwrap());
+        nb.vias.retain(|_| !*iv.next().unwrap());
+        kicad::save(&nb, &nd, &out, &kicad::SaveOptions::default())?;
+        taken.sort();
+        taken.dedup();
+        let names: Vec<&str> = taken.iter().map(|&n| nb.net_name(n)).collect();
+        println!("taken up   {nt} track(s) and {nv} via(s) too near the new pads, of {}: route --link open lays them again", names.join(" "));
+    }
     println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
     for (r, net, at) in rep.added.iter().take(12) {
         println!("  {:<6} {} at ({:.1}, {:.1})", r, b.net_name(*net), at.x, at.y);
@@ -3851,7 +4077,8 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
             println!("  {:<6} at ({:.1}, {:.1})", r, at.x, at.y);
         }
     }
-    println!("wrote {} (route it again)", out.display());
+    let open = drc::check(&nb).missing_links();
+    println!("wrote {}{}", out.display(), if open > 0 { format!(" ({open} link(s) open, the new points' among them: route --link open)") } else { String::new() });
     if !a.has("o") && (!rep.added.is_empty() || !guides.is_empty()) {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, "testpoints", "", Json::obj(vec![("size", p.size.into()), ("back", p.back.into()), ("all", p.all.into())]), project::characterize(&nb, &drc::check(&nb)))?;

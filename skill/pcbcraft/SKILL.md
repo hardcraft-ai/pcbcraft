@@ -102,6 +102,11 @@ rules (courtyards, clearance of its pads to other nets' copper, the edge, keep-o
 Capacitor_SMD:C_0805_2012Metric` (or a `.kicad_mod` file). The `nearest` line says why the closest place did not fit
 and what is in the way; `--json` gives the same as data. Ask this before moving a part, rather than moving and checking.
 
+A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pad, not its middle:
+`room board.kicad_pcb C12 --near U1.E5 --pad 1` puts pad 1 of C12 as near the centre of U1.E5 as it fits.
+`--clear U1:0.3` keeps the courtyard that far from U1's, to leave the ways out of the pins at its rim free
+(`exits U1.E4` shows them). `pcbcraft pads board.kicad_pcb U1 C12.1 /SDA --json` gives where pads are, as data.
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
@@ -153,7 +158,10 @@ The steps, in this order, before the rest of the board is routed:
 4. **A neck where a pad is smaller than the width.** Lay the short narrow piece from the pad yourself:
    `pcbcraft copper BOARD --track F.Cu:0.2:RF_OUT:X1,Y1;X2,Y2`, only as far as the full width does not fit.
 5. **The line, alone.** `pcbcraft route BOARD --link RF_OUT --width 0.37 --gap 0.3 --on F.Cu` (one layer: no
-   vias). `--anew` lays a line again that was routed before. A pair: each of its two nets the same way;
+   vias). `--anew` lays a line again that was routed before; necks out of pads stay, and the line continues from
+   their free ends. Where a pad stands off the routing grid the end jog is taken out ("straight"). A new fault
+   the line would bring is refused: the net is taken back and named ("taken back"), so look before going on.
+   A class with `"layers"` or `"vias": 0` keeps every route of its nets there, without `--on`. A pair: each of its two nets the same way;
    `pcbcraft line BOARD USB_DP USB_DN` says how far their lengths part (mm and ps), `pcbcraft tune` matches them
    (the matches come from the classes). The router does not yet keep the two tracks side by side: say so.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
@@ -307,7 +315,8 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
   `pcbcraft fill board.kicad_pcb` does it (and `fab` before plotting; in KiCad the user presses B). A pour on an
   outer layer counts in `check` only when it is in the file; after routing or moving parts it is dropped and must be
   made again. When `check` says a net "has a zone that is not filled", run `fill` before calling anything open.
-- After `testpoints` the board must be routed again. A test fixture for the board (`pcbcraft jig`) has a skill of
+- `testpoints` keeps the copper: it takes up only what comes too near a new point and names those nets;
+  `route --link open` then lays them and the points' own links. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
 - KiCad's own design rule check has the last word:
   `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first); the JSON lists `violations`
