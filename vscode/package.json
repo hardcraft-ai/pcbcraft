@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -48,7 +48,7 @@
         "command": "pcbcraft.diff",
         "title": "What changed on the board",
         "category": "PCBCraft",
-        "icon": "$(git-compare)"
+        "icon": "$(circuit-board)"
       },
       {
         "command": "pcbcraft.diffItem",
@@ -111,6 +111,18 @@
         {
           "command": "pcbcraft.diffItem",
           "when": "scmProvider == git && resourceExtname == .kicad_pcb",
+          "group": "navigation"
+        }
+      ],
+      "scm/history/title": [
+        {
+          "command": "pcbcraft.diff",
+          "group": "navigation"
+        }
+      ],
+      "timeline/title": [
+        {
+          "command": "pcbcraft.diff",
           "group": "navigation"
         }
       ]

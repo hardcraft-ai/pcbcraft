@@ -91,7 +91,8 @@ async function whichBoard(uri) {
   if ((!file || !file.endsWith('.kicad_pcb')) && panels.size === 1) file = [...panels.keys()][0];
   if (!file || !file.endsWith('.kicad_pcb')) {
     const found = await vscode.workspace.findFiles('**/*.kicad_pcb', '**/{node_modules,.git,backups}/**', 50);
-    const pick = await vscode.window.showQuickPick(
+    // One board in the folder: that one.
+    const pick = found.length === 1 ? { u: found[0] } : await vscode.window.showQuickPick(
       found.map((u) => ({ label: path.basename(u.fsPath), description: vscode.workspace.asRelativePath(u), u })),
       { placeHolder: 'Which board?' },
     );
