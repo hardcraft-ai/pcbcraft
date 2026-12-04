@@ -2498,24 +2498,46 @@ fn session_cmd(argv: &[String]) -> Result<bool, String> {
     }
     // The board as the commands named it is the script's BOARD.
     let mut out = format!("#!/bin/sh\n# The commands that made {} (pcbcraft session), point by point.\n# Run again: BOARD=board-or-project sh this-file\nset -e\nBOARD=\"${{BOARD:-{}}}\"\n", path.display(), path.display());
-    let (mut with, mut without) = (0, 0);
+    let (mut with, mut without, mut detours) = (0, 0, 0);
+    // The way the board went: a restore to an earlier point leaves out what came after that
+    // point, so the script goes the way that was kept, not the detours.
+    let mut steps: Vec<(usize, String)> = Vec::new();
     for p in &points {
-        let note = if p.note.is_empty() { String::new() } else { format!(" ({})", p.note) };
-        out.push_str(&format!("\n# #{} {}{note}: {}\n", p.id, p.stage, summary(&p.metrics)));
-        if p.cmd.len() < 2 {
-            without += 1;
-            out.push_str("# no command recorded: made in the app, by hand in KiCad, or before commands were recorded\n");
-            continue;
+        if p.stage == "restore" {
+            if let Some(k) = p.note.strip_prefix("back to #").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()) {
+                let n0 = steps.len();
+                steps.retain(|(id, _)| *id <= k);
+                detours += n0 - steps.len();
+                steps.push((p.id, format!("\n# #{} back to #{k}: the {} step(s) after it left out\n", p.id, n0 - steps.len())));
+                continue;
+            }
         }
-        with += 1;
-        let board_arg = &p.cmd[1];
-        let words: Vec<String> = p.cmd.iter().enumerate().map(|(i, w)| if i > 0 && w == board_arg { "\"$BOARD\"".to_string() } else { shell_word(w) }).collect();
-        out.push_str(&format!("pcbcraft {}\n", words.join(" ")));
+        let note = if p.note.is_empty() { String::new() } else { format!(" ({})", p.note) };
+        let mut text = format!("\n# #{} {}{note}: {}\n", p.id, p.stage, summary(&p.metrics));
+        if p.stage == "before" {
+            // The board as it stood before a command changed it: the command is the next point's.
+            text.push_str("# the board as it was before the next command (changed by hand or elsewhere)\n");
+        } else if p.cmd.len() < 2 {
+            without += 1;
+            text.push_str("# no command recorded: made in the app, by hand in KiCad, or before commands were recorded\n");
+        } else {
+            with += 1;
+            let board_arg = &p.cmd[1];
+            let words: Vec<String> = p.cmd.iter().enumerate().map(|(i, w)| if i > 0 && w == board_arg { "\"$BOARD\"".to_string() } else { shell_word(w) }).collect();
+            text.push_str(&format!("pcbcraft {}\n", words.join(" ")));
+        }
+        steps.push((p.id, text));
+    }
+    if since == 0 && !points.first().is_some_and(|p| matches!(p.stage.as_str(), "new" | "import" | "adopt")) {
+        out.push_str("\n# The board's first state was not made by a command here: start from a copy of it as it was at the first point.\n");
+    }
+    for (_, t) in &steps {
+        out.push_str(t);
     }
     match a.get("script") {
         Some(f) => {
             std::fs::write(f, &out).map_err(|e| format!("{f}: {e}"))?;
-            println!("session    {} point(s) since #{since}: {with} with their command, {without} without; wrote {f}", points.len());
+            println!("session    {} point(s) since #{since}: {with} with their command, {without} without, {detours} left out as detours undone by restore; wrote {f}", points.len());
         }
         None => print!("{out}"),
     }
