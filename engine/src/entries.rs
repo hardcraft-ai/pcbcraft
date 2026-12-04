@@ -238,3 +238,48 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
     }
     (done, left)
 }
+
+/// Straight pieces out of the surface pads, laid before routing: from each pad's middle along its
+/// length, away from its part's middle, to a little beyond its end, where that keeps clear of the
+/// other nets' pads and of the pieces laid for them. The router then meets each such pad at the
+/// end of its piece only. Pads of nets with one pad, of one-pad parts, of nets poured as a
+/// plane (`skip`) and those not asked of are left as they are.
+pub fn stubs(b: &Board, skip: &[usize], beyond: f64) -> Vec<Track> {
+    let pads = b.abs_pads();
+    let mut count: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for a in &pads {
+        *count.entry(a.net).or_default() += 1;
+    }
+    let mut out: Vec<Track> = Vec::new();
+    for a in &pads {
+        if count.get(&a.net).copied().unwrap_or(0) < 2 || skip.contains(&a.net) || b.parts[a.part].pads.len() < 2 {
+            continue;
+        }
+        let class = b.class_of(a.net);
+        let w = class.track_width.min(2.0 * a.shape.hx.min(a.shape.hy));
+        if !asked(b, a, w) {
+            continue;
+        }
+        let mut u = axis(a);
+        let out_dir = a.shape.c - b.parts[a.part].abs_body().center();
+        let lean = out_dir.x * u.x + out_dir.y * u.y;
+        if lean.abs() < 1e-3 {
+            continue; // the pad stands in the part's middle along its length: no way out is its own
+        }
+        if lean < 0.0 {
+            u = u * -1.0;
+        }
+        let half = a.shape.hx.max(a.shape.hy);
+        let layer = (0..b.layers.len()).find(|l| a.layers & (1 << l) != 0).unwrap_or(0);
+        // As far beyond the pad as asked, or half that where the full length does not fit.
+        for reach in [beyond, beyond / 2.0] {
+            let (s, e) = (a.shape.c, a.shape.c + u * (half + reach));
+            let near_stub = out.iter().any(|t| t.net != a.net && t.layer == layer && dist_seg_seg(s, e, t.a, t.b) - (w + t.width) / 2.0 < b.pair_clearance(a.net, t.net) - 1e-6);
+            if clear(b, &pads, a.net, layer, (s, e), w) && !near_stub {
+                out.push(Track { a: s, b: e, width: w, layer, net: a.net, locked: true });
+                break;
+            }
+        }
+    }
+    out
+}

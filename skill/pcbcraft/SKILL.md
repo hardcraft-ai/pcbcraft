@@ -111,8 +111,11 @@ A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pa
 
 A track should leave a surface pad from its middle and along its length, run straight a little way and only then
 turn: small parts take solder and heat evenly and stand up less, a radio line goes on without a step, and a pin in a
-fine row keeps the most room from the pins beside it. `route` (whole board, `--link`, `--rest`) lays the new
-tracks so where there is room; `--no-axial` leaves them as the search laid them. `check` names the pads a track
+fine row keeps the most room from the pins beside it. `route` of the whole board first gives every surface pad a
+short straight piece out of its middle where it fits, and meets the pad at its end; a net left open so loses its
+pieces and is routed again freely. After routing (whole board, `--link`, `--rest`) an entry still from the side
+is laid again where there is room. `--no-axial` (or the habit `no-axial`) turns both off: use it where the
+pieces cost more than they give, a dense board left with open links or much longer tracks. `check` names the pads a track
 still comes into from the side, at a slant or off the middle line (a wish, not a fault).
 `pcbcraft entries board.kicad_pcb [NET…]` lists them by kind with the track's name, and `--fix` lays each again
 where there is room, refusing the whole if anything would break. Round pads, pads as narrow as their track (a
