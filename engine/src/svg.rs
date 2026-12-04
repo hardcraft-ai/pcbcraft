@@ -17,7 +17,21 @@ pub fn layer_color(layer: usize, layers: usize) -> &'static str {
 
 /// `airwires` are drawn as thin lines: connections that are still missing.
 pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
-    let bb = board.bbox().grow(2.0);
+    render_in(board, airwires, None)
+}
+
+/// The board within a window only, when one is given: what lies outside it is left out, so that
+/// a detail of a big board is a small picture.
+pub fn render_in(board: &Board, airwires: &[(Pt, Pt, usize)], window: Option<Aabb>) -> String {
+    let bb = window.unwrap_or_else(|| board.bbox().grow(2.0));
+    let seen = |pts: &[Pt], grow: f64| -> bool {
+        let Some(w) = window else { return true };
+        let mut b = Aabb::empty();
+        for p in pts {
+            b.add(*p);
+        }
+        !b.is_empty() && w.gap(&b.grow(grow)) <= 0.0
+    };
     let nl = board.layers.len();
     let mut s = String::new();
     let _ = write!(
@@ -33,13 +47,16 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
     let _ = write!(s, r##"<rect x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" fill="#0b1020"/>"##, bb.lo.x, bb.lo.y, bb.w(), bb.h());
 
     s.push_str(r##"<g stroke="#8b9bb4" stroke-width="0.15" stroke-linecap="round" fill="none">"##);
-    for (a, b) in &board.edges {
+    for (a, b) in board.edges.iter().filter(|(a, b)| seen(&[*a, *b], 0.2)) {
         let _ = write!(s, r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}"/>"#, a.x, a.y, b.x, b.y);
     }
     s.push_str("</g>");
 
     s.push_str(r##"<g stroke="#33415c" stroke-width="0.08" fill="none">"##);
     for p in &board.parts {
+        if !seen(&[p.to_abs(p.body.lo), p.to_abs(p.body.hi)], 0.0) {
+            continue;
+        }
         let c = [p.body.lo, Pt::new(p.body.hi.x, p.body.lo.y), p.body.hi, Pt::new(p.body.lo.x, p.body.hi.y)].map(|q| p.to_abs(q));
         let _ = write!(
             s,
@@ -61,13 +78,20 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
     for l in (0..nl).rev() {
         let mut g = String::new();
         for z in board.zones.iter().filter(|z| z.layers & (1 << l) != 0) {
-            let poured: Vec<&Vec<Pt>> = z.fills.iter().filter(|(fl, _)| *fl == l).map(|(_, p)| p).collect();
+            let poured: Vec<&Vec<Pt>> = z.fills.iter().filter(|(fl, p)| *fl == l && seen(p, 0.0)).map(|(_, p)| p).collect();
+            if poured.is_empty() && !z.polys.iter().any(|p| seen(p, 0.0)) {
+                continue;
+            }
             if poured.is_empty() {
                 for poly in &z.polys {
                     let _ = write!(g, r#"<path d="{}" fill="none" stroke-width="0.08" stroke-dasharray="0.4 0.3"/>"#, path_of(poly));
                 }
             } else {
-                let d: String = poured.iter().map(|p| path_of(p)).collect();
+                // In a window only the piece of the pour inside it, a little beyond its edges.
+                let d: String = poured.iter().map(|p| match window {
+                    Some(w) => path_of(&clip(p, &w.grow(0.5))),
+                    None => path_of(p),
+                }).collect();
                 let _ = write!(g, r#"<path d="{d}" fill-rule="evenodd" stroke="none"/>"#);
             }
         }
@@ -80,7 +104,7 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
     // Copper from the back layer up, so the front ends on top.
     for l in (0..nl).rev() {
         let _ = write!(s, r#"<g stroke="{}" stroke-linecap="round" fill="none" opacity="0.85">"#, layer_color(l, nl));
-        for t in board.tracks.iter().filter(|t| t.layer == l) {
+        for t in board.tracks.iter().filter(|t| t.layer == l && seen(&[t.a, t.b], t.width)) {
             let _ = write!(
                 s,
                 r#"<line x1="{:.4}" y1="{:.4}" x2="{:.4}" y2="{:.4}" stroke-width="{:.3}"/>"#,
@@ -92,6 +116,9 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
 
     for ap in board.abs_pads() {
         let sh = &ap.shape;
+        if !seen(&[sh.c], sh.hx.max(sh.hy) + sh.r) {
+            continue;
+        }
         let fill = match ap.kind {
             PadKind::NpThru => "#1f2937",
             PadKind::Thru => "#e2c36b",
@@ -116,7 +143,7 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
         }
     }
 
-    for v in &board.vias {
+    for v in board.vias.iter().filter(|v| seen(&[v.pos], v.dia)) {
         let _ = write!(
             s,
             r##"<circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#e5e7eb"/><circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#0b1020"/>"##,
@@ -135,15 +162,15 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
         let line = |s: &mut String, a: Pt, b: Pt, w: f64| {
             let _ = write!(s, r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}" stroke-width="{:.3}"/>"#, a.x, a.y, b.x, b.y, w);
         };
-        for l in board.silk.iter().filter(|l| l.back == back) {
+        for l in board.silk.iter().filter(|l| l.back == back && seen(&[l.a, l.b], l.width)) {
             line(&mut s, l.a, l.b, l.width);
         }
         for p in &board.parts {
-            for l in p.silk.iter().filter(|l| l.back == back) {
+            for l in p.silk.iter().filter(|l| l.back == back && seen(&[p.to_abs(l.a), p.to_abs(l.b)], l.width)) {
                 line(&mut s, p.to_abs(l.a), p.to_abs(l.b), l.width);
             }
         }
-        for a in board.ink.iter().filter(|a| a.back == back) {
+        for a in board.ink.iter().filter(|a| a.back == back && seen(&a.pts, 0.0)) {
             let _ = write!(s, r#"<path d="{}" stroke="none"/>"#, path_of(&a.pts));
         }
         let text = |s: &mut String, t: &SilkText, at: Pt, rot: f64| {
@@ -159,11 +186,12 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
                 t.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
             );
         };
-        for t in board.texts.iter().filter(|t| t.back == back && !t.hidden) {
+        let big = |t: &SilkText| t.height * (t.text.chars().count() as f64 + 1.0);
+        for t in board.texts.iter().filter(|t| t.back == back && !t.hidden && seen(&[t.pos], big(t))) {
             text(&mut s, t, t.pos, t.rot);
         }
         for p in &board.parts {
-            for t in p.texts.iter().filter(|t| t.back == back && !t.hidden && t.reference) {
+            for t in p.texts.iter().filter(|t| t.back == back && !t.hidden && t.reference && seen(&[p.to_abs(t.pos)], big(t))) {
                 text(&mut s, t, p.to_abs(t.pos), p.rot + t.rot);
             }
         }
@@ -188,4 +216,29 @@ fn path_of(pts: &[Pt]) -> String {
         d.push('Z');
     }
     d
+}
+
+/// A polygon cut to a box (Sutherland–Hodgman): what of it lies inside, edges along the box where
+/// it was cut.
+fn clip(poly: &[Pt], b: &Aabb) -> Vec<Pt> {
+    let mut out = poly.to_vec();
+    let sides: [(fn(Pt, &Aabb) -> f64, usize); 4] = [(|p, b| p.x - b.lo.x, 0), (|p, b| b.hi.x - p.x, 0), (|p, b| p.y - b.lo.y, 1), (|p, b| b.hi.y - p.y, 1)];
+    for (inside, _) in sides {
+        if out.is_empty() {
+            break;
+        }
+        let input = std::mem::take(&mut out);
+        for i in 0..input.len() {
+            let (p, q) = (input[i], input[(i + 1) % input.len()]);
+            let (dp, dq) = (inside(p, b), inside(q, b));
+            if dp >= 0.0 {
+                out.push(p);
+            }
+            if (dp >= 0.0) != (dq >= 0.0) {
+                let t = dp / (dp - dq);
+                out.push(p + (q - p) * t);
+            }
+        }
+    }
+    out
 }

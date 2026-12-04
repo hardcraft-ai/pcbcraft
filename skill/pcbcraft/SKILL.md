@@ -153,6 +153,9 @@ what is not committed yet. The changes are gathered into places (the JSON's `pla
 `-o diff.html` writes a page a person reads as a diff of code: each place as a detail before and after, the change
 picked out. Show a person what you changed this way rather than in words, after a change and before a commit. In VS
 Code, **PCBCraft: What changed on the board** gives that page for any commit of the board.
+For a pull request, `--pictures DIR --markdown FILE --picture-url URL` writes a picture of each place and a comment
+that shows them; `ci/board-diff.yml` with `ci/board-diff.mjs` does it in GitHub or Forgejo Actions on every pull request
+that changes a board.
 
 ## Impedance lines: radio, USB, Ethernet, fast signals
 

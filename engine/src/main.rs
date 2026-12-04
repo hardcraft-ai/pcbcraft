@@ -544,6 +544,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            for the file as it lies; defaults HEAD and work. -o writes a
                                            page of each place that changed, before and after, the change
                                            picked out
+      --pictures DIR       a picture of each place (place-N.svg), the first --most (30)
+      --markdown FILE      a comment for a pull request: the places, their pictures linked as
+                           --picture-url followed by place-N.svg, and their lines; --title
                                            what differs between two boards, in the board's terms: parts
                                            moved, turned, added or gone; for each net whose copper
                                            differs, its pieces kept, new and gone; the outline, zones,
@@ -3521,6 +3524,19 @@ fn diff_cmd(argv: &[String]) -> Result<bool, String> {
     let places = pcbcraft::diff::gather(c.clone(), pz.clone(), &before, &after);
     if let Some(f) = a.get("o") {
         std::fs::write(f, pcbcraft::diff::html(&places, &before, &after, &from, &to)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    // For a comment on a pull request: a picture of each place, and the comment.
+    let most = a.num("most")?.unwrap_or(30.0).max(0.0) as usize;
+    if let Some(dir) = a.get("pictures") {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+        for i in 0..places.spots.len().min(most) {
+            let f = Path::new(dir).join(format!("place-{}.svg", i + 1));
+            std::fs::write(&f, pcbcraft::diff::picture(&places, &before, &after, i, &from, &to).unwrap_or_default()).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+    }
+    if let Some(f) = a.get("markdown") {
+        let title = board.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        std::fs::write(f, pcbcraft::diff::markdown(&places, a.get("title").unwrap_or(&title), &from, &to, a.get("picture-url").unwrap_or(""), most)).map_err(|e| format!("{f}: {e}"))?;
     }
     if a.has("json") {
         const MOST: usize = 500;

@@ -194,8 +194,8 @@ impl Diff {
 }
 
 /// The inside of a board's SVG picture, and the marks over it in a colour.
-fn layer(board: &Board, marks: &Marks, color: &str) -> String {
-    let svg = crate::svg::render(board, &[]);
+fn layer(board: &Board, marks: &Marks, color: &str, window: Option<Aabb>) -> String {
+    let svg = crate::svg::render_in(board, &[], window);
     let start = svg.find('>').map(|i| i + 1).unwrap_or(0);
     let end = svg.rfind("</svg>").unwrap_or(svg.len());
     let mut s = svg[start..end].to_string();
@@ -219,7 +219,8 @@ fn esc(s: &str) -> String {
 
 /// The diff as a page of its own: the board with its places numbered, then each place before and
 /// after, and the rest of what changed as lines.
-pub fn html(d: &Diff, before: &Board, after: &Board, from: &str, to: &str) -> String {
+/// What is picked out on each board: what went on the one before, what came on the one after.
+fn marks(d: &Diff, before: &Board, after: &Board) -> (Marks, Marks) {
     let (mut gone, mut came) = (Marks::default(), Marks::default());
     for c in &d.changes.parts {
         if c.from.is_some() {
@@ -233,6 +234,11 @@ pub fn html(d: &Diff, before: &Board, after: &Board, from: &str, to: &str) -> St
     came.lines = d.pieces.added_tracks.iter().map(|t| (t.a, t.b, t.width)).collect();
     gone.dots = d.pieces.removed_vias.iter().map(|v| (v.pos, v.dia)).collect();
     came.dots = d.pieces.added_vias.iter().map(|v| (v.pos, v.dia)).collect();
+    (gone, came)
+}
+
+pub fn html(d: &Diff, before: &Board, after: &Board, from: &str, to: &str) -> String {
+    let (gone, came) = marks(d, before, after);
 
     let mut h = String::new();
     let _ = write!(
@@ -252,7 +258,7 @@ ul{{margin:6px 0 0;padding-left:18px}} li{{font-family:ui-monospace,monospace;fo
         d.spots.len()
     );
     // The two boards once, shown through windows below.
-    let _ = write!(h, r#"<svg width="0" height="0" style="position:absolute"><defs><g id="was">{}</g><g id="now">{}</g></defs></svg>"#, layer(before, &gone, "#ff4d4d"), layer(after, &came, "#33dd77"));
+    let _ = write!(h, r#"<svg width="0" height="0" style="position:absolute"><defs><g id="was">{}</g><g id="now">{}</g></defs></svg>"#, layer(before, &gone, "#ff4d4d", None), layer(after, &came, "#33dd77", None));
     let bb = after.bbox().grow(2.0);
     let _ = write!(h, r##"<div class="all"><svg class="d" viewBox="{:.3} {:.3} {:.3} {:.3}"><use href="#now"/><g fill="none" stroke="#ffd166" stroke-width="0.25">"##, bb.lo.x, bb.lo.y, bb.w(), bb.h());
     for (i, s) in d.spots.iter().enumerate() {
@@ -291,4 +297,56 @@ ul{{margin:6px 0 0;padding-left:18px}} li{{font-family:ui-monospace,monospace;fo
     }
     h.push_str("</body></html>\n");
     h
+}
+
+/// One place as a picture of its own, before and after side by side: what a comment on a pull
+/// request shows. Only what lies in the place is drawn.
+pub fn picture(d: &Diff, before: &Board, after: &Board, place: usize, from: &str, to: &str) -> Option<String> {
+    let s = d.spots.get(place)?;
+    let (gone, came) = marks(d, before, after);
+    let v = s.view;
+    let w = 440.0;
+    let h = (w * v.h() / v.w()).clamp(120.0, 440.0);
+    let mut o = String::new();
+    let _ = write!(
+        o,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{tw:.0}" height="{th:.0}" viewBox="0 0 {tw:.0} {th:.0}" font-family="sans-serif" font-size="13"><rect width="100%" height="100%" fill="#0b1020"/><text x="8" y="17" fill="#ff6b6b">before ({})</text><text x="{x2:.0}" y="17" fill="#4ade80">after ({})</text>"##,
+        esc(from),
+        esc(to),
+        tw = 2.0 * w + 24.0,
+        th = h + 32.0,
+        x2 = w + 16.0
+    );
+    let vb = format!("{:.3} {:.3} {:.3} {:.3}", v.lo.x, v.lo.y, v.w(), v.h());
+    let _ = write!(o, r#"<svg x="8" y="24" width="{w:.0}" height="{h:.0}" viewBox="{vb}">{}</svg>"#, layer(before, &gone, "#ff4d4d", Some(v)));
+    let _ = write!(o, r#"<svg x="{:.0}" y="24" width="{w:.0}" height="{h:.0}" viewBox="{vb}">{}</svg>"#, w + 16.0, layer(after, &came, "#33dd77", Some(v)));
+    o.push_str("</svg>\n");
+    Some(o)
+}
+
+/// The diff as a comment in Markdown: the headline, then each place with its picture
+/// (`url` followed by place-N.svg) and its lines, the first `most` of them.
+pub fn markdown(d: &Diff, title: &str, from: &str, to: &str, url: &str, most: usize) -> String {
+    let mut m = format!("### {}: {} → {}\n\n{}; {} place(s)\n\n", title, from, to, d.changes.headline(), d.spots.len());
+    if d.is_empty() {
+        m.push_str("The board is the same.\n");
+        return m;
+    }
+    for (i, s) in d.spots.iter().enumerate().take(most) {
+        let _ = write!(m, "**{}.** around ({:.1}, {:.1}), {:.1} × {:.1} mm\n\n![place {}]({}place-{}.svg)\n\n", i + 1, s.area.center().x, s.area.center().y, s.area.w(), s.area.h(), i + 1, url, i + 1);
+        for l in &s.lines {
+            let _ = writeln!(m, "- `{l}`");
+        }
+        m.push('\n');
+    }
+    if d.spots.len() > most {
+        let _ = writeln!(m, "… and {} place(s) more.\n", d.spots.len() - most);
+    }
+    if !d.changes.notes.is_empty() {
+        m.push_str("Else (not drawn):\n\n");
+        for n in &d.changes.notes {
+            let _ = writeln!(m, "- {n}");
+        }
+    }
+    m
 }
