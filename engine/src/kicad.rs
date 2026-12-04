@@ -17,6 +17,9 @@ use std::path::Path;
 pub struct Doc {
     pub root: Sx,
     part_nodes: Vec<usize>,
+    /// The file names its nets where they are used, as KiCad 10 writes them, and has no table of
+    /// nets: they are numbered while it is read and named again when it is written.
+    named_nets: bool,
     /// The copper as it was read: tracks, vias and where the parts stand. While a board being
     /// written still has this copper, the zone fills in the file are still true.
     copper: u64,
@@ -51,7 +54,16 @@ impl Doc {
     /// faces. That is a property of the whole board, kept in its setup.
     pub fn set_vias_covered(&mut self, covered: bool) -> Result<(), String> {
         let setup = self.root.child_mut("setup").and_then(|s| s.items_mut()).ok_or("the board file has no setup to keep this in")?;
-        let node = if covered { Sx::list("tenting", vec![Sx::atom("front"), Sx::atom("back")]) } else { Sx::list("tenting", vec![Sx::atom("none")]) };
+        // In the form the file has: KiCad 10 says yes or no for each side.
+        let kicad10 = setup.iter().find(|c| c.head() == "tenting").is_some_and(|t| t.child("front").is_some() || t.child("back").is_some());
+        let node = if kicad10 {
+            let yn = Sx::atom(if covered { "yes" } else { "no" });
+            Sx::list("tenting", vec![Sx::list("front", vec![yn.clone()]), Sx::list("back", vec![yn])])
+        } else if covered {
+            Sx::list("tenting", vec![Sx::atom("front"), Sx::atom("back")])
+        } else {
+            Sx::list("tenting", vec![Sx::atom("none")])
+        };
         match setup.iter().position(|c| c.head() == "tenting") {
             Some(i) => setup[i] = node,
             None => {
@@ -179,7 +191,8 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
 }
 
 pub fn parse(src: &str) -> Result<(Board, Doc), String> {
-    let root = Sx::parse(src)?;
+    let mut root = Sx::parse(src)?;
+    let named_nets = number_nets(&mut root);
     if root.head() != "kicad_pcb" {
         return Err("not a KiCad board file".into());
     }
@@ -341,7 +354,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     board.vcuts = crate::mill::vcuts(&notes, &vcut_labels);
     let copper = copper_mark(&board);
     board.hold_parts();
-    Ok((board, Doc { root, part_nodes, copper }))
+    Ok((board, Doc { root, part_nodes, copper, named_nets }))
 }
 
 fn xy(node: &Sx, name: &str) -> Option<Pt> {
@@ -380,7 +393,8 @@ fn silk_lines(node: &Sx) -> Vec<SilkLine> {
 fn open_vias(root: &Sx) -> [bool; 2] {
     let Some(setup) = root.child("setup") else { return [false; 2] };
     if let Some(t) = setup.child("tenting") {
-        let has = |side: &str| (1..t.items().len()).any(|i| t.text(i) == Some(side));
+        // KiCad 9: `(tenting front back)`; KiCad 10: `(tenting (front yes) (back yes))`.
+        let has = |side: &str| (1..t.items().len()).any(|i| t.text(i) == Some(side)) || t.child(side).and_then(|c| c.text(1)) == Some("yes");
         return [!has("front"), !has("back")];
     }
     let open = setup.child("pcbplotparams").and_then(|p| p.child("viasonmask")).and_then(|v| v.text(1)).is_some_and(|v| v == "yes" || v == "true");
@@ -1184,8 +1198,69 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         ]);
         items.push(Sx::list("via", body));
     }
+    if doc.named_nets {
+        name_nets(&mut root);
+    }
     root.write()
 }
+
+/// Every `(net …)` in the tree, depth first.
+fn each_net(node: &mut Sx, f: &mut dyn FnMut(&mut Sx)) {
+    if node.head() == "net" {
+        f(node);
+        return;
+    }
+    if let Some(items) = node.items_mut() {
+        for c in items.iter_mut() {
+            each_net(c, f);
+        }
+    }
+}
+
+/// A board written by KiCad 10 names its nets where they are used, `(net "GND")`, and has no table
+/// of them. Number them as older files do, with the table, so that the rest reads them alike.
+/// Returns whether the file was so.
+fn number_nets(root: &mut Sx) -> bool {
+    if root.children("net").next().is_some() {
+        return false;
+    }
+    let mut names: Vec<String> = vec![String::new()];
+    let mut any = false;
+    each_net(root, &mut |n: &mut Sx| {
+        if let Some(Sx::Str(name)) = n.items().get(1).cloned() {
+            any = true;
+            let i = names.iter().position(|x| *x == name).unwrap_or_else(|| {
+                names.push(name.clone());
+                names.len() - 1
+            });
+            *n = Sx::list("net", vec![Sx::num(i as f64), Sx::str(name)]);
+        }
+    });
+    if !any {
+        return false;
+    }
+    let Some(items) = root.items_mut() else { return false };
+    // Where older files keep the table: before the first footprint, drawing or track.
+    let at = items.iter().skip(1).position(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "general" | "paper" | "title_block" | "layers" | "setup" | "property")).map_or(items.len(), |i| i + 1);
+    for (i, name) in names.iter().enumerate().rev() {
+        items.insert(at, Sx::list("net", vec![Sx::num(i as f64), Sx::str(name.clone())]));
+    }
+    true
+}
+
+/// The other way: the nets named where they are used, and the table gone.
+fn name_nets(root: &mut Sx) {
+    let names: Vec<(i64, String)> = root.children("net").filter_map(|n| Some((n.f64(1)? as i64, n.text(2).unwrap_or("").to_string()))).collect();
+    if let Some(items) = root.items_mut() {
+        items.retain(|c| c.head() != "net");
+    }
+    each_net(root, &mut |n: &mut Sx| {
+        let Some(id) = n.f64(1).map(|v| v as i64) else { return };
+        let name = names.iter().find(|x| x.0 == id).map(|x| x.1.clone()).unwrap_or_default();
+        *n = Sx::list("net", vec![Sx::str(name)]);
+    });
+}
+
 
 fn at_node(p: Pt, rot: f64) -> Sx {
     let mut v = vec![Sx::num(p.x), Sx::num(p.y)];
@@ -1223,4 +1298,61 @@ pub fn run_cli(args: &[&str]) -> Result<String, String> {
         return Err(format!("kicad-cli {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// KiCad 10 asks every two copper zones that overlap on a layer to have priorities of their own,
+/// zones of one net too, or it may pour them wrongly. Where two such zones share a priority, the
+/// zones of the board are numbered anew in the order they had (by priority, then as they stand in
+/// the file), every one with a priority of its own; keep-out areas are left out. Returns how many
+/// pairs shared a priority.
+pub fn distinct_zone_priorities(root: &mut Sx) -> usize {
+    let Some(items) = root.items_mut() else { return 0 };
+    struct Z {
+        at: usize,
+        prio: i64,
+        layers: Vec<String>,
+        bb: Aabb,
+    }
+    let mut zones: Vec<Z> = Vec::new();
+    for (i, c) in items.iter().enumerate() {
+        if c.head() != "zone" || c.child("keepout").is_some() {
+            continue;
+        }
+        let mut layers: Vec<String> = c.child("layer").and_then(|l| l.text(1)).map(|l| vec![l.to_string()]).unwrap_or_default();
+        if let Some(ls) = c.child("layers") {
+            layers.extend((1..ls.items().len()).filter_map(|k| ls.text(k)).map(String::from));
+        }
+        let mut bb = Aabb::empty();
+        for p in zone_polys(c).into_iter().flatten() {
+            bb.add(p);
+        }
+        let prio = c.child("priority").and_then(|p| p.f64(1)).unwrap_or(0.0) as i64;
+        zones.push(Z { at: i, prio, layers, bb });
+    }
+    let mut shared = 0;
+    for x in 0..zones.len() {
+        for y in x + 1..zones.len() {
+            let (a, b) = (&zones[x], &zones[y]);
+            if a.prio == b.prio && a.layers.iter().any(|l| b.layers.contains(l) || l.contains('*')) && a.bb.overlap(&b.bb) > 0.0 {
+                shared += 1;
+            }
+        }
+    }
+    if shared == 0 {
+        return 0;
+    }
+    let mut order: Vec<usize> = (0..zones.len()).collect();
+    order.sort_by_key(|&k| (zones[k].prio, zones[k].at));
+    for (n, &k) in order.iter().enumerate() {
+        let zone = &mut items[zones[k].at];
+        let Some(list) = zone.items_mut() else { continue };
+        match list.iter_mut().find(|c| c.head() == "priority") {
+            Some(p) => *p = Sx::list("priority", vec![Sx::num(n as f64)]),
+            None => {
+                let at = list.iter().position(|c| c.head() == "hatch" || c.head() == "connect_pads").unwrap_or(list.len());
+                list.insert(at, Sx::list("priority", vec![Sx::num(n as f64)]));
+            }
+        }
+    }
+    shared
 }

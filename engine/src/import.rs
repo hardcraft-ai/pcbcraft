@@ -276,7 +276,8 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
             for f in fields.children("field") {
                 let name = f.child("name").and_then(|n| n.text(1)).unwrap_or("");
                 let val = f.text(2).unwrap_or("");
-                if !name.is_empty() && !val.is_empty() && !have.iter().any(|h| h == name) && name != "Footprint" {
+                // Empty ones too: KiCad holds the footprint to every field of its symbol.
+                if !name.is_empty() && !have.iter().any(|h| h == name) && name != "Footprint" {
                     v.push(text_property(name, val));
                 }
             }
@@ -297,5 +298,86 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
 
     let root = Sx::list("kicad_pcb", items);
     std::fs::write(out, root.write()).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(rep)
+}
+
+/// What bringing the symbols' fields onto the footprints did.
+#[derive(Clone, Debug, Default)]
+pub struct FieldsReport {
+    /// Fields added to footprints, by name, and how many.
+    pub added: Vec<(String, usize)>,
+    /// Fields whose value changed, by name, and how many.
+    pub changed: Vec<(String, usize)>,
+    /// Parts on the board that no symbol has, and symbols with no part on the board.
+    pub no_symbol: Vec<String>,
+    pub no_part: Vec<String>,
+}
+
+/// Bring every field of the schematic's symbols onto their footprints on the board, as KiCad's
+/// update from the schematic does for fields: a missing field is added hidden, a field whose
+/// value differs takes the symbol's. Nothing else on the board changes.
+pub fn sync_fields(root: &mut Sx, schematic: &Path) -> Result<FieldsReport, String> {
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-fields-{}.net", std::process::id()));
+    kicad::run_cli(&["sch", "export", "netlist", "--format", "kicadsexpr", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
+    let net_txt = std::fs::read_to_string(&tmp).map_err(|e| format!("netlist: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    let netlist = Sx::parse(&net_txt)?;
+    let mut fields: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for comp in netlist.child("components").map(|c| c.children("comp").collect::<Vec<_>>()).unwrap_or_default() {
+        let r = comp.child("ref").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        let mut f: Vec<(String, String)> = vec![("Value".into(), comp.child("value").and_then(|x| x.text(1)).unwrap_or("").to_string())];
+        if let Some(fs) = comp.child("fields") {
+            for x in fs.children("field") {
+                let name = x.child("name").and_then(|n| n.text(1)).unwrap_or("");
+                if !name.is_empty() && name != "Footprint" {
+                    f.push((name.to_string(), x.text(2).unwrap_or("").to_string()));
+                }
+            }
+        }
+        fields.insert(r, f);
+    }
+    let mut rep = FieldsReport::default();
+    let mut seen: Vec<String> = Vec::new();
+    let count = |list: &mut Vec<(String, usize)>, name: &str| match list.iter_mut().find(|x| x.0 == name) {
+        Some(x) => x.1 += 1,
+        None => list.push((name.to_string(), 1)),
+    };
+    let items = root.items_mut().ok_or("bad board file")?;
+    for fp in items.iter_mut().filter(|c| c.head() == "footprint") {
+        let refdes = fp.children("property").find(|p| p.text(1) == Some("Reference")).and_then(|p| p.text(2)).unwrap_or("").to_string();
+        if refdes.is_empty() {
+            continue;
+        }
+        let Some(want) = fields.get(&refdes) else {
+            // Parts drawn on the board only (holes, logos, frames) have no symbol.
+            let board_only = fp.child("attr").is_some_and(|a| (1..a.items().len()).any(|i| a.text(i) == Some("board_only")));
+            if !board_only {
+                rep.no_symbol.push(refdes);
+            }
+            continue;
+        };
+        seen.push(refdes.clone());
+        let list = fp.items_mut().ok_or("bad footprint")?;
+        for (name, val) in want {
+            match list.iter_mut().find(|c| c.head() == "property" && c.text(1) == Some(name.as_str())) {
+                Some(p) => {
+                    if p.text(2) != Some(val.as_str()) {
+                        if let Some(v) = p.items_mut() {
+                            v[2] = Sx::str(val.clone());
+                        }
+                        count(&mut rep.changed, name);
+                    }
+                }
+                None => {
+                    // After the last property, where KiCad keeps them.
+                    let at = list.iter().rposition(|c| c.head() == "property").map(|i| i + 1).unwrap_or(list.len());
+                    list.insert(at, text_property(name, val));
+                    count(&mut rep.added, name);
+                }
+            }
+        }
+    }
+    rep.no_part = fields.keys().filter(|r| !seen.contains(r) && !r.starts_with('#')).cloned().collect();
+    rep.no_part.sort();
     Ok(rep)
 }
