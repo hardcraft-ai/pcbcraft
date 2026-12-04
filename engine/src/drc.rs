@@ -32,6 +32,10 @@ pub struct Report {
     /// Corners sharper than a right angle within a net.
     pub acute_corners: usize,
     pub right_corners: usize,
+    /// Parts beside the board, not placed yet, and the faults among them, which are left out of
+    /// `violations`: they are no fault of the board.
+    pub waiting: usize,
+    pub waiting_faults: usize,
 }
 
 impl Report {
@@ -51,6 +55,8 @@ impl Report {
         Json::obj(vec![
             ("nets", self.nets_total.into()),
             ("unconnected_links", self.missing_links().into()),
+            ("waiting_parts", self.waiting.into()),
+            ("waiting_faults", self.waiting_faults.into()),
             ("unconnected_nets", self.unconnected.len().into()),
             ("clearance", self.count("clearance").into()),
             ("edge", self.count("edge").into()),
@@ -591,6 +597,14 @@ pub fn check(board: &Board) -> Report {
     }
 
     corners(board, &ctx.pads, &mut rep);
+    let waiting = board.waiting();
+    rep.waiting = waiting.iter().filter(|w| **w).count();
+    if rep.waiting > 0 {
+        let piles: Vec<Aabb> = board.parts.iter().zip(&waiting).filter(|(_, w)| **w).map(|(p, _)| p.abs_body().grow(reach)).collect();
+        let before = rep.violations.len();
+        rep.violations.retain(|v| !piles.iter().any(|b| b.contains(v.at)));
+        rep.waiting_faults = before - rep.violations.len();
+    }
     rep
 }
 

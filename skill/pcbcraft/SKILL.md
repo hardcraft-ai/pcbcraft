@@ -102,6 +102,11 @@ rules (courtyards, clearance of its pads to other nets' copper, the edge, keep-o
 Capacitor_SMD:C_0805_2012Metric` (or a `.kicad_mod` file). The `nearest` line says why the closest place did not fit
 and what is in the way; `--json` gives the same as data. Ask this before moving a part, rather than moving and checking.
 
+A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pad, not its middle:
+`room board.kicad_pcb C12 --near U1.E5 --pad 1` puts pad 1 of C12 as near the centre of U1.E5 as it fits.
+`--clear U1:0.3` keeps the courtyard that far from U1's, to leave the ways out of the pins at its rim free
+(`exits U1.E4` shows them). `pcbcraft pads board.kicad_pcb U1 C12.1 /SDA --json` gives where pads are, as data.
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
@@ -307,7 +312,8 @@ or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks 
   `pcbcraft fill board.kicad_pcb` does it (and `fab` before plotting; in KiCad the user presses B). A pour on an
   outer layer counts in `check` only when it is in the file; after routing or moving parts it is dropped and must be
   made again. When `check` says a net "has a zone that is not filled", run `fill` before calling anything open.
-- After `testpoints` the board must be routed again. A test fixture for the board (`pcbcraft jig`) has a skill of
+- `testpoints` keeps the copper: it takes up only what comes too near a new point and names those nets;
+  `route --link open` then lays them and the points' own links. A test fixture for the board (`pcbcraft jig`) has a skill of
   its own: `skill/jig/SKILL.md`.
 - KiCad's own design rule check has the last word:
   `kicad-cli pcb drc --severity-all --format json -o drc.json board.kicad_pcb` (fill zones first); the JSON lists `violations`

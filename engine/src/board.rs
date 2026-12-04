@@ -458,6 +458,16 @@ impl Board {
         (1u32 << self.layers.len()) - 1
     }
 
+    /// Per part: whether it waits beside the board, not placed yet: its courtyard wholly outside
+    /// the box of the outline. None waits on a board without an outline.
+    pub fn waiting(&self) -> Vec<bool> {
+        if self.edges.is_empty() {
+            return vec![false; self.parts.len()];
+        }
+        let outline = self.bbox();
+        self.parts.iter().map(|p| p.abs_body().overlap(&outline) <= 0.0).collect()
+    }
+
     /// Outline box, or the box around the parts when the board has no outline yet.
     pub fn bbox(&self) -> Aabb {
         let mut b = Aabb::empty();

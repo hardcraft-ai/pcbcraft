@@ -906,8 +906,10 @@ impl Router {
                 let iy = (((p.y - y0) / g).round().max(0.0) as usize).min(ny - 1);
                 iy * nx + ix
             };
-            let net_pads = pads.iter().filter(|p| p.net != NO_NET).count();
-            let out_pads = pads.iter().filter(|p| p.net != NO_NET && outside[cell_of(p.shape.c)]).count();
+            // Parts that wait beside the board are outside it, and say nothing of the outline.
+            let waiting = b.waiting();
+            let net_pads = pads.iter().filter(|p| p.net != NO_NET && !waiting[p.part]).count();
+            let out_pads = pads.iter().filter(|p| p.net != NO_NET && !waiting[p.part] && outside[cell_of(p.shape.c)]).count();
             if out_pads * 2 > net_pads {
                 warnings.push("board outline is not closed: routing without an outline".into());
                 outside.iter_mut().for_each(|o| *o = false);

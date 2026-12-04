@@ -24,6 +24,11 @@ pub struct Params {
     pub rots: Vec<f64>,
     /// Two places count as one when they are closer than this, mm.
     pub apart: f64,
+    /// A pad of the part, by its number among the part's pads: the places are where that pad
+    /// stands near `near`, ranked by its distance, not the part's middle.
+    pub pad: Option<usize>,
+    /// Parts to keep this far from, courtyard to courtyard, mm: by index on the board.
+    pub clear: Vec<(usize, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +79,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     let others: Vec<&Part> = board.parts.iter().enumerate().filter(|(i, q)| Some(*i) != skip && near(&q.abs_body())).map(|(_, q)| q).collect();
     let bodies: Vec<(Aabb, bool, bool)> = others.iter().map(|q| (q.abs_body(), q.back, q.is_through())).collect();
     let body_refs: Vec<&str> = others.iter().map(|q| q.refdes.as_str()).collect();
+    let clear: Vec<(Aabb, &str, f64)> = p.clear.iter().map(|&(i, d)| (board.parts[i].abs_body(), board.parts[i].refdes.as_str(), d)).collect();
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|a| Some(a.part) != skip && near(&a.shape.aabb())).collect();
     let tracks: Vec<_> = board.tracks.iter().filter(|t| near(&Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width))).collect();
     let vias: Vec<_> = board.vias.iter().filter(|v| near(&Aabb { lo: v.pos, hi: v.pos }.grow(v.dia))).collect();
@@ -104,6 +110,9 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
         let body = cand.abs_body();
         if let Some(i) = bodies.iter().position(|(b, back, thru)| (*back == cand.back || *thru || cand.is_through()) && body.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL)) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
+        }
+        if let Some((_, r, d)) = clear.iter().find(|(b, _, d)| body.gap(b) < *d - 1e-6) {
+            return Some(("courtyard", format!("within {d} mm of {r}, as --clear asks")));
         }
         let corners = [body.lo, body.hi, Pt::new(body.lo.x, body.hi.y), Pt::new(body.hi.x, body.lo.y)];
         let boxed = RBox { c: body.center(), hx: body.w() / 2.0, hy: body.h() / 2.0, r: 0.0, rot: 0.0 };
@@ -158,11 +167,15 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
         }
         for &rot in &p.rots {
             f.tried += 1;
-            // The part is placed so that its middle stands on the point.
+            // The part is placed so that its middle stands on the point, or the pad asked for.
             cand.rot = rot;
             cand.pos = Pt::default();
+            let at = match p.pad {
+                Some(k) => cand.to_abs(cand.pads[k].pos),
+                None => cand.abs_body().center(),
+            };
+            cand.pos = q - at;
             let mid = cand.abs_body().center();
-            cand.pos = q - mid;
             match refuse(&cand) {
                 Some((kind, why)) => {
                     match kind {
@@ -176,7 +189,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
                     }
                 }
                 None => {
-                    f.spots.push(Spot { pos: cand.pos, mid: q, rot, dist: d });
+                    f.spots.push(Spot { pos: cand.pos, mid, rot, dist: d });
                     if f.spots.len() >= p.count {
                         break 'spots;
                     }

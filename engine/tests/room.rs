@@ -21,7 +21,7 @@ const BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "test")
 )"#;
 
 fn params(near: Pt) -> room::Params {
-    room::Params { near, count: 4, within: 6.0, step: 0.25, rots: vec![0.0, 90.0], apart: 0.8 }
+    room::Params { near, count: 4, within: 6.0, step: 0.25, rots: vec![0.0, 90.0], apart: 0.8, pad: None, clear: Vec::new() }
 }
 
 #[test]
