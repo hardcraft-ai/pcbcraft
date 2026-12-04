@@ -16,6 +16,7 @@ const panels = new Map();
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
+  skills(context, false).catch((e) => log().appendLine(`skills: ${e}`));
   context.subscriptions.push(
     diagnostics,
     vscode.commands.registerCommand('pcbcraft.open', (uri) => open(context, uri)),
@@ -23,6 +24,7 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.fault', showFault),
     vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
     vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
+    vscode.commands.registerCommand('pcbcraft.skills', () => skills(context, true)),
     // Open With… on a board file: the board in this editor's own tab.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.board',
@@ -41,6 +43,42 @@ function activate(context) {
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
   );
+}
+
+/// PCBCraft's skills for Claude (~/.claude/skills): offered once, kept up to date after. A skill
+/// of the same name that is not PCBCraft's is left as it is.
+async function skills(context, asked) {
+  const src = [path.join(context.extensionPath, 'media', 'skills'), path.join(context.extensionPath, '..', 'skill')].find((d) => fs.existsSync(d));
+  if (!src) return asked && vscode.window.showErrorMessage('PCBCraft: no skills packed with the extension.');
+  const version = context.extension.packageJSON.version;
+  const home = path.join(os.homedir(), '.claude', 'skills');
+  const mark = '.pcbcraft-skill';
+  const names = fs.readdirSync(src).filter((n) => fs.existsSync(path.join(src, n, 'SKILL.md')));
+  const state = (n) => {
+    const d = path.join(home, n);
+    if (!fs.existsSync(d)) return 'missing';
+    if (!fs.existsSync(path.join(d, mark))) return 'theirs';
+    return fs.readFileSync(path.join(d, mark), 'utf8').trim() === version ? 'current' : 'old';
+  };
+  const old = names.filter((n) => state(n) === 'old');
+  const missing = names.filter((n) => state(n) === 'missing');
+  let take = old;
+  if (missing.length && (asked || !context.globalState.get('skillsOffered'))) {
+    await context.globalState.update('skillsOffered', true);
+    const go = asked ? 'Install' : await vscode.window.showInformationMessage(`PCBCraft: let Claude use PCBCraft's skills (${missing.join(', ')}): placing, routing, net classes, test jigs, boxes? They go to ~/.claude/skills.`, 'Install', 'Not now');
+    if (go === 'Install') take = take.concat(missing);
+  }
+  for (const n of take) {
+    const d = path.join(home, n);
+    fs.rmSync(d, { recursive: true, force: true });
+    fs.cpSync(path.join(src, n), d, { recursive: true });
+    fs.writeFileSync(path.join(d, mark), `${version}\n`);
+  }
+  if (take.length) log().appendLine(`skills ${take.join(', ')} ${version} → ${home}`);
+  if (asked) {
+    const theirs = names.filter((n) => state(n) === 'theirs');
+    vscode.window.showInformationMessage(`PCBCraft: skills ${names.filter((n) => state(n) === 'current').join(', ') || 'none'} in ~/.claude/skills${theirs.length ? `; ${theirs.join(', ')} left as they are (not PCBCraft's)` : ''}. A new Claude session sees them.`);
+  }
 }
 
 function deactivate() {
@@ -254,6 +292,25 @@ class BoardPanel {
     event: { listen: async (ev, fn) => { (handlers[ev] ||= []).push(fn); return () => {}; } },
     dialog: { open: async () => { host.postMessage({ type: 'call', id: 0, cmd: 'pick' }); return null; } },
   };
+  // Show Claude: what the person sees and has picked, into the chat beside.
+  window.addEventListener('DOMContentLoaded', () => {
+    const bar = document.querySelector('.bar');
+    if (!bar) return;
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    seg.innerHTML = '<button id="t_claude" title="The view as you see it, the parts you picked and the net, into the chat with Claude">Show Claude</button>';
+    bar.appendChild(seg);
+    seg.firstChild.addEventListener('click', () => {
+      const P = window.pcbcraft;
+      const b = P?.board();
+      if (!b) return;
+      const v = P.view;
+      const parts = [...v.selection].map((i) => b.parts[i]).filter(Boolean).map((p) => ({ ref: p.ref, value: p.value, footprint: p.footprint, x: p.x, y: p.y, rot: p.rot, locked: p.locked, back: !!p.back }));
+      const net = v.net ? b.nets[v.net.net] ?? String(v.net.net) : null;
+      const flat = document.querySelector('[data-mode="flat"]')?.classList.contains('on');
+      host.postMessage({ type: 'show', parts, net, view: flat ? '2D' : document.querySelector('[data-mode].on')?.textContent || '3D', png: flat ? P.flat.snapshot() : v.snapshot() });
+    });
+  });
 })();
 </script>`;
     // Here the board alone, without the app's side panels: the bigger work is asked of the AI, the
@@ -264,6 +321,7 @@ class BoardPanel {
   }
 
   async receive(m) {
+    if (m.type === 'show') return this.showClaude(m).catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type !== 'call') return;
     let value, error;
     try {
@@ -406,6 +464,42 @@ class BoardPanel {
       }
     }
     diagnostics.set(vscode.Uri.file(this.file), list);
+  }
+
+  /// What the person points at, as a note and a picture beside the board's repository (in its
+  /// git folder, so that nothing is left in their work), mentioned in Claude's chat.
+  async showClaude(m) {
+    const dir0 = path.dirname(this.file);
+    const gitdir = (await git(dir0, ['rev-parse', '--absolute-git-dir']).catch(() => '')).trim();
+    const dir = gitdir ? path.join(gitdir, 'pcbcraft', 'look') : path.join(os.tmpdir(), 'pcbcraft-look');
+    fs.mkdirSync(dir, { recursive: true });
+    // The last twenty are kept.
+    const old = fs.readdirSync(dir).filter((f) => f.startsWith('look-')).sort();
+    for (const f of old.slice(0, Math.max(0, old.length - 38))) fs.rmSync(path.join(dir, f), { force: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const png = path.join(dir, `look-${stamp}.png`);
+    const note = path.join(dir, `look-${stamp}.md`);
+    fs.writeFileSync(png, Buffer.from(String(m.png).split(',').pop(), 'base64'));
+    const f2 = (v) => Number(v).toFixed(2);
+    const lines = [
+      `# Pointed at on the board`,
+      '',
+      `Board: ${this.file}`,
+      `Picture: ${png} (the ${m.view} view of PCBCraft's tab as the person sees it now)`,
+      m.parts.length ? `Parts picked (${m.parts.length}):` : 'No part picked.',
+      ...m.parts.slice(0, 40).map((p) => `- ${p.ref} ${p.value || ''} (${p.footprint || '?'}) at ${f2(p.x)}, ${f2(p.y)} mm, ${f2(p.rot)}°${p.back ? ', back' : ''}${p.locked ? ', locked' : ''}`),
+      m.net ? `Net picked: ${m.net}` : 'No net picked.',
+      '',
+      'Coordinates are KiCad\'s, in mm. Work on the board with the pcbcraft command (skill pcbcraft); the tab draws the file again when it is written.',
+    ];
+    fs.writeFileSync(note, lines.join('\n') + '\n');
+    const uris = [vscode.Uri.file(note), vscode.Uri.file(png)];
+    try {
+      await vscode.commands.executeCommand('claude-vscode.addToChat', uris[0], uris);
+    } catch {
+      await vscode.env.clipboard.writeText(`@${note} @${png}`);
+      vscode.window.showInformationMessage('PCBCraft: Claude Code was not found; the note and picture are on the clipboard to paste into a chat.');
+    }
   }
 
   look(x, y) {

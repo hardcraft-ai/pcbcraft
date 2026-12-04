@@ -51,7 +51,7 @@ case "${1:-build}" in
     ;;
   vscode)
     cd ../app && sh rakenna.sh vendor >/dev/null && cd ../vscode
-    rm -rf media && cp -R ../app/dist media && rm -rf media/demo
+    rm -rf media && cp -R ../app/dist media && rm -rf media/demo && cp -R ../skill media/skills
     cp ../LICENSE LICENSE
     npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
     rm -rf media LICENSE

@@ -82,6 +82,8 @@ const tracer = new Tracer(view);
 view.tool = tracer;
 window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
+// For a host the page lives in (the VS Code tab): what it shows, to point an AI at.
+window.pcbcraft = { view, flat, board: () => board };
 let busy = false;
 let series = [];
 let chartKind = '';
