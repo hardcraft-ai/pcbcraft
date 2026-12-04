@@ -1,6 +1,6 @@
 [package]
 name = "pcbcraft"
-version = "0.0.7"
+version = "0.0.8"
 edition = "2021"
 description = "Automatic placement and routing for printed circuit boards, with KiCad files in and out"
 license = "Apache-2.0"

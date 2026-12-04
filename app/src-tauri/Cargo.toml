@@ -1,6 +1,6 @@
 [package]
 name = "pcbcraft-app"
-version = "0.0.1"
+version = "0.0.8"
 description = "PCBCraft desktop app"
 license = "Apache-2.0"
 edition = "2021"
