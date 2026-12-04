@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+//! How tracks come into pads. A track should leave a surface pad from its middle and along its
+//! length, run straight a little way, and only then turn: a small part then takes solder and
+//! heat the same on both ends and stands up less, a radio line goes on without a step, and a
+//! pin in a fine row keeps the most room from the pins beside it.
+//!
+//! - `entries`: the pads a track comes into from the side, at a slant, or off their middle.
+//! - `straighten`: where it can, such an entry is laid again as a straight piece out of the
+//!   pad's middle along its length, and a turn of 45 degrees onto the track it came by. Every
+//!   piece keeps its clearance, or the entry stays as it was.
+//!
+//! Not asked of: round pads (the middle is enough), pads as narrow as the track or narrower than
+//! it (a supply track or a pour comes in at the pad's width), pads with a via in them.
+
+use crate::board::{AbsPad, Board, PadKind, Track};
+use crate::geom::{dist_pt_seg, dist_seg_seg, rot, Pt};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Across the pad's length, into its long side.
+    Side,
+    /// At a slant.
+    Corner,
+    /// Along its length, but not on its middle line.
+    OffCentre,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Side => "from the side",
+            Kind::Corner => "at a slant",
+            Kind::OffCentre => "off its middle",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub part: usize,
+    pub pad: usize,
+    pub kind: Kind,
+    /// Index of the track that comes in.
+    pub track: usize,
+}
+
+/// The pad's long axis on the board, as a unit vector; for a square pad either axis.
+fn axis(a: &AbsPad) -> Pt {
+    rot(if a.shape.hx >= a.shape.hy { Pt::new(1.0, 0.0) } else { Pt::new(0.0, 1.0) }, a.shape.rot)
+}
+
+fn unit(d: Pt) -> Pt {
+    d * (1.0 / d.x.hypot(d.y).max(1e-12))
+}
+
+/// Whether the pad is asked of at all.
+fn asked(b: &Board, a: &AbsPad, width: f64) -> bool {
+    let round = (a.shape.hx - a.shape.hy).abs() < 1e-3 && a.shape.r >= a.shape.hx * 0.9;
+    let narrow = 2.0 * a.shape.hx.min(a.shape.hy);
+    a.kind == PadKind::Smd && a.net != crate::board::NO_NET && !round && width < narrow * 0.9 && !b.vias.iter().any(|v| v.net == a.net && a.shape.sdf(v.pos) <= 0.0)
+}
+
+/// How the track `t` comes into the pad, if it ends in it.
+fn kind_of(a: &AbsPad, t: &Track) -> Option<Kind> {
+    let (e, o) = match (a.shape.sdf(t.a) <= 1e-6, a.shape.sdf(t.b) <= 1e-6) {
+        (true, false) => (t.a, t.b),
+        (false, true) => (t.b, t.a),
+        _ => return None,
+    };
+    let d = unit(o - e);
+    let square = (a.shape.hx - a.shape.hy).abs() < 1e-3;
+    let u = axis(a);
+    let along = (d.x * u.x + d.y * u.y).abs();
+    let across = (d.x * u.y - d.y * u.x).abs();
+    // A square pad may be left along either of its axes.
+    let along = if square { along.max(across) } else { along };
+    let cos10 = 10f64.to_radians().cos();
+    if along < 10f64.to_radians().sin() {
+        return Some(Kind::Side);
+    }
+    if along < cos10 {
+        return Some(Kind::Corner);
+    }
+    // Along its length: the track's line should pass through the middle.
+    let off = dist_line(a.shape.c, e, o);
+    (off > 0.03).then_some(Kind::OffCentre)
+}
+
+/// Distance of `p` from the line through `a` and `b`.
+fn dist_line(p: Pt, a: Pt, b: Pt) -> f64 {
+    let d = unit(b - a);
+    ((p - a).x * d.y - (p - a).y * d.x).abs()
+}
+
+/// The entries that are not as they should be, pad by pad.
+pub fn entries(b: &Board) -> Vec<Entry> {
+    let pads = b.abs_pads();
+    let mut out = Vec::new();
+    for (i, t) in b.tracks.iter().enumerate() {
+        for a in pads.iter().filter(|a| a.net == t.net && a.layers & (1 << t.layer) != 0 && asked(b, a, t.width)) {
+            if let Some(kind) = kind_of(a, t) {
+                out.push(Entry { part: a.part, pad: a.pad, kind, track: i });
+            }
+        }
+    }
+    out
+}
+
+/// A track from `a` to `c` keeps its clearance to the copper of every other net on its layer.
+fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
+    let nl = b.layers.len();
+    let reach = w / 2.0 + 2.0;
+    let bx = (a.x.min(c.x) - reach, a.x.max(c.x) + reach, a.y.min(c.y) - reach, a.y.max(c.y) + reach);
+    let near = |p: Pt| p.x >= bx.0 && p.x <= bx.1 && p.y >= bx.2 && p.y <= bx.3;
+    pads.iter().filter(|p| near(p.shape.c)).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pair_clearance(net, p.net) - 1e-6)
+        && b.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
+        && b.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.pair_clearance(net, v.net) - 1e-6)
+        && b.edges.iter().all(|e| dist_seg_seg(a, c, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
+}
+
+/// Lay the entries of `nets` again from the pads' middles along their length, where there is
+/// room; the copper that is locked stays. Returns how many were laid again and how many stay.
+pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
+    let near = |p: Pt, q: Pt| p.dist(q) < 1e-4;
+    let (mut done, mut left) = (0, 0);
+    let todo: Vec<Entry> = entries(b).into_iter().filter(|e| nets.contains(&b.tracks[e.track].net) && !b.tracks[e.track].locked).collect();
+    for en in todo {
+        let pads = b.abs_pads();
+        let Some(a) = pads.iter().find(|p| p.part == en.part && p.pad == en.pad).cloned() else { continue };
+        // The track may have been laid again with another entry: find it anew.
+        let Some(j) = b.tracks.iter().position(|t| t.net == a.net && !t.locked && a.layers & (1 << t.layer) != 0 && kind_of(&a, t).is_some()) else { continue };
+        let t = b.tracks[j].clone();
+        let (e, o) = if a.shape.sdf(t.a) <= 1e-6 { (t.a, t.b) } else { (t.b, t.a) };
+        // The way out: along the length, towards where the track goes.
+        let mut u = axis(&a);
+        if (a.shape.hx - a.shape.hy).abs() < 1e-3 {
+            let v = Pt::new(-u.y, u.x);
+            if ((o - e).x * v.x + (o - e).y * v.y).abs() > ((o - e).x * u.x + (o - e).y * u.y).abs() {
+                u = v;
+            }
+        }
+        // Out of the part, away from its middle: the two pads of a small part then both lead
+        // outwards, the same way round. A part of one pad leads towards where the track goes.
+        let out = a.shape.c - b.parts[a.part].abs_body().center();
+        let lean = out.x * u.x + out.y * u.y;
+        let towards = (o - a.shape.c).x * u.x + (o - a.shape.c).y * u.y;
+        if (lean.abs() > 1e-3 && lean < 0.0) || (lean.abs() <= 1e-3 && towards < 0.0) {
+            u = u * -1.0;
+        }
+        let half = if (axis(&a).x * u.x + axis(&a).y * u.y).abs() > 0.5 { a.shape.hx.max(a.shape.hy) } else { a.shape.hx.min(a.shape.hy) };
+        // The chain the track belongs to, out from the pad: its points, as far as it runs on this
+        // layer without a branch or a via.
+        let mut chain = vec![e, o];
+        let mut pieces = vec![j];
+        while chain.len() < 6 {
+            let last = *chain.last().unwrap();
+            // A via or another pad of the net ends the chain there.
+            if b.vias.iter().any(|v| v.net == t.net && near(v.pos, last)) || pads.iter().any(|p| p.net == t.net && !(p.part == a.part && p.pad == a.pad) && p.shape.sdf(last) <= 1e-6) {
+                break;
+            }
+            let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| !pieces.contains(k) && x.net == t.net && x.layer == t.layer && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
+            if next.len() != 1 || b.tracks[next[0]].locked {
+                break;
+            }
+            let x = &b.tracks[next[0]];
+            chain.push(if near(x.a, last) { x.b } else { x.a });
+            pieces.push(next[0]);
+        }
+        // A piece that something else of the net joins along its length (a branch ending on it,
+        // a via on it) holds that joint: the chain is not laid again past it.
+        let joined_along = |q: usize, ends: (Pt, Pt)| {
+            let x = &b.tracks[q];
+            b.tracks.iter().enumerate().any(|(i, o)| i != q && !pieces.contains(&i) && o.net == x.net && o.layer == x.layer && [o.a, o.b].iter().any(|&p| !near(p, ends.0) && !near(p, ends.1) && dist_pt_seg(p, x.a, x.b) <= (x.width + o.width) / 2.0 * 0.5))
+                || b.vias.iter().any(|v| v.net == x.net && !near(v.pos, ends.0) && !near(v.pos, ends.1) && dist_pt_seg(v.pos, x.a, x.b) <= (x.width + v.dia) / 2.0 * 0.5)
+                || pads.iter().any(|p| p.net == x.net && !(p.part == a.part && p.pad == a.pad) && p.layers & (1 << x.layer) != 0 && p.shape.dist_seg(x.a, x.b) <= x.width / 2.0 && p.shape.sdf(ends.0) > 1e-6 && p.shape.sdf(ends.1) > 1e-6)
+        };
+        let free_upto = (0..pieces.len()).take_while(|&i| !joined_along(pieces[i], (chain[i], chain[i + 1]))).count();
+        chain.truncate(free_upto + 1);
+        let mut laid = false;
+        for stub in [half + 0.4, half + 0.3, half + 0.5, half + 0.15] {
+            let s = a.shape.c + u * stub;
+            // Join the straight piece to a point further along the chain, by a 45 degree turn and
+            // a straight run, whichever way round keeps clear.
+            for k in 1..chain.len() {
+                let to = chain[k];
+                let d = to - s;
+                if d.x * u.x + d.y * u.y < -1e-6 {
+                    continue; // behind the end of the straight piece: it would turn back
+                }
+                let m = d.x.abs().min(d.y.abs());
+                let diag = Pt::new(m * d.x.signum(), m * d.y.signum());
+                let options = [vec![a.shape.c, s, s + diag, to], vec![a.shape.c, s, s + (d - diag), to]];
+                for pts in options {
+                    let pts: Vec<Pt> = pts.into_iter().fold(Vec::new(), |mut v, p| {
+                        if v.last().is_none_or(|q: &Pt| q.dist(p) > 1e-6) {
+                            v.push(p);
+                        }
+                        v
+                    });
+                    // No turn sharper than a right angle.
+                    let sharp = pts.windows(3).any(|w| {
+                        let (p, q) = (w[1] - w[0], w[2] - w[1]);
+                        p.x * q.x + p.y * q.y < -1e-9
+                    });
+                    if sharp {
+                        continue;
+                    }
+                    // Only the other nets' copper counts, so the pieces this replaces need not
+                    // be taken out first.
+                    if pts.windows(2).all(|w| clear(b, &pads, t.net, t.layer, (w[0], w[1]), t.width)) {
+                        let gone: Vec<usize> = pieces[..k].to_vec();
+                        let mut idx = 0;
+                        b.tracks.retain(|_| {
+                            let keep = !gone.contains(&idx);
+                            idx += 1;
+                            keep
+                        });
+                        for w in pts.windows(2) {
+                            b.tracks.push(Track { a: w[0], b: w[1], width: t.width, layer: t.layer, net: t.net, locked: false });
+                        }
+                        laid = true;
+                        break;
+                    }
+                }
+                if laid {
+                    break;
+                }
+            }
+            if laid {
+                break;
+            }
+        }
+        if laid {
+            done += 1;
+        } else {
+            left += 1;
+        }
+    }
+    (done, left)
+}

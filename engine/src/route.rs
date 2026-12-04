@@ -139,6 +139,9 @@ pub struct RouteParams {
     /// After stage two: slide every stretch of track that has something on both sides to the
     /// middle between them.
     pub centre: bool,
+    /// After routing: tracks come into surface pads from their middle along their length, where
+    /// there is room (see `entries`).
+    pub axial: bool,
     /// Vias may be blind or buried: a via joins only the layers between the two it connects, and
     /// the escape of a ball goes only as deep as it must. The maker builds such a board in
     /// several pressings, at a price.
@@ -169,6 +172,7 @@ impl Default for RouteParams {
             opt_dir_penalty: 0.1,
             opt_via_cost: 6.0,
             centre: true,
+            axial: true,
             blind: false,
         }
     }

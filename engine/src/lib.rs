@@ -20,6 +20,7 @@ pub mod code2d;
 pub mod drc;
 pub mod eagle;
 pub mod enclosure;
+pub mod entries;
 pub mod explore;
 pub mod fab;
 pub mod frame;
