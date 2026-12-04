@@ -29,3 +29,14 @@ fn named_nets_are_read_and_written_back_named() {
     let (again, _) = kicad::parse(&text).unwrap();
     assert_eq!(again.nets, b.nets);
 }
+
+/// A board read again from its document after a change in place (a footprint exchanged, silk
+/// taken off) is written back named as well: KiCad 10 refuses numbered nets.
+#[test]
+fn read_again_it_is_written_named_still() {
+    let (_, doc) = kicad::parse(BOARD).unwrap();
+    let (b, again) = kicad::reparse(&doc, std::path::Path::new("no/such/board.kicad_pcb")).unwrap();
+    let text = kicad::to_string(&b, &again, &kicad::SaveOptions::default());
+    assert!(!text.contains("(net 1") && !text.contains("(net 0"), "no numbers: {text}");
+    assert_eq!(text.matches("(net \"GND\")").count(), 4, "{text}");
+}

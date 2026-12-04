@@ -374,6 +374,12 @@ latching relay, another voltage), and say what you chose and why. Special needs 
 shunt, a part that sets a reference or a filter corner, a capacitor on a regulator output. Those want `--policy best`
 or a hand-picked part, whatever the board-wide policy is. `--only R5,C12` looks up single parts.
 
+A capacitor rated below its nets' voltage is left out, where the net's name says the voltage (+3V3, +5V, VBUS); a net
+named otherwise (VCC, VADJ) says none, so check the rating yourself there. When the value fits no package of the
+board at a sound rating (100 µF in 0603 is 2.5 V), take a larger one: `pcbcraft parts BOARD --only C14
+--passive-size 1206 --apply` exchanges the footprint, keeps reference, fields and nets, and on a routed board lays
+its nets again where it stands or at the nearest place with room, saying where it went.
+
 ## Things to know
 
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.

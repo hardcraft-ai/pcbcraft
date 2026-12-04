@@ -112,6 +112,9 @@ pub struct Line {
     pub query: String,
     /// Part number the board already carries.
     pub have: String,
+    /// The highest voltage on the part's nets, as their names say it (+3V3, +5V, VBUS): a
+    /// capacitor rated below it is no candidate.
+    pub need_volts: Option<f64>,
     /// Best first. Empty when nothing fits.
     pub found: Vec<Candidate>,
     /// The first candidate is surely this part and can be bought: the value and package were
@@ -127,6 +130,7 @@ impl Line {
             ("value", self.value.as_str().into()),
             ("package", self.package.as_str().into()),
             ("query", self.query.as_str().into()),
+            ("need_volts", self.need_volts.map(Json::from).unwrap_or(Json::Null)),
             ("mpn", self.mpn.as_str().into()),
             ("have", self.have.as_str().into()),
             ("note", self.note.as_str().into()),
@@ -383,6 +387,46 @@ pub fn search(keyword: &str, p: &PartsParams) -> Result<(Json, bool), String> {
     Ok((j, true))
 }
 
+/// The voltage a net's name says it carries: +3V3 and 3.3V are 3.3, +5V and VBUS or VUSB are 5,
+/// +1V8 1.8, +12V 12. None when the name says none (GND, VCC, VADJ, signals).
+pub fn net_volts(name: &str) -> Option<f64> {
+    let n = name.rsplit('/').next().unwrap_or(name).to_uppercase();
+    if n.contains("VBUS") || n.contains("VUSB") {
+        return Some(5.0);
+    }
+    let c: Vec<char> = n.chars().collect();
+    for i in 0..c.len() {
+        if c[i] != 'V' || i == 0 || !c[i - 1].is_ascii_digit() {
+            continue;
+        }
+        // The digits before the V, with a point among them or not, and those after it as decimals.
+        let mut s = i;
+        while s > 0 && (c[s - 1].is_ascii_digit() || c[s - 1] == '.') {
+            s -= 1;
+        }
+        let whole: String = c[s..i].iter().collect();
+        let mut e = i + 1;
+        while e < c.len() && c[e].is_ascii_digit() {
+            e += 1;
+        }
+        let frac: String = c[i + 1..e].iter().collect();
+        let text = if frac.is_empty() || whole.contains('.') { whole } else { format!("{whole}.{frac}") };
+        if let Ok(v) = text.parse::<f64>() {
+            if v > 0.0 && v <= 1000.0 {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Chip sizes from small to large.
+const SIZES: [&str; 9] = ["0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"];
+
+fn size_rank(size: &str) -> Option<usize> {
+    SIZES.iter().position(|s| *s == size)
+}
+
 /// Is the part one whose size was chosen for a reason? A current-sense resistor, a part in a
 /// large package or a bulk capacitor is left in the package it has.
 fn keep_size(kind: Kind, value: Option<f64>, package: &str) -> Option<&'static str> {
@@ -442,7 +486,10 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
         let value = if kind == Kind::Other { None } else { parse_value(&part.value, kind) };
         let mut note = String::new();
         if let (Some(size), false) = (&p.passive_size, package.is_empty() || kind == Kind::Other) {
-            match keep_size(kind, value, &package) {
+            // A larger package, or a part named by the person, is a choice made on purpose.
+            let larger = matches!((size_rank(size), size_rank(&package)), (Some(a), Some(b)) if a > b);
+            let kept = if larger || p.only.contains(&part.refdes) { None } else { keep_size(kind, value, &package) };
+            match kept {
                 Some(why) => note = why.to_string(),
                 None if *size != package => {
                     note = format!("package {package} -> {size}");
@@ -456,15 +503,21 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
             (k, Some(v)) => format!("{} {}", format_value(v, k), package).trim().to_string(),
         };
         let have = crate::fab::part_number(part).unwrap_or("").to_string();
+        let need_volts = part.pads.iter().filter_map(|pd| net_volts(board.net_name(pd.net))).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
         // A manufacturer's part number says exactly which part is meant. It is used as it is,
         // unless the part is being moved to another package, where it no longer applies.
         let resized = note.starts_with("package ");
         let mpn = if resized { String::new() } else { manufacturer_number(part).unwrap_or("").to_string() };
         match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have && l.mpn == mpn) {
-            Some(l) => l.refs.push(part.refdes.clone()),
+            Some(l) => {
+                l.refs.push(part.refdes.clone());
+                if let Some(v) = need_volts {
+                    l.need_volts = Some(l.need_volts.map_or(v, |m| m.max(v)));
+                }
+            }
             None => {
                 let dk_pn = if resized { String::new() } else { digikey::number(part).unwrap_or("").to_string() };
-                out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, mpn, dk_pn, query, have, found: Vec::new(), sure: false, note })
+                out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, mpn, dk_pn, query, have, need_volts, found: Vec::new(), sure: false, note })
             }
         }
     }
@@ -499,6 +552,10 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
             line.sure = c.stock >= 1.0;
             if !line.sure {
                 line.note = format!("{} is out of stock at the maker", line.mpn);
+            }
+            if let Some(why) = too_low(line, c) {
+                line.sure = false;
+                line.note = format!("{}: {why}; choose another", line.mpn);
             }
             line.found = found;
             return Ok(asked);
@@ -549,6 +606,10 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
         let package_ok = line.package.is_empty() || c.package.contains(&line.package);
         value_ok && package_ok
     });
+    // A capacitor rated below its net's voltage is no candidate.
+    let before = found.len();
+    found.retain(|c| too_low(line, c).is_none());
+    let low = before - found.len();
     if line.kind == Kind::Other {
         // A named part: the maker's own order of relevance, exact part number first.
         // A named part: only what carries that name, the best stocked first.
@@ -578,6 +639,15 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
             line.note = "hardly any in stock: consider another value or package".into();
         }
     }
+    if line.kind == Kind::Capacitor {
+        // Those that say their voltage before those that do not.
+        found.sort_by_key(|c| c.volts.is_none());
+    }
+    if low > 0 {
+        let v = line.need_volts.unwrap_or(0.0);
+        let said = format!("{low} rated below the {v} V of its net left out");
+        line.note = if line.note.is_empty() { said } else { format!("{}; {said}", line.note) };
+    }
     if found.is_empty() && line.note.is_empty() {
         line.note = "nothing found that fits".into();
     }
@@ -587,6 +657,12 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     }
     line.found = found;
     Ok(asked || asked_before)
+}
+
+/// Why a capacitor will not do on its net: rated below the voltage the net's name says.
+fn too_low(line: &Line, c: &Candidate) -> Option<String> {
+    let (Some(need), Some(rated)) = (line.need_volts, c.volts) else { return None };
+    (line.kind == Kind::Capacitor && rated + 1e-9 < need).then(|| format!("rated {rated} V, its net carries {need} V"))
 }
 
 /// DigiKey as the second source: asked through its official product interface, with the user's
@@ -903,6 +979,17 @@ pub fn apply(board: &Board, doc: &mut crate::kicad::Doc, lines: &[Line], project
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voltages_of_nets() {
+        let v = |n: &str| net_volts(n);
+        assert_eq!((v("/+3V3"), v("+3V3IO"), v("/VUSB"), v("VBUS"), v("+5V"), v("+1V8"), v("+12V"), v("3.3V")), (Some(3.3), Some(3.3), Some(5.0), Some(5.0), Some(5.0), Some(1.8), Some(12.0), Some(3.3)));
+        assert_eq!((v("GND"), v("/VADJ"), v("VCC"), v("Net-(L1-Pad1)"), v("/SDA")), (None, None, None, None, None));
+        let line = Line { refs: vec![], value: "100u".into(), package: "0603".into(), kind: Kind::Capacitor, mpn: String::new(), dk_pn: String::new(), query: String::new(), have: String::new(), need_volts: Some(3.3), found: vec![], sure: false, note: String::new() };
+        let cap = |volts: Option<f64>| Candidate { supplier: "JLCPCB".into(), code: "C1".into(), mpn: String::new(), brand: String::new(), package: "0603".into(), description: String::new(), stock: 1e4, basic: false, price: 0.1, datasheet: String::new(), tolerance: None, tempco_ppm: None, dielectric: String::new(), volts, value: Some(1e-4) };
+        assert!(too_low(&line, &cap(Some(2.5))).is_some(), "2.5 V on a 3.3 V net");
+        assert!(too_low(&line, &cap(Some(6.3))).is_none() && too_low(&line, &cap(None)).is_none());
+    }
 
     #[test]
     fn values() {

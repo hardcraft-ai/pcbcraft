@@ -67,7 +67,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            is looked up at DigiKey (DIGIKEY_CLIENT_ID and
                                            DIGIKEY_CLIENT_SECRET in the environment). --apply writes the
                                            part numbers, the supplier, and footprints of a new passive
-                                           size, into the board
+                                           size, into the board. A capacitor rated below the voltage its
+                                           nets' names say (+3V3, +5V, VBUS) is no candidate. Large and
+                                           low-value parts keep their package when going smaller; a larger
+                                           size, or a part named with --only, is changed as asked. On a
+                                           routed board a few new footprints get their nets laid again where
+                                           they stand, or at the nearest place with room, the rest stays
   pcbcraft like   BOARD OLD_BOARD [-o OUT]
                                            take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
@@ -2278,7 +2283,7 @@ fn silk_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, mut doc) = kicad::load(&path)?;
     if a.has("off") {
         let n = pcbcraft::silk::strip(&mut doc);
-        let (b2, doc2) = kicad::parse(&doc.root.write())?;
+        let (b2, doc2) = kicad::reparse(&doc, &path)?;
         let out = a.out(&path)?;
         save_over(&b2, &doc2, &path, &out, &kicad::SaveOptions::default())?;
         println!("silk       {n} lines, shapes and texts taken off the silkscreen or hidden");
@@ -5499,13 +5504,64 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("apply") {
         let project = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let done = parts::apply(&b, &mut doc, &lines, &project);
-        if !done.resized.is_empty() {
+        let routed = !b.tracks.is_empty() || !b.vias.is_empty();
+        if !done.resized.is_empty() && routed && done.resized.len() <= 8 {
+            // A few new footprints on a routed board: each part's nets are laid again where it
+            // stands, as a move to the same place would, and the rest of the copper stays. Where
+            // the larger part meets copper of other nets there, the nearest places with room are
+            // tried in turn, and the first that brings no new fault is kept.
+            let (mut nb, ndoc) = kicad::reparse(&doc, &path)?;
+            let mut rp = route_params(&nb, &a)?;
+            pcbcraft::habits::apply_route(&mut rp, &mut nb, &habit_options(&a, "route"))?;
+            let faults = |x: &pcbcraft::board::Board| {
+                let r = drc::check(x);
+                (r.violations.iter().filter(|v| v.kind != "dangling").count(), r.missing_links())
+            };
+            let (was_faults, was_open) = faults(&b);
+            for r in &done.resized {
+                let Some(i) = nb.parts.iter().position(|q| &q.refdes == r) else { continue };
+                let (at, rot) = (nb.parts[i].pos, nb.parts[i].rot);
+                let mut spots = vec![(at, rot)];
+                let half = nb.parts[i].body.w().min(nb.parts[i].body.h()) / 2.0;
+                let room = pcbcraft::room::find(&nb, &nb.parts[i], Some(i), &pcbcraft::room::Params { near: nb.parts[i].abs_body().center(), count: 6, within: 8.0, step: 0.25, rots: vec![rot, (rot + 180.0) % 360.0, (rot + 90.0) % 360.0, (rot + 270.0) % 360.0], apart: half.max(0.25), pad: None, clear: Vec::new() });
+                spots.extend(room.spots.iter().map(|s| (s.pos, s.rot)));
+                let mut kept = None;
+                for (k, &(to, turn)) in spots.iter().enumerate() {
+                    let mut tryb = nb.clone();
+                    let rep = pcbcraft::rework::move_part(&mut tryb, i, to, turn, &rp, &mut |_, _| true)?;
+                    let tidy = drc::drop_dangling(&mut tryb, &rep.nets);
+                    let (f, o) = faults(&tryb);
+                    let good = f <= was_faults && o <= was_open;
+                    if good || k + 1 == spots.len() {
+                        kept = Some((tryb, rep, tidy, to, turn, good));
+                        break;
+                    }
+                }
+                let Some((tryb, rep, tidy, to, turn, good)) = kept else { continue };
+                nb = tryb;
+                let moved = to.dist(at) > 1e-6 || (turn - rot).abs() > 1e-6;
+                println!(
+                    "  resized    {r}{}: {} net(s) laid again, {} tracks taken up, {} laid{}{}",
+                    if moved { format!(" moved {:.2} mm to ({:.2}, {:.2}) rot {turn}, for room", to.dist(at), to.x, to.y) } else { String::new() },
+                    rep.nets.len(),
+                    rep.tracks_removed,
+                    rep.tracks_added,
+                    if tidy > 0 { format!(", {tidy} stub(s) tidied") } else { String::new() },
+                    if good { String::new() } else { "; no place near brought it in without a new fault: check names it".to_string() }
+                );
+                for (n, k) in &rep.open {
+                    println!("  failed     {} ({} link(s))", nb.net_name(*n), k);
+                }
+            }
+            b = nb;
+            doc = ndoc;
+        } else if !done.resized.is_empty() {
             // New footprints: the old tracks no longer meet the pads.
             b.drop_copper();
         }
         let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
-        println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size: place and route again", done.resized.len()) });
+        println!("applied    part number written to {} parts{}", done.numbered, if done.resized.is_empty() { String::new() } else { format!(", {} footprints changed size{}", done.resized.len(), if routed && done.resized.len() <= 8 { "" } else { ": place and route again" }) });
         for n in &done.notes {
             println!("  note       {n}");
         }

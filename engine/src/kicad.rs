@@ -219,6 +219,16 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
     Ok((board, doc))
 }
 
+/// The board read again from a document changed in place: as `load` reads the file at `path`
+/// (its project's rules and classes too, from the files beside it), and written back the way the
+/// file came (nets by name, as KiCad 10 writes them, or numbered).
+pub fn reparse(doc: &Doc, path: &Path) -> Result<(Board, Doc), String> {
+    let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+    let (b, mut d) = from_texts(&doc.root.write(), read("kicad_pro").as_deref(), read("kicad_dru").as_deref())?;
+    d.named_nets = doc.named_nets;
+    Ok((b, d))
+}
+
 pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     let mut root = Sx::parse(src)?;
     let named_nets = number_nets(&mut root);
