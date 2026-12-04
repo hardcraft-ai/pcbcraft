@@ -225,8 +225,9 @@ class BoardPanel {
   };
 })();
 </script>`;
-    // Here the board alone: no panel of stages on the left, the bigger work is asked of the AI.
-    const tab = '<style>aside.left{display:none!important}body{grid-template-columns:1fr 348px!important}</style>';
+    // Here the board alone, without the app's side panels: the bigger work is asked of the AI, the
+    // history is git's.
+    const tab = '<style>aside.left,aside.right{display:none!important}body{grid-template-columns:1fr!important}</style>';
     const head = `${tab}<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
     return fs.readFileSync(path.join(dir, 'index.html'), 'utf8').replace('<head>', `<head>${head}`);
   }
