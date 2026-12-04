@@ -899,19 +899,49 @@ fn note_rules(board: &Path) {
 
 fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
-    let (b, _) = kicad::load(&a.board()?)?;
+    let (b, doc) = kicad::load(&a.board()?)?;
     if !a.has("json") {
         note_rules(&a.board()?);
     }
     let rep = drc::check(&b);
+    let skews = match_skews(&b, &doc, &a)?;
     if a.has("json") {
-        println!("{}", rep.to_json(&b).pretty());
+        let mut j = rep.to_json(&b);
+        j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
+        println!("{}", j.pretty());
     } else {
         print_check(&b, &rep);
+        for (nets, within, lens) in &skews {
+            let parts: Vec<String> = nets.iter().zip(lens).map(|(n, l)| format!("{n} {l:.2}")).collect();
+            let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
+            println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
+        }
         print_marks(&b, &a.board()?);
         print_maker(&b, &a)?;
     }
-    Ok(rep.clean())
+    Ok(rep.clean() && skews.is_empty())
+}
+
+/// The length matches of the board's classes that are out of range: their nets, the range, and the
+/// lengths, through the vias too by the build-up, as `tune` and `line` measure them.
+fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<(Vec<String>, f64, Vec<f64>)>, String> {
+    let dru = a.board()?.with_extension("kicad_dru");
+    let matches = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches(&t)).unwrap_or_default();
+    let stack = stack_for(b, doc, a).ok().map(|s| s.0);
+    let mut out = Vec::new();
+    for m in &matches {
+        let ids: Vec<usize> = m.nets.iter().filter_map(|n| b.net_id(n)).collect();
+        // Not routed yet: nothing to hold to a length.
+        if ids.len() < 2 || ids.iter().any(|&n| !b.tracks.iter().any(|t| t.net == n)) {
+            continue;
+        }
+        let lens: Vec<f64> = ids.iter().map(|&n| pcbcraft::tune::length(b, n, stack.as_ref())).collect();
+        let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
+        if spread > m.within + 1e-6 {
+            out.push((ids.iter().map(|&n| b.net_name(n).to_string()).collect(), m.within, lens));
+        }
+    }
+    Ok(out)
 }
 
 fn write_svg(b: &Board, path: &Path) -> Result<(), String> {
