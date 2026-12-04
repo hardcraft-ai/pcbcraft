@@ -350,6 +350,11 @@ pub struct Board {
     pub part_out_of: Vec<(String, String)>,
     /// Edges wished by component classes: the class and top, bottom, left or right.
     pub part_edge: Vec<(String, String)>,
+    /// Classes whose tracks are kept to some layers, as KiCad's rules keep them: the class and
+    /// the layer names.
+    pub class_layers: Vec<(String, Vec<String>)>,
+    /// Classes that take no vias.
+    pub class_no_vias: Vec<String>,
     /// Named rule areas of the board, with their outlines.
     pub areas: Vec<(String, Vec<Pt>)>,
     /// Per side, front and back: the vias are open in the solder mask there, not covered by it.
@@ -479,6 +484,22 @@ impl Board {
     }
 
     /// Width, clearance and via size of a net, from its class.
+    /// The copper layers a net's tracks may use, by the rules of its class: all where it has none.
+    pub fn layers_of(&self, net: usize) -> u32 {
+        let class = self.class_of(net).name;
+        let names: Vec<&String> = self.class_layers.iter().filter(|(c, _)| *c == class).flat_map(|(_, l)| l).collect();
+        if names.is_empty() {
+            return self.all_layers();
+        }
+        (0..self.layers.len()).filter(|&i| names.iter().any(|n| **n == self.layers[i])).fold(0, |m, i| m | 1 << i)
+    }
+
+    /// Whether a net's class forbids vias.
+    pub fn no_vias(&self, net: usize) -> bool {
+        let class = self.class_of(net).name;
+        self.class_no_vias.contains(&class)
+    }
+
     pub fn class_of(&self, net: usize) -> NetClass {
         match self.net_class.get(net) {
             Some(&k) if k > 0 && k <= self.classes.len() => self.classes[k - 1].clone(),

@@ -11,8 +11,9 @@ use crate::board::{Board, Track, Via};
 use crate::drc::{self, Report};
 use crate::geom::*;
 
-/// What is to be done, in the board's own numbers: tracks and vias by their place in the file,
-/// as `list` names them (t12, v3).
+/// What is to be done, in the board's own numbers: tracks and vias by their place in the file.
+/// `list` names them by what they are (t.3fa2c1, v.9b01e2), names that hold from one write of
+/// the board to the next; `resolve` turns those into the numbers.
 #[derive(Clone, Debug, Default)]
 pub struct Edit {
     pub drop_tracks: Vec<usize>,
@@ -25,17 +26,59 @@ pub struct Edit {
     pub move_vias: Vec<(usize, Pt)>,
 }
 
-/// The tracks and vias within `r` of `at`, a line each: "t12 F.Cu 0.20 /SDA (1.20, 3.40) → (2.00, 3.40)".
+/// A name for a track that stays its own while the track stays as it is: from its layer, net,
+/// width and ends, whatever its place in the file.
+pub fn track_id(b: &Board, t: &Track) -> String {
+    let q = |v: f64| (v * 1e4).round() as i64;
+    let (a, e) = if (q(t.a.x), q(t.a.y)) <= (q(t.b.x), q(t.b.y)) { (t.a, t.b) } else { (t.b, t.a) };
+    format!("t.{}", short_hash(&format!("{}|{}|{}|{}|{}|{}|{}", t.layer, b.net_name(t.net), q(t.width), q(a.x), q(a.y), q(e.x), q(e.y))))
+}
+
+/// The same for a via: from its net and place.
+pub fn via_id(b: &Board, v: &Via) -> String {
+    let q = |v: f64| (v * 1e4).round() as i64;
+    format!("v.{}", short_hash(&format!("{}|{}|{}", b.net_name(v.net), q(v.pos.x), q(v.pos.y))))
+}
+
+fn short_hash(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for c in s.bytes() {
+        h = (h ^ c as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{:06x}", h & 0xff_ffff)
+}
+
+/// The tracks or vias a name stands for: t.3fa2c1 by what it is, t12 by its place in the file.
+/// A track and its exact twin share a name, and both are meant.
+pub fn resolve(b: &Board, id: &str) -> Result<(char, Vec<usize>), String> {
+    let bad = || format!("'{id}' is not a track or via: t.3fa2c1 or v.9b01e2 as copper --at lists them (or t12, v3 by number)");
+    let kind = id.chars().next().filter(|k| *k == 't' || *k == 'v').ok_or_else(bad)?;
+    if id[1..].starts_with('.') {
+        let found: Vec<usize> = if kind == 't' {
+            b.tracks.iter().enumerate().filter(|(_, t)| track_id(b, t) == id).map(|(i, _)| i).collect()
+        } else {
+            b.vias.iter().enumerate().filter(|(_, v)| via_id(b, v) == id).map(|(i, _)| i).collect()
+        };
+        if found.is_empty() {
+            return Err(format!("there is no {} {id} on the board now: list the copper again with --at", if kind == 't' { "track" } else { "via" }));
+        }
+        return Ok((kind, found));
+    }
+    let n: usize = id[1..].parse().map_err(|_| bad())?;
+    Ok((kind, vec![n]))
+}
+
+/// The tracks and vias within `r` of `at`, a line each: "t.3fa2c1 F.Cu 0.20 /SDA (1.20, 3.40) → (2.00, 3.40)".
 pub fn list(b: &Board, at: Pt, r: f64) -> Vec<String> {
     let mut out = Vec::new();
-    for (i, t) in b.tracks.iter().enumerate() {
+    for t in &b.tracks {
         if dist_pt_seg(at, t.a, t.b) <= r {
-            out.push(format!("t{i:<5} {:<6} {:.2} {:<16} ({:.3}, {:.3}) → ({:.3}, {:.3})", b.layers.get(t.layer).map(|s| s.as_str()).unwrap_or("?"), t.width, b.net_name(t.net), t.a.x, t.a.y, t.b.x, t.b.y));
+            out.push(format!("{:<8} {:<6} {:.2} {:<16} ({:.3}, {:.3}) → ({:.3}, {:.3})", track_id(b, t), b.layers.get(t.layer).map(|s| s.as_str()).unwrap_or("?"), t.width, b.net_name(t.net), t.a.x, t.a.y, t.b.x, t.b.y));
         }
     }
-    for (i, v) in b.vias.iter().enumerate() {
+    for v in &b.vias {
         if v.pos.dist(at) <= r {
-            out.push(format!("v{i:<5} via    {:.2}/{:.2} {:<10} ({:.3}, {:.3})", v.dia, v.drill, b.net_name(v.net), v.pos.x, v.pos.y));
+            out.push(format!("{:<8} via    {:.2}/{:.2} {:<10} ({:.3}, {:.3})", via_id(b, v), v.dia, v.drill, b.net_name(v.net), v.pos.x, v.pos.y));
         }
     }
     for p in b.abs_pads() {
@@ -47,15 +90,12 @@ pub fn list(b: &Board, at: Pt, r: f64) -> Vec<String> {
     out
 }
 
-/// "t12,t13,v4" as track and via numbers.
-pub fn parse_ids(s: &str, e: &mut Edit) -> Result<(), String> {
+/// "t.3fa2c1,v.9b01e2" (or "t12,v4") as track and via numbers.
+pub fn parse_ids(b: &Board, s: &str, e: &mut Edit) -> Result<(), String> {
     for id in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
-        let (kind, n) = id.split_at(1);
-        let n: usize = n.parse().map_err(|_| format!("'{id}' is not a track or via: t12, v3"))?;
-        match kind {
-            "t" => e.drop_tracks.push(n),
-            "v" => e.drop_vias.push(n),
-            _ => return Err(format!("'{id}' is not a track or via: t12, v3")),
+        match resolve(b, id)? {
+            ('t', n) => e.drop_tracks.extend(n),
+            (_, n) => e.drop_vias.extend(n),
         }
     }
     Ok(())

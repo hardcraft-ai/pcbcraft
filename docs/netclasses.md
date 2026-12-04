@@ -90,6 +90,8 @@ The classes go into a file:
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
 | `pairs`, `within` | Pairs of nets whose routed lengths may differ by `within` mm at most. |
 | `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. |
+| `layers` | Copper layers its tracks are kept to: `["F.Cu"]` for a radio line on the front. A rule, written into the `.kicad_dru` as KiCad's `disallow track`: the router looks for a route only there and leaves a link open rather than leave them, and `check` counts a track elsewhere as KiCad does. |
+| `vias` | `0`: no vias on its nets, the same way (`disallow via`). |
 | `apart` | Classes this one should keep away from, and by how many mm: `{"from": ["Fast"], "by": 1.0}`. A wish, kept where there is room. |
 | `why` | The reasoning, for whoever reviews the file. Not written into the project. |
 

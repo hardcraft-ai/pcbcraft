@@ -182,6 +182,9 @@ fn find(uf: &mut [usize], mut i: usize) -> usize {
 /// How far a via keeps from a surface pad of its own net, copper to copper, mm: the paste printed
 /// on the pad must not run into the hole. A via covered by solder mask needs a web of mask between
 /// it and the pad's opening; one left open in the mask needs more, since solder wicks into it.
+/// Courtyards may touch, and overlap by no more than this, mm: KiCad's own check counts any overlap
+/// of its nanometre grid.
+pub const COURTYARD_TOL: f64 = 0.00005;
 pub const VIA_PAD_GAP: f64 = 0.15;
 pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
 
@@ -450,6 +453,35 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
+    // Copper a class's rules disallow: tracks off its layers, vias where it takes none. KiCad's
+    // check calls both items not allowed, as it does copper in a keep-out area.
+    for t in &board.tracks {
+        if t.net != NO_NET && board.layers_of(t.net) & (1 << t.layer) == 0 {
+            let class = board.class_of(t.net).name;
+            let on = board.class_layers.iter().filter(|(c, _)| *c == class).flat_map(|(_, l)| l.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+            rep.violations.push(Violation {
+                kind: "keepout",
+                nets: (t.net, NO_NET),
+                at: (t.a + t.b) * 0.5,
+                actual: 0.0,
+                required: 0.0,
+                what: format!("track of {} on {}: its class {class} keeps to {on}", board.net_name(t.net), board.layers[t.layer]),
+            });
+        }
+    }
+    for v in &board.vias {
+        if v.net != NO_NET && board.no_vias(v.net) {
+            rep.violations.push(Violation {
+                kind: "keepout",
+                nets: (v.net, NO_NET),
+                at: v.pos,
+                actual: 0.0,
+                required: 0.0,
+                what: format!("via of {}: its class {} takes no vias", board.net_name(v.net), board.class_of(v.net).name),
+            });
+        }
+    }
+
     // Parts in areas where no part may stand: the board's own, and those other parts carry (the
     // free area under an antenna). A part's own area is no bar to itself.
     let nl = board.layers.len();
@@ -544,7 +576,7 @@ pub fn check(board: &Board) -> Report {
                 continue;
             }
             let (a, b) = (p.abs_body(), q.abs_body());
-            let ov = a.grow(-0.005).overlap(&b.grow(-0.005));
+            let ov = a.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL));
             if ov > 0.0 {
                 rep.violations.push(Violation {
                     kind: "courtyard",

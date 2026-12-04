@@ -172,6 +172,8 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
         board.part_apart = crate::classes::read_part_aparts(txt);
         board.part_out_of = crate::classes::read_part_out_ofs(txt);
         board.part_edge = crate::classes::read_part_edges(txt);
+        board.class_layers = crate::classes::read_class_layers(txt);
+        board.class_no_vias = crate::classes::read_no_vias(txt);
     }
     Ok((board, doc))
 }
