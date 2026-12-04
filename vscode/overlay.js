@@ -38,6 +38,9 @@
   const list = () => {
     if (!feed) return;
     const rows = [...marks.values()].slice(-5).reverse();
+    // Above the page's status line, however tall it has grown.
+    const bar = document.getElementById('status');
+    feed.style.bottom = (bar && bar.offsetHeight ? 10 + bar.offsetHeight + 6 : 56) + 'px';
     feed.innerHTML = rows.map((m) => `<div style="opacity:${m.end ? 0.6 : 1}">${m.end ? (m.ok ? '✓' : '✗') : '◌'} AI · ${m.j.text.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))}${m.end ? ` <span style="opacity:.6">${((m.end - m.start) / 1000).toFixed(1)} s</span>` : ''}</div>`).join('');
   };
   window.addEventListener('DOMContentLoaded', () => {
@@ -48,8 +51,10 @@
     cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5';
     main.appendChild(cv);
     feed = document.createElement('div');
-    feed.style.cssText = 'position:absolute;left:10px;bottom:34px;z-index:6;pointer-events:none;font:12px ui-monospace,monospace;color:#7dd3fc;text-shadow:0 1px 2px #000';
+    feed.style.cssText = 'position:absolute;left:10px;bottom:56px;z-index:6;pointer-events:none;font:12px ui-monospace,monospace;color:#7dd3fc;text-shadow:0 1px 2px #000';
     main.appendChild(feed);
+    const bar = document.getElementById('status');
+    if (bar && window.ResizeObserver) new ResizeObserver(list).observe(bar);
     side = document.createElement('div');
     side.style.cssText = 'position:absolute;right:10px;top:52px;z-index:6;max-height:60%;overflow:auto;display:none;background:rgba(11,16,32,.85);border:1px solid #33415c;border-radius:6px;padding:6px 8px;font:12px ui-sans-serif,system-ui,sans-serif;color:#e5e7eb;max-width:280px';
     main.appendChild(side);
