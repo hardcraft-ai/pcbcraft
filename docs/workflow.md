@@ -245,6 +245,15 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
   placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
   (nothing but a change to the board will help).
 
+### The schematic changed after routing
+
+`pcbcraft update board.kicad_pcb` reads the schematic beside the board (or `--schematic`) and lists what differs, in
+the board's terms: a value, a footprint, a pad onto another net, a net renamed, a part new or gone. With `--apply` it
+writes them as KiCad's "Update PCB from Schematic" would: a footprint is exchanged where the part stands, a renamed
+net keeps its copper, a new part waits beside the board, a part gone is taken off. Only the copper that ended in a
+changed pad is taken up, with the stubs and vias it leaves; those nets stay open, and the command says which:
+`pcbcraft route board.kicad_pcb --link NET …` joins them and touches nothing else. Then `fill` and `check`.
+
 ### Moving a part after routing
 
 A routed board does not have to be routed again because one part should sit elsewhere:

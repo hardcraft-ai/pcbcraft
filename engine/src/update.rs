@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A changed schematic taken into a board that is placed and routed already, as KiCad's "Update
+//! PCB from Schematic" does, but as a command: what differs is listed in the board's terms (a
+//! value, a footprint, a pad's net, a net renamed, a part new or gone), then written, and only the
+//! copper that ended in a changed pad is taken up. Those nets are left open for `route --link`.
+
+use crate::board::{Board, NO_NET};
+use crate::drc;
+use crate::import;
+use crate::kicad::{self, Doc};
+use crate::rng::Rng;
+use crate::sexpr::Sx;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// One difference between the schematic and the board.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Value { part: String, from: String, to: String },
+    Footprint { part: String, from: String, to: String },
+    /// A pad onto another net; an empty name is no net.
+    PadNet { part: String, pad: String, from: String, to: String },
+    /// Every pad of a net goes to one new name that the board does not have: the net is renamed
+    /// and its copper stays.
+    Rename { from: String, to: String },
+    Added { part: String, footprint: String },
+    Removed { part: String },
+}
+
+impl Change {
+    pub fn line(&self) -> String {
+        let none = |n: &str| if n.is_empty() { "no net".to_string() } else { n.to_string() };
+        match self {
+            Change::Value { part, from, to } => format!("value      {part}: {from} → {to}"),
+            Change::Footprint { part, from, to } => format!("footprint  {part}: {from} → {to}"),
+            Change::PadNet { part, pad, from, to } => format!("pad net    {part}.{pad}: {} → {}", none(from), none(to)),
+            Change::Rename { from, to } => format!("net name   {from} → {to} (its copper stays)"),
+            Change::Added { part, footprint } => format!("new part   {part} ({footprint}): beside the board, to be placed"),
+            Change::Removed { part } => format!("gone       {part}: no symbol has it any more"),
+        }
+    }
+}
+
+/// What the schematic says of one part.
+struct Symbol {
+    value: String,
+    footprint: String,
+    comp: Sx,
+}
+
+/// What was found, and what could not be done.
+#[derive(Default, Debug)]
+pub struct Plan {
+    pub changes: Vec<Change>,
+    /// Said, not done: a footprint not in the libraries, a part on the back to exchange, a part
+    /// without a symbol that has no nets (kept, as a hole or a logo is).
+    pub notes: Vec<String>,
+}
+
+/// What writing the plan did to the copper.
+#[derive(Default, Debug)]
+pub struct Done {
+    pub tracks: usize,
+    pub vias: usize,
+    /// The nets left with links open, by name, for `route --link`.
+    pub open: Vec<String>,
+}
+
+fn symbols(netlist: &Sx) -> (HashMap<String, Symbol>, HashMap<(String, String), String>) {
+    let mut syms = HashMap::new();
+    for comp in netlist.child("components").map(|c| c.children("comp").collect::<Vec<_>>()).unwrap_or_default() {
+        let r = comp.child("ref").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        if r.is_empty() || r.starts_with('#') {
+            continue;
+        }
+        let value = comp.child("value").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        let footprint = comp.child("footprint").and_then(|x| x.text(1)).unwrap_or("").to_string();
+        syms.insert(r, Symbol { value, footprint, comp: comp.clone() });
+    }
+    let mut pins = HashMap::new();
+    if let Some(nets) = netlist.child("nets") {
+        for n in nets.children("net") {
+            let name = n.child("name").and_then(|x| x.text(1)).unwrap_or("").to_string();
+            for node in n.children("node") {
+                if let (Some(r), Some(p)) = (node.child("ref").and_then(|x| x.text(1)), node.child("pin").and_then(|x| x.text(1))) {
+                    pins.insert((r.to_string(), p.to_string()), name.clone());
+                }
+            }
+        }
+    }
+    (syms, pins)
+}
+
+/// What differs between the schematic's netlist and the board.
+pub fn plan(board: &Board, netlist: &Sx) -> Plan {
+    let (syms, pins) = symbols(netlist);
+    let mut p = Plan::default();
+    let mut pad_changes: Vec<Change> = Vec::new();
+    for part in &board.parts {
+        let r = &part.refdes;
+        let Some(s) = syms.get(r) else {
+            if part.has_attr("board_only") || part.refdes.is_empty() {
+                continue;
+            }
+            if part.pads.iter().any(|pd| pd.net != NO_NET) {
+                p.changes.push(Change::Removed { part: r.clone() });
+            } else {
+                p.notes.push(format!("{r} has no symbol and no nets: kept (mark it board only in KiCad to say so)"));
+            }
+            continue;
+        };
+        if s.value != part.value {
+            p.changes.push(Change::Value { part: r.clone(), from: part.value.clone(), to: s.value.clone() });
+        }
+        if !s.footprint.is_empty() && s.footprint != part.footprint {
+            p.changes.push(Change::Footprint { part: r.clone(), from: part.footprint.clone(), to: s.footprint.clone() });
+            // Its pads are the new footprint's, netted from the schematic as it is put in.
+            continue;
+        }
+        for pd in &part.pads {
+            if pd.name.is_empty() {
+                continue;
+            }
+            let want = pins.get(&(r.clone(), pd.name.clone())).cloned().unwrap_or_default();
+            let have = board.net_name(pd.net).to_string();
+            if want != have {
+                pad_changes.push(Change::PadNet { part: r.clone(), pad: pd.name.clone(), from: have, to: want });
+            }
+        }
+    }
+    // A net whose every pad goes to one new name the board does not have is renamed.
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    for net in board.nets.iter().skip(1) {
+        let mine: Vec<&Change> = pad_changes.iter().filter(|c| matches!(c, Change::PadNet { from, .. } if from == net)).collect();
+        let all = board.parts.iter().flat_map(|q| q.pads.iter()).filter(|pd| board.net_name(pd.net) == net && !pd.name.is_empty()).count();
+        if mine.is_empty() || mine.len() != all {
+            continue;
+        }
+        let Change::PadNet { to, .. } = mine[0] else { continue };
+        let one = mine.iter().all(|c| matches!(c, Change::PadNet { to: t, .. } if t == to));
+        if one && !to.is_empty() && board.net_id(to).is_none() && !renamed.iter().any(|x| &x.1 == to) {
+            renamed.push((net.clone(), to.clone()));
+        }
+    }
+    pad_changes.retain(|c| !matches!(c, Change::PadNet { from, .. } if renamed.iter().any(|x| &x.0 == from)));
+    p.changes.extend(renamed.into_iter().map(|(from, to)| Change::Rename { from, to }));
+    p.changes.extend(pad_changes);
+    let mut new: Vec<&String> = syms.keys().filter(|r| !board.parts.iter().any(|q| &q.refdes == *r)).collect();
+    new.sort();
+    for r in new {
+        let s = &syms[r];
+        if s.footprint.is_empty() {
+            p.notes.push(format!("{r}: the symbol has no footprint, left out"));
+        } else {
+            p.changes.push(Change::Added { part: r.clone(), footprint: s.footprint.clone() });
+        }
+    }
+    p
+}
+
+/// The number of a net in the document's table, added at the end when the table has none by
+/// that name.
+fn net_number(root: &mut Sx, name: &str) -> f64 {
+    if let Some(n) = root.children("net").find(|n| n.text(2) == Some(name)).and_then(|n| n.f64(1)) {
+        return n;
+    }
+    let next = root.children("net").filter_map(|n| n.f64(1)).fold(0.0, f64::max) + 1.0;
+    if let Some(items) = root.items_mut() {
+        let at = items.iter().rposition(|c| c.head() == "net").map_or(items.len(), |i| i + 1);
+        items.insert(at, Sx::list("net", vec![Sx::num(next), Sx::str(name)]));
+    }
+    next
+}
+
+fn set_pad_net(pad: &mut Sx, net: Option<(f64, &str)>) {
+    if let Some(list) = pad.items_mut() {
+        list.retain(|x| x.head() != "net");
+        if let Some((n, name)) = net {
+            list.push(Sx::list("net", vec![Sx::num(n), Sx::str(name)]));
+        }
+    }
+}
+
+fn reference(fp: &Sx) -> Option<&str> {
+    fp.children("property").find(|p| p.text(1) == Some("Reference")).and_then(|p| p.text(2)).or_else(|| fp.children("fp_text").find(|t| t.text(1) == Some("reference")).and_then(|t| t.text(2)))
+}
+
+/// Write the plan into the document of the board at `path` (its project folder for the
+/// footprint libraries). The changed pads' copper is not touched here: `take_up` does that on the
+/// board read again.
+pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: &Path) -> Result<(), String> {
+    let (syms, pins) = symbols(netlist);
+    let project = path.parent().unwrap_or(Path::new("."));
+    let libs = import::library_dirs(project);
+    let mut rng = Rng::new(0x5550_4454);
+    let bb = board.bbox();
+    let mut beside = 0usize;
+    let mut notes = Vec::new();
+    let changes = plan.changes.clone();
+    // Renames first, in the table and on every pad: tracks and vias carry the number only.
+    for c in &changes {
+        if let Change::Rename { from, to } = c {
+            fn rename(node: &mut Sx, from: &str, to: &str) {
+                if node.head() == "net" && node.text(2) == Some(from) {
+                    if let Some(v) = node.items_mut() {
+                        v[2] = Sx::str(to);
+                    }
+                    return;
+                }
+                if let Some(v) = node.items_mut() {
+                    for c in v.iter_mut() {
+                        rename(c, from, to);
+                    }
+                }
+            }
+            rename(&mut doc.root, from, to);
+        }
+    }
+    for c in &changes {
+        match c {
+            Change::PadNet { part, pad, to, .. } => {
+                let num = if to.is_empty() { None } else { Some(net_number(&mut doc.root, to)) };
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                if let Some(fp) = items.iter_mut().find(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())) {
+                    if let Some(v) = fp.items_mut() {
+                        for pd in v.iter_mut().filter(|x| x.head() == "pad" && x.text(1) == Some(pad.as_str())) {
+                            set_pad_net(pd, num.map(|n| (n, to.as_str())));
+                        }
+                    }
+                }
+            }
+            Change::Footprint { part, to, .. } => {
+                let Some(lib) = import::find_footprint(to, &libs) else {
+                    notes.push(format!("{part}: footprint {to} is in no library found: kept as it was"));
+                    continue;
+                };
+                let i = board.parts.iter().position(|q| &q.refdes == part).ok_or("part gone")?;
+                if board.parts[i].back {
+                    notes.push(format!("{part} is on the back: its footprint is exchanged in KiCad (or flip it to the front first)"));
+                    continue;
+                }
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                let Some(k) = items.iter().position(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())) else { continue };
+                let mut new = import::exchange_footprint(&items[k], lib, to);
+                // Its pads' nets as the schematic says, by the new footprint's pad numbers.
+                let wanted: Vec<(String, String)> = new.children("pad").filter_map(|pd| pd.text(1).map(|n| (n.to_string(), pins.get(&(part.clone(), n.to_string())).cloned().unwrap_or_default()))).collect();
+                let numbers: Vec<Option<f64>> = wanted.iter().map(|(_, net)| if net.is_empty() { None } else { Some(net_number(&mut doc.root, net)) }).collect();
+                if let Some(v) = new.items_mut() {
+                    let mut k2 = 0;
+                    for pd in v.iter_mut().filter(|x| x.head() == "pad") {
+                        if pd.text(1).is_some() {
+                            let net = &wanted[k2].1;
+                            set_pad_net(pd, numbers[k2].map(|n| (n, net.as_str())));
+                            k2 += 1;
+                        }
+                    }
+                }
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                items[k] = new;
+            }
+            Change::Removed { part } => {
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                items.retain(|f| !(f.head() == "footprint" && reference(f) == Some(part.as_str())));
+            }
+            Change::Added { part, footprint } => {
+                let Some(mut fp) = import::find_footprint(footprint, &libs) else {
+                    notes.push(format!("{part}: footprint {footprint} is in no library found: not added"));
+                    continue;
+                };
+                let s = &syms[part];
+                // Beside the board on the right, in a column, for the placer or the person.
+                let (x, y) = (bb.hi.x + 8.0 + 8.0 * (beside / 12) as f64, bb.lo.y + 6.0 * (beside % 12) as f64);
+                beside += 1;
+                let pad_nets: Vec<(String, Option<f64>)> = fp
+                    .children("pad")
+                    .map(|pd| {
+                        let net = pd.text(1).and_then(|n| pins.get(&(part.clone(), n.to_string()))).cloned().unwrap_or_default();
+                        let num = if net.is_empty() { None } else { Some(net_number(&mut doc.root, &net)) };
+                        (net, num)
+                    })
+                    .collect();
+                let v = fp.items_mut().ok_or("bad footprint file")?;
+                v[0] = Sx::atom("footprint");
+                v[1] = Sx::str(footprint.clone());
+                v.retain(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "at" | "uuid" | "path" | "sheetname" | "sheetfile"));
+                let after = v.iter().position(|c| c.head() == "layer").map(|i| i + 1).unwrap_or(2);
+                v.insert(after, Sx::list("at", vec![Sx::num(x), Sx::num(y)]));
+                v.insert(after, Sx::list("uuid", vec![Sx::str(rng.uuid())]));
+                let mut k2 = 0;
+                for c in v.iter_mut() {
+                    match c.head() {
+                        "property" => {
+                            let new = match c.text(1) {
+                                Some("Reference") => Some(part.clone()),
+                                Some("Value") => Some(s.value.clone()),
+                                _ => None,
+                            };
+                            if let (Some(val), Some(list)) = (new, c.items_mut()) {
+                                list[2] = Sx::str(val);
+                            }
+                        }
+                        "fp_text" => {
+                            let new = match c.text(1) {
+                                Some("reference") => Some(part.clone()),
+                                Some("value") => Some(s.value.clone()),
+                                _ => None,
+                            };
+                            if let (Some(val), Some(list)) = (new, c.items_mut()) {
+                                list[2] = Sx::str(val);
+                            }
+                        }
+                        "pad" => {
+                            let (net, num) = &pad_nets[k2];
+                            set_pad_net(c, num.map(|n| (n, net.as_str())));
+                            k2 += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                let sheet = s.comp.child("sheetpath");
+                let stamps = sheet.and_then(|x| x.child("tstamps")).and_then(|t| t.text(1)).unwrap_or("/");
+                let stamp = s.comp.child("tstamps").and_then(|t| t.text(1)).unwrap_or("");
+                v.push(Sx::list("path", vec![Sx::str(format!("{stamps}{stamp}"))]));
+                v.push(Sx::list("sheetname", vec![Sx::str(sheet.and_then(|x| x.child("names")).and_then(|t| t.text(1)).unwrap_or("/"))]));
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                let at = items.iter().rposition(|c| c.head() == "footprint").map_or(items.len(), |i| i + 1);
+                items.insert(at, fp);
+            }
+            Change::Value { .. } | Change::Rename { .. } => {}
+        }
+    }
+    plan.notes.extend(notes);
+    Ok(())
+}
+
+/// Take up the copper of `now` (the board read again after `write`) that ended in a pad the plan
+/// changed, as the pads stood on `before`, and the stubs left of those nets. Returns what went
+/// and the nets now open.
+pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
+    let pads = before.abs_pads();
+    let whole: Vec<&str> = plan
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Footprint { part, .. } | Change::Removed { part } => Some(part.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut nets: Vec<String> = Vec::new();
+    let hit: Vec<&crate::board::AbsPad> = pads
+        .iter()
+        .filter(|ap| {
+            let part = &before.parts[ap.part];
+            let pad = &part.pads[ap.pad].name;
+            whole.contains(&part.refdes.as_str()) || plan.changes.iter().any(|c| matches!(c, Change::PadNet { part: p, pad: n, .. } if p == &part.refdes && n == pad))
+        })
+        .collect();
+    for ap in &hit {
+        nets.push(before.net_name(ap.net).to_string());
+    }
+    for c in &plan.changes {
+        if let Change::PadNet { to, .. } = c {
+            nets.push(to.clone());
+        }
+    }
+    let mut done = Done::default();
+    let before_tracks = now.tracks.len();
+    now.tracks.retain(|t| t.locked || !hit.iter().any(|ap| ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
+    let before_vias = now.vias.len();
+    now.vias.retain(|v| v.locked || !hit.iter().any(|ap| ap.shape.sdf(v.pos) <= v.dia / 2.0));
+    let ids: Vec<usize> = nets.iter().filter(|n| !n.is_empty()).filter_map(|n| now.net_id(n)).collect();
+    // A via of a pad's own net so near a new or changed pad that its paste would run in (as
+    // `check` counts "via by pad") goes too: the router sets it again where it belongs.
+    let changed: Vec<crate::board::AbsPad> = now
+        .abs_pads()
+        .into_iter()
+        .filter(|ap| {
+            let part = &now.parts[ap.part];
+            let pad = &part.pads[ap.pad].name;
+            whole.contains(&part.refdes.as_str()) || plan.changes.iter().any(|c| matches!(c, Change::PadNet { part: p, pad: n, .. } if p == &part.refdes && n == pad))
+        })
+        .collect();
+    let near_pad: Vec<bool> = now.vias.iter().map(|v| !v.locked && changed.iter().any(|ap| {
+        // As `check` counts it: beside a surface pad, not in it (a via in a pad is meant).
+        let d = ap.shape.sdf(v.pos);
+        ap.net == v.net && ap.kind == crate::board::PadKind::Smd && d > 0.0 && d - v.dia / 2.0 < drc::via_pad_gap(now, ap.layers)
+    })).collect();
+    let mut k = near_pad.iter();
+    now.vias.retain(|_| !*k.next().unwrap());
+    drc::drop_dangling(now, &ids);
+    // A via of those nets left joining fewer than two layers joins nothing.
+    let nl = now.layers.len();
+    let pads_now = now.abs_pads();
+    let layers_met = |b: &Board, v: &crate::board::Via| -> u32 {
+        let span = v.layer_mask(nl);
+        let mut met = 0u32;
+        for t in b.tracks.iter().filter(|t| t.net == v.net && span & (1 << t.layer) != 0) {
+            if crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0 {
+                met |= 1 << t.layer;
+            }
+        }
+        for ap in pads_now.iter().filter(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0) {
+            met |= ap.layers & span;
+        }
+        for z in b.zones.iter().filter(|z| z.net == v.net) {
+            if z.polys.iter().any(|poly| crate::geom::point_in_poly(v.pos, poly)) {
+                met |= z.layers & span;
+            }
+        }
+        met
+    };
+    let keep: Vec<bool> = now.vias.iter().map(|v| v.locked || !ids.contains(&v.net) || layers_met(now, v).count_ones() >= 2).collect();
+    let mut k = keep.iter();
+    now.vias.retain(|_| *k.next().unwrap());
+    drc::drop_dangling(now, &ids);
+    done.tracks = before_tracks - now.tracks.len();
+    done.vias = before_vias - now.vias.len();
+    let rep = drc::check(now);
+    let mut open: Vec<String> = rep.unconnected.iter().map(|u| now.net_name(u.0).to_string()).collect();
+    open.sort();
+    open.dedup();
+    done.open = open;
+    done
+}
+
+/// The whole of it on a board file: plan, write, read again, take up. `apply` false: the plan only.
+pub fn update(path: &Path, schematic: &Path, apply: bool) -> Result<(Board, Doc, Plan, Done), String> {
+    let (board, mut doc) = kicad::load(path)?;
+    let netlist = import::netlist(schematic)?;
+    let mut p = plan(&board, &netlist);
+    if !apply || p.changes.is_empty() {
+        return Ok((board, doc, p, Done::default()));
+    }
+    write(&mut doc, &board, &mut p, &netlist, path)?;
+    // The fields of the symbols too (values among them), as KiCad's update brings them.
+    import::sync_fields(&mut doc.root, schematic)?;
+    let (mut now, ndoc) = kicad::reparse(&doc, path)?;
+    let done = take_up(&board, &mut now, &p);
+    Ok((now, ndoc, p, done))
+}

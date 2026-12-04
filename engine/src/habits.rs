@@ -629,7 +629,7 @@ pub fn spots_brief(board: &Path, ex: &crate::alike::Example, found: &[crate::ali
         format!("     pcbcraft copper {b} --drop t12,t13 --track 'F.Cu:NET:X1,Y1;X2,Y2;X3,Y3' --move v3:X,Y -m 'like the example: R3.1'"),
         "   --drop takes tracks and vias up, --track lays a track through the points (layer, net) as wide".into(),
         "   as the net is drawn there: take the example's way, never its width, which belongs to its own".into(),
-        "   net. --via 'NET:X,Y' sets a via of the net's size, --move moves a via. A new track must".into(),
+        "   net. --via 'NET:X,Y' sets a via of the net class's size, 'NET:X,Y:0.45/0.3' of that size, 'NET:X,Y:like' of the size most of the net's vias have; --move moves a via. A new track must".into(),
         "   meet the old copper end to end, at the same points. The engine refuses a change that loses".into(),
         "   a connection or brings a new fault, and the board stays as it was: then try another way, or".into(),
         "   leave the spot. The numbers change with every change: list again before the next one.".into(),

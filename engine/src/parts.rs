@@ -894,7 +894,6 @@ pub struct Applied {
 /// footprint where the line asks for another package. After a change of footprints the board has
 /// to be placed and routed again.
 pub fn apply(board: &Board, doc: &mut crate::kicad::Doc, lines: &[Line], project: &std::path::Path) -> Applied {
-    use crate::sexpr::Sx;
     let mut out = Applied::default();
     for line in lines.iter().filter(|l| l.sure) {
         let Some(best) = line.found.first() else { continue };
@@ -910,55 +909,11 @@ pub fn apply(board: &Board, doc: &mut crate::kicad::Doc, lines: &[Line], project
                 };
                 let id = part.footprint.replace(&format!("{old_size}_{m_old}Metric"), &format!("{}_{m_new}Metric", line.package));
                 let lib = if id != part.footprint && !part.back { crate::import::library_footprint(&id, project) } else { None };
-                let (Some(mut new), Some(old)) = (lib, doc.part_node(i).cloned()) else {
+                let (Some(new), Some(old)) = (lib, doc.part_node(i).cloned()) else {
                     out.notes.push(format!("{r}: footprint {id} not available (or the part is on the back): size kept, no number written"));
                     continue;
                 };
-                let rot = old.child("at").and_then(|a| a.f64(3)).unwrap_or(0.0);
-                let net_of = |pad: &str| old.children("pad").find(|p| p.text(1) == Some(pad)).and_then(|p| p.child("net")).cloned();
-                let text_of = |name: &str| old.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2)).unwrap_or("").to_string();
-                if let Some(v) = new.items_mut() {
-                    v[0] = Sx::atom("footprint");
-                    v[1] = Sx::str(id.clone());
-                    v.retain(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "at" | "uuid"));
-                    let at = v.iter().position(|c| c.head() == "layer").map(|k| k + 1).unwrap_or(2);
-                    for keep in ["at", "uuid"] {
-                        if let Some(c) = old.child(keep) {
-                            v.insert(at, c.clone());
-                        }
-                    }
-                    for c in v.iter_mut() {
-                        let head = c.head().to_string();
-                        if head == "property" {
-                            let name = c.text(1).unwrap_or("").to_string();
-                            if matches!(name.as_str(), "Reference" | "Value") {
-                                if let Some(list) = c.items_mut() {
-                                    list[2] = Sx::str(text_of(&name));
-                                }
-                            }
-                        }
-                        if head == "pad" {
-                            let pad = c.text(1).unwrap_or("").to_string();
-                            if let (Some(net), Some(list)) = (net_of(&pad), c.items_mut()) {
-                                list.push(net);
-                            }
-                        }
-                        // Pads and texts carry their rotation on the board.
-                        if matches!(head.as_str(), "pad" | "property" | "fp_text") && rot != 0.0 {
-                            if let Some(a) = c.child_mut("at") {
-                                let (x, y, own) = (a.f64(1).unwrap_or(0.0), a.f64(2).unwrap_or(0.0), a.f64(3).unwrap_or(0.0));
-                                *a = Sx::list("at", vec![Sx::num(x), Sx::num(y), Sx::num(crate::geom::norm_angle(own + rot))]);
-                            }
-                        }
-                    }
-                    // What ties the part to the schematic, and its own fields, come along.
-                    for c in old.items() {
-                        let extra = c.head() == "property" && !v.iter().any(|n| n.head() == "property" && n.text(1) == c.text(1));
-                        if matches!(c.head(), "path" | "sheetname" | "sheetfile") || extra {
-                            v.push(c.clone());
-                        }
-                    }
-                }
+                let new = crate::import::exchange_footprint(&old, new, &id);
                 if let Some(node) = doc.part_node_mut(i) {
                     *node = new;
                 }
