@@ -247,7 +247,8 @@ class BoardPanel {
     this.file = file;
     this.faults = [];
     const dir = page(context);
-    const options = { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(dir)] };
+    const options = { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(dir), vscode.Uri.file(context.extensionPath)] };
+    this.overlay = vscode.Uri.file(path.join(context.extensionPath, 'overlay.js'));
     this.panel = panel || vscode.window.createWebviewPanel('pcbcraft', `PCBCraft · ${path.basename(file, '.kicad_pcb')}`, vscode.ViewColumn.Beside, options);
     this.panel.webview.options = options;
     this.panel.webview.html = this.html(dir);
@@ -255,6 +256,7 @@ class BoardPanel {
     this.panel.webview.onDidReceiveMessage((m) => this.receive(m));
     this.panel.onDidDispose(() => this.dispose());
     this.watch();
+    this.watchAI().catch((e) => log().appendLine(`watch: ${e}`));
     this.check();
   }
 
@@ -292,6 +294,8 @@ class BoardPanel {
     event: { listen: async (ev, fn) => { (handlers[ev] ||= []).push(fn); return () => {}; } },
     dialog: { open: async () => { host.postMessage({ type: 'call', id: 0, cmd: 'pick' }); return null; } },
   };
+  // For the tab's own scripts (overlay.js): the page's events, and the extension.
+  window.__pcbcraftHost = { on: (ev, fn) => (handlers[ev] ||= []).push(fn), post: (m) => host.postMessage(m) };
   // Show Claude: what the person sees and has picked, into the chat beside.
   window.addEventListener('DOMContentLoaded', () => {
     const bar = document.querySelector('.bar');
@@ -317,7 +321,8 @@ class BoardPanel {
     // history is git's.
     const tab = '<style>aside.left,aside.right{display:none!important}body{grid-template-columns:1fr!important}</style>';
     const head = `${tab}<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
-    return fs.readFileSync(path.join(dir, 'index.html'), 'utf8').replace('<head>', `<head>${head}`);
+    const overlay = `<script src="${w.asWebviewUri(this.overlay)}"></script>`;
+    return fs.readFileSync(path.join(dir, 'index.html'), 'utf8').replace('<head>', `<head>${head}${overlay}`);
   }
 
   async receive(m) {
@@ -507,7 +512,49 @@ class BoardPanel {
     this.emit('look', { x, y });
   }
 
+  /// Where the AI works on the board, as its pcbcraft commands tell it (engine/src/watch.rs): an
+  /// editor showing the board says so in the repository's git folder, and reads the trail.
+  async watchAI() {
+    const gitdir = (await git(path.dirname(this.file), ['rev-parse', '--absolute-git-dir']).catch(() => '')).trim();
+    if (!gitdir) return;
+    const dir = path.join(gitdir, 'pcbcraft');
+    fs.mkdirSync(dir, { recursive: true });
+    this.watchOn = path.join(dir, 'watch.on');
+    fs.writeFileSync(this.watchOn, `${process.pid}\n`);
+    const trail = path.join(dir, 'watch.jsonl');
+    let at = fs.existsSync(trail) ? fs.statSync(trail).size : 0;
+    const real = fs.realpathSync(this.file);
+    this.aiTimer = setInterval(() => {
+      let size;
+      try {
+        size = fs.statSync(trail).size;
+      } catch {
+        return;
+      }
+      if (size < at) at = 0;
+      if (size === at) return;
+      const buf = Buffer.alloc(size - at);
+      const fd = fs.openSync(trail, 'r');
+      fs.readSync(fd, buf, 0, buf.length, at);
+      fs.closeSync(fd);
+      at = size;
+      for (const l of buf.toString('utf8').split('\n')) {
+        let j;
+        try {
+          j = JSON.parse(l);
+        } catch {
+          continue;
+        }
+        // Another board of the same repository: not this tab's.
+        if (j.board && j.board !== real) continue;
+        this.emit('ai', j);
+      }
+    }, 250);
+  }
+
   dispose() {
+    clearInterval(this.aiTimer);
+    if (this.watchOn) fs.rmSync(this.watchOn, { force: true });
     clearInterval(this.timer);
     this.proc?.kill();
     diagnostics.delete(vscode.Uri.file(this.file));

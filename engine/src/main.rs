@@ -774,6 +774,8 @@ fn main() -> ExitCode {
             }
         }
     }
+    // An editor showing the board is told where the command works, and when it is done.
+    let watched = pcbcraft::watch::begin(&argv);
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
@@ -849,6 +851,9 @@ fn main() -> ExitCode {
         },
         other => Err(format!("unknown command '{other}'\n\n{}", usage_index())),
     };
+    if let Some(w) = &watched {
+        w.end(r.is_ok());
+    }
     match r {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),

@@ -60,4 +60,5 @@ pub mod synth;
 pub mod template;
 pub mod testpoints;
 pub mod tune;
+pub mod watch;
 pub mod workspace;
