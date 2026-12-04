@@ -168,7 +168,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--open-ok: taking copper up may leave links open, a fault is
                                            still refused); otherwise the board is written and kept as a
                                            restore point
-  pcbcraft scene  BOARD                    the board as JSON, for viewers and scripts
+  pcbcraft scene  BOARD [--view]           the board as JSON, for viewers and scripts; --view as the
+                                           page shows it, with its figures, restore points and standing
   pcbcraft start-over BOARD
                                            back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
@@ -4019,9 +4020,12 @@ fn branch_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn scene_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &[])?;
-    let (b, _) = kicad::load(&a.board()?)?;
-    println!("{}", pcbcraft::scene::scene(&b).write());
+    let a = Args::parse(argv, &["view"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    // --view: as the page shows it, with its figures, restore points and standing.
+    let j = if a.has("view") { pcbcraft::scene::view(&b, &path, false) } else { pcbcraft::scene::scene(&b) };
+    println!("{}", j.write());
     Ok(true)
 }
 

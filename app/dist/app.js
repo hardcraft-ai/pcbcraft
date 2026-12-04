@@ -932,6 +932,17 @@ backend.listen('warnings', (list) => {
   $('warn').innerHTML = (list || []).slice(0, 12).map((w) => `<li>${w}</li>`).join('');
 });
 
+// From an editor the page lives in (VS Code): the board file as it is now, written by another
+// program, and a place on the board to look at.
+backend.listen('reload', (data) => {
+  show(data, true);
+  status('The board file was written: shown as it is now.');
+});
+backend.listen('look', (p) => {
+  view.frameBox([p.x - 4, p.y - 4, p.x + 4, p.y + 4]);
+  view.setConflicts([[p.x, p.y, p.layer ?? 0]]);
+});
+
 backend.listen('done', (data) => {
   setTimeout(() => onDone && onDone(), 50);
   if (data?.error) {

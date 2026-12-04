@@ -294,3 +294,76 @@ pub fn place_event(board: &Board, st: &PlaceStat) -> Json {
         ("bbox", arr(&[bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y])),
     ])
 }
+
+/// The board as the page shows it: the scene with its figures, restore points, branches, maker,
+/// standing and habits. `dirty`: changed in a session since its file was read or written.
+pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
+    use crate::project::{self, Project};
+    use crate::{drc, habits, workspace};
+    let rep = drc::check(board);
+    let mut j = scene(board);
+    j.set("file", path.to_string_lossy().to_string().into());
+    j.set("metrics", project::characterize(board, &rep));
+    j.set("airwires", lines(&rep.airwires));
+    let project = Project::of(path);
+    j.set("points", Json::Arr(project.points().iter().map(|p| p.to_json()).collect()));
+    // The project the board belongs to and its branches: other takes on the same board.
+    if let Some(root) = workspace::project_root(path) {
+        j.set("project", root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+        j.set("branches", Json::Arr(project.branches().unwrap_or_default().iter().map(|b| b.to_json()).collect()));
+    }
+    j.set("roles", Json::Arr(crate::route::default_roles(board).iter().map(|r| r.name().into()).collect()));
+    if let Ok(m) = crate::maker::Maker::load("jlcpcb") {
+        j.set("maker", m.name.as_str().into());
+        j.set("maker_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
+        j.set(
+            "maker_stackups",
+            Json::Arr(
+                m.layer_counts()
+                    .into_iter()
+                    .flat_map(|n| m.stackups(n).into_iter().map(move |st| (n, st)))
+                    .map(|(n, st)| {
+                        Json::obj(vec![
+                            ("layers", n.into()),
+                            ("name", st.name.as_str().into()),
+                            ("thickness", st.nominal.into()),
+                            ("outer_oz", st.outer_oz.into()),
+                            ("inner_oz", st.inner_oz.into()),
+                            ("default", st.default.into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        j.set("maker_notes", Json::Arr(m.check(board).into_iter().map(|w| w.into()).collect()));
+    }
+    j.set("vias_open", Json::Arr(board.open_vias.iter().map(|&o| o.into()).collect()));
+    // What the board is called, and whether that is final.
+    let (mut rev, released) = crate::release::standing(board, path);
+    if dirty && project.has_rev(&board.rev) {
+        // Changed here since it was released, though the file does not know yet.
+        rev = project.working_rev(&board.rev);
+    }
+    j.set("name", crate::marks::name_of(board, path).into());
+    j.set(
+        "standing",
+        Json::obj(vec![
+            ("rev", rev.into()),
+            ("released", (released && !dirty).into()),
+            ("last", project.revs().last().map(|n| Json::from(format!("r{n}"))).unwrap_or(Json::Null)),
+            ("next", project.next_rev().into()),
+            ("label", workspace::Settings::load().label.map(Json::from).unwrap_or(Json::Null)),
+        ]),
+    );
+    j.set("dirty", dirty.into());
+    // The habits that hold here, without what was changed to learn them: that is long.
+    let lesson = |h: &habits::Habit| {
+        let mut j = h.to_json();
+        j.set("changes", h.changes.get("lines").cloned().unwrap_or(Json::Arr(Vec::new())));
+        j.set("open", h.open().into());
+        j
+    };
+    j.set("habits", Json::Arr(habits::for_board(path).iter().map(lesson).collect()));
+    j.set("assistant", workspace::Settings::load().assistant.is_some().into());
+    j
+}
