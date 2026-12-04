@@ -521,6 +521,15 @@ class BoardPanel {
     fs.mkdirSync(dir, { recursive: true });
     this.watchOn = path.join(dir, 'watch.on');
     fs.writeFileSync(this.watchOn, `${process.pid}\n`);
+    // Marks set before the tab was opened: shown once the page has the board.
+    const lit = path.join(dir, 'highlight.json');
+    const real0 = fs.realpathSync(this.file);
+    if (fs.existsSync(lit)) {
+      try {
+        const j = JSON.parse(fs.readFileSync(lit, 'utf8'));
+        if (j.board === real0) for (const ms of [2500, 6000]) setTimeout(() => this.emit('ai', j), ms);
+      } catch {}
+    }
     const trail = path.join(dir, 'watch.jsonl');
     let at = fs.existsSync(trail) ? fs.statSync(trail).size : 0;
     const real = fs.realpathSync(this.file);

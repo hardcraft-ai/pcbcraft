@@ -7,7 +7,26 @@
   // Where the AI works: rings, boxes, parts and nets drawn over the board while its commands run,
   // fading when they are done, and a line for each in the corner.
   const marks = new Map();
+  // Marks the AI set for the person (pcbcraft highlight): they stay until set anew or cleared.
+  let lit = null;
+  let side;
+  const esc = (s) => String(s).replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'));
+  const frameAt = (x, y, r) => window.pcbcraft?.view?.frameBox([x - 4 * r, y - 4 * r, x + 4 * r, y + 4 * r]);
+  const showList = () => {
+    if (!side) return;
+    const n = lit ? lit.marks.length + lit.refs.length : 0;
+    side.style.display = n ? 'block' : 'none';
+    if (!n) return;
+    const rows = lit.marks.map((m, i) => '<div data-i="' + i + '" style="cursor:pointer;padding:2px 4px"><b style="color:#fbbf24">' + (i + 1) + '</b> ' + esc(m.label || m.x.toFixed(2) + ', ' + m.y.toFixed(2)) + '</div>');
+    const parts = lit.refs.map((r) => '<div data-r="' + esc(r) + '" style="cursor:pointer;padding:2px 4px"><b style="color:#fbbf24">▭</b> ' + esc(r) + '</div>');
+    side.innerHTML = '<div style="color:#fbbf24;margin-bottom:4px">' + esc(lit.title || 'Marked by the AI') + '</div>' + rows.join('') + parts.join('');
+  };
   window.__pcbcraftHost.on('ai', ({ payload: j }) => {
+    if (j.highlight) {
+      lit = { title: j.title || '', marks: j.marks || [], refs: j.refs || [] };
+      showList();
+      return;
+    }
     const now = performance.now();
     if (j.done) {
       const m = marks.get(j.id);
@@ -31,6 +50,21 @@
     feed = document.createElement('div');
     feed.style.cssText = 'position:absolute;left:10px;bottom:34px;z-index:6;pointer-events:none;font:12px ui-monospace,monospace;color:#7dd3fc;text-shadow:0 1px 2px #000';
     main.appendChild(feed);
+    side = document.createElement('div');
+    side.style.cssText = 'position:absolute;right:10px;top:52px;z-index:6;max-height:60%;overflow:auto;display:none;background:rgba(11,16,32,.85);border:1px solid #33415c;border-radius:6px;padding:6px 8px;font:12px ui-sans-serif,system-ui,sans-serif;color:#e5e7eb;max-width:280px';
+    main.appendChild(side);
+    side.addEventListener('click', (e) => {
+      const d = e.target.closest('[data-i],[data-r]');
+      if (!d || !lit) return;
+      if (d.dataset.i != null) {
+        const m = lit.marks[+d.dataset.i];
+        frameAt(m.x, m.y, m.r);
+      } else {
+        const p = window.pcbcraft?.board?.()?.parts.find((q) => q.ref === d.dataset.r);
+        if (p) frameAt(p.x, p.y, Math.max(1.5, (p.body[2] - p.body[0]) / 2));
+      }
+    });
+    showList();
     const g = cv.getContext('2d');
     const frame = () => {
       requestAnimationFrame(frame);
@@ -45,7 +79,7 @@
       const P = window.pcbcraft;
       const b = P?.board?.();
       const flat = document.querySelector('[data-mode="flat"]')?.classList.contains('on');
-      if (!b || flat || !marks.size) return;
+      if (!b || flat || (!marks.size && !lit)) return;
       const cam = P.view.camera;
       const lift = P.view.layerY ? P.view.layerY(0) + 0.05 : 0.8;
       const v = cam.position.clone();
@@ -54,6 +88,43 @@
         return v.z > 1 ? null : [((v.x + 1) / 2) * W, ((1 - v.y) / 2) * H];
       };
       const now = performance.now();
+      const partPoly = (p) => {
+        const [a0, b0, a1, b1] = p.body;
+        const rad = (p.rot * Math.PI) / 180, s = Math.sin(rad), c = Math.cos(rad);
+        return [[a0, b0], [a1, b0], [a1, b1], [a0, b1]].map(([lx, ly]) => to(p.x + lx * c + ly * s, p.y - lx * s + ly * c));
+      };
+      if (lit) {
+        const breathe = 0.75 + 0.25 * Math.sin(now / 400);
+        g.strokeStyle = 'rgba(251,191,36,' + breathe + ')';
+        g.fillStyle = 'rgba(251,191,36,0.10)';
+        g.lineWidth = 2;
+        g.font = 'bold 12px ui-sans-serif, system-ui, sans-serif';
+        lit.marks.forEach((m, i) => {
+          const c = to(m.x, m.y), e = to(m.x + m.r, m.y);
+          if (!c || !e) return;
+          const rr = Math.max(8, Math.hypot(e[0] - c[0], e[1] - c[1]));
+          g.beginPath();
+          g.arc(c[0], c[1], rr, 0, 2 * Math.PI);
+          g.fill();
+          g.stroke();
+          g.fillStyle = 'rgba(11,16,32,0.85)';
+          g.fillRect(c[0] + rr * 0.7, c[1] - rr * 0.7 - 15, 20, 15);
+          g.fillStyle = '#fbbf24';
+          g.fillText(String(i + 1), c[0] + rr * 0.7 + 4, c[1] - rr * 0.7 - 3);
+          g.fillStyle = 'rgba(251,191,36,0.10)';
+        });
+        for (const r of lit.refs) {
+          const p = b.parts.find((q) => q.ref === r);
+          if (!p) continue;
+          const s = partPoly(p);
+          if (s.some((q) => !q)) continue;
+          g.beginPath();
+          s.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
+          g.closePath();
+          g.fill();
+          g.stroke();
+        }
+      }
       for (const [id, m] of marks) {
         const fade = m.end ? 1 - (now - m.end) / 5000 : 1;
         if (fade <= 0) {

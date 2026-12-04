@@ -22,13 +22,56 @@ pub struct Watch {
 }
 
 /// Commands whose positional words are not about places of the board.
-const QUIET: &[&str] = &["serve", "scene", "version", "help", "diff", "session", "points", "home", "stackups", "code", "synth", "recipes", "worker", "calc", "parts", "fields", "erc"];
+const QUIET: &[&str] = &["highlight", "serve", "scene", "version", "help", "diff", "session", "points", "home", "stackups", "code", "synth", "recipes", "worker", "calc", "parts", "fields", "erc"];
 
-fn trail_of(board: &Path) -> Option<PathBuf> {
+/// The board's `.git/pcbcraft`, where editors and commands meet. None: not in a repository.
+pub fn meeting(board: &Path) -> Option<PathBuf> {
     let full = std::fs::canonicalize(board).ok()?;
     let git = full.ancestors().skip(1).map(|d| d.join(".git")).find(|g| g.is_dir())?;
-    let dir = git.join("pcbcraft");
+    Some(git.join("pcbcraft"))
+}
+
+/// Whether an editor shows a board of this repository now.
+pub fn watched(board: &Path) -> bool {
+    meeting(board).is_some_and(|d| d.join("watch.on").exists())
+}
+
+fn trail_of(board: &Path) -> Option<PathBuf> {
+    let dir = meeting(board)?;
     dir.join("watch.on").exists().then(|| dir.join("watch.jsonl"))
+}
+
+/// One place marked for the person to look at.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub x: f64,
+    pub y: f64,
+    pub r: f64,
+    pub label: String,
+}
+
+/// Mark places and parts on the board for the person (`pcbcraft highlight`): they stay on the
+/// board in the editor until marked anew or cleared, kept in `.git/pcbcraft/highlight.json` for a
+/// tab opened later. Returns that file.
+pub fn highlight(board: &Path, marks: &[Mark], refs: &[String], title: &str) -> Result<PathBuf, String> {
+    let dir = meeting(board).ok_or("the board is in no git repository: the marks are kept in its .git folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let real = std::fs::canonicalize(board).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let j = Json::obj(vec![
+        ("t", (now_ms() as f64).into()),
+        ("board", real.as_str().into()),
+        ("highlight", true.into()),
+        ("title", title.into()),
+        ("marks", Json::Arr(marks.iter().map(|m| Json::obj(vec![("x", m.x.into()), ("y", m.y.into()), ("r", m.r.into()), ("label", m.label.as_str().into())])).collect())),
+        ("refs", Json::Arr(refs.iter().map(|r| r.as_str().into()).collect())),
+    ]);
+    let file = dir.join("highlight.json");
+    std::fs::write(&file, j.write() + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(trail) = trail_of(board) {
+        let w = Watch { file: trail, id: std::process::id() };
+        w.write(&j);
+    }
+    Ok(file)
 }
 
 fn now_ms() -> u64 {
