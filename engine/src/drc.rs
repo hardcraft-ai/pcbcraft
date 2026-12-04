@@ -651,23 +651,32 @@ fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
 pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
     let nl = board.layers.len();
     let pads = board.abs_pads();
+    let near = 1e-3;
     let mut out = Vec::new();
     for (i, t) in board.tracks.iter().enumerate() {
         if t.net == NO_NET {
             continue;
         }
         let bit = 1u32 << t.layer;
-        for e in [t.a, t.b] {
-            let near = 1e-3;
-            let joined = board.tracks.iter().enumerate().any(|(j, u)| j != i && u.net == t.net && u.layer == t.layer && dist_pt_seg(e, u.a, u.b) <= u.width / 2.0 + near)
-                || board.vias.iter().any(|v| v.net == t.net && v.layer_mask(nl) & bit != 0 && e.dist(v.pos) <= v.dia / 2.0 + near)
+        let touches = |u: &Track, p: Pt| dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + near;
+        // What else meets each end: other tracks by their index, and whether a via, pad or zone does.
+        let meets = |e: Pt| -> (Vec<usize>, bool) {
+            let tracks = board.tracks.iter().enumerate().filter(|(j, u)| *j != i && u.net == t.net && u.layer == t.layer && touches(u, e)).map(|(j, _)| j).collect();
+            let other = board.vias.iter().any(|v| v.net == t.net && v.layer_mask(nl) & bit != 0 && e.dist(v.pos) <= v.dia / 2.0 + near)
                 || pads.iter().any(|p| p.net == t.net && p.layers & bit != 0 && p.shape.sdf(e) <= t.width / 2.0)
                 || board.zones.iter().any(|z| {
                     z.net == t.net
                         && z.layers & bit != 0
                         && (z.fills.iter().any(|(l, poly)| *l == t.layer && point_in_poly(e, poly)) || z.polys.iter().any(|poly| point_in_poly(e, poly)))
                 });
-            if !joined {
+            (tracks, other)
+        };
+        let (ma, mb) = (meets(t.a), meets(t.b));
+        // Both ends in one and the same track and nothing else: the track joins nothing to it, a
+        // leftover lying in that track's copper, as KiCad sees it too.
+        let alone = !ma.1 && !mb.1 && ma.0.len() == 1 && ma.0 == mb.0;
+        for (e, m) in [(t.a, &ma), (t.b, &mb)] {
+            if alone || (m.0.is_empty() && !m.1) {
                 out.push((i, e));
             }
         }
