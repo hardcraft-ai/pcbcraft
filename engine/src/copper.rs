@@ -167,7 +167,9 @@ pub fn judge_with(before: &Board, after: &Board, rip: bool) -> Result<String, St
         let lost: Vec<String> = ra.unconnected.iter().filter(|u| !rb.unconnected.iter().any(|o| o.0 == u.0 && o.1 >= u.1)).map(|u| after.net_name(u.0).to_string()).collect();
         why.push(format!("a connection is lost: {} link(s) open, {} before ({})", open(&ra), open(&rb), lost.join(" ")));
     }
-    let new: Vec<&drc::Violation> = ra.violations.iter().filter(|v| !rb.violations.iter().any(|o| o.kind == v.kind && o.at.dist(v.at) < 0.3)).collect();
+    // A track end left in nothing is work not done, like an open link, and not a fault of the
+    // edit: copper is laid and taken up a piece at a time.
+    let new: Vec<&drc::Violation> = ra.violations.iter().filter(|v| v.kind != "dangling" && !rb.violations.iter().any(|o| o.kind == v.kind && o.at.dist(v.at) < 0.3)).collect();
     for v in new.iter().take(6) {
         why.push(format!("{} at ({:.2}, {:.2}): {}", v.kind, v.at.x, v.at.y, v.what));
     }
