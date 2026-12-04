@@ -148,7 +148,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --width MM           the other way round: what a track this wide gives
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
-  pcbcraft info   BOARD                    what is on the board
+  pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
+                                           or open, each copper layer's role, routing direction and zones,
+                                           the net classes, the habits that change routing
   pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
@@ -441,7 +443,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            or drop it for good
   pcbcraft habits BOARD --show NAME        what was changed and said, and how to work the habit out
   pcbcraft habits BOARD --set NAME ANSWER  say what the habit does: options of place, route and silk,
-                                           as JSON or a file that holds it (--show says how)
+                                           as JSON or a file that holds it (--show says how). A habit of
+                                           that name is made if there is none (--scope board|project|all):
+                                           a standing setting, such as the direction per layer
   pcbcraft habits BOARD --work NAME        hand it to your assistant (pcbcraft home --assistant COMMAND)
   pcbcraft habits BOARD --alike NAME [--least L] [--most N] [--json]
                                            the spots of the board that look like the one the person put
@@ -901,8 +905,47 @@ fn info(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let (b, _) = kicad::load(&a.board()?)?;
     print_info(&b);
+    print_setup(&b, &a.board()?);
     print_marks(&b, &a.board()?);
     Ok(true)
+}
+
+/// The board's make-up as whoever sets it up reads it: thickness and vias in the mask, then each
+/// copper layer with what it is for, the direction the router takes on it (the habits' word over
+/// the default) and the zones on it; the net classes; the habits that change routing.
+fn print_setup(b: &Board, path: &Path) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let thickness = text.find("(general").and_then(|i| {
+        let rest = &text[i..];
+        let t = rest.find("(thickness ")? + "(thickness ".len();
+        rest[t..].split(')').next()?.trim().parse::<f64>().ok()
+    });
+    let vias = match b.open_vias {
+        [false, false] => "covered by solder mask (tented)".to_string(),
+        [true, true] => "open in the solder mask".to_string(),
+        [f, _] => format!("open on the {} only", if f { "front" } else { "back" }),
+    };
+    println!("build-up   {}, vias {vias}", thickness.map(|t| format!("{t} mm thick")).unwrap_or_else(|| "thickness not said".into()));
+    let mut p = pcbcraft::route::RouteParams::default();
+    let mut copy = b.clone();
+    let habit = pcbcraft::habits::apply_route(&mut p, &mut copy, &pcbcraft::habits::options(path, "route")).is_ok() && !p.roles.is_empty();
+    let roles = if habit { p.roles.clone() } else { pcbcraft::route::default_roles(b) };
+    for (l, name) in b.layers.iter().enumerate() {
+        let zones: Vec<&str> = b.zones.iter().filter(|z| z.layers & (1 << l) != 0).map(|z| b.net_name(z.net)).collect();
+        let role = roles.get(l).map(|r| r.name()).unwrap_or("?");
+        let what = if role == "plane" { "plane".to_string() } else { format!("signal, route {role}") };
+        let line = format!("layer      {name:<8} {what:<18}{}", if zones.is_empty() { String::new() } else { format!(" zones {}", zones.join(" ")) });
+        println!("{}", line.trim_end());
+    }
+    println!("directions {}", if habit { "from a habit (pcbcraft habits)" } else { "the router's default: front h, back v, inner 45, 135, any …; planes where zones cover the board" });
+    if !b.classes.is_empty() {
+        let names: Vec<String> = b.classes.iter().map(|c| format!("{} {}/{}", c.name, c.track_width, c.clearance)).collect();
+        println!("classes    {} besides Default (track/clearance): {}", b.classes.len(), names.join(", "));
+    }
+    for (name, opts) in pcbcraft::habits::asked(path, "route") {
+        let o: Vec<String> = opts.iter().map(|(k, v)| format!("--{k}{}", v.as_deref().map(|v| format!(" {v}")).unwrap_or_default())).collect();
+        println!("habit      '{name}' routes with {}", o.join(" "));
+    }
 }
 
 /// What the pass that brings tracks into pads along their length did.
@@ -3883,6 +3926,15 @@ fn habits_cmd(argv: &[String]) -> Result<bool, String> {
         // The answer itself, or a file that holds it.
         let text = if file.trim_start().starts_with('{') { file.clone() } else { std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))? };
         let j = Json::parse(&text).map_err(|e| format!("the answer: {e}"))?;
+        // A standing setting of the board needs no example: the habit is made when there is none.
+        if !habits::for_board(&path).iter().any(|h| h.name.eq_ignore_ascii_case(name)) {
+            let scope = match a.get("scope") {
+                None => habits::Scope::Board,
+                Some(s) => habits::Scope::parse(s).ok_or("--scope: board, project or all")?,
+            };
+            habits::add(&path, name, scope, a.get("m").unwrap_or(""), Json::Null)?;
+            println!("habit      '{name}' made, for {}", scope.words());
+        }
         let h = habits::set(&path, name, &j)?;
         said(&h, "is worked out");
     }
