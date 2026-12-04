@@ -9,6 +9,7 @@ by hand. You watch the board come along as the work goes on, and can point at wh
   reads it there as well.
 - **PCBCraft: Show a fault on the board**: pick a fault, the view goes to its place and marks it.
 
-This first take shows the board and does not change it: changes are made with the `pcbcraft` command, and the tab
-follows the file. It needs the `pcbcraft` program, from
+The tab is PCBCraft's own page with the app's work behind it (`pcbcraft serve`, one for each tab): place, route,
+move parts, draw copper, restore points, save. Changes made in the tab stay in it until you save; changes made to the
+file by somebody else (your AI, KiCad) are drawn as soon as the file is written. It needs the `pcbcraft` program, from
 [the releases](https://github.com/hardcraft-ai/pcbcraft/releases), on the PATH or set in `pcbcraft.path`.

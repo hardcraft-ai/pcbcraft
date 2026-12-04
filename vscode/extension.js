@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // PCBCraft in VS Code: the board in a tab beside the code and the AI that works on it. The page is
-// PCBCraft's own (app/dist); here it is given a backend that asks the pcbcraft program, and it is
-// drawn again whenever the board file is written, by the AI, by KiCad or by hand. The board's check
+// PCBCraft's own (app/dist), and the work behind it is the app's too: each tab has a `pcbcraft
+// serve` of its own, which the page's commands go to and whose events come back to it. The board is
+// drawn again whenever its file is written by somebody else, the AI, KiCad or a hand, and its check
 // goes to the Problems panel, where the AI reads it too.
-//
-// This first take shows the board; it does not change it. Changes are made with the pcbcraft
-// command, in the terminal or by the AI, and the tab follows.
 
 const vscode = require('vscode');
 const cp = require('child_process');
@@ -122,6 +120,7 @@ class BoardPanel {
     this.panel = panel || vscode.window.createWebviewPanel('pcbcraft', `PCBCraft · ${path.basename(file, '.kicad_pcb')}`, vscode.ViewColumn.Beside, options);
     this.panel.webview.options = options;
     this.panel.webview.html = this.html(dir);
+    this.serve();
     this.panel.webview.onDidReceiveMessage((m) => this.receive(m));
     this.panel.onDidDispose(() => this.dispose());
     this.watch();
@@ -179,36 +178,71 @@ class BoardPanel {
     if (m.id) this.panel.webview.postMessage({ type: 'reply', id: m.id, value, error });
   }
 
+  /// The tab's own pcbcraft at work: commands in, answers and events out, a JSON object a line.
+  serve() {
+    this.calls = new Map();
+    this.next = 1;
+    this.proc = cp.spawn(program(), ['serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc.stdout.setEncoding('utf8');
+    let buf = '';
+    this.proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line.trim()) this.heard(line);
+      }
+    });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (d) => log().append(d));
+    this.proc.on('exit', (code) => {
+      this.calls.forEach((w) => w.reject(new Error(`pcbcraft serve ended (${code})`)));
+      this.calls.clear();
+      this.proc = null;
+    });
+  }
+
+  heard(line) {
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return log().appendLine(line);
+    }
+    if (m.event) return this.emit(m.event, m.payload);
+    const w = this.calls.get(m.id);
+    if (!w) return;
+    this.calls.delete(m.id);
+    if (m.error != null) w.reject(new Error(m.error));
+    else w.resolve(m.value);
+  }
+
+  ask(cmd, args = {}) {
+    return new Promise((resolve, reject) => {
+      if (!this.proc) return reject(new Error('pcbcraft serve has ended: close the tab and open the board again'));
+      const id = this.next++;
+      this.calls.set(id, { resolve, reject });
+      this.proc.stdin.write(JSON.stringify({ id, cmd, args }) + '\n');
+    });
+  }
+
+  /// The page's commands: those of the window here, the rest to the tab's pcbcraft.
   async answer(cmd, args) {
     switch (cmd) {
       case 'startup_path':
         return this.file;
       case 'startup_script':
         return JSON.stringify({ auto: [], snapshot: '', view: '', move: '', drag: '', hide: '', pick: '', rip: false, rest: false, undo: '', branch: '', outside: '', quit: false, build: 'VS Code' });
-      case 'workspace_place':
-        return JSON.stringify({ inside: true, path: this.file });
-      case 'open_board':
-      case 'board_view':
-        this.scene = await run(['scene', this.file, '--view']);
-        return this.scene;
-      case 'propose_size': {
-        // The page asks what size to place the parts in: here, the board as it is.
-        const b = this.scene ? JSON.parse(this.scene).bbox : [0, 0, 0, 0];
-        return JSON.stringify({ width: +(b[2] - b[0]).toFixed(2), height: +(b[3] - b[1]).toFixed(2) });
-      }
-      case 'memory':
-        return '{}';
-      case 'outside_change':
-        // The tab follows the file by itself.
-        return 'null';
-      case 'read_model':
-        return readModel(this.file, args.path);
-      case 'open_in_kicad':
-        return vscode.env.openExternal(vscode.Uri.file(this.file)).then(() => 'null');
       case 'pick':
         return vscode.commands.executeCommand('pcbcraft.open');
+      case 'save_png':
+        fs.writeFileSync(args.path, Buffer.from(String(args.data).split(',').pop(), 'base64'));
+        return null;
+      case 'quit':
+        return null;
       default:
-        throw new Error('Here the board is shown, not changed: change it with the pcbcraft command (in the terminal, or ask your AI), and this tab follows the file.');
+        return this.ask(cmd, args);
     }
   }
 
@@ -231,10 +265,12 @@ class BoardPanel {
         if (mtime(this.file) !== now) return;
         last = now;
         try {
-          this.scene = await run(['scene', this.file, '--view']);
-          this.emit('reload', this.scene);
-        } catch (e) {
-          this.emit('done', JSON.stringify({ error: String(e) }));
+          // Read again, unless the board in the tab is another file or has changes of its own:
+          // then the page asks the person what becomes of the file's.
+          const v = JSON.parse(await this.ask('board_view'));
+          if (v.file === this.file && !v.dirty) this.emit('reload', await this.ask('open_board', { path: this.file }));
+        } catch {
+          // No board in the tab yet.
         }
         this.check();
       }, 400);
@@ -280,6 +316,7 @@ class BoardPanel {
 
   dispose() {
     clearInterval(this.timer);
+    this.proc?.kill();
     diagnostics.delete(vscode.Uri.file(this.file));
     panels.delete(this.file);
   }
@@ -293,24 +330,10 @@ function mtime(file) {
   }
 }
 
-/// A footprint's 3D model as VRML text, from the project or KiCad's libraries, as the app reads it.
-function readModel(board, spec) {
-  const project = path.dirname(board);
-  const libs = [process.env.KICAD10_3DMODEL_DIR, process.env.KICAD9_3DMODEL_DIR, process.env.KICAD8_3DMODEL_DIR, process.env.KISYS3DMOD, '/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels', '/usr/share/kicad/3dmodels'].find(
-    (d) => d && fs.existsSync(d),
-  );
-  let file = spec.replace(/\$\{([^}]+)\}/g, (_, v) => {
-    if (v === 'KIPRJMOD') return project;
-    if (v.endsWith('3DMODEL_DIR') || v === 'KISYS3DMOD') {
-      if (!libs) throw new Error("KiCad's 3D model libraries are not installed");
-      return libs;
-    }
-    return process.env[v] || '';
-  });
-  if (!path.isAbsolute(file)) file = path.join(project, file);
-  // Only model files are handed to the page, whatever a board file asks for.
-  file = file.replace(/\.[^./\\]+$/, '') + '.wrl';
-  return fs.readFileSync(file, 'utf8');
+let channel;
+function log() {
+  channel ||= vscode.window.createOutputChannel('PCBCraft');
+  return channel;
 }
 
 module.exports = { activate, deactivate };

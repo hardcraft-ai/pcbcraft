@@ -168,6 +168,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--open-ok: taking copper up may leave links open, a fault is
                                            still refused); otherwise the board is written and kept as a
                                            restore point
+  pcbcraft serve                           a board worked on for a page that draws it (an editor's
+                                           tab): one JSON line in per command, with id, cmd and args,
+                                           and out its answer, with id and value or error, and the
+                                           events of the work, with event and payload. The
+                                           commands are those of PCBCraft's page
   pcbcraft scene  BOARD [--view]           the board as JSON, for viewers and scripts; --view as the
                                            page shows it, with its figures, restore points and standing
   pcbcraft start-over BOARD
@@ -765,6 +770,7 @@ fn main() -> ExitCode {
         "render" => render(&argv[1..]),
         "copper" => copper_cmd(&argv[1..]),
         "scene" => scene_cmd(&argv[1..]),
+        "serve" => serve_cmd(&argv[1..]),
         "synth" => synth_cmd(&argv[1..]),
         "home" => home_cmd(&argv[1..]),
         "adopt" => adopt_cmd(&argv[1..]),
@@ -4015,6 +4021,60 @@ fn branch_cmd(argv: &[String]) -> Result<bool, String> {
             None => "no restore point yet".into(),
         };
         println!("  {}  {:<18} {:>6}  {last}", if b.current { "*" } else { " " }, b.name, b.points);
+    }
+    Ok(true)
+}
+
+/// The app's work for a page in another program: commands in on stdin, answers and events out on
+/// stdout, one JSON object a line. Each command runs on a thread of its own, so that a stop
+/// reaches a run that is going.
+fn serve_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::session::{self, App, Events};
+    use std::io::{BufRead, Write};
+    use std::sync::{Arc, Mutex};
+    Args::parse(argv, &[])?;
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let say = {
+        let out = out.clone();
+        move |j: Json| {
+            if let Ok(mut o) = out.lock() {
+                let _ = writeln!(o, "{}", j.write());
+                let _ = o.flush();
+            }
+        }
+    };
+    let events = {
+        let say = say.clone();
+        Events::new(move |event, payload| say(Json::obj(vec![("event", event.into()), ("payload", payload.into())])))
+    };
+    let app = Arc::new(App::default());
+    let mut running = Vec::new();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (app, events, say) = (app.clone(), events.clone(), say.clone());
+        running.retain(|h: &std::thread::JoinHandle<()>| !h.is_finished());
+        running.push(std::thread::spawn(move || {
+            let (id, answer) = match Json::parse(&line) {
+                Ok(j) => {
+                    let id = j.get("id").cloned().unwrap_or(Json::Null);
+                    let cmd = j.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                    let args = j.get("args").cloned().unwrap_or(Json::obj(vec![]));
+                    (id, session::call(&app, &events, &cmd, &args))
+                }
+                Err(e) => (Json::Null, Err(format!("not a command: {e}"))),
+            };
+            say(match answer {
+                Ok(v) => Json::obj(vec![("id", id), ("value", v)]),
+                Err(e) => Json::obj(vec![("id", id), ("error", e.into())]),
+            });
+        }));
+    }
+    // The input is over: what was asked is answered before going.
+    for h in running {
+        let _ = h.join();
     }
     Ok(true)
 }
