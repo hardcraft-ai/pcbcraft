@@ -188,7 +188,16 @@ class BoardPanel {
       case 'workspace_place':
         return JSON.stringify({ inside: true, path: this.file });
       case 'open_board':
-        return run(['scene', this.file, '--view']);
+      case 'board_view':
+        this.scene = await run(['scene', this.file, '--view']);
+        return this.scene;
+      case 'propose_size': {
+        // The page asks what size to place the parts in: here, the board as it is.
+        const b = this.scene ? JSON.parse(this.scene).bbox : [0, 0, 0, 0];
+        return JSON.stringify({ width: +(b[2] - b[0]).toFixed(2), height: +(b[3] - b[1]).toFixed(2) });
+      }
+      case 'memory':
+        return '{}';
       case 'outside_change':
         // The tab follows the file by itself.
         return 'null';
@@ -222,7 +231,8 @@ class BoardPanel {
         if (mtime(this.file) !== now) return;
         last = now;
         try {
-          this.emit('reload', await run(['scene', this.file, '--view']));
+          this.scene = await run(['scene', this.file, '--view']);
+          this.emit('reload', this.scene);
         } catch (e) {
           this.emit('done', JSON.stringify({ error: String(e) }));
         }
