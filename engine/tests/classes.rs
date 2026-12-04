@@ -97,8 +97,9 @@ fn a_short_track_is_folded() {
     assert!(mine.iter().flat_map(|t| [t.a, t.b]).all(|p| ends(p) <= 2));
     // It stays near its line, and off the other track.
     assert!(mine.iter().flat_map(|t| [t.a, t.b]).all(|p| (p.y - 20.0).abs() <= 1.0 + 1e-6 && p.x >= 5.0 - 1e-6 && p.x <= 25.0 + 1e-6));
+    // The tracks join no pads here: their four ends lead nowhere, and that is all.
     let rep = drc::check(&b);
-    assert_eq!((rep.violations.len(), rep.acute_corners, rep.right_corners), (0, 0, 0));
+    assert_eq!((rep.violations.len() - rep.count("dangling"), rep.count("dangling"), rep.acute_corners, rep.right_corners), (0, 4, 0, 0));
     // Asked again, nothing moves.
     let count = b.tracks.len();
     assert_eq!(tune::tune(&mut b, &m, None, &TuneParams::default())[0].bumps, 0);

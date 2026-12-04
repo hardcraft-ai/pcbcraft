@@ -957,7 +957,7 @@ fn print_axial((done, left): (usize, usize)) {
 
 fn print_check(b: &Board, rep: &drc::Report) {
     println!(
-        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}, via by pad {}",
+        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}, via by pad {}, dangling {}",
         rep.nets_total,
         rep.missing_links(),
         rep.unconnected.len(),
@@ -965,7 +965,8 @@ fn print_check(b: &Board, rep: &drc::Report) {
         rep.count("edge"),
         rep.count("courtyard"),
         rep.count("keepout"),
-        rep.count("via_pad")
+        rep.count("via_pad"),
+        rep.count("dangling")
     );
     println!(
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
@@ -1670,6 +1671,10 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if let Some(r) = &router {
         print_failed(&b, r);
     }
+    let tidy = drc::drop_dangling(&mut b, &nets);
+    if tidy > 0 {
+        println!("  tidy       {tidy} track(s) of these nets that led nowhere taken up");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
@@ -2240,6 +2245,13 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     if !unrouted {
         for (n, k) in &rep.open {
             println!("  failed     {} ({} link(s))", b.net_name(*n), k);
+        }
+    }
+    if !unrouted {
+        // What led to the part where it stood, and nowhere now.
+        let tidy = drc::drop_dangling(&mut b, &rep.nets);
+        if tidy > 0 {
+            println!("  tidy       {tidy} track(s) that led nowhere taken up");
         }
     }
     let out = a.out(&path)?;

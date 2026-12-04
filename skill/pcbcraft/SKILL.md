@@ -140,6 +140,13 @@ have a hundred of them, mostly ground. Lay the nets the check names anew, the re
 `pcbcraft route BOARD --link NET --link NET … --anew` (on PGM2023: ten nets, 8 s, 102 → 0, nothing open, no new
 errors). Show the change with `pcbcraft diff` before it is committed.
 
+## Track ends that lead nowhere
+
+`check` counts "dangling": a track end that touches nothing of its net, no track, via, pad or zone (KiCad's
+`track_dangling`). `move` and `route --link` take up such stubs of the nets they worked on, and say so on a `tidy`
+line; a stub left from older work or from KiCad goes with `pcbcraft route BOARD --link NET`, which tidies that net.
+A board with zones not poured reads them by their outlines; KiCad's own check wants them poured (`pcbcraft fill`).
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:

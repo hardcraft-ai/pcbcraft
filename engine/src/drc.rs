@@ -63,6 +63,7 @@ impl Report {
             ("courtyard", self.count("courtyard").into()),
             ("keepout", self.count("keepout").into()),
             ("via_pad", self.count("via_pad").into()),
+            ("dangling", self.count("dangling").into()),
             ("track_mm", ((self.track_length * 10.0).round() / 10.0).into()),
             ("vias", self.vias.into()),
             ("acute_corners", self.acute_corners.into()),
@@ -597,6 +598,10 @@ pub fn check(board: &Board) -> Report {
     }
 
     corners(board, &ctx.pads, &mut rep);
+    for (i, e) in dangling(board) {
+        let t = &board.tracks[i];
+        rep.violations.push(Violation { kind: "dangling", nets: (t.net, t.net), at: e, actual: 0.0, required: 0.0, what: format!("track of {} on {} ends in nothing", board.net_name(t.net), board.layers[t.layer]) });
+    }
     let waiting = board.waiting();
     rep.waiting = waiting.iter().filter(|w| **w).count();
     if rep.waiting > 0 {
@@ -637,6 +642,54 @@ fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
                     rep.right_corners += 1;
                 }
             }
+        }
+    }
+}
+
+/// Track ends that touch nothing of their net: no other track, via, pad or zone. KiCad's check
+/// calls such an end dangling. Each as the track's index and the end.
+pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let mut out = Vec::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if t.net == NO_NET {
+            continue;
+        }
+        let bit = 1u32 << t.layer;
+        for e in [t.a, t.b] {
+            let near = 1e-3;
+            let joined = board.tracks.iter().enumerate().any(|(j, u)| j != i && u.net == t.net && u.layer == t.layer && dist_pt_seg(e, u.a, u.b) <= u.width / 2.0 + near)
+                || board.vias.iter().any(|v| v.net == t.net && v.layer_mask(nl) & bit != 0 && e.dist(v.pos) <= v.dia / 2.0 + near)
+                || pads.iter().any(|p| p.net == t.net && p.layers & bit != 0 && p.shape.sdf(e) <= t.width / 2.0)
+                || board.zones.iter().any(|z| {
+                    z.net == t.net
+                        && z.layers & bit != 0
+                        && (z.fills.iter().any(|(l, poly)| *l == t.layer && point_in_poly(e, poly)) || z.polys.iter().any(|poly| point_in_poly(e, poly)))
+                });
+            if !joined {
+                out.push((i, e));
+            }
+        }
+    }
+    out
+}
+
+/// Take up the tracks that lead nowhere: a track with an end that touches nothing, and then the
+/// one that led to it, until every end left touches something. Tracks laid by hand and locked
+/// stay, and so do the tracks of nets not named. Returns how many were taken up.
+pub fn drop_dangling(board: &mut Board, nets: &[usize]) -> usize {
+    let mut taken = 0;
+    loop {
+        let mut gone: Vec<usize> = dangling(board).into_iter().map(|d| d.0).filter(|&i| !board.tracks[i].locked && nets.contains(&board.tracks[i].net)).collect();
+        gone.sort_unstable();
+        gone.dedup();
+        if gone.is_empty() {
+            return taken;
+        }
+        taken += gone.len();
+        for i in gone.into_iter().rev() {
+            board.tracks.remove(i);
         }
     }
 }
