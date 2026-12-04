@@ -1104,6 +1104,20 @@ fn walled_ends(b: &Board, net: usize) {
                 for l in room::exits_lines(b, &ex) {
                     println!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name);
                 }
+                // The tracks and vias that wall it in may move: laid again with this net, they
+                // make room for it.
+                let mut walls: Vec<String> = ex
+                    .iter()
+                    .filter_map(|e| e.blocked.as_ref().map(|x| x.0.as_str()).or(e.stop.as_deref()))
+                    .filter_map(|w| w.strip_prefix("track ").or_else(|| w.strip_prefix("via ")))
+                    .filter_map(|w| w.rsplit_once(" at (").map(|x| x.0.to_string()))
+                    .collect();
+                walls.sort();
+                walls.dedup();
+                if !walls.is_empty() {
+                    let links: Vec<String> = std::iter::once(b.net_name(net).to_string()).chain(walls).map(|n| format!("--link {n}")).collect();
+                    println!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", links.join(" "));
+                }
             }
         }
     }
@@ -1193,6 +1207,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     // A width and a gap for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
+    let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
     if a.has("width") || a.has("gap") {
         let mut noted: Vec<String> = Vec::new();
         for &n in &nets {
@@ -1200,6 +1215,25 @@ fn route_link(a: &Args) -> Result<bool, String> {
             if let Some(g) = a.num("gap")?.filter(|g| *g < base.clearance - 1e-9 && !noted.contains(&base.name)) {
                 println!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name);
                 noted.push(base.name.clone());
+            }
+            // The class's wishes to keep apart go with it into the one for this routing.
+            let name = format!("link {}", b.net_name(n));
+            let wishes: Vec<(String, String, f64)> = b
+                .apart
+                .iter()
+                .filter_map(|(x, y, d)| match (x == &base.name, y == &base.name) {
+                    (true, _) => Some((name.clone(), y.clone(), *d)),
+                    (_, true) => Some((x.clone(), name.clone(), *d)),
+                    _ => None,
+                })
+                .collect();
+            b.apart.extend(wishes);
+            // So do its rules of layers and vias.
+            if let Some(l) = b.class_layers.iter().find(|(c, _)| *c == base.name).map(|x| x.1.clone()) {
+                b.class_layers.push((name.clone(), l));
+            }
+            if b.class_no_vias.contains(&base.name) {
+                b.class_no_vias.push(name.clone());
             }
             b.classes.push(pcbcraft::board::NetClass {
                 name: format!("link {}", b.net_name(n)),
@@ -1227,6 +1261,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     }
     let start = b.clone();
     let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    (b.apart, b.class_layers, b.class_no_vias) = apart_before;
     // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
     let straight = pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid);
     if straight > 0 {
@@ -2763,7 +2798,7 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let r = pcbcraft::lines::fence(&mut b, &nets, &p);
     println!(
-        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}, beside a ground pad {}, in a pad's way out {}; {} place(s) had one already",
+        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}, beside a ground pad {}, in a pad's way out {}; {} place(s) had one already. They are locked: taking up and --anew leave them (pcbcraft unlock BOARD --net {} frees them)",
         r.placed,
         b.net_name(ground),
         r.near_copper,
@@ -2773,7 +2808,8 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
         r.no_ground,
         r.by_pad,
         r.way_out,
-        r.had_one
+        r.had_one,
+        b.net_name(ground)
     );
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);

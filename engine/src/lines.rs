@@ -83,7 +83,7 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
                     continue;
                 }
                 let at = along + n * (off * s);
-                let v = Via { pos: at, dia: p.dia, drill: p.drill, net: p.ground, span: None, locked: false };
+                let v = Via { pos: at, dia: p.dia, drill: p.drill, net: p.ground, span: None, locked: true };
                 // Already one of the ground's, here or just placed.
                 if board.vias.iter().chain(placed.iter()).any(|o| o.net == p.ground && o.pos.dist(at) < p.pitch * 0.6) {
                     rep.had_one += 1;
