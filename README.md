@@ -100,7 +100,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft board-setup netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
@@ -242,6 +242,12 @@ the same way, into component classes
 ask for it. The method is a
 skill of its own, [skill/netclasses](skill/netclasses/SKILL.md); the reference is
 [docs/netclasses.md](docs/netclasses.md).
+
+**The board's make-up** - layer count and build-up, which inner layers are planes, the direction tracks take on each
+layer, the default track and via, vias tented or open - is set up by talking to your AI rather than in a form: it
+reads the board, shows what it is, asks what only you know and lists the changes it proposes, each with its reason
+and command ([skill/board-setup](skill/board-setup/SKILL.md)). `pcbcraft info` shows the make-up; directions agreed
+are kept as a habit, so every later run follows them.
 
 **A box** for the board is drawn outside the program too, in a solid modeller driven by a script, by you or by
 your AI. `pcbcraft enclosure` lists what the board asks of a box, in one frame of coordinates with z up: the outline,

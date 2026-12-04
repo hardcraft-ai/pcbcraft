@@ -242,6 +242,8 @@ are analog, fast digital or radio, and must stand apart, before placing. That is
 of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board has anything beyond plain signals
 (a USB connector, an antenna, a regulator, a converter), and before `place`: the classes are in the project file
 and on the footprints from then on.
+The board's make-up (layers, build-up, planes, the direction per layer, default rules, tented vias) is set up with
+the user in its own skill too: `skill/board-setup/SKILL.md`. `pcbcraft info` shows it.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
 
 ## A box for the board

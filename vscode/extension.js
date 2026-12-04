@@ -65,7 +65,7 @@ async function skills(context, asked) {
   let take = old;
   if (missing.length && (asked || !context.globalState.get('skillsOffered'))) {
     await context.globalState.update('skillsOffered', true);
-    const go = asked ? 'Install' : await vscode.window.showInformationMessage(`PCBCraft: let Claude use PCBCraft's skills (${missing.join(', ')}): placing, routing, net classes, test jigs, boxes? They go to ~/.claude/skills.`, 'Install', 'Not now');
+    const go = asked ? 'Install' : await vscode.window.showInformationMessage(`PCBCraft: let Claude use PCBCraft's skills (${missing.join(', ')}): placing, routing, setting a board up, net classes, test jigs, boxes? They go to ~/.claude/skills.`, 'Install', 'Not now');
     if (go === 'Install') take = take.concat(missing);
   }
   for (const n of take) {
