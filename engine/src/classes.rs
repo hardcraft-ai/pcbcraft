@@ -42,6 +42,10 @@ pub struct ClassSpec {
     pub matches: Vec<Match>,
     /// Classes this one should keep away from where there is room, and by how much, mm.
     pub apart: Vec<(String, f64)>,
+    /// The copper layers its tracks are kept to; empty: any.
+    pub layers: Vec<String>,
+    /// No vias on its nets: `"vias": 0`.
+    pub no_vias: bool,
     /// The reasoning, kept with the class for whoever reviews it.
     pub why: String,
 }
@@ -83,6 +87,11 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             let from = a.get("from").map(names).filter(|f| !f.is_empty()).ok_or_else(|| format!("class {name}: apart needs \"from\", the classes to keep away from"))?;
             apart.extend(from.into_iter().map(|f| (f, by)));
         }
+        let no_vias = match c.get("vias") {
+            None | Some(Json::Null) => false,
+            Some(v) if v.as_f64() == Some(0.0) => true,
+            Some(_) => return Err(format!("class {name}: \"vias\" can only be 0, for a class without vias")),
+        };
         if let Some(m) = matches.iter().find(|m| m.nets.len() < 2) {
             return Err(format!("class {name}: a match needs two nets or more, got {:?}", m.nets));
         }
@@ -97,6 +106,8 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             nets: c.get("nets").map(names).unwrap_or_default(),
             matches,
             apart,
+            layers: c.get("layers").map(names).unwrap_or_default(),
+            no_vias,
             why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(),
             name,
         });
@@ -324,6 +335,16 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             m.within
         ));
     }
+    // Layers and vias, as rules KiCad's own check keeps too.
+    for c in specs {
+        if !c.layers.is_empty() {
+            let cond: Vec<String> = c.layers.iter().map(|l| format!("A.Layer != '{l}'")).collect();
+            s.push_str(&format!("(rule \"pcbcraft layers {}: {}\"\n\t(condition \"A.NetClass == '{}' && {}\")\n\t(constraint disallow track))\n", c.layers.join(" "), c.name, c.name, cond.join(" && ")));
+        }
+        if c.no_vias {
+            s.push_str(&format!("(rule \"pcbcraft no vias: {}\"\n\t(condition \"A.NetClass == '{}'\")\n\t(constraint disallow via))\n", c.name, c.name));
+        }
+    }
     // The clearance among a class's own nets: a rule for KiCad that takes the class's larger
     // clearance back between two nets that are both in it.
     for c in specs {
@@ -391,6 +412,36 @@ pub fn read_aparts(text: &str) -> Vec<(String, String, f64)> {
 /// The clearances classes keep among their own nets, as `rules` wrote them: class and mm.
 pub fn read_amongs(text: &str) -> Vec<(String, f64)> {
     read_wishes(text, "(rule \"pcbcraft among ").into_iter().filter(|(a, b, _)| a == b).map(|(a, _, v)| (a, v)).collect()
+}
+
+/// The layers classes keep their tracks to, as `rules` wrote them: class and layer names.
+pub fn read_class_layers(text: &str) -> Vec<(String, Vec<String>)> {
+    rule_names(text)
+        .into_iter()
+        .filter_map(|n| n.strip_prefix("pcbcraft layers ").and_then(|r| r.rsplit_once(": ")).map(|(l, c)| (c.to_string(), l.split_whitespace().map(String::from).collect())))
+        .collect()
+}
+
+/// The classes that take no vias, as `rules` wrote them.
+pub fn read_no_vias(text: &str) -> Vec<String> {
+    rule_names(text).into_iter().filter_map(|n| n.strip_prefix("pcbcraft no vias: ").map(String::from)).collect()
+}
+
+/// The names of the rules written here.
+fn rule_names(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l == RULES_END {
+            inside = false;
+        } else if begins(l) {
+            inside = true;
+        } else if let Some(rest) = l.strip_prefix("(rule \"").filter(|_| inside) {
+            out.extend(rest.split('"').next().map(String::from));
+        }
+    }
+    out
 }
 
 /// Wishes of one kind, by the way their rules begin.
@@ -757,6 +808,9 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
         }
         if s.among.is_some() && s.clearance.is_none() {
             out.push(format!("class {}: a clearance among its own nets is given without the clearance to everything else", s.name));
+        }
+        for l in s.layers.iter().filter(|l| !board.layers.contains(l)) {
+            out.push(format!("class {}: no copper layer is called {l}; the board's are {}", s.name, board.layers.join(" ")));
         }
         for (other, _) in &s.apart {
             if other != "Default" && !specs.iter().any(|x| &x.name == other) && !board.classes.iter().any(|x| &x.name == other) {

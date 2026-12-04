@@ -149,9 +149,9 @@ A habit worked out with `"finish": true` is followed as a finishing pass after r
    example shows, with small edits of copper:
 
    ```sh
-   pcbcraft copper lamp --at 133.1,96.4 --radius 1.5          # the tracks (t12), vias (v3) and pads there
+   pcbcraft copper lamp --at 133.1,96.4 --radius 1.5          # the tracks (t.3fa2c1), vias (v.9b01e2) and pads there
    pcbcraft render lamp --at 133.1,96.4 --radius 1.5 --layer F.Cu --net /GND -o spot.png
-   pcbcraft copper lamp --drop t133,t140 --move v18:132.0,96.38 --track 'F.Cu:0.2:/GND:133.096,96.38;132.0,96.38' -m "C3.1"
+   pcbcraft copper lamp --drop t.4c19e0,t.a2771b --move v.0d93f5:132.0,96.38 --track 'F.Cu:0.2:/GND:133.096,96.38;132.0,96.38' -m "C3.1"
    ```
 
    An edit that loses a connection or brings a fault that was not there is refused, and the board stays as it was.

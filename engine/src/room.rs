@@ -7,6 +7,7 @@
 //! The same measures as `check` are used, so a place that fits passes it.
 
 use crate::board::{Board, Part, PadKind, NO_NET};
+use crate::drc::{via_pad_gap, COURTYARD_TOL};
 use crate::geom::{Aabb, Pt, RBox};
 use crate::json::Json;
 
@@ -101,7 +102,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     // Why the part does not fit as `cand` stands: what kind, and what is in the way.
     let refuse = |cand: &Part| -> Option<(&'static str, String)> {
         let body = cand.abs_body();
-        if let Some(i) = bodies.iter().position(|(b, back, thru)| (*back == cand.back || *thru || cand.is_through()) && body.grow(-0.005).overlap(&b.grow(-0.005)) > 0.0) {
+        if let Some(i) = bodies.iter().position(|(b, back, thru)| (*back == cand.back || *thru || cand.is_through()) && body.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL)) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
         }
         let corners = [body.lo, body.hi, Pt::new(body.lo.x, body.hi.y), Pt::new(body.hi.x, body.lo.y)];
@@ -138,6 +139,12 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
                 let gap = shape.sdf(v.pos) - v.dia / 2.0;
                 if v.layer_mask(board.layers.len()) & layers != 0 && other(v.net) && gap < need(v.net) - 1e-6 {
                     return Some(("copper", format!("{me} – via {} at ({:.2}, {:.2}): {:.3} mm, needs {}", names(v.net), v.pos.x, v.pos.y, gap.max(0.0), need(v.net))));
+                }
+                // A via of the pad's own net beside a surface pad: the paste would run into it,
+                // as the check counts it.
+                let paste = via_pad_gap(board, layers);
+                if pad.kind == PadKind::Smd && v.layer_mask(board.layers.len()) & layers != 0 && !other(v.net) && shape.sdf(v.pos) > 0.0 && gap < paste - 1e-6 {
+                    return Some(("copper", format!("{me} – via {} at ({:.2}, {:.2}): {:.3} mm, the pad's paste needs {paste}", names(v.net), v.pos.x, v.pos.y, gap.max(0.0))));
                 }
             }
         }

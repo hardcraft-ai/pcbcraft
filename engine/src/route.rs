@@ -261,6 +261,9 @@ struct Size {
     /// clearance. 0 and the class's clearance for every other class.
     fam: usize,
     own: f64,
+    /// The layers its tracks may use, and whether it may take vias, by its class's rules.
+    layers: u32,
+    no_via: bool,
 }
 
 impl Size {
@@ -786,7 +789,7 @@ impl Router {
                 Some(own) => (1 + group_names.iter().position(|n| *n == c.name).unwrap_or(0), own),
                 None => (0, c.clearance),
             };
-            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp, fam, own }
+            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp, fam, own, layers: b.layers_of(net), no_via: b.no_vias(net) }
         };
         let wish = |a: &Size, c: &Size| -> f64 {
             if a.grp == 0 || c.grp == 0 || a.grp == c.grp {
@@ -810,7 +813,7 @@ impl Router {
         // keeps the spacing its class asks for.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
-            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, ..sizes[0] };
+            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, layers: sizes[k].layers, no_via: sizes[k].no_via, ..sizes[0] };
             narrow_of[k] = if sizes[k].w <= sizes[0].w {
                 k
             } else {
@@ -972,7 +975,7 @@ impl Router {
                     let c = iy * nx + ix;
                     // A closed band around the grid, so that searches and stamps need no bounds checks.
                     let band = ix < bw || iy < bw || ix >= nx - bw || iy >= ny - bw;
-                    if band || edge_v[c] != FREE || outside[c] {
+                    if band || edge_v[c] != FREE || outside[c] || sz.no_via {
                         for vi in 0..vl {
                             hv[vi * plane + c] = ALL;
                         }
@@ -980,7 +983,8 @@ impl Router {
                     for l in 0..nl {
                         let n = l * plane + c;
                         // A pad at the board edge stays reachable inside its own copper.
-                        if band || roles[l] == LayerRole::Plane || ((edge_t[c] != FREE || outside[c] || keep_t[n] != FREE) && inpad[n] == FREE) {
+                        // A layer the class keeps its tracks off is closed, its own pads there too.
+                        if band || roles[l] == LayerRole::Plane || sz.layers & (1 << l) == 0 || ((edge_t[c] != FREE || outside[c] || keep_t[n] != FREE) && inpad[n] == FREE) {
                             ht[n] = ALL;
                         }
                     }

@@ -72,7 +72,11 @@ fn spots_like_the_one_put_right_are_found() {
     let gone = Edit { drop_tracks: vec![j], ..Edit::default() }.apply(&now).unwrap();
     assert!(copper::judge(&now, &gone).unwrap_err().contains("connection is lost"));
     assert!(Edit { drop_vias: vec![now.vias.len()], ..Edit::default() }.apply(&now).is_err(), "a via that is not there");
-    assert!(copper::list(&now, t.a, 0.5).iter().any(|l| l.starts_with(&format!("t{j} "))));
+    // Listed by a name that holds through writes, and that name finds the track again.
+    let id = copper::track_id(&now, &t);
+    assert!(copper::list(&now, t.a, 0.5).iter().any(|l| l.starts_with(&format!("{id} "))));
+    assert_eq!(copper::resolve(&now, &id).unwrap(), ('t', vec![j]));
+    assert_eq!(copper::resolve(&after, &id).unwrap_err().contains("no track"), true, "split, the track is another");
 
     // Drawn by hand in the app: the example is between two restore points, a spot answered no is
     // kept as a lesson and not offered again for that example, one answered yes is kept too.

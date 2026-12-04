@@ -40,6 +40,10 @@ pub struct FenceReport {
     pub hole: usize,
     pub no_ground: usize,
     pub had_one: usize,
+    /// Beside a ground pad, where the pad's paste would run into the via.
+    pub by_pad: usize,
+    /// In front of a pad of another net not routed yet, where its track would go out.
+    pub way_out: usize,
 }
 
 /// Lay ground vias along each track of `nets`. Every via must keep its clearance to every other
@@ -52,6 +56,15 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
     let keepouts = board.abs_keepouts();
     let rules = board.rules.clone();
     let line: Vec<_> = board.tracks.iter().filter(|t| nets.contains(&t.net)).cloned().collect();
+    // Pads of other nets that no copper of theirs reaches yet: their way out is kept free.
+    let unrouted: Vec<_> = pads
+        .iter()
+        .filter(|a| a.net != NO_NET && a.net != p.ground && a.kind != PadKind::NpThru && !nets.contains(&a.net))
+        .filter(|a| !board.tracks.iter().any(|t| t.net == a.net && a.layers & (1 << t.layer) != 0 && (a.shape.sdf(t.a) <= t.width / 2.0 + 1e-6 || a.shape.sdf(t.b) <= t.width / 2.0 + 1e-6)))
+        .filter(|a| !board.vias.iter().any(|v| v.net == a.net && a.shape.sdf(v.pos) <= v.dia / 2.0 + 1e-6))
+        .filter(|a| !(0..nl).any(|l| a.layers & (1 << l) != 0 && board.zone_at(a.shape.c, l, &keepouts).is_some_and(|z| board.zones[z].net == a.net)))
+        .cloned()
+        .collect();
     let mut placed: Vec<Via> = Vec::new();
     for t in &line {
         let len = t.a.dist(t.b);
@@ -82,6 +95,17 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
                     || board.vias.iter().any(|o| o.net != p.ground && o.pos.dist(at) - o.dia / 2.0 - r < board.pair_clearance(p.ground, o.net) - 1e-6);
                 if near {
                     rep.near_copper += 1;
+                    continue;
+                }
+                // The same rule as the check's: a via outside a surface pad of its own net keeps
+                // the gap that the pad's paste needs.
+                if pads.iter().any(|a| a.net == p.ground && a.kind == PadKind::Smd && a.shape.sdf(at) > 0.0 && a.shape.sdf(at) - r < crate::drc::via_pad_gap(board, a.layers) - 1e-6) {
+                    rep.by_pad += 1;
+                    continue;
+                }
+                // A pad with nothing on it yet needs room for one track past the via.
+                if unrouted.iter().any(|a| a.shape.sdf(at) - r < board.pair_clearance(p.ground, a.net) + board.class_of(a.net).track_width + board.class_of(a.net).clearance - 1e-6) {
+                    rep.way_out += 1;
                     continue;
                 }
                 let hole = board.vias.iter().chain(placed.iter()).any(|o| o.pos.dist(at) - (o.drill + p.drill) / 2.0 < rules.hole_to_hole - 1e-6)

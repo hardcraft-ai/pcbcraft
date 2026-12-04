@@ -156,10 +156,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            front) within R mm (default 2), the net picked out, as a PNG;
                                            --point draws the board as restore point N holds it
   pcbcraft copper BOARD --at X,Y [--radius R] [--point N]
-                                           the tracks (t12), vias (v3) and pads within R mm (default 1.5),
-                                           numbered for the edit below
-  pcbcraft copper BOARD [--drop t12,v3] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]… [--open-ok]
-                [--move v3:X,Y]… [-m NOTE]
+                                           the tracks (t.3fa2c1), vias (v.9b01e2) and pads within R mm
+                                           (default 1.5), named for the edit below by what they are: a
+                                           name holds while its piece stays, through writes of the board
+  pcbcraft copper BOARD [--drop t.3fa2c1,v.9b01e2] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]…
+                [--open-ok] [--move v.9b01e2:X,Y]… [-m NOTE]
                                            put copper right a few pieces at a time: take tracks and vias
                                            up, lay a track through points (as wide as its net is drawn
                                            where it starts, unless WIDTH is given), set or move a via. Refused, and
@@ -1054,6 +1055,18 @@ fn print_failed(b: &Board, r: &route::Router) {
             _ => "partly fixed copper, partly other nets in the way",
         };
         println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
+        // A class that keeps to some layers or takes no vias has less room than the others.
+        let class = b.class_of(n).name;
+        let mut kept: Vec<String> = Vec::new();
+        if b.layers_of(n) != b.all_layers() {
+            kept.push(format!("to {}", b.layers.iter().enumerate().filter(|(i, _)| b.layers_of(n) & (1 << i) != 0).map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(" ")));
+        }
+        if b.no_vias(n) {
+            kept.push("without vias".into());
+        }
+        if !kept.is_empty() {
+            println!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and "));
+        }
         walled_ends(b, n);
     }
 }
@@ -2682,7 +2695,7 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
     };
     let r = pcbcraft::lines::fence(&mut b, &nets, &p);
     println!(
-        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}; {} place(s) had one already",
+        "fence      {} via(s) to {} laid; left out: other copper {}, edge {}, keep-out {}, another hole {}, no ground zone there {}, beside a ground pad {}, in a pad's way out {}; {} place(s) had one already",
         r.placed,
         b.net_name(ground),
         r.near_copper,
@@ -2690,6 +2703,8 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
         r.keepout,
         r.hole,
         r.no_ground,
+        r.by_pad,
+        r.way_out,
         r.had_one
     );
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
@@ -3069,7 +3084,7 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
     let (board, doc) = kicad::load(&path)?;
     let mut e = Edit::default();
     for d in a.all("drop") {
-        copper::parse_ids(&d, &mut e)?;
+        copper::parse_ids(&board, &d, &mut e)?;
     }
     let layer = |l: &str| board.layers.iter().position(|x| x == l).ok_or_else(|| format!("no copper layer {l}: {}", board.layers.join(" ")));
     let net = |n: &str| board.net_id(n).ok_or_else(|| format!("no net named '{n}'"));
@@ -3096,9 +3111,11 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
         e.vias.push((copper::parse_pt(p)?, n, c.via_dia, c.via_drill));
     }
     for m in a.all("move") {
-        let (id, p) = m.split_once(':').ok_or_else(|| format!("--move '{m}': v3:X,Y"))?;
-        let i: usize = id.strip_prefix('v').and_then(|n| n.parse().ok()).ok_or_else(|| format!("--move: '{id}' is not a via: v3"))?;
-        e.move_vias.push((i, copper::parse_pt(p)?));
+        let (id, p) = m.split_once(':').ok_or_else(|| format!("--move '{m}': v.9b01e2:X,Y"))?;
+        match copper::resolve(&board, id)? {
+            ('v', n) => e.move_vias.push((n[0], copper::parse_pt(p)?)),
+            _ => return Err(format!("--move: '{id}' is not a via: v.9b01e2")),
+        }
     }
     if e.is_empty() {
         return Err("nothing to do: --at X,Y lists the copper near a place; --drop, --track, --via and --move change it".into());
