@@ -94,6 +94,17 @@ Every command that saves a restore point records its command line. `pcbcraft ses
 writes them out as a script; after a change of the schematic, or for a branch, `BOARD=widget sh redo.sh` runs the
 same steps again. Points made in the app or by hand in KiCad have no command: the script says where they were.
 
+## Routing again in a style: explore, not one run after another
+
+Asked to route a board again in some way ("keep to 90°", "fewer vias", "straighter"), do not try the routing
+options one run after another: a full routing takes its quarter of a minute, and ten in a row keep the person
+waiting. Run them side by side, one branch on each core: `pcbcraft explore BOARD --branches 8 [route options] -o DIR`
+(outside the workspace `-o DIR` is needed), then compare the results it ranks and show the best with `diff`. For
+corners of 90°: `--layers h,v,h,v` (every layer one way, front first; planes stay planes when named so), a higher
+`--dir-penalty` keeps tracks to their layer's way, and `--grid` finer than 0.1 only where pads are fine-pitched, for
+it costs time. In zsh a variable holding several options is not split into words: write the options out, or
+`${=opts}`.
+
 ## Where does a part fit
 
 `pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` lists the nearest places where C12 fits by the board's
