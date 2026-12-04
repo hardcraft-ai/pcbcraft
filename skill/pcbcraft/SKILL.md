@@ -121,10 +121,10 @@ still comes into from the side, at a slant or off the middle line (a wish, not a
 where there is room, refusing the whole if anything would break. Round pads, pads as narrow as their track (a
 supply track or pour) and pads with a via in them are not asked of.
 
-## Vias by pads, on boards routed before 0.0.10
+## Vias by pads, on boards routed before 0.0.3
 
 `check` counts "via by pad": a via of a pad's own net so near the surface pad that its paste runs into the hole
-(0.15 mm, 0.25 mm with open vias). The router keeps that gap since 0.0.10 (1.12.2026); a board routed before it can
+(0.15 mm, 0.25 mm with open vias). The router keeps that gap since 0.0.3 (1.12.2026); a board routed before it can
 have a hundred of them, mostly ground. Lay the nets the check names anew, the rest untouched:
 `pcbcraft route BOARD --link NET --link NET … --anew` (on PGM2023: ten nets, 8 s, 102 → 0, nothing open, no new
 errors). Show the change with `pcbcraft diff` before it is committed.
