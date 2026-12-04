@@ -41,7 +41,7 @@ fn stock_dir() -> Option<PathBuf> {
 }
 
 /// Library nickname -> directory, from the project's and the user's footprint library tables.
-fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
+pub(crate) fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
     let stock = stock_dir();
     let mut tables = vec![project.join("fp-lib-table")];
     for base in [home().join("Library/Preferences/kicad"), home().join(".config/kicad"), home().join("AppData/Roaming/kicad")] {
@@ -86,7 +86,7 @@ pub fn library_footprint(id: &str, project: &Path) -> Option<Sx> {
     find_footprint(id, &library_dirs(project))
 }
 
-fn find_footprint(id: &str, libs: &HashMap<String, PathBuf>) -> Option<Sx> {
+pub(crate) fn find_footprint(id: &str, libs: &HashMap<String, PathBuf>) -> Option<Sx> {
     let (lib, name) = id.split_once(':')?;
     let mut tries = Vec::new();
     if let Some(d) = libs.get(lib) {
@@ -98,7 +98,7 @@ fn find_footprint(id: &str, libs: &HashMap<String, PathBuf>) -> Option<Sx> {
     tries.iter().find_map(|p| std::fs::read_to_string(p).ok()).and_then(|t| Sx::parse(&t).ok())
 }
 
-fn text_property(name: &str, value: &str) -> Sx {
+pub(crate) fn text_property(name: &str, value: &str) -> Sx {
     Sx::list(
         "property",
         vec![
@@ -299,6 +299,68 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
     let root = Sx::list("kicad_pcb", items);
     std::fs::write(out, root.write()).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(rep)
+}
+
+/// A part's footprint exchanged for `new`, a footprint of the library, named `id`: place, turn
+/// (carried onto pads and texts, as the file holds them), reference, value, its own fields and
+/// the link to the schematic come along from `old`, and each pad keeps the net of the old pad of
+/// the same number.
+pub fn exchange_footprint(old: &Sx, mut new: Sx, id: &str) -> Sx {
+    let rot = old.child("at").and_then(|a| a.f64(3)).unwrap_or(0.0);
+    let net_of = |pad: &str| old.children("pad").find(|p| p.text(1) == Some(pad)).and_then(|p| p.child("net")).cloned();
+    let text_of = |name: &str| old.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2)).unwrap_or("").to_string();
+    if let Some(v) = new.items_mut() {
+        v[0] = Sx::atom("footprint");
+        v[1] = Sx::str(id);
+        v.retain(|c| !matches!(c.head(), "version" | "generator" | "generator_version" | "at" | "uuid"));
+        let at = v.iter().position(|c| c.head() == "layer").map(|k| k + 1).unwrap_or(2);
+        for keep in ["at", "uuid"] {
+            if let Some(c) = old.child(keep) {
+                v.insert(at, c.clone());
+            }
+        }
+        for c in v.iter_mut() {
+            let head = c.head().to_string();
+            if head == "property" {
+                let name = c.text(1).unwrap_or("").to_string();
+                if matches!(name.as_str(), "Reference" | "Value") {
+                    if let Some(list) = c.items_mut() {
+                        list[2] = Sx::str(text_of(&name));
+                    }
+                }
+            }
+            if head == "pad" {
+                let pad = c.text(1).unwrap_or("").to_string();
+                if let (Some(net), Some(list)) = (net_of(&pad), c.items_mut()) {
+                    list.push(net);
+                }
+            }
+            // Pads and texts carry their rotation on the board.
+            if matches!(head.as_str(), "pad" | "property" | "fp_text") && rot != 0.0 {
+                if let Some(a) = c.child_mut("at") {
+                    let (x, y, own) = (a.f64(1).unwrap_or(0.0), a.f64(2).unwrap_or(0.0), a.f64(3).unwrap_or(0.0));
+                    *a = Sx::list("at", vec![Sx::num(x), Sx::num(y), Sx::num(crate::geom::norm_angle(own + rot))]);
+                }
+            }
+        }
+        // What ties the part to the schematic, and its own fields, come along.
+        for c in old.items() {
+            let extra = c.head() == "property" && !v.iter().any(|n| n.head() == "property" && n.text(1) == c.text(1));
+            if matches!(c.head(), "path" | "sheetname" | "sheetfile") || extra {
+                v.push(c.clone());
+            }
+        }
+    }
+    new
+}
+
+/// The schematic's netlist, as KiCad exports it (needs kicad-cli).
+pub fn netlist(schematic: &Path) -> Result<Sx, String> {
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-netlist-{}.net", std::process::id()));
+    kicad::run_cli(&["sch", "export", "netlist", "--format", "kicadsexpr", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
+    let text = std::fs::read_to_string(&tmp).map_err(|e| format!("netlist: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    Sx::parse(&text)
 }
 
 /// What bringing the symbols' fields onto the footprints did.

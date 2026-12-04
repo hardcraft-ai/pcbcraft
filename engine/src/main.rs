@@ -153,6 +153,13 @@ pcbcraft: automatic placement and routing for KiCad boards
       --width MM           the other way round: what a track this wide gives
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
+  pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
+                                           a changed schematic into a placed and routed board, as KiCad's
+                                           Update PCB from Schematic: values, footprints (exchanged in
+                                           place), pads onto other nets, nets renamed (their copper stays),
+                                           parts new (beside the board) or gone. Without --apply only the
+                                           list. With it the copper that ends in a changed pad is taken up
+                                           and its nets are left open for route --link; the rest stays
   pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
                                            or open, each copper layer's role, routing direction and zones,
                                            the net classes, the habits that change routing
@@ -166,11 +173,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the tracks (t.3fa2c1), vias (v.9b01e2) and pads within R mm
                                            (default 1.5), named for the edit below by what they are: a
                                            name holds while its piece stays, through writes of the board
-  pcbcraft copper BOARD [--drop t.3fa2c1,v.9b01e2] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y]…
+  pcbcraft copper BOARD [--drop t.3fa2c1,v.9b01e2] [--track LAYER:[WIDTH:]NET:X,Y;X,Y…]… [--via NET:X,Y[:DIA/DRILL|like]]…
                 [--open-ok] [--move v.9b01e2:X,Y]… [-m NOTE]
                                            put copper right a few pieces at a time: take tracks and vias
                                            up, lay a track through points (as wide as its net is drawn
-                                           where it starts, unless WIDTH is given), set or move a via. Refused, and
+                                           where it starts, unless WIDTH is given), set or move a via (the
+                                           net class's size, DIA/DRILL, or like: the size most of the net's
+                                           vias have). Refused, and
                                            nothing written, when a connection is lost or a fault is new
                                            (--open-ok: taking copper up may leave links open, a fault is
                                            still refused); otherwise the board is written and kept as a
@@ -794,6 +803,7 @@ fn main() -> ExitCode {
     let watched = pcbcraft::watch::begin(&argv);
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
+        "update" => update_cmd(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
         "render" => render(&argv[1..]),
         "copper" => copper_cmd(&argv[1..]),
@@ -3299,6 +3309,60 @@ fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
 }
 
 /// The symbols' fields onto their footprints.
+/// A changed schematic into a routed board: what differs, in the board's terms, and with --apply
+/// written, the copper of changed pads taken up and those nets left open for `route --link`.
+fn update_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["apply"])?;
+    let path = a.board()?;
+    let sch = a.get("schematic").map(PathBuf::from).unwrap_or_else(|| path.with_extension("kicad_sch"));
+    if !sch.exists() {
+        return Err(format!("{}: no schematic there; give it with --schematic", sch.display()));
+    }
+    let apply = a.has("apply");
+    // Where it goes is settled before any work is spent; the list alone writes nothing.
+    let out = if apply { a.out(&path)? } else { path.clone() };
+    if apply && out == path {
+        if pcbcraft::changes::since_last_point(&path)?.is_some_and(|c| !c.is_empty()) {
+            return Err("the board was changed by hand since the last restore point: say first what is done with that (pcbcraft changes)".into());
+        }
+        if pcbcraft::changes::open_in_kicad(&path) {
+            return Err("KiCad has the board open: close it there first, so that the two do not write over each other".into());
+        }
+    }
+    let (b, doc, plan, done) = pcbcraft::update::update(&path, &sch, apply)?;
+    println!("update     {} change(s) from {}", plan.changes.len(), sch.display());
+    for c in &plan.changes {
+        println!("  {}", c.line());
+    }
+    for n in &plan.notes {
+        println!("  note       {n}");
+    }
+    if plan.changes.is_empty() {
+        println!("nothing to do: the board is as the schematic says");
+        return Ok(true);
+    }
+    if !apply {
+        println!("next       --apply writes them; the copper that ends in a changed pad is taken up and its nets left open");
+        return Ok(true);
+    }
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let chk = drc::check(&b);
+    println!("copper     {} track(s) and {} via(s) taken up where pads changed", done.tracks, done.vias);
+    print_check(&b, &chk);
+    println!("wrote {}", out.display());
+    if !done.open.is_empty() {
+        let links: Vec<String> = done.open.iter().map(|n| format!("--link '{n}'")).collect();
+        println!("next       pcbcraft route {} {}", a.pos[0], links.join(" "));
+    }
+    if b.waiting().iter().any(|w| *w) {
+        println!("next       new parts wait beside the board: pcbcraft room BOARD REF --near X,Y finds them a place, move puts them there");
+    }
+    if !a.has("o") {
+        save_point(&out, "update", &format!("{} change(s) from the schematic", plan.changes.len()), Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(true)
+}
+
 fn fields_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
@@ -3879,10 +3943,41 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
         e.tracks.push((l, width, n, pts));
     }
     for v in a.all("via") {
-        let (n, p) = v.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y"))?;
+        // NET:X,Y, and a size after it when wanted: DIA/DRILL, or "like" for the size most of the
+        // net's vias have (those the router set from pads to a plane, often smaller than the class's).
+        let (head, last) = v.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y[:DIA/DRILL|like]"))?;
+        let (n, p, size) = if last.contains('/') || last == "like" {
+            let (n, p) = head.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y[:DIA/DRILL|like]"))?;
+            (n, p, Some(last))
+        } else {
+            (head, last, None)
+        };
         let n = net(n)?;
         let c = board.class_of(n);
-        e.vias.push((copper::parse_pt(p)?, n, c.via_dia, c.via_drill));
+        let (dia, drill) = match size {
+            None => (c.via_dia, c.via_drill),
+            Some("like") => {
+                let mut sizes: Vec<((i64, i64), usize)> = Vec::new();
+                for x in board.vias.iter().filter(|x| x.net == n) {
+                    let k = ((x.dia * 1000.0).round() as i64, (x.drill * 1000.0).round() as i64);
+                    match sizes.iter_mut().find(|s| s.0 == k) {
+                        Some(s) => s.1 += 1,
+                        None => sizes.push((k, 1)),
+                    }
+                }
+                let best = sizes.iter().max_by_key(|s| s.1).ok_or_else(|| format!("--via '{v}': the net has no vias to take the size of"))?;
+                (best.0 .0 as f64 / 1000.0, best.0 .1 as f64 / 1000.0)
+            }
+            Some(t) => {
+                let (d, h) = t.split_once('/').unwrap();
+                let (d, h): (f64, f64) = (d.parse().map_err(|_| format!("--via '{v}': bad diameter"))?, h.parse().map_err(|_| format!("--via '{v}': bad drill"))?);
+                if h >= d {
+                    return Err(format!("--via '{v}': the drill must be smaller than the diameter"));
+                }
+                (d, h)
+            }
+        };
+        e.vias.push((copper::parse_pt(p)?, n, dia, drill));
     }
     for m in a.all("move") {
         let (id, p) = m.split_once(':').ok_or_else(|| format!("--move '{m}': v.9b01e2:X,Y"))?;

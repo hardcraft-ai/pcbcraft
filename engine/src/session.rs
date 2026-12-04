@@ -737,9 +737,10 @@ fn open_file(path: &std::path::Path) -> Result<(), String> {
     cmd.arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The board as it is here on paper at its true size: a PDF in the fab folder, opened in the
-/// viewer of the system to be printed from there.
-pub fn make_proof(paper: String, state: &App) -> Result<String, String> {
+/// The board as it is here on paper at its true size: a PDF in the fab folder (or in `dir`, for an
+/// editor that keeps it out of the person's work), opened in the viewer of the system to be
+/// printed from there.
+pub fn make_proof(paper: String, dir: Option<String>, state: &App) -> Result<String, String> {
     with(state, |s| {
         let paper = crate::proof::Paper::parse(&paper).ok_or("paper: a4 or a3")?;
         let project = Project::of(&s.path);
@@ -748,7 +749,8 @@ pub fn make_proof(paper: String, state: &App) -> Result<String, String> {
             rev = project.working_rev(&s.board.rev);
         }
         let name = crate::marks::name_of(&s.board, &s.path);
-        let (file, made) = crate::release::write_proof(&s.board, &name, &rev, paper, &workspace::fab_dir(&s.path))?;
+        let into = dir.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| workspace::fab_dir(&s.path));
+        let (file, made) = crate::release::write_proof(&s.board, &name, &rev, paper, &into)?;
         open_file(&file)?;
         Ok(Json::obj(vec![
             ("file", file.to_string_lossy().to_string().into()),
@@ -1655,7 +1657,7 @@ pub fn call(state: &App, events: &Events, cmd: &str, args: &Json) -> Result<Json
         "make_fab" => text(make_fab(state)),
         "mark_board" => text(mark_board(a.text("name")?, a.text("code")?, a.num("module")?, a.text("label")?, a.text("side")?, a.yes("again")?, a.text("logo")?, a.num("logo_width")?, state)),
         "release_board" => text(release_board(a.text("note")?, a.yes("accept")?, state)),
-        "make_proof" => text(make_proof(a.text("paper")?, state)),
+        "make_proof" => text(make_proof(a.text("paper")?, a.text("dir").ok(), state)),
         "board_view" => text(board_view(state)),
         "propose_size" => text(propose_size(a.text("params")?, state)),
         "run_place" => none(run_place(a.text("params")?, events.clone(), state)),

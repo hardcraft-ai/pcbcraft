@@ -140,6 +140,14 @@ have a hundred of them, mostly ground. Lay the nets the check names anew, the re
 `pcbcraft route BOARD --link NET --link NET … --anew` (on PGM2023: ten nets, 8 s, 102 → 0, nothing open, no new
 errors). Show the change with `pcbcraft diff` before it is committed.
 
+## The schematic changed after routing
+
+Do not make the board anew. `pcbcraft update BOARD` lists what differs from the schematic in the board's terms; show
+the list to the user. `pcbcraft update BOARD --apply` writes it, takes up only the copper of the changed pads and names
+the nets left open; `pcbcraft route BOARD --link NET …` with exactly those, then `fill`, `check`. A new part waits
+beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
+A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias have.
+
 ## Track ends that lead nowhere
 
 `check` counts "dangling": a track end that touches nothing of its net, no track, via, pad or zone (KiCad's

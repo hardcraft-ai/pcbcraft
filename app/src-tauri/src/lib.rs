@@ -179,7 +179,7 @@ fn release_board(note: String, accept: bool, state: State<App>) -> Result<String
 
 #[tauri::command]
 fn make_proof(paper: String, state: State<App>) -> Result<String, String> {
-    session::make_proof(paper, &state)
+    session::make_proof(paper, None, &state)
 }
 
 #[tauri::command]

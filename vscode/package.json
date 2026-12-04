@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -139,6 +139,12 @@
           "type": "string",
           "default": "",
           "description": "The pcbcraft program. Empty: looked for on the PATH, in ~/.local/bin and in ~/.cargo/bin."
+        },
+        "pcbcraft.paper": {
+          "type": "string",
+          "enum": ["a4", "a3"],
+          "default": "a4",
+          "description": "The paper the board is proofed on (Proof on paper)."
         },
         "pcbcraft.page": {
           "type": "string",
