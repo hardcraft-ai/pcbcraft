@@ -538,6 +538,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            of every other net's copper, the edge, other holes and areas
                                            without vias, and standing in a ground zone, or left out and
                                            counted by why
+  pcbcraft highlight BOARD [--at X,Y[,R] [--label TEXT]]… [--parts R1,U2] [--check KIND] [--title T] | --clear
+                                           mark places and parts for the person on the board in their
+                                           editor (the VS Code tab): rings with their labels, parts
+                                           outlined, a list to click through. --check courtyard (or
+                                           clearance, via_pad, all) marks what the check finds. The
+                                           marks stay until marked anew or --clear; kept in the git
+                                           repository's .git/pcbcraft
   pcbcraft diff   BEFORE AFTER [--json] [--svg FILE] [-o FILE.html]
   pcbcraft diff   BOARD [FROM [TO]] [...]  the same for two states of one board: FROM and TO are anything
                                            git names (HEAD, HEAD~2, a branch, a commit), point:N, or work
@@ -774,6 +781,8 @@ fn main() -> ExitCode {
             }
         }
     }
+    // An editor showing the board is told where the command works, and when it is done.
+    let watched = pcbcraft::watch::begin(&argv);
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
         "check" | "drc" => check(&argv[1..]),
@@ -795,6 +804,7 @@ fn main() -> ExitCode {
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
         "fiducial" => fiducial_cmd(&argv[1..]),
+        "highlight" => highlight_cmd(&argv[1..]),
         "jig" | "fixture" => jig_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
@@ -849,6 +859,9 @@ fn main() -> ExitCode {
         },
         other => Err(format!("unknown command '{other}'\n\n{}", usage_index())),
     };
+    if let Some(w) = &watched {
+        w.end(r.is_ok());
+    }
     match r {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
@@ -1175,6 +1188,48 @@ fn board_state(path: &Path, what: &str) -> Result<(pcbcraft::board::Board, bool)
     let text = at("kicad_pcb")?;
     let (p, r) = (at("kicad_pro").ok(), at("kicad_dru").ok());
     Ok((kicad::from_texts(&text, p.as_deref(), r.as_deref())?.0, p.is_some()))
+}
+
+/// Places and parts marked for the person on the board in their editor.
+fn highlight_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::watch::Mark;
+    let a = Args::parse(argv, &["clear"])?;
+    let path = a.board()?;
+    let labels = a.all("label");
+    let mut marks = Vec::new();
+    for (i, v) in a.all("at").iter().enumerate() {
+        let n: Vec<f64> = v.split(',').map(|s| s.trim().parse::<f64>().map_err(|_| format!("--at {v}: X,Y or X,Y,R in mm"))).collect::<Result<_, _>>()?;
+        if n.len() < 2 || n.len() > 3 {
+            return Err(format!("--at {v}: X,Y or X,Y,R in mm"));
+        }
+        marks.push(Mark { x: n[0], y: n[1], r: n.get(2).copied().unwrap_or(1.5), label: labels.get(i).cloned().unwrap_or_default() });
+    }
+    let refs: Vec<String> = a.all("parts").iter().flat_map(|s| s.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect::<Vec<_>>()).collect();
+    if let Some(kind) = a.get("check") {
+        let (b, _) = kicad::load(&path)?;
+        let rep = drc::check(&b);
+        let kinds: Vec<&str> = kind.split(',').collect();
+        for v in rep.violations.iter().filter(|v| kinds.contains(&v.kind) || kinds.contains(&"all")) {
+            marks.push(Mark { x: v.at.x, y: v.at.y, r: 1.5, label: v.what.clone() });
+        }
+        if marks.is_empty() && refs.is_empty() {
+            println!("highlight  the check finds no {kind}: nothing to mark");
+        }
+    }
+    if !a.has("clear") && marks.is_empty() && refs.is_empty() && a.get("check").is_none() {
+        return Err("say what to mark: --at X,Y[,R] [--label TEXT], --parts R1,U2, --check courtyard; or --clear".into());
+    }
+    let title = a.get("title").unwrap_or("").to_string();
+    let file = pcbcraft::watch::highlight(&path, &marks, &refs, &title)?;
+    for (i, m) in marks.iter().enumerate() {
+        println!("mark {:>3}   ({:.2}, {:.2}) r {:.1}{}", i + 1, m.x, m.y, m.r, if m.label.is_empty() { String::new() } else { format!(": {}", m.label) });
+    }
+    if !refs.is_empty() {
+        println!("parts      {}", refs.join(" "));
+    }
+    let shown = if pcbcraft::watch::watched(&path) { "shown on the board in the editor now" } else { "no editor shows the board now: a tab opened on it shows them" };
+    println!("highlight  {} mark(s), {} part(s): {shown} ({})", marks.len(), refs.len(), file.display());
+    Ok(true)
 }
 
 fn net_list(b: &Board, names: &[String]) -> Result<Vec<usize>, String> {

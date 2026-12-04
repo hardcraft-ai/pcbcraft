@@ -177,6 +177,12 @@ what they see come into the chat (in the board repository's `.git/pcbcraft/look/
 board, the parts they picked with where they stand and the net; the picture shows what they mean. Answer about that
 place, and change the board with pcbcraft; the tab draws the file again when it is written.
 
+To show the person places on the board rather than list coordinates, mark them: `pcbcraft highlight BOARD --at
+X,Y[,R] --label TEXT …` (labels pair with the --at in order), `--parts J7,U4`, or `--check courtyard` (clearance,
+via_pad, all) for what the check finds; `--title` heads the list. The tab draws numbered rings and outlined parts and
+lists them, a click takes the view there. Marks stay until set anew; `--clear` when done. While you work, the tab
+also shows by itself where each pcbcraft command works (its --at, parts, nets), so the person follows along.
+
 For a pull request, `--pictures DIR --markdown FILE --picture-url URL` writes a picture of each place and a comment
 that shows them; `ci/board-diff.yml` with `ci/board-diff.mjs` does it in GitHub or Forgejo Actions on every pull request
 that changes a board.
