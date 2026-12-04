@@ -371,3 +371,98 @@ pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], 
     rep.ms = t0.elapsed().as_millis();
     (rep, router)
 }
+
+/// Where a track meets the middle of a pad that is off the routing grid, it leaves with a short
+/// jog onto the grid. The run after the jog is moved over by the jog, onto the pad's middle line,
+/// where the next piece takes up the difference and everything keeps its clearance; the jog is
+/// then gone. Only the copper of `nets` that is not locked; returns how many jogs went.
+pub fn straighten_ends(board: &mut Board, nets: &[usize], grid: f64) -> usize {
+    use crate::geom::{dist_pt_seg, dist_seg_seg};
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let near = |a: Pt, b: Pt| a.dist(b) < 1e-4;
+    let mut done = 0;
+    // Where lines start off the grid: the middles of pads, and the free ends of necks laid out
+    // of them (narrower than the line, longer than a grid step).
+    struct Anchor {
+        c0: Pt,
+        layers: u32,
+        net: usize,
+    }
+    let mut anchors: Vec<Anchor> = pads.iter().filter(|ap| nets.contains(&ap.net)).map(|ap| Anchor { c0: ap.shape.c, layers: ap.layers, net: ap.net }).collect();
+    for ap in pads.iter().filter(|ap| nets.contains(&ap.net)) {
+        for t in board.tracks.iter().filter(|t| t.net == ap.net && ap.layers & (1 << t.layer) != 0 && t.a.dist(t.b) > grid) {
+            let far = match (ap.shape.sdf(t.a) <= 1e-6, ap.shape.sdf(t.b) <= 1e-6) {
+                (true, false) => t.b,
+                (false, true) => t.a,
+                _ => continue,
+            };
+            if board.tracks.iter().any(|o| o.net == t.net && o.layer == t.layer && o.width > t.width + 1e-6 && (near(o.a, far) || near(o.b, far))) {
+                anchors.push(Anchor { c0: far, layers: 1 << t.layer, net: t.net });
+            }
+        }
+    }
+    for ap in &anchors {
+        let c0 = ap.c0;
+        // The jog: from the anchor, shorter than a grid step.
+        let Some(j) = board.tracks.iter().position(|t| !t.locked && t.net == ap.net && ap.layers & (1 << t.layer) != 0 && (near(t.a, c0) || near(t.b, c0)) && t.a.dist(t.b) < grid * 1.5 && t.a.dist(t.b) > 1e-4) else { continue };
+        let jog = board.tracks[j].clone();
+        let c = if near(jog.a, c0) { jog.b } else { jog.a };
+        let ends_at = |p: Pt, skip: &[usize], b: &Board| -> Vec<usize> { b.tracks.iter().enumerate().filter(|(k, t)| !skip.contains(k) && t.net == ap.net && t.layer == jog.layer && (near(t.a, p) || near(t.b, p))).map(|(k, _)| k).collect() };
+        let via_at = |p: Pt, b: &Board| b.vias.iter().any(|v| v.net == ap.net && near(v.pos, p));
+        let next = ends_at(c, &[j], board);
+        if next.len() != 1 || via_at(c, board) {
+            continue;
+        }
+        let u = next[0];
+        let run = board.tracks[u].clone();
+        if run.locked {
+            continue;
+        }
+        let d = if near(run.a, c) { run.b } else { run.a };
+        let dir = d - c;
+        let shift = c0 - c;
+        // The run lies along an axis, and the jog crosses it.
+        let along_x = dir.y.abs() < 1e-6 && dir.x.abs() > 1e-6;
+        let along_y = dir.x.abs() < 1e-6 && dir.y.abs() > 1e-6;
+        let off = if along_x { Pt::new(0.0, shift.y) } else if along_y { Pt::new(shift.x, 0.0) } else { continue };
+        // The piece after the run takes up the move, running across it; or the run ends in a
+        // via, and the move is small enough that it still ends well inside it.
+        let (c1, d1) = (c0, d + off);
+        let small_via = board.vias.iter().any(|v| v.net == ap.net && near(v.pos, d) && off.x.hypot(off.y) <= v.dia / 4.0)
+            || pads.iter().any(|p| p.net == ap.net && p.layers & (1 << jog.layer) != 0 && p.shape.sdf(d) <= 1e-6 && p.shape.sdf(d + off) <= -run.width / 4.0);
+        let after = ends_at(d, &[u], board);
+        let then = match (small_via, after.len()) {
+            (true, _) => None,
+            (false, 1) if !via_at(d, board) => {
+                let w = after[0];
+                let t = board.tracks[w].clone();
+                let e = if near(t.a, d) { t.b } else { t.a };
+                let across = if along_x { (e - d).x.abs() < 1e-6 } else { (e - d).y.abs() < 1e-6 };
+                if t.locked || !across {
+                    continue;
+                }
+                Some((w, e, t.width))
+            }
+            _ => continue,
+        };
+        // Clearance of the moved pieces to all other copper on their layer.
+        let clear = |a: Pt, b: Pt, width: f64| {
+            pads.iter().all(|p| p.net == ap.net || p.layers & (1 << jog.layer) == 0 || p.shape.dist_seg(a, b) - width / 2.0 >= board.pair_clearance(ap.net, p.net) - 1e-6)
+                && board.tracks.iter().all(|t| t.net == ap.net || t.layer != jog.layer || dist_seg_seg(a, b, t.a, t.b) - (width + t.width) / 2.0 >= board.pair_clearance(ap.net, t.net) - 1e-6)
+                && board.vias.iter().all(|v| v.net == ap.net || v.layer_mask(nl) & (1 << jog.layer) == 0 || dist_pt_seg(v.pos, a, b) - (width + v.dia) / 2.0 >= board.pair_clearance(ap.net, v.net) - 1e-6)
+        };
+        if !clear(c1, d1, run.width) || then.is_some_and(|(_, e, wd)| !clear(d1, e, wd)) {
+            continue;
+        }
+        board.tracks[u].a = c1;
+        board.tracks[u].b = d1;
+        if let Some((w, e, _)) = then {
+            board.tracks[w].a = d1;
+            board.tracks[w].b = e;
+        }
+        board.tracks.remove(j);
+        done += 1;
+    }
+    done
+}

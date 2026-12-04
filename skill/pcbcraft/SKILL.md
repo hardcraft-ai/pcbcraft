@@ -158,7 +158,10 @@ The steps, in this order, before the rest of the board is routed:
 4. **A neck where a pad is smaller than the width.** Lay the short narrow piece from the pad yourself:
    `pcbcraft copper BOARD --track F.Cu:0.2:RF_OUT:X1,Y1;X2,Y2`, only as far as the full width does not fit.
 5. **The line, alone.** `pcbcraft route BOARD --link RF_OUT --width 0.37 --gap 0.3 --on F.Cu` (one layer: no
-   vias). `--anew` lays a line again that was routed before. A pair: each of its two nets the same way;
+   vias). `--anew` lays a line again that was routed before; necks out of pads stay, and the line continues from
+   their free ends. Where a pad stands off the routing grid the end jog is taken out ("straight"). A new fault
+   the line would bring is refused: the net is taken back and named ("taken back"), so look before going on.
+   A class with `"layers"` or `"vias": 0` keeps every route of its nets there, without `--on`. A pair: each of its two nets the same way;
    `pcbcraft line BOARD USB_DP USB_DN` says how far their lengths part (mm and ps), `pcbcraft tune` matches them
    (the matches come from the classes). The router does not yet keep the two tracks side by side: say so.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via

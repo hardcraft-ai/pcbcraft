@@ -1168,16 +1168,39 @@ fn route_link(a: &Args) -> Result<bool, String> {
         }
     }
     // --anew: the nets' own copper is taken up first (what is locked stays), and they are laid again.
+    // A neck, narrower than the line, out of one of its pads, was laid on purpose and stays.
+    let pads_now = b.abs_pads();
+    let line_width = |n: usize| -> Result<f64, String> { Ok(a.num("width")?.unwrap_or_else(|| b.class_of(n).track_width)) };
+    let mut necks: Vec<pcbcraft::board::Track> = Vec::new();
+    for t in b.tracks.iter().filter(|t| nets.contains(&t.net)) {
+        // Out of a pad narrower than the line, and no wider than that pad.
+        let w = line_width(t.net)?;
+        let at_pad = pads_now.iter().any(|ap| {
+            let across = 2.0 * ap.shape.hx.min(ap.shape.hy);
+            ap.net == t.net && ap.layers & (1 << t.layer) != 0 && across + 1e-6 < w && t.width <= across + 1e-6 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6)
+        });
+        if at_pad && t.width < w - 1e-6 && t.a.dist(t.b) < 3.0 {
+            necks.push(t.clone());
+        }
+    }
     if a.has("anew") {
-        b.tracks.retain(|t| t.locked || !nets.contains(&t.net));
+        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
         b.vias.retain(|v| v.locked || !nets.contains(&v.net));
+        if !necks.is_empty() {
+            println!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len());
+        }
     }
     // A width and a gap for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
     if a.has("width") || a.has("gap") {
+        let mut noted: Vec<String> = Vec::new();
         for &n in &nets {
             let base = b.class_of(n);
+            if let Some(g) = a.num("gap")?.filter(|g| *g < base.clearance - 1e-9 && !noted.contains(&base.name)) {
+                println!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name);
+                noted.push(base.name.clone());
+            }
             b.classes.push(pcbcraft::board::NetClass {
                 name: format!("link {}", b.net_name(n)),
                 clearance: a.num("gap")?.unwrap_or(base.clearance),
@@ -1195,14 +1218,38 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if let Some(w) = a.num("width")? {
         for ap in b.abs_pads().iter().filter(|ap| nets.contains(&ap.net)) {
             let narrow = 2.0 * ap.shape.hx.min(ap.shape.hy);
-            if narrow + 1e-6 < w {
+            let has_neck = necks.iter().any(|k| k.net == ap.net && (ap.shape.sdf(k.a) <= 1e-6 || ap.shape.sdf(k.b) <= 1e-6));
+            if narrow + 1e-6 < w && !has_neck {
                 let part = &b.parts[ap.part];
                 println!("  neck?      pad {}.{} is {:.2} mm across, narrower than {w} mm: the track will meet it at full width, wider than the pad; for a neck lay one out of it first (copper --track LAYER:{:.2}:NET:…)", part.refdes, part.pads[ap.pad].name, narrow, narrow);
             }
         }
     }
+    let start = b.clone();
     let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
+    let straight = pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid);
+    if straight > 0 {
+        println!("  straight   {straight} jog(s) at pads off the {} mm grid taken out: the runs meet the pads' middles", p.grid);
+    }
     (b.classes, b.net_class) = classes_before;
+    // A fault the new copper brought, by the project's own rules: the net it came with is taken
+    // back to what it was, as copper refuses a new fault, and stays open with the fault named.
+    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).collect() };
+    let mut start_ruled = start.clone();
+    (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
+    let old = faults(&start_ruled);
+    let new: Vec<drc::Violation> = faults(&b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
+    let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
+    backed.dedup();
+    for &n in &backed {
+        b.tracks.retain(|t| t.net != n);
+        b.vias.retain(|v| v.net != n);
+        b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
+        b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
+        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+        println!("  taken back {}: its new copper brought a fault, so it stays as it was: {}", b.net_name(n), why.join("; "));
+    }
     println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
     for &(n, before, after, kept, tracks, vias) in &rep.nets {
         let state = match (before, after) {
@@ -1223,7 +1270,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
         save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &chk))?;
     }
-    Ok(rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
+    Ok(backed.is_empty() && rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
 }
 
 /// `route --rest`: route what is open, keep everything else.

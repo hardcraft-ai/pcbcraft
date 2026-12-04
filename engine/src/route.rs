@@ -497,7 +497,19 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             bb.add(tr.a);
             bb.add(tr.b);
             let reach = (tr.width / 2.0).max(g * 0.75);
-            on_copper(bb.grow(reach), 1 << tr.layer, &|p| (dist_pt_seg(p, tr.a, tr.b) <= reach + 1e-9).then(|| nearest(p, tr.a, tr.b)), extra.entry(r).or_default());
+            // A stub out of a pad (a neck) is met at its free end, not along it: a line joined to
+            // its middle leaves a jog and a stub, and comes near the pads beside.
+            let in_pad = |p: Pt| terms.iter().any(|t| pads[t.pad].layers & (1 << tr.layer) != 0 && pads[t.pad].shape.sdf(p) <= 1e-6);
+            let joined_at = |p: Pt| tracks.iter().enumerate().any(|(k, o)| k != j && o.layer == tr.layer && (o.a.dist(p) < 1e-4 || o.b.dist(p) < 1e-4)) || vias.iter().any(|v| v.pos.dist(p) < 1e-4);
+            let free_end = match (in_pad(tr.a), in_pad(tr.b)) {
+                (true, false) if !joined_at(tr.b) => Some(tr.b),
+                (false, true) if !joined_at(tr.a) => Some(tr.a),
+                _ => None,
+            };
+            match free_end {
+                Some(e) => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (p.dist(e) <= reach + 1e-9).then_some(e), extra.entry(r).or_default()),
+                None => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (dist_pt_seg(p, tr.a, tr.b) <= reach + 1e-9).then(|| nearest(p, tr.a, tr.b)), extra.entry(r).or_default()),
+            }
         }
     }
     for (j, v) in vias.iter().enumerate() {
