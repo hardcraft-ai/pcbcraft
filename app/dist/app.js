@@ -82,6 +82,8 @@ const tracer = new Tracer(view);
 view.tool = tracer;
 window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
+// For a host the page lives in (the VS Code tab): what it shows, to point an AI at.
+window.pcbcraft = { view, flat, board: () => board };
 let busy = false;
 let series = [];
 let chartKind = '';
@@ -930,6 +932,17 @@ backend.listen('assistant_done', (ev) => {
 
 backend.listen('warnings', (list) => {
   $('warn').innerHTML = (list || []).slice(0, 12).map((w) => `<li>${w}</li>`).join('');
+});
+
+// From an editor the page lives in (VS Code): the board file as it is now, written by another
+// program, and a place on the board to look at.
+backend.listen('reload', (data) => {
+  show(data, true);
+  status('The board file was written: shown as it is now.');
+});
+backend.listen('look', (p) => {
+  view.frameBox([p.x - 4, p.y - 4, p.x + 4, p.y + 4]);
+  view.setConflicts([[p.x, p.y, p.layer ?? 0]]);
 });
 
 backend.listen('done', (data) => {

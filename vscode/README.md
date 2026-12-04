@@ -1,0 +1,24 @@
+# PCBCraft for VS Code
+
+The board in a tab beside your code and your AI. PCBCraft's 3D view of a KiCad board opens next to the editor
+and is drawn again whenever the board file is written: by your AI running `pcbcraft` in the terminal, by KiCad, or
+by hand. You watch the board come along as the work goes on, and can point at what you mean.
+
+- **PCBCraft: Open the board** (command palette, or right click on a `.kicad_pcb`): the board in a tab beside.
+- The board's `pcbcraft check` goes to the **Problems** panel: clearances, open links, fiducials. An AI in VS Code
+  reads it there as well.
+- **PCBCraft: Show a fault on the board**: pick a fault, the view goes to its place and marks it.
+- **PCBCraft: What changed on the board** (the button on the board's tab, or right click): pick a commit of the board,
+  or what is not committed yet, and read it as a diff of code: each place that changed as a detail before and after,
+  the change picked out. Click a place and the board's tab goes there.
+- The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
+  commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
+
+The tab works on the board where it lies, its schematic beside it: nothing is copied into a workspace. Its bar
+shows the board (views, layers, names, missing links); you move parts, draw copper and save in the tab, and the
+bigger work (place, route, panels, fabrication) you ask of your AI, which runs `pcbcraft` and its skills. Behind
+the tab is PCBCraft's own work (`pcbcraft serve --here BOARD`, one for each tab). Changes made in the tab stay in it
+until you save; changes made to the file by somebody else (your AI, KiCad) are drawn as soon as the file is
+written. Restore points need the board to be in a git repository; they go on a line of commits beside your
+branches (`refs/pcbcraft/here/<board>`), and your branches and folder are left for you to commit. It needs the `pcbcraft` program, from
+[the releases](https://github.com/hardcraft-ai/pcbcraft/releases), on the PATH or set in `pcbcraft.path`.

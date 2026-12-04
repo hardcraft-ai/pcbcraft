@@ -127,6 +127,17 @@ Code and the app see it too).
 name the assistant it may start: `pcbcraft home --assistant "claude -p {task} --allowedTools 'Bash(pcbcraft:*)' Read"`
 (see [docs/habits.md](docs/habits.md)).
 
+## In VS Code
+
+The board in a tab beside your code and Claude: `pcbcraft-X.vsix` from the release, installed with
+`code --install-extension pcbcraft-X.vsix` (it asks once to put the skills into `~/.claude/skills`). Open a
+`.kicad_pcb` with **PCBCraft: Open the board** or Open With. The tab works on the board where it lies, in your own git
+repository, and draws it again whenever the file is written; **Show Claude** puts what you see and have picked into
+the chat, and Claude changes the board with `pcbcraft`. **What changed on the board** shows a commit, or what is not
+committed yet, place by place before and after, as a diff of code reads; from the Changes list, the timeline and
+the graph too. `ci/board-diff.yml` writes the same as a comment on every pull request that changes a board
+([vscode/README.md](vscode/README.md)).
+
 ## The app
 
 `app/` is a desktop app (Tauri) on top of the same engine: the board in 3D with solder mask, pads and parts, the

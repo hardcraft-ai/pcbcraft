@@ -10,6 +10,7 @@
 #   sh rakenna.sh mac-release vX.Y.Z
 #                              build the command on this Mac from the tag and add it to that GitHub release,
 #                              for when GitHub's Mac runners were not to be had
+#   sh rakenna.sh vscode       the VS Code extension as vscode/pcbcraft-X.Y.Z.vsix, the app's page packed in it
 set -e
 cd "$(dirname "$0")/engine"
 H=/Volumes/HOMEROS/rust
@@ -47,6 +48,13 @@ case "${1:-build}" in
     tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
     gh release upload "$tag" "$w/pcbcraft-macos-arm64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
     git -C .. worktree remove --force "$w"
+    ;;
+  vscode)
+    cd ../app && sh rakenna.sh vendor >/dev/null && cd ../vscode
+    rm -rf media && cp -R ../app/dist media && rm -rf media/demo && cp -R ../skill media/skills
+    cp ../LICENSE LICENSE
+    npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
+    rm -rf media LICENSE
     ;;
   *) cargo build --release ;;
 esac

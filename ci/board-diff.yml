@@ -1,0 +1,27 @@
+# Board changes as a comment on each pull request that changes a KiCad board: every place that
+# changed, before and after. Copy to .github/workflows/ (GitHub) or .forgejo/workflows/ (Forgejo).
+name: board diff
+on:
+  pull_request:
+    paths: ['**.kicad_pcb']
+permissions:
+  contents: write        # the pictures go on the branch pcbcraft-diffs
+  pull-requests: write   # the comment
+jobs:
+  diff:
+    runs-on: ubuntu-latest          # Forgejo: the label of your runner, for example docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: pcbcraft
+        run: |
+          curl -sL https://github.com/hardcraft-ai/pcbcraft/releases/latest/download/pcbcraft-linux-x86_64.tar.gz | tar xz -C /usr/local/bin pcbcraft 2>/dev/null \
+            || { mkdir -p "$HOME/.local/bin"; curl -sL https://github.com/hardcraft-ai/pcbcraft/releases/latest/download/pcbcraft-linux-x86_64.tar.gz | tar xz -C "$HOME/.local/bin" pcbcraft; echo "$HOME/.local/bin" >> "$GITHUB_PATH"; }
+      - name: board changes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # PCBCRAFT_PUBLIC_URL: https://git.example.com   # when the runner reaches the server by another address
+        run: |
+          curl -sL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/ci/board-diff.mjs -o /tmp/board-diff.mjs
+          node /tmp/board-diff.mjs
