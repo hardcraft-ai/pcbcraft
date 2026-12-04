@@ -924,7 +924,10 @@ fn check(argv: &[String]) -> Result<bool, String> {
 
 /// The length matches of the board's classes that are out of range: their nets, the range, and the
 /// lengths, through the vias too by the build-up, as `tune` and `line` measure them.
-fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<(Vec<String>, f64, Vec<f64>)>, String> {
+/// A length match out of range: its nets, the millimetres allowed, and their lengths.
+type Skew = (Vec<String>, f64, Vec<f64>);
+
+fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<Skew>, String> {
     let dru = a.board()?.with_extension("kicad_dru");
     let matches = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches(&t)).unwrap_or_default();
     let stack = stack_for(b, doc, a).ok().map(|s| s.0);
