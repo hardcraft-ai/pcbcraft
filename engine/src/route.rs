@@ -485,6 +485,7 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
         groups.entry(root(&mut uf, ti)).or_default().push(ti);
     }
     let mut extra: HashMap<usize, Vec<(u32, Pt)>> = HashMap::new();
+    let mut stubbed: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let nearest = |p: Pt, a: Pt, e: Pt| {
         let d = e - a;
         let l2 = d.x * d.x + d.y * d.y;
@@ -510,6 +511,14 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
                 (false, true) if !joined_at(tr.a) => Some(tr.a),
                 _ => None,
             };
+            if free_end.is_some() {
+                // The pad this stub leaves from is met only at the stub's end.
+                for (ti, t) in terms.iter().enumerate() {
+                    if pads[t.pad].layers & (1 << tr.layer) != 0 && (pads[t.pad].shape.sdf(tr.a) <= 1e-6 || pads[t.pad].shape.sdf(tr.b) <= 1e-6) {
+                        stubbed.insert(ti);
+                    }
+                }
+            }
             match free_end {
                 Some(e) => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (p.dist(e) <= reach + 1e-9).then_some(e), extra.entry(r).or_default()),
                 None => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (dist_pt_seg(p, tr.a, tr.b) <= reach + 1e-9).then(|| nearest(p, tr.a, tr.b)), extra.entry(r).or_default()),
@@ -539,11 +548,17 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
         // Each cell leads to its own pad's middle, or onto the copper it lies on; a pad's own
         // cells come first.
         let mut anchors: HashMap<u32, Pt> = HashMap::new();
+        if stubbed.contains(&members[0]) {
+            first.cells.clear();
+        }
         for &c in &first.cells {
             anchors.entry(c).or_insert(first.center);
         }
         for &m in &members[1..] {
-            let t = slots[m].take().unwrap();
+            let mut t = slots[m].take().unwrap();
+            if stubbed.contains(&m) {
+                t.cells.clear();
+            }
             for &c in &t.cells {
                 anchors.entry(c).or_insert(t.center);
             }

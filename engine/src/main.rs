@@ -238,10 +238,12 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
                            sides to the middle between them
-      --no-axial           leave tracks coming into pads as they were laid. Otherwise, where there
-                           is room, a track that comes into a surface pad from the side, at a slant
-                           or off its middle is laid again to leave the pad from its middle along
-                           its length and turn after a short straight piece (also with --link, --rest)
+      --no-axial           tracks may come into pads any way. Otherwise every surface pad gets a
+                           short straight piece out of its middle along its length before routing,
+                           where it fits, and the router meets the pad at its end; a net left open
+                           so loses its pieces and is routed again freely. After routing (also
+                           with --link, --rest) an entry from the side, at a slant or off the middle
+                           is laid again so where there is room
       --blind              vias may be blind or buried: each joins only the layers between the two
                            it connects, and the escape of a ball under a dense part goes only as
                            deep as its ring needs (a board in several pressings, at a price)
@@ -1542,6 +1544,19 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
     let mut rec = Recorder::new(a.get("record"), &b)?;
+    // Every surface pad gets its straight piece out first, where it fits, and the router meets it
+    // there. Nets that stay open lose their pieces and are routed again freely.
+    let axial_first = p.axial;
+    let stub_keys: Vec<(i64, i64, usize)> = if axial_first {
+        let planes = b.zones.iter().map(|z| z.net).collect::<Vec<_>>();
+        let st = pcbcraft::entries::stubs(&b, &planes, 0.3);
+        println!("  stubs      {} pads given a straight piece out before routing", st.len());
+        let keys = st.iter().map(|t| ((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net)).collect();
+        b.tracks.extend(st);
+        keys
+    } else {
+        Vec::new()
+    };
     let r = route::route(&mut b, &p, &mut |r, st| {
         rec.event(|| pcbcraft::scene::route_event(r, st));
         if !quiet {
@@ -1567,6 +1582,19 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if r.centred.undone {
         println!("  centred    nothing: the board checked worse with its tracks in the middle, and they were put back");
+    }
+    if axial_first {
+        let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
+        let open: Vec<usize> = drc::check(&b).unconnected.iter().map(|u| u.0).collect();
+        let dropped = b.tracks.iter().filter(|t| t.locked && is_stub(t) && open.contains(&t.net)).count();
+        b.tracks.retain(|t| !(t.locked && is_stub(t) && open.contains(&t.net)));
+        for t in b.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
+            t.locked = false;
+        }
+        if !open.is_empty() {
+            let (again, _) = pcbcraft::rework::link(&mut b, &open, &[], &p, &mut |_, _| true);
+            println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
+        }
     }
     if p.axial {
         let all: Vec<usize> = (1..b.nets.len()).collect();
