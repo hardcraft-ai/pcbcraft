@@ -11,6 +11,8 @@ by hand. You watch the board come along as the work goes on, and can point at wh
 - **PCBCraft: What changed on the board** (the button on the board's tab, or right click): pick a commit of the board,
   or what is not committed yet, and read it as a diff of code: each place that changed as a detail before and after,
   the change picked out. Click a place and the board's tab goes there.
+- The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
+  commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
 
 The tab works on the board where it lies, its schematic beside it: nothing is copied into a workspace. Its bar
 shows the board (views, layers, names, missing links); you move parts, draw copper and save in the tab, and the

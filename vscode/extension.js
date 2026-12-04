@@ -22,6 +22,7 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.check', () => panels.forEach((p) => p.check())),
     vscode.commands.registerCommand('pcbcraft.fault', showFault),
     vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
+    vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
     // Open With… on a board file: the board in this editor's own tab.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.board',
@@ -146,6 +147,35 @@ async function showDiff(context, uri) {
   if (!items.length) return vscode.window.showInformationMessage('PCBCraft: the board has no commits to compare.');
   const pick = items.length === 1 ? items[0] : await vscode.window.showQuickPick(items, { placeHolder: `What changed on ${path.basename(file)}: which change?`, matchOnDescription: true });
   if (!pick) return;
+  return diffBetween(context, file, pick.from, pick.to);
+}
+
+/// The changes of a board from git's own views: a commit in the timeline of the board's file, a
+/// commit in the graph of Source Control, or the board among the changes not committed yet.
+async function diffItem(context, a, b) {
+  // The timeline: (item, uri), the item a commit of the file or its changes not committed.
+  if (a && 'ref' in a && b?.fsPath) {
+    if (!b.fsPath.endsWith('.kicad_pcb')) return vscode.window.showInformationMessage('PCBCraft: that is no board file.');
+    const to = !a.ref || a.ref === '~' ? 'work' : a.ref;
+    return diffBetween(context, b.fsPath, a.previousRef || (to === 'work' ? 'HEAD' : `${to}~1`), to);
+  }
+  // A file among the changes: the last commit against the file as it lies.
+  if (a?.resourceUri) return diffBetween(context, a.resourceUri.fsPath, 'HEAD', 'work');
+  // The graph: (provider, historyItem), the boards the commit touched.
+  if (b?.id && a?.rootUri) {
+    const root = a.rootUri.fsPath;
+    const files = (await git(root, ['show', '--name-only', '--format=', b.id, '--', '*.kicad_pcb']).catch(() => '')).trim().split('\n').filter(Boolean);
+    if (!files.length) return vscode.window.showInformationMessage(`PCBCraft: ${b.id.slice(0, 7)} changed no board.`);
+    const f = files.length === 1 ? files[0] : (await vscode.window.showQuickPick(files, { placeHolder: 'Which board?' }));
+    if (!f) return;
+    const parent = b.parentIds?.[0] || `${b.id}~1`;
+    return diffBetween(context, path.join(root, f), parent.slice(0, 12), b.id.slice(0, 12));
+  }
+  return showDiff(context);
+}
+
+async function diffBetween(context, file, from, to) {
+  const pick = { from, to };
   const out = path.join(os.tmpdir(), `pcbcraft-diff-${process.pid}-${Date.now()}.html`);
   try {
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'PCBCraft: comparing the board' }, () => run(['diff', file, pick.from, pick.to, '-o', out]));

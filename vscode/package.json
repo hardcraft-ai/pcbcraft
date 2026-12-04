@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -49,6 +49,11 @@
         "title": "What changed on the board",
         "category": "PCBCraft",
         "icon": "$(git-compare)"
+      },
+      {
+        "command": "pcbcraft.diffItem",
+        "title": "PCBCraft: What changed on the board",
+        "icon": "$(circuit-board)"
       }
     ],
     "menus": {
@@ -74,6 +79,38 @@
         {
           "command": "pcbcraft.diff",
           "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pcbcraft.diffItem",
+          "when": "false"
+        }
+      ],
+      "timeline/item/context": [
+        {
+          "command": "pcbcraft.diffItem",
+          "when": "timelineItem =~ /git:file\\b/",
+          "group": "1_pcbcraft"
+        }
+      ],
+      "scm/historyItem/context": [
+        {
+          "command": "pcbcraft.diffItem",
+          "when": "scmProvider == git",
+          "group": "1_pcbcraft"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "pcbcraft.diffItem",
+          "when": "scmProvider == git && resourceExtname == .kicad_pcb",
+          "group": "inline"
+        },
+        {
+          "command": "pcbcraft.diffItem",
+          "when": "scmProvider == git && resourceExtname == .kicad_pcb",
           "group": "navigation"
         }
       ]
