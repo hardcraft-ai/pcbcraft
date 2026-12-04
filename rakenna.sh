@@ -6,6 +6,9 @@
 #   sh rakenna.sh run ARGS     run the pcbcraft command
 #   sh rakenna.sh ci           what the continuous integration does: build, tests, clippy, a made-up board
 #                              through the whole chain, every recipe on its test boards
+#   sh rakenna.sh mac-release vX.Y.Z
+#                              build the command on this Mac from the tag and add it to that GitHub release,
+#                              for when GitHub's Mac runners were not to be had
 set -e
 cd "$(dirname "$0")/engine"
 H=/Volumes/HOMEROS/rust
@@ -29,6 +32,18 @@ case "${1:-build}" in
     "$exe" check "$out/routed.kicad_pcb"
     rm -rf "$out"
     cd .. && PCBCRAFT="$(cd engine && cd "$(dirname "$exe")" && pwd)/pcbcraft" sh recipes/check.sh
+    ;;
+  mac-release)
+    tag="${2:?the tag, as vX.Y.Z}"
+    [ "$(uname -sm)" = "Darwin arm64" ] || { echo "this is for a Mac on Apple silicon"; exit 2; }
+    w="$(mktemp -d)"
+    git -C .. worktree add -q --detach "$w" "$tag"
+    (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" cargo build --release)
+    exe="${CARGO_TARGET_DIR:-$w/engine/target}/release/pcbcraft"
+    "$exe" version
+    tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
+    gh release upload "$tag" "$w/pcbcraft-macos-arm64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
+    git -C .. worktree remove --force "$w"
     ;;
   *) cargo build --release ;;
 esac

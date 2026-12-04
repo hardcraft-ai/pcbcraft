@@ -99,8 +99,10 @@ jobs:
           path: app/src-tauri/target/release/bundle/dmg/*.dmg
 
   # A tag v* makes a release: the command for each system, the skills and recipes, the app.
+  # The Mac runners are sometimes not to be had: the release then goes out without the Mac files,
+  # and `sh rakenna.sh mac-release vX.Y.Z` on a Mac adds the command for it.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.engine.result == 'success' }}
     needs: [engine, app]
     runs-on: ubuntu-latest
     permissions:
@@ -114,10 +116,10 @@ jobs:
         run: |
           mkdir -p rel
           tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft
-          tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft
+          if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft; fi
           (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe)
           tar -czf rel/pcbcraft-skills.tar.gz skill recipes
-          cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg
+          if [ -d art/pcbcraft-app-macos ]; then cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg; fi
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
