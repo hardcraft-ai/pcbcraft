@@ -285,6 +285,22 @@ pcbcraft: automatic placement and routing for KiCad boards
   place and route take --record FILE: the run as JSON lines (the board first, then one event per
   round), for replaying in the viewer.
 
+  pcbcraft fiducial BOARD [-o OUT] [--count N] [--side front|back|both] [--dia MM] [--mask MM]
+                      [--clear MM] [--edge MM] [--at X,Y]... [--rail X0,Y0,X1,Y1]... [--remove] [--json]
+                                           add the round copper marks an assembly machine finds the
+                                           board by, until each side with parts to place has three
+                                           (--count), in three corners of four so the board turned
+                                           round or over does not look the same: copper 1 mm (--dia)
+                                           in a mask opening of 2 mm (--mask), the area 3 mm across
+                                           (--clear) bare of copper, holes, parts and print, at least
+                                           3 mm (--edge) from the edge and from a V-cut. On a panel
+                                           they go on its rails (the strips past the V-cuts without
+                                           a board's copper, or those given by --rail), in the middle
+                                           of a rail narrower than twice --edge. --at puts them where
+                                           told. Not in the BOM nor the placement file (FID1 …).
+                                           --remove takes away the marks made here; check says
+                                           whether the board has its marks and they are sound
+
   pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM] [--pitch MM]
                       [--guides [N]] [--pin MM] [--collar MM] [--pin-mount MM]
                                            add a test pad to every named net (with --all also to
@@ -761,6 +777,7 @@ fn main() -> ExitCode {
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
+        "fiducial" => fiducial_cmd(&argv[1..]),
         "jig" | "fixture" => jig_cmd(&argv[1..]),
         "layers" => layers_cmd(&argv[1..]),
         "like" => like_cmd(&argv[1..]),
@@ -958,6 +975,22 @@ fn check(argv: &[String]) -> Result<bool, String> {
     let skews = match_skews(&b, &doc, &a)?;
     if a.has("json") {
         let mut j = rep.to_json(&b);
+        let st = pcbcraft::fiducial::status(&b, &doc, pcbcraft::fiducial::Params::default().clear);
+        j.set(
+            "fiducials",
+            Json::Arr(
+                st.iter()
+                    .map(|s| {
+                        Json::obj(vec![
+                            ("side", pcbcraft::fiducial::side_name(s.back).into()),
+                            ("needed", s.needed.into()),
+                            ("marks", Json::Arr(s.fids.iter().map(|f| Json::obj(vec![("ref", f.refdes.as_str().into()), ("x", f.at.x.into()), ("y", f.at.y.into()), ("dia", f.dia.into()), ("mask", f.mask.into())])).collect())),
+                            ("faults", Json::Arr(s.faults.iter().map(|x| x.as_str().into()).collect())),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         println!("{}", j.pretty());
     } else {
@@ -968,6 +1001,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
             println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
         }
         print_marks(&b, &a.board()?);
+        print_fiducials(&b, &doc);
         print_maker(&b, &a)?;
     }
     Ok(rep.clean() && skews.is_empty())
@@ -2421,6 +2455,29 @@ fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad:
 }
 
 /// What the board says about itself, and whether that is true.
+/// The board's marks for the assembly machine, side by side, and what is wrong with them: a
+/// wish, not a fault of the board, since a panel can carry them instead.
+fn print_fiducials(b: &Board, doc: &kicad::Doc) {
+    let st = pcbcraft::fiducial::status(b, doc, pcbcraft::fiducial::Params::default().clear);
+    let says: Vec<String> = st
+        .iter()
+        .filter(|s| s.needed || !s.fids.is_empty())
+        .map(|s| format!("{} {}", pcbcraft::fiducial::side_name(s.back), if s.fids.is_empty() { "none".to_string() } else { s.fids.iter().map(|f| f.refdes.as_str()).collect::<Vec<_>>().join(" ") }))
+        .collect();
+    if says.is_empty() {
+        return;
+    }
+    let none = st.iter().all(|s| s.fids.is_empty());
+    println!("fiducials  {}{}", says.join(", "), if none { " (pcbcraft fiducial adds them; on a panel its rails carry them)" } else { "" });
+    if !none {
+        for s in &st {
+            for f in &s.faults {
+                println!("  {:<10} {f}", pcbcraft::fiducial::side_name(s.back));
+            }
+        }
+    }
+}
+
 fn print_marks(b: &Board, path: &Path) {
     let st = pcbcraft::marks::status(b);
     let name = pcbcraft::marks::name_of(b, path);
@@ -4326,6 +4383,80 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_fab(&rep);
     Ok(rep.warnings.is_empty())
+}
+
+/// Marks for the assembly machine's camera: added, taken away, and what the board has.
+fn fiducial_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::fiducial;
+    let a = Args::parse(argv, &["remove", "json"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let out = a.out(&path)?;
+    if a.has("remove") {
+        let gone = fiducial::remove(&mut b, &mut doc);
+        save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+        println!("fiducial   {} mark(s) made by pcbcraft taken away{}{}; wrote {}", gone.len(), if gone.is_empty() { "" } else { ": " }, gone.join(" "), out.display());
+        return Ok(true);
+    }
+    let mut p = fiducial::Params::default();
+    for (name, v) in [("dia", &mut p.dia), ("mask", &mut p.mask), ("clear", &mut p.clear), ("edge", &mut p.edge)] {
+        if let Some(x) = a.num(name)? {
+            *v = x;
+        }
+    }
+    if let Some(n) = a.num("count")? {
+        p.count = n as usize;
+    }
+    match a.get("side") {
+        None => {}
+        Some("front") => (p.front, p.back) = (Some(true), Some(false)),
+        Some("back") => (p.front, p.back) = (Some(false), Some(true)),
+        Some("both") => (p.front, p.back) = (Some(true), Some(true)),
+        Some(s) => return Err(format!("--side: '{s}' is not front, back or both")),
+    }
+    if p.mask < p.dia || p.clear < p.mask {
+        return Err(format!("the mask opening ({}) must be at least the copper ({}), and the bare area ({}) at least the opening", p.mask, p.dia, p.clear));
+    }
+    p.at = a.all("at").iter().map(|s| pcbcraft::copper::parse_pt(s)).collect::<Result<_, _>>()?;
+    for s in a.all("rail") {
+        let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--rail: '{s}' is not X0,Y0,X1,Y1"))?;
+        if v.len() != 4 {
+            return Err(format!("--rail: '{s}' is not X0,Y0,X1,Y1"));
+        }
+        let (lo, hi) = (pcbcraft::geom::Pt::new(v[0].min(v[2]), v[1].min(v[3])), pcbcraft::geom::Pt::new(v[0].max(v[2]), v[1].max(v[3])));
+        p.rails.push(pcbcraft::geom::Aabb { lo, hi });
+    }
+    let rep = fiducial::add(&b, &mut doc, &p);
+    if !rep.added.is_empty() {
+        save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    }
+    if a.has("json") {
+        let added = rep.added.iter().map(|(r, at, back)| Json::obj(vec![("ref", r.as_str().into()), ("x", at.x.into()), ("y", at.y.into()), ("side", fiducial::side_name(*back).into())])).collect();
+        let short = rep.short.iter().map(|(back, n)| Json::obj(vec![("side", fiducial::side_name(*back).into()), ("missing", (*n as f64).into())])).collect();
+        println!("{}", Json::obj(vec![("added", Json::Arr(added)), ("short", Json::Arr(short)), ("on_rails", rep.on_rails.into()), ("had_front", (rep.had[0] as f64).into()), ("had_back", (rep.had[1] as f64).into()), ("refill", Json::Arr(rep.refill.iter().map(|&n| b.net_name(n).into()).collect()))]).pretty());
+        return Ok(rep.short.is_empty());
+    }
+    let where_ = if rep.on_rails { "on the panel's rails" } else { "on the board" };
+    println!("fiducial   {} mark(s) added {where_}, copper {} mm in a mask opening of {} mm, {} mm kept bare", rep.added.len(), p.dia, p.mask, p.clear);
+    for (r, at, back) in &rep.added {
+        println!("  {:<6} {:<5} at ({:.2}, {:.2})", r, fiducial::side_name(*back), at.x, at.y);
+    }
+    for (back, had) in [(false, rep.had[0]), (true, rep.had[1])] {
+        if had > 0 {
+            println!("  had        {had} on the {} already", fiducial::side_name(back));
+        }
+    }
+    for (back, n) in &rep.short {
+        println!("  short      {n} on the {}: no bare spot {} mm across near a corner{}; --at X,Y puts one where told", fiducial::side_name(*back), p.clear, if rep.on_rails { " of the rails" } else { "" });
+    }
+    if !rep.refill.is_empty() {
+        let names: Vec<&str> = rep.refill.iter().map(|&n| b.net_name(n)).collect();
+        println!("  refill     the fill of {} reaches a mark: pcbcraft fill keeps it off", names.join(" "));
+    }
+    if !rep.added.is_empty() {
+        println!("wrote {}", out.display());
+    }
+    Ok(rep.short.is_empty())
 }
 
 fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {

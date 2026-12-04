@@ -213,6 +213,11 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
 /// A round area on both outer layers where no track, via or pour may go: under a nut, a screw
 /// head or the collar of a guide pin, where metal rests on the board.
 pub(crate) fn bare_ring(rng: &mut Rng, name: &str, at: Pt, r: f64) -> Sx {
+    bare_ring_on(rng, name, at, r, &["F.Cu", "B.Cu"])
+}
+
+/// The same on the copper layers named.
+pub(crate) fn bare_ring_on(rng: &mut Rng, name: &str, at: Pt, r: f64, layers: &[&str]) -> Sx {
     let pts = (0..16).map(|i| {
         let a = (i as f64 + 0.5) / 16.0 * std::f64::consts::TAU;
         // The corners of the polygon stand outside the circle, so its sides touch it.
@@ -225,7 +230,7 @@ pub(crate) fn bare_ring(rng: &mut Rng, name: &str, at: Pt, r: f64) -> Sx {
         vec![
             Sx::list("net", vec![Sx::num(0.0)]),
             Sx::list("net_name", vec![Sx::str("")]),
-            Sx::list("layers", vec![Sx::str("F.Cu"), Sx::str("B.Cu")]),
+            Sx::list(if layers.len() == 1 { "layer" } else { "layers" }, layers.iter().map(|l| Sx::str(*l)).collect()),
             Sx::list("uuid", vec![Sx::str(rng.uuid())]),
             Sx::list("name", vec![Sx::str(name)]),
             Sx::list("hatch", vec![Sx::atom("edge"), Sx::num(0.5)]),

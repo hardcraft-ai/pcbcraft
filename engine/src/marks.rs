@@ -132,7 +132,7 @@ pub fn status(board: &Board) -> Status {
 }
 
 /// Is a point on the board? Counted against the outline, so that cut-outs are off it.
-fn on_board(board: &Board, p: Pt) -> bool {
+pub(crate) fn on_board(board: &Board, p: Pt) -> bool {
     let mut inside = false;
     for &(a, b) in &board.edges {
         if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {

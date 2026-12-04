@@ -33,6 +33,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 9. Check | `pcbcraft check` | Clearances, board edge, open connections, courtyards, vias too close beside a pad. Then KiCad's own check. |
 | 10. Test points and fixture | `pcbcraft testpoints`, `pcbcraft jig` | A test pad on every named net and holes for guide pins; then a bed-of-nails fixture as a board of its own, a spring probe under every pad, with its pin map. |
 | 11. Marks | `pcbcraft mark` | The board's name and revision printed on it in letters and as a QR code or Data Matrix, room kept for a sticker, a logo. |
+| 11. Fiducials | `pcbcraft fiducial` | Three marks a side for the assembly machine's camera, in three corners of four, kept bare; on a panel on its rails. |
 | 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. |
 | 11. Proof | `pcbcraft proof` | The board on A4 or A3 at its true size, as a PDF: parts, print and every copper layer side by side, to lay real parts on. |
 | 12. A box | you or your AI, `pcbcraft enclosure` | A printed box around the board, drawn in a solid modeller from what the board asks of it, and checked against the board. |

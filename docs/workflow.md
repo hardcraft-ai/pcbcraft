@@ -356,6 +356,15 @@ corners, so that the board goes on the pins one way only. A hole is 0.1 mm large
 told), stands in a ring bare of copper where the pin's collar rests (`--collar`, its diameter, 5.5 mm), and keeps the test pads off the room the pin's
 nut takes on the fixture. Holes the board has already count: only the missing ones are made. Route again afterwards.
 
+`pcbcraft fiducial` adds the marks an assembly machine's camera finds the board by: three on each side that has parts
+to place, in three corners of four, so that the board turned round or over does not look the same. Each is a copper
+dot of 1 mm (`--dia`) in a mask opening of 2 mm (`--mask`), with an area 3 mm across (`--clear`) bare of copper,
+holes, parts and print, at least 3 mm (`--edge`) from the edge and from a V-cut. A keep-out on the mark's copper layer
+and its courtyard keep it bare afterwards. The marks are named FID1 … and are in neither the bill of materials nor
+the placement list. On a panel they go on the rails, the strips past the V-cuts that hold no board's copper (in the
+middle of a rail narrower than twice the edge distance), and the boards in it need none. `pcbcraft check` lists the
+marks of each side and what is wrong with them; `--remove` takes away those it made.
+
 A shunt is a resistor in the supply line of one part of the board, across which a fixture measures that part's
 current. A part of the component class `Shunt` (two pads on two nets) gets a test pad of its own by each end,
 within 3 mm of the pad, whatever points its nets have elsewhere: the voltage across a shunt is measured at the
