@@ -5,7 +5,8 @@
 #   sh rakenna.sh test         unit and pipeline tests
 #   sh rakenna.sh run ARGS     run the pcbcraft command
 #   sh rakenna.sh ci           what the continuous integration does: build, tests, clippy, a made-up board
-#                              through the whole chain, every recipe on its test boards
+#                              through the whole chain, every recipe on its test boards, the app checked
+#                              against the engine
 #   sh rakenna.sh mac-release vX.Y.Z
 #                              build the command on this Mac from the tag and add it to that GitHub release,
 #                              for when GitHub's Mac runners were not to be had
@@ -32,6 +33,8 @@ case "${1:-build}" in
     "$exe" check "$out/routed.kicad_pcb"
     rm -rf "$out"
     cd .. && PCBCRAFT="$(cd engine && cd "$(dirname "$exe")" && pwd)/pcbcraft" sh recipes/check.sh
+    # The app uses the engine as a library: it must still build against it.
+    (cd app/src-tauri && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR-app}" cargo check --quiet)
     ;;
   mac-release)
     tag="${2:?the tag, as vX.Y.Z}"

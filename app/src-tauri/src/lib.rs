@@ -1626,7 +1626,7 @@ fn copper_edit(edit: String, state: State<App>) -> Result<String, String> {
     with(&state, |s| {
         let mut e = Edit::default();
         for d in j.get("drop").map(|d| d.as_arr()).unwrap_or(&[]) {
-            copper::parse_ids(d.as_str().unwrap_or(""), &mut e)?;
+            copper::parse_ids(&s.board, d.as_str().unwrap_or(""), &mut e)?;
         }
         let pt = |p: &Json| -> Option<pcbcraft::geom::Pt> { Some(pcbcraft::geom::Pt::new(p.as_arr().first()?.as_f64()?, p.as_arr().get(1)?.as_f64()?)) };
         for t in j.get("tracks").map(|t| t.as_arr()).unwrap_or(&[]) {
