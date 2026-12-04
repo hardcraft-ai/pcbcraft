@@ -210,6 +210,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            with copper --track). --anew takes the nets' copper up first
                                            and lays them again. Per net: links open before and after,
                                            pieces kept, tracks and vias added, and why one failed
+  pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--avoid …]… [--on LAYER,…] [-o OUT]
+                                           a differential pair as a pair: two tracks --width wide (the
+                                           class's track) --gap apart (the class's clearance) side by side
+                                           all the way, changing layer only together through a via pair,
+                                           into the two pads at each end. Their copper is laid anew; the
+                                           rest of the board stays. Refused, with the reason, where the pair
+                                           would cross, branch or has no room; tune then evens their lengths
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
@@ -1192,6 +1199,18 @@ fn route_link(a: &Args) -> Result<bool, String> {
             }
         }
     }
+    // A pair: its two nets, laid together anew.
+    let pair = match a.get("pair") {
+        Some(v) => {
+            let names: Vec<&str> = v.split(',').map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
+            let [x, y] = names[..] else { return Err(format!("--pair {v}: two nets, NET,NET")) };
+            let id = |w: &str| b.net_id(w).or_else(|| b.net_id(&format!("/{w}"))).ok_or_else(|| format!("--pair: no net '{w}'"));
+            let (x, y) = (id(x)?, id(y)?);
+            nets = vec![x, y];
+            Some((x, y))
+        }
+        None => None,
+    };
     // Fences for the new copper: areas to keep out of, and layers it may not use.
     let bb = b.bbox().grow(5.0);
     let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Pt::new(x0, y0), Pt::new(x1, y0), Pt::new(x1, y1), Pt::new(x0, y1)];
@@ -1230,7 +1249,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
             necks.push(t.clone());
         }
     }
-    if a.has("anew") {
+    if a.has("anew") || pair.is_some() {
         b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
         b.vias.retain(|v| v.locked || !nets.contains(&v.net));
         if !necks.is_empty() {
@@ -1241,7 +1260,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
     let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
-    if a.has("width") || a.has("gap") {
+    if (a.has("width") || a.has("gap")) && pair.is_none() {
         let mut noted: Vec<String> = Vec::new();
         for &n in &nets {
             let base = b.class_of(n);
@@ -1293,10 +1312,36 @@ fn route_link(a: &Args) -> Result<bool, String> {
         }
     }
     let start = b.clone();
-    let (rep, router) = pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true);
+    let (rep, router) = match pair {
+        Some((x, y)) => {
+            let c = b.class_of(x);
+            let (w, gap) = (a.num("width")?.unwrap_or(c.track_width), a.num("gap")?.unwrap_or(c.clearance));
+            let open_before = |n: usize, r: &drc::Report| r.unconnected.iter().find(|u| u.0 == n).map_or(0, |u| u.1);
+            let before = drc::check(&b);
+            let t0 = std::time::Instant::now();
+            let r = pcbcraft::pair::route(&mut b, x, y, (w, gap, c.via_dia, c.via_drill), &fence, &p);
+            println!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y));
+            match &r.why {
+                None => println!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias),
+                Some(why) => {
+                    println!("  failed     {why}");
+                    for f in &r.failed {
+                        println!("    {f}");
+                    }
+                }
+            }
+            let after = drc::check(&b);
+            let mut lr = pcbcraft::rework::LinkReport { ms: t0.elapsed().as_millis(), ..Default::default() };
+            for n in [x, y] {
+                lr.nets.push((n, open_before(n, &before), open_before(n, &after), 0, b.tracks.iter().filter(|t| t.net == n).count(), b.vias.iter().filter(|v| v.net == n).count()));
+            }
+            (lr, None)
+        }
+        None => pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true),
+    };
     (b.apart, b.class_layers, b.class_no_vias) = apart_before;
     // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
-    let straight = pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid);
+    let straight = if pair.is_some() { 0 } else { pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid) };
     if straight > 0 {
         println!("  straight   {straight} jog(s) at pads off the {} mm grid taken out: the runs meet the pads' middles", p.grid);
     }
@@ -1368,7 +1413,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-habits", "blind", "anew"])?;
     note_rules(&a.board()?);
-    if a.has("link") {
+    if a.has("link") || a.has("pair") {
         return route_link(&a);
     }
     if a.has("rest") {

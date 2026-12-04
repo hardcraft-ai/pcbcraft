@@ -163,7 +163,11 @@ The steps, in this order, before the rest of the board is routed:
    the line would bring is refused: the net is taken back and named ("taken back"), so look before going on.
    A class with `"layers"` or `"vias": 0` keeps every route of its nets there, without `--on`. A pair: each of its two nets the same way;
    `pcbcraft line BOARD USB_DP USB_DN` says how far their lengths part (mm and ps), `pcbcraft tune` matches them
-   (the matches come from the classes). The router does not yet keep the two tracks side by side: say so.
+   (the matches come from the classes). Better for a pair: `pcbcraft route BOARD --pair USB_DP,USB_DN --width W
+   --gap G` lays the two side by side at that gap all the way, changing layer only together through a via pair,
+   and into the pads at each end; it is refused, with the reason, where the pair would cross (pins the other way
+   round at one end) or has no room. Its centre line is as wide as both tracks and the gap: lay pairs before
+   the rest of the board, like radio lines, and `route --link open` after.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
    checked against the copper around it and standing in ground, the others left out and counted by why. A pitch of
    1 to 2 mm is enough far above 2.4 GHz. Run it again after the rest is routed (step 8): places that were free
