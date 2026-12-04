@@ -168,11 +168,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--open-ok: taking copper up may leave links open, a fault is
                                            still refused); otherwise the board is written and kept as a
                                            restore point
-  pcbcraft serve                           a board worked on for a page that draws it (an editor's
+  pcbcraft serve [--here BOARD]            a board worked on for a page that draws it (an editor's
                                            tab): one JSON line in per command, with id, cmd and args,
                                            and out its answer, with id and value or error, and the
                                            events of the work, with event and payload. The
-                                           commands are those of PCBCraft's page
+                                           commands are those of PCBCraft's page. --here: that
+                                           board is worked on in its own folder, outside the
+                                           workspace, its restore points in its git repository
   pcbcraft scene  BOARD [--view]           the board as JSON, for viewers and scripts; --view as the
                                            page shows it, with its figures, restore points and standing
   pcbcraft start-over BOARD
@@ -4032,7 +4034,11 @@ fn serve_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::session::{self, App, Events};
     use std::io::{BufRead, Write};
     use std::sync::{Arc, Mutex};
-    Args::parse(argv, &[])?;
+    let a = Args::parse(argv, &[])?;
+    // --here BOARD: the board is worked on where it lies, as an editor has it open.
+    if let Some(b) = a.get("here") {
+        pcbcraft::workspace::work_here(Path::new(b));
+    }
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let say = {
         let out = out.clone();

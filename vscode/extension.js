@@ -163,7 +163,9 @@ class BoardPanel {
   };
 })();
 </script>`;
-    const head = `<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
+    // Here the board alone: no panel of stages on the left, the bigger work is asked of the AI.
+    const tab = '<style>aside.left{display:none!important}body{grid-template-columns:1fr 348px!important}</style>';
+    const head = `${tab}<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
     return fs.readFileSync(path.join(dir, 'index.html'), 'utf8').replace('<head>', `<head>${head}`);
   }
 
@@ -182,7 +184,7 @@ class BoardPanel {
   serve() {
     this.calls = new Map();
     this.next = 1;
-    this.proc = cp.spawn(program(), ['serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc = cp.spawn(program(), ['serve', '--here', this.file], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.stdout.setEncoding('utf8');
     let buf = '';
     this.proc.stdout.on('data', (d) => {
@@ -234,6 +236,9 @@ class BoardPanel {
         return this.file;
       case 'startup_script':
         return JSON.stringify({ auto: [], snapshot: '', view: '', move: '', drag: '', hide: '', pick: '', rip: false, rest: false, undo: '', branch: '', outside: '', quit: false, build: 'VS Code' });
+      case 'workspace_place':
+        // The board is worked on where it lies, its schematic beside it: nothing is taken anywhere.
+        return JSON.stringify({ inside: true, path: args.path || this.file });
       case 'pick':
         return vscode.commands.executeCommand('pcbcraft.open');
       case 'save_png':

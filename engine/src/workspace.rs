@@ -62,9 +62,26 @@ pub fn holds(path: &Path) -> bool {
     p != root && p.starts_with(&root)
 }
 
-/// Refuse to change anything outside the workspace.
+/// Folders outside the workspace where this run may work all the same: the board an editor has
+/// open in place (`pcbcraft serve --here`).
+static HERE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Let this run work on the board in its own folder, outside the workspace.
+pub fn work_here(board: &Path) {
+    if let (Some(dir), Ok(mut here)) = (real(board).parent().map(|d| d.to_path_buf()), HERE.lock()) {
+        here.push(dir);
+    }
+}
+
+/// Is the path in a folder this run works on in place?
+pub fn in_place(path: &Path) -> bool {
+    let p = real(path);
+    HERE.lock().is_ok_and(|here| here.iter().any(|d| p.starts_with(d)))
+}
+
+/// Refuse to change anything outside the workspace, but for a board worked on in place.
 pub fn guard(path: &Path) -> Result<(), String> {
-    if holds(path) {
+    if holds(path) || in_place(path) {
         return Ok(());
     }
     Err(format!(

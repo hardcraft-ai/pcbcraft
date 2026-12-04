@@ -128,6 +128,10 @@ impl Project {
         if self.is_repo() {
             return Ok(());
         }
+        // A folder of the person's own is not made a repository behind their back.
+        if !crate::workspace::holds(&self.dir) {
+            return Err(format!("{} is in no git repository: the restore points are kept in one (git init there)", self.dir.display()));
+        }
         self.git(&["init", "-q", "-b", "main"])?;
         let ignore = self.dir.join(".gitignore");
         if !ignore.exists() {
@@ -151,7 +155,32 @@ impl Project {
         logged.max(committed) + 1
     }
 
+    /// Worked on in place, outside the workspace (`pcbcraft serve --here`): the folder and its
+    /// branches are the person's own, so the restore points go on a line of commits of the board's
+    /// own beside the branches, and their list into the repository's git folder.
+    pub fn here(&self) -> bool {
+        !crate::workspace::holds(&self.dir) && crate::workspace::in_place(&self.dir)
+    }
+
+    fn stem(&self) -> String {
+        self.board_file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "board".into())
+    }
+
+    fn draft_ref(&self) -> String {
+        if self.here() {
+            let name: String = self.stem().chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+            format!("refs/pcbcraft/here/{name}")
+        } else {
+            DRAFT_REF.to_string()
+        }
+    }
+
     fn log_path(&self) -> PathBuf {
+        if self.here() {
+            if let Ok(git) = self.git(&["rev-parse", "--absolute-git-dir"]) {
+                return Path::new(&git).join("pcbcraft").join(format!("{}.jsonl", self.stem()));
+            }
+        }
         self.dir.join(LOG_FILE)
     }
 
@@ -163,6 +192,11 @@ impl Project {
     /// Record the board file as it is now as a new restore point.
     pub fn save_point(&self, stage: &str, note: &str, params: Json, metrics: Json) -> Result<Point, String> {
         self.ensure_repo()?;
+        if self.here() {
+            // In place the person's branch is not committed to: the board as written, beside it.
+            let text = std::fs::read_to_string(&self.board_file).map_err(|e| format!("{}: {e}", self.board_file.display()))?;
+            return self.side_point(stage, note, params, metrics, &text, true);
+        }
         let mut points = self.points();
         let id = self.next_id(&points);
         let point = Point { id, time: now_iso(), stage: stage.to_string(), note: note.to_string(), params, metrics, cmd: command() };
@@ -223,6 +257,10 @@ impl Project {
     /// Record one more file of the project, as it is now.
     pub fn commit_file(&self, file: &Path, subject: &str) -> Result<(), String> {
         self.ensure_repo()?;
+        if self.here() {
+            // Written, left for the person to commit with their own work.
+            return Ok(());
+        }
         let f = file.to_string_lossy().to_string();
         self.git(&["add", "--", &f])?;
         if self.git(&["status", "--porcelain", "--", &f])?.is_empty() {
@@ -240,7 +278,13 @@ impl Project {
         }
         self.ensure_repo()?;
         let board = self.board_file.to_string_lossy().to_string();
-        if self.git(&["status", "--porcelain", "--", &board])?.is_empty() {
+        if self.here() {
+            // In place: what the last point holds, not what the person's branch holds.
+            let now = std::fs::read_to_string(&self.board_file).unwrap_or_default();
+            if self.points().last().and_then(|p| self.point_text(p.id).ok()).is_some_and(|t| t == now) {
+                return Ok(None);
+            }
+        } else if self.git(&["status", "--porcelain", "--", &board])?.is_empty() {
             return Ok(None);
         }
         let (b, _) = crate::kicad::load(&self.board_file)?;
@@ -252,6 +296,11 @@ impl Project {
     /// git as it is given here, on a line of commits of its own (`refs/pcbcraft/points`), outside
     /// the branches: the file on disk stays the person's until they save.
     pub fn save_draft(&self, stage: &str, note: &str, params: Json, metrics: Json, board_text: &str) -> Result<Point, String> {
+        self.side_point(stage, note, params, metrics, board_text, false)
+    }
+
+    /// A restore point on the line beside the branches; `saved`: the board file holds it too.
+    fn side_point(&self, stage: &str, note: &str, params: Json, metrics: Json, board_text: &str, saved: bool) -> Result<Point, String> {
         self.ensure_repo()?;
         let mut points = self.points();
         let id = self.next_id(&points);
@@ -259,17 +308,21 @@ impl Project {
         let blob = String::from_utf8_lossy(&self.git_raw(&["hash-object", "-w", "--stdin"], Some(board_text.as_bytes()))?).trim().to_string();
         let tree = String::from_utf8_lossy(&self.git_raw(&["mktree"], Some(format!("100644 blob {blob}\t{DRAFT_FILE}\n").as_bytes()))?).trim().to_string();
         let n = |k: &str| point.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let subject = format!("pcbcraft #{id} {stage}: {} open, {:.0} mm, {} vias (not saved to the board file)", n("unconnected_links"), n("track_mm"), n("vias"));
+        let subject = format!("pcbcraft #{id} {stage}: {} open, {:.0} mm, {} vias{}", n("unconnected_links"), n("track_mm"), n("vias"), if saved { "" } else { " (not saved to the board file)" });
         let trailer = format!("PCBCraft-Point: {id}");
         let mut args = vec!["commit-tree", tree.as_str(), "-m", subject.as_str(), "-m", trailer.as_str()];
-        let parent = self.git(&["rev-parse", "-q", "--verify", DRAFT_REF]).ok().filter(|p| !p.is_empty());
+        let draft_ref = self.draft_ref();
+        let parent = self.git(&["rev-parse", "-q", "--verify", &draft_ref]).ok().filter(|p| !p.is_empty());
         if let Some(p) = &parent {
             args.extend(["-p", p.as_str()]);
         }
         let commit = self.git(&args)?;
-        self.git(&["update-ref", DRAFT_REF, &commit])?;
+        self.git(&["update-ref", &draft_ref, &commit])?;
         points.push(point.clone());
         let log: String = points.iter().map(|p| p.to_json().write() + "\n").collect();
+        if let Some(dir) = self.log_path().parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         std::fs::write(self.log_path(), log).map_err(|e| format!("{}: {e}", self.log_path().display()))?;
         Ok(point)
     }
@@ -312,6 +365,9 @@ impl Project {
     /// commit, and an empty list of restore points. The git history keeps every point there was.
     pub fn start_over(&self) -> Result<(), String> {
         crate::workspace::guard(&self.dir)?;
+        if self.here() {
+            return Err("the board is worked on in place: go back to one of its restore points instead".into());
+        }
         let first = self.git(&["rev-list", "--max-parents=0", "HEAD"])?;
         let first = first.lines().last().ok_or("the project has no history to start over from")?.to_string();
         let prefix = self.git(&["rev-parse", "--show-prefix"])?;

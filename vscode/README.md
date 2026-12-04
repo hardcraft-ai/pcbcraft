@@ -9,7 +9,11 @@ by hand. You watch the board come along as the work goes on, and can point at wh
   reads it there as well.
 - **PCBCraft: Show a fault on the board**: pick a fault, the view goes to its place and marks it.
 
-The tab is PCBCraft's own page with the app's work behind it (`pcbcraft serve`, one for each tab): place, route,
-move parts, draw copper, restore points, save. Changes made in the tab stay in it until you save; changes made to the
-file by somebody else (your AI, KiCad) are drawn as soon as the file is written. It needs the `pcbcraft` program, from
+The tab works on the board where it lies, its schematic beside it: nothing is copied into a workspace. Its bar
+shows the board (views, layers, names, missing links); you move parts, draw copper and save in the tab, and the
+bigger work (place, route, panels, fabrication) you ask of your AI, which runs `pcbcraft` and its skills. Behind
+the tab is PCBCraft's own work (`pcbcraft serve --here BOARD`, one for each tab). Changes made in the tab stay in it
+until you save; changes made to the file by somebody else (your AI, KiCad) are drawn as soon as the file is
+written. Restore points need the board to be in a git repository; they go on a line of commits beside your
+branches (`refs/pcbcraft/here/<board>`), and your branches and folder are left for you to commit. It needs the `pcbcraft` program, from
 [the releases](https://github.com/hardcraft-ai/pcbcraft/releases), on the PATH or set in `pcbcraft.path`.
