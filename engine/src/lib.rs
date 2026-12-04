@@ -35,6 +35,7 @@ pub mod memory;
 pub mod mill;
 pub mod marks;
 pub mod parts;
+pub mod pair;
 pub mod place;
 pub mod planes;
 pub mod probe;
