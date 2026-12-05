@@ -91,6 +91,12 @@ export class LayerPanels {
       } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') {
         e.preventDefault();
         this.fit();
+      } else if ((e.key === 'PageDown' || e.key === 'PageUp') && this.big !== null) {
+        // One panel over the whole area: the next or the one before, round.
+        e.preventDefault();
+        const n = this.panels.length;
+        this.big = (this.big + (e.key === 'PageDown' ? 1 : n - 1)) % n;
+        this.enlarge(-1);
       } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
       else if (e.key === '-' || e.key === '_') this.zoomBy(1 / 1.4);
       else {
@@ -138,7 +144,7 @@ export class LayerPanels {
         const big = document.createElement('button');
         big.className = 'pbig';
         big.textContent = '⤢';
-        big.title = 'This panel over the whole area; again (or Esc) for all of them';
+        big.title = 'This panel over the whole area; PgUp and PgDn go to the others, again (or Esc) for all of them';
         big.addEventListener('click', () => this.enlarge(this.panels.findIndex((q) => q.box === box)));
         box.append(label, canvas, big);
         this.steer(canvas, () => this.panels.find((q) => q.box === box));
@@ -231,7 +237,8 @@ export class LayerPanels {
 
   // One panel over the whole area, or back to all of them.
   enlarge(index) {
-    this.big = this.big === index ? null : index;
+    // -1: keep `big` as it was set, only show it.
+    if (index !== -1) this.big = this.big === index ? null : index;
     this.panels.forEach((p, i) => {
       p.box.style.display = this.big === null || this.big === i ? '' : 'none';
       p.box.querySelector('.pbig').textContent = this.big === i ? '⤡' : '⤢';
