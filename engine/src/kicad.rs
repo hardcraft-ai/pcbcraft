@@ -456,11 +456,14 @@ fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkTe
         let has = |word: &str| (1..j.items().len()).any(|i| j.text(i) == Some(word));
         // A text of several lines hangs by its longest line.
         let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0).max(1);
-        let (hx, hy) = (longest as f64 * width * 0.43, height / 2.0);
+        let lines = text.trim_end().lines().count().max(1) as f64;
+        let (hx, hy) = (longest as f64 * width * 0.43, (lines - 1.0) * height * 0.81 + height / 2.0);
         let flip = if has("mirror") { -1.0 } else { 1.0 };
         hang.x = flip * if has("left") { hx } else if has("right") { -hx } else { 0.0 };
         hang.y = if has("top") { hy } else if has("bottom") { -hy } else { 0.0 };
     }
+    // The lines meet at the edge the text hangs by.
+    let align = if hang.x > 0.0 { -1 } else if hang.x < 0.0 { 1 } else { 0 };
     Some(SilkText {
         text: text.to_string(),
         pos: Pt::new(at.f64(1)?, at.f64(2)?) + crate::geom::rot(hang, rot),
@@ -472,6 +475,7 @@ fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkTe
         hidden: node.flag("hide"),
         reference,
         placed: false,
+        align,
     })
 }
 

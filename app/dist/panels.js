@@ -416,13 +416,17 @@ export class LayerPanels {
     };
     const write = (list, at, turn) => {
       for (const t of list) {
-        const [x, y, rot, h, w, , back, hidden, text] = t;
+        const [x, y, rot, h, w, , back, hidden, text, align = 0] = t;
         if (hidden || !text) continue;
         shown++;
         const q = at(x, y);
         let a = -rad(turn + rot);
         a = Math.atan2(Math.sin(a), Math.cos(a));
-        if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) a += Math.PI;
+        let side = align;
+        if (a > Math.PI / 2 + 1e-6 || a < -Math.PI / 2 - 1e-6) {
+          a += Math.PI;
+          side = -side;
+        }
         g.save();
         g.translate(q[0], q[1]);
         g.rotate(a);
@@ -431,9 +435,14 @@ export class LayerPanels {
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         g.fillStyle = ink(back);
-        const wide = g.measureText(text).width || 1;
-        g.scale(Math.min(1.25, (text.length * w * 0.86) / wide), 1);
-        g.fillText(text, 0, 0);
+        // Several lines stand around the place, a line's pitch apart.
+        const rows = text.trimEnd().split('\n');
+        const long = rows.reduce((a, r) => (r.length > a.length ? r : a), '');
+        const wide = g.measureText(long).width || 1;
+        g.scale(Math.min(1.25, (long.length * w * 0.86) / wide), 1);
+        // The lines meet at the edge the text hangs by.
+        g.textAlign = side < 0 ? 'left' : side > 0 ? 'right' : 'center';
+        rows.forEach((r, i) => g.fillText(r, (side * wide) / 2, (i - (rows.length - 1) / 2) * h * 1.62));
         g.restore();
       }
     };

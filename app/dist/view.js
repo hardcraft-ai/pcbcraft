@@ -1476,22 +1476,32 @@ export class BoardView {
       g.add(mesh);
     }
     for (const t of part.texts || []) {
-      const [x, z, rot, h, w, , back, hidden, text] = t;
+      const [x, z, rot, h, w, , back, hidden, text, align = 0] = t;
       if (hidden || !text || !!back !== !!part.back) continue;
-      const wide = Math.max(h, text.length * w * 0.86);
+      // Never upside down for someone looking at the board the right way up.
+      let turn = ((rot + part.rot) % 360 + 360) % 360;
+      const over = turn > 90 && turn <= 270;
+      if (over) turn -= 180;
+      const side = over ? -align : align;
+      // Several lines stand around the place, a line's pitch apart.
+      const rows = text.trimEnd().split('\n');
+      const long = rows.reduce((a, r) => (r.length > a.length ? r : a), '');
+      const wide = Math.max(h, long.length * w * 0.86);
       const ppm = Math.min(96, Math.max(24, 220 / wide));
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(wide * ppm) + 8;
-      canvas.height = Math.ceil(h * 1.5 * ppm) + 8;
+      canvas.height = Math.ceil(h * (1.5 + (rows.length - 1) * 1.62) * ppm) + 8;
       const c = canvas.getContext('2d');
       c.font = `${h * 1.38 * ppm}px ui-monospace, Menlo, monospace`;
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       c.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
-      const got = c.measureText(text).width || 1;
+      const got = c.measureText(long).width || 1;
       c.translate(canvas.width / 2, canvas.height / 2);
       c.scale(Math.min(1.25, (wide * ppm) / got), 1);
-      c.fillText(text, 0, 0);
+      // The lines meet at the edge the text hangs by.
+      c.textAlign = side < 0 ? 'left' : side > 0 ? 'right' : 'center';
+      rows.forEach((r, i) => c.fillText(r, (side * got) / 2, (i - (rows.length - 1) / 2) * h * 1.62 * ppm));
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 4;
@@ -1499,9 +1509,6 @@ export class BoardView {
       geo.rotateX(part.back ? Math.PI / 2 : -Math.PI / 2);
       const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
       mesh.position.set(x, y + (part.back ? -0.004 : 0.004), z);
-      // Never upside down for someone looking at the board the right way up.
-      let turn = ((rot + part.rot) % 360 + 360) % 360;
-      if (turn > 90 && turn <= 270) turn -= 180;
       mesh.rotation.y = rad(turn - part.rot);
       g.add(mesh);
     }

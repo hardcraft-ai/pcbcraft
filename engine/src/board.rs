@@ -275,6 +275,9 @@ pub struct SilkText {
     pub reference: bool,
     /// Written by the placer of names: an entry of a table.
     pub placed: bool,
+    /// How the lines of a text of several lines line up in the text's own frame: -1 their left
+    /// ends, 1 their right ends, 0 their middles.
+    pub align: i8,
 }
 
 impl SilkText {

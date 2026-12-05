@@ -173,18 +173,26 @@ pub fn render_in(board: &Board, airwires: &[(Pt, Pt, usize)], window: Option<Aab
         for a in board.ink.iter().filter(|a| a.back == back && seen(&a.pts, 0.0)) {
             let _ = write!(s, r#"<path d="{}" stroke="none"/>"#, path_of(&a.pts));
         }
+        // Several lines stand around the text's place a line's pitch apart, as KiCad sets them.
         let text = |s: &mut String, t: &SilkText, at: Pt, rot: f64| {
+            let lines: Vec<&str> = t.text.trim_end().lines().collect();
+            let pitch = t.height * 1.62;
+            let first = -(lines.len().max(1) as f64 - 1.0) / 2.0 * pitch;
+            let half = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * t.width * 0.43;
+            let (anchor, x) = match t.align {
+                -1 => ("start", at.x - half),
+                1 => ("end", at.x + half),
+                _ => ("middle", at.x),
+            };
             let _ = write!(
                 s,
-                r#"<text x="{:.3}" y="{:.3}" font-size="{:.3}" font-family="sans-serif" stroke="none" text-anchor="middle" dominant-baseline="central" transform="rotate({:.2} {:.3} {:.3})">{}</text>"#,
-                at.x,
-                at.y,
-                t.height,
-                -rot,
-                at.x,
-                at.y,
-                t.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+                r#"<text font-size="{:.3}" font-family="sans-serif" stroke="none" text-anchor="{anchor}" dominant-baseline="central" transform="rotate({:.2} {:.3} {:.3})">"#,
+                t.height, -rot, at.x, at.y
             );
+            for (i, l) in lines.iter().enumerate() {
+                let _ = write!(s, r#"<tspan x="{:.3}" y="{:.3}">{}</tspan>"#, x, at.y + first + i as f64 * pitch, l.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+            }
+            s.push_str("</text>");
         };
         let big = |t: &SilkText| t.height * (t.text.chars().count() as f64 + 1.0);
         for t in board.texts.iter().filter(|t| t.back == back && !t.hidden && seen(&[t.pos], big(t))) {

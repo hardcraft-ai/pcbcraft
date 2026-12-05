@@ -69,7 +69,7 @@ fn silk_line(l: &crate::board::SilkLine) -> Json {
 }
 
 fn silk_text(t: &crate::board::SilkText) -> Json {
-    Json::Arr(vec![n(t.pos.x), n(t.pos.y), n(t.rot), n(t.height), n(t.width), n(t.thickness), t.back.into(), t.hidden.into(), t.text.as_str().into()])
+    Json::Arr(vec![n(t.pos.x), n(t.pos.y), n(t.rot), n(t.height), n(t.width), n(t.thickness), t.back.into(), t.hidden.into(), t.text.as_str().into(), (t.align as f64).into()])
 }
 
 pub fn scene(board: &Board) -> Json {
