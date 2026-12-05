@@ -153,6 +153,15 @@ pcbcraft: automatic placement and routing for KiCad boards
       --width MM           the other way round: what a track this wide gives
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
+  pcbcraft bom    BOARD [--boards N] [--prices] [--from STATE] [-o FILE.csv|.md|.json] [--json]
+                                           the bill of materials on its own: one line per thing to buy
+                                           (quantity, value, footprint, references, supplier's and
+                                           manufacturer's number), the parts without a number and those
+                                           left out (not fitted, board only). --prices: price, stock and
+                                           basic or extended library of each number at the maker (slowly,
+                                           kept on disk), what is short for N boards, and the cost.
+                                           --from: what changed since a restore point (point:N), a git
+                                           commit or tag, or another board file. Nothing is written but -o
   pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
@@ -854,6 +863,7 @@ fn main() -> ExitCode {
         "pads" => pads_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
+        "bom" => bom_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
         "recipes" => recipes_cmd(&argv[1..]),
@@ -3309,6 +3319,169 @@ fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
 }
 
 /// The symbols' fields onto their footprints.
+/// The bill of materials on its own: the lines, what is missing or short, with --prices what the
+/// parts cost for N boards, with --from what changed since another state of the board.
+fn bom_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::fab::{bom_lines, csv, left_out, ref_key};
+    let a = Args::parse(argv, &["prices", "json"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let boards = a.num("boards")?.unwrap_or(1.0).max(1.0) as usize;
+    let (lines, none) = bom_lines(&b);
+    // Price, stock and library of each line with a maker's number, asked slowly and kept on disk.
+    let p = pcbcraft::parts::PartsParams::default();
+    let mut info: Vec<Option<pcbcraft::parts::Candidate>> = vec![None; lines.len()];
+    if a.has("prices") {
+        let todo = lines.iter().filter(|l| l.supplier == "JLCPCB" && !l.number.is_empty()).count();
+        eprintln!("prices     {todo} part number(s) to look up, at most one question every {} s (answers kept on disk)", p.interval);
+        for (i, l) in lines.iter().enumerate() {
+            if l.supplier == "JLCPCB" && !l.number.is_empty() {
+                info[i] = pcbcraft::parts::by_code(&l.number, &p)?.0;
+            }
+        }
+    }
+    let parts: usize = lines.iter().map(|l| l.refs.len()).sum();
+    let cost = |i: usize| info[i].as_ref().map(|c| c.price * (lines[i].refs.len() * boards) as f64);
+    let total: f64 = (0..lines.len()).filter_map(cost).sum();
+    let unknown: Vec<usize> = (0..lines.len()).filter(|&i| a.has("prices") && lines[i].supplier == "JLCPCB" && !lines[i].number.is_empty() && info[i].is_none()).collect();
+    // The set-up fee is per part type: a number on several lines counts once.
+    let mut extended: Vec<String> = (0..lines.len()).filter(|&i| info[i].as_ref().is_some_and(|c| !c.basic)).map(|i| lines[i].number.clone()).collect();
+    extended.sort();
+    extended.dedup();
+    let short: Vec<usize> = (0..lines.len()).filter(|&i| info[i].as_ref().is_some_and(|c| c.stock < (lines[i].refs.len() * boards) as f64)).collect();
+    // A chip size in the footprint that the number's package does not have: the number is another
+    // part's (left from a change of footprint, or chosen for another size).
+    let misfit: Vec<(usize, String, String)> = (0..lines.len())
+        .filter_map(|i| {
+            let size = pcbcraft::parts::chip_size(&lines[i].footprint)?;
+            let c = info[i].as_ref()?;
+            (!c.package.contains(&size)).then(|| (i, size, c.package.clone()))
+        })
+        .collect();
+    let row = |i: usize| -> Vec<String> {
+        let l = &lines[i];
+        let c = info[i].as_ref();
+        vec![
+            l.refs.len().to_string(),
+            (l.refs.len() * boards).to_string(),
+            l.value.clone(),
+            l.footprint.clone(),
+            l.refs.join(","),
+            l.supplier.clone(),
+            l.number.clone(),
+            l.mpn.clone(),
+            c.map(|c| if c.basic { "basic" } else { "extended" }.to_string()).unwrap_or_default(),
+            c.map(|c| format!("{}", c.stock)).unwrap_or_default(),
+            c.map(|c| format!("{:.4}", c.price)).unwrap_or_default(),
+            cost(i).map(|v| format!("{v:.2}")).unwrap_or_default(),
+        ]
+    };
+    let head = ["qty", "for boards", "value", "footprint", "references", "supplier", "number", "manufacturer number", "library", "stock", "unit price", "line cost"];
+    let json = || {
+        Json::obj(vec![
+            ("boards", boards.into()),
+            ("lines", Json::Arr((0..lines.len()).map(|i| Json::Obj(head.iter().zip(row(i)).map(|(h, v)| (h.replace(' ', "_"), Json::from(v.as_str()))).collect())).collect())),
+            ("parts", parts.into()),
+            ("no_number", Json::Arr(none.iter().map(|r| r.as_str().into()).collect())),
+            ("left_out", Json::Arr(left_out(&b).iter().map(|(r, why)| Json::obj(vec![("ref", r.as_str().into()), ("why", (*why).into())])).collect())),
+            ("cost", if a.has("prices") { ((total * 100.0).round() / 100.0).into() } else { Json::Null }),
+        ])
+    };
+    if let Some(o) = a.get("o") {
+        let text = if o.ends_with(".json") {
+            json().pretty() + "\n"
+        } else if o.ends_with(".md") {
+            let mut t = format!("| {} |\n|{}|\n", head.join(" | "), head.iter().map(|_| "---").collect::<Vec<_>>().join("|"));
+            for i in 0..lines.len() {
+                t.push_str(&format!("| {} |\n", row(i).iter().map(|c| c.replace('|', "\\|")).collect::<Vec<_>>().join(" | ")));
+            }
+            t
+        } else {
+            let mut t = head.join(",") + "\n";
+            for i in 0..lines.len() {
+                t.push_str(&(row(i).iter().map(|c| csv(c)).collect::<Vec<_>>().join(",") + "\n"));
+            }
+            t
+        };
+        std::fs::write(o, text).map_err(|e| format!("{o}: {e}"))?;
+    }
+    if a.has("json") {
+        println!("{}", json().pretty());
+        return Ok(none.is_empty());
+    }
+    println!("bom        {} line(s), {} part(s) a board{}", lines.len(), parts, if boards > 1 { format!(", {} for {boards} boards", parts * boards) } else { String::new() });
+    for (i, line) in lines.iter().enumerate() {
+        let r = row(i);
+        let refs = if line.refs.len() > 6 { format!("{} +{}", line.refs[..5].join(","), line.refs.len() - 5) } else { r[4].clone() };
+        println!(
+            "  {:>3} {:<14} {:<22} {:<26} {:<10}{}",
+            r[if boards > 1 { 1 } else { 0 }],
+            r[2].chars().take(14).collect::<String>(),
+            r[3].chars().take(22).collect::<String>(),
+            refs,
+            if r[6].is_empty() { "-".to_string() } else { r[6].clone() },
+            if a.has("prices") { format!(" {:<8} {:>9} {:>8} {:>8}", r[8], r[9], r[10], r[11]) } else { String::new() }
+        );
+    }
+    if !none.is_empty() {
+        println!("no number  {} part(s) without a supplier's number: {} (pcbcraft parts BOARD finds them)", none.len(), none.join(" "));
+    }
+    let out = left_out(&b);
+    if !out.is_empty() {
+        println!("left out   {}", out.iter().map(|(r, why)| format!("{r} ({why})")).collect::<Vec<_>>().join(", "));
+    }
+    if a.has("prices") {
+        if !unknown.is_empty() {
+            println!("unknown    the maker does not know: {}", unknown.iter().map(|&i| lines[i].number.clone()).collect::<Vec<_>>().join(" "));
+        }
+        for (i, size, package) in &misfit {
+            println!("misfit     {} ({}): the footprint is {size}, {} is {package}: pcbcraft parts BOARD --only {} finds the right one", lines[*i].refs.join(","), lines[*i].value, lines[*i].number, lines[*i].refs.join(","));
+        }
+        if !short.is_empty() {
+            println!("short      not enough in stock for {boards} board(s): {}", short.iter().map(|&i| format!("{} ({} wanted, {} there)", lines[i].number, lines[i].refs.len() * boards, info[i].as_ref().unwrap().stock)).collect::<Vec<_>>().join(", "));
+        }
+        println!("extended   {} part type(s) outside the maker's basic library: each is a set-up fee at assembly{}", extended.len(), if extended.is_empty() { String::new() } else { format!(" ({})", extended.join(" ")) });
+        println!("cost       {:.2} for the parts of {boards} board(s), {:.2} a board, at the maker's small-quantity prices in its currency; boards, assembly and fees come on top", total, total / boards as f64);
+    } else {
+        println!("next       --prices looks up price, stock and library of each number (slowly, kept on disk); --boards N for N boards");
+    }
+    if let Some(from) = a.get("from") {
+        let (old, _) = board_state(&path, from)?;
+        let (was, _) = bom_lines(&old);
+        let find = |ls: &[pcbcraft::fab::BomLine], r: &str| ls.iter().find(|l| l.refs.iter().any(|x| x == r)).cloned();
+        let mut refs: Vec<String> = lines.iter().chain(was.iter()).flat_map(|l| l.refs.clone()).collect();
+        refs.sort_by_key(|r| ref_key(r));
+        refs.dedup();
+        let mut changed = 0;
+        for r in refs {
+            match (find(&was, &r), find(&lines, &r)) {
+                (None, Some(n)) => println!("  new      {r}: {} {} {}", n.value, n.footprint, n.number),
+                (Some(o), None) => println!("  gone     {r}: {} {} {}", o.value, o.footprint, o.number),
+                (Some(o), Some(n)) if (o.value.as_str(), o.footprint.as_str(), o.number.as_str()) != (n.value.as_str(), n.footprint.as_str(), n.number.as_str()) => {
+                    let mut what = Vec::new();
+                    if o.value != n.value {
+                        what.push(format!("{} → {}", o.value, n.value));
+                    }
+                    if o.footprint != n.footprint {
+                        what.push(format!("{} → {}", o.footprint, n.footprint));
+                    }
+                    if o.number != n.number {
+                        what.push(format!("{} → {}", if o.number.is_empty() { "-" } else { &o.number }, if n.number.is_empty() { "-" } else { &n.number }));
+                    }
+                    println!("  changed  {r}: {}", what.join(", "));
+                }
+                _ => continue,
+            }
+            changed += 1;
+        }
+        println!("since {from}  {changed} part(s) changed in the bill of materials");
+    }
+    if let Some(o) = a.get("o") {
+        println!("wrote {o}");
+    }
+    Ok(none.is_empty())
+}
+
 /// A changed schematic into a routed board: what differs, in the board's terms, and with --apply
 /// written, the copper of changed pads taken up and those nets left open for `route --link`.
 fn update_cmd(argv: &[String]) -> Result<bool, String> {

@@ -69,7 +69,7 @@ pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     }
 }
 
-fn csv(s: &str) -> String {
+pub fn csv(s: &str) -> String {
     if s.contains([',', '"', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -98,17 +98,21 @@ pub fn source(p: &Part) -> (String, String) {
     (p.field("Supplier").unwrap_or("").to_string(), String::new())
 }
 
-pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
-    // Group by value, footprint and source; references in natural order.
-    struct Group<'a> {
-        value: String,
-        footprint: String,
-        supplier: String,
-        number: String,
-        mpn: String,
-        refs: Vec<&'a str>,
-    }
-    let mut groups: Vec<Group> = Vec::new();
+/// One line of the bill of materials: the parts that are the same thing to buy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BomLine {
+    pub value: String,
+    pub footprint: String,
+    pub supplier: String,
+    pub number: String,
+    pub mpn: String,
+    pub refs: Vec<String>,
+}
+
+/// The board's bill of materials, grouped by value, footprint and source, references in natural
+/// order; and the parts that have no supplier's number.
+pub fn bom_lines(board: &Board) -> (Vec<BomLine>, Vec<String>) {
+    let mut groups: Vec<BomLine> = Vec::new();
     let mut none = Vec::new();
     for p in board.parts.iter().filter(|p| in_bom(p)) {
         let (supplier, number) = source(p);
@@ -118,15 +122,37 @@ pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
         let fp = p.footprint.rsplit(':').next().unwrap_or("").to_string();
         let mpn = crate::parts::manufacturer_number(p).unwrap_or("").to_string();
         match groups.iter_mut().find(|g| g.value == p.value && g.footprint == fp && g.number == number && g.mpn == mpn) {
-            Some(g) => g.refs.push(&p.refdes),
-            None => groups.push(Group { value: p.value.clone(), footprint: fp, supplier, number, mpn, refs: vec![&p.refdes] }),
+            Some(g) => g.refs.push(p.refdes.clone()),
+            None => groups.push(BomLine { value: p.value.clone(), footprint: fp, supplier, number, mpn, refs: vec![p.refdes.clone()] }),
         }
     }
-    let key = |r: &str| (r.trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), r.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0));
     for g in groups.iter_mut() {
-        g.refs.sort_by_key(|r| key(r));
+        g.refs.sort_by_key(|r| ref_key(r));
     }
-    groups.sort_by_key(|g| key(g.refs[0]));
+    groups.sort_by_key(|g| ref_key(&g.refs[0]));
+    none.sort_by_key(|r| ref_key(r));
+    (groups, none)
+}
+
+/// A reference in natural order: R2 before R10.
+pub fn ref_key(r: &str) -> (String, u64) {
+    (r.trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), r.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0))
+}
+
+/// Parts the bill of materials leaves out, and why: not fitted, or on the board only.
+pub fn left_out(board: &Board) -> Vec<(String, &'static str)> {
+    let mut v: Vec<(String, &'static str)> = board
+        .parts
+        .iter()
+        .filter(|p| !p.pads.is_empty() && !in_bom(p))
+        .map(|p| (p.refdes.clone(), if p.has_attr("dnp") { "not fitted" } else if p.has_attr("board_only") { "board only" } else { "kept out of the BOM" }))
+        .collect();
+    v.sort_by_key(|x| ref_key(&x.0));
+    v
+}
+
+pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
+    let (groups, none) = bom_lines(board);
     // The first four columns are what JLCPCB reads; the rest say where everything else comes from.
     let mut s = String::from("Comment,Designator,Footprint,LCSC Part #,Supplier,Supplier Part #,Manufacturer Part #\n");
     for g in &groups {
