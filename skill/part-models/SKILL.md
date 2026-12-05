@@ -72,14 +72,22 @@ One line of counts, then only the parts that need something, with what you propo
    pcbcraft models BOARD --set SW1:~/Downloads/PTS647SK38SMTR2LFS.step
    ```
 
-   The file is copied into the project's `3dmodels` folder and named by `${KIPRJMOD}`, so the project carries
-   it. A maker's model and a KiCad footprint seldom agree on where the origin is or which way is up: read the
-   `sits wrong` line and correct with `--offset X,Y,Z` (mm, the model's frame: y away from the viewer) and
-   `--rotate X,Y,Z` (degrees), then read again until the line is gone:
+   The file is copied into the `3dmodels` folder beside the board written and named by `${KIPRJMOD}`, so the
+   project carries it (written with `-o` to another folder, the project's models are carried there too). A
+   maker's model and a KiCad footprint seldom agree on where the origin is or which way is up. Read the
+   `sits wrong` line: it gives the `--offset` that puts the model over the pads and says `--seat REF` when it
+   sinks into the board or floats over it (models with their origin in the body's middle, as LCSC's and many
+   makers' are, sink by half their height). Offsets are in mm as KiCad has them: x to the right, y up the
+   board (towards smaller board y on the front), z up. Turn it with `--rotate X,Y,Z` (degrees). Read again
+   until the line is gone:
 
    ```sh
-   pcbcraft models BOARD --set SW1:3dmodels/PTS647SK38SMTR2LFS.step --offset 0,0,0 --rotate 0,0,90
+   pcbcraft models BOARD --set SW1:3dmodels/PTS647SK38SMTR2LFS.step --rotate 0,0,90 --seat SW1
    ```
+
+   A connector meant to overhang the board's edge stands off its pads' middle on purpose: leave its x and y.
+   When a part has no model of its own, one of the same series and body often has (another value of the same
+   inductor): say so in a note.
 
    Models downloaded from makers stay in the user's project. They are not copied into pcbcraft or any other
    repository of ours.

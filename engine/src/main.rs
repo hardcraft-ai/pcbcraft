@@ -514,7 +514,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft notes BOARD --done N [--say HOW]
                                            settle note N, saying how
   pcbcraft models BOARD [--json] [--set REF:FILE]... [--offset X,Y,Z] [--rotate X,Y,Z]
-                [--make REF:HEIGHT]... [--inset MM] [-o OUT]
+                [--seat REF]... [--make REF:HEIGHT]... [--inset MM] [-o OUT]
                                            the parts' 3D models: found in KiCad's libraries, in the
                                            project, elsewhere, missing, or none named; for a part
                                            without a file, library models that look like it. STEP
@@ -522,8 +522,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            in a cache; each model's height, and where one sits off its
                                            pads, turned or sunk into the board. --set gives a part a
                                            model file (a library one as listed, or a file anywhere,
-                                           copied into the project's 3dmodels); --make draws a plain
-                                           box of the courtyard, HEIGHT mm high, into 3dmodels
+                                           copied into the 3dmodels folder beside the board written);
+                                           --offset in mm as KiCad: x right, y up the board (towards
+                                           smaller board y), z up; --seat lowers or raises the model
+                                           onto the board's face; --make draws a plain box of the
+                                           courtyard, HEIGHT mm high, into 3dmodels
   pcbcraft fields BOARD [--schematic SCH] [-o OUT]
                                            every field of the schematic's symbols onto their footprints,
                                            as KiCad's update from the schematic does for fields (its check
@@ -3720,7 +3723,11 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::models;
     let a = Args::parse(argv, &["json"])?;
     let path = a.board()?;
-    let project = path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
+    // Models of the project are named by ${KIPRJMOD}, the folder of the board KiCad opens: the one
+    // written, so they are copied beside that.
+    let writes = a.has("set") || a.has("make") || a.has("seat");
+    let out = if writes { a.out(&path)? } else { path.clone() };
+    let project = out.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
     let (b, mut doc) = kicad::load(&path)?;
     let triple = |name: &str| -> Result<[f64; 3], String> {
         match a.get(name) {
@@ -3766,12 +3773,47 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
         models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, [0.0; 3], [0.0; 3]);
         wrote.push(format!("{r} {name} (a box {h} mm high)"));
     }
+    // Seated: the model's lowest point on the board's face, as a model made with its origin in its
+    // middle (EasyEDA's, many makers') needs.
+    for r in a.all("seat") {
+        let i = part_of(&r)?;
+        let (now, _) = kicad::reparse(&doc, &path)?;
+        let p = &now.parts[i];
+        let m = p.model.clone().ok_or(format!("--seat {r}: the part has no model"))?;
+        let _ = models::prepare(&now, &project);
+        let (_, z0, _) = pcbcraft::enclosure::model_box(p, &project, &mut HashMap::new()).ok_or(format!("--seat {r}: its model cannot be read"))?;
+        let offset = [m.offset[0], m.offset[1], m.offset[2] - z0];
+        models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &m.path, offset, m.rotate);
+        wrote.push(format!("{r} seated: --offset {},{},{}", pcbcraft::sexpr::fmt_num(offset[0]), pcbcraft::sexpr::fmt_num(offset[1]), pcbcraft::sexpr::fmt_num(offset[2])));
+    }
     let b = if wrote.is_empty() {
         b
     } else {
-        let out = a.out(&path)?;
         let (b2, doc2) = kicad::reparse(&doc, &path)?;
         save_over(&b2, &doc2, &path, &out, &kicad::SaveOptions::default())?;
+        // Written to another folder: the project's own models come along, or ${KIPRJMOD} finds none.
+        let from = path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new("."));
+        if std::fs::canonicalize(from).ok() != std::fs::canonicalize(&project).ok() {
+            let mut carried = 0;
+            for m in b2.parts.iter().filter_map(|p| p.model.as_ref()) {
+                let Some(rest) = m.path.strip_prefix("${KIPRJMOD}/") else { continue };
+                for ext in ["", "wrl", "step", "stp"] {
+                    let src = if ext.is_empty() { from.join(rest) } else { from.join(rest).with_extension(ext) };
+                    let dst = if ext.is_empty() { project.join(rest) } else { project.join(rest).with_extension(ext) };
+                    if src.is_file() && !dst.is_file() {
+                        if let Some(d) = dst.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        if std::fs::copy(&src, &dst).is_ok() {
+                            carried += 1;
+                        }
+                    }
+                }
+            }
+            if carried > 0 {
+                println!("carried    {carried} model file(s) of the project to {}", project.join("3dmodels").display());
+            }
+        }
         for w in &wrote {
             println!("model      {w}");
         }

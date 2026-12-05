@@ -243,17 +243,23 @@ fn fit(part: &Part, body: crate::geom::Aabb, z0: f64) -> Option<String> {
     let (bw, bh, pw, ph) = (body.hi.x - body.lo.x, body.hi.y - body.lo.y, pads.hi.x - pads.lo.x, pads.hi.y - pads.lo.y);
     let mut v = Vec::new();
     // A connector or a part with pins out to one side stands off its pads' middle on purpose.
+    // What would put it right, in the terms of --offset: x as the board's, y up (the board's y the
+    // other way on the front), z up.
+    let o = part.model.as_ref().map(|m| m.offset).unwrap_or([0.0; 3]);
+    let n = crate::sexpr::fmt_num;
+    let r = |v: f64| (v * 100.0).round() / 100.0;
+    let ny = if part.back { o[1] + (c.y - m.y) } else { o[1] - (c.y - m.y) };
     if off > 0.5 && off > 0.25 * bw.max(bh) {
-        v.push(format!("its middle is {off:.1} mm from the pads' middle ({:+.2},{:+.2})", c.x - m.x, c.y - m.y));
+        v.push(format!("its middle is {off:.1} mm from the pads' middle (a connector may be so on purpose); over the pads with --offset {},{},{}", n(r(o[0] + c.x - m.x)), n(r(ny)), n(r(o[2]))));
     }
     if pw > 1.0 && ph > 1.0 && (bw - bh).abs() > 0.5 && (pw - ph).abs() > 0.5 && (bw > bh) != (pw > ph) {
         v.push("it lies across the pads: turned 90 degrees".into());
     }
     if z0 < -0.3 && !part.is_through() {
-        v.push(format!("it goes {:.1} mm into the board", -z0));
+        v.push(format!("it goes {:.1} mm into the board: --seat {}", -z0, part.refdes));
     }
     if z0 > 0.5 {
-        v.push(format!("it floats {z0:.1} mm over the board"));
+        v.push(format!("it floats {z0:.1} mm over the board: --seat {}", part.refdes));
     }
     (!v.is_empty()).then(|| v.join("; "))
 }
