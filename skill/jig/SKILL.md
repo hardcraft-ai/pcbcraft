@@ -132,6 +132,9 @@ pcbcraft jig panel.kicad_pcb --pin 2.9 --bridge M-J21=T-J24 --bridge M-J22=B-J23
 - `--bridge` joins the boards as the product's cable does, so that they work together on the fixture: two
   connectors pin for pin (`M-J21=T-J24`, the board's prefix before the part's name) or two nets by name. Each
   bridge is a DIP switch on the fixture, one position per pair of nets, so the boards are tested alone or joined.
+  The boards' grounds are joined outright, with no switch: the fixture's ground is one. A pair that feeds a board
+  (+5V, V_CAN_5V, a regulator's VOUT) is told: a DIP switch carries some 100 mA, so feed that board from the
+  tester's own supply or switch it by a relay.
   The fixture reaches a net only through a probe: a pair whose nets have no test point on the probed side is not
   joined, and the note lists them. Put points on those nets (step 2) when the boards must talk on the fixture,
   ground first.

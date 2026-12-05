@@ -6307,7 +6307,13 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         }
         for br in &plan.bridges {
             let pairs: Vec<String> = br.pairs.iter().map(|(x, y)| format!("{}={}", b.nets[*x], b.nets[*y])).collect();
-            println!("  {:<10} DIP switch of {} for {}: {}", br.refdes, br.pairs.len(), br.spec, pairs.join(", "));
+            let common: Vec<String> = br.common.iter().map(|(x, y)| format!("{}={}", b.nets[*x], b.nets[*y])).collect();
+            let grounds = if common.is_empty() { String::new() } else { format!("; joined outright: {}", common.join(", ")) };
+            if br.pairs.is_empty() {
+                println!("  {:<10} {}: grounds joined outright: {}", "bridge", br.spec, common.join(", "));
+            } else {
+                println!("  {:<10} DIP switch of {} for {}: {}{grounds}", br.refdes, br.pairs.len(), br.spec, pairs.join(", "));
+            }
         }
         for n in &plan.notes {
             println!("  note       {n}");

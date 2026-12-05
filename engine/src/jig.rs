@@ -178,6 +178,8 @@ pub struct Bridge {
     /// What was asked: two connectors or two nets.
     pub spec: String,
     pub pairs: Vec<(usize, usize)>,
+    /// Grounds of the two boards: joined on the fixture outright, not through the switch.
+    pub common: Vec<(usize, usize)>,
     /// Pin 1 of the switch on the fixture.
     pub at: Pt,
 }
@@ -241,6 +243,28 @@ fn prefix_of(net: &str) -> Option<&str> {
     let (p, rest) = net.split_once('-')?;
     (!rest.is_empty() && (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric())).then_some(p)
 }
+
+/// A net's own name on its board: the panel's prefix and the sheet path taken off.
+fn own_name(net: &str) -> &str {
+    let n = prefix_of(net).map_or(net, |p| &net[p.len() + 1..]);
+    n.rsplit('/').next().unwrap_or(n)
+}
+
+/// A ground of a board of the panel.
+fn is_ground(net: &str) -> bool {
+    crate::support::ground_name(own_name(net))
+}
+
+/// A net that feeds a board: its name says a supply (+5V, V_CAN_5V, VDD, …) or a regulator's
+/// output (FET8/VOUT).
+fn carries_supply(net: &str) -> bool {
+    let n = own_name(net).to_uppercase();
+    let volts = n.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'V');
+    crate::support::supply_name(&n) || volts || n == "VOUT" || n.ends_with("_VOUT")
+}
+
+/// Current a DIP switch's position takes, mA: what keeps a supply off it.
+pub const DIP_MA: u32 = 100;
 
 /// The boards of a panel: two prefixes or more, carried by most of the nets with pads.
 pub fn sections(board: &Board) -> Vec<Section> {
@@ -538,8 +562,14 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
         for spec in &p.bridges {
             let pairs = bridge_pairs(board, spec)?;
             let mut kept = Vec::new();
+            let mut common = Vec::new();
             let mut lost: Vec<&str> = Vec::new();
             for (a, b) in pairs {
+                // The boards' grounds are one on the fixture: no switch between them.
+                if is_ground(&board.nets[a]) && is_ground(&board.nets[b]) {
+                    common.push((a, b));
+                    continue;
+                }
                 let bare: Vec<&str> = [a, b].into_iter().filter(|n| !probed.contains(n)).map(|n| board.nets[n].as_str()).collect();
                 if bare.is_empty() {
                     kept.push((a, b));
@@ -553,15 +583,31 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
             if !lost.is_empty() {
                 plan.notes.push(format!("bridge {spec}: no probe on {}: the fixture joins a pair only where both nets have a test point on the probed side", lost.join(", ")));
             }
+            // Only the grounds: joined, and no switch to put them on.
+            if kept.is_empty() && !common.is_empty() {
+                plan.bridges.push(Bridge { refdes: String::new(), spec: spec.clone(), pairs: Vec::new(), common, at: Pt::default() });
+                continue;
+            }
             if kept.is_empty() {
                 plan.notes.push(format!("bridge {spec}: no pair of nets left to join"));
                 continue;
             }
+            let refdes = format!("SW{}", plan.bridges.iter().filter(|b| !b.refdes.is_empty()).count() + 1);
+            for (k, (a, b)) in kept.iter().enumerate() {
+                if carries_supply(&board.nets[*a]) || carries_supply(&board.nets[*b]) {
+                    plan.notes.push(format!(
+                        "{refdes} position {}: {} = {} feeds a board, and a DIP switch carries some {DIP_MA} mA at most: switch it by a relay, or feed the board from the tester's own supply",
+                        k + 1,
+                        board.nets[*a],
+                        board.nets[*b]
+                    ));
+                }
+            }
             let n = kept.len();
-            plan.bridges.push(Bridge { refdes: format!("SW{}", plan.bridges.len() + 1), spec: spec.clone(), pairs: kept, at: Pt::new(x, strip) });
+            plan.bridges.push(Bridge { refdes, spec: spec.clone(), pairs: kept, common, at: Pt::new(x, strip) });
             x += (n - 1) as f64 * HEADER_PITCH + 8.0;
         }
-        if !plan.bridges.is_empty() {
+        if plan.bridges.iter().any(|b| !b.pairs.is_empty()) {
             // A strip below the headers for the switches, which stand a row apart.
             plan.outline.hi.y += 3.0 + DIP_ROW + 4.0;
             let need = x - 8.0 + MOUNT_INSET + MOUNT_DRILL + 4.0;
@@ -749,13 +795,25 @@ pub fn seat(tester: &mut Board, doc: &mut crate::kicad::Doc, board: &Board, plan
 /// place, nothing routed. `name` is the board's name, printed on the fixture.
 pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> String {
     // The fixture's own net numbers: the probed nets in the order of the points.
-    let mut nets: Vec<usize> = Vec::new();
-    for t in &plan.points {
-        if !nets.contains(&t.net) {
-            nets.push(t.net);
+    // The boards' grounds joined by a bridge are one net of the fixture, under the first's name.
+    let mut alias: Vec<usize> = (0..board.nets.len()).collect();
+    for br in &plan.bridges {
+        for (a, b) in &br.common {
+            let (ra, rb) = (root(&alias, *a), root(&alias, *b));
+            if ra != rb {
+                alias[rb] = ra;
+            }
         }
     }
-    let number = |net: usize| nets.iter().position(|n| *n == net).map_or(0, |i| i + 1);
+    let one = |net: usize| root(&alias, net);
+    let mut nets: Vec<usize> = Vec::new();
+    for t in &plan.points {
+        if !nets.contains(&one(t.net)) {
+            nets.push(one(t.net));
+        }
+    }
+    let number = |net: usize| nets.iter().position(|n| *n == one(net)).map_or(0, |i| i + 1);
+    let net_name = |net: usize| board.nets[one(net)].as_str();
     let mut rng = Rng::new(0x4A49_4721 ^ plan.points.len() as u64);
     let mut items = vec![
         Sx::list("version", vec![Sx::atom("20241229")]),
@@ -777,7 +835,7 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let half = Pt::new(d / 2.0 + 0.05, d / 2.0 + 0.05);
         // Probes are put in by hand and no schematic knows them: the assembly house hears
         // nothing of them, in the bill of materials or the placement list.
-        items.push(part(&mut rng, &probe, &t.refdes, &board.nets[t.net], t.on, "F.Fab", half, &["through_hole", "board_only", "exclude_from_pos_files"], vec![pad("1", "circle", Pt::default(), d, hole, Some((number(t.net), &board.nets[t.net])))]));
+        items.push(part(&mut rng, &probe, &t.refdes, &board.nets[t.net], t.on, "F.Fab", half, &["through_hole", "board_only", "exclude_from_pos_files"], vec![pad("1", "circle", Pt::default(), d, hole, Some((number(t.net), net_name(t.net))))]));
     }
     for h in &plan.headers {
         let rows = h.nets.len().div_ceil(2).max(2);
@@ -787,7 +845,7 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let pads = (0..2 * rows)
             .map(|i| {
                 let at = Pt::new((i / 2) as f64 * HEADER_PITCH, (i % 2) as f64 * HEADER_PITCH) - mid;
-                let net = h.nets.get(i).map(|n| (number(*n), board.nets[*n].as_str()));
+                let net = h.nets.get(i).map(|n| (number(*n), net_name(*n)));
                 // A pin past the last net is still a soldered pin: it holds the header.
                 pad(&(i + 1).to_string(), if i == 0 { "rect" } else { "circle" }, at, HEADER_PAD, HEADER_DRILL, Some(net.unwrap_or((0, ""))))
             })
@@ -795,7 +853,7 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let half = mid + Pt::new(HEADER_PITCH / 2.0 + 0.25, HEADER_PITCH / 2.0 + 0.25);
         items.push(part(&mut rng, &format!("PinHeader_2x{rows:02}_P2.54mm"), &h.refdes, &format!("Conn_02x{rows:02}"), h.at + mid, "F.SilkS", half, &["through_hole", "board_only"], pads));
     }
-    for br in &plan.bridges {
+    for br in plan.bridges.iter().filter(|b| !b.pairs.is_empty()) {
         // Position i joins pin i (one board) and pin 2n+1-i (the other), as on a DIP switch.
         let n = br.pairs.len();
         let span = (n - 1) as f64 * HEADER_PITCH;
@@ -803,8 +861,8 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let mut pads = Vec::new();
         for (i, (a, b)) in br.pairs.iter().enumerate() {
             let x = i as f64 * HEADER_PITCH;
-            pads.push(pad(&(i + 1).to_string(), if i == 0 { "rect" } else { "circle" }, Pt::new(x, 0.0) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*a), board.nets[*a].as_str()))));
-            pads.push(pad(&(2 * n - i).to_string(), "circle", Pt::new(x, DIP_ROW) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*b), board.nets[*b].as_str()))));
+            pads.push(pad(&(i + 1).to_string(), if i == 0 { "rect" } else { "circle" }, Pt::new(x, 0.0) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*a), net_name(*a)))));
+            pads.push(pad(&(2 * n - i).to_string(), "circle", Pt::new(x, DIP_ROW) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*b), net_name(*b)))));
         }
         let half = mid + Pt::new(HEADER_PITCH / 2.0 + 0.5, 1.5);
         items.push(part(&mut rng, &format!("SW_DIP_SPSTx{n:02}"), &br.refdes, &format!("DIP switch {n}: {}", br.spec), br.at + mid, "F.SilkS", half, &["through_hole", "board_only"], pads));
@@ -813,6 +871,13 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
     let o = plan.outline;
     items.push(Sx::list("gr_rect", vec![xy("start", o.lo), xy("end", o.hi), stroke(0.1), Sx::list("fill", vec![Sx::atom("no")]), Sx::list("layer", vec![Sx::str("Edge.Cuts")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
     Sx::list("kicad_pcb", items).write()
+}
+
+fn root(alias: &[usize], mut n: usize) -> usize {
+    while alias[n] != n {
+        n = alias[n];
+    }
+    n
 }
 
 fn pt(p: Pt) -> Json {
@@ -870,8 +935,18 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
             .iter()
             .map(|b| {
                 let n = b.pairs.len();
-                let pos = b.pairs.iter().enumerate().map(|(i, (x, y))| Json::obj(vec![("position", (i + 1).into()), ("pins", Json::Arr(vec![(i + 1).into(), (2 * n - i).into()])), ("nets", Json::Arr(vec![Json::str(board.nets[*x].clone()), Json::str(board.nets[*y].clone())]))])).collect();
-                Json::obj(vec![("ref", Json::str(b.refdes.clone())), ("spec", Json::str(b.spec.clone())), ("positions", Json::Arr(pos))])
+                let pos = b
+                    .pairs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (x, y))| {
+                        let supply = carries_supply(&board.nets[*x]) || carries_supply(&board.nets[*y]);
+                        Json::obj(vec![("position", (i + 1).into()), ("pins", Json::Arr(vec![(i + 1).into(), (2 * n - i).into()])), ("nets", Json::Arr(vec![Json::str(board.nets[*x].clone()), Json::str(board.nets[*y].clone())])), ("supply", supply.into())])
+                    })
+                    .collect();
+                let common = b.common.iter().map(|(x, y)| Json::Arr(vec![Json::str(board.nets[*x].clone()), Json::str(board.nets[*y].clone())])).collect();
+                let r = if b.refdes.is_empty() { Json::Null } else { Json::str(b.refdes.clone()) };
+                Json::obj(vec![("ref", r), ("spec", Json::str(b.spec.clone())), ("positions", Json::Arr(pos)), ("common", Json::Arr(common))])
             })
             .collect();
         v.push(("bridges", Json::Arr(brs)));

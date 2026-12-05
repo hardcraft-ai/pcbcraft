@@ -212,22 +212,22 @@ fn a_panel_gets_sections_rail_pins_and_bridges() {
     let text = format!(
         r#"(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6)) (paper "A4")
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))
-  (net 0 "") (net 1 "A-SIG") (net 2 "A-GND") (net 3 "B-SIG") (net 4 "B-GND")
+  (net 0 "") (net 1 "A-V_CAN_5V") (net 2 "A-GND") (net 3 "B-V_CAN_5V") (net 4 "B-GND")
   {} {} {} {} {} {} {} {} {} {} {} {}
   (gr_rect (start 0 0) (end 100 80) (layers "Edge.Cuts") (stroke (width 0.1) (type solid))))"#,
-        tp("TP1", 20.0, 20.0, 1, "A-SIG"),
+        tp("TP1", 20.0, 20.0, 1, "A-V_CAN_5V"),
         tp("TP2", 30.0, 20.0, 2, "A-GND"),
-        tp("TP1", 20.0, 60.0, 3, "B-SIG"),
+        tp("TP1", 20.0, 60.0, 3, "B-V_CAN_5V"),
         tp("TP2", 30.0, 60.0, 4, "B-GND"),
-        conn(60.0, 20.0, 1, "A-SIG", 2, "A-GND"),
-        conn(60.0, 60.0, 3, "B-SIG", 4, "B-GND"),
+        conn(60.0, 20.0, 1, "A-V_CAN_5V", 2, "A-GND"),
+        conn(60.0, 60.0, 3, "B-V_CAN_5V", 4, "B-GND"),
         // The rails above and below the boards, and the boards' own screw holes.
         hole("PH1", 10.0, 4.0, 3.0),
         hole("PH2", 90.0, 4.0, 3.0),
         hole("PH3", 15.0, 76.0, 3.0),
         hole("H1", 15.0, 30.0, 3.0),
         hole("H2", 70.0, 50.0, 3.0),
-        tp("TP9", 80.0, 22.0, 1, "A-SIG"),
+        tp("TP9", 80.0, 22.0, 1, "A-V_CAN_5V"),
     );
     let (b, _) = kicad::parse(&text).unwrap();
     let p = JigParams { pin: 2.9, bridges: vec!["A-J1=B-J1".into()], ..JigParams::default() };
@@ -247,17 +247,23 @@ fn a_panel_gets_sections_rail_pins_and_bridges() {
     let mut refs: Vec<&str> = plan.points.iter().map(|t| t.refdes.as_str()).collect();
     refs.sort();
     assert_eq!(refs, ["A-TP1", "A-TP2", "B-TP1", "B-TP2", "TP9"]);
+    // The supply goes by the switch, and is warned of; the grounds are joined outright.
     assert_eq!(plan.bridges.len(), 1);
-    assert_eq!(plan.bridges[0].pairs.len(), 2);
+    assert_eq!(plan.bridges[0].pairs.len(), 1);
+    assert_eq!(plan.bridges[0].common.len(), 1);
+    assert!(plan.notes.iter().any(|n| n.contains("SW1 position 1") && n.contains("relay")), "{:?}", plan.notes);
     let map = jig::pin_map(&b, &plan, &p, "panel").pretty();
-    assert!(map.contains("\"sections\"") && map.contains("\"board_net\": \"SIG\"") && map.contains("\"bridges\""), "{map}");
-    // The switch is on the fixture: position 1 joins pin 1 (A-SIG) and pin 4 (B-SIG).
+    assert!(map.contains("\"sections\"") && map.contains("\"board_net\": \"V_CAN_5V\"") && map.contains("\"bridges\""), "{map}");
+    // The switch is on the fixture: its one position joins pin 1 (A's supply) and pin 2 (B's);
+    // both boards' ground probes are one net of the fixture.
     let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "panel")).unwrap();
     let sw = f.parts.iter().find(|q| q.refdes == "SW1").expect("a switch");
     let net_of = |pin: &str| f.nets[sw.pads.iter().find(|d| d.name == pin).unwrap().net].clone();
-    assert_eq!((net_of("1"), net_of("4")), ("A-SIG".to_string(), "B-SIG".to_string()));
-    assert_eq!((net_of("2"), net_of("3")), ("A-GND".to_string(), "B-GND".to_string()));
+    assert_eq!((net_of("1"), net_of("2")), ("A-V_CAN_5V".to_string(), "B-V_CAN_5V".to_string()));
+    let probe = |r: &str| f.parts.iter().find(|q| q.refdes == r).unwrap().pads[0].net;
+    assert_eq!(probe("A-TP2"), probe("B-TP2"));
+    assert_ne!(probe("A-TP1"), probe("B-TP1"));
     // A net no probe reaches cannot be joined.
-    let p2 = JigParams { pin: 2.9, bridges: vec!["A-SIG=B-NOPE".into()], ..JigParams::default() };
+    let p2 = JigParams { pin: 2.9, bridges: vec!["A-V_CAN_5V=B-NOPE".into()], ..JigParams::default() };
     assert!(jig::plan(&b, &p2).is_err());
 }
