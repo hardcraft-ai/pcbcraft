@@ -133,3 +133,40 @@ fn a_label_joined_to_nothing_is_told() {
     assert_eq!(loose, vec!["RESET".to_string()]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Pins taken off one after another: each cut stops where the wires branched before any was cut,
+/// so the part that stays keeps its wire.
+#[test]
+fn cuts_stop_where_the_wires_branched() {
+    let r = |r: &str, x: f64, y: f64| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (property "Reference" "{r}" (at 0 0 0)) (property "Value" "1k" (at 0 0 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#
+        )
+    };
+    let text = format!(
+        r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
+  {} {} {}
+  (wire (pts (xy 103.81 100) (xy 110 100)) (uuid "w1"))
+  (wire (pts (xy 110 100) (xy 120 100)) (uuid "w2"))
+  (wire (pts (xy 110 100) (xy 110 120)) (uuid "w3"))
+  (junction (at 110 100) (diameter 0) (color 0 0 0 0) (uuid "j1")))"#,
+        r("R1", 100.0, 100.0),
+        r("R2", 123.81, 100.0),
+        r("R3", 113.81, 120.0)
+    );
+    let dir = std::env::temp_dir().join(format!("pcbcraft-cuts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(net(&file, "R1", "2"), net(&file, "R3", "1"));
+    edit(&file, |d| d.disconnect(&["R2.1".into(), "R3.1".into()])).unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    let loose: Vec<String> = schematic::loose_pins(&s).into_iter().map(|(_, r, p)| format!("{r}.{p}")).collect();
+    assert!(!loose.contains(&"R1.2".to_string()), "R1 lost its wire: {loose:?}");
+    assert!(loose.contains(&"R2.1".to_string()) && loose.contains(&"R3.1".to_string()), "{loose:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

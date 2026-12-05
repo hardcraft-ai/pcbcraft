@@ -100,7 +100,8 @@ pub struct Schematic {
 /// The top sheet of the project a schematic file belongs to: the one named like the project
 /// beside it, when there is one, else the file itself.
 pub fn root_of(file: &Path) -> PathBuf {
-    let dir = file.parent().unwrap_or(Path::new("."));
+    // A bare file name has an empty parent: that is the working directory.
+    let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
@@ -652,8 +653,8 @@ pub fn loose_pins(s: &Schematic) -> Vec<(String, String, String)> {
 
 /// Labels joined to nothing on their sheet: no pin, wire or other item at them nor a wire through
 /// them (KiCad's dangling label). Left so when what they were on was taken away. Sheet path, text,
-/// kind.
-pub fn loose_labels(s: &Schematic) -> Vec<(String, String, &'static str)> {
+/// kind, place.
+pub fn loose_labels(s: &Schematic) -> Vec<(String, String, &'static str, (f64, f64))> {
     let mut out = Vec::new();
     for sh in &s.sheets {
         let k = |x: f64, y: f64| ((x * 1000.0).round() as i64, (y * 1000.0).round() as i64);
@@ -675,7 +676,7 @@ pub fn loose_labels(s: &Schematic) -> Vec<(String, String, &'static str)> {
         for l in &sh.labels {
             let here = spots.get(&k(l.x, l.y)).copied().unwrap_or(0);
             if here == 0 && !sh.wires.iter().any(|w| on_segment((l.x, l.y), w.a, w.b)) {
-                out.push((sh.names.join("/"), l.text.clone(), l.kind));
+                out.push((sh.names.join("/"), l.text.clone(), l.kind, (l.x, l.y)));
             }
         }
     }

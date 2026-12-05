@@ -658,7 +658,7 @@ fn pick(source: &Path) -> Result<Pick, String> {
         Pick { from, project_dir, name, project, eagle: false, named_only: false }
     };
     let eagle = |board: &Path| {
-        let dir = board.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let dir = board.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
         let name = stem(board);
         Pick { from: dir.clone(), named_only: eagle_boards(&dir).len() > 1, project_dir: dir, project: format!("{name}.brd"), name, eagle: true }
     };

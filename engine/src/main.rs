@@ -581,6 +581,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            stubs and labels, wires, power symbols for supplies.
                                            U1.GND is every pin called GND
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
+  pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--value 1R] [--net NAME]
+                                                put a current-sense resistor into the part's supply
   pcbcraft schematic noconnect FILE REF.PIN...    flag pins that stay open
   pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
   pcbcraft schematic remove FILE REF...           take parts away, with their stubs and labels
@@ -3845,7 +3847,7 @@ fn notes_cmd(argv: &[String]) -> Result<bool, String> {
         // In the workspace the note goes into the project's history at once, on its own: a
         // restore point brings the board back, never the notes.
         if workspace::holds(&path) {
-            let dir = n.file.parent().unwrap_or(Path::new("."));
+            let dir = n.file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let name = pcbcraft::notes::FILE;
             let git = |args: &[&str]| std::process::Command::new("git").current_dir(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
             if git(&["add", "--", name]) && git(&["commit", "-q", "-m", &format!("notes: {}", w.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")), "--", name]) {
@@ -4279,6 +4281,9 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         println!("styles     {}", schstyle::all().iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", "));
         return Ok(true);
     }
+    if verb == "shunt" {
+        return schematic_shunt(&a, &file);
+    }
     let mut d = schedit::open(&file, a.get("sheet"))?;
     match verb {
         "pins" => {
@@ -4391,7 +4396,7 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         println!("check      {} pin(s) with nothing at them yet: {}{}", loose.len(), loose.iter().take(16).cloned().collect::<Vec<_>>().join(" "), if loose.len() > 16 { " …" } else { "" });
     }
     // Labels left hanging, as when the part their wire went to was taken away.
-    let hanging: Vec<String> = pcbcraft::schematic::loose_labels(&after).into_iter().filter(|(sh, _, _)| *sh == sheet_name).map(|(_, t, kind)| format!("{t} ({kind})")).collect();
+    let hanging: Vec<String> = pcbcraft::schematic::loose_labels(&after).into_iter().filter(|(sh, _, _, _)| *sh == sheet_name).map(|(_, t, kind, _)| format!("{t} ({kind})")).collect();
     if !hanging.is_empty() {
         println!("check      {} label(s) joined to nothing: {} (pcbcraft schematic connect a pin to it, or take it away in KiCad)", hanging.len(), hanging.join(", "));
     }
@@ -4402,9 +4407,184 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// A shunt in the supply of one part: its supply pins and its own capacitors moved onto a net of
+/// their own, a resistor of the Shunt class between that net and the rail, so that a fixture
+/// measures the part's current across it. Done as the edits a user would make, one after another.
+fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
+    // Several edits one after another: if one fails, the sheet is put back as it was.
+    let before = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let done = shunt_steps(a, file);
+    if done.is_err() {
+        let _ = std::fs::write(file, &before);
+    }
+    done
+}
+
+fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
+    use pcbcraft::schedit::{self, AddOptions};
+    let spec = a.pos.get(1).ok_or("shunt which part? pcbcraft schematic shunt FILE U3 [--pins 1,8] [--caps C1,C2|none] [--value 1R] [--net NAME]")?;
+    let (r, one_pin) = match spec.split_once('.') {
+        Some((r, p)) => (r.to_string(), Some(p.to_string())),
+        None => (spec.clone(), None),
+    };
+    let sheet = a.get("sheet");
+    let d = schedit::open(file, sheet)?;
+    let sch = pcbcraft::schematic::load(&d.file, false)?;
+    let sh = sch.sheets.iter().find(|s| s.path == d.paths[0]).ok_or("the sheet is not in the schematic's hierarchy")?;
+    let ground = |n: usize| n != 0 && pcbcraft::support::ground_name(&sch.nets[n]);
+    let short = |n: usize| sch.nets[n].rsplit('/').next().unwrap_or("").to_string();
+    let units: Vec<&pcbcraft::schematic::Symbol> = sh.symbols.iter().filter(|y| y.reference == r).collect();
+    if units.is_empty() {
+        return Err(format!("{r}: no such part on this sheet"));
+    }
+    let asked: Option<Vec<String>> = one_pin.map(|p| vec![p]).or_else(|| a.get("pins").map(|p| p.split(',').map(|s| s.trim().to_string()).collect()));
+    let pins: Vec<(String, usize)> = units
+        .iter()
+        .flat_map(|y| y.pins.iter())
+        .filter(|q| match &asked {
+            Some(list) => list.iter().any(|p| *p == q.number || p.eq_ignore_ascii_case(&q.name)),
+            None => q.kind == "power_in" && q.net != 0 && !ground(q.net),
+        })
+        .map(|q| (q.number.clone(), q.net))
+        .collect();
+    let mut nets: Vec<usize> = pins.iter().map(|p| p.1).collect();
+    nets.sort();
+    nets.dedup();
+    let n = match nets.as_slice() {
+        [n] if *n != 0 => *n,
+        [] | [_] => return Err(format!("{r} has no supply input pin on a net here: name them with --pins 1,8")),
+        _ => {
+            let list: Vec<String> = nets.iter().map(|&m| format!("{} ({})", short(m), pins.iter().filter(|p| p.1 == m).map(|p| p.0.as_str()).collect::<Vec<_>>().join(","))).collect();
+            return Err(format!("{r}'s supply pins are on {}: shunt one rail at a time, --pins …", list.join(", ")));
+        }
+    };
+    // Its own capacitors: between the rail and ground, on this sheet. Without --caps, only when no
+    // other chip here feeds from the rail; else the list to choose from.
+    let cap = |y: &pcbcraft::schematic::Symbol| y.reference.starts_with('C') && y.pins.len() == 2;
+    let candidates: Vec<&pcbcraft::schematic::Symbol> = sh.symbols.iter().filter(|y| cap(y) && y.pins.iter().any(|q| q.net == n) && y.pins.iter().any(|q| ground(q.net))).collect();
+    let others: Vec<&str> = sh
+        .symbols
+        .iter()
+        .filter(|y| y.reference != r && !y.power && !cap(y) && y.pins.iter().any(|q| q.net == n && q.kind == "power_in"))
+        .map(|y| y.reference.as_str())
+        .collect();
+    let caps: Vec<&pcbcraft::schematic::Symbol> = match a.get("caps") {
+        Some("none") => vec![],
+        Some(list) => {
+            let mut v = Vec::new();
+            for c in list.split(',').map(|s| s.trim()) {
+                v.push(*candidates.iter().find(|y| y.reference == c).ok_or_else(|| format!("{c} is no capacitor between {} and ground on this sheet", short(n)))?);
+            }
+            v
+        }
+        None if others.is_empty() => candidates.clone(),
+        None => {
+            let list: Vec<String> = candidates.iter().map(|y| format!("{} {}", y.reference, y.value)).collect();
+            return Err(format!(
+                "{} feeds {} too on this sheet: say which capacitors are {r}'s own with --caps (or none). Between {} and ground here: {}",
+                short(n),
+                others.join(", "),
+                short(n),
+                if list.is_empty() { "none".to_string() } else { list.join(", ") }
+            ));
+        }
+    };
+    let new_net = a.get("net").map(|s| s.to_string()).unwrap_or_else(|| format!("{}_{r}", short(n)));
+    let mut moving: Vec<String> = pins.iter().map(|p| format!("{r}.{}", p.0)).collect();
+    for c in &caps {
+        if let Some(q) = c.pins.iter().find(|q| q.net == n) {
+            moving.push(format!("{}.{}", c.reference, q.number));
+        }
+    }
+    let rail_name = d_name(&d, &r, &pins[0].0).unwrap_or_else(|| short(n));
+    let paths0 = d.paths[0].clone();
+    let sheet_before = sh.names.join("/");
+    let loose_before: std::collections::HashSet<(String, String)> = pcbcraft::schematic::loose_pins(&sch).into_iter().filter(|(s, _, _)| *s == sheet_before).map(|(_, r, p)| (r, p)).collect();
+    drop(d);
+    let step = |f: &mut dyn FnMut(&mut schedit::Doc) -> Result<(), String>| -> Result<(), String> {
+        let mut d = schedit::open(file, sheet)?;
+        f(&mut d)?;
+        d.save()?;
+        for s in &d.said {
+            println!("{s}");
+        }
+        Ok(())
+    };
+    step(&mut |d| d.disconnect(&moving))?;
+    step(&mut |d| d.connect(&moving, Some(&new_net), Some("labels")))?;
+    let value = a.get("value").unwrap_or("1R").to_string();
+    let reference = a.get("ref").unwrap_or("RS1+").to_string();
+    let mut made = String::new();
+    step(&mut |d| {
+        made = d.add(
+            "Device:R",
+            &AddOptions {
+                reference: Some(reference.clone()),
+                value: Some(value.clone()),
+                footprint: Some(a.get("footprint").unwrap_or("Resistor_SMD:R_0603_1608Metric").to_string()),
+                fields: vec![("Component Class".into(), pcbcraft::testpoints::SHUNT_CLASS.into())],
+                near: Some(format!("{r}.{}", pins[0].0)),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    })?;
+    step(&mut |d| d.connect(&[format!("{made}.1")], Some(&rail_name), Some("labels")))?;
+    step(&mut |d| d.connect(&[format!("{made}.2")], Some(&new_net), Some("labels")))?;
+    // Taking the part's pins off the rail may have cut what held other things to it: a pin left
+    // with nothing (the ferrite or regulator that feeds the rail) goes back on the rail by a label,
+    // and a label of the rail left hanging (a hierarchical one, to the sheet's pin) takes the place
+    // of the new label at the shunt.
+    let now = pcbcraft::schematic::load(file, false)?;
+    let here = |s: &pcbcraft::schematic::Schematic| s.sheets.iter().find(|x| x.path == paths0).map(|x| x.names.join("/")).unwrap_or_default();
+    let sheet_now = here(&now);
+    let cut: Vec<String> = pcbcraft::schematic::loose_pins(&now)
+        .into_iter()
+        .filter(|(sh, r, p)| *sh == sheet_now && !loose_before.contains(&(r.clone(), p.clone())) && !moving.contains(&format!("{r}.{p}")) && *r != made)
+        .map(|(_, r, p)| format!("{r}.{p}"))
+        .collect();
+    if !cut.is_empty() {
+        step(&mut |d| d.connect(&cut, Some(&rail_name), Some("labels")))?;
+    }
+    let now = pcbcraft::schematic::load(file, false)?;
+    let hanging: Vec<(f64, f64)> = pcbcraft::schematic::loose_labels(&now).into_iter().filter(|(p, t, _, _)| *t == rail_name && *p == sheet_now).map(|l| l.3).collect();
+    if let Some(from) = hanging.first().copied() {
+        let joined: Vec<(f64, f64)> = now.sheets.iter().filter(|x| x.path == paths0).flat_map(|x| &x.labels).filter(|l| l.text == rail_name && l.kind == "local" && !hanging.contains(&(l.x, l.y))).map(|l| (l.x, l.y)).collect();
+        if let Some(to) = joined.first().copied() {
+            step(&mut |d| {
+                d.adopt_label(&rail_name, from, to);
+                Ok(())
+            })?;
+        }
+    }
+    // KiCad's check wants a supply input fed by an output: the shunt is that feed.
+    step(&mut |d| {
+        let flag = d.add("power:PWR_FLAG", &AddOptions { near: Some(format!("{made}.2")), ..Default::default() })?;
+        d.connect(&[format!("{flag}.1")], Some(&new_net), Some("labels"))
+    })?;
+    println!("shunt      {made} {value} between {rail_name} and {new_net}: {r} pin(s) {} and {} capacitor(s) {}", pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(","), caps.len(), caps.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>().join(", "));
+    // What is left on the rail: a regulator's output that lost its only capacitors wants one.
+    let after = pcbcraft::schematic::load(file, false)?;
+    let rail = after.sheets.iter().flat_map(|s| &s.symbols).find(|y| y.reference == made).and_then(|y| y.pins.iter().find(|q| q.number == "1")).map(|q| q.net).filter(|&x| x != 0);
+    if let Some(rn) = rail {
+        let left = after.sheets.iter().flat_map(|s| &s.symbols).filter(|y| y.reference.starts_with('C') && y.pins.len() == 2 && y.pins.iter().any(|q| q.net == rn)).count();
+        if left == 0 {
+            let like = if caps.is_empty() { String::new() } else { format!(": copy one of {} there", caps.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>().join(", ")) };
+            println!("note       {rail_name} has no capacitor left anywhere: what drives it (a regulator's output) wants its own{like}");
+        }
+    }
+    println!("wrote {}", file.display());
+    Ok(true)
+}
+
+/// The name a pin's net goes by on the open sheet.
+fn d_name(d: &pcbcraft::schedit::Doc, r: &str, pin: &str) -> Option<String> {
+    d.net_name_of(r, pin)
+}
+
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
-    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style"].contains(v)) {
+    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
         return schematic_edit(verb, &argv[1..]);
     }
     let a = Args::parse(argv, &["json", "no-kicad"])?;

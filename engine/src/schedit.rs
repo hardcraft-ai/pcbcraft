@@ -776,6 +776,36 @@ impl Doc {
     /// The name a pin's net goes by on this sheet: a label of this sheet on it, else a global or
     /// supply name. A name from another sheet (its path in front) is no name to label by here: a
     /// label of it would be a new net on this sheet.
+    /// A label left joined to nothing at (x, y) takes the place of another label of the same text
+    /// that is joined (at `to`), which goes: one label where there were two, the left one's kind
+    /// (a hierarchical label keeps the sheet's pin) with the joined one's place and turn.
+    pub fn adopt_label(&mut self, text: &str, from: (f64, f64), to: (f64, f64)) -> bool {
+        let heads = ["label", "global_label", "hierarchical_label"];
+        let at_of = |x: &Sx| x.child("at").map(|a| (a.f64(1).unwrap_or(0.0), a.f64(2).unwrap_or(0.0), a.f64(3).unwrap_or(0.0)));
+        let same = |a: (f64, f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        let items = self.root.items();
+        let Some(left) = items.iter().position(|x| heads.contains(&x.head()) && x.text(1) == Some(text) && at_of(x).is_some_and(|a| same(a, from))) else { return false };
+        let Some(joined) = items.iter().position(|x| x.head() == "label" && x.text(1) == Some(text) && at_of(x).is_some_and(|a| same(a, to))) else { return false };
+        let (x, y, a) = at_of(&items[joined]).unwrap();
+        let v = self.root.items_mut().unwrap();
+        if let Some(it) = v[left].items_mut() {
+            for c in it.iter_mut() {
+                if c.head() == "at" {
+                    *c = at(x, y, a);
+                }
+            }
+        }
+        // A hierarchical label points the other way round from a plain one at the same stub.
+        v.remove(joined);
+        self.said.push(format!("label      {text}: the sheet's own label moved onto the new join"));
+        true
+    }
+
+    /// The name a pin's net goes by on this sheet, as `connect` would label it.
+    pub fn net_name_of(&self, reference: &str, number: &str) -> Option<String> {
+        self.named_net(reference, number)
+    }
+
     fn named_net(&self, reference: &str, number: &str) -> Option<String> {
         let sh = self.sch.sheets.iter().find(|s| s.path == self.paths[0])?;
         let y = sh.symbols.iter().find(|y| y.reference == reference && y.pins.iter().any(|q| q.number == number))?;
@@ -1015,7 +1045,9 @@ impl Doc {
         let how = how.unwrap_or(&self.style.connect).to_string();
         // A supply by its symbol, unless the name is a label on this sheet: a symbol of it would
         // be a net apart from the one the label carries down the hierarchy.
-        let power_name = name.as_deref().filter(|n| self.is_power(n) && !self.label_here(n));
+        // Only a name KiCad has a power symbol for: a made-up supply (VDD_U3) is a label, local
+        // or global as the style and the other sheets say.
+        let power_name = name.as_deref().filter(|n| self.is_power(n) && !self.label_here(n) && self.has_power_symbol(n));
         if let Some(pn) = power_name {
             if self.style.power == "symbols" && how != "wires" {
                 // Pins side by side on one edge share a rail and one symbol.
@@ -1156,10 +1188,20 @@ impl Doc {
                 _ => ((q.x, q.y), q.out),
             }
         } else {
-            let e = self.stub_end(q, &pts)?;
-            let w = self.wire((q.x, q.y), e);
-            self.push(w);
-            (e, q.out)
+            match self.stub_end(q, &pts) {
+                Ok(e) => {
+                    let w = self.wire((q.x, q.y), e);
+                    self.push(w);
+                    (e, q.out)
+                }
+                // No room for a stub: the label stands on the pin's end itself, which KiCad
+                // joins just the same.
+                Err(_) if here.is_empty() => {
+                    self.said.push(format!("note       {}.{}: no room for a wire out of the pin, the label stands on its end", p.reference, q.number));
+                    ((q.x, q.y), q.out)
+                }
+                Err(e) => return Err(e),
+            }
         };
         let l = self.label(name, e, d, global);
         self.push(l);
@@ -1177,6 +1219,11 @@ impl Doc {
     }
 
     /// Whether a name is used on another sheet: then its labels must be global.
+    fn has_power_symbol(&self, name: &str) -> bool {
+        let id = format!("power:{name}");
+        self.lib(&id).is_some() || library_symbol(&self.project_dir, &id).is_ok()
+    }
+
     fn label_here(&self, name: &str) -> bool {
         self.sch.sheets.iter().filter(|s| self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind != "global"))
     }
@@ -1438,9 +1485,12 @@ impl Doc {
     /// Take away what joins a pin: its stub and the label or power symbol at the stub's end,
     /// wires out of it as far as the next branch, a flag on it.
     pub fn disconnect(&mut self, specs: &[String]) -> Result<(), String> {
+        // Where wires branch in the drawing as it is: each cut stops there, also when an earlier
+        // cut has left only two wires at a branch (it is still the others' join).
+        let stops = self.branches();
         for s in specs {
             for (p, q) in self.pins_of(s)? {
-                let n = self.cut_at(q.x, q.y, &p.reference);
+                let n = self.cut_at_stopping(q.x, q.y, &p.reference, &stops);
                 self.said.push(format!("cut        {}.{}: {n} item(s) taken away", p.reference, pin_word(&q)));
             }
         }
@@ -1450,7 +1500,29 @@ impl Doc {
     /// Remove what hangs off a point: the wires out of it, on through bends, up to the first
     /// point where something else is (a pin, a label kept by others, a branch). What sits at a
     /// dead end (a label, a power symbol, a flag) goes too, as does a flag or label on the point.
-    fn cut_at(&mut self, x: f64, y: f64, _own: &str) -> usize {
+    /// Points where three or more wire ends meet, or a junction dot stands.
+    fn branches(&self) -> HashSet<(i64, i64)> {
+        let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
+        for it in self.items().iter().filter(|it| it.head() == "wire") {
+            let p = wire_pts(it);
+            if p.len() == 2 {
+                *ends.entry(k(p[0].0, p[0].1)).or_default() += 1;
+                *ends.entry(k(p[1].0, p[1].1)).or_default() += 1;
+            }
+        }
+        let mut out: HashSet<(i64, i64)> = ends.into_iter().filter(|(_, n)| *n >= 3).map(|(p, _)| p).collect();
+        for it in self.items().iter().filter(|it| it.head() == "junction") {
+            let (x, y, _) = at3(it);
+            out.insert(k(x, y));
+        }
+        out
+    }
+
+    fn cut_at(&mut self, x: f64, y: f64, own: &str) -> usize {
+        self.cut_at_stopping(x, y, own, &HashSet::new())
+    }
+
+    fn cut_at_stopping(&mut self, x: f64, y: f64, _own: &str, stops: &HashSet<(i64, i64)>) -> usize {
         let wires: Vec<(usize, P, P)> = self.items().iter().enumerate().filter(|(_, it)| it.head() == "wire").filter_map(|(i, it)| {
             let p = wire_pts(it);
             (p.len() == 2).then(|| (i, p[0], p[1]))
@@ -1497,7 +1569,7 @@ impl Doc {
                     if let Some(item) = power_at.get(&o) {
                         gone.push(*item);
                     }
-                } else if n == 2 && !label_at.contains(&o) && !power_at.contains_key(&o) {
+                } else if n == 2 && !label_at.contains(&o) && !power_at.contains_key(&o) && !stops.contains(&o) {
                     todo.push(o);
                 }
             }
