@@ -117,7 +117,7 @@ export class LayerPanels {
       }
     });
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.big !== null && this.root.offsetParent !== null && !e.target.matches?.('input, select, textarea')) this.enlarge(this.big);
+      if (e.key === 'Escape' && !this.drag && this.big !== null && this.root.offsetParent !== null && !e.target.matches?.('input, select, textarea')) this.enlarge(this.big);
     });
     new ResizeObserver(() => this.layout()).observe(root);
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
@@ -162,7 +162,6 @@ export class LayerPanels {
           this.pickTrack(e, p);
         });
       const c = this.panels[0].canvas;
-      c.style.cursor = 'grab';
       c.addEventListener('pointerdown', (e) => this.pointerDown(e));
       c.addEventListener('pointermove', (e) => this.pointerMove(e));
       c.addEventListener('dblclick', (e) => {
@@ -655,7 +654,7 @@ export class LayerPanels {
     }
     const locked = data.parts.filter((q) => q.locked).length;
     p.label.innerHTML = `<b style="color:#d9b45a">Placement</b> · ${data.parts.length} parts, ${locked} locked`;
-    p.canvas.title = 'Click to pick (Shift for several), drag to move, double-click to lock or unlock';
+    p.canvas.title = 'Click to pick (Shift for several); M moves what is picked, a click puts it down, Escape puts it back; R turns; double-click locks or unlocks';
   }
 
   // Only what is still to be connected.
@@ -968,8 +967,8 @@ export class LayerPanels {
       (e) => {
         if (!this.data) return;
         const p = panel();
-        const onPart = p.kind === 'place' && e.button === 0 && !this.space && this.partAt(e) >= 0;
-        if (onPart) return;
+        // A part in hand: the click puts it down (pointerDown), no pan.
+        if (this.drag && p.kind === 'place' && e.button === 0 && !this.space) return;
         // Middle, right or Space: a pan at once. The left button on an empty place: a pan once it moves.
         const now = e.button === 1 || e.button === 2 || this.space;
         if (e.button !== 0 && !now) return;
@@ -1019,7 +1018,7 @@ export class LayerPanels {
   }
 
   cursor(c) {
-    for (const p of this.panels) p.canvas.style.cursor = c || (p.kind === 'place' ? 'grab' : '');
+    for (const p of this.panels) p.canvas.style.cursor = c || (this.drag && p.kind === 'place' ? 'move' : '');
   }
 
   camNow() {
@@ -1110,25 +1109,62 @@ export class LayerPanels {
 
   pointerDown(e) {
     if (!this.data || e.button !== 0) return;
+    // A part in hand (M): the click puts it down, and the button's release is no pick.
+    if (this.drag) {
+      this.dropMove();
+      this.dropped = true;
+      return;
+    }
     const i = this.partAt(e);
     const add = e.shiftKey || e.metaKey || e.ctrlKey;
     this.down = { x: e.clientX, y: e.clientY, index: i, add };
-    if (i < 0) return;
-    if (this.editable && !add && i >= 0 && !this.data.parts[i].locked) {
-      // Dragging a part moves it, and with it everything else that is picked and not locked.
-      if (!this.selection.has(i)) this.onPick(i, false);
-      const at = this.point(e);
-      const moving = [...this.selection].filter((k) => !this.data.parts[k].locked).map((k) => ({ k, x: this.data.parts[k].x, y: this.data.parts[k].y }));
-      this.drag = { at, moving, moved: false };
-      this.startPull();
-      this.panels[0].canvas.setPointerCapture(e.pointerId);
-      this.panels[0].canvas.style.cursor = 'grabbing';
-    }
+  }
+
+  // M: what is picked and not locked follows the pointer in the placement panel until a click
+  // puts it down; Escape puts it back. A press and a drag only move the view.
+  startMove() {
+    if (!this.data || !this.editable || this.drag) return false;
+    const moving = [...this.selection]
+      .filter((k) => this.data.parts[k] && !this.data.parts[k].locked)
+      .map((k) => ({ k, x: this.data.parts[k].x, y: this.data.parts[k].y, rot: this.data.parts[k].rot }));
+    if (!moving.length) return false;
+    const over = this.hover && this.hover.target === this.panels[0]?.canvas;
+    this.drag = { at: over ? this.point(this.hover) : null, moving, moved: false };
+    this.startPull();
+    this.cursor('move');
+    this.draw(0);
+    return true;
+  }
+
+  dropMove() {
+    const drag = this.drag;
+    if (!drag) return false;
+    this.drag = null;
+    this.down = null;
+    this.cursor('');
+    this.draw(0);
+    if (drag.moved) this.onMoved(drag.moving.map((m) => m.k));
+    return true;
+  }
+
+  cancelMove() {
+    const drag = this.drag;
+    if (!drag) return false;
+    this.drag = null;
+    for (const m of drag.moving) Object.assign(this.data.parts[m.k], { x: m.x, y: m.y, rot: m.rot });
+    this.cursor('');
+    this.draw(0);
+    if (drag.moved) this.onDrag(drag.moving.map((m) => m.k));
+    return true;
   }
 
   pointerMove(e) {
+    this.hover = { clientX: e.clientX, clientY: e.clientY, target: e.target };
     if (!this.drag) return;
     const at = this.point(e);
+    if (!at) return;
+    // Taken in hand with the pointer elsewhere: it follows from here on.
+    if (!this.drag.at) return void (this.drag.at = at);
     const step = e.shiftKey ? 0.1 : 0.5;
     const dx = Math.round((at[0] - this.drag.at[0]) / step) * step;
     const dy = Math.round((at[1] - this.drag.at[1]) / step) * step;
@@ -1145,14 +1181,11 @@ export class LayerPanels {
   }
 
   pointerUp(e) {
-    if (this.drag) {
-      const drag = this.drag;
-      this.drag = null;
-      this.down = null;
-      this.panels[0].canvas.style.cursor = 'grab';
-      if (drag.moved) this.onMoved(drag.moving.map((m) => m.k));
+    if (this.dropped) {
+      this.dropped = false;
       return;
     }
+    if (this.drag) return;
     if (this.down) {
       const d = this.down;
       this.down = null;

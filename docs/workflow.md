@@ -103,7 +103,7 @@ Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped`
 ## 5. Your check
 
 Move what has a fixed place and lock it: connectors, mounting holes, anything the enclosure decides. In the app: click,
-drag, **R** to turn, **L** to lock. In KiCad: the lock in the footprint's properties. Then place again; locked parts
+**M** to take it in hand (a click puts it down, **Escape** puts it back), **R** to turn (**Shift-R** an eighth), **L** to lock. In KiCad: the lock in the footprint's properties. Then place again; locked parts
 stay.
 
 ## 6. Routing, stage one
@@ -269,7 +269,7 @@ then within 6 mm, and the attempt that leaves the least open is kept; the report
 further away is where it was. Of a plane net only the copper on the pads concerned is redone. The move is refused,
 and the board left as it was, when the part would lie on another part or its pads, too near the edge or in a
 keep-out area: making room there is yours to decide. In the
-app this is what happens when you drag one part on a routed board (*a moved part takes its tracks along*); several
+app this is what happens when you move one part on a routed board (*a moved part takes its tracks along*); several
 parts moved at once still mean routing again.
 
 ### Taking a net up by hand, and routing the rest

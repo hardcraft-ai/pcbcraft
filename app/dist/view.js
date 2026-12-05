@@ -1449,18 +1449,71 @@ export class BoardView {
       if (this.editable) this.tool.down(e);
       return;
     }
+    // A part in hand (M): the click puts it down, and the button's release is no pick.
+    if (this.drag) {
+      this.dropMove();
+      this.dropped = true;
+      return;
+    }
     const i = this.hitPart(e);
     this.down = { x: e.clientX, y: e.clientY, index: i, add: e.shiftKey || e.metaKey || e.ctrlKey };
-    if (this.editable && !this.down.add && i >= 0 && this.selection.has(i) && !this.parts[i].part.locked) {
-      // Dragging a picked part moves everything picked that is not locked; anything else turns the view.
-      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -T);
-      const at = new THREE.Vector3();
-      this.pick(e).ray.intersectPlane(plane, at);
-      const moving = [...this.selection].filter((k) => !this.parts[k].part.locked).map((k) => ({ k, x: this.parts[k].group.position.x, z: this.parts[k].group.position.z }));
-      this.drag = { plane, x: at.x, z: at.z, moving, moved: false };
-      this.controls.enabled = false;
-      this.startPull();
+  }
+
+  // M: what is picked and not locked follows the pointer, from where the pointer is, until a
+  // click puts it down; Escape puts it back where it was. A press and a drag only turn the view,
+  // so nothing moves by accident.
+  startMove() {
+    if (!this.data || !this.editable || this.drag) return false;
+    const moving = [...this.selection]
+      .filter((k) => this.parts[k] && !this.parts[k].part.locked)
+      .map((k) => ({ k, x: this.parts[k].group.position.x, z: this.parts[k].group.position.z, rot: this.parts[k].part.rot }));
+    if (!moving.length) return false;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -T);
+    const at = new THREE.Vector3();
+    const from = this.hover && this.pick(this.hover).ray.intersectPlane(plane, at);
+    this.drag = { plane, x: from ? at.x : null, z: from ? at.z : null, moving, moved: false };
+    this.controls.enabled = false;
+    this.canvas.style.cursor = 'move';
+    this.startPull();
+    return true;
+  }
+
+  dropMove() {
+    const drag = this.drag;
+    if (!drag) return false;
+    this.drag = null;
+    this.down = null;
+    this.controls.enabled = true;
+    this.canvas.style.cursor = '';
+    this.endPull();
+    if (drag.moved) {
+      for (const m of drag.moving) {
+        const it = this.parts[m.k];
+        it.part.x = it.group.position.x;
+        it.part.y = it.group.position.z;
+      }
+      // All of them at once: one part moved alone is handled differently from several.
+      this.onMove(drag.moving.map((m) => m.k));
     }
+    return true;
+  }
+
+  cancelMove() {
+    const drag = this.drag;
+    if (!drag) return false;
+    this.drag = null;
+    this.controls.enabled = true;
+    this.canvas.style.cursor = '';
+    this.endPull();
+    for (const m of drag.moving) {
+      const it = this.parts[m.k];
+      Object.assign(it.part, { x: m.x, y: m.z, rot: m.rot });
+      it.group.position.set(m.x, 0, m.z);
+      it.group.rotation.y = rad(m.rot);
+      this.orientLabel(it);
+    }
+    if (drag.moved) this.onDrag(drag.moving.map((m) => m.k));
+    return true;
   }
 
   pointerMove(e) {
@@ -1469,16 +1522,18 @@ export class BoardView {
     if ((e.buttons & 3) === 3) {
       if (this.pan) this.panBy(e.clientX - this.pan.x, e.clientY - this.pan.y);
       this.pan = { x: e.clientX, y: e.clientY };
-      this.drag = null;
       this.down = null;
       this.controls.enabled = false;
       return;
     }
+    this.hover = { clientX: e.clientX, clientY: e.clientY };
     if (this.pan) return;
     if (this.tool?.move(e)) return;
     if (!this.drag) return;
     const at = new THREE.Vector3();
     if (!this.pick(e).ray.intersectPlane(this.drag.plane, at)) return;
+    // Taken in hand with the pointer elsewhere: it follows from here on.
+    if (this.drag.x === null) return void Object.assign(this.drag, { x: at.x, z: at.z });
     const step = e.shiftKey ? 0.1 : 0.5;
     const dx = Math.round((at.x - this.drag.x) / step) * step;
     const dz = Math.round((at.z - this.drag.z) / step) * step;
@@ -1570,27 +1625,15 @@ export class BoardView {
     if (this.pan) {
       if (e.buttons === 0) {
         this.pan = null;
-        this.controls.enabled = true;
+        this.controls.enabled = !this.drag;
       }
       return;
     }
-    if (this.drag) {
-      const drag = this.drag;
-      this.drag = null;
-      this.down = null;
-      this.controls.enabled = true;
-      this.endPull();
-      if (drag.moved) {
-        for (const m of drag.moving) {
-          const it = this.parts[m.k];
-          it.part.x = it.group.position.x;
-          it.part.y = it.group.position.z;
-        }
-        // All of them at once: one part moved alone is handled differently from several.
-        this.onMove(drag.moving.map((m) => m.k));
-      }
+    if (this.dropped) {
+      this.dropped = false;
       return;
     }
+    if (this.drag) return;
     if (this.down) {
       const d = this.down;
       this.down = null;

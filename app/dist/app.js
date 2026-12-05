@@ -1617,9 +1617,19 @@ window.addEventListener('keydown', (e) => {
     const step = e.key === 'R' ? 45 : 90;
     if (!flat.turnDragged(step)) view.rotateSelected(step);
   }
+  // M takes what is picked in hand: it follows the pointer, a click puts it down, Escape back.
+  if (e.key === 'm' || e.key === 'M') {
+    const started = $('panels').style.display === 'grid' ? flat.startMove() : view.startMove();
+    if (started) status('Moving: a click puts it down, <b>R</b> turns it, <b>Escape</b> puts it back.');
+    else if (view.selected < 0) status('Pick a part first, then <b>M</b> moves it.');
+    else if (view.editable) status('Locked: <b>L</b> unlocks it before it moves.');
+  }
   if (e.key === 'l' || e.key === 'L') toggleLock();
   if (e.key === 'x' || e.key === 'X') trackTool(!tracer.active);
-  if (e.key === 'Escape') view.select(-1);
+  if (e.key === 'Escape') {
+    if (flat.cancelMove() || view.cancelMove()) status('Back where it was.');
+    else view.select(-1);
+  }
 });
 
 if (tauri) {

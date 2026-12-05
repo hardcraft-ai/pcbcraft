@@ -173,7 +173,7 @@ like what you drew are ringed, and you say yes or no to each. See [docs/habits.m
 
 Three views: *Realistic* (parts drawn from the 3D models of the KiCad libraries installed on your machine, where a
 footprint names one), *Layers* (the copper layers pulled apart in space) and *2D*: panels side by side, first the
-placement (parts only, to pick, drag and lock), then what is still unrouted, then every copper layer on its own.
+placement (parts only, to pick, move and lock), then what is still unrouted, then every copper layer on its own.
 
 ```sh
 cd app && npm install && sh rakenna.sh
