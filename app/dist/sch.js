@@ -11,6 +11,7 @@ import { search } from './find.js';
 import { recolour, pageOf, isLight } from './schstyle.js';
 import { fly } from './fly.js';
 import { PICK, PICK_DASH } from './mark.js';
+import { partTip, placeTip } from './tip.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -615,15 +616,11 @@ function tip(e, h) {
   let html = '';
   if (h.kind === 'symbol') {
     const y = h.y;
-    const f = y.fields.filter(([k]) => !/^(Datasheet|ki_|Sim\.)/.test(k)).slice(0, 4);
-    html = y.power ? `power <b>${esc(y.value)}</b>` : `<b>${esc(y.ref)}</b> ${esc(y.value)}<br><i>${esc(y.footprint || 'no footprint')}</i>${f.map(([k, v]) => `<br><i>${esc(k)}</i> ${esc(v)}`).join('')}${y.dnp ? '<br><b>not fitted</b>' : ''}`;
+    html = y.power ? `power <b>${esc(y.value)}</b>` : partTip(y);
   } else if (h.kind === 'pin') html = `<b>${esc(h.y.ref)}.${esc(h.pin[2])}</b> ${esc(h.pin[3] !== h.pin[2] ? h.pin[3] : '')}<br>net <b>${esc(sch.nets[h.net] || '—')}</b>`;
   else if (h.kind === 'wire' || h.kind === 'label') html = `net <b>${esc(sch.nets[h.net] || '—')}</b>`;
   else if (h.kind === 'box') html = `sheet <b>${esc(h.b.name)}</b> <i>${esc(h.b.file)}</i><br><i>double-click to go in</i>`;
-  t.innerHTML = html;
-  t.style.display = html ? 'block' : 'none';
-  t.style.left = `${e.clientX + 14}px`;
-  t.style.top = `${e.clientY + 14}px`;
+  placeTip(t, html, e);
 }
 
 // ---------------------------------------------------------------- keys

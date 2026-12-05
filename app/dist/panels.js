@@ -66,6 +66,7 @@ export class LayerPanels {
     this.open = null; // open links counted by a run in progress
     this.onPick = () => {};
     this.onLock = () => {};
+    this.onHover = () => {};
     this.onMoved = () => {};
     this.onSnap = () => {};
     this.onNet = () => {};
@@ -990,6 +991,8 @@ export class LayerPanels {
         const y = ((e.clientY - r.top) * p.t.dpr - p.t.oy) / p.t.s;
         const z = this.cam ? `  ·  ×${this.cam.zoom.toFixed(this.cam.zoom < 10 ? 1 : 0)}` : '';
         this.coords.textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm${z}`;
+        // The part under the pointer, while it only looks.
+        this.onHover(!this.pan?.on && !this.drag && e.buttons === 0 ? this.partAt(e) : -1, e);
       }
       const pan = this.pan;
       if (!pan) return;
@@ -1005,7 +1008,10 @@ export class LayerPanels {
         pan.y = e.clientY;
       }
     });
-    canvas.addEventListener('pointerleave', () => (this.coords.textContent = ''));
+    canvas.addEventListener('pointerleave', (e) => {
+      this.coords.textContent = '';
+      this.onHover(-1, e);
+    });
     const end = () => {
       if (!this.pan) return;
       if (this.pan.on) this.panned = true;

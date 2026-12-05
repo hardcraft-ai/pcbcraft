@@ -96,6 +96,27 @@ another way.
 
 After a series of changes run `pcbcraft erc FILE` and tell the person what is left.
 
+## Checking each part's package
+
+A part's package is said twice: by its footprint's name (`Capacitor_SMD:C_0603_1608Metric` is a plain 0603 chip)
+and by its datasheet. They must be the same: a wrong footprint is the costliest mistake a board can carry.
+
+```sh
+pcbcraft packages FILE            # schematic or board: each part's package as the footprint says it,
+pcbcraft packages FILE --json     # with its part number and datasheet beside
+```
+
+- Always tell chip sizes in inches (0402, 0603, 0805), the metric size in brackets when it helps: "0603 (1608
+  metric)". A bare "0603" in someone's library may be metric (that is an 0201): the list marks such with `?`.
+- For each part with a datasheet or a part number, read the package from the datasheet (its ordering or package
+  section, or the maker's product page; for chip passives the part number says it: Samsung CL10… is 0603, CL05… 0402;
+  Yageo RC0603…, UniOhm 0603WAF…): the package name, pins, pitch, body size.
+- Compare: the same family, the same number of pins, the same pitch, the body within a tenth of a millimetre or so.
+  An exposed pad, a different variant (a QFN without its pad, a wide SOIC against a narrow one) counts as different.
+- Tell the person in a short table: agrees, differs (what each says), could not tell (no datasheet, no number).
+  Change a footprint only when they say so (`pcbcraft schematic set FILE REF --footprint …`).
+- Do it when parts are added, and before a board goes to be made.
+
 ## Laying the sheet out
 
 The commands place parts where there is room; the layout is your judgement, following the style's rules

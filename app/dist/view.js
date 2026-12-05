@@ -351,6 +351,8 @@ export class BoardView {
     this.showClasses = true;
     this.classOnly = null;
     this.onSelect = () => {};
+    // The part under the pointer (-1: none), for the box beside it.
+    this.onHover = () => {};
     this.onMove = () => {};
     this.onSnap = () => {};
     this.onNet = () => {};
@@ -385,6 +387,7 @@ export class BoardView {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('pointerdown', (e) => this.pointerDown(e));
     canvas.addEventListener('pointermove', (e) => this.pointerMove(e));
+    canvas.addEventListener('pointerleave', (e) => this.onHover(-1, e));
     canvas.addEventListener('dblclick', (e) => this.doubleClick(e));
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
@@ -1459,6 +1462,22 @@ export class BoardView {
     this.down = { x: e.clientX, y: e.clientY, index: i, add: e.shiftKey || e.metaKey || e.ctrlKey };
   }
 
+  // What is under the pointer while it only looks: once a frame, not while a part or the view moves.
+  hoverPart(e) {
+    if (this.drag || this.pan || e.buttons || this.tool?.active || !this.data) {
+      this.hoverAt = null;
+      return void this.onHover(-1, e);
+    }
+    const asked = !!this.hoverAt;
+    this.hoverAt = { clientX: e.clientX, clientY: e.clientY };
+    if (asked) return;
+    requestAnimationFrame(() => {
+      const at = this.hoverAt;
+      this.hoverAt = null;
+      if (at && this.data) this.onHover(this.hitPart(at), at);
+    });
+  }
+
   // M: what is picked and not locked follows the pointer, from where the pointer is, until a
   // click puts it down; Escape puts it back where it was. A press and a drag only turn the view,
   // so nothing moves by accident.
@@ -1527,6 +1546,7 @@ export class BoardView {
       return;
     }
     this.hover = { clientX: e.clientX, clientY: e.clientY };
+    this.hoverPart(e);
     if (this.pan) return;
     if (this.tool?.move(e)) return;
     if (!this.drag) return;

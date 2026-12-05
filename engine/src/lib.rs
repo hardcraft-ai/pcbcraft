@@ -38,6 +38,7 @@ pub mod maker;
 pub mod memory;
 pub mod mill;
 pub mod marks;
+pub mod package;
 pub mod parts;
 pub mod pair;
 pub mod place;

@@ -535,6 +535,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            holds a footprint to its symbol's fields): missing ones added
                                            hidden, differing values taken from the symbol; nothing else
                                            changes. The schematic is the board's own .kicad_sch by default
+  pcbcraft packages FILE [--json]        each part's package as its footprint's name says it (0603,
+                                           SOT-23-5, LQFP-64 …; chip sizes in inches, metric beside),
+                                           with its datasheet and part number: what the datasheet says
+                                           is to be compared with it. FILE is a schematic or a board
   pcbcraft entries BOARD [NET]... [--fix] [--json] [-o OUT]
                                            the surface pads a track comes into from the side, at a slant
                                            or off the pad's middle line, by kind, for the nets named (all
@@ -951,6 +955,7 @@ fn main() -> ExitCode {
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
+        "packages" => packages_cmd(&argv[1..]),
         "models" => models_cmd(&argv[1..]),
         "notes" | "note" => notes_cmd(&argv[1..]),
         "bom" => bom_cmd(&argv[1..]),
@@ -3666,6 +3671,93 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
         let chk = drc::check(&b);
         save_point(&out, "fields", "the symbols' fields onto the footprints", Json::Null, project::characterize(&b, &chk))?;
     }
+    Ok(true)
+}
+
+/// Each part's package as its footprint's name tells it, beside its datasheet and part number:
+/// the AI reads the datasheet and says whether the two agree (the schematic skill).
+fn packages_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    // [ref, value, footprint, datasheet, part number]
+    let mut rows: Vec<[String; 5]> = Vec::new();
+    let datasheet = |fields: &[(String, String)]| fields.iter().find(|(k, v)| k.eq_ignore_ascii_case("datasheet") && v.trim() != "~").map(|f| f.1.trim().to_string()).unwrap_or_default();
+    let number = |fields: &[(String, String)]| {
+        fields
+            .iter()
+            .find(|(k, v)| matches!(k.to_lowercase().replace([' ', '_', '-', '#'], "").as_str(), "mpn" | "manufacturerpartnumber" | "mfgpn" | "mfrpn" | "partnumber" | "lcsc") && !v.trim().is_empty())
+            .map(|f| f.1.trim().to_string())
+            .unwrap_or_default()
+    };
+    if path.extension().is_some_and(|e| e == "kicad_sch") {
+        let s = pcbcraft::schematic::load(&path, false)?;
+        let mut seen = std::collections::HashSet::new();
+        for y in s.sheets.iter().flat_map(|sh| sh.symbols.iter()) {
+            if y.power || y.reference.is_empty() || y.reference.starts_with('#') || !seen.insert(y.reference.clone()) {
+                continue;
+            }
+            rows.push([y.reference.clone(), y.value.clone(), y.footprint.clone(), datasheet(&y.fields), number(&y.fields)]);
+        }
+    } else {
+        let (b, _) = kicad::load(&path)?;
+        for p in &b.parts {
+            rows.push([p.refdes.clone(), p.value.clone(), p.footprint.clone(), datasheet(&p.fields), pcbcraft::parts::manufacturer_number(p).map(str::to_string).unwrap_or_else(|| number(&p.fields))]);
+        }
+    }
+    // R2 before R10.
+    let key = |r: &str| {
+        let head: String = r.chars().take_while(|c| !c.is_ascii_digit()).collect();
+        let num: usize = r[head.len()..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+        (head, num, r.to_string())
+    };
+    rows.sort_by_key(|r| key(&r[0]));
+    if a.has("json") {
+        let list = rows
+            .iter()
+            .map(|r| {
+                Json::obj(vec![
+                    ("ref", r[0].as_str().into()),
+                    ("value", r[1].as_str().into()),
+                    ("footprint", r[2].as_str().into()),
+                    ("package", pcbcraft::package::json(&r[2])),
+                    ("datasheet", r[3].as_str().into()),
+                    ("number", r[4].as_str().into()),
+                ])
+            })
+            .collect();
+        println!("{}", Json::Arr(list).pretty());
+        return Ok(true);
+    }
+    let mut unknown = 0;
+    let mut unsure = 0;
+    for r in &rows {
+        let p = pcbcraft::package::of(&r[2]);
+        let name = match &p {
+            Some(p) if p.sure => p.name.clone(),
+            Some(p) => {
+                unsure += 1;
+                format!("{}?", p.name)
+            }
+            None => {
+                unknown += 1;
+                "-".to_string()
+            }
+        };
+        println!("{:<6} {:<12} {:<16} {}", r[0], r[1], name, p.map(|p| p.about).unwrap_or_default());
+        println!("{:<6} footprint {}", "", if r[2].is_empty() { "none" } else { &r[2] });
+        if !r[4].is_empty() {
+            println!("{:<6} number    {}", "", r[4]);
+        }
+        if !r[3].is_empty() {
+            println!("{:<6} datasheet {}", "", r[3]);
+        }
+    }
+    println!(
+        "{} part(s); {} with no package in the footprint's name; {} read as inches though the name could be either (?)",
+        rows.len(),
+        unknown,
+        unsure
+    );
     Ok(true)
 }
 

@@ -6,6 +6,7 @@ import { LayerPanels } from './panels.js';
 import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
 import { Finder } from './find.js';
+import { partTip, placeTip } from './tip.js';
 
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__;
@@ -1147,6 +1148,20 @@ flat.onMoved = (list) => {
   moved(list);
 };
 view.onMove = (list) => moved(list);
+
+// The box beside the pointer: the part under it, as the schematic tells it (tip.js).
+const tipBox = document.createElement('div');
+tipBox.id = 'ptip';
+document.body.append(tipBox);
+function hoverTip(i, e) {
+  const p = i >= 0 ? board?.parts[i] : null;
+  const more = [];
+  if (p?.locked) more.push('<i>locked</i>');
+  if (p?.back) more.push('<i>on the back</i>');
+  placeTip(tipBox, p ? partTip({ ref: p.ref, value: p.value, footprint: p.footprint, package: p.package, fields: p.mpn ? [['MPN', p.mpn]] : [], more }) : '', e);
+}
+view.onHover = hoverTip;
+flat.onHover = hoverTip;
 
 async function setLock(indices, locked) {
   for (const k of indices) {

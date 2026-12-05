@@ -442,6 +442,11 @@ board at a sound rating (100 µF in 0603 is 2.5 V), take a larger one: `pcbcraft
 --passive-size 1206 --apply` exchanges the footprint, keeps reference, fields and nets, and on a routed board lays
 its nets again where it stands or at the nearest place with room, saying where it went.
 
+Every part's footprint must be the package its datasheet says: `pcbcraft packages BOARD` lists the package each
+footprint's name gives (chip sizes in inches, 0603 not 1608) beside the part number and datasheet; compare them as the
+schematic skill says ("Checking each part's package") after `parts`, and before `fab`, and tell the person what
+differs.
+
 ## Bill of materials
 
 `pcbcraft bom BOARD` is the bill of materials on its own, read from the board and nothing written: one line per thing

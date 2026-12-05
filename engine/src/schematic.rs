@@ -700,6 +700,7 @@ impl Schematic {
                                         ("ref", y.reference.as_str().into()),
                                         ("value", y.value.as_str().into()),
                                         ("footprint", y.footprint.as_str().into()),
+                                        ("package", crate::package::json(&y.footprint)),
                                         ("lib", y.lib_id.as_str().into()),
                                         ("unit", (y.unit as usize).into()),
                                         ("power", y.power.into()),

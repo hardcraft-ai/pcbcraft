@@ -108,6 +108,7 @@ pub fn scene(board: &Board) -> Json {
                             ("texts", Json::Arr(p.texts.iter().map(silk_text).collect())),
                             ("value", p.value.as_str().into()),
                             ("footprint", p.footprint.as_str().into()),
+                            ("package", crate::package::json(&p.footprint)),
                             ("sheet", p.sheet.as_str().into()),
                             ("classes", Json::Arr(p.classes.iter().map(|c| c.as_str().into()).collect())),
                             ("x", n(p.pos.x)),
