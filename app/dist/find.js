@@ -239,11 +239,12 @@ export class Finder {
   }
 
   zoom(list) {
-    if (this.ui.flatShown()) return;
     const parts = list.flatMap((f) => f.parts);
     const nets = new Set(list.flatMap((f) => f.nets).slice(0, 24));
     const box = this.view.boxOf(parts, nets);
-    if (box) this.view.zoomTo(box);
+    if (!box) return;
+    if (this.ui.flatShown()) this.flat.zoomTo(box);
+    else this.view.zoomTo(box);
   }
 
   // Enter: to the next find, its part picked; Shift-Enter back.

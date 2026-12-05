@@ -74,6 +74,40 @@ export class LayerPanels {
     this.classOnly = null;
     // One panel drawn over the whole area (its ⤢ button), or null for all side by side.
     this.big = null;
+    // Where every panel looks: the board point in the middle and how much closer than the whole
+    // board; null shows the whole board. All panels look at the same place.
+    this.cam = null;
+    this.space = false;
+    this.coords = document.createElement('div');
+    this.coords.className = 'pcoords';
+    root.append(this.coords);
+    window.addEventListener('keydown', (e) => {
+      if (this.root.offsetParent === null || !this.data || e.metaKey || e.ctrlKey || e.altKey || e.target.matches?.('input:not([type=checkbox]):not([type=range]), select, textarea')) return;
+      if (e.key === ' ') {
+        // Space held: the pointer pans, as in drawing programs.
+        if (!this.space) this.cursor('grab');
+        this.space = true;
+        e.preventDefault();
+      } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') {
+        e.preventDefault();
+        this.fit();
+      } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
+      else if (e.key === '-' || e.key === '_') this.zoomBy(1 / 1.4);
+      else {
+        const step = e.shiftKey ? 12 : 48;
+        const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+        if (by) {
+          e.preventDefault();
+          this.panBy(this.panels[this.big ?? 0], by[0], by[1]);
+        }
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === ' ' && this.space) {
+        this.space = false;
+        this.cursor('');
+      }
+    });
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.big !== null && this.root.offsetParent !== null && !e.target.matches?.('input, select, textarea')) this.enlarge(this.big);
     });
@@ -82,6 +116,10 @@ export class LayerPanels {
   }
 
   setScene(data) {
+    // Another board, or the same grown or shrunk: seen whole again.
+    const box = JSON.stringify(data.bbox);
+    if (box !== this.boxKey) this.cam = null;
+    this.boxKey = box;
     this.data = data;
     this.cls = classColours(data);
     this.open = null;
@@ -90,6 +128,7 @@ export class LayerPanels {
     const wanted = data.layers.length + 3;
     if (this.panels.length !== wanted) {
       this.root.innerHTML = '';
+      this.root.append(this.coords);
       const make = (kind, layer, name) => {
         const box = document.createElement('div');
         box.className = 'panel';
@@ -102,12 +141,18 @@ export class LayerPanels {
         big.title = 'This panel over the whole area; again (or Esc) for all of them';
         big.addEventListener('click', () => this.enlarge(this.panels.findIndex((q) => q.box === box)));
         box.append(label, canvas, big);
+        this.steer(canvas, () => this.panels.find((q) => q.box === box));
         this.root.append(box);
         return { kind, layer, name, box, label, canvas, t: null };
       };
       this.big = null;
       this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), make('silk', -1, 'Silkscreen'), ...data.layers.map((name, l) => make('layer', l, name))];
-      for (const p of this.panels.filter((q) => q.kind === 'layer')) p.canvas.addEventListener('click', (e) => this.pickTrack(e, p));
+      for (const p of this.panels.filter((q) => q.kind === 'layer'))
+        p.canvas.addEventListener('click', (e) => {
+          // The end of a pan is no click.
+          if (this.panned) return void (this.panned = false);
+          this.pickTrack(e, p);
+        });
       const c = this.panels[0].canvas;
       c.style.cursor = 'grab';
       c.addEventListener('pointerdown', (e) => this.pointerDown(e));
@@ -369,9 +414,11 @@ export class LayerPanels {
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, w, h);
       const pad = 10 * dpr;
-      const s = Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0));
-      const [ox, oy] = [(w - s * (x1 - x0)) / 2 - s * x0, (h - s * (y1 - y0)) / 2 - s * y0];
-      p.t = { s, ox, oy, dpr };
+      const s0 = Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0));
+      const c = this.cam || { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zoom: 1 };
+      const s = s0 * c.zoom;
+      const [ox, oy] = [w / 2 - s * c.cx, h / 2 - s * c.cy];
+      p.t = { s, ox, oy, dpr, s0, w, h };
       g.translate(ox, oy);
       g.scale(s, s);
       g.lineCap = 'round';
@@ -837,7 +884,7 @@ export class LayerPanels {
 
   // Board coordinates under the pointer, in the placement panel.
   point(e) {
-    const p = this.panels[0];
+    const p = this.panels.find((q) => q.canvas === e.target) || this.panels[0];
     if (!p || !p.t) return null;
     const r = p.canvas.getBoundingClientRect();
     return [((e.clientX - r.left) * p.t.dpr - p.t.ox) / p.t.s, ((e.clientY - r.top) * p.t.dpr - p.t.oy) / p.t.s];
@@ -865,11 +912,157 @@ export class LayerPanels {
     return best;
   }
 
+  // Zoom and pan on a panel's canvas, as drawing programs do: the wheel or a pinch zooms at the
+  // pointer, two fingers on a trackpad pan, and so does a drag with the middle or right button,
+  // with Space held, or from a place with no part under it.
+  steer(canvas, panel) {
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.data) return;
+        e.preventDefault();
+        const p = panel();
+        // A mouse wheel turns in notches (120 a notch, or a large step); a trackpad scrolls finely,
+        // sideways too. One gesture keeps the kind it began with: a fast flick on a trackpad does
+        // not turn into zooming halfway.
+        const now = performance.now();
+        if (!this.wheel || now - this.wheel.t > 200) {
+          const notch = e.wheelDeltaY && e.wheelDeltaY % 120 === 0;
+          this.wheel = { mouse: e.deltaMode !== 0 || notch || (e.deltaX === 0 && Math.abs(e.deltaY) >= 50) };
+        }
+        this.wheel.t = now;
+        if (e.ctrlKey || this.wheel.mouse) this.zoomAt(p, e, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+        else this.panBy(p, e.deltaX, e.deltaY);
+      },
+      { passive: false },
+    );
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!this.data) return;
+        const p = panel();
+        const onPart = p.kind === 'place' && e.button === 0 && !this.space && this.partAt(e) >= 0;
+        if (onPart) return;
+        // Middle, right or Space: a pan at once. The left button on an empty place: a pan once it moves.
+        const now = e.button === 1 || e.button === 2 || this.space;
+        if (e.button !== 0 && !now) return;
+        this.pan = { p, x: e.clientX, y: e.clientY, on: now, id: e.pointerId };
+        if (now) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          canvas.setPointerCapture(e.pointerId);
+          this.cursor('grabbing');
+        }
+      },
+      { capture: true },
+    );
+    canvas.addEventListener('pointermove', (e) => {
+      const p = panel();
+      if (p?.t && this.data) {
+        const r = canvas.getBoundingClientRect();
+        const x = ((e.clientX - r.left) * p.t.dpr - p.t.ox) / p.t.s;
+        const y = ((e.clientY - r.top) * p.t.dpr - p.t.oy) / p.t.s;
+        const z = this.cam ? `  ·  ×${this.cam.zoom.toFixed(this.cam.zoom < 10 ? 1 : 0)}` : '';
+        this.coords.textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm${z}`;
+      }
+      const pan = this.pan;
+      if (!pan) return;
+      if (!pan.on && Math.hypot(e.clientX - pan.x, e.clientY - pan.y) > 4) {
+        pan.on = true;
+        this.down = null;
+        canvas.setPointerCapture(e.pointerId);
+        this.cursor('grabbing');
+      }
+      if (pan.on) {
+        this.panBy(pan.p, pan.x - e.clientX, pan.y - e.clientY);
+        pan.x = e.clientX;
+        pan.y = e.clientY;
+      }
+    });
+    canvas.addEventListener('pointerleave', () => (this.coords.textContent = ''));
+    const end = () => {
+      if (!this.pan) return;
+      if (this.pan.on) this.panned = true;
+      this.pan = null;
+      this.cursor(this.space ? 'grab' : '');
+      setTimeout(() => (this.panned = false), 0);
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
+
+  cursor(c) {
+    for (const p of this.panels) p.canvas.style.cursor = c || (p.kind === 'place' ? 'grab' : '');
+  }
+
+  camNow() {
+    const [x0, y0, x1, y1] = this.data.bbox;
+    return this.cam || { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zoom: 1 };
+  }
+
+  // Move what is seen by a distance on the screen, in CSS pixels.
+  panBy(p, dx, dy) {
+    if (!p?.t) return;
+    // From the camera as it is now, not as last drawn: several events may come in one frame.
+    const c = this.camNow();
+    const s = p.t.s0 * c.zoom;
+    this.cam = { ...c, cx: c.cx + (dx * p.t.dpr) / s, cy: c.cy + (dy * p.t.dpr) / s };
+    this.redraw();
+  }
+
+  // Closer by a factor, the board point under the pointer staying under it.
+  zoomAt(p, e, k) {
+    if (!p?.t) return;
+    const c = this.camNow();
+    const zoom = Math.min(400, Math.max(0.5, c.zoom * k));
+    const r = p.canvas.getBoundingClientRect();
+    const s = p.t.s0 * c.zoom;
+    const [px, py] = [c.cx + ((e.clientX - r.left) * p.t.dpr - p.t.w / 2) / s, c.cy + ((e.clientY - r.top) * p.t.dpr - p.t.h / 2) / s];
+    const f = c.zoom / zoom;
+    this.cam = { zoom, cx: px - (px - c.cx) * f, cy: py - (py - c.cy) * f };
+    this.redraw();
+  }
+
+  zoomBy(k) {
+    const c = this.camNow();
+    this.cam = { ...c, zoom: Math.min(400, Math.max(0.5, c.zoom * k)) };
+    this.redraw();
+  }
+
+  // The whole board again.
+  fit() {
+    this.cam = null;
+    this.redraw();
+  }
+
+  // Look at a box [x0, y0, x1, y1] of the board, with a margin.
+  zoomTo(box) {
+    if (!this.data) return;
+    const [x0, y0, x1, y1] = this.data.bbox;
+    const m = Math.max(3, 0.25 * Math.max(box[2] - box[0], box[3] - box[1]));
+    const w = Math.max(box[2] - box[0] + 2 * m, 8);
+    const h = Math.max(box[3] - box[1] + 2 * m, 8);
+    const zoom = Math.min(400, Math.max(1, Math.min((x1 - x0) / w, (y1 - y0) / h)));
+    this.cam = { cx: (box[0] + box[2]) / 2, cy: (box[1] + box[3]) / 2, zoom };
+    this.redraw();
+  }
+
+  redraw() {
+    if (this.frameAsked) return;
+    this.frameAsked = true;
+    requestAnimationFrame(() => {
+      this.frameAsked = false;
+      this.draw();
+    });
+  }
+
   pointerDown(e) {
     if (!this.data || e.button !== 0) return;
     const i = this.partAt(e);
     const add = e.shiftKey || e.metaKey || e.ctrlKey;
     this.down = { x: e.clientX, y: e.clientY, index: i, add };
+    if (i < 0) return;
     if (this.editable && !add && i >= 0 && !this.data.parts[i].locked) {
       // Dragging a part moves it, and with it everything else that is picked and not locked.
       if (!this.selection.has(i)) this.onPick(i, false);

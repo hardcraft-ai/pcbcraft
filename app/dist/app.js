@@ -1513,7 +1513,12 @@ $('t_classes').addEventListener('click', (e) => {
   $('legend').style.display = on && $('legend').children.length ? 'flex' : 'none';
 });
 $('t_flip').addEventListener('click', () => view.flip());
-$('t_fit').addEventListener('click', () => view.data && view.frameBox(view.data.bbox));
+// The whole board again, in whichever view is shown.
+function fitAll() {
+  if ($('panels').style.display === 'grid') flat.fit();
+  else if (view.data) view.frameBox(view.data.bbox);
+}
+$('t_fit').addEventListener('click', fitAll);
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
 
 // One change back, or forth again. Only the board on the screen changes.
@@ -1604,6 +1609,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (typing || busy || !board || e.metaKey || e.ctrlKey) return;
   if (e.key === 'h' || e.key === 'H') hideCycle();
+  // F (or Home) shows the whole board; the 2D panels take the key themselves.
+  if ((e.key === 'f' || e.key === 'F' || e.key === 'Home') && $('panels').style.display !== 'grid') fitAll();
   if (e.key === 'r' || e.key === 'R') {
     // R turns a quarter, Shift-R an eighth: a part can stand at 45 degrees. In the placement
     // panel a part in hand turns there; otherwise what is picked turns.
