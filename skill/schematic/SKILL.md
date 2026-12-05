@@ -87,7 +87,7 @@ another way.
   label, not by a power symbol: a symbol would make a second net of the same name.
 - `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
   next branch). Several pins at once each stop where the wires branched before any was cut, so what stays keeps
-  its wire. `noconnect` flags pins that stay open.
+  its wire; a wire left leading to nothing goes too. `noconnect` flags pins that stay open.
 
 - Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
   panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.
@@ -99,12 +99,14 @@ another way.
   `--field NAME=` takes a field away.
 - `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels and power symbols at its pins go
   with it; longer wires are stretched with a corner. A move that would put a pin on a wire is refused.
-- `pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--value 1R] [--net NAME] [--sheet S]`
+- `pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME] [--sheet S]`
   puts a current-sense resistor into a part's supply: the part's supply pins (one pin, the pins of `--pins`, or all
   of its power inputs) and their bypass capacitors (those between the rail and ground on the sheet; when another
   chip there feeds from the rail too it lists them and asks for `--caps`) go onto a new
   net (default `<rail>_<REF>`), and a resistor of class `Shunt` (`--ref RS1+`, footprint 0603) joins it to the
-  rail. What the cut left hanging goes back on the rail by a label, a hierarchical label of the rail moves to the
+  rail. `--with TP4` takes other parts' pins on the rail along (a test point there becomes the shunt's sense
+  point on the part's side); test points left on the rail are named, since one may be wanted there. What the
+  cut left hanging goes back on the rail by a label, a hierarchical label of the rail moves to the
   shunt, and a PWR_FLAG on the new net keeps ERC quiet. When the rail has no capacitor left it says so: copy one
   to the regulator's output. Either the whole change is written or none of it. Run `erc` after it and show the
   user the two nets.

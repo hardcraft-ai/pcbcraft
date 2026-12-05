@@ -1488,13 +1488,65 @@ impl Doc {
         // Where wires branch in the drawing as it is: each cut stops there, also when an earlier
         // cut has left only two wires at a branch (it is still the others' join).
         let stops = self.branches();
+        let loose_before = self.loose_ends();
         for s in specs {
             for (p, q) in self.pins_of(s)? {
                 let n = self.cut_at_stopping(q.x, q.y, &p.reference, &stops);
                 self.said.push(format!("cut        {}.{}: {n} item(s) taken away", p.reference, pin_word(&q)));
             }
         }
+        // A cut that stopped at a branch can leave the branch's other wire leading to nothing:
+        // it goes, back to where it joins something.
+        let n = self.prune_loose(&loose_before);
+        if n > 0 {
+            self.said.push(format!("cut        {n} wire(s) left leading to nothing"));
+        }
         Ok(())
+    }
+
+    /// Wire ends that touch nothing: no other wire, pin, label, flag or sheet pin, and not on
+    /// another wire's run.
+    fn loose_ends(&self) -> HashSet<(i64, i64)> {
+        let pts = self.points();
+        let segs: Vec<(P, P)> = self.items().iter().filter(|it| it.head() == "wire").map(wire_pts).filter(|w| w.len() == 2).map(|w| (w[0], w[1])).collect();
+        let mut out = HashSet::new();
+        for (a, b) in &segs {
+            for e in [*a, *b] {
+                let here = pts.get(&k(e.0, e.1)).map(|v| v.iter().filter(|x| *x != "junction").count()).unwrap_or(0);
+                let on_run = segs.iter().any(|(c, d)| k(c.0, c.1) != k(e.0, e.1) && k(d.0, d.1) != k(e.0, e.1) && on_segment(e, *c, *d));
+                if here <= 1 && !on_run {
+                    out.insert(k(e.0, e.1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Take away wires with an end newly touching nothing, until none is left; a junction dot
+    /// at such an end goes with them.
+    fn prune_loose(&mut self, before: &HashSet<(i64, i64)>) -> usize {
+        let mut n = 0;
+        loop {
+            let loose: HashSet<(i64, i64)> = self.loose_ends().into_iter().filter(|p| !before.contains(p)).collect();
+            if loose.is_empty() {
+                return n;
+            }
+            let v = self.root.items_mut().unwrap();
+            let len = v.len();
+            v.retain(|it| match it.head() {
+                "wire" => !wire_pts(it).iter().any(|p| loose.contains(&k(p.0, p.1))),
+                _ => true,
+            });
+            let removed = len - v.len();
+            if removed == 0 {
+                return n;
+            }
+            n += removed;
+            v.retain(|it| it.head() != "junction" || {
+                let (x, y, _) = at3(it);
+                !loose.contains(&k(x, y))
+            });
+        }
     }
 
     /// Remove what hangs off a point: the wires out of it, on through bends, up to the first

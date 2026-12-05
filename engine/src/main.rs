@@ -581,7 +581,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            stubs and labels, wires, power symbols for supplies.
                                            U1.GND is every pin called GND
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
-  pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--value 1R] [--net NAME]
+  pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
                                                 put a current-sense resistor into the part's supply
   pcbcraft schematic noconnect FILE REF.PIN...    flag pins that stay open
   pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
@@ -4411,18 +4411,23 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
 /// their own, a resistor of the Shunt class between that net and the rail, so that a fixture
 /// measures the part's current across it. Done as the edits a user would make, one after another.
 fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
-    // Several edits one after another: if one fails, the sheet is put back as it was.
-    let before = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    // Several edits one after another: if one fails, the sheet is put back as it was. The sheet
+    // is the file the edits go to (with --sheet, not the root's).
+    let target = pcbcraft::schedit::open(file, a.get("sheet"))?.file.clone();
+    let before = std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     let done = shunt_steps(a, file);
-    if done.is_err() {
-        let _ = std::fs::write(file, &before);
+    match &done {
+        Ok(_) => println!("wrote {}", target.display()),
+        Err(_) => {
+            let _ = std::fs::write(&target, &before);
+        }
     }
     done
 }
 
 fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     use pcbcraft::schedit::{self, AddOptions};
-    let spec = a.pos.get(1).ok_or("shunt which part? pcbcraft schematic shunt FILE U3 [--pins 1,8] [--caps C1,C2|none] [--value 1R] [--net NAME]")?;
+    let spec = a.pos.get(1).ok_or("shunt which part? pcbcraft schematic shunt FILE U3 [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME] [--sheet S]")?;
     let (r, one_pin) = match spec.split_once('.') {
         Some((r, p)) => (r.to_string(), Some(p.to_string())),
         None => (spec.clone(), None),
@@ -4495,6 +4500,23 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
         if let Some(q) = c.pins.iter().find(|q| q.net == n) {
             moving.push(format!("{}.{}", c.reference, q.number));
         }
+    }
+    // Other parts' pins on the rail that go to the part's side (a test point there is the
+    // shunt's sense point); those not asked for stay on the rail and are told.
+    let with: Vec<String> = a.get("with").map(|l| l.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    for w in &with {
+        let y = sh.symbols.iter().find(|y| y.reference == *w).ok_or_else(|| format!("--with {w}: no such part on this sheet"))?;
+        let on: Vec<&pcbcraft::schematic::Pin> = y.pins.iter().filter(|q| q.net == n).collect();
+        if on.is_empty() {
+            return Err(format!("--with {w}: none of its pins is on {}", short(n)));
+        }
+        for q in on {
+            moving.push(format!("{w}.{}", q.number));
+        }
+    }
+    let points_left: Vec<&str> = sh.symbols.iter().filter(|y| (y.lib_id.rsplit(':').next().is_some_and(|l| l.starts_with("TestPoint")) || y.reference.starts_with("TP") && y.pins.len() == 1) && !with.contains(&y.reference) && y.pins.iter().any(|q| q.net == n)).map(|y| y.reference.as_str()).collect();
+    if !points_left.is_empty() {
+        println!("note       {} stay(s) on {} (the rail's side); --with {} puts it on the part's side", points_left.join(", "), short(n), points_left[0]);
     }
     let rail_name = d_name(&d, &r, &pins[0].0).unwrap_or_else(|| short(n));
     let paths0 = d.paths[0].clone();
@@ -4573,7 +4595,6 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
             println!("note       {rail_name} has no capacitor left anywhere: what drives it (a regulator's output) wants its own{like}");
         }
     }
-    println!("wrote {}", file.display());
     Ok(true)
 }
 

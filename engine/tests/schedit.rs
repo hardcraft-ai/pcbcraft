@@ -149,24 +149,40 @@ fn cuts_stop_where_the_wires_branched() {
     (symbol "Device:R" (symbol "R_1_1"
       (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
       (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
-  {} {} {}
+  {} {} {} {}
   (wire (pts (xy 103.81 100) (xy 110 100)) (uuid "w1"))
   (wire (pts (xy 110 100) (xy 120 100)) (uuid "w2"))
   (wire (pts (xy 110 100) (xy 110 120)) (uuid "w3"))
+  (wire (pts (xy 110 100) (xy 110 80)) (uuid "w4"))
   (junction (at 110 100) (diameter 0) (color 0 0 0 0) (uuid "j1")))"#,
         r("R1", 100.0, 100.0),
         r("R2", 123.81, 100.0),
-        r("R3", 113.81, 120.0)
+        r("R3", 113.81, 120.0),
+        r("R4", 113.81, 80.0)
     );
     let dir = std::env::temp_dir().join(format!("pcbcraft-cuts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.kicad_sch");
-    std::fs::write(&file, text).unwrap();
+    std::fs::write(&file, &text).unwrap();
     assert_eq!(net(&file, "R1", "2"), net(&file, "R3", "1"));
     edit(&file, |d| d.disconnect(&["R2.1".into(), "R3.1".into()])).unwrap();
     let s = schematic::load(&file, false).unwrap();
     let loose: Vec<String> = schematic::loose_pins(&s).into_iter().map(|(_, r, p)| format!("{r}.{p}")).collect();
     assert!(!loose.contains(&"R1.2".to_string()), "R1 lost its wire: {loose:?}");
     assert!(loose.contains(&"R2.1".to_string()) && loose.contains(&"R3.1".to_string()), "{loose:?}");
+    assert_eq!(net(&file, "R1", "2"), net(&file, "R4", "1"));
+    // All but R1 cut at once: each cut stops at the branch, and the wire left from R1 to it
+    // leads to nothing, so it goes too.
+    std::fs::write(&file, &text).unwrap();
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.disconnect(&["R2.1".into(), "R3.1".into(), "R4.1".into()])?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    let left = std::fs::read_to_string(&file).unwrap();
+    assert!(said.iter().any(|s| s.contains("leading to nothing")), "{said:?}");
+    assert!(!left.contains("(wire") && !left.contains("(junction"), "{left}");
     std::fs::remove_dir_all(&dir).ok();
 }
