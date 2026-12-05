@@ -5,6 +5,7 @@ import { BoardView, layerColor } from './view.js';
 import { LayerPanels } from './panels.js';
 import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
+import { Finder } from './find.js';
 
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__;
@@ -82,6 +83,7 @@ const tracer = new Tracer(view);
 view.tool = tracer;
 window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
+let finder = null;
 // For a host the page lives in (the VS Code tab): what it shows, to point an AI at.
 window.pcbcraft = { view, flat, board: () => board };
 let busy = false;
@@ -208,6 +210,7 @@ function show(data, keepCamera = false) {
   view.setRegion(null);
   view.setScene(data, keepCamera && sameBox);
   flat.setScene(data);
+  finder?.refresh();
   tracer.cancel();
   if (data.alike) alike(data.alike);
   legend(data);
@@ -1058,6 +1061,17 @@ async function edited(i) {
 
 view.onSelect = select;
 
+// Cmd-F: find a part or a net as one types.
+finder = new Finder(view, flat, {
+  box: $('find'),
+  input: $('find_q'),
+  count: $('find_n'),
+  board: () => board,
+  status,
+  flatShown: () => $('panels').style.display === 'grid',
+  pick: (i) => view.select(i),
+});
+
 // A net picked by a click on one of its tracks, in either view.
 let netPicked = null;
 function pickedNet(hit) {
@@ -1498,7 +1512,7 @@ $('t_classes').addEventListener('click', (e) => {
   $('legend').style.display = on && $('legend').children.length ? 'flex' : 'none';
 });
 $('t_flip').addEventListener('click', () => view.flip());
-$('t_fit').addEventListener('click', () => view.frame());
+$('t_fit').addEventListener('click', () => view.data && view.frameBox(view.data.bbox));
 $('t_mask').addEventListener('change', (e) => view.set('maskName', e.target.value));
 
 // One change back, or forth again. Only the board on the screen changes.
@@ -1557,6 +1571,12 @@ window.addEventListener('keydown', (e) => {
   if (!typing && (e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
     e.preventDefault();
     stepBack(!(e.shiftKey || e.key === 'y'));
+    return;
+  }
+  // Cmd-F finds a part or a net on the board.
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F') && board) {
+    e.preventDefault();
+    finder.open();
     return;
   }
   // Cmd-S is the Save button.

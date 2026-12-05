@@ -57,6 +57,9 @@ export class LayerPanels {
     this.panels = [];
     this.conflicts = [];
     this.selection = new Set();
+    // What a search found, drawn in its own colour until cleared.
+    this.found = new Set();
+    this.foundNets = new Set();
     this.editable = true;
     this.open = null; // open links counted by a run in progress
     this.onPick = () => {};
@@ -121,6 +124,12 @@ export class LayerPanels {
 
   setConflicts(points) {
     this.conflicts = points || [];
+    this.draw();
+  }
+
+  setFound(parts, nets) {
+    this.found = new Set(parts);
+    this.foundNets = new Set(nets);
     this.draw();
   }
 
@@ -508,15 +517,16 @@ export class LayerPanels {
     for (const i of order) {
       const part = data.parts[i];
       const picked = this.selection.has(i);
+      const found = !picked && this.found.has(i);
       this.tile(g, part, i, 0.3);
       this.outline(g, part);
-      g.fillStyle = picked ? 'rgba(53, 184, 255, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
+      g.fillStyle = picked ? 'rgba(53, 184, 255, 0.28)' : found ? 'rgba(255, 79, 216, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
       g.fill();
       this.pads(g, part, 0, part.back ? 'rgba(42, 165, 184, 0.55)' : 'rgba(217, 180, 90, 0.6)');
       this.outline(g, part);
       g.setLineDash(part.back ? [0.5, 0.35] : []);
-      g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
-      g.lineWidth = picked || part.locked ? 0.24 : 0.1;
+      g.strokeStyle = picked ? '#35b8ff' : found ? '#ff4fd8' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
+      g.lineWidth = picked || found ? 0.3 : part.locked ? 0.24 : 0.1;
       g.stroke();
       g.setLineDash([]);
       this.text(g, part, s, dpr, true);
@@ -602,10 +612,11 @@ export class LayerPanels {
       const part = data.parts[i];
       if ((l === 0 && !part.back) || (l === n - 1 && part.back)) {
         const picked = this.selection.has(i);
+        const found = !picked && this.found.has(i);
         this.tile(g, part, i, 0.2);
         this.outline(g, part);
-        g.strokeStyle = picked ? '#35b8ff' : part.locked ? '#e0b040' : '#2c3a55';
-        g.lineWidth = picked || part.locked ? 0.22 : 0.08;
+        g.strokeStyle = picked ? '#35b8ff' : found ? '#ff4fd8' : part.locked ? '#e0b040' : '#2c3a55';
+        g.lineWidth = picked || found ? 0.28 : part.locked ? 0.22 : 0.08;
         g.stroke();
         this.text(g, part, s, dpr, false);
         this.pin1(g, part);
@@ -676,15 +687,16 @@ export class LayerPanels {
       g.arc(v[0], v[1], v[3] / 2, 0, Math.PI * 2);
       g.fill();
     }
-    if (this.net) {
-      // The picked net, bright, with a glow about it.
+    const lit = this.net ? new Set([this.net.net]) : this.foundNets;
+    if (lit.size) {
+      // The picked net (or the nets a search found), bright, with a glow about it.
       g.save();
       g.strokeStyle = '#fff3c4';
       g.shadowColor = '#ffd76a';
       g.shadowBlur = 14;
       g.lineCap = 'round';
       for (const t of data.tracks) {
-        if (t[5] !== l || t[6] !== this.net.net) continue;
+        if (t[5] !== l || !lit.has(t[6])) continue;
         g.lineWidth = t[4] * 1.5;
         g.beginPath();
         g.moveTo(t[0], t[1]);

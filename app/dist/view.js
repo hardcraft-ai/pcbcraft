@@ -254,6 +254,9 @@ export class BoardView {
     this.selected = -1;
     // Every part picked, the last one being `selected`. Shift-click adds and removes.
     this.selection = new Set();
+    // What a search found: parts in their own colour, nets glowing as a picked one does.
+    this.found = new Set();
+    this.foundNets = new Set();
     this.onLock = () => {};
     // Reads a footprint's 3D model as VRML text; set by the app, absent in the browser demo.
     this.readModel = null;
@@ -629,6 +632,7 @@ export class BoardView {
       };
       const lockFrame = border(0xe0b040, 0.12, 0.09);
       const pickFrame = border(0x35b8ff, 0.34, 0.1);
+      const foundFrame = border(0xff4fd8, 0.5, 0.12);
       // A footprint as large as the board (an edge connector drawn with the outline) is the
       // board itself: it gets no box, and is no glass either.
       const bb = data.bbox || [0, 0, 0, 0];
@@ -679,7 +683,7 @@ export class BoardView {
         g.add(holder);
         label.userData.holder = holder;
       }
-      const item = { group: g, body, hit, frame, part, model: null, lockFrame, pickFrame, label };
+      const item = { group: g, body, hit, frame, part, model: null, lockFrame, pickFrame, foundFrame, label };
       this.orientLabel(item);
       this.parts.push(item);
       if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
@@ -937,7 +941,7 @@ export class BoardView {
       this.viaRim.instanceMatrix.needsUpdate = true;
       if (this.viaRim.instanceColor) this.viaRim.instanceColor.needsUpdate = true;
     }
-    if (this.net) this.glowNet();
+    if (this.net || this.foundNets.size) this.glowNet();
   }
 
   // Whether a net's class is to be seen now.
@@ -1202,19 +1206,73 @@ export class BoardView {
   markParts() {
     this.parts.forEach((it, i) => {
       const chosen = this.selection.has(i);
+      const found = this.found.has(i);
       it.lockFrame.visible = !!it.part.locked;
       it.pickFrame.visible = chosen;
+      it.foundFrame.visible = found && !chosen;
       if (!it.body) return;
       const m = it.body.material;
-      m.emissive.setHex(chosen ? 0x1d6fa8 : it.part.locked ? 0x4a3500 : 0x000000);
+      m.emissive.setHex(chosen ? 0x1d6fa8 : found ? 0x8a1f74 : it.part.locked ? 0x4a3500 : 0x000000);
       m.emissiveIntensity = chosen ? 0.9 : 0.6;
       if (it.model) {
         // A part drawn from its library model shows its box only as the selection glow.
-        it.body.visible = chosen && this.showParts;
+        it.body.visible = (chosen || found) && this.showParts;
         m.opacity = 0.4;
         m.depthWrite = false;
       }
     });
+  }
+
+  // What a search found: parts by their indices and nets by their numbers, shown until cleared.
+  setFound(parts, nets) {
+    this.found = new Set(parts);
+    this.foundNets = new Set(nets);
+    this.markParts();
+    this.glowNet();
+  }
+
+  // Where things stand on the board, as a box [x0, y0, x1, y1]: parts by index, nets by number.
+  boxOf(parts, nets) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    const add = (x, y) => {
+      b[0] = Math.min(b[0], x);
+      b[1] = Math.min(b[1], y);
+      b[2] = Math.max(b[2], x);
+      b[3] = Math.max(b[3], y);
+    };
+    const at = new THREE.Vector3();
+    for (const k of parts) {
+      const it = this.parts[k];
+      if (!it) continue;
+      const [bx0, by0, bx1, by1] = it.part.body;
+      for (const [x, y] of [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]]) {
+        at.set(x, 0, y).applyEuler(it.group.rotation).add(it.group.position);
+        add(at.x, at.z);
+      }
+    }
+    if (nets.size) {
+      for (const t of this.data.tracks) if (nets.has(t[6])) (add(t[0], t[1]), add(t[2], t[3]));
+      for (const v of this.data.vias) if (nets.has(v[4])) add(v[0], v[1]);
+      for (const it of this.parts)
+        for (const p of it.part.pads)
+          if (nets.has(p[8])) {
+            at.set(p[0], 0, p[1]).applyEuler(it.group.rotation).add(it.group.position);
+            add(at.x, at.z);
+          }
+    }
+    return b[0] <= b[2] ? b : null;
+  }
+
+  // Look at a box closely, with a margin around it; a small box is seen at a size one can read.
+  zoomTo(box) {
+    const [x0, y0, x1, y1] = box;
+    const m = Math.max(4, 0.25 * Math.max(x1 - x0, y1 - y0));
+    const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
+    const size = Math.max(x1 - x0 + 2 * m, y1 - y0 + 2 * m, 12);
+    const fromBelow = this.camera.position.y < this.center.y;
+    this.center = new THREE.Vector3(cx, T / 2, cy);
+    this.size = size;
+    this.frame(fromBelow);
   }
 
   // Pick one part, or with `add` put it into or take it out of what is picked already.
@@ -1556,16 +1614,25 @@ export class BoardView {
       this.root.remove(this.glow);
       this.glow = null;
     }
-    if (!this.net || !this.data) return;
-    const tracks = this.data.tracks.filter((t) => t[6] === this.net.net);
-    const vias = this.data.vias.filter((v) => v[4] === this.net.net);
-    if (!tracks.length && !vias.length) {
+    if (!this.data) return;
+    // The picked net, or else the nets a search found.
+    const nets = this.net ? new Set([this.net.net]) : this.foundNets;
+    if (!nets.size) return;
+    const tracks = this.data.tracks.filter((t) => nets.has(t[6]));
+    const vias = this.data.vias.filter((v) => nets.has(v[4]));
+    // Its pads too: a net not yet routed is seen by them.
+    const pads = [];
+    const n = this.data.layers.length;
+    this.parts.forEach((it) => {
+      for (const p of it.part.pads) if (nets.has(p[8]) && p[7] !== 2) pads.push([it, p]);
+    });
+    if (!tracks.length && !vias.length && !pads.length) {
       this.net = null;
       return;
     }
     const group = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ color: 0xfff1b8, transparent: true, opacity: 0.8, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false });
-    const bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, Math.max(1, tracks.length + vias.length));
+    const bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, Math.max(1, tracks.length + vias.length + pads.length));
     const M = new THREE.Matrix4();
     const Q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
@@ -1591,7 +1658,17 @@ export class BoardView {
       bars.setMatrixAt(tracks.length + i, M);
       sparks.push(v[0], top + 0.08, v[1]);
     });
-    bars.count = tracks.length + vias.length;
+    const at = new THREE.Vector3();
+    pads.forEach(([it, p], i) => {
+      const [px, py, hx, hy, , prot, mask] = p;
+      const l = mask & 1 || !it.part.back ? 0 : n - 1;
+      const y = this.layerY(it.part.back && mask & (1 << (n - 1)) ? n - 1 : l);
+      at.set(px, 0, py).applyEuler(it.group.rotation).add(it.group.position);
+      Q.setFromAxisAngle(up, it.group.rotation.y + rad(prot));
+      M.compose(new THREE.Vector3(at.x, y, at.z), Q, new THREE.Vector3(hx * 2 + 0.1, 0.1, hy * 2 + 0.1));
+      bars.setMatrixAt(tracks.length + vias.length + i, M);
+    });
+    bars.count = tracks.length + vias.length + pads.length;
     bars.renderOrder = 6;
     group.add(bars);
     const geo = new THREE.BufferGeometry();
