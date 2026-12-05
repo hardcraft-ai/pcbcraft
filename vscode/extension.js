@@ -763,13 +763,15 @@ class SchematicPanel {
 
   async receive(m) {
     const fail = (e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`);
-    if (m.type === 'ready') {
-      this.emit('paper', this.context.globalState.get('schPaper', false));
-      return this.refresh(false);
-    }
+    if (m.type === 'ready') return this.refresh(false);
     if (m.type === 'probe') return probe(this, { refs: m.refs || [], nets: m.nets || [] });
     if (m.type === 'board') return openBoardOf(this.context, this.root || this.file).catch(fail);
-    if (m.type === 'paper') return this.context.globalState.update('schPaper', !!m.on);
+    if (m.type === 'style') {
+      // The project's style: kept beside its schematic, for the AI's changes as for the drawing.
+      return run(['schematic', 'style', this.root || this.file, String(m.name)])
+        .then(() => this.refresh(true))
+        .catch(fail);
+    }
     if (m.type === 'kicad') return this.kicad().catch(fail);
     if (m.type === 'show') return this.showClaude(m).catch(fail);
   }
@@ -782,7 +784,8 @@ class SchematicPanel {
       const data = JSON.parse(await run(['schematic', this.file, '--json', '--svg', this.cache]));
       this.root = data.root;
       const dir = path.dirname(data.root);
-      this.files = [...new Set(data.sheets.map((s) => path.join(dir, s.file)))];
+      // Its sheets, and its style: a change to either draws it again.
+      this.files = [...new Set(data.sheets.map((s) => path.join(dir, s.file))), path.join(dir, 'schematic-style.json')];
       const v = Date.now();
       const svgs = Object.fromEntries(data.sheets.filter((s) => s.svg).map((s) => [s.svg, `${this.panel.webview.asWebviewUri(vscode.Uri.file(path.join(this.cache, s.svg)))}?v=${v}`]));
       this.emit('schematic', { data, svgs, keep });

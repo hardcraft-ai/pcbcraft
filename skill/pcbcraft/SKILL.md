@@ -422,9 +422,9 @@ In VS Code the **Schematic** button on the board tab (or **PCBCraft: Show the sc
 `.kicad_sch`) opens the schematic as KiCad draws it, beside the board. It is a viewer, not an editor: click a part,
 pin or wire and the board beside shows it, and what is picked on the board is shown on the schematic; double-click a
 sheet box to go in, Backspace to go up, Cmd-F to find. `pcbcraft highlight` shows its marks on the schematic as well.
-To change the schematic, edit the `.kicad_sch` file (symbols, values, fields, labels); the tab draws it again when the
-file is written. Check with `pcbcraft schematic FILE` that no new loose pins appeared, and do not edit while KiCad
-has the project open.
+To change the schematic, use `pcbcraft schematic add | connect | set | remove …` (the schematic skill tells how: a
+new schematic from nothing, parts from KiCad's libraries, pins joined in the project's drawing style); the tab draws it
+again when the file is written. Do not change it while KiCad has the project open.
 
 ## Parts
 

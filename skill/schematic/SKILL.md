@@ -1,0 +1,156 @@
+---
+name: schematic
+description: Draw and change a KiCad schematic by talking, with the pcbcraft command - start a new one, find symbols in KiCad's libraries (a part by its name, family or package), put them on the sheet, join pins with labels, wires and power symbols the way the project's drawing style says, set values, footprints and part numbers, move, turn and remove parts - and pick, change or learn the drawing style (where parts go, how pins are joined, the colours), from a style that comes with PCBCraft or from examples. Use when the user asks to start a board from nothing ("let's make a board, start with a DB15 and an STM32F072 in 64 pins"), add or change parts in a schematic, connect pins, asks how the schematic is drawn or wants it drawn like an old radio, a lab instrument or a phone, or wants a style of their own.
+---
+
+# Drawing a schematic with pcbcraft
+
+The schematic is KiCad's own file, changed one command at a time: each command reads the file, changes it and
+writes it back, and the Schematic tab in VS Code draws it again. It stays a schematic the person opens and edits in
+KiCad as ever. Do not change it while KiCad has the project open (pcbcraft refuses).
+
+## From nothing to a board
+
+The person says what they want in a sentence or two; you do the steps and show the result.
+
+> "Let's make a board: start with a DB15 connector and an STM32F072 in its 64-pin package."
+
+```sh
+pcbcraft schematic new ~/PCBCraft/name/name.kicad_sch --title "Name"      # in the workspace, see the pcbcraft skill
+pcbcraft schematic symbols stm32f072 64          # pick the one whose package fits: LQFP-64 is ...RBTx / ...R8Tx
+pcbcraft schematic symbols db15                  # a DB15 is DA15 in KiCad (DE15 is the 3-row VGA one): ask which
+pcbcraft schematic add name.kicad_sch MCU_ST_STM32F0:STM32F072RBTx
+pcbcraft schematic add name.kicad_sch Connector:DA15_Socket --footprint Connector_Dsub:DSUB-15_Socket_Horizontal_P2.77x2.84mm_EdgePinOffset9.40mm
+pcbcraft schematic connect name.kicad_sch U1.VDD U1.VDDA U1.VBAT U1.VDDIO2 --net +3V3
+pcbcraft schematic connect name.kicad_sch U1.VSS U1.VSSA --net GND
+```
+
+> "Make a 10 cm × 12 cm four-layer board for it."
+
+```sh
+pcbcraft erc name.kicad_sch                      # the person sees the errors first (open pins are expected while drawing)
+pcbcraft new name.kicad_sch --layers 4           # the board from the schematic
+pcbcraft place name.kicad_pcb --size 100x120
+```
+
+Then on as the pcbcraft skill says (planes, routing, checks). When the schematic changes after that,
+`pcbcraft update BOARD` brings the board along.
+
+Say what you did in a line or two, and what is still open: the `check` line after every change lists the pins with
+nothing at them yet. A pin meant to stay open takes `noconnect`.
+
+## Finding a part
+
+`pcbcraft schematic symbols WORDS…` searches every library KiCad has (and the project's own): each word must be in the
+symbol's name, description, key words or footprint. Words may be the part (`stm32f072`), the package (`lqfp64`,
+`0402`), what it is (`ldo 3.3`, `usb c receptacle`). The list shows pins, the description and the footprint.
+
+- Choose the plainest symbol that fits; when the choice matters (pins or socket, which package, which variant),
+  ask, naming the two or three choices in a line each.
+- A symbol without a footprint (`footprints DSUB*` in the list): give one with `--footprint LIB:NAME` when adding.
+  Generic parts (`Device:R`, `Device:C`, `Device:LED`) need the size: `Resistor_SMD:R_0402_1005Metric`, and so on.
+- Prefer parts JLCPCB stocks: `--field LCSC=C25744` when you know the number (the pcbcraft skill's `parts`
+  command fills them on the board).
+
+## Putting parts on
+
+`pcbcraft schematic add FILE LIB:NAME` numbers it on (R1, R2 …), puts it in free room on the sheet and prints where.
+
+- `--near REF.PIN` puts it by that pin, on the side the pin points to: a decoupling capacitor `--near U1.VDD`, a
+  pull-up `--near U1.NRST`.
+- `--at X,Y` (mm from the sheet's top left, y down) when you have laid the area out yourself; `--rot 90` turns it
+  (a resistor lying down), `--mirror x|y`.
+- A part of several units (a dual op-amp) goes on whole; `--unit N` puts one unit on.
+- `--value`, `--footprint`, `--field NAME=VALUE` (MPN, LCSC, …), `--dnp` for a part not fitted.
+
+`pcbcraft schematic pins FILE REF` lists a part's pins: number, name, kind, which way it points, net. Read it before
+joining: pin names are what you join by.
+
+## Joining pins
+
+`pcbcraft schematic connect FILE REF.PIN… --net NAME` joins the pins on one net. A pin is named by number or name
+(`U1.12`, `U1.PA9`); a name on several pins is every one of them (`U1.VSS`).
+
+How it is drawn is the project's style (below): a short stub and a net label at each pin, or wires with square
+corners between pins near each other, and power symbols for supplies and grounds (`+3V3`, `GND`, `+5V`, …: those in
+KiCad's power library). Pins side by side get one rail and one symbol. `--as labels|wires|mixed` draws one join
+another way.
+
+- Name nets for what they carry: `USART1_TX`, `LED_RED`, `I2C1_SDA`, not `NET1`. Wires need no name.
+- Joining a pin that is on another named net is refused: two nets would become one. `disconnect` it first.
+- A wire that would cross a part or touch something else is not drawn; such pins are joined by a label instead,
+  and the command says so.
+- `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
+  next branch). `noconnect` flags pins that stay open.
+
+## Changing and taking away
+
+- `pcbcraft schematic set FILE REF --value 4k7 --footprint … --field LCSC=C25900 --ref R10 --dnp yes`;
+  `--field NAME=` takes a field away.
+- `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels and power symbols at its pins go
+  with it; longer wires are stretched with a corner. A move that would put a pin on a wire is refused.
+- `pcbcraft schematic remove FILE REF…` takes parts away with what hangs off their pins, nothing further.
+- `pcbcraft schematic text FILE "Power" --at 20,20 --size 2.5` for a heading over an area;
+  `pcbcraft schematic page FILE --paper A3 --title … --rev …` for the paper and the title block.
+- Hierarchical sheets are read but not made yet: put a large design on a larger paper.
+
+After a series of changes run `pcbcraft erc FILE` and tell the person what is left.
+
+## Laying the sheet out
+
+The commands place parts where there is room; the layout is your judgement, following the style's rules
+(`pcbcraft schematic style FILE` prints them). In general:
+
+- Group by function, each group in its own area with a heading (`text`): power, the processor, each connector and
+  what serves it.
+- Signals run left to right; supplies up, grounds down.
+- Before adding a group, choose its area (look at `pcbcraft schematic FILE --json`: where each part stands and its
+  box) and add with `--at`, so the sheet reads as a whole and not in order of adding.
+- After a group, ask the person to look at the Schematic tab, or show it with `pcbcraft highlight`.
+
+## The drawing style
+
+A style is how the project's schematic is drawn, as data in `schematic-style.json` beside the schematic: how pins are
+joined (`connect`: labels, wires, mixed; `stub`; `power`: symbols or labels; `labels`: local or global; `wire_max`),
+room around parts (`spacing`), which way signals run (`flow`), rules in words (`rules`) and the colours the
+Schematic tab shows it in (`colours`: page, line, body, text, number, wire, bus, cross, label, hier, sheet, dnp).
+
+```sh
+pcbcraft schematic style FILE                      # the project's style, its rules, and the styles there are
+pcbcraft schematic style FILE tube-radio           # pick one
+pcbcraft schematic style FILE --set spacing=12.7 --set colours.page=FFFFFF   # change it for this project
+pcbcraft schematic style FILE --save-as mine      # keep it as one's own, for every project
+```
+
+Styles that come with PCBCraft:
+
+| style | looks like |
+| --- | --- |
+| labels | stubs and net labels, power symbols; KiCad's colours (the default) |
+| wires | wires between near parts, labels for far ones; KiCad's colours |
+| tube-radio | the service sheets of old valve radios: one signal line stage after stage, rails top and bottom, all wired; dark ink on aged paper |
+| instrument | the service manuals of lab instruments: assemblies in boxes (A1, A2 …), test points with their readings, wires inside, labels between; black on white |
+| phone | the dense sheets of phone boards: labels everywhere, rails named PP3V3_MAIN, one function a sheet; grey on white |
+| dark | labels, on a dark page |
+
+The person picks one in the Schematic tab too (the list at the top). One's own styles are files in
+`~/.config/pcbcraft/styles/NAME.json`: `{"style": "wires", "rules": [...], "colours": {...}}`, starting from another.
+
+### Learning a style from examples
+
+The person may want the look of something they like: "draw it like an old Philips radio", "like the HP 3478A manual".
+
+1. **From a KiCad schematic they have**: `pcbcraft schematic style FILE --learn THEIRS.kicad_sch --save-as NAME`
+   measures it (wires against labels, stub length, room between parts, supplies by symbols or labels) and keeps the
+   result as their own style.
+2. **From pictures** (a scanned service sheet, a PDF page they give, or public pages you find): look at two or three
+   and write down what makes the look, in the style's terms: how signals run across the sheet, how supplies and ground
+   are drawn, wires or labels, how nets are named, how parts are grouped and labelled, how dense it is, the ink and
+   paper colours. Start from the nearest style that comes with PCBCraft and save the rest as their own:
+   `--set` for the values, and the rules and colours into `~/.config/pcbcraft/styles/NAME.json`. Read the rules back
+   to the person in a few lines and ask whether that is the feel they meant.
+3. Keep only what was learned (the rules in your own words, the measures, the colours). The example pictures and
+   documents are someone else's work: do not copy them into the project or a repository.
+
+Then draw with it, and when the person corrects something ("labels, not wires, between the boards"), change the
+style so the next sheet follows it too.

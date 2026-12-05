@@ -72,6 +72,15 @@ impl Json {
         }
     }
 
+    /// The keys and values of an object, in order; nothing for anything else.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &Json)> {
+        let v: &[(String, Json)] = match self {
+            Json::Obj(v) => v,
+            _ => &[],
+        };
+        v.iter().map(|(k, j)| (k.as_str(), j))
+    }
+
     pub fn as_arr(&self) -> &[Json] {
         match self {
             Json::Arr(v) => v,

@@ -1,0 +1,2241 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Changing a schematic from the command line, as a person or their AI asks: symbols found in
+//! KiCad's libraries and put on a sheet, their pins joined the way the project's style says
+//! (a stub and a net label, a drawn wire, a power symbol), values and fields set, parts moved,
+//! turned and taken away. Not an editor to draw with: each change is one command, and the file
+//! stays KiCad's own, opened there as ever.
+
+use crate::json::Json;
+use crate::rng::Rng;
+use crate::schematic::{self, at3, item_points, num, prop, units, Place};
+use crate::schstyle::{self, Style};
+use crate::sexpr::Sx;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+// ---------------------------------------------------------------- libraries
+
+fn home() -> PathBuf {
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default().into()
+}
+
+/// The symbol libraries that come with KiCad.
+fn stock_dir() -> Option<PathBuf> {
+    let mut tries: Vec<PathBuf> = Vec::new();
+    for v in ["KICAD10_SYMBOL_DIR", "KICAD9_SYMBOL_DIR", "KICAD8_SYMBOL_DIR"] {
+        if let Ok(d) = std::env::var(v) {
+            tries.push(d.into());
+        }
+    }
+    tries.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols".into());
+    tries.push("/usr/share/kicad/symbols".into());
+    tries.push("/usr/local/share/kicad/symbols".into());
+    for v in ["10.0", "9.0", "8.0"] {
+        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\symbols").into());
+    }
+    tries.into_iter().find(|d| d.is_dir())
+}
+
+/// Library nickname → file (or folder of one file a symbol), from the project's and the user's
+/// symbol library tables, and every library KiCad comes with by its file's name.
+pub fn libraries(project: &Path) -> Vec<(String, PathBuf)> {
+    let stock = stock_dir();
+    let mut tables = vec![project.join("sym-lib-table")];
+    for base in [home().join("Library/Preferences/kicad"), home().join(".config/kicad"), home().join("AppData/Roaming/kicad")] {
+        let mut versions: Vec<PathBuf> = std::fs::read_dir(&base)
+            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().chars().all(|c| c.is_ascii_digit() || c == '.'))).collect())
+            .unwrap_or_default();
+        versions.sort_by(|a, b| {
+            let v = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().split('.').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            v(a).cmp(&v(b))
+        });
+        if let Some(v) = versions.last() {
+            tables.push(v.join("sym-lib-table"));
+        }
+    }
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for t in tables {
+        let Ok(txt) = std::fs::read_to_string(&t) else { continue };
+        let Ok(sx) = Sx::parse(&txt) else { continue };
+        for lib in sx.children("lib") {
+            let (Some(name), Some(uri)) = (lib.child("name").and_then(|n| n.text(1)), lib.child("uri").and_then(|n| n.text(1))) else { continue };
+            let mut path = String::new();
+            let mut rest = uri;
+            while let Some(i) = rest.find("${") {
+                path.push_str(&rest[..i]);
+                let Some(j) = rest[i..].find('}') else { break };
+                let var = &rest[i + 2..i + j];
+                let val = if var == "KIPRJMOD" {
+                    project.to_string_lossy().to_string()
+                } else if var.starts_with("KICAD") && var.ends_with("_SYMBOL_DIR") {
+                    std::env::var(var).ok().or_else(|| stock.as_ref().map(|s| s.to_string_lossy().to_string())).unwrap_or_default()
+                } else {
+                    std::env::var(var).unwrap_or_default()
+                };
+                path.push_str(&val);
+                rest = &rest[i + j + 1..];
+            }
+            path.push_str(rest);
+            if seen.insert(name.to_string()) {
+                out.push((name.to_string(), PathBuf::from(path)));
+            }
+        }
+    }
+    if let Some(s) = stock {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&s).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+        files.sort();
+        for f in files {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+            if ext == "kicad_sym" || ext == "kicad_symdir" {
+                let name = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                if seen.insert(name.clone()) {
+                    out.push((name, f));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The top-level symbols of a library file's text: (name, start, end) by byte.
+fn top_symbols(text: &str) -> Vec<(String, usize, usize)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut i = 0;
+    let mut start = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if c == b'\\' {
+                i += 1;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if c == b'"' {
+            in_str = true;
+        } else if c == b'(' {
+            depth += 1;
+            if depth == 2 {
+                start = i;
+            }
+        } else if c == b')' {
+            if depth == 2 {
+                let s = &text[start..=i];
+                if let Some(rest) = s.strip_prefix("(symbol") {
+                    let rest = rest.trim_start();
+                    if let Some(r) = rest.strip_prefix('"') {
+                        if let Some(e) = r.find('"') {
+                            out.push((r[..e].to_string(), start, i + 1));
+                        }
+                    }
+                }
+            }
+            depth -= 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A property's value in a symbol's text, without reading it all.
+fn quick_prop(s: &str, name: &str) -> String {
+    let key = format!("(property \"{name}\" \"");
+    let Some(i) = s.find(&key) else { return String::new() };
+    let r = &s[i + key.len()..];
+    let mut out = String::new();
+    let mut it = r.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = it.next() {
+                    out.push(n);
+                }
+            }
+            '"' => break,
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// One symbol of a library, as a search finds it.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub id: String,
+    pub description: String,
+    pub keywords: String,
+    pub footprint: String,
+    pub filters: String,
+    pub reference: String,
+    pub pins: usize,
+    pub power: bool,
+}
+
+fn library_texts(path: &Path) -> Vec<String> {
+    if path.is_dir() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(path).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kicad_sym")).collect()).unwrap_or_default();
+        files.sort();
+        files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect()
+    } else {
+        std::fs::read_to_string(path).map(|t| vec![t]).unwrap_or_default()
+    }
+}
+
+/// Every symbol of a library, with what tells it apart.
+fn index_library(nick: &str, path: &Path) -> Vec<Found> {
+    let mut out = Vec::new();
+    for text in library_texts(path) {
+        let tops = top_symbols(&text);
+        let mut by_name: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (n, a, b) in &tops {
+            by_name.insert(n.as_str(), (*a, *b));
+        }
+        for (name, a, b) in &tops {
+            let s = &text[*a..*b];
+            // A symbol made from another takes its drawing and pins from it.
+            let mut body = s;
+            let mut hops = 0;
+            while let Some(i) = body.find("(extends \"") {
+                let r = &body[i + 10..];
+                let Some(e) = r.find('"') else { break };
+                let Some((pa, pb)) = by_name.get(&r[..e]) else { break };
+                body = &text[*pa..*pb];
+                hops += 1;
+                if hops > 4 {
+                    break;
+                }
+            }
+            let pick = |k: &str| {
+                let v = quick_prop(s, k);
+                if v.is_empty() {
+                    quick_prop(body, k)
+                } else {
+                    v
+                }
+            };
+            out.push(Found {
+                id: format!("{nick}:{name}"),
+                description: pick("Description"),
+                keywords: pick("ki_keywords"),
+                footprint: pick("Footprint"),
+                filters: pick("ki_fp_filters"),
+                reference: pick("Reference"),
+                pins: body.matches("(pin ").count(),
+                power: body.contains("(power"),
+            });
+        }
+    }
+    out
+}
+
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// Text with each word's punctuation taken out, the words kept apart: LQFP-64 is lqfp64, but
+/// "dB @ 1.57" is not db157.
+fn squash_words(s: &str) -> String {
+    s.split_whitespace().map(squash).collect::<Vec<_>>().join(" ")
+}
+
+/// What else a word is called: a D-sub by its common name is in KiCad by its proper shell letter.
+fn alternatives(w: &str) -> Vec<String> {
+    let mut v = vec![w.to_string()];
+    let sq = squash(w);
+    if let Some(n) = sq.strip_prefix("db").and_then(|n| n.parse::<u32>().ok()) {
+        let shell = match n {
+            9 => "de",
+            15 => "da",
+            25 => "db",
+            37 => "dc",
+            50 => "dd",
+            _ => "",
+        };
+        if !shell.is_empty() {
+            v.push(format!("{shell}{n}"));
+        }
+        if n == 15 {
+            v.push("de15".into());
+        }
+    }
+    v
+}
+
+/// Symbols whose name, description, key words or footprint have every word asked, best first.
+pub fn search(project: &Path, words: &[String], limit: usize) -> Vec<Found> {
+    let words: Vec<Vec<String>> = words.iter().map(|w| w.to_lowercase()).filter(|w| !w.is_empty()).map(|w| alternatives(&w)).collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let has = |hay: &str, hay_sq: &str, w: &str| hay.contains(w) || {
+        let q = squash(w);
+        !q.is_empty() && hay_sq.contains(q.as_str())
+    };
+    let mut hits: Vec<(i64, Found)> = Vec::new();
+    for (nick, path) in libraries(project) {
+        // A library whose text lacks a word cannot have a symbol with it.
+        let texts = library_texts(&path);
+        let low: String = texts.iter().map(|t| t.to_lowercase()).collect::<Vec<_>>().join("\n");
+        let flat = squash_words(&low);
+        if !words.iter().all(|alts| alts.iter().any(|w| has(&low, &flat, w) || nick.to_lowercase().contains(w.as_str()))) {
+            continue;
+        }
+        for f in index_library(&nick, &path) {
+            let hay = format!("{} {} {} {} {}", f.id, f.description, f.keywords, f.footprint, f.filters).to_lowercase();
+            let hay_sq = squash_words(&hay);
+            let name = f.id.split_once(':').map(|x| x.1).unwrap_or(&f.id).to_lowercase();
+            let name_sq = squash(&name);
+            let mut score = 0i64;
+            let mut all = true;
+            for alts in &words {
+                let mut best = 0;
+                for w in alts {
+                    let q = squash(w);
+                    let s = if name == *w || name_sq == q {
+                        100
+                    } else if name.contains(w.as_str()) || !q.is_empty() && name_sq.contains(q.as_str()) {
+                        30
+                    } else if has(&hay, &hay_sq, w) {
+                        5
+                    } else {
+                        0
+                    };
+                    best = best.max(s);
+                }
+                if best == 0 {
+                    all = false;
+                    break;
+                }
+                score += best;
+            }
+            if all {
+                // Shorter names are the plainer part; a symbol with its footprint set is ready to use.
+                score -= name.len() as i64 / 4;
+                if !f.footprint.is_empty() {
+                    score += 3;
+                }
+                hits.push((score, f));
+            }
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    hits.into_iter().take(limit).map(|(_, f)| f).collect()
+}
+
+/// A library symbol made whole for a schematic's own list: named "Lib:Name", with what it
+/// takes from the symbol it extends put in.
+pub fn library_symbol(project: &Path, id: &str) -> Result<Sx, String> {
+    let (nick, name) = id.split_once(':').ok_or_else(|| format!("{id}: a symbol is named Library:Name, as pcbcraft schematic symbols shows"))?;
+    let libs = libraries(project);
+    let path = libs.iter().find(|(n, _)| n == nick).map(|(_, p)| p.clone()).ok_or_else(|| format!("{nick}: no symbol library by that name"))?;
+    for text in library_texts(&path) {
+        let tops = top_symbols(&text);
+        let get = |n: &str| -> Option<Result<Sx, String>> { tops.iter().find(|t| t.0 == n).map(|(_, a, b)| Sx::parse(&text[*a..*b])) };
+        let Some(own) = get(name) else { continue };
+        let mut sym = own?;
+        let mut hops = 0;
+        while let Some(parent) = sym.child("extends").and_then(|e| e.text(1)).map(|s| s.to_string()) {
+            let base = get(&parent).ok_or_else(|| format!("{id}: extends {parent}, which is not in {nick}"))??;
+            sym = merge(&base, &sym, &parent, name);
+            hops += 1;
+            if hops > 4 {
+                break;
+            }
+        }
+        if let Some(v) = sym.items_mut() {
+            v[1] = Sx::str(id);
+        }
+        return Ok(sym);
+    }
+    Err(format!("{id}: no such symbol in {nick}"))
+}
+
+/// The base symbol's drawing and pins under the derived one's name and properties.
+fn merge(base: &Sx, derived: &Sx, base_name: &str, name: &str) -> Sx {
+    let mut out: Vec<Sx> = vec![Sx::atom("symbol"), Sx::str(name)];
+    let own: Vec<&Sx> = derived.children("property").collect();
+    for it in base.items().iter().skip(2) {
+        match it.head() {
+            "property" => {
+                let k = it.text(1).unwrap_or("");
+                match own.iter().find(|p| p.text(1) == Some(k)) {
+                    Some(p) => out.push((*p).clone()),
+                    None => out.push(it.clone()),
+                }
+            }
+            "symbol" => {
+                let mut u = it.clone();
+                if let (Some(v), Some(n)) = (u.items_mut(), it.text(1)) {
+                    let suffix = n.strip_prefix(base_name).unwrap_or(n);
+                    v[1] = Sx::str(format!("{name}{suffix}"));
+                }
+                out.push(u);
+            }
+            _ => out.push(it.clone()),
+        }
+    }
+    for p in own {
+        let k = p.text(1).unwrap_or("");
+        if !base.children("property").any(|q| q.text(1) == Some(k)) {
+            out.push(p.clone());
+        }
+    }
+    Sx::List(out)
+}
+
+// ---------------------------------------------------------------- a sheet open for changing
+
+/// A pin as it stands on the page: where it is and which way is out of its symbol.
+#[derive(Clone, Debug)]
+pub struct PinAt {
+    pub number: String,
+    pub name: String,
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    /// Out of the symbol, a unit step along x or y.
+    pub out: (f64, f64),
+}
+
+/// A symbol placed on the sheet.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Its index among the sheet's items.
+    pub item: usize,
+    pub reference: String,
+    pub value: String,
+    pub lib_id: String,
+    pub unit: u32,
+    pub units: u32,
+    pub power: bool,
+    pub place: Place,
+    pub bbox: [f64; 4],
+    pub pins: Vec<PinAt>,
+}
+
+impl std::fmt::Debug for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}, {}, {}°)", self.x, self.y, self.rot)
+    }
+}
+
+pub struct Doc {
+    /// The sheet's file, the one written.
+    pub file: PathBuf,
+    pub root: Sx,
+    /// Its instance paths: one for each use of the sheet.
+    pub paths: Vec<String>,
+    pub project: String,
+    pub project_dir: PathBuf,
+    pub style: Style,
+    pub sch: schematic::Schematic,
+    rng: Rng,
+    /// What changed, for the summary and for showing.
+    pub said: Vec<String>,
+    pub refs: Vec<String>,
+    pub nets: Vec<String>,
+}
+
+const GRID: f64 = 1.27;
+
+/// A point on the page, mm.
+type P = (f64, f64);
+/// A wire from one point to another.
+type Seg = (P, P);
+/// A point to place near, and the way out of the pin there.
+type Near = (P, Option<P>);
+
+fn snap(v: f64) -> f64 {
+    (v / GRID).round() * GRID
+}
+
+fn k(x: f64, y: f64) -> (i64, i64) {
+    ((x * 100.0).round() as i64, (y * 100.0).round() as i64)
+}
+
+fn at(x: f64, y: f64, a: f64) -> Sx {
+    Sx::list("at", vec![Sx::num(x), Sx::num(y), Sx::num(a)])
+}
+
+fn effects(justify: &[&str], hide: bool) -> Sx {
+    let mut v = vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(1.27), Sx::num(1.27)])])];
+    if !justify.is_empty() {
+        v.push(Sx::list("justify", justify.iter().map(|j| Sx::atom(*j)).collect()));
+    }
+    if hide {
+        v.push(Sx::list("hide", vec![Sx::atom("yes")]));
+    }
+    Sx::list("effects", v)
+}
+
+fn yes_no(b: bool) -> Sx {
+    Sx::atom(if b { "yes" } else { "no" })
+}
+
+/// A word for a direction on the page.
+fn way(d: (f64, f64)) -> &'static str {
+    if d.0 > 0.5 {
+        "right"
+    } else if d.0 < -0.5 {
+        "left"
+    } else if d.1 < -0.5 {
+        "up"
+    } else {
+        "down"
+    }
+}
+
+/// Open one sheet of the schematic `file` belongs to for changing: `sheet` names it by its
+/// place in the hierarchy (Power, Power/Charger) or its file; without, `file` itself.
+pub fn open(file: &Path, sheet: Option<&str>) -> Result<Doc, String> {
+    let sch = schematic::load(file, false)?;
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let target = match sheet {
+        Some(s) => {
+            let hit = sch
+                .sheets
+                .iter()
+                .find(|sh| sh.names.join("/") == s || sh.names.last().is_some_and(|n| n == s) || sh.file.file_name().is_some_and(|f| f.to_string_lossy() == s))
+                .ok_or_else(|| format!("{s}: no such sheet; {}", sch.sheets.iter().map(|sh| if sh.names.is_empty() { "(top)".to_string() } else { sh.names.join("/") }).collect::<Vec<_>>().join(", ")))?;
+            hit.file.clone()
+        }
+        None => file.to_path_buf(),
+    };
+    let paths: Vec<String> = sch.sheets.iter().filter(|sh| canon(&sh.file) == canon(&target)).map(|sh| sh.path.clone()).collect();
+    if paths.is_empty() {
+        return Err(format!("{}: not a sheet of {}", target.display(), sch.root.display()));
+    }
+    let text = std::fs::read_to_string(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let root = Sx::parse(&text).map_err(|e| format!("{}: {e}", target.display()))?;
+    let project = sch.root.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let project_dir = sch.root.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let style = schstyle::of(&sch.root)?;
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ (std::process::id() as u64) << 32;
+    Ok(Doc { file: target, root, paths, project, project_dir, style, sch, rng: Rng::new(seed), said: vec![], refs: vec![], nets: vec![] })
+}
+
+impl Doc {
+    pub fn save(&self) -> Result<(), String> {
+        crate::changes::not_open(&self.file)?;
+        std::fs::write(&self.file, self.root.write()).map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+
+    fn uuid(&mut self) -> Sx {
+        Sx::list("uuid", vec![Sx::str(self.rng.uuid())])
+    }
+
+    fn items(&self) -> &[Sx] {
+        self.root.items()
+    }
+
+    fn push(&mut self, it: Sx) {
+        // Before the closing lists KiCad keeps at the end.
+        let v = self.root.items_mut().unwrap();
+        let at = v.iter().position(|x| matches!(x.head(), "sheet_instances" | "symbol_instances" | "embedded_fonts")).unwrap_or(v.len());
+        v.insert(at, it);
+    }
+
+    fn lib(&self, name: &str) -> Option<&Sx> {
+        self.root.child("lib_symbols")?.children("symbol").find(|s| s.text(1) == Some(name))
+    }
+
+    /// The reference and unit of a symbol on this sheet, for its first use.
+    fn instance(&self, s: &Sx) -> (String, u32) {
+        let inst = s.child("instances").into_iter().flat_map(|i| i.children("project")).flat_map(|p| p.children("path")).find(|p| p.text(1) == Some(self.paths[0].as_str()));
+        let reference = inst.and_then(|p| p.child("reference")).and_then(|r| r.text(1)).or_else(|| prop(s, "Reference")).unwrap_or("?").to_string();
+        let unit = s.child("unit").and_then(|u| u.f64(1)).unwrap_or(1.0) as u32;
+        (reference, unit)
+    }
+
+    /// Every symbol on the sheet, with its pins on the page.
+    pub fn placed(&self) -> Vec<Placed> {
+        let mut out = Vec::new();
+        for (i, s) in self.items().iter().enumerate() {
+            if s.head() != "symbol" {
+                continue;
+            }
+            let lib_id = s.child("lib_id").and_then(|l| l.text(1)).unwrap_or("").to_string();
+            let lib_name = s.child("lib_name").and_then(|l| l.text(1)).unwrap_or(&lib_id).to_string();
+            let Some(lib) = self.lib(&lib_name).or_else(|| self.lib(&lib_id)) else { continue };
+            let (x, y, rot) = at3(s);
+            let mirror = s.child("mirror").and_then(|m| m.text(1)).unwrap_or("");
+            let place = Place { x, y, rot, mirror_x: mirror == "x", mirror_y: mirror == "y" };
+            let (reference, unit) = self.instance(s);
+            let style = s.child("convert").or_else(|| s.child("body_style")).and_then(|c| c.f64(1)).unwrap_or(1.0) as u32;
+            let (bbox, pins) = shape(lib, unit, style, &place);
+            out.push(Placed {
+                item: i,
+                reference,
+                value: prop(s, "Value").unwrap_or("").to_string(),
+                lib_id,
+                unit,
+                units: unit_count(lib),
+                power: lib.child("power").is_some(),
+                place,
+                bbox,
+                pins,
+            });
+        }
+        out
+    }
+
+    /// References in use anywhere in the schematic.
+    fn used_refs(&self) -> HashSet<String> {
+        let mut used: HashSet<String> = self.sch.sheets.iter().flat_map(|sh| sh.symbols.iter().map(|y| y.reference.clone())).collect();
+        used.extend(self.placed().into_iter().map(|p| p.reference));
+        used
+    }
+
+    /// The next free reference with a prefix: R1, R2 … (#PWR01 for power symbols).
+    fn next_ref(&self, prefix: &str, taken: &HashSet<String>) -> String {
+        let prefix = prefix.trim_end_matches('?');
+        let mut n = 1;
+        loop {
+            let r = if prefix.starts_with('#') { format!("{prefix}{n:02}") } else { format!("{prefix}{n}") };
+            if !taken.contains(&r) {
+                return r;
+            }
+            n += 1;
+        }
+    }
+
+    // ------------------------------------------------------------ what is where
+
+    /// Every point something connects at, with what: pins, wire ends, labels, flags, junctions.
+    fn points(&self) -> HashMap<(i64, i64), Vec<String>> {
+        let mut m: HashMap<(i64, i64), Vec<String>> = HashMap::new();
+        for p in self.placed() {
+            for q in &p.pins {
+                m.entry(k(q.x, q.y)).or_default().push(format!("pin {}.{}", p.reference, q.number));
+            }
+        }
+        for it in self.items() {
+            match it.head() {
+                "wire" | "bus" => {
+                    for (x, y) in wire_pts(it) {
+                        m.entry(k(x, y)).or_default().push("wire".into());
+                    }
+                }
+                "label" | "global_label" | "hierarchical_label" => {
+                    let (x, y, _) = at3(it);
+                    m.entry(k(x, y)).or_default().push(format!("label {}", it.text(1).unwrap_or("")));
+                }
+                "no_connect" => {
+                    let (x, y, _) = at3(it);
+                    m.entry(k(x, y)).or_default().push("no-connect".into());
+                }
+                "junction" => {
+                    let (x, y, _) = at3(it);
+                    m.entry(k(x, y)).or_default().push("junction".into());
+                }
+                "sheet" => {
+                    for p in it.children("pin") {
+                        let (x, y, _) = at3(p);
+                        m.entry(k(x, y)).or_default().push(format!("sheet pin {}", p.text(1).unwrap_or("")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        m
+    }
+
+    /// The areas taken on the sheet: symbols with room for their labels, labels, sheets, text.
+    fn taken(&self) -> Vec<[f64; 4]> {
+        let mut v = Vec::new();
+        for p in self.placed() {
+            v.push(p.bbox);
+        }
+        for it in self.items() {
+            match it.head() {
+                "label" | "global_label" | "hierarchical_label" | "text" => {
+                    let (x, y, a) = at3(it);
+                    let w = label_len(it.text(1).unwrap_or(""));
+                    let r = match a as i64 {
+                        0 => [x, y - 1.5, x + w, y + 0.5],
+                        180 => [x - w, y - 1.5, x, y + 0.5],
+                        90 => [x - 1.5, y - w, x + 0.5, y],
+                        _ => [x - 0.5, y, x + 1.5, y + w],
+                    };
+                    v.push(r);
+                }
+                "wire" => {
+                    let p = wire_pts(it);
+                    if p.len() == 2 {
+                        v.push([p[0].0.min(p[1].0) - 0.5, p[0].1.min(p[1].1) - 0.5, p[0].0.max(p[1].0) + 0.5, p[0].1.max(p[1].1) + 0.5]);
+                    }
+                }
+                "sheet" => {
+                    let (x, y, _) = at3(it);
+                    let s = it.child("size").map(|s| (num(s, 1), num(s, 2))).unwrap_or((0.0, 0.0));
+                    v.push([x, y, x + s.0, y + s.1]);
+                }
+                _ => {}
+            }
+        }
+        v
+    }
+
+    fn paper(&self) -> [f64; 2] {
+        self.sch.sheets.iter().find(|s| s.path == self.paths[0]).map(|s| s.paper).unwrap_or([297.0, 210.0])
+    }
+
+    /// A free place for a shape (its box relative to where it stands), on the grid, inside the
+    /// frame and clear of the title block: near a point when one is given, else the first free
+    /// from the top left, along the way signals run.
+    fn free_spot(&self, rel: [f64; 4], near: Option<Near>) -> Option<(f64, f64)> {
+        let [w, h] = self.paper();
+        let room = self.style.spacing;
+        let taken: Vec<[f64; 4]> = self.taken().into_iter().map(|r| [r[0] - room, r[1] - room, r[2] + room, r[3] + room]).collect();
+        let margin = 15.24;
+        let title = [w - 12.7 - 115.0, h - 12.7 - 38.0, w, h];
+        let step = 2.54;
+        let mut best: Option<(f64, (f64, f64))> = None;
+        let mut y = margin - rel[1];
+        while y + rel[3] <= h - margin {
+            let mut x = margin - rel[0];
+            while x + rel[2] <= w - margin {
+                let r = [x + rel[0], y + rel[1], x + rel[2], y + rel[3]];
+                let clear = !taken.iter().any(|t| overlaps(t, &r)) && !overlaps(&title, &r);
+                if clear {
+                    let c = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+                    let score = match near {
+                        Some(((nx, ny), dir)) => {
+                            let d = ((c.0 - nx).powi(2) + (c.1 - ny).powi(2)).sqrt();
+                            // Out from the pin is where its parts go.
+                            let along = dir.map(|(dx, dy)| (c.0 - nx) * dx + (c.1 - ny) * dy).unwrap_or(0.0);
+                            d - if along > 0.0 { 0.5 * along.min(d) } else { 0.0 }
+                        }
+                        None => {
+                            if self.style.flow == "down" {
+                                x * 1000.0 + y
+                            } else {
+                                // Rows a part's height apart, left to right in each.
+                                (y / 25.4).floor() * 100000.0 + x
+                            }
+                        }
+                    };
+                    if best.is_none_or(|b| score < b.0) {
+                        best = Some((score, (x, y)));
+                    }
+                }
+                x += step;
+            }
+            y += step;
+        }
+        best.map(|(_, (x, y))| (snap(x), snap(y)))
+    }
+
+    // ------------------------------------------------------------ pins by name
+
+    /// Pins named REF.PIN: by number, else by name (every pin of that name: U1.GND is all of them).
+    pub fn pins_of(&self, spec: &str) -> Result<Vec<(Placed, PinAt)>, String> {
+        let (r, p) = spec.split_once('.').ok_or_else(|| format!("{spec}: a pin is REF.PIN, as U1.12 or U1.PA9"))?;
+        let placed: Vec<Placed> = self.placed().into_iter().filter(|x| x.reference == r).collect();
+        if placed.is_empty() {
+            return Err(format!("{r}: no such part on {}", self.file.file_name().unwrap_or_default().to_string_lossy()));
+        }
+        let mut hits: Vec<(Placed, PinAt)> = Vec::new();
+        for x in &placed {
+            for q in &x.pins {
+                if q.number == p {
+                    hits.push((x.clone(), q.clone()));
+                }
+            }
+        }
+        if hits.is_empty() {
+            for x in &placed {
+                for q in &x.pins {
+                    if q.name.eq_ignore_ascii_case(p) || q.name.split('/').any(|n| n.eq_ignore_ascii_case(p)) {
+                        hits.push((x.clone(), q.clone()));
+                    }
+                }
+            }
+        }
+        if hits.is_empty() {
+            let all: Vec<String> = placed.iter().flat_map(|x| x.pins.iter().map(|q| if q.name.is_empty() || q.name == "~" { q.number.clone() } else { format!("{} {}", q.number, q.name) })).collect();
+            let units = placed[0].units;
+            let more = if units as usize > placed.len() { format!(" (only {} of its {units} units are on the sheet: pcbcraft schematic add … --unit N)", placed.len()) } else { String::new() };
+            return Err(format!("{spec}: no such pin{more}; {r} has {}", all.join(", ")));
+        }
+        // Pins drawn on one spot are one pin.
+        let mut seen = HashSet::new();
+        hits.retain(|(_, q)| seen.insert(k(q.x, q.y)));
+        Ok(hits)
+    }
+
+    /// The net a pin is on now, by its label's name; None when it has none or is unnamed.
+    fn named_net(&self, reference: &str, number: &str) -> Option<String> {
+        let sh = self.sch.sheets.iter().find(|s| s.path == self.paths[0])?;
+        let y = sh.symbols.iter().find(|y| y.reference == reference && y.pins.iter().any(|q| q.number == number))?;
+        let q = y.pins.iter().find(|q| q.number == number)?;
+        let n = self.sch.nets.get(q.net)?;
+        if q.net == 0 || n.starts_with("Net-(") || n.starts_with("unconnected-") {
+            None
+        } else {
+            Some(n.trim_start_matches('/').to_string())
+        }
+    }
+
+    // ------------------------------------------------------------ adding
+
+    /// Put a library symbol on the sheet. All its units unless one is asked for.
+    pub fn add(&mut self, id: &str, o: &AddOptions) -> Result<String, String> {
+        let lib = match self.lib(id) {
+            Some(l) => l.clone(),
+            None => {
+                let l = library_symbol(&self.project_dir, id)?;
+                let ls = self.root.child_mut("lib_symbols");
+                match ls {
+                    Some(ls) => ls.items_mut().unwrap().push(l.clone()),
+                    None => {
+                        let v = self.root.items_mut().unwrap();
+                        let at = v.iter().position(|x| x.head() == "symbol" || x.head() == "wire").unwrap_or(v.len());
+                        v.insert(at, Sx::list("lib_symbols", vec![l.clone()]));
+                    }
+                }
+                l
+            }
+        };
+        let power = lib.child("power").is_some();
+        let lib_ref = prop(&lib, "Reference").unwrap_or("U").to_string();
+        let taken = self.used_refs();
+        let reference = match &o.reference {
+            Some(r) => {
+                if taken.contains(r) {
+                    return Err(format!("{r} is taken already"));
+                }
+                r.clone()
+            }
+            None => self.next_ref(if power { "#PWR" } else { &lib_ref }, &taken),
+        };
+        let all_units = unit_count(&lib);
+        let units: Vec<u32> = match o.unit {
+            Some(u) if u >= 1 && u <= all_units => vec![u],
+            Some(u) => return Err(format!("{id} has units 1 to {all_units}, not {u}")),
+            None => (1..=all_units).collect(),
+        };
+        let mut x_next: Option<(f64, f64)> = None;
+        for (n, u) in units.iter().enumerate() {
+            let place0 = Place { x: 0.0, y: 0.0, rot: o.rot, mirror_x: o.mirror == Some('x'), mirror_y: o.mirror == Some('y') };
+            let (rel, pins) = shape(&lib, *u, 1, &place0);
+            // Room for the stubs and labels its pins will take.
+            let label_room = self.style.stub + 6.35;
+            let mut room = rel;
+            for q in &pins {
+                match way(q.out) {
+                    "left" => room[0] = room[0].min(q.x - label_room),
+                    "right" => room[2] = room[2].max(q.x + label_room),
+                    "up" => room[1] = room[1].min(q.y - label_room),
+                    _ => room[3] = room[3].max(q.y + label_room),
+                }
+            }
+            let (x, y) = match (o.at, n, x_next) {
+                (Some(p), 0, _) => (snap(p.0), snap(p.1)),
+                (Some(_), _, Some(p)) => p,
+                _ => {
+                    let near = match &o.near {
+                        Some(spec) => Some(self.near_point(spec)?),
+                        None => x_next.map(|p| (p, Some((1.0, 0.0)))),
+                    };
+                    self.free_spot(room, near).ok_or("no free room on the sheet for it: give --at X,Y, or a larger paper (pcbcraft schematic page FILE --paper A3)")?
+                }
+            };
+            let place = Place { x, y, ..place0 };
+            let item = self.symbol_item(&lib, id, &place, *u, &reference, o)?;
+            self.push(item);
+            x_next = Some((snap(x + room[2] - room[0] + self.style.spacing), y));
+            let pins_here = shape(&lib, *u, 1, &place).1;
+            let unit_word = if units.len() > 1 { format!(" unit {u}") } else { String::new() };
+            self.said.push(format!("added      {reference}{unit_word} {id} at ({}, {}), {} pins", fmt(x), fmt(y), pins_here.len()));
+        }
+        self.refs.push(reference.clone());
+        Ok(reference)
+    }
+
+    /// A point to place near: a pin (and its way out) or a part's middle.
+    fn near_point(&self, spec: &str) -> Result<Near, String> {
+        if spec.contains('.') {
+            let p = self.pins_of(spec)?;
+            let (_, q) = &p[0];
+            return Ok(((q.x, q.y), Some(q.out)));
+        }
+        if let Some((x, y)) = spec.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))) {
+            return Ok(((x, y), None));
+        }
+        let p = self.placed().into_iter().find(|p| p.reference == spec).ok_or_else(|| format!("{spec}: no such part on this sheet"))?;
+        Ok((((p.bbox[0] + p.bbox[2]) / 2.0, (p.bbox[1] + p.bbox[3]) / 2.0), None))
+    }
+
+    fn symbol_item(&mut self, lib: &Sx, id: &str, place: &Place, unit: u32, reference: &str, o: &AddOptions) -> Result<Sx, String> {
+        let mut v = vec![Sx::atom("symbol"), Sx::list("lib_id", vec![Sx::str(id)]), at(place.x, place.y, place.rot)];
+        if place.mirror_x {
+            v.push(Sx::list("mirror", vec![Sx::atom("x")]));
+        }
+        if place.mirror_y {
+            v.push(Sx::list("mirror", vec![Sx::atom("y")]));
+        }
+        let power = lib.child("power").is_some();
+        v.push(Sx::list("unit", vec![Sx::num(unit as f64)]));
+        v.push(Sx::list("exclude_from_sim", vec![yes_no(false)]));
+        v.push(Sx::list("in_bom", vec![yes_no(!power)]));
+        v.push(Sx::list("on_board", vec![yes_no(!power)]));
+        v.push(Sx::list("dnp", vec![yes_no(o.dnp)]));
+        v.push(self.uuid());
+        let mut props: Vec<(String, String, (f64, f64), bool)> = Vec::new();
+        for p in lib.children("property") {
+            let name = p.text(1).unwrap_or("").to_string();
+            if name.starts_with("ki_") {
+                continue;
+            }
+            let mut val = p.text(2).unwrap_or("").to_string();
+            match name.as_str() {
+                "Reference" => val = reference.to_string(),
+                "Value" => {
+                    if let Some(x) = &o.value {
+                        val = x.clone();
+                    }
+                }
+                "Footprint" => {
+                    if let Some(x) = &o.footprint {
+                        val = x.clone();
+                    }
+                }
+                _ => {}
+            }
+            let (lx, ly, _) = at3(p);
+            let pos = place.map(lx, ly);
+            let hide = schematic::hidden(p) || power && name == "Reference";
+            props.push((name, val, pos, hide));
+        }
+        for (k2, val) in &o.fields {
+            match props.iter_mut().find(|p| &p.0 == k2) {
+                Some(p) => p.1 = val.clone(),
+                None => props.push((k2.clone(), val.clone(), (place.x, place.y), true)),
+            }
+        }
+        if let Some(f) = &o.footprint {
+            if !props.iter().any(|p| p.0 == "Footprint") {
+                props.push(("Footprint".into(), f.clone(), (place.x, place.y), true));
+            }
+        }
+        for (name, val, pos, hide) in props {
+            v.push(Sx::list("property", vec![Sx::str(name), Sx::str(val), at(snap_text(pos.0), snap_text(pos.1), 0.0), effects(&[], hide)]));
+        }
+        let mut numbers: Vec<String> = Vec::new();
+        for u in units(lib, unit, 1) {
+            for it in u.children("pin") {
+                if let Some(n) = it.child("number").and_then(|n| n.text(1)) {
+                    if !numbers.contains(&n.to_string()) {
+                        numbers.push(n.to_string());
+                    }
+                }
+            }
+        }
+        for n in numbers {
+            let u = self.uuid();
+            v.push(Sx::list("pin", vec![Sx::str(n), u]));
+        }
+        let taken = self.used_refs();
+        let mut paths = Vec::new();
+        for (i, p) in self.paths.iter().enumerate() {
+            // A sheet used twice: the second use numbered on from the first.
+            let r = if i == 0 { reference.to_string() } else { self.next_ref(reference.trim_end_matches(|c: char| c.is_ascii_digit()), &taken) };
+            paths.push(Sx::list("path", vec![Sx::str(p.as_str()), Sx::list("reference", vec![Sx::str(r)]), Sx::list("unit", vec![Sx::num(unit as f64)])]));
+        }
+        let mut proj = vec![Sx::atom("project"), Sx::str(self.project.as_str())];
+        proj.extend(paths);
+        v.push(Sx::list("instances", vec![Sx::List(proj)]));
+        Ok(Sx::List(v))
+    }
+
+    // ------------------------------------------------------------ joining
+
+    /// Join pins on one net, as the style says: labels, wires, or wires for the near ones.
+    pub fn connect(&mut self, specs: &[String], net: Option<&str>, how: Option<&str>) -> Result<(), String> {
+        let mut pins: Vec<(Placed, PinAt)> = Vec::new();
+        for s in specs {
+            pins.extend(self.pins_of(s)?);
+        }
+        if pins.is_empty() {
+            return Err("which pins? pcbcraft schematic connect FILE U1.PA9 R5.1 --net LED_DRV".into());
+        }
+        // The name: the one asked, else the one a pin has already.
+        let had: Vec<String> = pins.iter().filter_map(|(p, q)| self.named_net(&p.reference, &q.number)).collect();
+        if let Some(n) = net {
+            if let Some(o) = had.iter().find(|h| h.as_str() != n) {
+                return Err(format!("a pin is on {o} already: joining it to {n} would make one net of two. pcbcraft schematic disconnect it first"));
+            }
+        }
+        let name: Option<String> = net.map(|s| s.to_string()).or_else(|| had.first().cloned());
+        let how = how.unwrap_or(&self.style.connect).to_string();
+        let power_name = name.as_deref().filter(|n| self.is_power(n));
+        if let Some(pn) = power_name {
+            if self.style.power == "symbols" && how != "wires" {
+                // Pins side by side on one edge share a rail and one symbol.
+                for g in side_by_side(&pins) {
+                    if g.len() == 1 || !self.power_rail(&g, pn)? {
+                        for (p, q) in &g {
+                            self.power_at(p, q, pn)?;
+                        }
+                    }
+                }
+                self.nets.push(pn.to_string());
+                return Ok(());
+            }
+        }
+        let wired = match how.as_str() {
+            "labels" => false,
+            "wires" => true,
+            _ => {
+                // Mixed: wires when every pin is near another, or when there is no name to label by.
+                pins.len() >= 2 && name.is_none() || pins.len() >= 2 && pins.iter().all(|(_, a)| pins.iter().any(|(_, b)| !std::ptr::eq(a, b) && (a.x - b.x).abs() + (a.y - b.y).abs() <= self.style.wire_max))
+            }
+        };
+        if wired && pins.len() >= 2 {
+            let left = self.wire_up(&pins)?;
+            if left.is_empty() {
+                if let Some(n) = &name {
+                    // A wire with a name keeps it: one label on it.
+                    if had.is_empty() || net.is_some() && !had.iter().any(|h| h == n) {
+                        let (p, q) = &pins[0];
+                        self.label_at_stub(p, q, n)?;
+                    }
+                    self.nets.push(n.clone());
+                }
+                return Ok(());
+            }
+            // Those no wire could reach get labels, all of them on one name.
+            let n = name.clone().unwrap_or_else(|| format!("{}_{}", pins[0].0.reference, pins[0].1.name.replace(['/', '~', '{', '}'], "")));
+            self.said.push(format!("note       {} pin(s) could not be reached by a wire without crossing something: joined by the label {n}", left.len()));
+            let (p0, q0) = &pins[0];
+            self.label_at_stub(p0, q0, &n)?;
+            for (p, q) in left {
+                self.label_at_stub(&p, &q, &n)?;
+            }
+            self.nets.push(n);
+            return Ok(());
+        }
+        let n = name.ok_or("labels need a name: --net NAME (one that says what the signal is)")?;
+        for (p, q) in &pins {
+            self.label_at_stub(p, q, &n)?;
+        }
+        self.nets.push(n);
+        Ok(())
+    }
+
+    fn is_power(&self, name: &str) -> bool {
+        let n = name.to_uppercase();
+        n.starts_with('+') || n.starts_with('-') && n.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) || n.starts_with("GND") || n.starts_with("VCC") || n.starts_with("VDD") || n.starts_with("VSS") || n.starts_with("VEE") || n == "VBUS" || n == "VBAT" || n.starts_with("PP")
+    }
+
+    /// Where a stub out of a pin ends: its length or more, clear of anything else there.
+    fn stub_end(&self, q: &PinAt, pts: &HashMap<(i64, i64), Vec<String>>) -> Result<(f64, f64), String> {
+        for m in 1..=4 {
+            let len = self.style.stub * m as f64;
+            let e = (snap(q.x + q.out.0 * len), snap(q.y + q.out.1 * len));
+            let clear = !pts.contains_key(&k(e.0, e.1)) && pts.keys().all(|p| {
+                let (px, py) = (p.0 as f64 / 100.0, p.1 as f64 / 100.0);
+                (px - q.x).abs() < 0.01 && (py - q.y).abs() < 0.01 || !on_segment((px, py), (q.x, q.y), e)
+            });
+            if clear {
+                return Ok(e);
+            }
+        }
+        Err(format!("no room out of pin {}: something stands in front of it", q.number))
+    }
+
+    /// What is at a pin already: a wire, a label, a flag.
+    fn at_pin(&self, q: &PinAt, pts: &HashMap<(i64, i64), Vec<String>>) -> Vec<String> {
+        pts.get(&k(q.x, q.y)).map(|v| v.iter().filter(|s| !s.starts_with("pin ")).cloned().collect()).unwrap_or_default()
+    }
+
+    /// A stub out of a pin and a label at its end; on a pin that has a wire, the label right on it.
+    fn label_at_stub(&mut self, p: &Placed, q: &PinAt, name: &str) -> Result<(), String> {
+        let pts = self.points();
+        let here = self.at_pin(q, &pts);
+        if here.iter().any(|s| s == &format!("label {name}")) {
+            return Ok(());
+        }
+        if here.iter().any(|s| s == "no-connect") {
+            return Err(format!("{}.{} is flagged as not connected: pcbcraft schematic disconnect it first", p.reference, q.number));
+        }
+        let global = self.style.labels == "global" || self.on_other_sheets(name) || self.style.power == "labels" && self.is_power(name);
+        let e0 = (snap(q.x + q.out.0 * self.style.stub), snap(q.y + q.out.1 * self.style.stub));
+        if !here.iter().any(|s| s == "wire") && self.same_net_at(e0, name) {
+            let w = self.wire((q.x, q.y), e0);
+            self.push(w);
+            self.said.push(format!("label      {}.{} → {name}", p.reference, pin_word(q)));
+            return Ok(());
+        }
+        let (e, d) = if here.iter().any(|s| s == "wire") {
+            // On the wire out of the pin, at its far end when nothing else is there.
+            let far = self.items().iter().filter(|w| w.head() == "wire").map(wire_pts).filter(|w| w.len() == 2).find_map(|w| {
+                if k(w[0].0, w[0].1) == k(q.x, q.y) {
+                    Some(w[1])
+                } else if k(w[1].0, w[1].1) == k(q.x, q.y) {
+                    Some(w[0])
+                } else {
+                    None
+                }
+            });
+            match far {
+                Some(f) if !pts.get(&k(f.0, f.1)).is_some_and(|v| v.iter().any(|x| x.starts_with("pin ") || x.starts_with("label "))) => {
+                    let len = ((f.0 - q.x).abs() + (f.1 - q.y).abs()).max(0.001);
+                    (f, ((f.0 - q.x) / len, (f.1 - q.y) / len))
+                }
+                _ => ((q.x, q.y), q.out),
+            }
+        } else {
+            let e = self.stub_end(q, &pts)?;
+            let w = self.wire((q.x, q.y), e);
+            self.push(w);
+            (e, q.out)
+        };
+        let l = self.label(name, e, d, global);
+        self.push(l);
+        self.said.push(format!("label      {}.{} → {name}{}", p.reference, pin_word(q), if global { " (global)" } else { "" }));
+        Ok(())
+    }
+
+    /// Whether a label or power symbol of this name stands at a point.
+    fn same_net_at(&self, e: (f64, f64), name: &str) -> bool {
+        let label = self.items().iter().any(|it| matches!(it.head(), "label" | "global_label") && it.text(1) == Some(name) && {
+            let (x, y, _) = at3(it);
+            k(x, y) == k(e.0, e.1)
+        });
+        label || self.placed().iter().any(|p| p.power && p.value == name && p.pins.iter().any(|q| k(q.x, q.y) == k(e.0, e.1)))
+    }
+
+    /// Whether a name is used on another sheet: then its labels must be global.
+    fn on_other_sheets(&self, name: &str) -> bool {
+        self.sch.sheets.iter().filter(|s| !self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind != "hierarchical"))
+    }
+
+    fn wire(&mut self, a: (f64, f64), b: (f64, f64)) -> Sx {
+        let u = self.uuid();
+        Sx::list(
+            "wire",
+            vec![
+                Sx::list("pts", vec![Sx::list("xy", vec![Sx::num(a.0), Sx::num(a.1)]), Sx::list("xy", vec![Sx::num(b.0), Sx::num(b.1)])]),
+                Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.0)]), Sx::list("type", vec![Sx::atom("default")])]),
+                u,
+            ],
+        )
+    }
+
+    fn label(&mut self, name: &str, e: (f64, f64), d: (f64, f64), global: bool) -> Sx {
+        let (angle, just): (f64, &[&str]) = match way(d) {
+            "right" => (0.0, &["left", "bottom"]),
+            "left" => (180.0, &["right", "bottom"]),
+            "up" => (90.0, &["left", "bottom"]),
+            _ => (270.0, &["right", "bottom"]),
+        };
+        let u = self.uuid();
+        if global {
+            let just: &[&str] = if angle == 180.0 || angle == 270.0 { &["right"] } else { &["left"] };
+            Sx::list(
+                "global_label",
+                vec![
+                    Sx::str(name),
+                    Sx::list("shape", vec![Sx::atom("bidirectional")]),
+                    at(e.0, e.1, angle),
+                    Sx::list("fields_autoplaced", vec![Sx::atom("yes")]),
+                    effects(just, false),
+                    u,
+                    Sx::list("property", vec![Sx::str("Intersheetrefs"), Sx::str("${INTERSHEET_REFS}"), at(e.0, e.1, 0.0), effects(&[], true)]),
+                ],
+            )
+        } else {
+            Sx::list("label", vec![Sx::str(name), at(e.0, e.1, angle), Sx::list("fields_autoplaced", vec![Sx::atom("yes")]), effects(just, false), u])
+        }
+    }
+
+    /// A power symbol at the end of a pin's stub, turned to point out of the pin.
+    fn power_at(&mut self, p: &Placed, q: &PinAt, name: &str) -> Result<(), String> {
+        let pts = self.points();
+        let here = self.at_pin(q, &pts);
+        if here.iter().any(|s| s == &format!("label {name}")) {
+            return Ok(());
+        }
+        let id = format!("power:{name}");
+        let lib = match self.lib(&id) {
+            Some(l) => l.clone(),
+            None => match library_symbol(&self.project_dir, &id) {
+                Ok(l) => {
+                    if let Some(ls) = self.root.child_mut("lib_symbols") {
+                        ls.items_mut().unwrap().push(l.clone());
+                    }
+                    l
+                }
+                // No power symbol by that name: a global label does the same.
+                Err(_) => {
+                    let pts = self.points();
+                    let e = self.stub_end(q, &pts)?;
+                    let w = self.wire((q.x, q.y), e);
+                    self.push(w);
+                    let l = self.label(name, e, q.out, true);
+                    self.push(l);
+                    self.said.push(format!("label      {}.{} → {name} (global; KiCad has no power symbol by that name)", p.reference, pin_word(q)));
+                    return Ok(());
+                }
+            },
+        };
+        // The same supply already at the stub's end: the stub reaches it, nothing more.
+        let e0 = (snap(q.x + q.out.0 * self.style.stub), snap(q.y + q.out.1 * self.style.stub));
+        if !here.iter().any(|s| s == "wire") && self.same_net_at(e0, name) {
+            let w = self.wire((q.x, q.y), e0);
+            self.push(w);
+            self.said.push(format!("power      {}.{} → {name}", p.reference, pin_word(q)));
+            return Ok(());
+        }
+        let e = if here.iter().any(|s| s == "wire") { (q.x, q.y) } else { self.stub_end(q, &pts)? };
+        // Its drawing lies to one side of its pin: turned so that side is out of ours.
+        let mut best = (f64::NEG_INFINITY, 0.0);
+        for rot in [0.0, 90.0, 180.0, 270.0] {
+            let pl = Place { x: 0.0, y: 0.0, rot, mirror_x: false, mirror_y: false };
+            let (bb, _) = shape(&lib, 1, 1, &pl);
+            let c = ((bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0);
+            let dot = c.0 * q.out.0 + c.1 * q.out.1;
+            if dot > best.0 {
+                best = (dot, rot);
+            }
+        }
+        if e != (q.x, q.y) {
+            let w = self.wire((q.x, q.y), e);
+            self.push(w);
+        }
+        let place = Place { x: e.0, y: e.1, rot: best.1, mirror_x: false, mirror_y: false };
+        let taken = self.used_refs();
+        let r = self.next_ref("#PWR", &taken);
+        let o = AddOptions { value: Some(name.to_string()), ..Default::default() };
+        let item = self.symbol_item(&lib, &id, &place, 1, &r, &o)?;
+        self.push(item);
+        self.said.push(format!("power      {}.{} → {name}", p.reference, pin_word(q)));
+        Ok(())
+    }
+
+    /// Pins next to each other on one edge of a part: a stub out of each to a rail across their
+    /// ends, and one power symbol at the rail's end. False when there is no clear room for it.
+    fn power_rail(&mut self, g: &[(Placed, PinAt)], name: &str) -> Result<bool, String> {
+        let pts = self.points();
+        if g.iter().any(|(_, q)| !self.at_pin(q, &pts).is_empty()) {
+            return Ok(false);
+        }
+        let ends: Vec<(f64, f64)> = g.iter().map(|(_, q)| (snap(q.x + q.out.0 * self.style.stub), snap(q.y + q.out.1 * self.style.stub))).collect();
+        if ends.iter().any(|e| pts.contains_key(&k(e.0, e.1))) {
+            return Ok(false);
+        }
+        for ((_, q), e) in g.iter().zip(&ends) {
+            let w = self.wire((q.x, q.y), *e);
+            self.push(w);
+        }
+        for w in ends.windows(2) {
+            let s = self.wire(w[0], w[1]);
+            self.push(s);
+        }
+        for e in &ends[1..ends.len() - 1] {
+            let u = self.uuid();
+            self.push(Sx::list("junction", vec![Sx::list("at", vec![Sx::num(e.0), Sx::num(e.1)]), Sx::list("diameter", vec![Sx::num(0.0)]), Sx::list("color", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]), u]));
+        }
+        // The symbol at the first end, on the pin of the rail's first stub.
+        let (p0, q0) = &g[0];
+        let first = PinAt { x: ends[0].0, y: ends[0].1, ..q0.clone() };
+        let before = self.said.len();
+        self.power_at(p0, &first, name)?;
+        self.said.truncate(before);
+        let list: Vec<String> = g.iter().map(|(p, q)| format!("{}.{}", p.reference, pin_word(q))).collect();
+        self.said.push(format!("power      {} → {name} (one rail)", list.join(" ")));
+        Ok(true)
+    }
+
+    /// Wires between pins: a stub out of each, then square-cornered wires from stub to stub,
+    /// clear of parts and of anything that would join them. Returns the pins no wire reached.
+    fn wire_up(&mut self, pins: &[(Placed, PinAt)]) -> Result<Vec<(Placed, PinAt)>, String> {
+        let mut ends: Vec<(f64, f64)> = Vec::new();
+        let mut order: Vec<usize> = (0..pins.len()).collect();
+        // From the first, the nearest next each time.
+        let mut done: Vec<usize> = vec![order.remove(0)];
+        let mut left = Vec::new();
+        {
+            let pts = self.points();
+            let (_, q) = &pins[done[0]];
+            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire") { (q.x, q.y) } else { self.stub_end(q, &pts)? };
+            if e != (q.x, q.y) {
+                let w = self.wire((q.x, q.y), e);
+                self.push(w);
+            }
+            ends.push(e);
+        }
+        while !order.is_empty() {
+            let (pos, _) = order
+                .iter()
+                .enumerate()
+                .min_by(|a, b| {
+                    let d = |i: usize| ends.iter().map(|e| (pins[i].1.x - e.0).abs() + (pins[i].1.y - e.1).abs()).fold(f64::INFINITY, f64::min);
+                    d(*a.1).total_cmp(&d(*b.1))
+                })
+                .unwrap();
+            let i = order.remove(pos);
+            let (p, q) = &pins[i];
+            let pts = self.points();
+            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire") { Ok((q.x, q.y)) } else { self.stub_end(q, &pts) };
+            let Ok(e) = e else {
+                left.push((p.clone(), q.clone()));
+                continue;
+            };
+            let mut obstacles: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
+            obstacles.extend(self.items().iter().filter(|it| it.head() == "sheet").map(|it| {
+                let (x, y, _) = at3(it);
+                let s = it.child("size").map(|s| (num(s, 1), num(s, 2))).unwrap_or((0.0, 0.0));
+                [x + 0.3, y + 0.3, x + s.0 - 0.3, y + s.1 - 0.3]
+            }));
+            let mut pts2 = pts.clone();
+            // The stub about to be drawn is ours.
+            pts2.remove(&k(q.x, q.y));
+            let wires: Vec<((f64, f64), (f64, f64))> = self.items().iter().filter(|it| it.head() == "wire").filter_map(|it| {
+                let p = wire_pts(it);
+                (p.len() == 2).then(|| (p[0], p[1]))
+            }).collect();
+            let mut best: Option<(f64, Vec<P>, P)> = None;
+            for t in &ends {
+                for path in candidates(e, *t) {
+                    if !path_clear(&path, &obstacles, &pts2, &wires, e, *t, &ends) {
+                        continue;
+                    }
+                    let len: f64 = path.windows(2).map(|w| (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs()).sum::<f64>() + path.len() as f64 * 2.0;
+                    if best.as_ref().is_none_or(|b| len < b.0) {
+                        best = Some((len, path, *t));
+                    }
+                }
+            }
+            let Some((_, path, t)) = best else {
+                left.push((p.clone(), q.clone()));
+                continue;
+            };
+            if e != (q.x, q.y) {
+                let w = self.wire((q.x, q.y), e);
+                self.push(w);
+            }
+            for w in path.windows(2) {
+                if w[0] != w[1] {
+                    let s = self.wire(w[0], w[1]);
+                    self.push(s);
+                }
+            }
+            // Three wire ends at one point take a dot.
+            let n = self.points().get(&k(t.0, t.1)).map(|v| v.iter().filter(|s| *s == "wire").count()).unwrap_or(0);
+            if n >= 3 && !self.points().get(&k(t.0, t.1)).is_some_and(|v| v.iter().any(|s| s == "junction")) {
+                let u = self.uuid();
+                self.push(Sx::list("junction", vec![Sx::list("at", vec![Sx::num(t.0), Sx::num(t.1)]), Sx::list("diameter", vec![Sx::num(0.0)]), Sx::list("color", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]), u]));
+            }
+            ends.push(e);
+            ends.extend(path.iter().copied());
+            done.push(i);
+            self.said.push(format!("wire       {}.{} joined", p.reference, pin_word(q)));
+        }
+        if done.len() == 1 && !left.is_empty() {
+            // Nothing joined to the first: its stub is a label's place.
+        }
+        Ok(left)
+    }
+
+    /// Flag pins as not to be connected.
+    pub fn noconnect(&mut self, specs: &[String]) -> Result<(), String> {
+        for s in specs {
+            for (p, q) in self.pins_of(s)? {
+                let pts = self.points();
+                let here = self.at_pin(&q, &pts);
+                if here.iter().any(|x| x == "no-connect") {
+                    continue;
+                }
+                if !here.is_empty() {
+                    return Err(format!("{}.{} has {} at it: pcbcraft schematic disconnect it first", p.reference, q.number, here.join(", ")));
+                }
+                let u = self.uuid();
+                self.push(Sx::list("no_connect", vec![Sx::list("at", vec![Sx::num(q.x), Sx::num(q.y)]), u]));
+                self.said.push(format!("open       {}.{} flagged as not connected", p.reference, pin_word(&q)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take away what joins a pin: its stub and the label or power symbol at the stub's end,
+    /// wires out of it as far as the next branch, a flag on it.
+    pub fn disconnect(&mut self, specs: &[String]) -> Result<(), String> {
+        for s in specs {
+            for (p, q) in self.pins_of(s)? {
+                let n = self.cut_at(q.x, q.y, &p.reference);
+                self.said.push(format!("cut        {}.{}: {n} item(s) taken away", p.reference, pin_word(&q)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove what hangs off a point: the wires out of it, on through bends, up to the first
+    /// point where something else is (a pin, a label kept by others, a branch). What sits at a
+    /// dead end (a label, a power symbol, a flag) goes too, as does a flag or label on the point.
+    fn cut_at(&mut self, x: f64, y: f64, _own: &str) -> usize {
+        let wires: Vec<(usize, P, P)> = self.items().iter().enumerate().filter(|(_, it)| it.head() == "wire").filter_map(|(i, it)| {
+            let p = wire_pts(it);
+            (p.len() == 2).then(|| (i, p[0], p[1]))
+        }).collect();
+        let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
+        for (_, a, b) in &wires {
+            *ends.entry(k(a.0, a.1)).or_default() += 1;
+            *ends.entry(k(b.0, b.1)).or_default() += 1;
+        }
+        let placed = self.placed();
+        let pin_at: HashSet<(i64, i64)> = placed.iter().filter(|p| !p.power).flat_map(|p| p.pins.iter().map(|q| k(q.x, q.y)).collect::<Vec<_>>()).collect();
+        let power_at: HashMap<(i64, i64), usize> = placed.iter().filter(|p| p.power).flat_map(|p| p.pins.iter().map(|q| (k(q.x, q.y), p.item)).collect::<Vec<_>>()).collect();
+        let label_at: HashSet<(i64, i64)> = self.items().iter().filter(|it| matches!(it.head(), "label" | "global_label" | "hierarchical_label")).map(|it| {
+            let (lx, ly, _) = at3(it);
+            k(lx, ly)
+        }).collect();
+        let mut gone: Vec<usize> = Vec::new();
+        let mut clear: Vec<(i64, i64)> = vec![k(x, y)]; // points whose labels and flags go
+        let mut todo = vec![k(x, y)];
+        let mut seen: HashSet<(i64, i64)> = HashSet::new();
+        while let Some(pt) = todo.pop() {
+            if !seen.insert(pt) {
+                continue;
+            }
+            for (i, a, b) in &wires {
+                if gone.contains(i) {
+                    continue;
+                }
+                let o = if k(a.0, a.1) == pt {
+                    k(b.0, b.1)
+                } else if k(b.0, b.1) == pt {
+                    k(a.0, a.1)
+                } else {
+                    continue;
+                };
+                gone.push(*i);
+                let n = ends.get(&o).copied().unwrap_or(0);
+                if pin_at.contains(&o) {
+                    continue;
+                }
+                if n == 1 {
+                    // A dead end: what is there was this wire's.
+                    clear.push(o);
+                    if let Some(item) = power_at.get(&o) {
+                        gone.push(*item);
+                    }
+                } else if n == 2 && !label_at.contains(&o) && !power_at.contains_key(&o) {
+                    todo.push(o);
+                }
+            }
+        }
+        for (i, it) in self.items().iter().enumerate() {
+            if matches!(it.head(), "label" | "global_label" | "no_connect") {
+                let (lx, ly, _) = at3(it);
+                if clear.contains(&k(lx, ly)) {
+                    gone.push(i);
+                }
+            }
+            if it.head() == "junction" {
+                let (lx, ly, _) = at3(it);
+                // A dot where fewer than three wires are left.
+                let left = wires.iter().filter(|(j, a, b)| !gone.contains(j) && (k(a.0, a.1) == k(lx, ly) || k(b.0, b.1) == k(lx, ly))).count();
+                if left < 3 && seen.contains(&k(lx, ly)) || left < 3 && wires.iter().any(|(j, a, b)| gone.contains(j) && (k(a.0, a.1) == k(lx, ly) || k(b.0, b.1) == k(lx, ly))) {
+                    gone.push(i);
+                }
+            }
+        }
+        // A power symbol right on the point.
+        if let Some(item) = power_at.get(&k(x, y)) {
+            gone.push(*item);
+        }
+        gone.sort_unstable();
+        gone.dedup();
+        let n = gone.len();
+        let v = self.root.items_mut().unwrap();
+        for i in gone.into_iter().rev() {
+            v.remove(i);
+        }
+        n
+    }
+
+    // ------------------------------------------------------------ changing and removing
+
+    /// Change a part: its fields, reference, place or turn. Whatever was joined to its pins by
+    /// stubs goes with it; wires drawn further are stretched to the pins' new places.
+    pub fn set(&mut self, reference: &str, o: &SetOptions) -> Result<(), String> {
+        let placed: Vec<Placed> = self.placed().into_iter().filter(|p| p.reference == reference).collect();
+        if placed.is_empty() {
+            return Err(format!("{reference}: no such part on this sheet"));
+        }
+        let moving = o.at.is_some() || o.by.is_some() || o.rot.is_some() || o.mirror.is_some();
+        if moving && placed.len() > 1 && o.unit.is_none() {
+            return Err(format!("{reference} is on the sheet as {} units: say which with --unit N", placed.len()));
+        }
+        if let Some(new) = &o.reference {
+            if self.used_refs().contains(new) {
+                return Err(format!("{new} is taken already"));
+            }
+        }
+        let path0 = self.paths[0].clone();
+        for p in &placed {
+            let item = p.item;
+            let s = &mut self.root.items_mut().unwrap()[item];
+            let v = s.items_mut().unwrap();
+            for (name, val) in o.value.iter().map(|x| ("Value", x)).chain(o.footprint.iter().map(|x| ("Footprint", x))) {
+                set_prop(v, name, val, false);
+            }
+            for (k2, val) in &o.fields {
+                if val.is_empty() {
+                    v.retain(|x| !(x.head() == "property" && x.text(1) == Some(k2)));
+                } else {
+                    set_prop(v, k2, val, true);
+                }
+            }
+            if let Some(d) = o.dnp {
+                for x in v.iter_mut() {
+                    if x.head() == "dnp" {
+                        *x = Sx::list("dnp", vec![yes_no(d)]);
+                    }
+                }
+            }
+            if let Some(new) = &o.reference {
+                set_prop(v, "Reference", new, false);
+                for x in v.iter_mut() {
+                    if x.head() == "instances" {
+                        for pr in x.items_mut().unwrap().iter_mut() {
+                            if pr.head() != "project" {
+                                continue;
+                            }
+                            for pa in pr.items_mut().unwrap().iter_mut() {
+                                if pa.head() == "path" && pa.text(1) == Some(path0.as_str()) {
+                                    for r in pa.items_mut().unwrap().iter_mut() {
+                                        if r.head() == "reference" {
+                                            *r = Sx::list("reference", vec![Sx::str(new.as_str())]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let name = o.reference.clone().unwrap_or(reference.to_string());
+        let mut what = Vec::new();
+        if let Some(v) = &o.value {
+            what.push(format!("value {v}"));
+        }
+        if let Some(v) = &o.footprint {
+            what.push(format!("footprint {v}"));
+        }
+        for (k2, v) in &o.fields {
+            what.push(if v.is_empty() { format!("{k2} taken away") } else { format!("{k2} {v}") });
+        }
+        if let Some(d) = o.dnp {
+            what.push(if d { "not fitted".into() } else { "fitted".into() });
+        }
+        if o.reference.is_some() {
+            what.push(format!("now {name}"));
+        }
+        if moving {
+            let p = placed.iter().find(|p| o.unit.is_none_or(|u| p.unit == u)).ok_or("no such unit of it on the sheet")?.clone();
+            self.move_part(&p, o)?;
+            what.push(format!("now at ({}, {}) turned {}°", fmt(self.placed().iter().find(|x| x.item == p.item).map(|x| x.place.x).unwrap_or(0.0)), fmt(self.placed().iter().find(|x| x.item == p.item).map(|x| x.place.y).unwrap_or(0.0)), o.rot.unwrap_or(p.place.rot)));
+        }
+        self.said.push(format!("changed    {reference}: {}", if what.is_empty() { "nothing asked".into() } else { what.join(", ") }));
+        self.refs.push(name);
+        Ok(())
+    }
+
+    fn move_part(&mut self, p: &Placed, o: &SetOptions) -> Result<(), String> {
+        // What hangs off each pin by a stub: its label names, power value, or a flag.
+        enum Hang {
+            Label(String),
+            Power(String),
+            Flag,
+            Wire(usize, usize), // a longer wire: its item and which end
+        }
+        let mut hangs: Vec<(String, Vec<Hang>)> = Vec::new();
+        let placed_all = self.placed();
+        for q in &p.pins {
+            let mut h = Vec::new();
+            for (i, it) in self.items().iter().enumerate() {
+                match it.head() {
+                    "no_connect" => {
+                        let (x, y, _) = at3(it);
+                        if k(x, y) == k(q.x, q.y) {
+                            h.push(Hang::Flag);
+                        }
+                    }
+                    "label" | "global_label" => {
+                        let (x, y, _) = at3(it);
+                        if k(x, y) == k(q.x, q.y) {
+                            h.push(Hang::Label(it.text(1).unwrap_or("").to_string()));
+                        }
+                    }
+                    "wire" => {
+                        let w = wire_pts(it);
+                        if w.len() != 2 {
+                            continue;
+                        }
+                        let (end, other) = if k(w[0].0, w[0].1) == k(q.x, q.y) {
+                            (0, w[1])
+                        } else if k(w[1].0, w[1].1) == k(q.x, q.y) {
+                            (1, w[0])
+                        } else {
+                            continue;
+                        };
+                        // A stub: nothing at its far end but a label or a power symbol.
+                        let label = self.items().iter().find(|l| matches!(l.head(), "label" | "global_label") && {
+                            let (x, y, _) = at3(l);
+                            k(x, y) == k(other.0, other.1)
+                        });
+                        let power = placed_all.iter().find(|x| x.power && x.pins.iter().any(|pp| k(pp.x, pp.y) == k(other.0, other.1)));
+                        let wires_there = self.items().iter().filter(|w2| w2.head() == "wire" && wire_pts(w2).iter().any(|pt| k(pt.0, pt.1) == k(other.0, other.1))).count();
+                        if wires_there == 1 && (label.is_some() || power.is_some()) {
+                            if let Some(l) = label {
+                                h.push(Hang::Label(l.text(1).unwrap_or("").to_string()));
+                            }
+                            if let Some(pw) = power {
+                                h.push(Hang::Power(pw.value.clone()));
+                            }
+                        } else {
+                            h.push(Hang::Wire(i, end));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            hangs.push((q.number.clone(), h));
+        }
+        // Long wires are kept and stretched: their items found again after the cut by their uuids.
+        let long: Vec<(String, usize, String)> = hangs
+            .iter()
+            .flat_map(|(n, h)| h.iter().filter_map(|x| if let Hang::Wire(i, e) = x { Some((self.items()[*i].child("uuid").and_then(|u| u.text(1)).unwrap_or("").to_string(), *e, n.clone())) } else { None }).collect::<Vec<_>>())
+            .collect();
+        let keep: HashSet<String> = long.iter().map(|l| l.0.clone()).collect();
+        // Cut the stubs (not the long wires).
+        for q in &p.pins {
+            self.cut_stubs(q.x, q.y, &keep);
+        }
+        // The new place.
+        let item = self.placed().into_iter().find(|x| x.reference == p.reference && x.unit == p.unit).ok_or("lost the part")?.item;
+        let mut pl = p.place;
+        if let Some((x, y)) = o.at {
+            pl.x = snap(x);
+            pl.y = snap(y);
+        }
+        if let Some((dx, dy)) = o.by {
+            pl.x = snap(pl.x + dx);
+            pl.y = snap(pl.y + dy);
+        }
+        if let Some(r) = o.rot {
+            pl.rot = r.rem_euclid(360.0);
+        }
+        if let Some(m) = o.mirror {
+            pl.mirror_x = m == 'x';
+            pl.mirror_y = m == 'y';
+        }
+        let (dx, dy) = (pl.x - p.place.x, pl.y - p.place.y);
+        {
+            let s = &mut self.root.items_mut().unwrap()[item];
+            let v = s.items_mut().unwrap();
+            v.retain(|x| x.head() != "mirror");
+            for x in v.iter_mut() {
+                if x.head() == "at" {
+                    *x = at(pl.x, pl.y, pl.rot);
+                }
+                if x.head() == "property" {
+                    if let Some(a) = x.items_mut().and_then(|pv| pv.iter_mut().find(|y| y.head() == "at")) {
+                        let (ax, ay, aa) = (num(a, 1), num(a, 2), num(a, 3));
+                        *a = at(ax + dx, ay + dy, aa);
+                    }
+                }
+            }
+            if pl.mirror_x || pl.mirror_y {
+                let pos = v.iter().position(|x| x.head() == "at").unwrap_or(1) + 1;
+                v.insert(pos, Sx::list("mirror", vec![Sx::atom(if pl.mirror_x { "x" } else { "y" })]));
+            }
+        }
+        let now = self.placed().into_iter().find(|x| x.item == item).ok_or("lost the part")?;
+        // A pin must not come to rest on something else: that would join it there.
+        {
+            let others: Vec<((f64, f64), (f64, f64))> = self
+                .items()
+                .iter()
+                .filter(|w| w.head() == "wire" && !keep.contains(w.child("uuid").and_then(|u| u.text(1)).unwrap_or("")))
+                .filter_map(|w| {
+                    let p = wire_pts(w);
+                    (p.len() == 2).then(|| (p[0], p[1]))
+                })
+                .collect();
+            let pts = self.points();
+            for q in &now.pins {
+                let on_wire = others.iter().any(|(a, b)| on_segment((q.x, q.y), *a, *b));
+                let on_point = pts.get(&k(q.x, q.y)).is_some_and(|v| v.iter().any(|x| !x.starts_with(&format!("pin {}.", p.reference))));
+                if on_wire || on_point {
+                    return Err(format!("{}.{} would come to rest on {} at ({}, {}), joining it there: choose another place", p.reference, q.number, if on_wire { "a wire" } else { "something" }, fmt(q.x), fmt(q.y)));
+                }
+            }
+        }
+        // Stretch the long wires to where their pins are now.
+        for (uuid, end, number) in &long {
+            let Some(q) = now.pins.iter().find(|q| &q.number == number) else { continue };
+            if let Some(w) = self.root.items_mut().unwrap().iter_mut().find(|w| w.head() == "wire" && w.child("uuid").and_then(|u| u.text(1)) == Some(uuid.as_str())) {
+                if let Some(pts) = w.child_mut("pts").and_then(|p| p.items_mut()) {
+                    let xy: Vec<usize> = pts.iter().enumerate().filter(|(_, x)| x.head() == "xy").map(|(i, _)| i).collect();
+                    let idx = if *end == 0 { xy[0] } else { *xy.last().unwrap() };
+                    pts[idx] = Sx::list("xy", vec![Sx::num(q.x), Sx::num(q.y)]);
+                }
+            }
+        }
+        // A stretched wire that runs askew gets a corner, where one can go without touching anything.
+        let mut askew = 0;
+        for (uuid, _, _) in &long {
+            let Some(i) = self.items().iter().position(|w| w.head() == "wire" && w.child("uuid").and_then(|u| u.text(1)) == Some(uuid.as_str())) else { continue };
+            let w = wire_pts(&self.items()[i]);
+            if w.len() != 2 || (w[0].0 - w[1].0).abs() < 0.01 || (w[0].1 - w[1].1).abs() < 0.01 {
+                continue;
+            }
+            let (a, b) = (w[0], w[1]);
+            let obstacles: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
+            let mut pts = self.points();
+            pts.remove(&k(a.0, a.1));
+            pts.remove(&k(b.0, b.1));
+            let wires: Vec<((f64, f64), (f64, f64))> = self.items().iter().enumerate().filter(|(j, x)| *j != i && x.head() == "wire").filter_map(|(_, x)| {
+                let p = wire_pts(x);
+                (p.len() == 2).then(|| (p[0], p[1]))
+            }).collect();
+            let corner = [(a.0, b.1), (b.0, a.1)].into_iter().find(|c| path_clear(&[a, *c, b], &obstacles, &pts, &wires, a, b, &[]));
+            match corner {
+                Some(c) => {
+                    self.root.items_mut().unwrap().remove(i);
+                    let w1 = self.wire(a, c);
+                    let w2 = self.wire(c, b);
+                    self.push(w1);
+                    self.push(w2);
+                }
+                None => askew += 1,
+            }
+        }
+        if askew > 0 {
+            self.said.push(format!("note       {askew} wire(s) to {} run askew to its pins' new places: draw them again with disconnect and connect", p.reference));
+        }
+        // Put back what hung off each pin.
+        let now_p = now.clone();
+        for (number, h) in hangs {
+            let Some(q) = now_p.pins.iter().find(|q| q.number == number) else { continue };
+            for x in h {
+                match x {
+                    Hang::Label(n) => self.label_at_stub(&now_p, q, &n)?,
+                    Hang::Power(n) => self.power_at(&now_p, q, &n)?,
+                    Hang::Flag => {
+                        let u = self.uuid();
+                        self.push(Sx::list("no_connect", vec![Sx::list("at", vec![Sx::num(q.x), Sx::num(q.y)]), u]));
+                    }
+                    Hang::Wire(..) => {}
+                }
+            }
+        }
+        // The labels put back said so: not news.
+        self.said.retain(|s| !s.starts_with("label ") && !s.starts_with("power "));
+        Ok(())
+    }
+
+    /// Remove the stubs at a pin and what is at their ends, keeping the wires named.
+    fn cut_stubs(&mut self, x: f64, y: f64, keep: &HashSet<String>) {
+        let mut gone = Vec::new();
+        let placed = self.placed();
+        let mut ends = vec![(x, y)];
+        for (i, it) in self.items().iter().enumerate() {
+            if it.head() == "wire" && !keep.contains(it.child("uuid").and_then(|u| u.text(1)).unwrap_or("")) {
+                let w = wire_pts(it);
+                if w.len() == 2 && (k(w[0].0, w[0].1) == k(x, y) || k(w[1].0, w[1].1) == k(x, y)) {
+                    gone.push(i);
+                    ends.push(if k(w[0].0, w[0].1) == k(x, y) { w[1] } else { w[0] });
+                }
+            }
+        }
+        for (i, it) in self.items().iter().enumerate() {
+            if matches!(it.head(), "label" | "global_label" | "no_connect") {
+                let (lx, ly, _) = at3(it);
+                if ends.iter().any(|e| k(e.0, e.1) == k(lx, ly)) {
+                    gone.push(i);
+                }
+            }
+        }
+        for p in placed.iter().filter(|p| p.power) {
+            if p.pins.iter().any(|q| ends[1..].iter().any(|e| k(e.0, e.1) == k(q.x, q.y))) {
+                gone.push(p.item);
+            }
+        }
+        gone.sort_unstable();
+        gone.dedup();
+        let v = self.root.items_mut().unwrap();
+        for i in gone.into_iter().rev() {
+            v.remove(i);
+        }
+    }
+
+    /// Take parts away, with what hangs off their pins.
+    pub fn remove(&mut self, refs: &[String]) -> Result<(), String> {
+        for r in refs {
+            let placed: Vec<Placed> = self.placed().into_iter().filter(|p| &p.reference == r).collect();
+            if placed.is_empty() {
+                return Err(format!("{r}: no such part on this sheet"));
+            }
+            let mut n = 0;
+            for p in &placed {
+                for q in &p.pins {
+                    n += self.cut_at(q.x, q.y, r);
+                }
+            }
+            let items: Vec<usize> = self.placed().into_iter().filter(|p| &p.reference == r).map(|p| p.item).collect();
+            let lib_id = placed[0].lib_id.clone();
+            let v = self.root.items_mut().unwrap();
+            for i in items.into_iter().rev() {
+                v.remove(i);
+            }
+            // Its library symbol goes when nothing uses it.
+            if !self.items().iter().any(|s| s.head() == "symbol" && s.child("lib_id").and_then(|l| l.text(1)) == Some(lib_id.as_str())) {
+                if let Some(ls) = self.root.child_mut("lib_symbols").and_then(|l| l.items_mut()) {
+                    ls.retain(|s| !(s.head() == "symbol" && s.text(1) == Some(lib_id.as_str())));
+                }
+            }
+            self.said.push(format!("removed    {r}{}", if n > 0 { format!(", and {n} item(s) at its pins") } else { String::new() }));
+        }
+        Ok(())
+    }
+
+    /// The paper, title and the rest of the title block.
+    pub fn page(&mut self, paper: Option<&str>, portrait: bool, fields: &[(String, String)]) -> Result<(), String> {
+        let v = self.root.items_mut().unwrap();
+        if let Some(p) = paper {
+            let ok = ["A5", "A4", "A3", "A2", "A1", "A0", "A", "B", "C", "D", "E", "USLetter", "USLegal"];
+            if !ok.contains(&p) {
+                return Err(format!("{p}: paper is one of {}", ok.join(", ")));
+            }
+            let mut it = vec![Sx::atom("paper"), Sx::str(p)];
+            if portrait {
+                it.push(Sx::atom("portrait"));
+            }
+            match v.iter_mut().find(|x| x.head() == "paper") {
+                Some(x) => *x = Sx::List(it),
+                None => v.insert(4.min(v.len()), Sx::List(it)),
+            }
+            self.said.push(format!("paper      {p}{}", if portrait { " portrait" } else { "" }));
+        }
+        if !fields.is_empty() {
+            let at_tb = match v.iter().position(|x| x.head() == "title_block") {
+                Some(i) => i,
+                None => {
+                    let i = v.iter().position(|x| x.head() == "paper").map(|i| i + 1).unwrap_or(v.len());
+                    v.insert(i, Sx::list("title_block", vec![]));
+                    i
+                }
+            };
+            let tb = v[at_tb].items_mut().unwrap();
+            for (k2, val) in fields {
+                let item = match k2.as_str() {
+                    "title" | "date" | "rev" | "company" => Sx::list(k2, vec![Sx::str(val.as_str())]),
+                    c if c.starts_with("comment") => {
+                        let n: u32 = c.trim_start_matches("comment").parse().unwrap_or(1);
+                        Sx::list("comment", vec![Sx::num(n as f64), Sx::str(val.as_str())])
+                    }
+                    _ => return Err(format!("{k2}: title, date, rev, company or comment1…9")),
+                };
+                let same = |x: &Sx| x.head() == item.head() && (item.head() != "comment" || x.text(1) == item.text(1));
+                match tb.iter_mut().find(|x| same(x)) {
+                    Some(x) => *x = item,
+                    None => tb.push(item),
+                }
+                self.said.push(format!("title      {k2}: {val}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Text on the sheet: a heading for an area, a note.
+    pub fn text(&mut self, words: &str, x: f64, y: f64, size: f64) {
+        let u = self.uuid();
+        let mut e = effects(&["left", "bottom"], false);
+        if let Some(f) = e.items_mut().and_then(|v| v.iter_mut().find(|x| x.head() == "font")) {
+            *f = Sx::list("font", vec![Sx::list("size", vec![Sx::num(size), Sx::num(size)])]);
+        }
+        self.push(Sx::list("text", vec![Sx::str(words), Sx::list("exclude_from_sim", vec![yes_no(false)]), at(snap(x), snap(y), 0.0), e, u]));
+        self.said.push(format!("text       \"{words}\" at ({}, {})", fmt(x), fmt(y)));
+    }
+}
+
+fn set_prop(v: &mut Vec<Sx>, name: &str, val: &str, hide_new: bool) {
+    if let Some(p) = v.iter_mut().find(|x| x.head() == "property" && x.text(1) == Some(name)) {
+        if let Some(pv) = p.items_mut() {
+            pv[2] = Sx::str(val);
+        }
+        return;
+    }
+    let (x, y, _) = v.iter().find(|x| x.head() == "at").map(|a| (num(a, 1), num(a, 2), 0.0)).unwrap_or((0.0, 0.0, 0.0));
+    let pos = v.iter().rposition(|x| x.head() == "property").map(|i| i + 1).unwrap_or(v.len());
+    v.insert(pos, Sx::list("property", vec![Sx::str(name), Sx::str(val), at(x, y, 0.0), effects(&[], hide_new)]));
+}
+
+/// Pins in runs: on one symbol, out the same way, each a grid step from the next.
+fn side_by_side(pins: &[(Placed, PinAt)]) -> Vec<Vec<(Placed, PinAt)>> {
+    let mut groups: Vec<Vec<(Placed, PinAt)>> = Vec::new();
+    let mut by: HashMap<(usize, i64, i64), Vec<(Placed, PinAt)>> = HashMap::new();
+    let mut order = Vec::new();
+    for (p, q) in pins {
+        let key = (p.item, q.out.0 as i64, q.out.1 as i64);
+        if !by.contains_key(&key) {
+            order.push(key);
+        }
+        by.entry(key).or_default().push((p.clone(), q.clone()));
+    }
+    for key in order {
+        let mut v = by.remove(&key).unwrap();
+        // Along the edge: x for pins out up or down, y for those out sideways.
+        let along = |q: &PinAt| if q.out.1.abs() > 0.5 { q.x } else { q.y };
+        let across = |q: &PinAt| if q.out.1.abs() > 0.5 { q.y } else { q.x };
+        v.sort_by(|a, b| along(&a.1).total_cmp(&along(&b.1)));
+        let mut run: Vec<(Placed, PinAt)> = Vec::new();
+        for x in v {
+            let next = run.last().is_some_and(|l| (along(&x.1) - along(&l.1)).abs() <= 2.6 && (across(&x.1) - across(&l.1)).abs() < 0.01);
+            if !next && !run.is_empty() {
+                groups.push(std::mem::take(&mut run));
+            }
+            run.push(x);
+        }
+        if !run.is_empty() {
+            groups.push(run);
+        }
+    }
+    groups
+}
+
+fn pin_word(q: &PinAt) -> String {
+    if q.name.is_empty() || q.name == "~" || q.name == q.number {
+        q.number.clone()
+    } else {
+        format!("{} ({})", q.number, q.name)
+    }
+}
+
+pub fn fmt(v: f64) -> String {
+    crate::sexpr::fmt_num((v * 100.0).round() / 100.0)
+}
+
+fn snap_text(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn label_len(s: &str) -> f64 {
+    s.chars().count() as f64 * 1.27 * 0.8 + 2.0
+}
+
+fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn wire_pts(it: &Sx) -> Vec<(f64, f64)> {
+    it.child("pts").map(|p| p.children("xy").map(|xy| (num(xy, 1), num(xy, 2))).collect()).unwrap_or_default()
+}
+
+fn on_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let e = 0.01;
+    if (a.0 - b.0).abs() < e {
+        (p.0 - a.0).abs() < e && p.1 >= a.1.min(b.1) - e && p.1 <= a.1.max(b.1) + e
+    } else if (a.1 - b.1).abs() < e {
+        (p.1 - a.1).abs() < e && p.0 >= a.0.min(b.0) - e && p.0 <= a.0.max(b.0) + e
+    } else {
+        false
+    }
+}
+
+/// Square-cornered ways from a to b: one corner either way, two corners with the middle leg
+/// in steps across.
+fn candidates(a: (f64, f64), b: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
+    let mut v = vec![vec![a, (b.0, a.1), b], vec![a, (a.0, b.1), b]];
+    if (a.0 - b.0).abs() < 0.01 || (a.1 - b.1).abs() < 0.01 {
+        v.insert(0, vec![a, b]);
+    }
+    for n in 1..=12 {
+        for s in [-1.0, 1.0] {
+            let off = s * n as f64 * 2.54;
+            let mx = snap((a.0 + b.0) / 2.0 + off);
+            v.push(vec![a, (mx, a.1), (mx, b.1), b]);
+            let my = snap((a.1 + b.1) / 2.0 + off);
+            v.push(vec![a, (a.0, my), (b.0, my), b]);
+            // Out past both, around what stands between.
+            let ox = snap(a.0.max(b.0) + off.abs() * if s > 0.0 { 1.0 } else { 0.0 } + if s < 0.0 { -(a.0.max(b.0) - a.0.min(b.0)) - off.abs() } else { 0.0 });
+            v.push(vec![a, (ox, a.1), (ox, b.1), b]);
+            let oy = snap(a.1.max(b.1) + off.abs() * if s > 0.0 { 1.0 } else { 0.0 } + if s < 0.0 { -(a.1.max(b.1) - a.1.min(b.1)) - off.abs() } else { 0.0 });
+            v.push(vec![a, (a.0, oy), (b.0, oy), b]);
+        }
+    }
+    v
+}
+
+fn seg_hits_box(a: (f64, f64), b: (f64, f64), r: &[f64; 4]) -> bool {
+    let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+    let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+    x0 < r[2] && r[0] < x1.max(x0 + 0.001) && y0 < r[3] && r[1] < y1.max(y0 + 0.001)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn path_clear(path: &[(f64, f64)], obstacles: &[[f64; 4]], pts: &HashMap<(i64, i64), Vec<String>>, wires: &[Seg], from: (f64, f64), to: (f64, f64), ours: &[(f64, f64)]) -> bool {
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a == b {
+            continue;
+        }
+        if obstacles.iter().any(|r| seg_hits_box(a, b, r)) {
+            return false;
+        }
+        // Nothing else may lie on it: that would join it.
+        for (p, what) in pts {
+            let pp = (p.0 as f64 / 100.0, p.1 as f64 / 100.0);
+            let is_end = k(pp.0, pp.1) == k(from.0, from.1) || k(pp.0, pp.1) == k(to.0, to.1);
+            if is_end || what.is_empty() {
+                continue;
+            }
+            if on_segment(pp, a, b) && !ours.iter().any(|o| k(o.0, o.1) == *p) {
+                return false;
+            }
+        }
+        // Nor may it run along another wire, or end on its middle.
+        for (c, d) in wires {
+            let along = ((a.0 - b.0).abs() < 0.01 && (c.0 - d.0).abs() < 0.01 && (a.0 - c.0).abs() < 0.01 && a.1.max(b.1) > c.1.min(d.1) + 0.01 && c.1.max(d.1) > a.1.min(b.1) + 0.01)
+                || ((a.1 - b.1).abs() < 0.01 && (c.1 - d.1).abs() < 0.01 && (a.1 - c.1).abs() < 0.01 && a.0.max(b.0) > c.0.min(d.0) + 0.01 && c.0.max(d.0) > a.0.min(b.0) + 0.01);
+            if along {
+                return false;
+            }
+        }
+    }
+    // Corners must not land on anything.
+    for c in &path[1..path.len() - 1] {
+        if pts.contains_key(&k(c.0, c.1)) {
+            return false;
+        }
+        if wires.iter().any(|(p, q)| on_segment(*c, *p, *q)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// How many units a library symbol has.
+fn unit_count(lib: &Sx) -> u32 {
+    lib.children("symbol")
+        .filter_map(|u| {
+            let name = u.text(1)?;
+            let mut it = name.rsplitn(3, '_');
+            it.next()?;
+            it.next()?.parse::<u32>().ok()
+        })
+        .max()
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// A library symbol's box and pins where it stands.
+pub(crate) fn shape(lib: &Sx, unit: u32, style: u32, place: &Place) -> ([f64; 4], Vec<PinAt>) {
+    let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut grow = |(px, py): (f64, f64)| {
+        bb = [bb[0].min(px), bb[1].min(py), bb[2].max(px), bb[3].max(py)];
+    };
+    let mut pins = Vec::new();
+    for u in units(lib, unit, style) {
+        for it in u.items().iter().skip(1) {
+            for p in item_points(it) {
+                grow(place.map(p.0, p.1));
+            }
+            if it.head() == "pin" {
+                let (px, py, pa) = at3(it);
+                let len = it.child("length").map(|l| num(l, 1)).unwrap_or(0.0);
+                let (c, s) = (pa.to_radians().cos().round(), pa.to_radians().sin().round());
+                let q = place.map(px, py);
+                grow(q);
+                grow(place.map(px + len * c, py + len * s));
+                let o = place.map(px - c, py - s);
+                let out = ((o.0 - q.0).round(), (o.1 - q.1).round());
+                pins.push(PinAt {
+                    number: it.child("number").and_then(|n| n.text(1)).unwrap_or("").to_string(),
+                    name: it.child("name").and_then(|n| n.text(1)).unwrap_or("").to_string(),
+                    kind: it.text(1).unwrap_or("").to_string(),
+                    x: q.0,
+                    y: q.1,
+                    out,
+                });
+            }
+        }
+    }
+    if !bb[0].is_finite() {
+        bb = [place.x - 1.0, place.y - 1.0, place.x + 1.0, place.y + 1.0];
+    }
+    (bb, pins)
+}
+
+#[derive(Default, Clone)]
+pub struct AddOptions {
+    pub reference: Option<String>,
+    pub value: Option<String>,
+    pub footprint: Option<String>,
+    pub fields: Vec<(String, String)>,
+    pub at: Option<(f64, f64)>,
+    pub near: Option<String>,
+    pub rot: f64,
+    pub mirror: Option<char>,
+    pub unit: Option<u32>,
+    pub dnp: bool,
+}
+
+#[derive(Default, Clone)]
+pub struct SetOptions {
+    pub reference: Option<String>,
+    pub value: Option<String>,
+    pub footprint: Option<String>,
+    pub fields: Vec<(String, String)>,
+    pub at: Option<(f64, f64)>,
+    pub by: Option<(f64, f64)>,
+    pub rot: Option<f64>,
+    pub mirror: Option<char>,
+    pub unit: Option<u32>,
+    pub dnp: Option<bool>,
+}
+
+// ---------------------------------------------------------------- a new schematic
+
+/// A new, empty schematic and its project file. Writes nothing over what is there.
+pub fn create(file: &Path, title: &str, paper: &str) -> Result<(), String> {
+    if file.exists() {
+        return Err(format!("{} exists already", file.display()));
+    }
+    let mut rng = Rng::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7));
+    let uuid = rng.uuid();
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let date = crate::release::today();
+    let sx = Sx::list(
+        "kicad_sch",
+        vec![
+            Sx::list("version", vec![Sx::atom("20250114")]),
+            Sx::list("generator", vec![Sx::str("eeschema")]),
+            Sx::list("generator_version", vec![Sx::str("9.0")]),
+            Sx::list("uuid", vec![Sx::str(uuid.as_str())]),
+            Sx::list("paper", vec![Sx::str(paper)]),
+            Sx::list("title_block", vec![Sx::list("title", vec![Sx::str(title)]), Sx::list("date", vec![Sx::str(date.as_str())])]),
+            Sx::list("lib_symbols", vec![]),
+            Sx::list("sheet_instances", vec![Sx::list("path", vec![Sx::str("/"), Sx::list("page", vec![Sx::str("1")])])]),
+            Sx::list("embedded_fonts", vec![Sx::atom("no")]),
+        ],
+    );
+    std::fs::write(file, sx.write()).map_err(|e| format!("{}: {e}", file.display()))?;
+    let pro = file.with_extension("kicad_pro");
+    if !pro.exists() {
+        let j = Json::obj(vec![
+            ("meta", Json::obj(vec![("filename", format!("{stem}.kicad_pro").into()), ("version", 3.0.into())])),
+            ("sheets", Json::Arr(vec![Json::Arr(vec![uuid.as_str().into(), "Root".into()])])),
+            ("text_variables", Json::obj(vec![])),
+        ]);
+        std::fs::write(&pro, j.pretty()).map_err(|e| format!("{}: {e}", pro.display()))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- learning a style
+
+/// The habits of a drawn schematic, measured: how its pins are joined, how long its stubs are,
+/// how its supplies are drawn, how far apart its parts stand. What a style can take from it.
+pub fn learn(file: &Path) -> Result<Vec<(String, Json)>, String> {
+    let sch = schematic::load(file, false)?;
+    let mut wires = 0usize;
+    let mut wire_len = Vec::new();
+    let mut labels = 0usize;
+    let mut globals = 0usize;
+    let mut power_syms = 0usize;
+    let mut power_labels = 0usize;
+    let mut gaps = Vec::new();
+    let mut seen_files = HashSet::new();
+    for sh in &sch.sheets {
+        if !seen_files.insert(sh.file.clone()) {
+            continue;
+        }
+        wires += sh.wires.len();
+        for w in &sh.wires {
+            wire_len.push((w.a.0 - w.b.0).abs() + (w.a.1 - w.b.1).abs());
+        }
+        for l in &sh.labels {
+            match l.kind {
+                "local" => labels += 1,
+                "global" => globals += 1,
+                _ => {}
+            }
+            let up = l.text.to_uppercase();
+            if up.starts_with('+') || up.starts_with("GND") || up.starts_with("PP") || up.starts_with("VCC") || up.starts_with("VDD") {
+                power_labels += 1;
+            }
+        }
+        power_syms += sh.symbols.iter().filter(|y| y.power).count();
+        let parts: Vec<&schematic::Symbol> = sh.symbols.iter().filter(|y| !y.power).collect();
+        for (i, a) in parts.iter().enumerate() {
+            let mut best = f64::INFINITY;
+            for (j, b) in parts.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let dx = (a.bbox[0] - b.bbox[2]).max(b.bbox[0] - a.bbox[2]).max(0.0);
+                let dy = (a.bbox[1] - b.bbox[3]).max(b.bbox[1] - a.bbox[3]).max(0.0);
+                best = best.min(dx.max(dy));
+            }
+            if best.is_finite() {
+                gaps.push(best);
+            }
+        }
+    }
+    let median = |v: &mut Vec<f64>| {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    let short = wire_len.iter().filter(|l| **l <= 5.1).count();
+    let long = wires - short;
+    let named = labels + globals;
+    let connect = if long as f64 > named as f64 * 1.5 {
+        if named < 3 {
+            "wires"
+        } else {
+            "mixed"
+        }
+    } else if long * 3 < named {
+        "labels"
+    } else {
+        "mixed"
+    };
+    let mut stubs: Vec<f64> = wire_len.iter().copied().filter(|l| *l > 0.0 && *l <= 7.62).collect();
+    let stub = (median(&mut stubs) / 1.27).round().max(1.0) * 1.27;
+    let mut long_lens: Vec<f64> = wire_len.iter().copied().filter(|l| *l > 5.1).collect();
+    let wire_max = (median(&mut long_lens) * 2.0 / 2.54).round() * 2.54;
+    let spacing = (median(&mut gaps) / 1.27).round().clamp(2.0, 16.0) * 1.27;
+    let power = if power_syms >= power_labels { "symbols" } else { "labels" };
+    let labels_kind = if globals > labels { "global" } else { "local" };
+    let mut out: Vec<(String, Json)> = vec![
+        ("connect".into(), connect.into()),
+        ("stub".into(), crate::sexpr::fmt_num(stub).parse::<f64>().unwrap_or(2.54).into()),
+        ("spacing".into(), crate::sexpr::fmt_num(spacing).parse::<f64>().unwrap_or(7.62).into()),
+        ("power".into(), power.into()),
+        ("labels".into(), labels_kind.into()),
+    ];
+    if connect != "labels" {
+        out.push(("wire_max".into(), wire_max.max(10.16).into()));
+    }
+    let summary = format!(
+        "learned from {}: {wires} wires ({long} longer than a stub), {labels} labels, {globals} global labels, {power_syms} power symbols, {power_labels} supply labels; parts stand {:.1} mm apart",
+        file.file_name().unwrap_or_default().to_string_lossy(),
+        spacing
+    );
+    out.push(("about".into(), summary.into()));
+    Ok(out)
+}

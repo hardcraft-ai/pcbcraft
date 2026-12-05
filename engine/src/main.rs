@@ -550,6 +550,37 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            wires, labels and sheet boxes, each on its net by the
                                            board's names (KiCad's netlist; --no-kicad: from the
                                            labels). --svg DIR draws each sheet there (kicad-cli)
+  pcbcraft schematic symbols WORDS... [--project DIR] [--limit N] [--json]
+                                           find symbols in KiCad's libraries (and the project's):
+                                           every word in the name, description, key words or
+                                           footprint. stm32f072 lqfp64, db15, usb c receptacle
+  pcbcraft schematic new FILE.kicad_sch [--title T] [--paper A4] [--style NAME]
+                                           a new empty schematic and its project
+  pcbcraft schematic add FILE LIB:NAME [--ref R] [--value V] [--footprint LIB:FP] [--field K=V]...
+                     [--at X,Y | --near REF | --near REF.PIN] [--rot DEG] [--mirror x|y] [--unit N] [--dnp] [--sheet S]
+                                           put a symbol on the sheet, numbered on, in free room (near a
+                                           part or pin when asked), every unit unless --unit
+  pcbcraft schematic set FILE REF [--ref NEW] [--value V] [--footprint F] [--field K=V]... [--dnp yes|no]
+                     [--at X,Y | --by DX,DY] [--rot DEG] [--mirror x|y|none] [--unit N] [--sheet S]
+                                           change a part; --field K= takes a field away. Moved or
+                                           turned, its stubs, labels and power symbols go with it
+  pcbcraft schematic connect FILE REF.PIN... [--net NAME] [--as labels|wires|mixed] [--sheet S]
+                                           join pins on one net the way the project's style says:
+                                           stubs and labels, wires, power symbols for supplies.
+                                           U1.GND is every pin called GND
+  pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
+  pcbcraft schematic noconnect FILE REF.PIN...    flag pins that stay open
+  pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
+  pcbcraft schematic remove FILE REF...           take parts away, with their stubs and labels
+  pcbcraft schematic text FILE WORDS --at X,Y [--size MM]   a heading or a note on the sheet
+  pcbcraft schematic page FILE [--paper A3] [--portrait] [--title T] [--rev R] [--date D] [--company C] [--comment1 T]
+                                           the paper and the title block
+  pcbcraft schematic style FILE [NAME] [--set KEY=VALUE]... [--save-as NAME] [--learn EXAMPLE.kicad_sch] [--json]
+                                           how the project's schematic is drawn: where parts go, how
+                                           pins are joined, its colours. NAME picks one (labels, wires,
+                                           tube-radio, instrument, phone, dark, or your own); --set
+                                           changes a value; --save-as keeps it as your own style;
+                                           --learn measures a drawn schematic's habits into one
   pcbcraft follow BOARD REF [--show] [--json]
                                            follow a part's signals out: from each pin along its net,
                                            through parts of two pins in series (a resistor, a bead),
@@ -3999,8 +4030,248 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// Where pads are, as lines or as data.
+fn xy_of(v: &str, what: &str) -> Result<(f64, f64), String> {
+    let (a, b) = v.split_once(',').ok_or_else(|| format!("--{what}: X,Y in mm, as 100,50"))?;
+    Ok((a.trim().parse().map_err(|_| format!("--{what}: {v}"))?, b.trim().parse().map_err(|_| format!("--{what}: {v}"))?))
+}
+
+fn fields_of(a: &Args) -> Result<Vec<(String, String)>, String> {
+    a.all("field").iter().map(|f| f.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).ok_or_else(|| format!("--field {f}: NAME=VALUE"))).collect()
+}
+
+fn mirror_of(a: &Args) -> Result<Option<char>, String> {
+    match a.get("mirror") {
+        None => Ok(None),
+        Some("x") => Ok(Some('x')),
+        Some("y") => Ok(Some('y')),
+        Some("none") => Ok(Some('-')),
+        Some(m) => Err(format!("--mirror {m}: x, y or none")),
+    }
+}
+
+/// Changing a schematic: `pcbcraft schematic VERB FILE …`.
+fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::schedit::{self, AddOptions, SetOptions};
+    use pcbcraft::schstyle;
+    let a = Args::parse(argv, &["json", "dnp", "portrait"])?;
+    if verb == "symbols" {
+        let project = a.get("project").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let limit = a.num("limit")?.unwrap_or(15.0) as usize;
+        let hits = schedit::search(&project, &a.pos, limit);
+        if a.has("json") {
+            let list: Vec<Json> = hits
+                .iter()
+                .map(|f| Json::obj(vec![("id", f.id.as_str().into()), ("description", f.description.as_str().into()), ("footprint", f.footprint.as_str().into()), ("filters", f.filters.as_str().into()), ("reference", f.reference.as_str().into()), ("pins", f.pins.into()), ("power", f.power.into())]))
+                .collect();
+            println!("{}", Json::Arr(list).pretty());
+            return Ok(true);
+        }
+        if hits.is_empty() {
+            println!("symbols    none with every word; try fewer, or the part's family (stm32f072 → STM32F072R)");
+            return Ok(false);
+        }
+        for f in &hits {
+            let fp = if f.footprint.is_empty() { if f.filters.is_empty() { String::new() } else { format!("  footprints {}", f.filters) } } else { format!("  {}", f.footprint) };
+            println!("{:<44} {:>3} pins  {}{fp}", f.id, f.pins, f.description.chars().take(90).collect::<String>());
+        }
+        return Ok(true);
+    }
+    let file = a.pos.first().map(PathBuf::from).ok_or_else(|| format!("which schematic? pcbcraft schematic {verb} FILE.kicad_sch …"))?;
+    if verb == "new" {
+        let paper = a.get("paper").unwrap_or("A4");
+        let title = a.get("title").map(|s| s.to_string()).unwrap_or_else(|| file.file_stem().unwrap_or_default().to_string_lossy().to_string());
+        schedit::create(&file, &title, paper)?;
+        if let Some(st) = a.get("style") {
+            schstyle::named(st).ok_or_else(|| format!("no style called {st}: {}", schstyle::names().join(", ")))?;
+            schstyle::save(&file, st, &[])?;
+        }
+        println!("new        {} ({paper}), style {}", file.display(), schstyle::of(&file)?.name);
+        println!("next       pcbcraft schematic symbols WORDS finds parts; pcbcraft schematic add {} LIB:NAME puts one on", file.display());
+        return Ok(true);
+    }
+    if !file.is_file() {
+        return Err(format!("{}: no such file", file.display()));
+    }
+    if verb == "style" {
+        let root = pcbcraft::schematic::root_of(&file);
+        if let Some(ex) = a.get("learn") {
+            let learned = schedit::learn(Path::new(ex))?;
+            let (base, _) = schstyle::choice(&root);
+            let name = a.get("save-as").ok_or("--learn takes --save-as NAME: the style is kept as your own under that name")?;
+            let f = schstyle::save_own(name, &base, &learned)?;
+            for (k, v) in &learned {
+                println!("  {k:<10} {}", v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.write()));
+            }
+            println!("wrote {} (starts from {base}; set its rules and colours there, or with --set)", f.display());
+            return Ok(true);
+        }
+        let (mut base, mut changes) = schstyle::choice(&root);
+        let mut changed = false;
+        if let Some(n) = a.pos.get(1) {
+            schstyle::named(n).ok_or_else(|| format!("no style called {n}: {}", schstyle::names().join(", ")))?;
+            base = n.clone();
+            changes.clear();
+            changed = true;
+        }
+        for kv in a.all("set") {
+            let (k, v) = kv.split_once('=').ok_or_else(|| format!("--set {kv}: KEY=VALUE"))?;
+            let val = Json::parse(v).unwrap_or_else(|_| Json::str(v));
+            changes.retain(|(c, _)| c != k);
+            changes.push((k.to_string(), val));
+            changed = true;
+        }
+        if let Some(name) = a.get("save-as") {
+            let f = schstyle::save_own(name, &base, &changes)?;
+            println!("wrote {}", f.display());
+            schstyle::save(&root, name, &[])?;
+            base = name.to_string();
+            changes.clear();
+            changed = true;
+        }
+        if changed {
+            let f = schstyle::save(&root, &base, &changes)?;
+            println!("wrote {}", f.display());
+        }
+        let st = schstyle::of(&root)?;
+        if a.has("json") {
+            let mut j = schstyle::to_json(&st);
+            j.set("styles", Json::Arr(schstyle::all().iter().map(|s| Json::obj(vec![("name", s.name.as_str().into()), ("about", s.about.as_str().into())])).collect()));
+            println!("{}", j.pretty());
+            return Ok(true);
+        }
+        println!("style      {}: {}", st.name, st.about);
+        println!("  joins      {} (stub {} mm{}), labels {}, supplies by {}", st.connect, st.stub, if st.connect == "mixed" { format!(", wires up to {} mm", st.wire_max) } else { String::new() }, st.labels, st.power);
+        println!("  room       {} mm around parts, signals run {}", st.spacing, st.flow);
+        for r in &st.rules {
+            println!("  rule       {r}");
+        }
+        println!("  colours    {}", st.colours.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
+        println!("styles     {}", schstyle::all().iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", "));
+        return Ok(true);
+    }
+    let mut d = schedit::open(&file, a.get("sheet"))?;
+    match verb {
+        "pins" => {
+            let r = a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?;
+            let parts: Vec<schedit::Placed> = d.placed().into_iter().filter(|p| &p.reference == r).collect();
+            if parts.is_empty() {
+                return Err(format!("{r}: no such part on this sheet"));
+            }
+            let sch = pcbcraft::schematic::load(&d.file, false)?;
+            let sheet = sch.sheets.iter().find(|s| s.path == d.paths[0]);
+            let net_of = |num: &str| -> String {
+                sheet
+                    .and_then(|s| s.symbols.iter().find(|y| &y.reference == r && y.pins.iter().any(|q| q.number == num)))
+                    .and_then(|y| y.pins.iter().find(|q| q.number == num))
+                    .map(|q| sch.nets.get(q.net).cloned().unwrap_or_default())
+                    .unwrap_or_default()
+            };
+            let loose: std::collections::HashSet<(String, String)> = pcbcraft::schematic::loose_pins(&sch).into_iter().map(|(_, r, p)| (r, p)).collect();
+            let mut rows = Vec::new();
+            for p in &parts {
+                for q in &p.pins {
+                    let loose = loose.contains(&(r.clone(), q.number.clone()));
+                    let net = if loose { String::new() } else { net_of(&q.number) };
+                    rows.push((p.unit, q.clone(), net));
+                }
+            }
+            if a.has("json") {
+                let list: Vec<Json> = rows
+                    .iter()
+                    .map(|(u, q, n)| Json::obj(vec![("unit", (*u as f64).into()), ("number", q.number.as_str().into()), ("name", q.name.as_str().into()), ("type", q.kind.as_str().into()), ("x", q.x.into()), ("y", q.y.into()), ("out", match q.out { (x, _) if x > 0.5 => "right", (x, _) if x < -0.5 => "left", (_, y) if y < -0.5 => "up", _ => "down" }.into()), ("net", n.as_str().into())]))
+                    .collect();
+                println!("{}", Json::Arr(list).pretty());
+                return Ok(true);
+            }
+            println!("{r}        {} {} ({} unit(s) on the sheet)", parts[0].lib_id, parts[0].value, parts.len());
+            for (u, q, n) in rows {
+                let dir = match q.out { (x, _) if x > 0.5 => "→", (x, _) if x < -0.5 => "←", (_, y) if y < -0.5 => "↑", _ => "↓" };
+                let net = if n.is_empty() || n.starts_with("unconnected-") { "-".to_string() } else { n };
+                println!("  {:>5} {:<16} {:<14} {dir} ({}, {})  {net}{}", q.number, q.name, q.kind, schedit::fmt(q.x), schedit::fmt(q.y), if parts.len() > 1 { format!("  unit {u}") } else { String::new() });
+            }
+            return Ok(true);
+        }
+        "add" => {
+            let id = a.pos.get(1).ok_or("add which symbol? pcbcraft schematic add FILE Library:Name (pcbcraft schematic symbols WORDS finds one)")?;
+            let o = AddOptions {
+                reference: a.get("ref").map(|s| s.to_string()),
+                value: a.get("value").map(|s| s.to_string()),
+                footprint: a.get("footprint").map(|s| s.to_string()),
+                fields: fields_of(&a)?,
+                at: a.get("at").map(|v| xy_of(v, "at")).transpose()?,
+                near: a.get("near").map(|s| s.to_string()),
+                rot: a.num("rot")?.unwrap_or(0.0),
+                mirror: mirror_of(&a)?.filter(|m| *m != '-'),
+                unit: a.num("unit")?.map(|u| u as u32),
+                dnp: a.has("dnp"),
+            };
+            d.add(id, &o)?;
+        }
+        "set" => {
+            let r = a.pos.get(1).ok_or("set which part? pcbcraft schematic set FILE REF --value 10k")?.clone();
+            let o = SetOptions {
+                reference: a.get("ref").map(|s| s.to_string()),
+                value: a.get("value").map(|s| s.to_string()),
+                footprint: a.get("footprint").map(|s| s.to_string()),
+                fields: fields_of(&a)?,
+                at: a.get("at").map(|v| xy_of(v, "at")).transpose()?,
+                by: a.get("by").map(|v| xy_of(v, "by")).transpose()?,
+                rot: a.num("rot")?,
+                mirror: mirror_of(&a)?,
+                unit: a.num("unit")?.map(|u| u as u32),
+                dnp: match a.get("dnp") {
+                    None if a.has("dnp") => Some(true),
+                    None => None,
+                    Some(v) => Some(matches!(v, "yes" | "true" | "1" | "")),
+                },
+            };
+            d.set(&r, &o)?;
+        }
+        "remove" => d.remove(&a.pos[1..])?,
+        "connect" => d.connect(&a.pos[1..], a.get("net"), a.get("as"))?,
+        "disconnect" => d.disconnect(&a.pos[1..])?,
+        "noconnect" => d.noconnect(&a.pos[1..])?,
+        "text" => {
+            let words = a.pos.get(1).ok_or("what text? pcbcraft schematic text FILE \"Power\" --at 20,20")?;
+            let (x, y) = xy_of(a.get("at").ok_or("--at X,Y: where the text goes")?, "at")?;
+            d.text(words, x, y, a.num("size")?.unwrap_or(1.27));
+        }
+        "page" => {
+            let mut fields = Vec::new();
+            for k in ["title", "date", "rev", "company", "comment1", "comment2", "comment3", "comment4"] {
+                if let Some(v) = a.get(k) {
+                    fields.push((k.to_string(), v.to_string()));
+                }
+            }
+            d.page(a.get("paper"), a.has("portrait"), &fields)?;
+        }
+        _ => unreachable!(),
+    }
+    d.save()?;
+    for s in &d.said {
+        println!("{s}");
+    }
+    // What it is now: pins left with nothing at them on this sheet.
+    let after = pcbcraft::schematic::load(&d.file, false)?;
+    let sheet_name = after.sheets.iter().find(|s| s.path == d.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
+    let loose: Vec<String> = pcbcraft::schematic::loose_pins(&after).into_iter().filter(|(sh, _, _)| *sh == sheet_name).map(|(_, r, p)| format!("{r}.{p}")).collect();
+    if loose.is_empty() {
+        println!("check      every pin on the sheet is joined or flagged");
+    } else {
+        println!("check      {} pin(s) with nothing at them yet: {}{}", loose.len(), loose.iter().take(16).cloned().collect::<Vec<_>>().join(" "), if loose.len() > 16 { " …" } else { "" });
+    }
+    println!("wrote {}", d.file.display());
+    if !d.refs.is_empty() || !d.nets.is_empty() {
+        let _ = pcbcraft::watch::highlight(&d.file, &[], &d.refs, &d.nets, verb);
+    }
+    Ok(true)
+}
+
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
+    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style"].contains(v)) {
+        return schematic_edit(verb, &argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -4012,7 +4283,11 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
         schematic::draw(&s.root, d)?;
     }
     if a.has("json") {
-        println!("{}", s.to_json(svg.as_deref()).write());
+        let mut j = s.to_json(svg.as_deref());
+        let st = pcbcraft::schstyle::of(&s.root)?;
+        j.set("style", pcbcraft::schstyle::to_json(&st));
+        j.set("styles", Json::Arr(pcbcraft::schstyle::names().into_iter().map(Json::from).collect()));
+        println!("{}", j.write());
         return Ok(true);
     }
     for sh in &s.sheets {

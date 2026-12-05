@@ -113,35 +113,35 @@ pub fn root_of(file: &Path) -> PathBuf {
     file.to_path_buf()
 }
 
-fn num(s: &Sx, i: usize) -> f64 {
+pub(crate) fn num(s: &Sx, i: usize) -> f64 {
     s.f64(i).unwrap_or(0.0)
 }
 
-fn at3(s: &Sx) -> (f64, f64, f64) {
+pub(crate) fn at3(s: &Sx) -> (f64, f64, f64) {
     s.child("at").map(|a| (num(a, 1), num(a, 2), num(a, 3))).unwrap_or((0.0, 0.0, 0.0))
 }
 
-fn prop<'a>(s: &'a Sx, name: &str) -> Option<&'a str> {
+pub(crate) fn prop<'a>(s: &'a Sx, name: &str) -> Option<&'a str> {
     s.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2))
 }
 
-fn hidden(s: &Sx) -> bool {
+pub(crate) fn hidden(s: &Sx) -> bool {
     s.flag("hide") || s.child("effects").is_some_and(|e| e.flag("hide"))
 }
 
 /// A symbol's place on the page: turned, mirrored, moved.
 #[derive(Clone, Copy)]
-struct Place {
-    x: f64,
-    y: f64,
-    rot: f64,
-    mirror_x: bool,
-    mirror_y: bool,
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub rot: f64,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
 }
 
 impl Place {
     /// A point of the library drawing (y up) on the page (y down).
-    fn map(&self, lx: f64, ly: f64) -> (f64, f64) {
+    pub(crate) fn map(&self, lx: f64, ly: f64) -> (f64, f64) {
         let (x, y) = (lx, -ly);
         let a = self.rot.to_radians();
         let (c, s) = (a.cos().round(), a.sin().round());
@@ -159,7 +159,7 @@ impl Place {
 
 /// The drawing units of a library symbol that a placed one shows: those of its unit and those
 /// common to all, in its body style.
-fn units(lib: &Sx, unit: u32, style: u32) -> Vec<&Sx> {
+pub(crate) fn units(lib: &Sx, unit: u32, style: u32) -> Vec<&Sx> {
     lib.children("symbol")
         .filter(|u| {
             let name = u.text(1).unwrap_or("");
@@ -172,7 +172,7 @@ fn units(lib: &Sx, unit: u32, style: u32) -> Vec<&Sx> {
 }
 
 /// Points of a drawing item in the library's frame, enough to bound it.
-fn item_points(it: &Sx) -> Vec<(f64, f64)> {
+pub(crate) fn item_points(it: &Sx) -> Vec<(f64, f64)> {
     let pt = |n: &str| it.child(n).map(|p| (num(p, 1), num(p, 2)));
     match it.head() {
         "rectangle" => [pt("start"), pt("end")].into_iter().flatten().collect(),

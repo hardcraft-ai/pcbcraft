@@ -142,6 +142,11 @@ The **Schematic** button opens the project's schematic beside the board, drawn b
 either and the other shows it, double-click a sheet to go in, Cmd-F to find; Claude's highlights show on both
 (`pcbcraft schematic FILE.kicad_sch --json` gives Claude where everything is on the sheets).
 
+Claude draws the schematic too, one command at a time: `pcbcraft schematic new`, `symbols` (KiCad's libraries
+searched), `add`, `connect`, `set`, `remove`. Pins are joined in the project's drawing style (labels, wires, power
+rails; a style also says where parts go and the colours), one of those that come with PCBCraft or one learned from
+examples ([skill/schematic/SKILL.md](skill/schematic/SKILL.md)).
+
 ## The app
 
 `app/` is a desktop app (Tauri) on top of the same engine: the board in 3D with solder mask, pads and parts, the

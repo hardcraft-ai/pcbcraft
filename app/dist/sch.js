@@ -8,6 +8,7 @@
 // it is used, with its symbols, pins, wires and labels in page mm, each on its net.
 
 import { search } from './find.js';
+import { recolour, pageOf, isLight } from './schstyle.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -26,7 +27,9 @@ let crispTimer = 0;
 let picked = { refs: new Set(), nets: new Set() }; // what is picked here or on the board
 let found = { refs: new Set(), nets: new Set() }; // what a search found
 let hover = null;
-let paper = false;
+let paper = true; // the style's page is light: what is drawn over it takes darker colours
+let style = null; // the project's style: its colours
+const pictures = new Map(); // picture URL and style → the recoloured picture's URL
 let quiet = false; // a pick told from the board is not told back
 
 // ---------------------------------------------------------------- reading
@@ -35,6 +38,7 @@ function load(data, urls, keep) {
   const before = sch?.sheets[at]?.path;
   sch = data;
   svgs = urls || {};
+  setStyle(data.style, data.styles);
   sch.board = boardLike(sch);
   // Parts of more than one unit are on several symbols: a part is its reference.
   $('empty').style.display = 'none';
@@ -105,8 +109,8 @@ function go(i, fit = true) {
   const sh = sch.sheets[at];
   $('sheets').value = String(at);
   const url = sh.svg && svgs[sh.svg];
-  $('img').src = url || '';
   $('img').style.display = url ? '' : 'none';
+  showPicture(url);
   const [W, H] = sh.paper;
   $('over').setAttribute('viewBox', `0 0 ${W} ${H}`);
   crumbs();
@@ -140,12 +144,42 @@ $('crumbs').addEventListener('click', (e) => {
 $('sheets').addEventListener('change', () => go(+$('sheets').value));
 $('b_up').addEventListener('click', up);
 $('b_fit').addEventListener('click', fitPage);
-$('b_paper').addEventListener('click', () => {
-  paper = !paper;
+$('style').addEventListener('change', () => host.post({ type: 'style', name: $('style').value }));
+
+// The project's style: the picker shows it, the page and what is drawn over it take its colours.
+function setStyle(st, names) {
+  const was = JSON.stringify(style?.colours || {});
+  style = st || null;
+  paper = isLight(style);
   document.body.classList.toggle('paper', paper);
-  $('b_paper').classList.toggle('on', paper);
-  host.post({ type: 'paper', on: paper });
-});
+  document.documentElement.style.setProperty('--bg', paper ? '#d9d7d0' : '#0b0e14');
+  const sel = $('style');
+  const list = names && names.length ? names : style ? [style.name] : [];
+  sel.innerHTML = list.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  if (style) sel.value = style.name;
+  sel.title = style ? `${style.name}: ${style.about}` : 'How the schematic is drawn';
+  sel.style.display = list.length ? '' : 'none';
+  if (was !== JSON.stringify(style?.colours || {})) pictures.clear();
+}
+
+// KiCad's picture of the sheet in the style's colours.
+async function showPicture(url) {
+  const img = $('img');
+  if (!url) return void (img.src = '');
+  const key = `${url}|${JSON.stringify(style?.colours || {})}`;
+  let src = pictures.get(key);
+  if (!src) {
+    try {
+      const text = await (await fetch(url)).text();
+      src = URL.createObjectURL(new Blob([recolour(text, style)], { type: 'image/svg+xml' }));
+    } catch {
+      src = url;
+    }
+    pictures.set(key, src);
+  }
+  const sh = sch.sheets[at];
+  if (sh.svg && svgs[sh.svg] === url) img.src = src;
+}
 $('b_board').addEventListener('click', () => host.post({ type: 'board' }));
 $('b_kicad').addEventListener('click', () => host.post({ type: 'kicad' }));
 $('b_claude').addEventListener('click', showClaude);
@@ -640,7 +674,7 @@ async function showClaude() {
   c.width = Math.round(r.width);
   c.height = Math.round(r.height);
   const g = c.getContext('2d');
-  g.fillStyle = paper ? '#f5f4ef' : '#0b0e14';
+  g.fillStyle = pageOf(style);
   g.fillRect(0, 0, c.width, c.height);
   try {
     const [W, H] = sh.paper;
@@ -652,7 +686,6 @@ async function showClaude() {
       const im = new Image();
       im.src = src;
       await im.decode();
-      if (!paper && src === img.src) g.filter = 'invert(.9) hue-rotate(180deg)';
       g.drawImage(im, view.ox, view.oy, W * view.s, H * view.s);
       g.filter = 'none';
     }
@@ -673,11 +706,6 @@ host.on('ai', ({ payload }) => {
 host.on('error', ({ payload }) => {
   $('empty').style.display = 'grid';
   $('empty').innerHTML = `<div class="err" style="max-width:600px;text-align:center">${esc(payload)}</div>`;
-});
-host.on('paper', ({ payload }) => {
-  paper = !!payload;
-  document.body.classList.toggle('paper', paper);
-  $('b_paper').classList.toggle('on', paper);
 });
 window.addEventListener('resize', () => sch && layout(true));
 host.post({ type: 'ready' });
