@@ -11,6 +11,12 @@ by hand. You watch the board come along as the work goes on, and can point at wh
 - **PCBCraft: What changed on the board** (the button on the board's tab, or right click): pick a commit of the board,
   or what is not committed yet, and read it as a diff of code: each place that changed as a detail before and after,
   the change picked out. Click a place and the board's tab goes there.
+- **PCBCraft: Bill of materials** (the button on the board's tab, right click, or Open With…): the board's bill of
+  materials in a tab of its own, read again whenever the board is written. One line per thing to buy, what it costs
+  for the number of boards you ask and where, the problems first; **Ask prices** asks JLCPCB. With
+  [SourceCraft](https://github.com/hardcraft-ai/sourcecraft) installed, each line is seen through your parts
+  catalogue: your sellers' offers, the pieces on your shelf, preferred parts, the watch's warnings (end of life, a
+  single source, too little stock) and the public facts of the part. Out as CSV, JLCPCB's assembly BOM or JSON.
 - The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
   commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
 

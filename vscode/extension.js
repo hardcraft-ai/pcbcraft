@@ -15,6 +15,8 @@ let diagnostics;
 const panels = new Map();
 // Schematic tabs, by the file opened.
 const schPanels = new Map();
+// Bills of materials, by the board.
+const bomPanels = new Map();
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
@@ -28,6 +30,23 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
     vscode.commands.registerCommand('pcbcraft.skills', () => skills(context, true)),
     vscode.commands.registerCommand('pcbcraft.schematic', (uri) => openSchematic(context, uri?.fsPath)),
+    vscode.commands.registerCommand('pcbcraft.bom', async (uri) => {
+      const file = await whichBoard(uri);
+      if (file) await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'pcbcraft.bom', { viewColumn: vscode.ViewColumn.Beside });
+    }),
+    // Open With… on a board file: its bill of materials as a view of its own.
+    vscode.window.registerCustomEditorProvider(
+      'pcbcraft.bom',
+      {
+        openCustomDocument: (uri) => ({ uri, dispose() {} }),
+        resolveCustomEditor: (doc, panel) => {
+          const file = doc.uri.fsPath;
+          bomPanels.get(file)?.panel.dispose();
+          bomPanels.set(file, new BomPanel(context, file, panel));
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
     // Open With… on a schematic: looked at here, beside its board.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.schematic',
@@ -107,6 +126,7 @@ async function skills(context, asked) {
 function deactivate() {
   panels.forEach((p) => p.dispose());
   schPanels.forEach((p) => p.dispose());
+  bomPanels.forEach((p) => p.dispose());
 }
 
 /// Board and schematic of the same project: in the same folder.
@@ -898,6 +918,104 @@ class SchematicPanel {
     clearInterval(this.timer);
     clearInterval(this.aiTimer);
     for (const [k, v] of schPanels) if (v === this) schPanels.delete(k);
+  }
+}
+
+/// SourceCraft, when installed: the organisation's parts catalogue the bill of materials is seen through.
+function sourcecraft() {
+  const set = vscode.workspace.getConfiguration('pcbcraft').get('sourcecraft');
+  if (set) return set;
+  const name = process.platform === 'win32' ? 'sourcecraft.exe' : 'sourcecraft';
+  const dirs = (process.env.PATH || '').split(path.delimiter).concat([path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.cargo', 'bin')]);
+  return dirs.map((d) => d && path.join(d, name)).find((p) => p && fs.existsSync(p)) || null;
+}
+
+/// The bill of materials of a board in a tab: `pcbcraft bom --json`, through `sourcecraft bom` when
+/// it is there, read again whenever the board is written. Files go out through a save dialog.
+class BomPanel {
+  constructor(context, file, panel) {
+    this.file = file;
+    this.boards = context.workspaceState.get(`bom.boards:${file}`) || 10;
+    this.context = context;
+    this.panel = panel;
+    const media = vscode.Uri.file(context.extensionPath);
+    panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    panel.title = `BOM · ${path.basename(file, '.kicad_pcb')}`;
+    const nonce = Math.random().toString(36).slice(2);
+    const src = (f) => panel.webview.asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, f)));
+    panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}'">
+<link rel="stylesheet" href="${src('bom.css')}"></head><body>
+<div class="bar">
+  <b>${path.basename(file)}</b>
+  <label>for <input id="boards" type="number" min="1" value="${this.boards}"> boards</label>
+  <input id="q" type="search" placeholder="Filter">
+  <span id="busy" class="muted"></span>
+  <span class="grow"></span>
+  <button id="prices" title="Ask JLCPCB for price and stock of each number (slowly, kept on disk)">Ask prices</button>
+  <button id="csv">CSV</button><button id="jlc" title="JLCPCB's assembly BOM">JLCPCB BOM</button><button id="json">JSON</button>
+</div>
+<div id="summary"></div><div id="extra"></div><div id="table"></div>
+<script nonce="${nonce}" src="${src('bom.js')}"></script></body></html>`;
+    panel.webview.onDidReceiveMessage((m) => this.message(m));
+    panel.onDidDispose(() => this.dispose());
+    let last = mtime(file);
+    this.timer = setInterval(() => {
+      const now = mtime(file);
+      if (now && now !== last) {
+        last = now;
+        clearTimeout(this.later);
+        this.later = setTimeout(() => this.load(false), 800);
+      }
+    }, 1500);
+  }
+
+  async message(m) {
+    if (m.ready) return this.load(false);
+    if (m.boards) {
+      this.boards = m.boards;
+      this.context.workspaceState.update(`bom.boards:${this.file}`, m.boards);
+      return this.load(!!m.prices);
+    }
+    if (m.save) {
+      const to = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(path.dirname(this.file), m.save.name)) });
+      if (!to) return;
+      fs.writeFileSync(to.fsPath, m.save.text);
+      vscode.window.showInformationMessage(`Written ${vscode.workspace.asRelativePath(to)}`);
+    }
+  }
+
+  async load(prices) {
+    const post = (x) => this.panel.webview.postMessage(x);
+    post({ busy: prices ? 'asking JLCPCB, a few seconds a number…' : 'reading…' });
+    let text;
+    try {
+      text = await run(['bom', this.file, '--json', '--boards', String(this.boards), ...(prices ? ['--prices'] : [])]);
+    } catch (e) {
+      return post({ error: `pcbcraft bom: ${e}` });
+    }
+    const sc = sourcecraft();
+    if (sc) {
+      try {
+        text = await new Promise((resolve, reject) => {
+          const p = cp.execFile(sc, ['bom', '-'], { maxBuffer: 1 << 28 }, (err, out, errs) => (err ? reject((errs || err.message).trim()) : resolve(out)));
+          p.stdin.end(text);
+        });
+      } catch (e) {
+        log().appendLine(`sourcecraft bom: ${e}`);
+      }
+    }
+    try {
+      post({ data: JSON.parse(text), board: path.basename(this.file) });
+    } catch (e) {
+      post({ error: `the bill of materials could not be read: ${e.message}` });
+    }
+  }
+
+  dispose() {
+    clearInterval(this.timer);
+    clearTimeout(this.later);
+    for (const [k, v] of bomPanels) if (v === this) bomPanels.delete(k);
   }
 }
 

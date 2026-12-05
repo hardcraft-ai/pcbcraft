@@ -1,8 +1,8 @@
 {
   "name": "pcbcraft",
   "displayName": "PCBCraft",
-  "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.40",
+  "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel, and its bill of materials in a tab of its own.",
+  "version": "0.0.41",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -27,7 +27,8 @@
     "workspaceContains:**/*.kicad_pcb",
     "onCustomEditor:pcbcraft.board",
     "onCustomEditor:pcbcraft.schematic",
-    "workspaceContains:**/*.kicad_sch"
+    "workspaceContains:**/*.kicad_sch",
+    "onCustomEditor:pcbcraft.bom"
   ],
   "contributes": {
     "commands": [
@@ -66,6 +67,12 @@
         "command": "pcbcraft.skills",
         "title": "Install the skills for Claude",
         "category": "PCBCraft"
+      },
+      {
+        "command": "pcbcraft.bom",
+        "title": "Bill of materials",
+        "category": "PCBCraft",
+        "icon": "$(list-flat)"
       }
     ],
     "menus": {
@@ -84,17 +91,31 @@
           "command": "pcbcraft.schematic",
           "when": "resourceExtname == '.kicad_sch' || resourceExtname == '.kicad_pcb'",
           "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.bom",
+          "when": "resourceExtname == '.kicad_pcb'",
+          "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
           "command": "pcbcraft.open",
           "when": "resourceExtname == '.kicad_pcb'"
+        },
+        {
+          "command": "pcbcraft.bom",
+          "when": "resourceExtname == '.kicad_pcb'"
         }
       ],
       "editor/title": [
         {
           "command": "pcbcraft.diff",
+          "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.bom",
           "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
           "group": "navigation"
         }
@@ -154,7 +175,10 @@
         },
         "pcbcraft.paper": {
           "type": "string",
-          "enum": ["a4", "a3"],
+          "enum": [
+            "a4",
+            "a3"
+          ],
           "default": "a4",
           "description": "The paper the board is proofed on (Proof on paper)."
         },
@@ -162,6 +186,11 @@
           "type": "string",
           "default": "",
           "description": "The folder of PCBCraft's page (app/dist in the repository). Empty: the one packed with the extension, or ../app/dist beside it."
+        },
+        "pcbcraft.sourcecraft": {
+          "type": "string",
+          "default": "",
+          "description": "The sourcecraft program (github.com/hardcraft-ai/sourcecraft), through whose parts catalogue the bill of materials is seen. Empty: looked for on the PATH, in ~/.local/bin and in ~/.cargo/bin; none is fine."
         }
       }
     },
@@ -182,6 +211,16 @@
         "selector": [
           {
             "filenamePattern": "*.kicad_sch"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "pcbcraft.bom",
+        "displayName": "PCBCraft bill of materials",
+        "selector": [
+          {
+            "filenamePattern": "*.kicad_pcb"
           }
         ],
         "priority": "option"
