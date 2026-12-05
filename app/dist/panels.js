@@ -6,6 +6,7 @@ import { classColours, cssOf, rimOf, shown } from './classes.js';
 import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { fly } from './fly.js';
+import { PICK, PICK_SHADE, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, roundPath } from './mark.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const DARK = '#0b0e14';
@@ -286,6 +287,21 @@ export class LayerPanels {
       i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]);
     });
     g.closePath();
+  }
+
+  // A picked part: the red dashed frame with round corners, the inside shaded (mark.js).
+  pickMark(g, part) {
+    const [bx0, by0, bx1, by1] = part.body;
+    const m = PICK_GROW;
+    const corners = [[bx0 - m, by0 - m], [bx1 + m, by0 - m], [bx1 + m, by1 + m], [bx0 - m, by1 + m]].map(([x, y]) => this.abs(part, x, y));
+    roundPath(g, corners, PICK_ROUND);
+    g.fillStyle = PICK_SHADE;
+    g.fill();
+    g.setLineDash(PICK_DASH);
+    g.strokeStyle = PICK;
+    g.lineWidth = PICK_LINE;
+    g.stroke();
+    g.setLineDash([]);
   }
 
   // Whether a net's class is to be seen now.
@@ -602,18 +618,19 @@ export class LayerPanels {
       const found = !picked && this.found.has(i);
       this.tile(g, part, i, 0.3);
       this.outline(g, part);
-      g.fillStyle = picked ? 'rgba(53, 184, 255, 0.28)' : found ? 'rgba(255, 79, 216, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
+      g.fillStyle = found ? 'rgba(255, 79, 216, 0.28)' : part.back ? 'rgba(34, 211, 238, 0.07)' : 'rgba(217, 180, 90, 0.10)';
       g.fill();
       this.pads(g, part, 0, part.back ? 'rgba(42, 165, 184, 0.55)' : 'rgba(217, 180, 90, 0.6)');
       this.outline(g, part);
       g.setLineDash(part.back ? [0.5, 0.35] : []);
-      g.strokeStyle = picked ? '#35b8ff' : found ? '#ff4fd8' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
-      g.lineWidth = picked || found ? 0.3 : part.locked ? 0.24 : 0.1;
+      g.strokeStyle = found ? '#ff4fd8' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
+      g.lineWidth = found ? 0.3 : part.locked ? 0.24 : 0.1;
       g.stroke();
       g.setLineDash([]);
       this.text(g, part, s, dpr, true);
       this.pin1(g, part);
       this.lockMark(g, part);
+      if (picked) this.pickMark(g, part);
     }
     for (const l of this.drag?.snap?.lines || []) {
       // The lines of the neighbours: grey, and bright where the part sits on one.
@@ -697,12 +714,13 @@ export class LayerPanels {
         const found = !picked && this.found.has(i);
         this.tile(g, part, i, 0.2);
         this.outline(g, part);
-        g.strokeStyle = picked ? '#35b8ff' : found ? '#ff4fd8' : part.locked ? '#e0b040' : '#2c3a55';
-        g.lineWidth = picked || found ? 0.28 : part.locked ? 0.22 : 0.08;
+        g.strokeStyle = found ? '#ff4fd8' : part.locked ? '#e0b040' : '#2c3a55';
+        g.lineWidth = found ? 0.28 : part.locked ? 0.22 : 0.08;
         g.stroke();
         this.text(g, part, s, dpr, false);
         this.pin1(g, part);
         this.lockMark(g, part);
+        if (picked) this.pickMark(g, part);
       }
       this.pads(g, part, bit, '#d9b45a', true);
     }
@@ -1074,8 +1092,9 @@ export class LayerPanels {
     if (!this.data) return;
     const [x0, y0, x1, y1] = this.data.bbox;
     const m = Math.max(3, 0.25 * Math.max(box[2] - box[0], box[3] - box[1]));
-    const w = Math.max(box[2] - box[0] + 2 * m, 8);
-    const h = Math.max(box[3] - box[1] + 2 * m, 8);
+    // Never closer than about 40 mm of board: enough around it to see where it is.
+    const w = Math.max(box[2] - box[0] + 2 * m, 40);
+    const h = Math.max(box[3] - box[1] + 2 * m, 30);
     const zoom = Math.min(400, Math.max(1, Math.min((x1 - x0) / w, (y1 - y0) / h)));
     this.flyTo({ cx: (box[0] + box[2]) / 2, cy: (box[1] + box[3]) / 2, zoom });
   }

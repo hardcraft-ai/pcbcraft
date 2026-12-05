@@ -9,6 +9,7 @@ import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
 import { fly } from './fly.js';
+import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND } from './mark.js';
 
 const T = 1.6; // board thickness, mm
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
@@ -215,6 +216,85 @@ function bodyLook(part, w, d) {
     return /^(USB|SW|S)/.test(p) ? { color: 0xb9bcc2, h, rough: 0.3, metal: 1 } : { color: 0x232427, h, rough: 0.55 };
   }
   return { color: 0x121316, h: Math.min(Math.max(small * 0.22, 0.8), 2.6), rough: 0.45 };
+}
+
+// A picked part on the board: a red dashed frame with round corners lying on the board around it,
+// the inside a shade darker (mark.js: the same as the 2D panels and the schematic).
+function pickMark(x0, z0, x1, z1, y) {
+  const g = new THREE.Group();
+  const m = PICK_GROW;
+  const [a0, b0, a1, b1] = [x0 - m, z0 - m, x1 + m, z1 + m];
+  const r = Math.min(PICK_ROUND, (a1 - a0) / 2, (b1 - b0) / 2);
+  // The way round, corners rounded.
+  const pts = [];
+  const arc = (cx, cz, from) => {
+    for (let k = 0; k <= 6; k++) {
+      const t = from + (k / 6) * (Math.PI / 2);
+      pts.push([cx + r * Math.cos(t), cz + r * Math.sin(t)]);
+    }
+  };
+  arc(a1 - r, b0 + r, -Math.PI / 2);
+  arc(a1 - r, b1 - r, 0);
+  arc(a0 + r, b1 - r, Math.PI / 2);
+  arc(a0 + r, b0 + r, Math.PI);
+  pts.push(pts[0]);
+  // The dashes along it, each a flat ribbon.
+  const half = Math.max(0.06, PICK_LINE * 0.6) / 2;
+  const [on, off] = PICK_DASH;
+  const pos = [];
+  const quad = (p, q) => {
+    const dx = q[0] - p[0];
+    const dz = q[1] - p[1];
+    const l = Math.hypot(dx, dz);
+    if (l < 1e-6) return;
+    const [nx, nz] = [(-dz / l) * half, (dx / l) * half];
+    const v = [
+      [p[0] + nx, p[1] + nz],
+      [q[0] + nx, q[1] + nz],
+      [q[0] - nx, q[1] - nz],
+      [p[0] - nx, p[1] - nz],
+    ];
+    for (const k of [0, 1, 2, 0, 2, 3]) pos.push(v[k][0], y + 0.01, v[k][1]);
+  };
+  // Dash and gap in turn, what is left of the one under way carried from piece to piece.
+  let dash = true;
+  let left = on;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [p, q] = [pts[i], pts[i + 1]];
+    const l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    let s = 0;
+    while (l - s > 1e-6) {
+      const step = Math.min(l - s, left);
+      if (dash) {
+        const f0 = s / l;
+        const f1 = (s + step) / l;
+        quad([p[0] + (q[0] - p[0]) * f0, p[1] + (q[1] - p[1]) * f0], [p[0] + (q[0] - p[0]) * f1, p[1] + (q[1] - p[1]) * f1]);
+      }
+      s += step;
+      left -= step;
+      if (left <= 1e-6) {
+        dash = !dash;
+        left = dash ? on : off;
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const line = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: PICK_HEX, side: THREE.DoubleSide, toneMapped: false }));
+  line.renderOrder = 6;
+  // The shade inside.
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0][0], -pts[0][1]);
+  for (const p of pts.slice(1)) shape.lineTo(p[0], -p[1]);
+  const shade = new THREE.Mesh(
+    new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  shade.position.y = y;
+  shade.renderOrder = 5;
+  g.add(shade, line);
+  g.visible = false;
+  return g;
 }
 
 export class BoardView {
@@ -640,7 +720,8 @@ export class BoardView {
         return b;
       };
       const lockFrame = border(0xe0b040, 0.12, 0.09);
-      const pickFrame = border(0x35b8ff, 0.34, 0.1);
+      const pickFrame = pickMark(bx0, by0, bx1, by1, yFace + side * 0.1);
+      g.add(pickFrame);
       const foundFrame = border(0xff4fd8, 0.5, 0.12);
       // A footprint as large as the board (an edge connector drawn with the outline) is the
       // board itself: it gets no box, and is no glass either.
@@ -1221,7 +1302,7 @@ export class BoardView {
       it.foundFrame.visible = found && !chosen;
       if (!it.body) return;
       const m = it.body.material;
-      m.emissive.setHex(chosen ? 0x1d6fa8 : found ? 0x8a1f74 : it.part.locked ? 0x4a3500 : 0x000000);
+      m.emissive.setHex(chosen ? 0x5a1016 : found ? 0x8a1f74 : it.part.locked ? 0x4a3500 : 0x000000);
       m.emissiveIntensity = chosen ? 0.9 : 0.6;
       if (it.model) {
         // A part drawn from its library model shows its box only as the selection glow.
@@ -1277,7 +1358,8 @@ export class BoardView {
     const [x0, y0, x1, y1] = box;
     const m = Math.max(4, 0.25 * Math.max(x1 - x0, y1 - y0));
     const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
-    const size = Math.max(x1 - x0 + 2 * m, y1 - y0 + 2 * m, 12);
+    // Never closer than about 40 mm of board in view: enough around it to see where it is.
+    const size = Math.max(x1 - x0 + 2 * m, y1 - y0 + 2 * m, 30);
     // Flown there, looking the way one looks now: out, across and in (fly.js).
     this.stopFly?.();
     const half = Math.tan(rad(this.camera.fov / 2));

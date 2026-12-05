@@ -10,6 +10,7 @@
 import { search } from './find.js';
 import { recolour, pageOf, isLight } from './schstyle.js';
 import { fly } from './fly.js';
+import { PICK, PICK_DASH } from './mark.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -245,7 +246,9 @@ function zoomTo(b) {
   const h = b[3] - b[1] + 2 * m;
   const [W, H] = sch.sheets[at].paper;
   const fit = Math.min((r.width - 24) / W, (r.height - 94) / H);
-  const s = Math.min(Math.max(fit, Math.min(r.width / w, (r.height - 94) / h)), fit * 12);
+  // Never closer than a stretch of about 65 mm of the sheet: enough around it to see where it is.
+  const close = Math.min(r.width / 65, (r.height - 94) / 45);
+  const s = Math.min(Math.max(fit, Math.min(r.width / w, (r.height - 94) / h)), fit * 12, Math.max(fit, close));
   flyTo({ s, ox: r.width / 2 - ((b[0] + b[2]) / 2) * s, oy: 46 + (r.height - 94) / 2 - ((b[1] + b[3]) / 2) * s });
 }
 
@@ -359,7 +362,8 @@ function draw() {
     const isPicked = picked.refs.has(y.ref);
     const isFound = !isPicked && found.refs.has(y.ref);
     if (!isPicked && !isFound) continue;
-    box(o, y.bbox, isPicked ? '#35b8ff' : '#ff4fd8', 0.6);
+    if (isPicked) box(o, y.bbox, PICK, 0.35, PICK_DASH.map((v) => v * 1.6).join(' '), paper ? 'rgba(0,0,0,0.07)' : 'rgba(0,0,0,0.26)');
+    else box(o, y.bbox, '#ff4fd8', 0.6);
   }
   // Sheet boxes that hold a lit net or part a level down.
   for (const b of sh.boxes) {
@@ -387,9 +391,9 @@ function flash(b) {
   }, 1200);
 }
 
-function box(o, b, colour, w, dash = '') {
+function box(o, b, colour, w, dash = '', fill = 'none') {
   const m = 0.6;
-  el('rect', { x: b[0] - m, y: b[1] - m, width: b[2] - b[0] + 2 * m, height: b[3] - b[1] + 2 * m, rx: 0.6, fill: 'none', stroke: colour, 'stroke-width': w, 'stroke-dasharray': dash }, o);
+  el('rect', { x: b[0] - m, y: b[1] - m, width: b[2] - b[0] + 2 * m, height: b[3] - b[1] + 2 * m, rx: 0.9, fill, stroke: colour, 'stroke-width': w, 'stroke-dasharray': dash }, o);
 }
 
 // ---------------------------------------------------------------- picking
