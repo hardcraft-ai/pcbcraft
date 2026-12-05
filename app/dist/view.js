@@ -815,7 +815,14 @@ export class BoardView {
     // a long type loses its tail.
     const chip = /^(U|IC)\d/.test(part.ref) && part.pads.length >= 8;
     const lines = []; // [text, share of the height]
-    if (chip) {
+    // The maker's marking, when the datasheet has been read for it: written as it is printed,
+    // a line for each, what changes from part to part (a date, a lot) without its braces.
+    const marking = (part.marking || '').split('|').map((l) => l.trim().replace(/[{}]/g, '')).filter(Boolean);
+    if (marking.length) {
+      if (!onSilk) lines.push([part.ref, Math.min(0.26, (ppm * 1.8) / ch)]);
+      const left = 0.8 - (lines.length ? 0.3 : 0);
+      for (const m of marking) lines.push([m, Math.min(left / marking.length, (ppm * 1.1) / ch)]);
+    } else if (chip) {
       if (!onSilk) lines.push([part.ref, Math.min(0.26, (ppm * 1.8) / ch)]);
       let type = part.value || part.mpn || '';
       // Never larger than a maker's marking, about a millimetre, however big the package.

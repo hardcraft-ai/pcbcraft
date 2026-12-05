@@ -3679,8 +3679,8 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
 fn packages_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let path = a.board()?;
-    // [ref, value, footprint, datasheet, part number]
-    let mut rows: Vec<[String; 5]> = Vec::new();
+    // [ref, value, footprint, datasheet, part number, marking]
+    let mut rows: Vec<[String; 6]> = Vec::new();
     let datasheet = |fields: &[(String, String)]| fields.iter().find(|(k, v)| k.eq_ignore_ascii_case("datasheet") && v.trim() != "~").map(|f| f.1.trim().to_string()).unwrap_or_default();
     let number = |fields: &[(String, String)]| {
         fields
@@ -3696,12 +3696,12 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
             if y.power || y.reference.is_empty() || y.reference.starts_with('#') || !seen.insert(y.reference.clone()) {
                 continue;
             }
-            rows.push([y.reference.clone(), y.value.clone(), y.footprint.clone(), datasheet(&y.fields), number(&y.fields)]);
+            rows.push([y.reference.clone(), y.value.clone(), y.footprint.clone(), datasheet(&y.fields), number(&y.fields), pcbcraft::package::marking(&y.fields)]);
         }
     } else {
         let (b, _) = kicad::load(&path)?;
         for p in &b.parts {
-            rows.push([p.refdes.clone(), p.value.clone(), p.footprint.clone(), datasheet(&p.fields), pcbcraft::parts::manufacturer_number(p).map(str::to_string).unwrap_or_else(|| number(&p.fields))]);
+            rows.push([p.refdes.clone(), p.value.clone(), p.footprint.clone(), datasheet(&p.fields), pcbcraft::parts::manufacturer_number(p).map(str::to_string).unwrap_or_else(|| number(&p.fields)), pcbcraft::package::marking(&p.fields)]);
         }
     }
     // R2 before R10.
@@ -3722,6 +3722,7 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
                     ("package", pcbcraft::package::json(&r[2])),
                     ("datasheet", r[3].as_str().into()),
                     ("number", r[4].as_str().into()),
+                    ("marking", r[5].as_str().into()),
                 ])
             })
             .collect();
@@ -3750,6 +3751,9 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
         }
         if !r[3].is_empty() {
             println!("{:<6} datasheet {}", "", r[3]);
+        }
+        if !r[5].is_empty() {
+            println!("{:<6} marking   {}", "", r[5]);
         }
     }
     let unsure = if unsure > 0 { format!("; {unsure} not sure (?)") } else { String::new() };

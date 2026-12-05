@@ -446,7 +446,8 @@ Every part's footprint must be the package its datasheet says: `pcbcraft package
 footprint's name gives (chip sizes in inches, 0603 not 1608) beside the part number and datasheet; compare them as the
 schematic skill says ("Checking each part's package") after `parts`, and before `fab`. A package that differs is an
 error that blocks `fab` and `release` until the person has decided; a custom footprint whose name tells nothing is
-only info.
+only info. Fill each part's `Marking` field from the datasheet at the same time (the schematic skill, "The marking on
+each package").
 
 ## Bill of materials
 

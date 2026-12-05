@@ -315,6 +315,12 @@ mod tests {
     }
 }
 
+/// What the maker prints on the package, from the part's `Marking` field: lines parted by ` | `,
+/// what changes from part to part in braces (`STM32U535 | RET6 | {YWW}`). Empty when not known.
+pub fn marking(fields: &[(String, String)]) -> String {
+    fields.iter().find(|(k, _)| k.eq_ignore_ascii_case("marking")).map(|f| f.1.trim().to_string()).unwrap_or_default()
+}
+
 /// As the views read it: `{"name", "about", "sure"}`, or null when the name says nothing.
 pub fn json(footprint: &str) -> crate::json::Json {
     use crate::json::Json;

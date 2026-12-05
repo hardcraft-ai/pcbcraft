@@ -123,6 +123,25 @@ pcbcraft packages FILE --json     # with its part number and datasheet beside
 - Change a footprint only when the person says so (`pcbcraft schematic set FILE REF --footprint …`).
 - Do it when parts are added, and in the review before a board goes to be made.
 
+## The marking on each package
+
+What the maker prints on a part is in its datasheet: a "package marking", "marking information", "device marking" or
+"top marking" table, often by order code. Small parts carry a short code instead of the name (a SOT-23 regulator
+`2A7`, a SOD-323 diode `A2`). Read it when you check the package, and keep it in the part's `Marking` field:
+
+```sh
+pcbcraft schematic set FILE U1 --field "Marking=STM32U535 | RET6 | {YWW}"
+pcbcraft schematic set FILE U5 --field "Marking=2A7"
+```
+
+- Lines parted by ` | `, top to bottom as printed; what changes from part to part (date code, lot, assembly site) in
+  braces with the datasheet's letters: `{YWW}`, `{lot}`. Leave out logos.
+- Take the row of the part's own order code: a suffix (temperature range, reel, revision) can change the marking.
+- Only what the datasheet says. When it gives none, leave the field out rather than guess, and say so.
+- The board view writes the marking on the part as it will look, and a camera check of an assembled board knows what
+  to read on each part: a wrong or turned part shows.
+- `pcbcraft packages FILE` lists the markings beside the packages.
+
 ## Laying the sheet out
 
 The commands place parts where there is room; the layout is your judgement, following the style's rules

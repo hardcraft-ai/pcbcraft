@@ -120,6 +120,8 @@ pub fn scene(board: &Board) -> Json {
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
                             ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),
+                            // What the maker prints on the package, as its datasheet says (the AI fills it).
+                            ("marking", crate::package::marking(&p.fields).into()),
                             // Each pad's name and what the schematic calls its pin, in the order of `pads`.
                             ("pins", Json::Arr(p.pads.iter().map(|d| d.name.as_str().into()).collect())),
                             ("funcs", Json::Arr(p.pads.iter().map(|d| d.func.as_str().into()).collect())),
