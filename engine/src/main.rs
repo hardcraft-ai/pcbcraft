@@ -570,7 +570,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic add FILE LIB:NAME [--ref R] [--value V] [--footprint LIB:FP] [--field K=V]...
                      [--at X,Y | --near REF | --near REF.PIN] [--rot DEG] [--mirror x|y] [--unit N] [--dnp] [--sheet S]
                                            put a symbol on the sheet, numbered on, in free room (near a
-                                           part or pin when asked), every unit unless --unit
+                                           part or pin when asked), every unit unless --unit. --ref TP70+
+                                           numbers on from TP70: a series of its own (boards of one panel)
   pcbcraft schematic set FILE REF [--ref NEW] [--value V] [--footprint F] [--field K=V]... [--dnp yes|no]
                      [--at X,Y | --by DX,DY] [--rot DEG] [--mirror x|y|none] [--unit N] [--sheet S]
                                            change a part; --field K= takes a field away. Moved or

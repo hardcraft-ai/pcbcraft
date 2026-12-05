@@ -98,6 +98,75 @@ impl Sx {
         s
     }
 
+    /// Written as `original` was, as far as it is the same: a list that has not changed keeps
+    /// its text byte for byte (KiCad's or another tool's layout, so that a small change makes a
+    /// small diff), and inside a changed one the same holds for each of its lists; only what is
+    /// new or changed is written afresh.
+    pub fn write_like(&self, original: &str) -> String {
+        let mut out = String::new();
+        let old = original.trim();
+        if old.starts_with('(') {
+            self.emit_like(old, &mut out, 0);
+        } else {
+            self.emit(&mut out, 0);
+        }
+        out.push('\n');
+        out
+    }
+
+    /// Who a list is among its fellows: its head with its uuid, else its first word.
+    fn identity(&self) -> Option<(String, String)> {
+        let id = self.child("uuid").and_then(|u| u.text(1)).or_else(|| self.text(1))?;
+        Some((self.head().to_string(), id.to_string()))
+    }
+
+    fn emit_like(&self, old: &str, out: &mut String, depth: usize) {
+        let Sx::List(v) = self else { return self.emit(out, depth) };
+        let Ok(was) = Sx::parse(old) else { return self.emit(out, depth) };
+        if was == *self {
+            out.push_str(old);
+            return;
+        }
+        // The old children, by their whole text and by who they are.
+        let spans: Vec<(&str, Sx)> = child_spans(old).into_iter().filter_map(|t| Sx::parse(t).ok().map(|x| (t, x))).collect();
+        let mut used = vec![false; spans.len()];
+        out.push('(');
+        let mut broke = false;
+        for (k, x) in v.iter().enumerate() {
+            if let Sx::List(_) = x {
+                out.push('\n');
+                for _ in 0..=depth {
+                    out.push('\t');
+                }
+                let same = (0..spans.len()).find(|&i| !used[i] && spans[i].1 == *x);
+                let like = same.or_else(|| {
+                    let id = x.identity()?;
+                    (0..spans.len()).find(|&i| !used[i] && spans[i].1.identity().as_ref() == Some(&id))
+                });
+                match like {
+                    Some(i) => {
+                        used[i] = true;
+                        x.emit_like(spans[i].0, out, depth + 1);
+                    }
+                    None => x.emit(out, depth + 1),
+                }
+                broke = true;
+            } else {
+                if k > 0 {
+                    out.push(' ');
+                }
+                x.emit(out, depth);
+            }
+        }
+        if broke {
+            out.push('\n');
+            for _ in 0..depth {
+                out.push('\t');
+            }
+        }
+        out.push(')');
+    }
+
     fn emit(&self, out: &mut String, depth: usize) {
         match self {
             Sx::Atom(a) => out.push_str(a),
@@ -142,6 +211,41 @@ impl Sx {
             }
         }
     }
+}
+
+/// The text of each list directly inside the outermost one.
+fn child_spans(src: &str) -> Vec<&str> {
+    let b = src.as_bytes();
+    let (mut depth, mut start, mut i) = (0usize, 0usize, 0usize);
+    let mut out = Vec::new();
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => {
+                depth += 1;
+                if depth == 2 {
+                    start = i;
+                }
+            }
+            b')' => {
+                if depth == 2 {
+                    out.push(&src[start..=i]);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Number in the form KiCad writes: up to six decimals, no trailing zeros.
@@ -245,5 +349,26 @@ mod tests {
         assert_eq!(fmt_num(1.5), "1.5");
         assert_eq!(fmt_num(2.0), "2");
         assert_eq!(fmt_num(-0.0000001), "0");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// One property changed in a symbol written on single lines: only that line changes; a new
+    /// one is written afresh; the rest keeps its text.
+    #[test]
+    fn what_did_not_change_keeps_its_layout() {
+        let old = "(kicad_sch (version 1)\n  (symbol (lib_id \"R\") (property \"Value\" \"1k\" (at 1 2 0)) (property \"LCSC\" \"C1\" (at 1 2 0)) (uuid \"a\"))\n  (wire (pts (xy 0 0) (xy 1 0)) (uuid \"w\"))\n)\n";
+        let mut x = Sx::parse(old).unwrap();
+        let sym = &mut x.items_mut().unwrap()[2];
+        let v = sym.items_mut().unwrap();
+        v[2] = Sx::parse("(property \"Value\" \"2k\" (at 1 2 0))").unwrap();
+        let text = x.write_like(old);
+        assert!(text.contains("(property \"LCSC\" \"C1\" (at 1 2 0))"), "{text}");
+        assert!(text.contains("(wire (pts (xy 0 0) (xy 1 0)) (uuid \"w\"))"), "{text}");
+        assert!(text.contains("(version 1)"), "{text}");
+        assert_eq!(Sx::parse(&text).unwrap(), x);
     }
 }

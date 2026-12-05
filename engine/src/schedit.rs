@@ -520,7 +520,12 @@ pub fn open(file: &Path, sheet: Option<&str>) -> Result<Doc, String> {
 impl Doc {
     pub fn save(&self) -> Result<(), String> {
         crate::changes::not_open(&self.file)?;
-        std::fs::write(&self.file, self.root.write()).map_err(|e| format!("{}: {e}", self.file.display()))
+        // What did not change keeps its layout, so that a small change makes a small diff.
+        let text = match std::fs::read_to_string(&self.file) {
+            Ok(old) => self.root.write_like(&old),
+            Err(_) => self.root.write(),
+        };
+        std::fs::write(&self.file, text).map_err(|e| format!("{}: {e}", self.file.display()))
     }
 
     fn uuid(&mut self) -> Sx {
@@ -815,6 +820,21 @@ impl Doc {
         let lib_ref = prop(&lib, "Reference").unwrap_or("U").to_string();
         let taken = self.used_refs();
         let reference = match &o.reference {
+            // TP70+: the first free number from 70 on, a series of its own (a panel's boards
+            // each keep to theirs).
+            Some(r) if r.ends_with('+') => {
+                let r = &r[..r.len() - 1];
+                let digits = r.len() - r.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+                let (prefix, from) = r.split_at(digits);
+                let mut n: u64 = from.parse().map_err(|_| format!("--ref {r}+: a prefix and a number to count from, like TP70+"))?;
+                loop {
+                    let t = format!("{prefix}{n}");
+                    if !taken.contains(&t) {
+                        break t;
+                    }
+                    n += 1;
+                }
+            }
             Some(r) => {
                 if taken.contains(r) {
                     return Err(format!("{r} is taken already"));
@@ -892,8 +912,12 @@ impl Doc {
         let power = lib.child("power").is_some();
         v.push(Sx::list("unit", vec![Sx::num(unit as f64)]));
         v.push(Sx::list("exclude_from_sim", vec![yes_no(false)]));
-        v.push(Sx::list("in_bom", vec![yes_no(!power)]));
-        v.push(Sx::list("on_board", vec![yes_no(!power)]));
+        // As the library has it; a power symbol is neither.
+        let lib_flag = |k: &str| lib.child(k).and_then(|f| f.text(1)).map(|t| t == "yes");
+        // A test point is a pad of the board, nothing to buy, though KiCad's library lists it.
+        let point = id.rsplit(':').next().is_some_and(|n| n.starts_with("TestPoint"));
+        v.push(Sx::list("in_bom", vec![yes_no(lib_flag("in_bom").unwrap_or(!power) && !power && !point)]));
+        v.push(Sx::list("on_board", vec![yes_no(lib_flag("on_board").unwrap_or(!power) && !power)]));
         v.push(Sx::list("dnp", vec![yes_no(o.dnp)]));
         v.push(self.uuid());
         let mut props: Vec<(String, String, (f64, f64), bool)> = Vec::new();
@@ -1691,7 +1715,9 @@ impl Doc {
             self.cut_stubs(q.x, q.y, &keep);
         }
         // The new place.
-        let item = self.placed().into_iter().find(|x| x.reference == p.reference && x.unit == p.unit).ok_or("lost the part")?.item;
+        // Renamed in the same call, it goes by its new name now.
+        let name = o.reference.as_deref().unwrap_or(p.reference.as_str());
+        let item = self.placed().into_iter().find(|x| x.reference == name && x.unit == p.unit).ok_or("lost the part")?.item;
         let mut pl = p.place;
         if let Some((x, y)) = o.at {
             pl.x = snap(x);
@@ -1744,9 +1770,9 @@ impl Doc {
             let pts = self.points();
             for q in &now.pins {
                 let on_wire = others.iter().any(|(a, b)| on_segment((q.x, q.y), *a, *b));
-                let on_point = pts.get(&k(q.x, q.y)).is_some_and(|v| v.iter().any(|x| !x.starts_with(&format!("pin {}.", p.reference))));
+                let on_point = pts.get(&k(q.x, q.y)).is_some_and(|v| v.iter().any(|x| !x.starts_with(&format!("pin {name}."))));
                 if on_wire || on_point {
-                    return Err(format!("{}.{} would come to rest on {} at ({}, {}), joining it there: choose another place", p.reference, q.number, if on_wire { "a wire" } else { "something" }, fmt(q.x), fmt(q.y)));
+                    return Err(format!("{name}.{} would come to rest on {} at ({}, {}), joining it there: choose another place", q.number, if on_wire { "a wire" } else { "something" }, fmt(q.x), fmt(q.y)));
                 }
             }
         }
@@ -1791,7 +1817,7 @@ impl Doc {
             }
         }
         if askew > 0 {
-            self.said.push(format!("note       {askew} wire(s) to {} run askew to its pins' new places: draw them again with disconnect and connect", p.reference));
+            self.said.push(format!("note       {askew} wire(s) to {} run askew to its pins' new places: draw them again with disconnect and connect", name));
         }
         // Put back what hung off each pin.
         let now_p = now.clone();

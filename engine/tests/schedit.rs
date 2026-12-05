@@ -63,6 +63,16 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     // Taking the LED away leaves the resistor's label.
     edit(&file, |d| d.remove(&["D1".into()])).unwrap();
     assert_eq!(net(&file, "R1", "2"), "LED_A");
+
+    // Renamed and moved in one call, it is found by its new name and keeps its net.
+    edit(&file, |d| d.set("R1", &SetOptions { reference: Some("R9".into()), by: Some((0.0, 12.7)), rot: Some(90.0), ..Default::default() })).unwrap();
+    assert_eq!(net(&file, "R9", "2"), "LED_A");
+
+    // A test point is no part to buy.
+    edit(&file, |d| d.add("Connector:TestPoint", &AddOptions { at: Some((150.0, 80.0)), ..Default::default() }).map(|_| ())).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let tp = &text[text.find("lib_id \"Connector:TestPoint\"").unwrap()..];
+    assert!(tp[..tp.find("(on_board").unwrap()].contains("(in_bom no)"), "{}", &tp[..200]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

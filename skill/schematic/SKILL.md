@@ -88,6 +88,10 @@ another way.
 - `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
   next branch). `noconnect` flags pins that stay open.
 
+- Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
+  panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.
+  A test point is added out of the BOM (`in_bom no`): nothing to buy.
+
 ## Changing and taking away
 
 - `pcbcraft schematic set FILE REF --value 4k7 --footprint … --field LCSC=C25900 --ref R10 --dnp yes`;
