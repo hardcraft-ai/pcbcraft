@@ -356,6 +356,7 @@ impl Project {
     pub fn restore(&self, id: usize) -> Result<Point, String> {
         let old = self.points().into_iter().find(|p| p.id == id).ok_or_else(|| format!("no restore point #{id}"))?;
         let text = self.point_text(id)?;
+        crate::changes::not_open(&self.board_file)?;
         self.keep_before_change()?;
         std::fs::write(&self.board_file, text).map_err(|e| format!("{}: {e}", self.board_file.display()))?;
         self.save_point("restore", &format!("back to #{id} {}", old.stage), old.params.clone(), old.metrics.clone())

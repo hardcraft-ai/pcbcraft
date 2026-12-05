@@ -1068,6 +1068,7 @@ pub struct SaveOptions {
 /// loaded file. Zone fills are dropped when the copper has changed, because they no longer match
 /// it (fill again with KiCad); a board whose copper is as it was read keeps them.
 pub fn save(board: &Board, doc: &Doc, path: &Path, opts: &SaveOptions) -> Result<(), String> {
+    crate::changes::not_open(path)?;
     std::fs::write(path, to_string(board, doc, opts)).map_err(|e| format!("{}: {e}", path.display()))
 }
 

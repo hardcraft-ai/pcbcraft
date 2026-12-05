@@ -544,6 +544,12 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
                                            where pads are: part, pad, net, centre, size, turn, layers
                                            and kind, for the parts, pads and nets named (all without)
+  pcbcraft follow BOARD REF [--show] [--json]
+                                           follow a part's signals out: from each pin along its net,
+                                           through parts of two pins in series (a resistor, a bead),
+                                           to the pins at the far end, stopping at supplies and
+                                           grounds. What drives an LED: follow LED1. --show marks the
+                                           way on the board in the editor
   pcbcraft exits  BOARD REF.PAD [--width MM] [--reach MM] [--json]
                                            the ways out of a pad: for eight directions on each of its
                                            layers, whether a track of its net's width (or --width) gets
@@ -593,10 +599,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            of every other net's copper, the edge, other holes and areas
                                            without vias, and standing in a ground zone, or left out and
                                            counted by why
-  pcbcraft highlight BOARD [--at X,Y[,R] [--label TEXT]]… [--parts R1,U2] [--check KIND] [--title T] | --clear
-                                           mark places and parts for the person on the board in their
-                                           editor (the VS Code tab): rings with their labels, parts
-                                           outlined, a list to click through. --check courtyard (or
+  pcbcraft highlight BOARD [--at X,Y[,R] [--label TEXT]]… [--parts R1,U2] [--nets A,B] [--check KIND] [--title T] | --clear
+                                           mark places, parts and nets for the person on the board in
+                                           their editor (the VS Code tab): rings with their labels,
+                                           parts lit, nets glowing, the view moved to them, a list to
+                                           click through. --check courtyard (or
                                            clearance, via_pad, all) marks what the check finds. The
                                            marks stay until marked anew or --clear; kept in the git
                                            repository's .git/pcbcraft
@@ -903,6 +910,7 @@ fn main() -> ExitCode {
         "room" => room_cmd(&argv[1..]),
         "exits" => exits_cmd(&argv[1..]),
         "pads" => pads_cmd(&argv[1..]),
+        "follow" => follow_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "models" => models_cmd(&argv[1..]),
@@ -1318,6 +1326,11 @@ fn highlight_cmd(argv: &[String]) -> Result<bool, String> {
         marks.push(Mark { x: n[0], y: n[1], r: n.get(2).copied().unwrap_or(1.5), label: labels.get(i).cloned().unwrap_or_default() });
     }
     let refs: Vec<String> = a.all("parts").iter().flat_map(|s| s.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect::<Vec<_>>()).collect();
+    let nets: Vec<String> = a.all("nets").iter().flat_map(|s| s.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect::<Vec<_>>()).collect();
+    if !nets.is_empty() {
+        let (b, _) = kicad::load(&path)?;
+        net_list(&b, &nets)?;
+    }
     if let Some(kind) = a.get("check") {
         let (b, _) = kicad::load(&path)?;
         let rep = drc::check(&b);
@@ -1329,19 +1342,22 @@ fn highlight_cmd(argv: &[String]) -> Result<bool, String> {
             println!("highlight  the check finds no {kind}: nothing to mark");
         }
     }
-    if !a.has("clear") && marks.is_empty() && refs.is_empty() && a.get("check").is_none() {
-        return Err("say what to mark: --at X,Y[,R] [--label TEXT], --parts R1,U2, --check courtyard; or --clear".into());
+    if !a.has("clear") && marks.is_empty() && refs.is_empty() && nets.is_empty() && a.get("check").is_none() {
+        return Err("say what to mark: --at X,Y[,R] [--label TEXT], --parts R1,U2, --nets A,B, --check courtyard; or --clear".into());
     }
     let title = a.get("title").unwrap_or("").to_string();
-    let file = pcbcraft::watch::highlight(&path, &marks, &refs, &title)?;
+    let file = pcbcraft::watch::highlight(&path, &marks, &refs, &nets, &title)?;
     for (i, m) in marks.iter().enumerate() {
         println!("mark {:>3}   ({:.2}, {:.2}) r {:.1}{}", i + 1, m.x, m.y, m.r, if m.label.is_empty() { String::new() } else { format!(": {}", m.label) });
     }
     if !refs.is_empty() {
         println!("parts      {}", refs.join(" "));
     }
+    if !nets.is_empty() {
+        println!("nets       {}", nets.join(" "));
+    }
     let shown = if pcbcraft::watch::watched(&path) { "shown on the board in the editor now" } else { "no editor shows the board now: a tab opened on it shows them" };
-    println!("highlight  {} mark(s), {} part(s): {shown} ({})", marks.len(), refs.len(), file.display());
+    println!("highlight  {} mark(s), {} part(s), {} net(s): {shown} ({})", marks.len(), refs.len(), nets.len(), file.display());
     Ok(true)
 }
 
@@ -2146,6 +2162,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {} boards to {}", kept.len(), dir.display());
     } else {
         // The best ones become restore points, the best of all last: it is the board on disk.
+        pcbcraft::changes::not_open(&path)?;
         keep_original(&path, &path)?;
         for r in kept.iter().rev() {
             std::fs::write(&path, r.board.as_deref().unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -2861,6 +2878,7 @@ fn release_cmd(argv: &[String]) -> Result<bool, String> {
 
 
 fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
+    pcbcraft::changes::not_open(out)?;
     let same = match (std::fs::canonicalize(from), std::fs::canonicalize(out)) {
         (Ok(a), Ok(c)) => a == c,
         _ => false,
@@ -2936,6 +2954,7 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         println!("{word}     nothing: no part named so stands otherwise");
         return Ok(true);
     }
+    pcbcraft::changes::not_open(&out)?;
     std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
     let parts: Vec<&String> = changed.iter().filter(|c| !c.starts_with("copper ")).collect();
     if !parts.is_empty() {
@@ -3228,6 +3247,7 @@ fn frame_cmd(argv: &[String]) -> Result<bool, String> {
     let p = pcbcraft::frame::FrameParams { margin: a.num("margin")?.unwrap_or(20.0), tags: !a.has("no-tags"), rulers: !a.has("no-rulers"), pins, legend: !a.has("no-legend"), name };
     let rep = pcbcraft::frame::apply(&b, &mut doc, &p)?;
     keep_original(&path, &out)?;
+    pcbcraft::changes::not_open(&out)?;
     std::fs::write(&out, doc.root.write()).map_err(|e| format!("{}: {e}", out.display()))?;
     carry_project(&path, &out);
     println!("frame      board {:.1} x {:.1} mm in a frame of {} mm: {:.1} x {:.1} mm", rep.inner.w(), rep.inner.h(), p.margin, rep.outer.w(), rep.outer.h());
@@ -3972,6 +3992,74 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// Where pads are, as lines or as data.
+fn follow_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::follow::{self, End};
+    let a = Args::parse(argv, &["json", "show"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let want = a.pos.get(1).ok_or("follow which part? pcbcraft follow BOARD REF")?;
+    let part = b.parts.iter().position(|p| &p.refdes == want).ok_or(format!("{want}: no part by that name"))?;
+    let ways = follow::follow(&b, part);
+    if a.has("json") {
+        let pin = |p: &follow::Pin| Json::obj(vec![("ref", b.parts[p.part].refdes.as_str().into()), ("pad", p.pad.as_str().into()), ("func", p.func.as_str().into())]);
+        let list: Vec<Json> = ways
+            .iter()
+            .map(|w| {
+                let (kind, to) = match &w.end {
+                    End::Pin(q) => ("pin", pin(q)),
+                    End::Supply(n) => ("supply", b.net_name(*n).into()),
+                    End::Open => ("open", Json::Null),
+                    End::Far => ("far", Json::Null),
+                };
+                Json::obj(vec![
+                    ("from", pin(&w.from)),
+                    ("nets", Json::Arr(w.nets.iter().map(|n| b.net_name(*n).into()).collect())),
+                    ("through", Json::Arr(w.through.iter().map(|q| b.parts[*q].refdes.as_str().into()).collect())),
+                    ("end", kind.into()),
+                    ("to", to),
+                    ("text", follow::path_text(&b, w).into()),
+                ])
+            })
+            .collect();
+        println!("{}", Json::Arr(list).pretty());
+    } else {
+        for w in &ways {
+            println!("way        {}", follow::path_text(&b, w));
+        }
+        if ways.is_empty() {
+            println!("follow     {want} has no pin on a net");
+        }
+    }
+    if a.has("show") {
+        // The part, what it is wired to in series, the parts at the far ends, and the nets between.
+        let mut refs = vec![want.clone()];
+        let mut nets: Vec<String> = Vec::new();
+        for w in &ways {
+            let ends = match &w.end {
+                End::Pin(q) => vec![q.part],
+                _ => vec![],
+            };
+            for q in w.through.iter().chain(&ends) {
+                let r = &b.parts[*q].refdes;
+                if !refs.contains(r) {
+                    refs.push(r.clone());
+                }
+            }
+            let last = if matches!(w.end, End::Supply(_)) { w.nets.len().saturating_sub(1) } else { w.nets.len() };
+            for n in &w.nets[..last] {
+                let name = b.net_name(*n).to_string();
+                if !nets.contains(&name) {
+                    nets.push(name);
+                }
+            }
+        }
+        let file = pcbcraft::watch::highlight(&path, &[], &refs, &nets, &format!("Followed from {want}"))?;
+        let shown = if pcbcraft::watch::watched(&path) { "shown on the board in the editor now" } else { "no editor shows the board now: a tab opened on it shows them" };
+        println!("highlight  {} part(s), {} net(s): {shown} ({})", refs.len(), nets.len(), file.display());
+    }
+    Ok(true)
+}
+
 fn pads_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let (b, _) = kicad::load(&a.board()?)?;
@@ -5542,6 +5630,7 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         }
         None => jig::board_text(&b, &plan, &p, &name),
     };
+    pcbcraft::changes::not_open(&out)?;
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     let pins = out.with_extension("pins.json");
     std::fs::write(&pins, map.pretty() + "\n").map_err(|e| format!("{}: {e}", pins.display()))?;

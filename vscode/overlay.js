@@ -12,14 +12,27 @@
   let side;
   const esc = (s) => String(s).replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'));
   const frameAt = (x, y, r) => window.pcbcraft?.view?.frameBox([x - 4 * r, y - 4 * r, x + 4 * r, y + 4 * r]);
+  // The parts and nets marked lit as a search lights them, and the view moved to them.
+  const lightUp = () => {
+    const P = window.pcbcraft;
+    const b = P?.board?.();
+    if (!lit) return;
+    // A tab just opened gets the marks before the board: try again shortly.
+    if (!P?.finder || !b) return void setTimeout(lightUp, 800);
+    const parts = lit.refs.map((r) => b.parts.findIndex((q) => q.ref === r)).filter((k) => k >= 0);
+    const nets = lit.nets.map((n) => b.nets.indexOf(n)).filter((k) => k > 0);
+    if (parts.length || nets.length) P.finder.show(parts, nets);
+    else P.view.setFound([], []), P.flat?.setFound([], []);
+  };
   const showList = () => {
     if (!side) return;
-    const n = lit ? lit.marks.length + lit.refs.length : 0;
+    const n = lit ? lit.marks.length + lit.refs.length + (lit.nets || []).length : 0;
     side.style.display = n ? 'block' : 'none';
     if (!n) return;
     const rows = lit.marks.map((m, i) => '<div data-i="' + i + '" style="cursor:pointer;padding:2px 4px"><b style="color:#fbbf24">' + (i + 1) + '</b> ' + esc(m.label || m.x.toFixed(2) + ', ' + m.y.toFixed(2)) + '</div>');
     const parts = lit.refs.map((r) => '<div data-r="' + esc(r) + '" style="cursor:pointer;padding:2px 4px"><b style="color:#fbbf24">▭</b> ' + esc(r) + '</div>');
-    side.innerHTML = '<div style="color:#fbbf24;margin-bottom:4px">' + esc(lit.title || 'Marked by the AI') + '</div>' + rows.join('') + parts.join('');
+    const nets = (lit.nets || []).map((r) => '<div style="padding:2px 4px"><b style="color:#fff1b8">~</b> ' + esc(r) + '</div>');
+    side.innerHTML = '<div style="color:#fbbf24;margin-bottom:4px">' + esc(lit.title || 'Marked by the AI') + '</div>' + rows.join('') + parts.join('') + nets.join('');
   };
   // The project's notes (pcbcraft-notes.md): a pin on the board for each one tied to a part, a
   // point or an area, and a list in the corner.
@@ -50,8 +63,9 @@
   });
   window.__pcbcraftHost.on('ai', ({ payload: j }) => {
     if (j.highlight) {
-      lit = { title: j.title || '', marks: j.marks || [], refs: j.refs || [] };
+      lit = { title: j.title || '', marks: j.marks || [], refs: j.refs || [], nets: j.nets || [] };
       showList();
+      lightUp();
       return;
     }
     const now = performance.now();

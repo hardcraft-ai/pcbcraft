@@ -422,6 +422,18 @@ pub fn open_in_kicad(path: &Path) -> bool {
     path.with_file_name(format!("~{name}.lck")).exists()
 }
 
+/// Refuse to write a board KiCad has open: one of the two would write over the other's work.
+pub fn not_open(path: &Path) -> Result<(), String> {
+    if !open_in_kicad(path) {
+        return Ok(());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Err(format!(
+        "KiCad has {name} open: close it there first, so that the two do not write over each other \
+         (when KiCad is not running, the lock file ~{name}.lck beside it was left by a crash: delete it)"
+    ))
+}
+
 /// Take the board as the person left it: it becomes a restore point. With `lock`, the parts
 /// they moved are locked first, so that placing again leaves them where they were put.
 pub fn take(path: &Path, changes: &Changes, lock: bool, note: &str) -> Result<crate::project::Point, String> {

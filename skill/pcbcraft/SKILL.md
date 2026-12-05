@@ -217,10 +217,22 @@ board, the parts they picked with where they stand and the net; the picture show
 place, and change the board with pcbcraft; the tab draws the file again when it is written.
 
 To show the person places on the board rather than list coordinates, mark them: `pcbcraft highlight BOARD --at
-X,Y[,R] --label TEXT …` (labels pair with the --at in order), `--parts J7,U4`, or `--check courtyard` (clearance,
+X,Y[,R] --label TEXT …` (labels pair with the --at in order), `--parts J7,U4`, `--nets /SDA,/SCL` (they glow), or `--check courtyard` (clearance,
 via_pad, all) for what the check finds; `--title` heads the list. The tab draws numbered rings and outlined parts and
 lists them, a click takes the view there. Marks stay until set anew; `--clear` when done. While you work, the tab
 also shows by itself where each pcbcraft command works (its --at, parts, nets), so the person follows along.
+
+When the person asks for a part by what it does ("the part that drives the LED", "where does the reset go", "which
+pin reads the button"), find it from the wiring and show it rather than guess from names:
+- The LED, button or connector itself: `pcbcraft pads BOARD --json` gives parts, pads and nets; the value
+  and footprint say which part is an LED (`pcbcraft fields BOARD` for the values).
+- `pcbcraft follow BOARD D3` follows each of its pins along the net, through parts of two pins in series (the
+  resistor), to the pins at the far end, naming the pin as the schematic does: `D3.1 → /LED_K → R5 → /LED_DRV →
+  U1.12 PA5`. That pin is what drives it; supplies and grounds end a way. `--show` lights the part, what is in
+  series, the far end and the nets on the board in the editor, and moves the view there.
+- Answer in a sentence with the chain, and mark what else you name with `highlight --parts --nets`.
+The person can do the same in the tab with **Cmd-F**: `R5`, `10k`, `gnd`, `U1.PA5` for a pin, `>D3` for what a
+part is wired to.
 
 For a pull request, `--pictures DIR --markdown FILE --picture-url URL` writes a picture of each place and a comment
 that shows them; `ci/board-diff.yml` with `ci/board-diff.mjs` does it in GitHub or Forgejo Actions on every pull request
@@ -441,6 +453,9 @@ happen again on a made-up board, so the user's board is never sent.
 
 ## Things to know
 
+- KiCad and pcbcraft do not write over each other: while KiCad has the board open (its lock file beside the
+  board), pcbcraft does not write the board and says so. Do not tell the person to reload or revert in KiCad
+  before saving; when a command says KiCad has the board open, ask them to close it there, nothing more.
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.
 - Nets with a zone on an inner layer are planes: their pads get a via, no tracks. Zones are poured by KiCad:
   `pcbcraft fill board.kicad_pcb` does it (and `fab` before plotting; in KiCad the user presses B). A pour on an

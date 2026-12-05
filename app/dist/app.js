@@ -1071,6 +1071,7 @@ finder = new Finder(view, flat, {
   flatShown: () => $('panels').style.display === 'grid',
   pick: (i) => view.select(i),
 });
+window.pcbcraft.finder = finder;
 
 // A net picked by a click on one of its tracks, in either view.
 let netPicked = null;

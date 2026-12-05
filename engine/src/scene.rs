@@ -87,6 +87,8 @@ pub fn scene(board: &Board) -> Json {
         ("bit", crate::mill::BIT.into()),
         ("vcuts", Json::Arr(board.vcuts.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         ("nets", Json::Arr(board.nets.iter().map(|s| s.as_str().into()).collect())),
+        // The supplies and grounds, where following a signal stops (follow.rs).
+        ("supplies", Json::Arr(crate::follow::supplies(board).iter().enumerate().filter(|(_, s)| **s).map(|(n, _)| (n as f64).into()).collect())),
         // The class of every net: 0 for the default one, k for `classes[k - 1]`.
         ("net_class", Json::Arr((0..board.nets.len()).map(|i| board.net_class.get(i).copied().filter(|&k| k <= board.classes.len()).unwrap_or(0).into()).collect())),
         (
@@ -117,6 +119,9 @@ pub fn scene(board: &Board) -> Json {
                             ("through", p.is_through().into()),
                             ("body", arr(&[p.body.lo.x, p.body.lo.y, p.body.hi.x, p.body.hi.y])),
                             ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),
+                            // Each pad's name and what the schematic calls its pin, in the order of `pads`.
+                            ("pins", Json::Arr(p.pads.iter().map(|d| d.name.as_str().into()).collect())),
+                            ("funcs", Json::Arr(p.pads.iter().map(|d| d.func.as_str().into()).collect())),
                             (
                                 "pin1",
                                 // Where pin 1 is, in the part's own frame, for marking it.

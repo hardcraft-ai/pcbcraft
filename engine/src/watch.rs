@@ -53,7 +53,7 @@ pub struct Mark {
 /// Mark places and parts on the board for the person (`pcbcraft highlight`): they stay on the
 /// board in the editor until marked anew or cleared, kept in `.git/pcbcraft/highlight.json` for a
 /// tab opened later. Returns that file.
-pub fn highlight(board: &Path, marks: &[Mark], refs: &[String], title: &str) -> Result<PathBuf, String> {
+pub fn highlight(board: &Path, marks: &[Mark], refs: &[String], nets: &[String], title: &str) -> Result<PathBuf, String> {
     let dir = meeting(board).ok_or("the board is in no git repository: the marks are kept in its .git folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let real = std::fs::canonicalize(board).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
@@ -64,6 +64,7 @@ pub fn highlight(board: &Path, marks: &[Mark], refs: &[String], title: &str) -> 
         ("title", title.into()),
         ("marks", Json::Arr(marks.iter().map(|m| Json::obj(vec![("x", m.x.into()), ("y", m.y.into()), ("r", m.r.into()), ("label", m.label.as_str().into())])).collect())),
         ("refs", Json::Arr(refs.iter().map(|r| r.as_str().into()).collect())),
+        ("nets", Json::Arr(nets.iter().map(|r| r.as_str().into()).collect())),
     ]);
     let file = dir.join("highlight.json");
     std::fs::write(&file, j.write() + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
