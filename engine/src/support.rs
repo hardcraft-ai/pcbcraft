@@ -35,6 +35,16 @@ fn short(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_uppercase()
 }
 
+/// A ground by its name: GND, GND_ISO, AGND, VSS …
+pub fn ground_name(name: &str) -> bool {
+    is_ground(name)
+}
+
+/// A supply by its name: +3V3, VDD_MCU, VBAT …
+pub fn supply_name(name: &str) -> bool {
+    named_supply(name)
+}
+
 fn is_ground(name: &str) -> bool {
     let s = short(name);
     let s = s.split_once('-').filter(|(a, _)| a.len() == 1).map(|(_, b)| b.to_string()).unwrap_or(s);

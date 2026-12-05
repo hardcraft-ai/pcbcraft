@@ -429,7 +429,7 @@ pub fn review(board: &Board) -> Vec<String> {
     let front = points.len() - back;
     if back > 0 && front > 0 {
         let (few, side) = if back < front { (points.iter().filter(|q| q.back).map(|q| q.refdes.as_str()).collect::<Vec<_>>(), "back") } else { (points.iter().filter(|q| !q.back).map(|q| q.refdes.as_str()).collect::<Vec<_>>(), "front") };
-        out.push(format!("test points on both sides ({front} front, {back} back): a bed of nails touches one; {} on the {side} (pcbcraft move REF --side)", few.join(", ")));
+        out.push(format!("test points on both sides ({front} front, {back} back): a bed of nails touches one; {} on the {side} (pcbcraft testpoints BOARD --turn {})", few.join(", "), if side == "back" { "front" } else { "back" }));
     }
     let others: Vec<&Part> = board.parts.iter().filter(|q| !crate::jig::is_point(q) && !q.pads.is_empty()).collect();
     let parts_back = others.iter().filter(|q| q.back).count();
@@ -437,6 +437,97 @@ pub fn review(board: &Board) -> Vec<String> {
     let parts_on_tp_side = if tp_back { parts_back } else { others.len() - parts_back };
     if !others.is_empty() && parts_on_tp_side * 2 > others.len() {
         out.push(format!("the test points are on the {} with most of the parts ({parts_on_tp_side} of {}): the probes would stand among them", if tp_back { "back" } else { "front" }, others.len()));
+    }
+    out.extend(wants(board, &points));
+    out
+}
+
+/// What a processor needs from the tester, by the pin's name or the net's: its debug port, reset,
+/// boot pin and console.
+fn role(chip: &Part, q: &Pad, net: &str) -> Option<&'static str> {
+    let f = q.func.to_uppercase();
+    let n = net.rsplit('/').next().unwrap_or(net).to_uppercase();
+    let has = |k: &str| f.contains(k) || n.contains(k);
+    // An STM32's debug port sits on PA13 and PA14 whatever the symbol calls them.
+    let stm = chip.value.to_uppercase().starts_with("STM32");
+    if has("SWDIO") || stm && f == "PA13" {
+        Some("SWDIO")
+    } else if has("SWCLK") || has("SWCK") || stm && f == "PA14" {
+        Some("SWCLK")
+    } else if f.contains("NRST") || f == "RESET" || f == "RST" {
+        Some("reset")
+    } else if has("BOOT0") {
+        Some("BOOT0")
+    } else if (has("UART") || has("USART")) && (n.ends_with("TX") || n.ends_with("RX") || f.ends_with("TX") || f.ends_with("RX")) {
+        Some("UART")
+    } else {
+        None
+    }
+}
+
+/// Nets a bed of nails wants a point on and has none: each processor's debug port, reset, boot
+/// pin and console; every supply rail; ground twice or more, for the fixture's reference.
+/// Told only on a board that has test points: one without is not meant for a fixture.
+fn wants(board: &Board, points: &[&Part]) -> Vec<String> {
+    let mut out = Vec::new();
+    let covered: std::collections::HashSet<usize> = points.iter().map(|q| q.pads[0].net).collect();
+    let name = |n: usize| board.net_name(n).to_string();
+    let open = |n: usize| n == 0 || name(n).starts_with("unconnected-");
+    let chip = |p: &Part| {
+        let pre: String = p.refdes.rsplit_once('-').map(|(_, b)| b).unwrap_or(&p.refdes).chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        matches!(pre.as_str(), "U" | "IC") && p.pads.len() >= 3
+    };
+    // Processors: chips with a debug port.
+    for p in board.parts.iter().filter(|p| chip(p)) {
+        let roles: Vec<(&str, usize, &Pad)> = p.pads.iter().filter(|q| !open(q.net)).filter_map(|q| role(p, q, &name(q.net)).map(|r| (r, q.net, q))).collect();
+        if !roles.iter().any(|r| r.0 == "SWDIO" || r.0 == "SWCLK") {
+            continue;
+        }
+        let mut told = std::collections::HashSet::new();
+        // A console is one TX/RX pair: wanted only when no UART has a point.
+        let uart_done = roles.iter().any(|r| r.0 == "UART" && covered.contains(&r.1));
+        let mut uarts = Vec::new();
+        for (r, n, q) in roles {
+            if covered.contains(&n) || !told.insert(n) {
+                continue;
+            }
+            if r == "UART" {
+                if !uart_done {
+                    uarts.push(name(n).rsplit('/').next().unwrap_or("").trim().to_string());
+                }
+                continue;
+            }
+            out.push(format!("no test point on {} ({} pin {} {}, {r})", name(n), p.refdes, q.name, q.func));
+        }
+        if !uarts.is_empty() {
+            out.push(format!("no test point on any UART of {} ({}): a console wants one TX/RX pair", p.refdes, uarts.join(", ")));
+        }
+    }
+    // Supply rails and ground.
+    let mut rails: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut grounds = 0;
+    for n in 1..board.nets.len() {
+        let nm = name(n);
+        if crate::support::ground_name(&nm) {
+            grounds += points.iter().filter(|q| q.pads[0].net == n).count();
+        } else if !open(n) && !nm.starts_with("Net-(") && !nm.to_uppercase().replace('_', "").contains("VCAP") && {
+            // Driven by a supply output, or named a supply and feeding a supply input or a
+            // capacitor to ground (a signal with a voltage in its name, SDA_5V, does neither).
+            let pin = |t: &str| board.parts.iter().any(|p| chip(p) && p.pads.iter().any(|q| q.net == n && q.pin_type == t));
+            let cap = board.parts.iter().any(|p| p.refdes.rsplit_once('-').map(|(_, b)| b).unwrap_or(&p.refdes).starts_with('C') && p.pads.len() == 2 && p.pads.iter().any(|q| q.net == n) && p.pads.iter().any(|q| crate::support::ground_name(&name(q.net))));
+            let named = crate::support::supply_name(&nm) || crate::parts::net_volts(&nm).is_some();
+            pin("power_out") || named && (pin("power_in") || cap)
+        } {
+            rails.insert(n);
+        }
+    }
+    for n in rails {
+        if !covered.contains(&n) {
+            out.push(format!("no test point on {} (a supply rail)", name(n)));
+        }
+    }
+    if grounds < 2 {
+        out.push(format!("{grounds} test point(s) on ground: two or three keep the fixture's reference and return sure"));
     }
     out
 }
@@ -468,4 +559,25 @@ mod review_tests {
         assert!(said.contains("TP1, TP2 are all on /LORA_CS"), "{said}");
         assert!(!said.contains("TP4, TP5"), "ground wants several: {said}");
     }
+
+    /// An STM32 with its debug port on PA13 and PA14 and one point, on PA13: PA14 and ground
+    /// are wanted.
+    #[test]
+    fn a_processor_wants_its_debug_port_and_ground_probed() {
+        let nets = ["/SWDIO", "/PA14", "GND"];
+        let mut src = String::from("(kicad_pcb (version 20240108) (generator test) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user)) (net 0 \"\")");
+        for (i, n) in nets.iter().enumerate() {
+            src += &format!(" (net {} \"{n}\")", i + 1);
+        }
+        src += " (gr_rect (start 0 0) (end 40 20) (layer \"Edge.Cuts\") (stroke (width 0.1)))";
+        src += " (footprint \"LQFP\" (layer \"F.Cu\") (at 10 10) (property \"Reference\" \"U1\") (property \"Value\" \"STM32F072CBT6\") (pad \"34\" smd rect (at 0 0) (size 0.3 1) (layers \"F.Cu\") (net 1 \"/SWDIO\") (pinfunction \"PA13\")) (pad \"37\" smd rect (at 1 0) (size 0.3 1) (layers \"F.Cu\") (net 2 \"/PA14\") (pinfunction \"PA14\")) (pad \"8\" smd rect (at 2 0) (size 0.3 1) (layers \"F.Cu\") (net 3 \"GND\")))";
+        src += " (footprint \"TestPoint\" (layer \"B.Cu\") (at 30 10) (property \"Reference\" \"TP1\") (property \"Value\" \"SWDIO\") (pad \"1\" smd circle (at 0 0) (size 1 1) (layers \"B.Cu\" \"B.Mask\") (net 1 \"/SWDIO\")))";
+        src += ")";
+        let (b, _) = crate::kicad::parse(&src).unwrap();
+        let said = review(&b).join("\n");
+        assert!(said.contains("no test point on /PA14 (U1 pin 37 PA14, SWCLK)"), "{said}");
+        assert!(!said.contains("on /SWDIO"), "{said}");
+        assert!(said.contains("0 test point(s) on ground"), "{said}");
+    }
+
 }

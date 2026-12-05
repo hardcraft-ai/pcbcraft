@@ -45,6 +45,11 @@ an older run on the other side are turned over with `pcbcraft testpoints board.k
 there are taken up: `route --link open`, then `fill`). `pcbcraft check` tells what to look at among the points: both
 sides in use, the points on the side of the parts, a point named for another net than the one it is on (a copied
 name), two points on one signal. A name of the form `connector:role` is a role and is not compared.
+It also tells what a fixture wants and has no point on: each processor's SWDIO, SWCLK, reset and BOOT0 (by the
+pin's name, an STM32's PA13 and PA14 whatever they are called), one UART pair for its console, every supply rail
+(driven by a supply output, or named a supply and feeding a chip or a capacitor) and ground at least twice. With the
+schematic beside the board the pin types come from it. Offer the points these lines name; the user strikes what
+the test does not need.
 
 Making a board testable is your work to offer, not the designer's to remember. The designer draws what the board
 does; you add what a fixture needs, show what you added and why, and let them strike what they do not want:
