@@ -301,6 +301,7 @@ pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
     }
     let mut nodes: Vec<Nodes> = Vec::new();
     let mut hier: Vec<(usize, String, usize)> = Vec::new(); // sheet, label, node: hierarchical labels
+    let mut labels_for_names: Vec<(&str, usize, String, usize)> = Vec::new(); // kind, sheet, text, node
     let mut box_links: Vec<(String, String, usize)> = Vec::new(); // child path, pin name, node
 
     for (si, raw) in raws.iter().enumerate() {
@@ -367,9 +368,11 @@ pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
                         let number = it.child("number").and_then(|n| n.text(1)).unwrap_or("").to_string();
                         let name = it.child("name").and_then(|n| n.text(1)).unwrap_or("").to_string();
                         let node = point(&mut joins, si, qx, qy);
-                        // A power symbol's pin is its net, everywhere: by the symbol's value.
-                        if power {
-                            let v = prop(s, "Value").unwrap_or("").to_string();
+                        // A power input pin names a net that is the same everywhere: a power
+                        // symbol's by the symbol's value, a hidden one on a part by the pin's name.
+                        // Other pins of power symbols (PWR_FLAG's output) join nothing by name.
+                        if it.text(1) == Some("power_in") && (power || hidden(it)) {
+                            let v = if power { prop(s, "Value").unwrap_or("").to_string() } else { name.clone() };
                             let n = *named.entry(format!("\u{1}{v}")).or_insert(node);
                             joins.join(node, n);
                         }
@@ -427,13 +430,14 @@ pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
                 let (x, y, _) = at3(l);
                 let text = l.text(1).unwrap_or("").to_string();
                 let node = point(&mut joins, si, x, y);
-                let name = match kind {
-                    "local" => format!("{si}\u{2}{text}"),
+                // Local and hierarchical labels of the same text on one sheet are one net.
+                let key = match kind {
                     "global" => format!("\u{1}{text}"),
-                    _ => format!("{si}\u{3}{text}"),
+                    _ => format!("{si}\u{2}{text}"),
                 };
-                let n = *named.entry(name).or_insert(node);
+                let n = *named.entry(key).or_insert(node);
                 joins.join(node, n);
+                labels_for_names.push((kind, si, text.clone(), node));
                 if kind == "hierarchical" {
                     hier.push((si, text.clone(), node));
                 }
@@ -537,23 +541,31 @@ pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
             }
         }
     }
-    // Without KiCad's names: power and global labels by their text, local ones by the sheet's
-    // path and their text, the rest after a pin on them.
+    // Without KiCad's names, as KiCad picks among the names on a net: power and global labels by
+    // their text, then local labels before hierarchical ones, the sheet nearest the top first,
+    // by the sheet's path and the text; the rest after a pin on them.
+    let mut best: HashMap<usize, ((u8, usize, String), String)> = HashMap::new();
+    let mut offer = |g: usize, rank: (u8, usize, String), name: String| {
+        if best.get(&g).is_none_or(|(r, _)| rank < *r) {
+            best.insert(g, (rank, name));
+        }
+    };
     for (key, node) in &named {
-        let g = joins.find(*node);
-        if group_name.contains_key(&g) {
+        if let Some(t) = key.strip_prefix('\u{1}') {
+            offer(joins.find(*node), (0, 0, t.to_string()), t.to_string());
+        }
+    }
+    for (kind, si, text, node) in &labels_for_names {
+        if *kind == "global" {
             continue;
         }
-        let name = if let Some(t) = key.strip_prefix('\u{1}') {
-            t.to_string()
-        } else if let Some((s, t)) = key.split_once('\u{2}').or_else(|| key.split_once('\u{3}')) {
-            let si: usize = s.parse().unwrap_or(0);
-            let p: String = sheets[si].names.iter().map(|n| format!("/{n}")).collect();
-            format!("{p}/{t}")
-        } else {
-            continue;
-        };
-        group_name.insert(g, name);
+        let p: String = sheets[*si].names.iter().map(|n| format!("/{n}")).collect();
+        let name = format!("{p}/{text}");
+        let rank = if *kind == "local" { 1 } else { 2 };
+        offer(joins.find(*node), (rank, sheets[*si].names.len(), name.clone()), name);
+    }
+    for (g, (_, name)) in best {
+        group_name.entry(g).or_insert(name);
     }
     for (sheet, nd) in sheets.iter().zip(&nodes) {
         for (s, pn) in sheet.symbols.iter().zip(&nd.pins) {

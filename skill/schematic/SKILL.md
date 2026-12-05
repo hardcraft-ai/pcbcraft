@@ -77,9 +77,14 @@ KiCad's power library). Pins side by side get one rail and one symbol. `--as lab
 another way.
 
 - Name nets for what they carry: `USART1_TX`, `LED_RED`, `I2C1_SDA`, not `NET1`. Wires need no name.
-- Joining a pin that is on another named net is refused: two nets would become one. `disconnect` it first.
-- A wire that would cross a part or touch something else is not drawn; such pins are joined by a label instead,
-  and the command says so.
+- Joining a pin that is on another named net is refused, with or without `--net`: two nets would become one.
+  `disconnect` it first.
+- A wire that would cross a part or touch something else is not drawn. In `mixed` (and a style that wires) such
+  pins are joined by a label instead, and the command says so; with `--as wires` asked, the command refuses and
+  changes nothing, so no label stands where a wire was meant. A made-up label name is one no net has yet.
+- A pin's net goes by the name it has on that sheet (the sheet's own label of it, or a supply or global name), never
+  by another sheet's path. A supply name that is a label on the sheet (a hierarchical `VDD_1V8`) is joined by that
+  label, not by a power symbol: a symbol would make a second net of the same name.
 - `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
   next branch). `noconnect` flags pins that stay open.
 

@@ -768,15 +768,26 @@ impl Doc {
     }
 
     /// The net a pin is on now, by its label's name; None when it has none or is unnamed.
+    /// The name a pin's net goes by on this sheet: a label of this sheet on it, else a global or
+    /// supply name. A name from another sheet (its path in front) is no name to label by here: a
+    /// label of it would be a new net on this sheet.
     fn named_net(&self, reference: &str, number: &str) -> Option<String> {
         let sh = self.sch.sheets.iter().find(|s| s.path == self.paths[0])?;
         let y = sh.symbols.iter().find(|y| y.reference == reference && y.pins.iter().any(|q| q.number == number))?;
         let q = y.pins.iter().find(|q| q.number == number)?;
+        if q.net == 0 {
+            return None;
+        }
+        let mut here: Vec<&crate::schematic::Label> = sh.labels.iter().filter(|l| l.net == q.net).collect();
+        here.sort_by_key(|l| (l.kind != "global", l.kind != "local", l.text.clone()));
+        if let Some(l) = here.first() {
+            return Some(l.text.clone());
+        }
         let n = self.sch.nets.get(q.net)?;
-        if q.net == 0 || n.starts_with("Net-(") || n.starts_with("unconnected-") {
+        if n.starts_with("Net-(") || n.starts_with("unconnected-") || n.contains('/') {
             None
         } else {
-            Some(n.trim_start_matches('/').to_string())
+            Some(n.clone())
         }
     }
 
@@ -970,9 +981,17 @@ impl Doc {
                 return Err(format!("a pin is on {o} already: joining it to {n} would make one net of two. pcbcraft schematic disconnect it first"));
             }
         }
+        if net.is_none() {
+            if let Some(o) = had.iter().find(|h| *h != &had[0]) {
+                return Err(format!("the pins are on {} and {o} already: joining them would make one net of two. pcbcraft schematic disconnect one first", had[0]));
+            }
+        }
         let name: Option<String> = net.map(|s| s.to_string()).or_else(|| had.first().cloned());
+        let how_asked = how;
         let how = how.unwrap_or(&self.style.connect).to_string();
-        let power_name = name.as_deref().filter(|n| self.is_power(n));
+        // A supply by its symbol, unless the name is a label on this sheet: a symbol of it would
+        // be a net apart from the one the label carries down the hierarchy.
+        let power_name = name.as_deref().filter(|n| self.is_power(n) && !self.label_here(n));
         if let Some(pn) = power_name {
             if self.style.power == "symbols" && how != "wires" {
                 // Pins side by side on one edge share a rail and one symbol.
@@ -1008,8 +1027,31 @@ impl Doc {
                 }
                 return Ok(());
             }
-            // Those no wire could reach get labels, all of them on one name.
-            let n = name.clone().unwrap_or_else(|| format!("{}_{}", pins[0].0.reference, pins[0].1.name.replace(['/', '~', '{', '}'], "")));
+            // Wires asked for and no wire reaches: nothing is changed, so no label stands in
+            // where a wire was asked.
+            if how_asked == Some("wires") {
+                let which: Vec<String> = left.iter().map(|(p, q)| format!("{}.{}", p.reference, q.number)).collect();
+                return Err(format!(
+                    "no wire reaches {} without crossing something: nothing changed. --as mixed joins those by a label, or move the parts nearer",
+                    which.join(" ")
+                ));
+            }
+            // Those no wire could reach get labels, all of them on one name; a made-up name is
+            // one no net has yet.
+            let n = match name.clone() {
+                Some(n) => n,
+                None => {
+                    let base = format!("{}_{}", pins[0].0.reference, pins[0].1.name.replace(['/', '~', '{', '}'], ""));
+                    let taken = |t: &str| self.sch.sheets.iter().any(|s| s.labels.iter().any(|l| l.text == t)) || self.sch.nets.iter().any(|n| n.rsplit('/').next() == Some(t));
+                    let mut n = base.clone();
+                    let mut i = 2;
+                    while taken(&n) {
+                        n = format!("{base}_{i}");
+                        i += 1;
+                    }
+                    n
+                }
+            };
             self.said.push(format!("note       {} pin(s) could not be reached by a wire without crossing something: joined by the label {n}", left.len()));
             let (p0, q0) = &pins[0];
             self.label_at_stub(p0, q0, &n)?;
@@ -1111,8 +1153,14 @@ impl Doc {
     }
 
     /// Whether a name is used on another sheet: then its labels must be global.
+    fn label_here(&self, name: &str) -> bool {
+        self.sch.sheets.iter().filter(|s| self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind != "global"))
+    }
+
     fn on_other_sheets(&self, name: &str) -> bool {
-        self.sch.sheets.iter().filter(|s| !self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind != "hierarchical"))
+        // Only a global label or a supply symbol there joins a label here: a local label of the
+        // same text on another sheet is another net.
+        self.sch.sheets.iter().filter(|s| !self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind == "global") || s.symbols.iter().any(|y| y.power && y.value == name))
     }
 
     fn wire(&mut self, a: (f64, f64), b: (f64, f64)) -> Sx {

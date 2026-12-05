@@ -53,12 +53,55 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     assert_eq!(net(&file, "R1", "2"), "LED_A");
     assert_ne!(net(&file, "R1", "1"), "LED_A");
 
-    // A wire, then: R1.1 to D1.1 along square corners.
-    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"))).unwrap();
+    // Wires asked where no wire gets through: refused, nothing changed; mixed joins by a label.
+    let before = std::fs::read_to_string(&file).unwrap();
+    assert!(edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"))).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("mixed"))).unwrap();
     assert_eq!(net(&file, "R1", "1"), "GND");
 
     // Taking the LED away leaves the resistor's label.
     edit(&file, |d| d.remove(&["D1".into()])).unwrap();
     assert_eq!(net(&file, "R1", "2"), "LED_A");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Nets as KiCad reads them, without KiCad: a PWR_FLAG on two nets does not join them (its pin
+/// is no power input), and a local and a hierarchical label of one text on a sheet are one net.
+#[test]
+fn power_flags_stay_apart_and_labels_of_one_sheet_join() {
+    let r = |r: &str, x: f64| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at {x} 100 0) (unit 1) (property "Reference" "{r}" (at 0 0 0)) (property "Value" "1k" (at 0 0 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#
+        )
+    };
+    let flag = |r: &str, x: f64| {
+        format!(
+            r#"(symbol (lib_id "power:PWR_FLAG") (at {x} 100 0) (unit 1) (property "Reference" "{r}" (at 0 0 0)) (property "Value" "PWR_FLAG" (at 0 0 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#
+        )
+    };
+    let text = format!(
+        r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2"))))
+    (symbol "power:PWR_FLAG" (power) (symbol "PWR_FLAG_0_1"
+      (pin power_out line (at 0 0 90) (length 0) hide (name "pwr") (number "1")))))
+  {} {} {} {}
+  (label "A" (at 103.81 100 0))
+  (hierarchical_label "A" (shape input) (at 153.81 100 0)))"#,
+        r("R1", 100.0),
+        r("R2", 150.0),
+        flag("#FLG01", 96.19),
+        flag("#FLG02", 146.19)
+    );
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schnets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    assert_ne!(net(&file, "R1", "1"), net(&file, "R2", "1"));
+    assert_eq!(net(&file, "R1", "2"), "A");
+    assert_eq!(net(&file, "R2", "2"), "A");
     std::fs::remove_dir_all(&dir).ok();
 }
