@@ -388,6 +388,25 @@ board at a sound rating (100 µF in 0603 is 2.5 V), take a larger one: `pcbcraft
 --passive-size 1206 --apply` exchanges the footprint, keeps reference, fields and nets, and on a routed board lays
 its nets again where it stands or at the nearest place with room, saying where it went.
 
+## Bill of materials
+
+`pcbcraft bom BOARD` is the bill of materials on its own, read from the board and nothing written: one line per thing
+to buy, the parts without a number, the parts left out (not fitted, board only). Show it to the user as a table.
+
+```sh
+pcbcraft bom BOARD --prices --boards 10    # price, stock, basic or extended, what is short for 10, the cost
+pcbcraft bom BOARD --from r2               # what changed since a release tag, a commit or point:N
+pcbcraft bom BOARD -o bom.md               # or .csv, .json; --json to read it yourself
+```
+
+`--prices` asks the maker once per number, slowly, and keeps the answers on disk: the first run of a large board
+takes a minute or two, later ones nothing. Lines it flags are yours to settle with the user: `misfit` (the number is
+for another package than the footprint: left from a footprint change), `short` (not enough in stock for the boards
+asked), `unknown` (the maker does not know the number), `no number`. `extended` counts the part types outside the
+maker's basic library, each a set-up fee at assembly: a basic part of the same value and package is often a
+cheaper choice (`pcbcraft parts BOARD --only REF`). The cost is the parts at small-quantity prices; boards, assembly
+and fees come on top. The file the assembly house reads is still the one `pcbcraft fab` writes.
+
 ## Things to know
 
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.

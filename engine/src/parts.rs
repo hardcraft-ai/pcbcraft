@@ -387,6 +387,14 @@ pub fn search(keyword: &str, p: &PartsParams) -> Result<(Json, bool), String> {
     Ok((j, true))
 }
 
+/// One of the maker's parts by its number (C15008): price, stock and library, from the search or
+/// the answer kept on disk. None when the maker does not know the number.
+pub fn by_code(code: &str, p: &PartsParams) -> Result<(Option<Candidate>, bool), String> {
+    let (j, asked) = search(code, p)?;
+    let list = j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr()).unwrap_or(&[]);
+    Ok((list.iter().filter_map(|c| candidate(c, Kind::Other)).find(|c| c.code.eq_ignore_ascii_case(code)), asked))
+}
+
 /// The voltage a net's name says it carries: +3V3 and 3.3V are 3.3, +5V and VBUS or VUSB are 5,
 /// +1V8 1.8, +12V 12. None when the name says none (GND, VCC, VADJ, signals).
 pub fn net_volts(name: &str) -> Option<f64> {
