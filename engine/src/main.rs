@@ -514,7 +514,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft notes BOARD --done N [--say HOW]
                                            settle note N, saying how
   pcbcraft models BOARD [--json] [--set REF:FILE]... [--offset X,Y,Z] [--rotate X,Y,Z]
-                [--seat REF]... [--make REF:HEIGHT]... [--inset MM] [-o OUT]
+                [--seat REF]... [--fetch REF[:LCSC]]... [--make REF:HEIGHT]... [--inset MM] [-o OUT]
                                            the parts' 3D models: found in KiCad's libraries, in the
                                            project, elsewhere, missing, or none named; for a part
                                            without a file, library models that look like it. STEP
@@ -525,7 +525,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            copied into the 3dmodels folder beside the board written);
                                            --offset in mm as KiCad: x right, y up the board (towards
                                            smaller board y), z up; --seat lowers or raises the model
-                                           onto the board's face; --make draws a plain box of the
+                                           onto the board's face; --fetch takes the model of the part's
+                                           LCSC number (or the one given) from LCSC's library into
+                                           3dmodels, seated; --make draws a plain box of the
                                            courtyard, HEIGHT mm high, into 3dmodels
   pcbcraft fields BOARD [--schematic SCH] [-o OUT]
                                            every field of the schematic's symbols onto their footprints,
@@ -3725,7 +3727,7 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     // Models of the project are named by ${KIPRJMOD}, the folder of the board KiCad opens: the one
     // written, so they are copied beside that.
-    let writes = a.has("set") || a.has("make") || a.has("seat");
+    let writes = a.has("set") || a.has("make") || a.has("seat") || a.has("fetch");
     let out = if writes { a.out(&path)? } else { path.clone() };
     let project = out.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
     let (b, mut doc) = kicad::load(&path)?;
@@ -3773,9 +3775,29 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
         models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, [0.0; 3], [0.0; 3]);
         wrote.push(format!("{r} {name} (a box {h} mm high)"));
     }
+    // From LCSC's library by the part's number (its LCSC field, or the one given): the STEP file
+    // into the project's 3dmodels, then seated, as LCSC's models have their origin in the middle.
+    let mut seats = a.all("seat");
+    for f in a.all("fetch") {
+        let (r, given) = match f.split_once(':') {
+            Some((r, c)) => (r.to_string(), Some(c.to_string())),
+            None => (f.clone(), None),
+        };
+        let i = part_of(&r)?;
+        let code = given.or_else(|| pcbcraft::fab::part_number(&b.parts[i]).map(String::from)).ok_or(format!("--fetch {r}: the part has no LCSC number: give one, --fetch {r}:C12345"))?;
+        match models::fetch_lcsc(&code, &project.join("3dmodels"), &r) {
+            Ok((file, title)) => {
+                let name = format!("${{KIPRJMOD}}/3dmodels/{}", file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, [0.0; 3], [0.0; 3]);
+                wrote.push(format!("{r} {name} (LCSC {code}, {title})"));
+                seats.push(r);
+            }
+            Err(e) => println!("fetch      {r}: {e}; a part of the same series and body may have one: --fetch {r}:C…"),
+        }
+    }
     // Seated: the model's lowest point on the board's face, as a model made with its origin in its
     // middle (EasyEDA's, many makers') needs.
-    for r in a.all("seat") {
+    for r in seats {
         let i = part_of(&r)?;
         let (now, _) = kicad::reparse(&doc, &path)?;
         let p = &now.parts[i];

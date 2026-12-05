@@ -252,6 +252,17 @@ fn fit(part: &Part, body: crate::geom::Aabb, z0: f64) -> Option<String> {
     if off > 0.5 && off > 0.25 * bw.max(bh) {
         v.push(format!("its middle is {off:.1} mm from the pads' middle (a connector may be so on purpose); over the pads with --offset {},{},{}", n(r(o[0] + c.x - m.x)), n(r(ny)), n(r(o[2]))));
     }
+    // A model far smaller than the copper it stands on is another part's: a wrong part number.
+    let mut copper = crate::geom::Aabb::empty();
+    for d in &part.pads {
+        let r = d.hx.max(d.hy);
+        copper.add(crate::geom::Pt::new(d.pos.x - r, d.pos.y - r));
+        copper.add(crate::geom::Pt::new(d.pos.x + r, d.pos.y + r));
+    }
+    let (cw, ch) = (copper.hi.x - copper.lo.x, copper.hi.y - copper.lo.y);
+    if !part.is_through() && cw * ch > 1.0 && bw * bh < 0.2 * cw * ch {
+        v.push(format!("its body ({bw:.1} x {bh:.1} mm) is far smaller than the pads it stands on ({cw:.1} x {ch:.1}): another part's model, or a wrong part number"));
+    }
     if pw > 1.0 && ph > 1.0 && (bw - bh).abs() > 0.5 && (pw - ph).abs() > 0.5 && (bw > bh) != (pw > ph) {
         v.push("it lies across the pads: turned 90 degrees".into());
     }
@@ -442,4 +453,59 @@ pub fn set_model(node: &mut Sx, path: &str, offset: [f64; 3], rotate: [f64; 3]) 
         items.retain(|c| c.head() != "model");
         items.push(model);
     }
+}
+
+/// What LCSC's library has for a part number: the model's name and the STEP file, fetched into
+/// `dir`. The part's page on LCSC offers the same file; it is the user's, kept in their project.
+pub fn fetch_lcsc(code: &str, dir: &Path, stem: &str) -> Result<(PathBuf, String), String> {
+    let code = code.trim().to_uppercase();
+    if !(code.starts_with('C') && code.len() > 1 && code[1..].chars().all(|c| c.is_ascii_digit())) {
+        return Err(format!("{code}: not an LCSC part number (C and digits)"));
+    }
+    let agent = concat!("pcbcraft/", env!("CARGO_PKG_VERSION"), " (3D model of a part, one request a part)");
+    let get = |url: &str, out: Option<&Path>| -> Result<Vec<u8>, String> {
+        let mut c = std::process::Command::new("curl");
+        c.args(["-s", "-f", "-L", "-m", "60", "-A", agent, url]);
+        if let Some(o) = out {
+            c.arg("-o").arg(o);
+        }
+        let r = c.output().map_err(|e| format!("curl: {e}"))?;
+        if !r.status.success() {
+            return Err(format!("{url}: no answer (curl {})", r.status.code().unwrap_or(-1)));
+        }
+        Ok(r.stdout)
+    };
+    let body = get(&format!("https://easyeda.com/api/products/{code}/components?version=6.4.19.5"), None)?;
+    let j = crate::json::Json::parse(&String::from_utf8_lossy(&body)).map_err(|_| format!("{code}: LCSC's library did not answer as expected"))?;
+    let detail = j.path(&["result", "packageDetail", "dataStr"]).ok_or(format!("{code}: LCSC's library has no footprint and no 3D model for it"))?;
+    // The data is an object, or the same as text.
+    let parsed;
+    let data = match detail.as_str() {
+        Some(t) => {
+            parsed = crate::json::Json::parse(t).map_err(|_| format!("{code}: LCSC's footprint data could not be read"))?;
+            &parsed
+        }
+        None => detail,
+    };
+    let node = data
+        .get("shape")
+        .map(|s| s.as_arr())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|s| s.as_str())
+        .find_map(|s| s.strip_prefix("SVGNODE~"))
+        .and_then(|t| crate::json::Json::parse(t).ok())
+        .ok_or(format!("{code}: LCSC has no 3D model for it"))?;
+    let uuid = node.path(&["attrs", "uuid"]).and_then(|u| u.as_str()).filter(|u| u.chars().all(|c| c.is_ascii_alphanumeric())).ok_or(format!("{code}: LCSC's 3D model has no file"))?.to_string();
+    let title = node.path(&["attrs", "title"]).and_then(|u| u.as_str()).unwrap_or("model").to_string();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect::<String>();
+    let file = dir.join(format!("{}_{}_{code}.step", clean(stem), clean(&title)));
+    get(&format!("https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{uuid}"), Some(&file))?;
+    let head = std::fs::read(&file).map(|b| b.iter().take(64).copied().collect::<Vec<u8>>()).unwrap_or_default();
+    if !String::from_utf8_lossy(&head).starts_with("ISO-10303-21") {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{code}: what LCSC sent is not a STEP file"));
+    }
+    Ok((file, title))
 }

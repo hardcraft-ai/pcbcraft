@@ -63,7 +63,21 @@ One line of counts, then only the parts that need something, with what you propo
    `/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels`, Linux `/usr/share/kicad/3dmodels`,
    Windows `C:\Program Files\KiCad\<version>\share\kicad\3dmodels`).
 
-2. **The maker or the seller.** Makers publish STEP files on the part's page (TI, ST, C&K, Würth, Bourns,
+2. **LCSC's library, by the part number.** A part with an LCSC number (the `LCSC` field, as `pcbcraft parts`
+   writes it for JLCPCB) usually has a STEP model there. `--fetch` takes it into the project's `3dmodels` and
+   seats it on the board's face:
+
+   ```sh
+   pcbcraft models BOARD --fetch U8 --fetch SW1 --fetch J9:C46393   # a number given where the field has none
+   ```
+
+   Read the `sits wrong` lines after it: LCSC's model and the KiCad footprint may still differ in x, y or turn
+   (a connector's footprint often has its origin at pin 1). A model far smaller than its pads means the part
+   number is wrong: tell the user, it is a fault of the bill of materials too. A part with no model there
+   often has a sister of the same series and body that has one (another inductance of the same inductor):
+   `--fetch L1:C1329579`, and a note saying so.
+
+3. **The maker or the seller.** Makers publish STEP files on the part's page (TI, ST, C&K, Würth, Bourns,
    Molex, TE ...); LCSC's page of a JLCPCB part has one too. They often need a login or a click through a
    licence, so the user downloads the file; ask them for it, with the link to the part's page when you have
    it. Then:
@@ -92,7 +106,7 @@ One line of counts, then only the parts that need something, with what you propo
    Models downloaded from makers stay in the user's project. They are not copied into pcbcraft or any other
    repository of ours.
 
-3. **A plain box.** Where nothing else is to be had, or the user only needs the height right (an enclosure, a
+4. **A plain box.** Where nothing else is to be had, or the user only needs the height right (an enclosure, a
    check that a part does not hit a lid), a box over the courtyard is honest and quick. The height is the
    datasheet's maximum package height, not a guess:
 
