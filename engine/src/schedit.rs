@@ -1522,6 +1522,28 @@ impl Doc {
                 }
             }
         }
+        // Files from KiCad 6 keep each part's reference, value and footprint once more in a table at
+        // the end, and the netlist is made from that table: it must say the same.
+        if o.value.is_some() || o.footprint.is_some() || o.reference.is_some() {
+            for t in self.root.items_mut().unwrap().iter_mut().filter(|x| x.head() == "symbol_instances") {
+                for pa in t.items_mut().unwrap().iter_mut().filter(|x| x.head() == "path") {
+                    if pa.child("reference").and_then(|r| r.text(1)) != Some(reference) {
+                        continue;
+                    }
+                    for x in pa.items_mut().unwrap().iter_mut() {
+                        let new = match x.head() {
+                            "value" => o.value.as_ref(),
+                            "footprint" => o.footprint.as_ref(),
+                            "reference" => o.reference.as_ref(),
+                            _ => None,
+                        };
+                        if let Some(n) = new {
+                            *x = Sx::list(x.head().to_string().as_str(), vec![Sx::str(n.as_str())]);
+                        }
+                    }
+                }
+            }
+        }
         let name = o.reference.clone().unwrap_or(reference.to_string());
         let mut what = Vec::new();
         if let Some(v) = &o.value {
