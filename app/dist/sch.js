@@ -9,6 +9,7 @@
 
 import { search } from './find.js';
 import { recolour, pageOf, isLight } from './schstyle.js';
+import { fly } from './fly.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -143,7 +144,7 @@ $('crumbs').addEventListener('click', (e) => {
 });
 $('sheets').addEventListener('change', () => go(+$('sheets').value));
 $('b_up').addEventListener('click', up);
-$('b_fit').addEventListener('click', fitPage);
+$('b_fit').addEventListener('click', () => fitPage(true));
 $('style').addEventListener('change', () => host.post({ type: 'style', name: $('style').value }));
 
 // The project's style: the picker shows it, the page and what is drawn over it take its colours.
@@ -198,15 +199,42 @@ function up() {
 
 // ---------------------------------------------------------------- the view
 
-function fitPage() {
+// The whole sheet; flown to when asked for, at once when a sheet is opened.
+function fitPage(smooth = false) {
   const [W, H] = sch.sheets[at].paper;
   const r = $('stage').getBoundingClientRect();
   const top = 46;
   const bottom = 48;
-  view.s = Math.min((r.width - 24) / W, (r.height - top - bottom) / H);
-  view.ox = (r.width - W * view.s) / 2;
-  view.oy = top + (r.height - top - bottom - H * view.s) / 2;
+  const s = Math.min((r.width - 24) / W, (r.height - top - bottom) / H);
+  const to = { s, ox: (r.width - W * s) / 2, oy: top + (r.height - top - bottom - H * s) / 2 };
+  if (smooth) return flyTo(to);
+  stopFly();
+  Object.assign(view, to);
   layout(true);
+}
+
+// Flying the view to another: out, across and in, so the eye sees where it went.
+let stopFly = () => {};
+function camOf(v) {
+  const r = $('stage').getBoundingClientRect();
+  return { x: (r.width / 2 - v.ox) / v.s, y: (r.height / 2 - v.oy) / v.s, w: r.width / v.s };
+}
+function viewOf(c) {
+  const r = $('stage').getBoundingClientRect();
+  const s = r.width / c.w;
+  return { s, ox: r.width / 2 - c.x * s, oy: r.height / 2 - c.y * s };
+}
+function flyTo(to) {
+  stopFly();
+  stopFly = fly(
+    camOf(view),
+    camOf(to),
+    (c) => {
+      Object.assign(view, viewOf(c));
+      layout(false);
+    },
+    () => layout(true),
+  );
 }
 
 // Look at a box of the sheet [x0, y0, x1, y1] in mm, with a margin.
@@ -217,10 +245,8 @@ function zoomTo(b) {
   const h = b[3] - b[1] + 2 * m;
   const [W, H] = sch.sheets[at].paper;
   const fit = Math.min((r.width - 24) / W, (r.height - 94) / H);
-  view.s = Math.min(Math.max(fit, Math.min(r.width / w, (r.height - 94) / h)), fit * 12);
-  view.ox = r.width / 2 - ((b[0] + b[2]) / 2) * view.s;
-  view.oy = 46 + (r.height - 94) / 2 - ((b[1] + b[3]) / 2) * view.s;
-  layout(true);
+  const s = Math.min(Math.max(fit, Math.min(r.width / w, (r.height - 94) / h)), fit * 12);
+  flyTo({ s, ox: r.width / 2 - ((b[0] + b[2]) / 2) * s, oy: 46 + (r.height - 94) / 2 - ((b[1] + b[3]) / 2) * s });
 }
 
 // The page at the view: scaled by the browser at once, laid out sharp again once still.
@@ -245,6 +271,7 @@ function toPage(e) {
 }
 
 function zoomAt(e, k) {
+  stopFly();
   const r = $('stage').getBoundingClientRect();
   const [px, py] = [e.clientX - r.left, e.clientY - r.top];
   const s = Math.min(400, Math.max(0.3, view.s * k));
@@ -255,6 +282,7 @@ function zoomAt(e, k) {
 }
 
 function panBy(dx, dy) {
+  stopFly();
   view.ox -= dx;
   view.oy -= dy;
   layout(false);
@@ -570,7 +598,7 @@ window.addEventListener('keydown', (e) => {
     space = true;
     stage.className = 'grab';
     e.preventDefault();
-  } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') fitPage();
+  } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') fitPage(true);
   else if (e.key === 'PageDown' || e.key === 'PageUp') {
     e.preventDefault();
     const o = sch.order;

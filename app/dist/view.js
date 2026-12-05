@@ -8,6 +8,7 @@ import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
+import { fly } from './fly.js';
 
 const T = 1.6; // board thickness, mm
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
@@ -235,6 +236,8 @@ export class BoardView {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
     this.controls.maxPolarAngle = Math.PI;
+    // The person taking the view over stops a flight where it is.
+    this.controls.addEventListener('start', () => this.stopFly?.());
     this.sun = new THREE.DirectionalLight(0xfff4e0, 1.8);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -376,8 +379,14 @@ export class BoardView {
     // Far enough to see the whole board, in a wide or a tall window.
     const half = Math.tan(rad(this.camera.fov / 2));
     const d = ((this.size * 0.62) / half / Math.min(1, this.camera.aspect)) * 1.05;
+    this.stopFly?.();
     this.controls.target.copy(this.center);
     this.camera.position.set(this.center.x, (fromBelow ? -1 : 1) * d * 0.82, this.center.z + d * 0.58);
+    this.light();
+  }
+
+  // The sun over what is looked at, its shadows as large as that.
+  light() {
     this.sun.position.set(this.center.x - this.size * 0.5, this.size * 1.4, this.center.z - this.size * 0.4);
     this.sun.target.position.copy(this.center);
     const s = this.size * 0.8;
@@ -1269,10 +1278,32 @@ export class BoardView {
     const m = Math.max(4, 0.25 * Math.max(x1 - x0, y1 - y0));
     const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
     const size = Math.max(x1 - x0 + 2 * m, y1 - y0 + 2 * m, 12);
-    const fromBelow = this.camera.position.y < this.center.y;
-    this.center = new THREE.Vector3(cx, T / 2, cy);
-    this.size = size;
-    this.frame(fromBelow);
+    // Flown there, looking the way one looks now: out, across and in (fly.js).
+    this.stopFly?.();
+    const half = Math.tan(rad(this.camera.fov / 2));
+    const d1 = ((size * 0.62) / half / Math.min(1, this.camera.aspect)) * 1.05;
+    const t0 = this.controls.target.clone();
+    const off = this.camera.position.clone().sub(t0);
+    const d0 = off.length() || d1;
+    const dir = off.normalize();
+    const h0 = t0.y;
+    const h1 = T / 2;
+    this.stopFly = fly(
+      { x: t0.x, y: t0.z, w: d0 },
+      { x: cx, y: cy, w: d1 },
+      (v) => {
+        const across = Math.hypot(cx - t0.x, cy - t0.z);
+        const k = across > 1e-6 ? Math.min(1, Math.hypot(v.x - t0.x, v.y - t0.z) / across) : 1;
+        this.controls.target.set(v.x, h0 + (h1 - h0) * k, v.y);
+        this.camera.position.copy(this.controls.target).addScaledVector(dir, v.w);
+        this.controls.update();
+      },
+      () => {
+        this.center = new THREE.Vector3(cx, h1, cy);
+        this.size = size;
+        this.light();
+      },
+    );
   }
 
   // Pick one part, or with `add` put it into or take it out of what is picked already.

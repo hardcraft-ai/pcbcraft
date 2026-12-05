@@ -5,6 +5,7 @@
 import { classColours, cssOf, rimOf, shown } from './classes.js';
 import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
+import { fly } from './fly.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const DARK = '#0b0e14';
@@ -1011,6 +1012,7 @@ export class LayerPanels {
   // Move what is seen by a distance on the screen, in CSS pixels.
   panBy(p, dx, dy) {
     if (!p?.t) return;
+    this.stopFly?.();
     // From the camera as it is now, not as last drawn: several events may come in one frame.
     const c = this.camNow();
     const s = p.t.s0 * c.zoom;
@@ -1021,6 +1023,7 @@ export class LayerPanels {
   // Closer by a factor, the board point under the pointer staying under it.
   zoomAt(p, e, k) {
     if (!p?.t) return;
+    this.stopFly?.();
     const c = this.camNow();
     const zoom = Math.min(400, Math.max(0.5, c.zoom * k));
     const r = p.canvas.getBoundingClientRect();
@@ -1032,15 +1035,38 @@ export class LayerPanels {
   }
 
   zoomBy(k) {
+    this.stopFly?.();
     const c = this.camNow();
     this.cam = { ...c, zoom: Math.min(400, Math.max(0.5, c.zoom * k)) };
     this.redraw();
   }
 
-  // The whole board again.
+  // The whole board again, flown to.
   fit() {
-    this.cam = null;
-    this.redraw();
+    if (!this.data || !this.cam) return void ((this.cam = null), this.redraw());
+    const [x0, y0, x1, y1] = this.data.bbox;
+    this.flyTo({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zoom: 1 }, () => (this.cam = null));
+  }
+
+  // Out, across and in to another view, so the eye sees where it went (fly.js).
+  flyTo(to, done) {
+    this.stopFly?.();
+    const W = this.data.bbox[2] - this.data.bbox[0] || 1;
+    const c = this.camNow();
+    const a = { x: c.cx, y: c.cy, w: W / c.zoom };
+    const b = { x: to.cx, y: to.cy, w: W / to.zoom };
+    this.stopFly = fly(
+      a,
+      b,
+      (v) => {
+        this.cam = { cx: v.x, cy: v.y, zoom: W / v.w };
+        this.redraw();
+      },
+      () => {
+        done?.();
+        this.redraw();
+      },
+    );
   }
 
   // Look at a box [x0, y0, x1, y1] of the board, with a margin.
@@ -1051,8 +1077,7 @@ export class LayerPanels {
     const w = Math.max(box[2] - box[0] + 2 * m, 8);
     const h = Math.max(box[3] - box[1] + 2 * m, 8);
     const zoom = Math.min(400, Math.max(1, Math.min((x1 - x0) / w, (y1 - y0) / h)));
-    this.cam = { cx: (box[0] + box[2]) / 2, cy: (box[1] + box[3]) / 2, zoom };
-    this.redraw();
+    this.flyTo({ cx: (box[0] + box[2]) / 2, cy: (box[1] + box[3]) / 2, zoom });
   }
 
   redraw() {
