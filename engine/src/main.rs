@@ -172,7 +172,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
                                            or open, each copper layer's role, routing direction and zones,
                                            the net classes, the habits that change routing
-  pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards
+  pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards;
+                                           also test points and parts far from the chip they serve
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -1195,6 +1196,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
             ),
         );
         j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
+        j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         println!("{}", j.pretty());
     } else {
@@ -1207,6 +1209,9 @@ fn check(argv: &[String]) -> Result<bool, String> {
         print_marks(&b, &a.board()?);
         for n in pcbcraft::testpoints::review(&b) {
             println!("  test point {n}");
+        }
+        for n in pcbcraft::support::review(&b) {
+            println!("  support    {n}");
         }
         print_fiducials(&b, &doc);
         print_maker(&b, &a)?;

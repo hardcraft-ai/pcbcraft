@@ -179,6 +179,12 @@ A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` f
 line; a stub left from older work or from KiCad goes with `pcbcraft route BOARD --link NET`, which tidies that net.
 A board with zones not poured reads them by their outlines; KiCad's own check wants them poured (`pcbcraft fill`).
 
+`check` also prints `support` lines: a part that serves a chip, standing too far from the pin it serves, the farthest
+first. A bypass capacitor belongs to the chip on its own sheet with a supply pin on its net (within 5 mm pad to pad
+for 0201–0603, 10 mm for bigger ones); a crystal to the chip pin it drives (8 mm); a load capacitor to its crystal
+(6 mm). Tens of mm is a part left where placement put it: move it to its pin (`pcbcraft room`, then `move`). A few
+mm over can be the tracks' room; weigh it with the user. In `--json` they are under `support`.
+
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:

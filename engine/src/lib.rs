@@ -63,6 +63,7 @@ pub mod svg;
 pub mod svgin;
 pub mod synth;
 pub mod template;
+pub mod support;
 pub mod testpoints;
 pub mod tune;
 pub mod update;
