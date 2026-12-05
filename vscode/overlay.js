@@ -21,6 +21,33 @@
     const parts = lit.refs.map((r) => '<div data-r="' + esc(r) + '" style="cursor:pointer;padding:2px 4px"><b style="color:#fbbf24">▭</b> ' + esc(r) + '</div>');
     side.innerHTML = '<div style="color:#fbbf24;margin-bottom:4px">' + esc(lit.title || 'Marked by the AI') + '</div>' + rows.join('') + parts.join('');
   };
+  // The project's notes (pcbcraft-notes.md): a pin on the board for each one tied to a part, a
+  // point or an area, and a list in the corner.
+  let notes = [];
+  let notesBox;
+  let notesOpen = false;
+  const KIND = { decision: '#a78bfa', warn: '#f87171', open: '#38bdf8', measure: '#34d399', note: '#cbd5e1' };
+  const where = (a) => {
+    const n = a.split(',').map(Number);
+    if (n.length === 2 && n.every(Number.isFinite)) return { x: n[0], y: n[1] };
+    if (n.length === 4 && n.every(Number.isFinite)) return { x: (n[0] + n[2]) / 2, y: (n[1] + n[3]) / 2, area: n };
+    const p = window.pcbcraft?.board?.()?.parts.find((q) => q.ref === a);
+    return p ? { x: p.x, y: p.y, part: p } : null;
+  };
+  const showNotes = () => {
+    if (!notesBox) return;
+    notesBox.style.display = notes.length ? 'block' : 'none';
+    if (!notes.length) return;
+    const head = '<div data-h="1" style="cursor:pointer;color:#e5e7eb;font-weight:600">' + (notesOpen ? '▾' : '▸') + ' Notes ' + notes.length + '</div>';
+    const rows = notesOpen
+      ? notes.map((n, i) => '<div data-n="' + i + '" style="cursor:pointer;padding:3px 0;border-top:1px solid #1f2a44"><b style="color:' + (KIND[n.kind] || '#cbd5e1') + '">N' + n.id + ' ' + esc(n.kind) + '</b> <span style="opacity:.7">' + esc(n.about.join(' ')) + '</span><br>' + esc(n.text.split('\n')[0]) + '</div>')
+      : [];
+    notesBox.innerHTML = head + rows.join('');
+  };
+  window.__pcbcraftHost.on('notes', ({ payload }) => {
+    notes = (payload || []).filter((n) => n.kind !== 'done');
+    showNotes();
+  });
   window.__pcbcraftHost.on('ai', ({ payload: j }) => {
     if (j.highlight) {
       lit = { title: j.title || '', marks: j.marks || [], refs: j.refs || [] };
@@ -70,6 +97,20 @@
       }
     });
     showList();
+    notesBox = document.createElement('div');
+    notesBox.style.cssText = 'position:absolute;left:10px;top:52px;z-index:6;max-height:50%;overflow:auto;display:none;background:rgba(11,16,32,.85);border:1px solid #33415c;border-radius:6px;padding:6px 8px;font:12px ui-sans-serif,system-ui,sans-serif;color:#e5e7eb;max-width:300px';
+    main.appendChild(notesBox);
+    notesBox.addEventListener('click', (e) => {
+      if (e.target.closest('[data-h]')) {
+        notesOpen = !notesOpen;
+        return showNotes();
+      }
+      const d = e.target.closest('[data-n]');
+      const n = d && notes[+d.dataset.n];
+      const w = n && n.about.map(where).find(Boolean);
+      if (w) frameAt(w.x, w.y, w.area ? Math.max(1.5, (w.area[2] - w.area[0]) / 4) : 2);
+    });
+    showNotes();
     const g = cv.getContext('2d');
     const frame = () => {
       requestAnimationFrame(frame);
@@ -84,7 +125,7 @@
       const P = window.pcbcraft;
       const b = P?.board?.();
       const flat = document.querySelector('[data-mode="flat"]')?.classList.contains('on');
-      if (!b || flat || (!marks.size && !lit)) return;
+      if (!b || flat || (!marks.size && !lit && !notes.length)) return;
       const cam = P.view.camera;
       const lift = P.view.layerY ? P.view.layerY(0) + 0.05 : 0.8;
       const v = cam.position.clone();
@@ -98,6 +139,47 @@
         const rad = (p.rot * Math.PI) / 180, s = Math.sin(rad), c = Math.cos(rad);
         return [[a0, b0], [a1, b0], [a1, b1], [a0, b1]].map(([lx, ly]) => to(p.x + lx * c + ly * s, p.y - lx * s + ly * c));
       };
+      // A pin for each note, in the colour of its kind; an area's outline dashed.
+      g.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+      for (const n of notes) {
+        const col = KIND[n.kind] || '#cbd5e1';
+        for (const a of n.about) {
+          const w = where(a);
+          if (!w) continue;
+          if (w.area) {
+            const [x0, y0, x1, y1] = w.area;
+            const q = [to(x0, y0), to(x1, y0), to(x1, y1), to(x0, y1)];
+            if (q.every(Boolean)) {
+              g.setLineDash([5, 4]);
+              g.strokeStyle = col;
+              g.lineWidth = 1.5;
+              g.beginPath();
+              q.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+              g.closePath();
+              g.stroke();
+              g.setLineDash([]);
+            }
+          }
+          const c = to(w.x, w.y);
+          if (!c) continue;
+          const label = 'N' + n.id;
+          const tw = g.measureText(label).width + 8;
+          g.fillStyle = 'rgba(11,16,32,0.85)';
+          g.strokeStyle = col;
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.moveTo(c[0], c[1]);
+          g.lineTo(c[0] + 6, c[1] - 10);
+          g.stroke();
+          g.fillRect(c[0] + 6, c[1] - 24, tw, 15);
+          g.strokeRect(c[0] + 6, c[1] - 24, tw, 15);
+          g.fillStyle = col;
+          g.fillText(label, c[0] + 10, c[1] - 12);
+          g.beginPath();
+          g.arc(c[0], c[1], 2.5, 0, 2 * Math.PI);
+          g.fill();
+        }
+      }
       if (lit) {
         const breathe = 0.75 + 0.25 * Math.sin(now / 400);
         g.strokeStyle = 'rgba(251,191,36,' + breathe + ')';

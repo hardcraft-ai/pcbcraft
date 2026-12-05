@@ -91,15 +91,18 @@ fn point(v: &str) -> Option<(f64, f64)> {
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
-/// Tell the start of a command on a board an editor watches. None: no one watches.
-pub fn begin(argv: &[String]) -> Option<Watch> {
-    let cmd = argv.first()?.as_str();
-    if QUIET.contains(&cmd) {
-        return None;
-    }
-    let board = argv[1..].iter().find(|a| a.ends_with(".kicad_pcb") && Path::new(a).is_file())?;
-    let file = trail_of(Path::new(board))?;
-    let (mut at, mut boxes, mut refs, mut nets) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+/// What a command line is about: points (x, y, radius), rectangles, parts and nets.
+#[derive(Clone, Debug, Default)]
+pub struct About {
+    pub at: Vec<(f64, f64, f64)>,
+    pub boxes: Vec<[f64; 4]>,
+    pub refs: Vec<String>,
+    pub nets: Vec<String>,
+}
+
+/// Read the places a command line names, from the words alone.
+pub fn about(argv: &[String]) -> About {
+    let mut ab = About::default();
     let radius = argv.iter().position(|a| a == "--radius").and_then(|i| argv.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
     let mut i = 1;
     while i < argv.len() {
@@ -108,21 +111,21 @@ pub fn begin(argv: &[String]) -> Option<Watch> {
         match a {
             "--at" | "--from" | "--to" => {
                 if let Some((x, y)) = point(val) {
-                    at.push(Json::Arr(vec![x.into(), y.into(), radius.unwrap_or(1.5).into()]));
+                    ab.at.push((x, y, radius.unwrap_or(1.5)));
                 }
                 i += 1;
             }
             "--avoid" | "--within" | "--area" => {
                 let v: Vec<f64> = val.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 if v.len() == 4 {
-                    boxes.push(Json::Arr(v.into_iter().map(Json::from).collect()));
+                    ab.boxes.push([v[0], v[1], v[2], v[3]]);
                 }
                 i += 1;
             }
             "--link" | "--net" | "--ground" => {
                 match part_of(val) {
-                    Some(r) if val.contains('.') => refs.push(Json::from(r.as_str())),
-                    _ if val != "open" && !val.is_empty() => nets.push(Json::from(val)),
+                    Some(r) if val.contains('.') => ab.refs.push(r),
+                    _ if val != "open" && !val.is_empty() => ab.nets.push(val.to_string()),
                     _ => {}
                 }
                 i += 1;
@@ -135,14 +138,30 @@ pub fn begin(argv: &[String]) -> Option<Watch> {
             }
             _ if a.ends_with(".kicad_pcb") || a.contains('/') && !a.starts_with('/') => {}
             _ => match part_of(a) {
-                Some(r) => refs.push(Json::from(r.as_str())),
+                Some(r) => ab.refs.push(r),
                 // fence, line and such name nets as words of their own.
-                None if a.starts_with('/') || a.contains('_') || a.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "+-".contains(c)) => nets.push(Json::from(a)),
+                None if a.starts_with('/') || a.contains('_') || a.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "+-".contains(c)) => ab.nets.push(a.to_string()),
                 None => {}
             },
         }
         i += 1;
     }
+    ab
+}
+
+/// Tell the start of a command on a board an editor watches. None: no one watches.
+pub fn begin(argv: &[String]) -> Option<Watch> {
+    let cmd = argv.first()?.as_str();
+    if QUIET.contains(&cmd) {
+        return None;
+    }
+    let board = argv[1..].iter().find(|a| a.ends_with(".kicad_pcb") && Path::new(a).is_file())?;
+    let file = trail_of(Path::new(board))?;
+    let ab = about(argv);
+    let at: Vec<Json> = ab.at.iter().map(|&(x, y, r)| Json::Arr(vec![x.into(), y.into(), r.into()])).collect();
+    let boxes: Vec<Json> = ab.boxes.iter().map(|b| Json::Arr(b.iter().map(|&v| Json::from(v)).collect())).collect();
+    let refs: Vec<Json> = ab.refs.iter().map(|r| Json::from(r.as_str())).collect();
+    let nets: Vec<Json> = ab.nets.iter().map(|n| Json::from(n.as_str())).collect();
     let text: Vec<&str> = argv.iter().map(|s| s.as_str()).filter(|s| !s.ends_with(".kicad_pcb") && !s.starts_with("/private/") && !s.starts_with("/tmp/")).collect();
     let id = std::process::id();
     let line = Json::obj(vec![

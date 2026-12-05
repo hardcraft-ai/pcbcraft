@@ -45,6 +45,30 @@ pcbcraft branch widget main                 # back; narrow keeps what it had
 A board handed to you outside the workspace: take it in first (`pcbcraft adopt FOLDER`), and work on the
 project by its name; every step then keeps a restore point, and `-o` is not needed.
 
+## Notes kept with the project
+
+What was decided about a board and why, what was measured, what is still open and what to watch out for is
+kept in the project, not in your own memory: `pcbcraft-notes.md` beside the board, in its repository, so the next
+session, another machine or another person has it too.
+
+```sh
+pcbcraft notes BOARD                     # read them first, at the start of every session on a board
+pcbcraft notes BOARD U8 /+3V3            # those about a part or a net (points X,Y and areas X0,Y0,X1,Y1 too)
+pcbcraft notes BOARD --add "no tracks under the relays: 230 V on the contacts" --about K1,K2 --kind decision --by claude
+pcbcraft notes BOARD --done 2 --say "Ari sent the maker's STEP"
+```
+
+Kinds: `decision` (not to be undone without asking), `warn` (look out when changing the board), `open` (a
+question or a thing still to do), `measure` (a figure with where it came from), `note`. Write one when the user
+decides something, when a figure is measured or looked up (a datasheet's height, a current), when you leave
+something unfinished, and when a choice would surprise the next one to read the board. One fact a note, in a
+line or two, tied to what it is about.
+
+A command on the board tells the decisions, warnings and open questions about the parts, nets and places it
+names before it runs (`note  N1 decision K1 K2: ...`): heed them, and ask before going against a decision. In
+the workspace each note is committed at once; a restore point brings back the board, never the notes. The VS
+Code tab shows them as pins on the board.
+
 ## The usual run
 
 ```sh

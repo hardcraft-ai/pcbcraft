@@ -99,6 +99,10 @@ the `sits wrong` lines show whether it took.
 
 ## 4. Afterwards
 
+- What is still missing (a model the user is to fetch) goes into the project's notes, so it is not forgotten:
+  `pcbcraft notes BOARD --add "J9: USB-B model to fetch from OST" --about J9 --kind open --by claude`; a box's
+  height and where it came from as `--kind measure`.
+
 - The VS Code tab and the app draw the new models when the board is opened again.
 - `pcbcraft enclosure` takes its heights from the models: a box made here counts as a model.
 - KiCad's 3D viewer and its STEP export see the same files (`${KIPRJMOD}` is the project's folder).

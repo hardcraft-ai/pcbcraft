@@ -122,6 +122,9 @@ pcbcraft habits BOARD --set "layer directions" '…' # directions, kept
 pcbcraft layers BOARD --vias covered               # or open
 ```
 
+Keep what was agreed and why as a note, so the next session knows it was decided:
+`pcbcraft notes BOARD --add "4 layers: radio and USB need ground under both outer layers" --kind decision --by claude`.
+
 Then show the same table as in step 2, with the new values, and say what is next: a board whose layer count
 changed has no tracks, so `pcbcraft route BOARD`, or `route --rest` where tracks were kept. When the board is open
 in VS Code the tab shows each command as it runs; `pcbcraft diff BOARD` after routing shows what changed place by

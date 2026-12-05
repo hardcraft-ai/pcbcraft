@@ -261,6 +261,7 @@ class BoardPanel {
     this.panel.onDidDispose(() => this.dispose());
     this.watch();
     this.watchAI().catch((e) => log().appendLine(`watch: ${e}`));
+    this.watchNotes();
     this.check();
   }
 
@@ -599,7 +600,30 @@ class BoardPanel {
     }, 250);
   }
 
+  /// The project's notes beside the board (pcbcraft notes): read again whenever the file changes,
+  /// by a command or by hand, and shown on the board.
+  watchNotes() {
+    const file = path.join(path.dirname(this.file), 'pcbcraft-notes.md');
+    let seen = -1;
+    const look = (again) => {
+      let t = 0;
+      try {
+        t = fs.statSync(file).mtimeMs;
+      } catch {}
+      if (t === seen && !again) return;
+      seen = t;
+      if (!t) return this.emit('notes', []);
+      run(['notes', this.file, '--json'])
+        .then((out) => this.emit('notes', JSON.parse(out)))
+        .catch((e) => log().appendLine(`notes: ${e}`));
+    };
+    // The page takes a moment to have the board: told again once it has.
+    for (const ms of [0, 2500, 6000]) setTimeout(() => look(true), ms);
+    this.notesTimer = setInterval(() => look(false), 1000);
+  }
+
   dispose() {
+    clearInterval(this.notesTimer);
     clearInterval(this.aiTimer);
     if (this.watchOn) fs.rmSync(this.watchOn, { force: true });
     clearInterval(this.timer);

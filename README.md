@@ -249,6 +249,12 @@ reads the board, shows what it is, asks what only you know and lists the changes
 and command ([skill/board-setup](skill/board-setup/SKILL.md)). `pcbcraft info` shows the make-up; directions agreed
 are kept as a habit, so every later run follows them.
 
+**Notes kept with the project**: `pcbcraft notes` keeps what was decided about a board and why, what was measured,
+what is still open and what to watch out for in `pcbcraft-notes.md` beside the board, each note tied to the parts,
+nets or places it is about. The file is plain Markdown in the project's repository, so it travels with the project
+and is read by people and assistants alike; a command on the board tells the notes about what it names before it
+runs, and the VS Code tab shows them as pins on the board.
+
 **The parts' 3D models**: `pcbcraft models` lists which parts have a model from KiCad's libraries, which name a
 file that is gone and which have none, with library models that look alike, each model's height and any that sit
 off their pads. A model file the user downloads from the maker is taken into the project with `--set`; where

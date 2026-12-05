@@ -501,6 +501,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the pad nearest (--near U1.E5 is that pin's centre).
                                            --clear U2:0.3 keeps the courtyard that far from U2's, for
                                            the ways out of pins at a part's rim
+  pcbcraft notes BOARD [ABOUT]... [--kind K] [--all] [--json]
+                                           the project's notes (pcbcraft-notes.md beside the board, in
+                                           its repository): decisions, warnings, open questions,
+                                           measurements, each tied to parts, nets, points X,Y or areas
+                                           X0,Y0,X1,Y1; ABOUT picks those about them; settled ones with
+                                           --all. A command on the board tells the decisions, warnings
+                                           and open questions about what it names, before it runs
+  pcbcraft notes BOARD --add TEXT [--about A,B...] [--kind K] [--by WHO]
+                                           write a note: K is decision, warn, open, measure or note
+                                           (default note); WHO defaults to PCBCRAFT_BY, else git's name
+  pcbcraft notes BOARD --done N [--say HOW]
+                                           settle note N, saying how
   pcbcraft models BOARD [--json] [--set REF:FILE]... [--offset X,Y,Z] [--rotate X,Y,Z]
                 [--make REF:HEIGHT]... [--inset MM] [-o OUT]
                                            the parts' 3D models: found in KiCad's libraries, in the
@@ -683,6 +695,7 @@ fn usage_of(cmd: &str) -> Option<String> {
         "import" => "new",
         "fixture" => "jig",
         "habit" => "habits",
+        "note" => "notes",
         c => c,
     };
     let mut out = String::new();
@@ -821,6 +834,14 @@ fn main() -> ExitCode {
     }
     // An editor showing the board is told where the command works, and when it is done.
     let watched = pcbcraft::watch::begin(&argv);
+    // The project's notes on what the command is about: decided, to watch out for, still open.
+    let told = pcbcraft::notes::remind(&argv);
+    if !told.is_empty() {
+        for t in &told {
+            eprintln!("{t}");
+        }
+        eprintln!("           (from {}: pcbcraft notes BOARD for all)", pcbcraft::notes::FILE);
+    }
     let r = match cmd.as_str() {
         "info" => info(&argv[1..]),
         "update" => update_cmd(&argv[1..]),
@@ -875,6 +896,7 @@ fn main() -> ExitCode {
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "models" => models_cmd(&argv[1..]),
+        "notes" | "note" => notes_cmd(&argv[1..]),
         "bom" => bom_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
@@ -3575,6 +3597,115 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
     if !a.has("o") {
         let chk = drc::check(&b);
         save_point(&out, "fields", "the symbols' fields onto the footprints", Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(true)
+}
+
+/// The project's notes on the board: read, written, settled.
+fn notes_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::notes::{Anchor, Notes, KINDS};
+    let a = Args::parse(argv, &["json", "all"])?;
+    let path = a.board()?;
+    if !path.is_file() {
+        return Err(format!("{}: no such board", path.display()));
+    }
+    let mut n = Notes::read(&path)?;
+    let written = if let Some(text) = a.get("add") {
+        let kind = a.get("kind").unwrap_or("note");
+        if !KINDS.iter().any(|k| k.0 == kind) || kind == "done" {
+            return Err(format!("--kind {kind}: one of {}", KINDS.iter().filter(|k| k.0 != "done").map(|k| k.0).collect::<Vec<_>>().join(", ")));
+        }
+        if text.trim().is_empty() {
+            return Err("--add: the note says nothing".into());
+        }
+        // Points and areas hold commas of their own: --about takes words by the comma unless
+        // they are all numbers, and may be given more than once.
+        let mut about = Vec::new();
+        for v in a.all("about") {
+            let words: Vec<&str> = v.split(',').map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
+            if words.iter().all(|w| w.parse::<f64>().is_ok()) && (words.len() == 2 || words.len() == 4) {
+                about.push(Anchor::parse(&words.join(",")));
+            } else {
+                about.extend(words.iter().map(|w| Anchor::parse(w)));
+            }
+        }
+        let by = a.get("by").map(String::from).unwrap_or_else(|| pcbcraft::notes::default_by(&path));
+        let id = n.add(kind, about, &by, text, &path);
+        Some(format!("noted      N{id} {kind}"))
+    } else if let Some(id) = a.get("done") {
+        let id: u32 = id.trim_start_matches(['N', 'n']).parse().map_err(|_| format!("--done {id}: give the note's number"))?;
+        n.settle(id, a.get("say"))?;
+        Some(format!("settled    N{id}"))
+    } else {
+        None
+    };
+    if let Some(w) = written {
+        workspace::guard(&path)?;
+        n.save()?;
+        println!("{w}");
+        println!("wrote {}", n.file.display());
+        // In the workspace the note goes into the project's history at once, on its own: a
+        // restore point brings the board back, never the notes.
+        if workspace::holds(&path) {
+            let dir = n.file.parent().unwrap_or(Path::new("."));
+            let name = pcbcraft::notes::FILE;
+            let git = |args: &[&str]| std::process::Command::new("git").current_dir(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+            if git(&["add", "--", name]) && git(&["commit", "-q", "-m", &format!("notes: {}", w.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")), "--", name]) {
+                println!("committed  to the project's history");
+            }
+        }
+        return Ok(true);
+    }
+    let want: Vec<String> = a.pos.iter().skip(1).cloned().collect();
+    let ab = pcbcraft::watch::About {
+        refs: want.iter().filter(|w| matches!(Anchor::parse(w), Anchor::Part(_))).cloned().collect(),
+        nets: want.iter().filter(|w| matches!(Anchor::parse(w), Anchor::Net(_))).cloned().collect(),
+        at: want.iter().filter_map(|w| match Anchor::parse(w) { Anchor::Point(x, y) => Some((x, y, 0.0)), _ => None }).collect(),
+        boxes: want.iter().filter_map(|w| match Anchor::parse(w) { Anchor::Area(b) => Some(b), _ => None }).collect(),
+    };
+    let shown: Vec<&pcbcraft::notes::Note> = n
+        .notes
+        .iter()
+        .filter(|m| a.has("all") || m.kind != "done")
+        .filter(|m| a.get("kind").is_none_or(|k| m.kind == k))
+        .filter(|m| want.is_empty() || m.concerns(&ab))
+        .collect();
+    if a.has("json") {
+        let j = Json::Arr(
+            shown
+                .iter()
+                .map(|m| {
+                    Json::obj(vec![
+                        ("id", (m.id as f64).into()),
+                        ("kind", m.kind.as_str().into()),
+                        ("about", Json::Arr(m.about.iter().map(|x| Json::from(x.text().as_str())).collect())),
+                        ("date", m.date.as_str().into()),
+                        ("by", m.by.as_str().into()),
+                        ("text", m.text.as_str().into()),
+                    ])
+                })
+                .collect(),
+        );
+        println!("{}", j.write());
+        return Ok(true);
+    }
+    let settled = n.notes.iter().filter(|m| m.kind == "done").count();
+    println!(
+        "notes      {} in {}{}",
+        shown.len(),
+        n.file.display(),
+        if settled > 0 && !a.has("all") { format!(" ({settled} settled not shown: --all)") } else { String::new() }
+    );
+    if n.notes.is_empty() {
+        println!("  none yet: pcbcraft notes BOARD --add TEXT --about U8 --kind decision");
+    }
+    for m in shown {
+        let about: Vec<String> = m.about.iter().map(|x| x.text()).collect();
+        let mut lines = m.text.lines();
+        println!("  N{:<3} {:<8} {:<16} {} {}: {}", m.id, m.kind, about.join(" "), m.date, m.by, lines.next().unwrap_or(""));
+        for l in lines {
+            println!("{:>40}{l}", "");
+        }
     }
     Ok(true)
 }
