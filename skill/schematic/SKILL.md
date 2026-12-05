@@ -113,9 +113,15 @@ pcbcraft packages FILE --json     # with its part number and datasheet beside
   Yageo RC0603…, UniOhm 0603WAF…): the package name, pins, pitch, body size.
 - Compare: the same family, the same number of pins, the same pitch, the body within a tenth of a millimetre or so.
   An exposed pad, a different variant (a QFN without its pad, a wide SOIC against a narrow one) counts as different.
-- Tell the person in a short table: agrees, differs (what each says), could not tell (no datasheet, no number).
-  Change a footprint only when they say so (`pcbcraft schematic set FILE REF --footprint …`).
-- Do it when parts are added, and before a board goes to be made.
+- This is part of your review, not something shown on the screen. Report it in three kinds:
+  - **error, blocking**: the footprint and the datasheet say different packages (what each says). The board does not
+    go to `fab` or `release` while one is open, unless the person has looked at it and says it is right.
+  - **info**: a custom footprint whose name tells no package (`arilib:…`, a module's own): say what the datasheet
+    says it should be, but it does not block.
+  - could not tell (no datasheet, no number): list them in a line, not blocking.
+  Parts that agree need no line each; say how many agreed.
+- Change a footprint only when the person says so (`pcbcraft schematic set FILE REF --footprint …`).
+- Do it when parts are added, and in the review before a board goes to be made.
 
 ## Laying the sheet out
 

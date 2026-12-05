@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The small box beside the pointer that tells what is under it, the same in the schematic and on
 // the board: the reference and value, the package as the footprint's name says it (chip sizes in
-// inches, engine/src/package.rs), the footprint, a few fields.
+// inches, engine/src/package.rs), the footprint's own name only when the package could not be told
+// from it for sure, a few fields. The less there is to read, the sooner a fault stands out.
 
 const esc = (s) => String(s ?? '').replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' })[c]);
 
@@ -17,7 +18,7 @@ export function partTip(p) {
   const lines = [`<b>${esc(p.ref)}</b> ${esc(p.value)}`];
   const pkg = packageLine(p.package);
   if (pkg) lines.push(pkg);
-  lines.push(`<i>${esc(p.footprint || 'no footprint')}</i>`);
+  if (!p.package?.sure) lines.push(`<i>${esc(p.footprint || 'no footprint')}</i>`);
   for (const [k, v] of (p.fields || []).filter(([k]) => !/^(Datasheet|Description|ki_|Sim\.)/.test(k)).slice(0, 4)) lines.push(`<i>${esc(k)}</i> ${esc(v)}`);
   for (const m of p.more || []) lines.push(m);
   if (p.dnp) lines.push('<b>not fitted</b>');
