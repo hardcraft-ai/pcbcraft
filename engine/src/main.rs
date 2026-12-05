@@ -4390,6 +4390,11 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     } else {
         println!("check      {} pin(s) with nothing at them yet: {}{}", loose.len(), loose.iter().take(16).cloned().collect::<Vec<_>>().join(" "), if loose.len() > 16 { " …" } else { "" });
     }
+    // Labels left hanging, as when the part their wire went to was taken away.
+    let hanging: Vec<String> = pcbcraft::schematic::loose_labels(&after).into_iter().filter(|(sh, _, _)| *sh == sheet_name).map(|(_, t, kind)| format!("{t} ({kind})")).collect();
+    if !hanging.is_empty() {
+        println!("check      {} label(s) joined to nothing: {} (pcbcraft schematic connect a pin to it, or take it away in KiCad)", hanging.len(), hanging.join(", "));
+    }
     println!("wrote {}", d.file.display());
     if !d.refs.is_empty() || !d.nets.is_empty() {
         let _ = pcbcraft::watch::highlight(&d.file, &[], &d.refs, &d.nets, verb);

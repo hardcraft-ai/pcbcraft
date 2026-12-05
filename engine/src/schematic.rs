@@ -650,6 +650,38 @@ pub fn loose_pins(s: &Schematic) -> Vec<(String, String, String)> {
     out
 }
 
+/// Labels joined to nothing on their sheet: no pin, wire or other item at them nor a wire through
+/// them (KiCad's dangling label). Left so when what they were on was taken away. Sheet path, text,
+/// kind.
+pub fn loose_labels(s: &Schematic) -> Vec<(String, String, &'static str)> {
+    let mut out = Vec::new();
+    for sh in &s.sheets {
+        let k = |x: f64, y: f64| ((x * 1000.0).round() as i64, (y * 1000.0).round() as i64);
+        let mut spots: HashMap<(i64, i64), usize> = HashMap::new();
+        for y in &sh.symbols {
+            for p in &y.pins {
+                *spots.entry(k(p.x, p.y)).or_default() += 1;
+            }
+        }
+        for w in &sh.wires {
+            *spots.entry(k(w.a.0, w.a.1)).or_default() += 1;
+            *spots.entry(k(w.b.0, w.b.1)).or_default() += 1;
+        }
+        for b in &sh.boxes {
+            for p in &b.pins {
+                *spots.entry(k(p.1, p.2)).or_default() += 1;
+            }
+        }
+        for l in &sh.labels {
+            let here = spots.get(&k(l.x, l.y)).copied().unwrap_or(0);
+            if here == 0 && !sh.wires.iter().any(|w| on_segment((l.x, l.y), w.a, w.b)) {
+                out.push((sh.names.join("/"), l.text.clone(), l.kind));
+            }
+        }
+    }
+    out
+}
+
 /// The name kicad-cli gives a sheet's picture: the top file's name, then the sheet names down to
 /// it, joined by `-`.
 pub fn svg_name(root: &Path, sheet: &Sheet) -> String {

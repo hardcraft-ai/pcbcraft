@@ -115,3 +115,21 @@ fn power_flags_stay_apart_and_labels_of_one_sheet_join() {
     assert_eq!(net(&file, "R2", "2"), "A");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A label with nothing at it is told; one on a wire's middle is joined.
+#[test]
+fn a_label_joined_to_nothing_is_told() {
+    let text = r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols)
+  (wire (pts (xy 10 10) (xy 30 10)) (uuid "w"))
+  (label "ON_WIRE" (at 20 10 0))
+  (hierarchical_label "RESET" (shape input) (at 50 50 0)))"#;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-loose-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    let loose: Vec<String> = schematic::loose_labels(&s).into_iter().map(|l| l.1).collect();
+    assert_eq!(loose, vec!["RESET".to_string()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
