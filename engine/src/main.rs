@@ -356,7 +356,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the pin's shank there, default 3.7)
   pcbcraft jig    BOARD [-o OUT] [--probe P50|P75|P100] [--sockets] [--pin MM] [--collar MM]
                       [--pin-mount MM] [--margin MM] [--no-headers] [--module auto|WxD]
-                      [--unit MM] [--room MM] [--tester BOARD] [--json]
+                      [--unit MM] [--room MM] [--tester BOARD] [--bridge A=B]... [--guides H1,H2]
+                      [--json]
                                            a bed-of-nails fixture for the board, as a board of its own:
                                            a spring probe under every test point on the probed side
                                            (mirrored: the board lies on it face down), a hole for a
@@ -382,7 +383,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the board, and the fixture gets a module with a strip of
                                            60 mm for them and 20 mm around the board unless --module,
                                            --room or --margin say otherwise;
-                                           place and route the rest. BOARD may be a project's name
+                                           place and route the rest. BOARD may be a project's name.
+                                           A panel (nets T-…, M-…: KiKit's) gets a section for each
+                                           board in the pin map, guide pins only in its rails' holes,
+                                           and --bridge joins its boards as the product's cable does,
+                                           each by a DIP switch: M-J5=T-J1 pin for pin, or two nets
+                                           by name (M-/CAN_H=T-/CAN_H); repeat for more cables.
+                                           --guides names the holes for guide pins (default: all that
+                                           fit; on a panel those beyond its boards, in the rails)
   pcbcraft fill   BOARD [-o OUT]           pour the zones (KiCad does it; needs KiCad installed). The
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
@@ -6231,6 +6239,11 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(v) = a.num("margin")? {
         p.margin = v;
     }
+    p.bridges = a.all("bridge");
+    p.guides = a.get("guides").map(|g| g.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    if !p.bridges.is_empty() && a.has("tester") {
+        return Err("--bridge with --tester: the tester's schematic joins the boards' nets itself (a switch or a relay between the two parts named after their points)".into());
+    }
     if a.has("module") || a.has("unit") || a.has("room") {
         let mut m = jig::Modules::default();
         match a.get("module") {
@@ -6288,6 +6301,13 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         }
         for h in &plan.headers {
             println!("  {:<10} 2 x {} pins, {} nets", h.refdes, h.nets.len().div_ceil(2).max(2), h.nets.len());
+        }
+        for s in &plan.sections {
+            println!("  board      {}: {} probes", s.prefix, plan.points.iter().filter(|t| t.section.as_deref() == Some(&s.prefix)).count());
+        }
+        for br in &plan.bridges {
+            let pairs: Vec<String> = br.pairs.iter().map(|(x, y)| format!("{}={}", b.nets[*x], b.nets[*y])).collect();
+            println!("  {:<10} DIP switch of {} for {}: {}", br.refdes, br.pairs.len(), br.spec, pairs.join(", "));
         }
         for n in &plan.notes {
             println!("  note       {n}");

@@ -113,6 +113,29 @@ The pin map is the contract between the fixture, the tester's program and the ne
 name, net, place on the board and on the fixture, and the header pin its net comes out at. One header pin serves a
 net however many points it has. Keep the map in the repository with the board it was made from.
 
+### A panel
+
+Boards made on one panel (KiKit's, whose nets carry each board's prefix: `T-/VDD`, `M-GND`) are tested on it
+before they are cut apart, by one fixture:
+
+```sh
+pcbcraft jig panel.kicad_pcb --pin 2.9 --bridge M-J21=T-J24 --bridge M-J22=B-J23
+```
+
+- The pin map gets a section for each board (`sections`: its prefix, area and points), and each point its
+  `section` and `board_net`, the net's name on its own board. Two boards' TP1 become `T-TP1` and `M-TP1`.
+- Guide pins go in the rails' holes, beyond all of the boards; the boards' own screw holes are named and left.
+  A hole beyond the boards' copper that is a board's own is taken too: then name the holes, `--guides PH1,PH2,PH3`.
+  The rails' holes are often larger than a board's (3 mm): the note says which `--pin` fits them.
+- A board whose points are all on the other side gets no probe here: it is told, and it wants a fixture of its own
+  or points on this side.
+- `--bridge` joins the boards as the product's cable does, so that they work together on the fixture: two
+  connectors pin for pin (`M-J21=T-J24`, the board's prefix before the part's name) or two nets by name. Each
+  bridge is a DIP switch on the fixture, one position per pair of nets, so the boards are tested alone or joined.
+  The fixture reaches a net only through a probe: a pair whose nets have no test point on the probed side is not
+  joined, and the note lists them. Put points on those nets (step 2) when the boards must talk on the fixture,
+  ground first.
+
 A fixture belongs to one outline, one set of points and one set of holes. When the board changes and those do not,
 the old fixture serves; compare the pin maps to know. When they change, make a new fixture and order it with the
 new boards: it costs less than an afternoon with adapters.

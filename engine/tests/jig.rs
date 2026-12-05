@@ -198,3 +198,66 @@ fn a_shunt_gets_a_point_by_each_end() {
     assert!(!plan.notes.iter().any(|n| n.contains("shunt")), "{:?}", plan.notes);
     assert!(jig::pin_map(&b, &plan, &p, "made-up").pretty().contains("\"shunts\""));
 }
+
+/// A panel of two boards (KiKit names their nets A-… and B-…, and both have a TP1 and a J1): a
+/// section for each board, guide pins in the rails' holes only, and a switch that joins the
+/// boards' nets as their cable does.
+#[test]
+fn a_panel_gets_sections_rail_pins_and_bridges() {
+    let tp = |r: &str, x: f64, y: f64, net: usize, name: &str| format!(r#"(footprint "t:TP" (layer "B.Cu") (at {x} {y}) (property "Reference" "{r}" (at 0 0 0) (layer "B.SilkS")) (pad "1" smd circle (at 0 0) (size 1.5 1.5) (layers "B.Cu" "B.Mask") (net {net} "{name}")))"#);
+    let hole = |r: &str, x: f64, y: f64, d: f64| format!(r#"(footprint "t:H" (layer "F.Cu") (at {x} {y}) (property "Reference" "{r}" (at 0 0 0) (layer "F.SilkS")) (pad "" np_thru_hole circle (at 0 0) (size {d} {d}) (drill {d}) (layers "*.Cu" "*.Mask")))"#);
+    let conn = |x: f64, y: f64, n1: usize, s1: &str, n2: usize, s2: &str| {
+        format!(r#"(footprint "t:J" (layer "F.Cu") (at {x} {y}) (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS")) (pad "1" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") (net {n1} "{s1}")) (pad "2" thru_hole circle (at 2.54 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") (net {n2} "{s2}")))"#)
+    };
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A-SIG") (net 2 "A-GND") (net 3 "B-SIG") (net 4 "B-GND")
+  {} {} {} {} {} {} {} {} {} {} {} {}
+  (gr_rect (start 0 0) (end 100 80) (layers "Edge.Cuts") (stroke (width 0.1) (type solid))))"#,
+        tp("TP1", 20.0, 20.0, 1, "A-SIG"),
+        tp("TP2", 30.0, 20.0, 2, "A-GND"),
+        tp("TP1", 20.0, 60.0, 3, "B-SIG"),
+        tp("TP2", 30.0, 60.0, 4, "B-GND"),
+        conn(60.0, 20.0, 1, "A-SIG", 2, "A-GND"),
+        conn(60.0, 60.0, 3, "B-SIG", 4, "B-GND"),
+        // The rails above and below the boards, and the boards' own screw holes.
+        hole("PH1", 10.0, 4.0, 3.0),
+        hole("PH2", 90.0, 4.0, 3.0),
+        hole("PH3", 15.0, 76.0, 3.0),
+        hole("H1", 15.0, 30.0, 3.0),
+        hole("H2", 70.0, 50.0, 3.0),
+        tp("TP9", 80.0, 22.0, 1, "A-SIG"),
+    );
+    let (b, _) = kicad::parse(&text).unwrap();
+    let p = JigParams { pin: 2.9, bridges: vec!["A-J1=B-J1".into()], ..JigParams::default() };
+    let plan = jig::plan(&b, &p).unwrap();
+    let prefixes: Vec<&str> = plan.sections.iter().map(|s| s.prefix.as_str()).collect();
+    assert_eq!(prefixes, ["A", "B"]);
+    // H1 lies beyond the boards' copper too: taken for a rail's hole until the holes are named.
+    let mut guides: Vec<&str> = plan.guides.iter().map(|g| g.refdes.as_str()).collect();
+    guides.sort();
+    assert_eq!(guides, ["H1", "PH1", "PH2", "PH3"], "{:?}", plan.notes);
+    let named = jig::plan(&b, &JigParams { guides: vec!["PH1".into(), "PH2".into(), "PH3".into()], ..p.clone() }).unwrap();
+    let mut guides: Vec<&str> = named.guides.iter().map(|g| g.refdes.as_str()).collect();
+    guides.sort();
+    assert_eq!(guides, ["PH1", "PH2", "PH3"], "{:?}", named.notes);
+    assert!(jig::plan(&b, &JigParams { guides: vec!["PH7".into()], ..p.clone() }).is_err());
+    // The two TP1 are told apart by their board; TP9 is A's only.
+    let mut refs: Vec<&str> = plan.points.iter().map(|t| t.refdes.as_str()).collect();
+    refs.sort();
+    assert_eq!(refs, ["A-TP1", "A-TP2", "B-TP1", "B-TP2", "TP9"]);
+    assert_eq!(plan.bridges.len(), 1);
+    assert_eq!(plan.bridges[0].pairs.len(), 2);
+    let map = jig::pin_map(&b, &plan, &p, "panel").pretty();
+    assert!(map.contains("\"sections\"") && map.contains("\"board_net\": \"SIG\"") && map.contains("\"bridges\""), "{map}");
+    // The switch is on the fixture: position 1 joins pin 1 (A-SIG) and pin 4 (B-SIG).
+    let (f, _) = kicad::parse(&jig::board_text(&b, &plan, &p, "panel")).unwrap();
+    let sw = f.parts.iter().find(|q| q.refdes == "SW1").expect("a switch");
+    let net_of = |pin: &str| f.nets[sw.pads.iter().find(|d| d.name == pin).unwrap().net].clone();
+    assert_eq!((net_of("1"), net_of("4")), ("A-SIG".to_string(), "B-SIG".to_string()));
+    assert_eq!((net_of("2"), net_of("3")), ("A-GND".to_string(), "B-GND".to_string()));
+    // A net no probe reaches cannot be joined.
+    let p2 = JigParams { pin: 2.9, bridges: vec!["A-SIG=B-NOPE".into()], ..JigParams::default() };
+    assert!(jig::plan(&b, &p2).is_err());
+}

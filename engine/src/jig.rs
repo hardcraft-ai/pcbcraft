@@ -114,11 +114,16 @@ pub struct JigParams {
     pub headers: bool,
     /// The fixture's size from a grid of modules, and not just what the board needs.
     pub modules: Option<Modules>,
+    /// Nets of a panel's boards that the fixture joins as the product's cable does, each by a
+    /// switch: "M-J5=T-J1" pin for pin between two connectors, or "M-/CAN_H=T-/CAN_H" two nets.
+    pub bridges: Vec<String>,
+    /// The holes that take guide pins, by name, when the board's own choice is not the one.
+    pub guides: Vec<String>,
 }
 
 impl Default for JigParams {
     fn default() -> JigParams {
-        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.7, collar: 5.5, margin: 10.0, headers: true, modules: None }
+        JigParams { probe: PROBES[1], sockets: false, pin: 1.6, pin_mount: 3.7, collar: 5.5, margin: 10.0, headers: true, modules: None, bridges: Vec::new(), guides: Vec::new() }
     }
 }
 
@@ -155,6 +160,26 @@ pub struct Point {
     pub on: Pt,
     /// Header and pin the net comes out at, when the fixture has headers.
     pub out: Option<(String, usize)>,
+    /// On a panel, the board the point is on (its nets' prefix, as T in T-/VDD).
+    pub section: Option<String>,
+}
+
+/// One board of a panel: the prefix its nets carry and the box its copper takes.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub prefix: String,
+    pub area: Aabb,
+}
+
+/// Nets of two boards of a panel joined on the fixture by a switch, a position for each pair.
+#[derive(Clone, Debug)]
+pub struct Bridge {
+    pub refdes: String,
+    /// What was asked: two connectors or two nets.
+    pub spec: String,
+    pub pairs: Vec<(usize, usize)>,
+    /// Pin 1 of the switch on the fixture.
+    pub at: Pt,
 }
 
 #[derive(Clone, Debug)]
@@ -206,6 +231,50 @@ pub struct Plan {
     pub module: Option<(usize, usize)>,
     /// The strip of the fixture above the board's margin, free of probes.
     pub room: Option<Aabb>,
+    /// The boards of a panel, when the board is one.
+    pub sections: Vec<Section>,
+    pub bridges: Vec<Bridge>,
+}
+
+/// A net's prefix on a panel: one to three letters or digits before a dash (KiKit's T-/VDD).
+fn prefix_of(net: &str) -> Option<&str> {
+    let (p, rest) = net.split_once('-')?;
+    (!rest.is_empty() && (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric())).then_some(p)
+}
+
+/// The boards of a panel: two prefixes or more, carried by most of the nets with pads.
+pub fn sections(board: &Board) -> Vec<Section> {
+    let mut boxes: Vec<(String, Aabb)> = Vec::new();
+    let (mut named, mut prefixed) = (0, 0);
+    let mut seen = vec![false; board.nets.len()];
+    for q in &board.parts {
+        for d in &q.pads {
+            if d.net == NO_NET || board.nets[d.net].is_empty() {
+                continue;
+            }
+            let first = !seen[d.net];
+            seen[d.net] = true;
+            if first {
+                named += 1;
+            }
+            let Some(pre) = prefix_of(&board.nets[d.net]) else { continue };
+            if first {
+                prefixed += 1;
+            }
+            let at = q.to_abs(d.pos);
+            match boxes.iter_mut().find(|b| b.0 == pre) {
+                Some(b) => {
+                    b.1.lo = Pt::new(b.1.lo.x.min(at.x), b.1.lo.y.min(at.y));
+                    b.1.hi = Pt::new(b.1.hi.x.max(at.x), b.1.hi.y.max(at.y));
+                }
+                None => boxes.push((pre.to_string(), Aabb { lo: at, hi: at })),
+            }
+        }
+    }
+    if boxes.len() < 2 || (prefixed as f64) < 0.8 * named as f64 {
+        return Vec::new();
+    }
+    boxes.into_iter().map(|(prefix, area)| Section { prefix, area }).collect()
 }
 
 /// A test point is a part named TP with a number, with one pad that has a net. On a panel the
@@ -239,6 +308,50 @@ fn wrong_ways(holes: &[Pt]) -> Vec<&'static str> {
     v
 }
 
+/// Distance between the two rows of a DIP switch's pins, mm.
+const DIP_ROW: f64 = 7.62;
+
+/// A part of a panel by its board's prefix and its name: M-J5 is the J5 whose nets are M's.
+fn part_on<'a>(board: &'a Board, spec: &str) -> Option<&'a Part> {
+    let (pre, name) = spec.split_once('-')?;
+    let ours = |q: &&Part| q.pads.iter().any(|d| d.net != NO_NET && prefix_of(&board.nets[d.net]) == Some(pre));
+    board.parts.iter().filter(|q| q.refdes == name).find(ours).or_else(|| board.parts.iter().find(|q| q.refdes == spec))
+}
+
+/// The nets a bridge joins: pin for pin of two connectors, or two nets by name.
+pub fn bridge_pairs(board: &Board, spec: &str) -> Result<Vec<(usize, usize)>, String> {
+    let (l, r) = spec.split_once('=').ok_or_else(|| format!("--bridge {spec}: say what joins what, as M-J5=T-J1 or M-/CAN_H=T-/CAN_H"))?;
+    let net = |n: &str| board.nets.iter().position(|x| x == n);
+    if let (Some(a), Some(b)) = (net(l), net(r)) {
+        return Ok(vec![(a, b)]);
+    }
+    match (part_on(board, l), part_on(board, r)) {
+        (Some(a), Some(b)) => {
+            let mut v = Vec::new();
+            let mut alone = Vec::new();
+            for d in a.pads.iter().filter(|d| d.net != NO_NET) {
+                match b.pads.iter().find(|e| e.name == d.name).filter(|e| e.net != NO_NET) {
+                    Some(e) if e.net != d.net => {
+                        if !v.contains(&(d.net, e.net)) {
+                            v.push((d.net, e.net));
+                        }
+                    }
+                    Some(_) => {}
+                    None => alone.push(d.name.clone()),
+                }
+            }
+            if !alone.is_empty() {
+                return Err(format!("--bridge {spec}: {r} has no pin {} that {l} has: a cable pin for pin needs the same pins on both", alone.join(", ")));
+            }
+            Ok(v)
+        }
+        _ => {
+            let missing: Vec<&str> = [l, r].into_iter().filter(|x| net(x).is_none() && part_on(board, x).is_none()).collect();
+            Err(format!("--bridge {spec}: {} is neither a net nor a part of the panel (a part as M-J5, a net by its whole name)", missing.join(" and ")))
+        }
+    }
+}
+
 /// Lay the fixture out. Fails when the board has no test points.
 pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
     let points: Vec<&Part> = board.parts.iter().filter(|q| is_point(q)).collect();
@@ -253,21 +366,44 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
     let bb = board.bbox();
     let mirror = |a: Pt| Pt::new(bb.lo.x + bb.hi.x - a.x, a.y);
 
-    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), shunts: Vec::new(), module: None, room: None };
+    let sections = sections(board);
+    let section_of = |net: usize| prefix_of(&board.nets[net]).filter(|x| sections.iter().any(|s| s.prefix == *x)).map(|x| x.to_string());
+    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), shunts: Vec::new(), module: None, room: None, sections: sections.clone(), bridges: Vec::new() };
     for q in &points {
         if q.pads[0].kind == PadKind::Smd && q.back != back {
             plan.other_side.push(q.refdes.clone());
             continue;
         }
         let at = q.to_abs(q.pads[0].pos);
-        plan.points.push(Point { refdes: q.refdes.clone(), net: q.pads[0].net, at, on: mirror(at), out: None });
+        plan.points.push(Point { refdes: q.refdes.clone(), net: q.pads[0].net, at, on: mirror(at), out: None, section: section_of(q.pads[0].net) });
         if q.pads[0].hx.min(q.pads[0].hy) < 0.4 {
             plan.notes.push(format!("{} is a pad of {:.1} mm: a probe may miss it", q.refdes, 2.0 * q.pads[0].hx.min(q.pads[0].hy)));
+        }
+    }
+    // Boards of a panel may each have a TP1: those get their board's prefix (T-TP1).
+    let names: Vec<String> = plan.points.iter().map(|t| t.refdes.clone()).collect();
+    for t in plan.points.iter_mut() {
+        if names.iter().filter(|n| **n == t.refdes).count() > 1 {
+            if let Some(s) = &t.section {
+                t.refdes = format!("{s}-{}", t.refdes);
+            }
         }
     }
     plan.points.sort_by_key(|t| natural(&t.refdes));
     if !plan.other_side.is_empty() {
         plan.notes.push(format!("{} test points are on the {} of the board and get no probe", plan.other_side.len(), if back { "front" } else { "back" }));
+    }
+    // On a panel each board is told: one with all of its points on the other side is not
+    // tested by this fixture at all.
+    for sec in &sections {
+        let ours = |q: &&&Part| section_of(q.pads[0].net).as_deref() == Some(sec.prefix.as_str());
+        let away = points.iter().filter(ours).filter(|q| q.pads[0].kind == PadKind::Smd && q.back != back).count();
+        let here = points.iter().filter(ours).count() - away;
+        if away > 0 && here == 0 {
+            plan.notes.push(format!("board {}: all of its {away} test points are on the {}: a fixture from that side tests it", sec.prefix, if back { "front" } else { "back" }));
+        } else if away > 0 {
+            plan.notes.push(format!("board {}: {away} of its test points are on the {} and get no probe", sec.prefix, if back { "front" } else { "back" }));
+        }
     }
     for (i, a) in plan.points.iter().enumerate() {
         for b in &plan.points[i + 1..] {
@@ -297,15 +433,50 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
         plan.shunts.push(Shunt { refdes: q.refdes.clone(), value: q.value.clone(), ends: named });
     }
 
-    // Holes that fit the guide pins and belong to no net.
+    // Holes that fit the guide pins and belong to no net. On a panel only those of its rails,
+    // beyond all of its boards: a board's own holes (for screws) sit loose around the copper.
+    let boards = sections.iter().map(|s| s.area).reduce(|a, b| Aabb { lo: Pt::new(a.lo.x.min(b.lo.x), a.lo.y.min(b.lo.y)), hi: Pt::new(a.hi.x.max(b.hi.x), a.hi.y.max(b.hi.y)) });
+    let on_a_board = |at: Pt| boards.is_some_and(|b| b.contains(at));
+    let mut theirs: Vec<String> = Vec::new();
+    let mut rail_holes: Vec<f64> = Vec::new();
     for q in &board.parts {
+        if !sections.is_empty() {
+            for d in q.pads.iter().filter(|d| d.kind != PadKind::Smd && d.net == NO_NET && d.drill >= 1.5) {
+                if !on_a_board(q.to_abs(d.pos)) && !rail_holes.iter().any(|h| (h - d.drill).abs() < 1e-3) {
+                    rail_holes.push(d.drill);
+                }
+            }
+        }
         for (k, d) in q.pads.iter().enumerate().filter(|(_, d)| crate::testpoints::is_guide(d, p.pin)) {
             let at = q.to_abs(d.pos);
+            if !p.guides.is_empty() {
+                if !p.guides.contains(&q.refdes) {
+                    continue;
+                }
+            } else if on_a_board(at) {
+                theirs.push(q.refdes.clone());
+                continue;
+            }
             let refdes = if q.pads.len() == 1 { q.refdes.clone() } else { format!("{}.{}", q.refdes, k + 1) };
             plan.guides.push(Guide { refdes, at, on: mirror(at), drill: d.drill });
         }
     }
+    for g in &p.guides {
+        if !plan.guides.iter().any(|x| x.refdes == *g) {
+            return Err(format!("--guides {g}: no hole of that name without a net that a guide pin of {} mm fits ({:.2} to {:.2} mm)", p.pin, p.pin + 0.05, p.pin + 0.3));
+        }
+    }
+    if !theirs.is_empty() && !plan.guides.is_empty() {
+        let mut taken: Vec<&str> = plan.guides.iter().map(|g| g.refdes.as_str()).collect();
+        taken.sort_by_key(|r| natural(r));
+        theirs.sort_by_key(|r| natural(r));
+        plan.notes.push(format!("the panel's rails hold it by {}; the boards' own holes {} take no guide pin (--guides names the holes otherwise)", taken.join(", "), theirs.join(", ")));
+    }
     let holes: Vec<Pt> = plan.guides.iter().map(|g| g.at).collect();
+    if holes.is_empty() && !rail_holes.is_empty() {
+        let sizes: Vec<String> = rail_holes.iter().map(|h| format!("{h} mm (--pin {:.1})", ((h - 0.1) * 10.0).round() / 10.0)).collect();
+        plan.notes.push(format!("the panel's rails have holes of {}: guide pins of {} mm fit none", sizes.join(", "), p.pin));
+    }
     match holes.len() {
         0 => plan.notes.push(format!("the board has no holes for guide pins of {} mm (holes without a net, {:.2} to {:.2} mm): nothing holds it in place over the probes. pcbcraft testpoints --guides makes the holes", p.pin, p.pin + 0.05, p.pin + 0.3)),
         1 => plan.notes.push("one guide hole lets the board turn about it: a second one is needed, and a third to keep the board from going on the wrong way".into()),
@@ -357,6 +528,46 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
             }
             plan.headers.push(Header { refdes, at: Pt::new(x, y), nets: chunk.to_vec() });
             x += (rows[k] - 1) as f64 * HEADER_PITCH + gap;
+        }
+    }
+
+    if !p.bridges.is_empty() {
+        let probed: Vec<usize> = plan.points.iter().map(|t| t.net).collect();
+        let mut x = plan.outline.lo.x + MOUNT_INSET + MOUNT_DRILL + 4.0;
+        let strip = plan.outline.hi.y + 3.0;
+        for spec in &p.bridges {
+            let pairs = bridge_pairs(board, spec)?;
+            let mut kept = Vec::new();
+            let mut lost: Vec<&str> = Vec::new();
+            for (a, b) in pairs {
+                let bare: Vec<&str> = [a, b].into_iter().filter(|n| !probed.contains(n)).map(|n| board.nets[n].as_str()).collect();
+                if bare.is_empty() {
+                    kept.push((a, b));
+                }
+                for n in bare {
+                    if !lost.contains(&n) {
+                        lost.push(n);
+                    }
+                }
+            }
+            if !lost.is_empty() {
+                plan.notes.push(format!("bridge {spec}: no probe on {}: the fixture joins a pair only where both nets have a test point on the probed side", lost.join(", ")));
+            }
+            if kept.is_empty() {
+                plan.notes.push(format!("bridge {spec}: no pair of nets left to join"));
+                continue;
+            }
+            let n = kept.len();
+            plan.bridges.push(Bridge { refdes: format!("SW{}", plan.bridges.len() + 1), spec: spec.clone(), pairs: kept, at: Pt::new(x, strip) });
+            x += (n - 1) as f64 * HEADER_PITCH + 8.0;
+        }
+        if !plan.bridges.is_empty() {
+            // A strip below the headers for the switches, which stand a row apart.
+            plan.outline.hi.y += 3.0 + DIP_ROW + 4.0;
+            let need = x - 8.0 + MOUNT_INSET + MOUNT_DRILL + 4.0;
+            if need > plan.outline.hi.x {
+                plan.outline.hi.x = need;
+            }
         }
     }
 
@@ -584,6 +795,20 @@ pub fn board_text(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Stri
         let half = mid + Pt::new(HEADER_PITCH / 2.0 + 0.25, HEADER_PITCH / 2.0 + 0.25);
         items.push(part(&mut rng, &format!("PinHeader_2x{rows:02}_P2.54mm"), &h.refdes, &format!("Conn_02x{rows:02}"), h.at + mid, "F.SilkS", half, &["through_hole", "board_only"], pads));
     }
+    for br in &plan.bridges {
+        // Position i joins pin i (one board) and pin 2n+1-i (the other), as on a DIP switch.
+        let n = br.pairs.len();
+        let span = (n - 1) as f64 * HEADER_PITCH;
+        let mid = Pt::new(span / 2.0, DIP_ROW / 2.0);
+        let mut pads = Vec::new();
+        for (i, (a, b)) in br.pairs.iter().enumerate() {
+            let x = i as f64 * HEADER_PITCH;
+            pads.push(pad(&(i + 1).to_string(), if i == 0 { "rect" } else { "circle" }, Pt::new(x, 0.0) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*a), board.nets[*a].as_str()))));
+            pads.push(pad(&(2 * n - i).to_string(), "circle", Pt::new(x, DIP_ROW) - mid, HEADER_PAD, HEADER_DRILL, Some((number(*b), board.nets[*b].as_str()))));
+        }
+        let half = mid + Pt::new(HEADER_PITCH / 2.0 + 0.5, 1.5);
+        items.push(part(&mut rng, &format!("SW_DIP_SPSTx{n:02}"), &br.refdes, &format!("DIP switch {n}: {}", br.spec), br.at + mid, "F.SilkS", half, &["through_hole", "board_only"], pads));
+    }
     items.extend(furniture(board, plan, p, name, &mut rng));
     let o = plan.outline;
     items.push(Sx::list("gr_rect", vec![xy("start", o.lo), xy("end", o.hi), stroke(0.1), Sx::list("fill", vec![Sx::atom("no")]), Sx::list("layer", vec![Sx::str("Edge.Cuts")]), Sx::list("uuid", vec![Sx::str(rng.uuid())])]));
@@ -603,6 +828,10 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         .iter()
         .map(|t| {
             let mut v = vec![("ref", Json::str(t.refdes.clone())), ("net", Json::str(board.nets[t.net].clone())), ("board", pt(t.at)), ("fixture", pt(t.on))];
+            if let Some(s) = &t.section {
+                v.push(("section", Json::str(s.clone())));
+                v.push(("board_net", Json::str(board.nets[t.net][s.len() + 1..].to_string())));
+            }
             if let Some((header, pin)) = &t.out {
                 v.push(("header", Json::str(header.clone())));
                 v.push(("pin", (*pin).into()));
@@ -624,6 +853,29 @@ pub fn pin_map(board: &Board, plan: &Plan, p: &JigParams, name: &str) -> Json {
         ("points", Json::Arr(points)),
         ("guides", Json::Arr(guides)),
     ];
+    if !plan.sections.is_empty() {
+        let secs = plan
+            .sections
+            .iter()
+            .map(|s| {
+                let refs: Vec<Json> = plan.points.iter().filter(|t| t.section.as_deref() == Some(&s.prefix)).map(|t| Json::str(t.refdes.clone())).collect();
+                Json::obj(vec![("prefix", Json::str(s.prefix.clone())), ("area", Json::Arr(vec![pt(s.area.lo), pt(s.area.hi)])), ("points", Json::Arr(refs))])
+            })
+            .collect();
+        v.push(("sections", Json::Arr(secs)));
+    }
+    if !plan.bridges.is_empty() {
+        let brs = plan
+            .bridges
+            .iter()
+            .map(|b| {
+                let n = b.pairs.len();
+                let pos = b.pairs.iter().enumerate().map(|(i, (x, y))| Json::obj(vec![("position", (i + 1).into()), ("pins", Json::Arr(vec![(i + 1).into(), (2 * n - i).into()])), ("nets", Json::Arr(vec![Json::str(board.nets[*x].clone()), Json::str(board.nets[*y].clone())]))])).collect();
+                Json::obj(vec![("ref", Json::str(b.refdes.clone())), ("spec", Json::str(b.spec.clone())), ("positions", Json::Arr(pos))])
+            })
+            .collect();
+        v.push(("bridges", Json::Arr(brs)));
+    }
     if !plan.shunts.is_empty() {
         let shunts = plan
             .shunts
