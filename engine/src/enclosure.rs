@@ -173,7 +173,7 @@ pub fn model_file(path: &str, project: &Path) -> Option<PathBuf> {
 }
 
 /// A box in space: its least and its greatest corner.
-type Span = ([f64; 3], [f64; 3]);
+pub type Span = ([f64; 3], [f64; 3]);
 
 /// The box around every point of a VRML model, in the file's own units. KiCad's libraries carry a
 /// VRML file beside each STEP file, flat lists of points without transforms, which is all that is
@@ -211,9 +211,9 @@ fn turn(v: [f64; 3], axis: usize, deg: f64) -> [f64; 3] {
 
 /// The box a part's 3D model takes in the part's own frame (KiCad's, y towards the viewer), and
 /// its height range over the face the part stands on. None when there is no model to read.
-fn model_box(part: &Part, project: &Path, seen: &mut HashMap<PathBuf, Option<Span>>) -> Option<(Aabb, f64, f64)> {
+pub fn model_box(part: &Part, project: &Path, seen: &mut HashMap<PathBuf, Option<Span>>) -> Option<(Aabb, f64, f64)> {
     let m = part.model.as_ref()?;
-    let file = model_file(&m.path, project)?.with_extension("wrl");
+    let file = crate::models::drawable(&m.path, project)?;
     let (lo, hi) = (*seen.entry(file.clone()).or_insert_with(|| std::fs::read_to_string(&file).ok().and_then(|t| vrml_box(&t))))?;
     let mut body = Aabb::empty();
     let (mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -433,6 +433,8 @@ pub fn facts(board: &Board, thickness: f64, project: &Path) -> Facts {
     let mut holes = Vec::new();
     let mut parts = Vec::new();
     let mut seen = HashMap::new();
+    // Heights come from the models: STEP models are made drawable first (once, kept in a cache).
+    let _ = crate::models::prepare(board, project);
     for (i, part) in board.parts.iter().enumerate() {
         let kind = kind(part);
         // A mounting hole may stand in a ring of small vias: the screw's hole is the largest.

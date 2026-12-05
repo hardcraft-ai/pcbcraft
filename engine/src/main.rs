@@ -501,6 +501,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the pad nearest (--near U1.E5 is that pin's centre).
                                            --clear U2:0.3 keeps the courtyard that far from U2's, for
                                            the ways out of pins at a part's rim
+  pcbcraft models BOARD [--json] [--set REF:FILE]... [--offset X,Y,Z] [--rotate X,Y,Z]
+                [--make REF:HEIGHT]... [--inset MM] [-o OUT]
+                                           the parts' 3D models: found in KiCad's libraries, in the
+                                           project, elsewhere, missing, or none named; for a part
+                                           without a file, library models that look like it. STEP
+                                           files are read through VRML copies KiCad makes once, kept
+                                           in a cache; each model's height, and where one sits off its
+                                           pads, turned or sunk into the board. --set gives a part a
+                                           model file (a library one as listed, or a file anywhere,
+                                           copied into the project's 3dmodels); --make draws a plain
+                                           box of the courtyard, HEIGHT mm high, into 3dmodels
   pcbcraft fields BOARD [--schematic SCH] [-o OUT]
                                            every field of the schematic's symbols onto their footprints,
                                            as KiCad's update from the schematic does for fields (its check
@@ -863,6 +874,7 @@ fn main() -> ExitCode {
         "pads" => pads_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
+        "models" => models_cmd(&argv[1..]),
         "bom" => bom_cmd(&argv[1..]),
         "session" => session_cmd(&argv[1..]),
         "try" => try_cmd(&argv[1..]),
@@ -3563,6 +3575,141 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
     if !a.has("o") {
         let chk = drc::check(&b);
         save_point(&out, "fields", "the symbols' fields onto the footprints", Json::Null, project::characterize(&b, &chk))?;
+    }
+    Ok(true)
+}
+
+/// The parts' 3D models: where they are, and models given or made where they are not.
+fn models_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::models;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let project = path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
+    let (b, mut doc) = kicad::load(&path)?;
+    let triple = |name: &str| -> Result<[f64; 3], String> {
+        match a.get(name) {
+            None => Ok([0.0; 3]),
+            Some(v) => {
+                let n: Vec<f64> = v.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--{name}: '{v}' is not X,Y,Z"))?;
+                (n.len() == 3).then(|| [n[0], n[1], n[2]]).ok_or(format!("--{name}: '{v}' is not X,Y,Z"))
+            }
+        }
+    };
+    let part_of = |r: &str| b.parts.iter().position(|p| p.refdes == r).ok_or(format!("no part {r} on the board"));
+    let mut wrote = Vec::new();
+    for s in a.all("set") {
+        let (r, f) = s.split_once(':').ok_or(format!("--set {s}: give REF:FILE"))?;
+        let i = part_of(r)?;
+        let mut file = PathBuf::from(f);
+        if !file.is_file() {
+            if let Some(lib) = pcbcraft::enclosure::model_dir() {
+                if lib.join(f).is_file() {
+                    file = lib.join(f);
+                }
+            }
+        }
+        if !file.is_file() {
+            return Err(format!("--set {s}: no file {f}, here or in KiCad's model libraries"));
+        }
+        let (name, copy) = models::name_for(&file, &b, &project)?;
+        models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, triple("offset")?, triple("rotate")?);
+        wrote.push(format!("{r} {name}{}", copy.map(|c| format!(" (copied to {})", c.display())).unwrap_or_default()));
+    }
+    let inset = a.num("inset")?.unwrap_or(0.25);
+    for m in a.all("make") {
+        let (r, h) = m.split_once(':').ok_or(format!("--make {m}: give REF:HEIGHT"))?;
+        let h: f64 = h.parse().map_err(|_| format!("--make {m}: '{h}' is not a height in mm"))?;
+        let i = part_of(r)?;
+        let p = &b.parts[i];
+        let stem: String = p.footprint.rsplit(':').next().unwrap_or(r).chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+        let dir = project.join("3dmodels");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let file = dir.join(format!("{stem}.box.wrl"));
+        std::fs::write(&file, models::box_model(p, h, inset, [0.15, 0.15, 0.16])).map_err(|e| format!("{}: {e}", file.display()))?;
+        let name = format!("${{KIPRJMOD}}/3dmodels/{stem}.box.wrl");
+        models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, [0.0; 3], [0.0; 3]);
+        wrote.push(format!("{r} {name} (a box {h} mm high)"));
+    }
+    let b = if wrote.is_empty() {
+        b
+    } else {
+        let out = a.out(&path)?;
+        let (b2, doc2) = kicad::reparse(&doc, &path)?;
+        save_over(&b2, &doc2, &path, &out, &kicad::SaveOptions::default())?;
+        for w in &wrote {
+            println!("model      {w}");
+        }
+        println!("wrote {}", out.display());
+        if !a.has("o") {
+            let chk = drc::check(&b2);
+            save_point(&out, "models", "3D models given to parts", Json::Null, project::characterize(&b2, &chk))?;
+        }
+        b2
+    };
+    // STEP models are read through VRML copies KiCad makes once; without KiCad they are not read.
+    match models::prepare(&b, &project) {
+        Ok(0) => {}
+        Ok(made) if !a.has("json") => println!("convert    {made} STEP model(s) made drawable, kept in {}", models::cache_dir().display()),
+        Ok(_) => {}
+        Err(e) if !a.has("json") => println!("convert    the STEP models could not be read: {e}"),
+        Err(_) => {}
+    }
+    let rows = models::survey(&b, &project);
+    if a.has("json") {
+        let j = Json::Arr(
+            rows.iter()
+                .map(|r| {
+                    let p = &b.parts[r.part];
+                    Json::obj(vec![
+                        ("ref", p.refdes.as_str().into()),
+                        ("footprint", p.footprint.as_str().into()),
+                        ("model", p.model.as_ref().map(|m| Json::from(m.path.as_str())).unwrap_or(Json::Null)),
+                        ("state", r.state.into()),
+                        ("file", r.file.as_ref().map(|f| Json::from(f.to_string_lossy().as_ref())).unwrap_or(Json::Null)),
+                        ("drawn", r.drawn.into()),
+                        ("wanted", models::wanted(p).into()),
+                        ("like", Json::Arr(r.like.iter().map(|l| Json::from(l.as_str())).collect())),
+                        ("height", r.height.map(|h| Json::from((h * 100.0).round() / 100.0)).unwrap_or(Json::Null)),
+                        ("fit", r.fit.as_deref().map(Json::from).unwrap_or(Json::Null)),
+                    ])
+                })
+                .collect(),
+        );
+        println!("{}", j.write());
+        return Ok(true);
+    }
+    let count = |st: &str| rows.iter().filter(|r| r.state == st && models::wanted(&b.parts[r.part])).count();
+    let wanted = rows.iter().filter(|r| models::wanted(&b.parts[r.part])).count();
+    println!(
+        "models     {} parts to model: {} from KiCad's libraries, {} from the project, {} from elsewhere, {} missing, {} with none{}",
+        wanted,
+        count("library"),
+        count("project"),
+        count("elsewhere"),
+        count("missing") + count("unresolved"),
+        count("none"),
+        if rows.iter().any(|r| r.state != "none" && !r.drawn && r.file.is_some() && !matches!(r.state, "missing")) { "; some could not be read by KiCad" } else { "" }
+    );
+    for r in rows.iter().filter(|r| matches!(r.state, "missing" | "unresolved" | "none" | "elsewhere") && models::wanted(&b.parts[r.part])) {
+        let p = &b.parts[r.part];
+        let what = match r.state {
+            "missing" => format!("missing   {}", p.model.as_ref().map(|m| m.path.as_str()).unwrap_or("")),
+            "unresolved" => format!("unset var {}", p.model.as_ref().map(|m| m.path.as_str()).unwrap_or("")),
+            "elsewhere" => format!("elsewhere {} (not carried with the project: --set {}:FILE copies it in)", r.file.as_ref().map(|f| f.display().to_string()).unwrap_or_default(), p.refdes),
+            _ => "none named".to_string(),
+        };
+        println!("  {:<6} {:<40} {}", p.refdes, p.footprint, what);
+        for l in &r.like {
+            println!("           like    {l}");
+        }
+    }
+    for r in rows.iter().filter(|r| r.fit.is_some()) {
+        let p = &b.parts[r.part];
+        println!("  {:<6} {:<40} sits wrong: {}", p.refdes, p.footprint, r.fit.as_deref().unwrap_or(""));
+    }
+    let skipped = rows.len() - wanted;
+    if skipped > 0 {
+        println!("  ({skipped} holes, fiducials, logos and test points need none)");
     }
     Ok(true)
 }

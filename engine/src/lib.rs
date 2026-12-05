@@ -61,5 +61,6 @@ pub mod template;
 pub mod testpoints;
 pub mod tune;
 pub mod update;
+pub mod models;
 pub mod watch;
 pub mod workspace;

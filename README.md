@@ -100,7 +100,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft board-setup netclasses enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft board-setup netclasses part-models enclosure jig; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
@@ -248,6 +248,13 @@ layer, the default track and via, vias tented or open - is set up by talking to 
 reads the board, shows what it is, asks what only you know and lists the changes it proposes, each with its reason
 and command ([skill/board-setup](skill/board-setup/SKILL.md)). `pcbcraft info` shows the make-up; directions agreed
 are kept as a habit, so every later run follows them.
+
+**The parts' 3D models**: `pcbcraft models` lists which parts have a model from KiCad's libraries, which name a
+file that is gone and which have none, with library models that look alike, each model's height and any that sit
+off their pads. A model file the user downloads from the maker is taken into the project with `--set`; where
+nothing is to be had, `--make` draws a plain box of the datasheet's height. KiCad's libraries now hold STEP files
+only: they are read through VRML copies KiCad makes once, kept in a cache, which is what the 3D view draws
+([skill/part-models](skill/part-models/SKILL.md)).
 
 **A box** for the board is drawn outside the program too, in a solid modeller driven by a script, by you or by
 your AI. `pcbcraft enclosure` lists what the board asks of a box, in one frame of coordinates with z up: the outline,

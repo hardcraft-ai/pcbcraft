@@ -396,49 +396,25 @@ pub fn take_after(path: String, state: &App) -> Result<String, String> {
     })
 }
 
-/// Where KiCad keeps the 3D models of its libraries.
-fn model_dir() -> Option<PathBuf> {
-    let mut tries: Vec<PathBuf> = Vec::new();
-    for v in ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KISYS3DMOD"] {
-        if let Ok(d) = std::env::var(v) {
-            tries.push(d.into());
-        }
-    }
-    tries.push("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels".into());
-    tries.push("/usr/share/kicad/3dmodels".into());
-    for v in ["9.0", "10.0", "8.0"] {
-        tries.push(format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels").into());
-    }
-    tries.into_iter().find(|d| d.is_dir())
-}
-
 /// The VRML text of a footprint's 3D model, read from the libraries installed with KiCad or from
-/// the project. Footprints usually name the STEP file; the VRML file of the same name is drawn.
+/// the project. A VRML file of the same name is drawn as it is; a STEP file is turned into one by
+/// KiCad the first time it is asked for, with every other STEP model of the board (`models`).
 pub fn read_model(path: String, state: &App) -> Result<String, String> {
+    use crate::models::{drawable, locate, prepare, Found};
     let project = with(state, |s| Ok(s.path.parent().map(|p| p.to_path_buf()).unwrap_or_default()))?;
-    let mut resolved = String::new();
-    let mut rest = path.as_str();
-    while let Some(i) = rest.find("${") {
-        resolved.push_str(&rest[..i]);
-        let Some(j) = rest[i..].find('}') else { break };
-        let var = &rest[i + 2..i + j];
-        let val = if var == "KIPRJMOD" {
-            project.to_string_lossy().to_string()
-        } else if var.ends_with("3DMODEL_DIR") || var == "KISYS3DMOD" {
-            model_dir().map(|d| d.to_string_lossy().to_string()).ok_or("KiCad's 3D model libraries are not installed")?
-        } else {
-            std::env::var(var).unwrap_or_default()
-        };
-        resolved.push_str(&val);
-        rest = &rest[i + j + 1..];
-    }
-    resolved.push_str(rest);
-    let mut file = PathBuf::from(resolved);
-    if !file.is_absolute() {
-        file = project.join(file);
-    }
-    // Only model files are handed to the page, whatever a board file asks for.
-    let file = file.with_extension("wrl");
+    let file = match drawable(&path, &project) {
+        Some(f) => f,
+        None => match locate(&path, &project) {
+            Found::Solid(s) => {
+                let board = with(state, |st| Ok(st.board.clone()))?;
+                prepare(&board, &project)?;
+                drawable(&path, &project).ok_or(format!("{}: KiCad could not turn it into a drawable model", s.display()))?
+            }
+            Found::Missing(f) => return Err(format!("{}: no such model file", f.display())),
+            Found::Unresolved => return Err(format!("{path}: a variable in the path is not set")),
+            Found::Vrml(f) => f,
+        },
+    };
     std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
 }
 

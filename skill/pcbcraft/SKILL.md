@@ -259,6 +259,8 @@ of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board
 and on the footprints from then on.
 The board's make-up (layers, build-up, planes, the direction per layer, default rules, tented vias) is set up with
 the user in its own skill too: `skill/board-setup/SKILL.md`. `pcbcraft info` shows it.
+The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
+`skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
 
 ## A box for the board
