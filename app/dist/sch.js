@@ -47,6 +47,43 @@ function load(data, urls, keep) {
   const back = keep && sch.sheets.findIndex((s) => s.path === before);
   sheetList();
   go(back >= 0 ? back : startSheet(), !keep || back < 0);
+  // Opened again (a reload, the window opened again): where one was looking last time.
+  if (!keep && saved) {
+    const k = sch.sheets.findIndex((sh) => sh.path === saved.sheet);
+    if (k >= 0 && saved.w > 0) {
+      if (k !== at) go(k);
+      Object.assign(view, viewOf(saved));
+      layout(true);
+      draw();
+    }
+  }
+  saved = null;
+}
+
+// Where one was looking, kept over a reload: the sheet, the middle of what is seen and its width
+// in mm (a tab of another size sees the same stretch). In VS Code the extension keeps it for the
+// file; in a browser the page's own storage.
+const KEPT = `pcbcraft.sch.camera${location.search}`;
+let saved = window.__pcbcraftCamera || (() => {
+  try {
+    return JSON.parse(localStorage.getItem(KEPT));
+  } catch {
+    return null;
+  }
+})();
+let keepTimer = 0;
+function remember() {
+  clearTimeout(keepTimer);
+  keepTimer = setTimeout(() => {
+    if (!sch) return;
+    const camera = { sheet: sch.sheets[at].path, ...camOf(view) };
+    host.post({ type: 'camera', camera });
+    try {
+      localStorage.setItem(KEPT, JSON.stringify(camera));
+    } catch {
+      // No storage here: kept by the extension only.
+    }
+  }, 400);
 }
 
 // The sheet of the file opened, when that was a sheet inside.
@@ -261,6 +298,7 @@ function layout(now) {
     page.style.width = `${W * view.s}px`;
     page.style.height = `${H * view.s}px`;
     page.style.transform = `translate(${view.ox}px, ${view.oy}px)`;
+    remember();
     return;
   }
   page.style.transform = `translate(${view.ox}px, ${view.oy}px) scale(${view.s / laid.s})`;

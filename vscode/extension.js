@@ -751,6 +751,7 @@ class SchematicPanel {
   });
   window.__pcbcraftHost = { on: (ev, fn) => (handlers[ev] ||= []).push(fn), post: (m) => host.postMessage(m) };
   window.__pcbcraftFocus = ${JSON.stringify(path.basename(this.file))};
+  window.__pcbcraftCamera = ${JSON.stringify(this.context.workspaceState.get(`sch.camera:${this.file}`) || null).replace(/</g, '\\u003c')};
 })();
 </script>`;
     const head = `<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
@@ -764,6 +765,8 @@ class SchematicPanel {
   async receive(m) {
     const fail = (e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`);
     if (m.type === 'ready') return this.refresh(false);
+    // Where one is looking, for the tab opened again after a reload.
+    if (m.type === 'camera') return this.context.workspaceState.update(`sch.camera:${this.file}`, m.camera);
     if (m.type === 'probe') return probe(this, { refs: m.refs || [], nets: m.nets || [] });
     if (m.type === 'board') return openBoardOf(this.context, this.root || this.file).catch(fail);
     if (m.type === 'style') {
