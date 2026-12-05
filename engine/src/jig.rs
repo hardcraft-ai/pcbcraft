@@ -208,9 +208,11 @@ pub struct Plan {
     pub room: Option<Aabb>,
 }
 
-/// A test point is a part named TP with a number, with one pad that has a net.
-fn is_point(q: &Part) -> bool {
-    q.refdes.strip_prefix("TP").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && q.pads.len() == 1 && q.pads[0].net != NO_NET && q.pads[0].kind != PadKind::NpThru
+/// A test point is a part named TP with a number, with one pad that has a net. On a panel the
+/// board's prefix comes first (T-TP3).
+pub fn is_point(q: &Part) -> bool {
+    let name = q.refdes.rsplit_once('-').map(|(_, n)| n).unwrap_or(&q.refdes);
+    name.strip_prefix("TP").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && q.pads.len() == 1 && q.pads[0].net != NO_NET && q.pads[0].kind != PadKind::NpThru
 }
 
 fn natural(refdes: &str) -> (String, usize) {

@@ -379,3 +379,93 @@ pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64, collar: 
     }
     made
 }
+
+/// What to know about the test points a board has, for its check: a point whose value names
+/// another net than the one it is on, two points on one signal, points on both sides or on the side
+/// the parts are on (a bed of nails touches one side, the one without parts).
+pub fn review(board: &Board) -> Vec<String> {
+    let points: Vec<&Part> = board.parts.iter().filter(|q| crate::jig::is_point(q)).collect();
+    let mut out = Vec::new();
+    if points.is_empty() {
+        return out;
+    }
+    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    // On a panel the board's prefix (T-, M-) comes before the net's own name.
+    let net_of = |q: &Part| {
+        let n = board.net_name(q.pads[0].net).to_string();
+        let b = n.as_bytes();
+        if b.len() > 2 && b[0].is_ascii_uppercase() && b[1] == b'-' { n[2..].to_string() } else { n }
+    };
+    let short = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+    // A value that names a net: anything but the footprint's own words or the reference.
+    // A role (connector:pin, SWD_DATA:SW_UART_RX) or a shunt's end (SHUNT_RS1+) names no net.
+    let generic = |q: &Part| {
+        let v = norm(&q.value);
+        v.is_empty() || v.starts_with("TESTPOINT") || v == "TP" || v == norm(&q.refdes) || v == "PAD" || q.value.contains(':') || v.starts_with("SHUNT")
+    };
+    for q in &points {
+        if generic(q) {
+            continue;
+        }
+        let net = net_of(q);
+        let (v, n) = (norm(&q.value), norm(&short(&net)));
+        let volts_agree = crate::parts::net_volts(&q.value).is_some() && crate::parts::net_volts(&q.value) == crate::parts::net_volts(&net);
+        if !(n.contains(&v) || v.contains(&n) || volts_agree) {
+            out.push(format!("{} is named {} but is on {net}", q.refdes, q.value));
+        }
+    }
+    // Several points on a supply or ground are wanted (current, and the return); on a signal one is enough.
+    let mut by_net: std::collections::BTreeMap<String, Vec<&str>> = std::collections::BTreeMap::new();
+    for q in &points {
+        by_net.entry(net_of(q)).or_default().push(&q.refdes);
+    }
+    for (net, refs) in &by_net {
+        let supply = crate::parts::net_volts(net).is_some() || norm(net).contains("GND") || norm(net).starts_with("V");
+        if refs.len() > 1 && !supply {
+            out.push(format!("{} are all on {net}: one point is enough for a signal", refs.join(", ")));
+        }
+    }
+    let back = points.iter().filter(|q| q.back).count();
+    let front = points.len() - back;
+    if back > 0 && front > 0 {
+        let (few, side) = if back < front { (points.iter().filter(|q| q.back).map(|q| q.refdes.as_str()).collect::<Vec<_>>(), "back") } else { (points.iter().filter(|q| !q.back).map(|q| q.refdes.as_str()).collect::<Vec<_>>(), "front") };
+        out.push(format!("test points on both sides ({front} front, {back} back): a bed of nails touches one; {} on the {side} (pcbcraft move REF --side)", few.join(", ")));
+    }
+    let others: Vec<&Part> = board.parts.iter().filter(|q| !crate::jig::is_point(q) && !q.pads.is_empty()).collect();
+    let parts_back = others.iter().filter(|q| q.back).count();
+    let tp_back = back >= front;
+    let parts_on_tp_side = if tp_back { parts_back } else { others.len() - parts_back };
+    if !others.is_empty() && parts_on_tp_side * 2 > others.len() {
+        out.push(format!("the test points are on the {} with most of the parts ({parts_on_tp_side} of {}): the probes would stand among them", if tp_back { "back" } else { "front" }, others.len()));
+    }
+    out
+}
+
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_point_named_for_another_net_and_two_points_on_a_signal_are_told() {
+        let pts = [("TP1", "LORA_CS", "/LORA_CS"), ("TP2", "RTC_TS", "/LORA_CS"), ("TP3", "SWD:SW_RESET", "/RESET"), ("TP4", "GND", "GND"), ("TP5", "GND", "GND")];
+        let nets = ["/LORA_CS", "/RESET", "GND"];
+        let mut src = String::from("(kicad_pcb (version 20240108) (generator test) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user)) (net 0 \"\")");
+        for (i, n) in nets.iter().enumerate() {
+            src += &format!(" (net {} \"{n}\")", i + 1);
+        }
+        src += " (gr_rect (start 0 0) (end 40 20) (layer \"Edge.Cuts\") (stroke (width 0.1)))";
+        for (i, (r, v, n)) in pts.iter().enumerate() {
+            let k = nets.iter().position(|x| x == n).unwrap() + 1;
+            src += &format!(" (footprint \"TestPoint\" (layer \"B.Cu\") (at {} 10) (property \"Reference\" \"{r}\") (property \"Value\" \"{v}\") (pad \"1\" smd circle (at 0 0) (size 1 1) (layers \"B.Cu\" \"B.Mask\") (net {k} \"{n}\")))", 5 + 6 * i);
+        }
+        src += ")";
+        let (b, _) = crate::kicad::parse(&src).unwrap();
+        let said = review(&b).join("\n");
+        assert!(said.contains("TP2 is named RTC_TS but is on /LORA_CS"), "{said}");
+        assert!(!said.contains("TP1 is named"), "{said}");
+        assert!(!said.contains("TP3 is named"), "a role names no net: {said}");
+        assert!(said.contains("TP1, TP2 are all on /LORA_CS"), "{said}");
+        assert!(!said.contains("TP4, TP5"), "ground wants several: {said}");
+    }
+}

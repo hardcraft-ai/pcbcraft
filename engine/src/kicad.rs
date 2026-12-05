@@ -193,6 +193,103 @@ impl Doc {
     }
 }
 
+/// Turn a footprint over to the other side of the board, the way KiCad's flip does: every layer
+/// to its twin on the other side (F.Cu to B.Cu, F.SilkS to B.SilkS…), what is drawn mirrored
+/// left to right about the part's own centre, and its texts read mirrored. The part stays where it
+/// is. For one-pad parts such as test points this is all there is to it; the board's copper to the
+/// pad is the caller's to mend.
+pub fn turn_over(node: &mut Sx) {
+    fn layer_twin(s: &str) -> Option<String> {
+        if let Some(r) = s.strip_prefix("F.") {
+            Some(format!("B.{r}"))
+        } else {
+            s.strip_prefix("B.").map(|r| format!("F.{r}"))
+        }
+    }
+    fn swap_layers(x: &mut Sx) {
+        if let Some(v) = x.items_mut() {
+            for c in v.iter_mut() {
+                match c {
+                    Sx::Str(s) | Sx::Atom(s) => {
+                        if let Some(t) = layer_twin(s) {
+                            *s = t;
+                        }
+                    }
+                    Sx::List(_) => swap_layers(c),
+                }
+            }
+        }
+    }
+    fn mirror_points(x: &mut Sx, top: bool, pad: bool) {
+        let head = x.head().to_string();
+        if !top && matches!(head.as_str(), "at" | "start" | "end" | "center" | "mid" | "xy") {
+            if let Some(v) = x.items_mut() {
+                if let Some(n) = v.get(1).and_then(|n| match n {
+                    Sx::Atom(a) => a.parse::<f64>().ok(),
+                    _ => None,
+                }) {
+                    v[1] = Sx::num(if n == 0.0 { 0.0 } else { -n });
+                }
+                // A pad's angle mirrors too; a text keeps its own and reads mirrored instead.
+                if head == "at" && pad {
+                    if let Some(a) = v.get(3).and_then(|n| match n {
+                        Sx::Atom(a) => a.parse::<f64>().ok(),
+                        _ => None,
+                    }) {
+                        v[3] = Sx::num(norm_angle(180.0 - a));
+                    }
+                }
+            }
+            return;
+        }
+        // The footprint's own place on the board stays; zones inside it are in board coordinates.
+        if !top && head == "zone" {
+            return;
+        }
+        if let Some(v) = x.items_mut() {
+            for c in v.iter_mut() {
+                if top && c.head() == "at" {
+                    continue;
+                }
+                if matches!(c, Sx::List(_)) {
+                    let p = head == "pad";
+                    mirror_points(c, false, p);
+                }
+            }
+        }
+    }
+    fn mirror_texts(x: &mut Sx) {
+        if let Some(v) = x.items_mut() {
+            for c in v.iter_mut() {
+                if c.head() == "effects" {
+                    let e = c.items_mut().unwrap();
+                    match e.iter_mut().find(|j| j.head() == "justify") {
+                        Some(j) => {
+                            let jv = j.items_mut().unwrap();
+                            let had = jv.iter().position(|a| matches!(a, Sx::Atom(s) if s == "mirror"));
+                            match had {
+                                Some(i) => {
+                                    jv.remove(i);
+                                    if jv.len() == 1 {
+                                        e.retain(|k| k.head() != "justify");
+                                    }
+                                }
+                                None => jv.push(Sx::atom("mirror")),
+                            }
+                        }
+                        None => e.push(Sx::list("justify", vec![Sx::atom("mirror")])),
+                    }
+                } else if matches!(c, Sx::List(_)) {
+                    mirror_texts(c);
+                }
+            }
+        }
+    }
+    swap_layers(node);
+    mirror_points(node, true, false);
+    mirror_texts(node);
+}
+
 pub fn load(path: &Path) -> Result<(Board, Doc), String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();

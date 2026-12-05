@@ -336,6 +336,10 @@ pcbcraft: automatic placement and routing for KiCad boards
 
   pcbcraft testpoints BOARD [-o OUT] [--all] [--net NAME]... [--front] [--size MM] [--pitch MM]
                       [--guides [N]] [--pin MM] [--collar MM] [--pin-mount MM]
+  pcbcraft testpoints BOARD --turn back|front [-o OUT]
+                                           turn the board's test points over to one side, the side a
+                                           bed of nails touches: their tracks on the side they leave
+                                           are taken up; route --link open lays them again
                                            add a test pad to every named net (with --all also to
                                            nets without a name of their own); route again afterwards.
                                            --pitch keeps the pads that far apart, centre to centre,
@@ -989,6 +993,11 @@ fn main() -> ExitCode {
     match r {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
+        // Nothing to work on: the command's own help says what it wants.
+        Err(e) if argv.len() == 1 && e == "board file missing" => {
+            eprint!("pcbcraft: {cmd} needs a board\n\n{}", usage_of(cmd).unwrap_or_else(usage_index));
+            ExitCode::from(2)
+        }
         Err(e) => {
             eprintln!("pcbcraft: {e}");
             ExitCode::from(2)
@@ -1185,6 +1194,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
                     .collect(),
             ),
         );
+        j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         println!("{}", j.pretty());
     } else {
@@ -1195,6 +1205,9 @@ fn check(argv: &[String]) -> Result<bool, String> {
             println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
         }
         print_marks(&b, &a.board()?);
+        for n in pcbcraft::testpoints::review(&b) {
+            println!("  test point {n}");
+        }
         print_fiducials(&b, &doc);
         print_maker(&b, &a)?;
     }
@@ -5836,6 +5849,72 @@ fn fiducial_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(rep.short.is_empty())
 }
 
+/// The copper of other nets that comes too near the pads of these parts is taken up (the rest
+/// stays), what was taken up is named, and the board is written again. Returns the board as written.
+fn take_up_near(out: &Path, refs: &[String]) -> Result<pcbcraft::board::Board, String> {
+    let (mut nb, nd) = kicad::load(out)?;
+    let new_pads: Vec<_> = nb.abs_pads().into_iter().filter(|ap| refs.iter().any(|r| *r == nb.parts[ap.part].refdes)).collect();
+    let (cl, nl) = (|a: usize, c: usize| nb.pair_clearance(a, c), nb.layers.len());
+    let drop_t: Vec<bool> = nb.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
+    // A via of the point's own net beside it takes its paste, as the check counts it.
+    let by_pad = |ap: &pcbcraft::board::AbsPad, v: &pcbcraft::board::Via| ap.net == v.net && ap.kind == pcbcraft::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < drc::via_pad_gap(&nb, ap.layers) - 1e-6;
+    let drop_v: Vec<bool> = nb.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
+    let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
+    if nt + nv > 0 {
+        let mut taken: Vec<usize> = nb.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(nb.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();
+        let (mut it, mut iv) = (drop_t.iter(), drop_v.iter());
+        nb.tracks.retain(|_| !*it.next().unwrap());
+        nb.vias.retain(|_| !*iv.next().unwrap());
+        kicad::save(&nb, &nd, out, &kicad::SaveOptions::default())?;
+        taken.sort();
+        taken.dedup();
+        let names: Vec<&str> = taken.iter().map(|&n| nb.net_name(n)).collect();
+        println!("taken up   {nt} track(s) and {nv} via(s) too near the new pads, of {}: route --link open lays them again", names.join(" "));
+    }
+    Ok(nb)
+}
+/// Test points turned over to one side, the side a bed of nails touches: each one on the other side
+/// is turned (its pad and marks to the twin layers), its tracks on the side it left are taken up,
+/// copper too near it on the new side as well, and the board says what to route again.
+fn turn_points(a: &Args, path: &Path, mut b: pcbcraft::board::Board, mut doc: kicad::Doc, side: &str) -> Result<bool, String> {
+    let back = match side {
+        "back" | "bottom" => true,
+        "front" | "top" => false,
+        other => return Err(format!("--turn {other}: back or front")),
+    };
+    let turned: Vec<usize> = (0..b.parts.len()).filter(|&i| pcbcraft::jig::is_point(&b.parts[i]) && b.parts[i].back != back).collect();
+    if turned.is_empty() {
+        println!("testpoints all on the {} already", side);
+        return Ok(true);
+    }
+    // The tracks that reached a turned pad on the side it leaves would end in nothing.
+    let pads: Vec<_> = b.abs_pads().into_iter().filter(|ap| turned.contains(&ap.part)).collect();
+    let before = b.tracks.len();
+    b.tracks.retain(|t| !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= 0.05 || ap.shape.sdf(t.b) <= 0.05)));
+    let cut = before - b.tracks.len();
+    for &i in &turned {
+        if let Some(n) = doc.part_node_mut(i) {
+            kicad::turn_over(n);
+        }
+    }
+    let out = a.out(path)?;
+    save_over(&b, &doc, path, &out, &kicad::SaveOptions::default())?;
+    let refs: Vec<String> = turned.iter().map(|&i| b.parts[i].refdes.clone()).collect();
+    let nb = take_up_near(&out, &refs)?;
+    println!("testpoints {} turned to the {side}: {}", refs.len(), refs.join(", "));
+    if cut > 0 {
+        println!("taken up   {cut} track(s) that reached them on the other side: route --link open lays them again, fill pours the zones again");
+    }
+    let open = drc::check(&nb).missing_links();
+    if open > 0 {
+        println!("open       {open} links to route again");
+    }
+    if !a.has("o") {
+        save_point(&out, "testpoints", "turned", Json::obj(vec![("side", side.into()), ("turned", Json::Arr(refs.iter().map(|r| r.as_str().into()).collect()))]), project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
 fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     let mut argv = argv.to_vec();
     // --guides alone means three.
@@ -5847,6 +5926,9 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(&argv, &["all", "front"])?;
     let path = a.board()?;
     let (b, mut doc) = kicad::load(&path)?;
+    if let Some(side) = a.get("turn") {
+        return turn_points(&a, &path, b, doc, side);
+    }
     let mut p = pcbcraft::testpoints::TestPointParams { all: a.has("all"), back: !a.has("front"), nets: net_list(&b, &a.all("net"))?, ..Default::default() };
     if let Some(v) = a.num("size")? {
         p.size = v;
@@ -5872,27 +5954,7 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     let rep = pcbcraft::testpoints::add(&b, &mut doc, &p);
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
-    // The new pads take room: the copper of other nets that comes too near one is taken up, the
-    // rest stays, and what was taken up is named.
-    let (mut nb, nd) = kicad::load(&out)?;
-    let new_pads: Vec<_> = nb.abs_pads().into_iter().filter(|ap| rep.added.iter().any(|(r, _, _)| *r == nb.parts[ap.part].refdes)).collect();
-    let (cl, nl) = (|a: usize, c: usize| nb.pair_clearance(a, c), nb.layers.len());
-    let drop_t: Vec<bool> = nb.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
-    // A via of the point's own net beside it takes its paste, as the check counts it.
-    let by_pad = |ap: &pcbcraft::board::AbsPad, v: &pcbcraft::board::Via| ap.net == v.net && ap.kind == pcbcraft::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < drc::via_pad_gap(&nb, ap.layers) - 1e-6;
-    let drop_v: Vec<bool> = nb.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
-    let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
-    if nt + nv > 0 {
-        let mut taken: Vec<usize> = nb.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(nb.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();
-        let (mut it, mut iv) = (drop_t.iter(), drop_v.iter());
-        nb.tracks.retain(|_| !*it.next().unwrap());
-        nb.vias.retain(|_| !*iv.next().unwrap());
-        kicad::save(&nb, &nd, &out, &kicad::SaveOptions::default())?;
-        taken.sort();
-        taken.dedup();
-        let names: Vec<&str> = taken.iter().map(|&n| nb.net_name(n)).collect();
-        println!("taken up   {nt} track(s) and {nv} via(s) too near the new pads, of {}: route --link open lays them again", names.join(" "));
-    }
+    let nb = take_up_near(&out, &rep.added.iter().map(|x| x.0.clone()).collect::<Vec<_>>())?;
     println!("testpoints {} added on the {}, {} nets had no free spot", rep.added.len(), if p.back { "back" } else { "front" }, rep.no_room.len());
     for (r, net, at) in rep.added.iter().take(12) {
         println!("  {:<6} {} at ({:.1}, {:.1})", r, b.net_name(*net), at.x, at.y);

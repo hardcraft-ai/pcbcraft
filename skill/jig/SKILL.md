@@ -40,6 +40,12 @@ pcbcraft testpoints board.kicad_pcb --guides --pitch 2.54   # pads far enough ap
 
 This changes the user's board: do it on a branch (`pcbcraft branch`) or with their word, and route again afterwards.
 
+All the points go on one side, the one without parts: a bed of nails touches one side. Points made by hand or by
+an older run on the other side are turned over with `pcbcraft testpoints board.kicad_pcb --turn back` (their tracks
+there are taken up: `route --link open`, then `fill`). `pcbcraft check` tells what to look at among the points: both
+sides in use, the points on the side of the parts, a point named for another net than the one it is on (a copied
+name), two points on one signal. A name of the form `connector:role` is a role and is not compared.
+
 Making a board testable is your work to offer, not the designer's to remember. The designer draws what the board
 does; you add what a fixture needs, show what you added and why, and let them strike what they do not want:
 guide holes, a pad on every signal a test can learn something from, and a shunt wherever the current of one
