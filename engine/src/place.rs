@@ -321,6 +321,24 @@ impl State {
     }
 
     /// Overlap of one part with the others plus what hangs over the placement area, mm².
+    /// A part's overlap split in two: what it may push away (movable parts smaller than it) and
+    /// what it may not (the rest, and the board's edge and closed areas), mm².
+    fn split_penalty(&self, i: usize) -> (f64, f64) {
+        let a = &self.items[i];
+        let (mut hard, mut soft) = (0.0, 0.0);
+        for (j, b) in self.items.iter().enumerate() {
+            if j != i && a.side & b.side != 0 {
+                let o = a.bb.overlap(&b.bb);
+                if o > 0.0 && b.movable && b.area < a.area {
+                    soft += o;
+                } else {
+                    hard += o;
+                }
+            }
+        }
+        (hard + self.overhang(a), soft)
+    }
+
     fn penalty(&self, i: usize) -> f64 {
         let a = &self.items[i];
         let mut p = 0.0;
@@ -887,6 +905,8 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         if tie_from < st.nets.len() {
             gather(&mut st, tie_from, p);
         }
+        // Making room also leaves parts further from their nets than the free places nearby.
+        polish(&mut st, &movable, p);
     }
 
     // A chosen board is drawn tight around the result.
@@ -935,6 +955,48 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
 /// Parts that serve a chip, left behind when making room moved the chip: each put on the free spot
 /// nearest the pin it serves, rings out from there, the spot that costs least wiring in the
 /// nearest ring that has one. Crystals come before their load capacitors (ties are in that order).
+/// How far around itself a part looks for a place with shorter wires once all are legal, mm.
+const POLISH_REACH: f64 = 6.0;
+
+/// Each part in turn to the free place nearby where its wires are shortest, keeping the distances
+/// wished of it; twice, since a part that moves opens room for another.
+fn polish(st: &mut State, movable: &[usize], p: &PlaceParams) {
+    let reach = (POLISH_REACH / p.grid).ceil() as i64;
+    for _ in 0..2 {
+        for &i in movable {
+            if st.penalty(i) > 1e-9 {
+                continue;
+            }
+            let home = st.items[i].pos;
+            let nets = st.items[i].nets.clone();
+            let wire = |st: &mut State| nets.iter().map(|&m| st.nets[m].w * st.net_len(m)).sum::<f64>();
+            let (before, crowd) = (wire(st), st.crowd(i));
+            let mut best: Option<(f64, Pt)> = None;
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    st.items[i].pos = Pt::new(home.x + dx as f64 * p.grid, home.y + dy as f64 * p.grid);
+                    st.items[i].update();
+                    if st.penalty(i) > 1e-9 || st.crowd(i) > crowd + 1e-9 {
+                        continue;
+                    }
+                    let w = wire(st);
+                    if w < before - 1e-6 && best.is_none_or(|b| w < b.0) {
+                        best = Some((w, st.items[i].pos));
+                    }
+                }
+            }
+            st.items[i].pos = best.map_or(home, |b| b.1);
+            st.items[i].update();
+            for m in nets.iter() {
+                st.nets[*m].len = st.net_len(*m);
+            }
+        }
+    }
+}
+
 fn gather(st: &mut State, from: usize, p: &PlaceParams) {
     let max_r = (12.0 / p.grid).ceil() as i64;
     for n in from..st.nets.len() {
@@ -986,9 +1048,12 @@ fn gather(st: &mut State, from: usize, p: &PlaceParams) {
     }
 }
 
+/// How many rings further than the first place to push from a part looks for a better one.
+const PUSH_RINGS: i64 = 3;
+
 fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
     let max_r = (st.region.w().max(st.region.h()) / p.grid).ceil() as i64;
-    for _ in 0..8 {
+    for _ in 0..16 {
         let mut bad: Vec<usize> = movable.iter().cloned().filter(|&i| st.penalty(i) > 1e-9).collect();
         if bad.is_empty() {
             break;
@@ -1000,6 +1065,10 @@ fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
             }
             let home = st.items[i].pos;
             let mut best: Option<(f64, Pt)> = None;
+            // Where no place is free on a crowded board: one where only smaller movable parts
+            // are in the way, the least of them; those find room of their own on the next round.
+            let mut push: Option<(f64, f64, Pt)> = None;
+            let mut push_ring: Option<i64> = None;
             'rings: for r in 1..=max_r {
                 for k in -r..=r {
                     for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {
@@ -1011,14 +1080,25 @@ fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
                             if best.is_none_or(|b| w < b.0) {
                                 best = Some((w, st.items[i].pos));
                             }
+                        } else if best.is_none() {
+                            let (hard, soft) = st.split_penalty(i);
+                            if hard <= 1e-9 {
+                                let nets = st.items[i].nets.clone();
+                                let w: f64 = nets.iter().map(|&n| st.nets[n].w * st.net_len(n)).sum();
+                                if push.is_none_or(|b| soft < b.0 - 1e-9 || soft < b.0 + 1e-9 && w < b.1) {
+                                    push = Some((soft, w, st.items[i].pos));
+                                }
+                                push_ring.get_or_insert(r);
+                            }
                         }
                     }
                 }
-                if best.is_some() {
+                // Near: a free place, or a few rings past the first place to push from.
+                if best.is_some() || push_ring.is_some_and(|r0| r >= r0 + PUSH_RINGS) {
                     break 'rings;
                 }
             }
-            st.items[i].pos = best.map_or(home, |b| b.1);
+            st.items[i].pos = best.map(|b| b.1).or(push.map(|b| b.2)).unwrap_or(home);
             st.items[i].update();
             for n in st.items[i].nets.clone() {
                 st.nets[n].len = st.net_len(n);
