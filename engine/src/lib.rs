@@ -63,5 +63,6 @@ pub mod tune;
 pub mod update;
 pub mod models;
 pub mod notes;
+pub mod crash;
 pub mod watch;
 pub mod workspace;

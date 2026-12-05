@@ -801,6 +801,11 @@ fn main() -> ExitCode {
         unsafe { signal(13, 0) };
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // A fault of pcbcraft writes a report that holds nothing of the board.
+    pcbcraft::crash::install();
+    if std::env::var_os("PCBCRAFT_TEST_CRASH").is_some() {
+        panic!("a test of the crash report (PCBCRAFT_TEST_CRASH is set)");
+    }
     project::set_command(argv.clone());
     let Some(cmd) = argv.first() else {
         print!("{}", usage_index());

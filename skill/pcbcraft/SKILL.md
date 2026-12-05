@@ -433,6 +433,12 @@ maker's basic library, each a set-up fee at assembly: a basic part of the same v
 cheaper choice (`pcbcraft parts BOARD --only REF`). The cost is the parts at small-quantity prices; boards, assembly
 and fees come on top. The file the assembly house reads is still the one `pcbcraft fab` writes.
 
+## When pcbcraft itself fails
+
+A crash says `pcbcraft hit a fault of its own, not of the board` and writes a report without the board's names.
+Tell the user, and report it with the skill `bug-report` (`skill/bug-report/SKILL.md`): it makes the fault
+happen again on a made-up board, so the user's board is never sent.
+
 ## Things to know
 
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.
