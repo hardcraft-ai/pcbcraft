@@ -72,6 +72,11 @@ export class LayerPanels {
     // Net classes and component classes in their colours; `classOnly` names the one class to show.
     this.showClasses = true;
     this.classOnly = null;
+    // One panel drawn over the whole area (its ⤢ button), or null for all side by side.
+    this.big = null;
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.big !== null && this.root.offsetParent !== null && !e.target.matches?.('input, select, textarea')) this.enlarge(this.big);
+    });
     new ResizeObserver(() => this.layout()).observe(root);
     window.addEventListener('pointerup', (e) => this.pointerUp(e));
   }
@@ -91,10 +96,16 @@ export class LayerPanels {
         const label = document.createElement('div');
         label.className = 'plabel';
         const canvas = document.createElement('canvas');
-        box.append(label, canvas);
+        const big = document.createElement('button');
+        big.className = 'pbig';
+        big.textContent = '⤢';
+        big.title = 'This panel over the whole area; again (or Esc) for all of them';
+        big.addEventListener('click', () => this.enlarge(this.panels.findIndex((q) => q.box === box)));
+        box.append(label, canvas, big);
         this.root.append(box);
         return { kind, layer, name, box, label, canvas, t: null };
       };
+      this.big = null;
       this.panels = [make('place', -1, 'Placement'), make('open', -1, 'Unrouted'), make('silk', -1, 'Silkscreen'), ...data.layers.map((name, l) => make('layer', l, name))];
       for (const p of this.panels.filter((q) => q.kind === 'layer')) p.canvas.addEventListener('click', (e) => this.pickTrack(e, p));
       const c = this.panels[0].canvas;
@@ -173,9 +184,25 @@ export class LayerPanels {
     return out.toDataURL('image/png');
   }
 
+  // One panel over the whole area, or back to all of them.
+  enlarge(index) {
+    this.big = this.big === index ? null : index;
+    this.panels.forEach((p, i) => {
+      p.box.style.display = this.big === null || this.big === i ? '' : 'none';
+      p.box.querySelector('.pbig').textContent = this.big === i ? '⤡' : '⤢';
+    });
+    this.layout();
+  }
+
   // As many columns as make the panels closest to the board's own shape.
   layout() {
     if (!this.data || !this.panels.length) return;
+    if (this.big !== null) {
+      this.root.style.gridTemplateColumns = '1fr';
+      this.root.style.gridTemplateRows = '1fr';
+      requestAnimationFrame(() => this.draw());
+      return;
+    }
     const n = this.panels.length;
     const r = this.root.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;

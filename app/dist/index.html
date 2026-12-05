@@ -24,6 +24,8 @@ canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: 
 .panel { position: relative; border: 1px solid var(--line); border-radius: 8px; background: #0d111a; min-width: 0; min-height: 0; overflow: hidden; }
 .panel canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .plabel { position: absolute; left: 8px; top: 5px; z-index: 1; font-size: 12px; color: var(--dim); }
+.pbig { position: absolute; right: 6px; top: 4px; z-index: 2; padding: 0 6px; font-size: 14px; line-height: 20px; background: rgba(18,23,34,.7); border: 1px solid var(--line); border-radius: 5px; color: var(--dim); cursor: pointer; }
+.pbig:hover { color: var(--neon); }
 h1 { font-size: 17px; margin: 0 0 2px; letter-spacing: .04em; }
 h1 b { color: var(--brass); font-weight: 650; }
 .file { color: var(--dim); font-size: 12px; word-break: break-all; min-height: 17px; margin-bottom: 8px; }
@@ -60,7 +62,7 @@ button.stop { background: var(--bad); color: #1a0508; border-color: var(--bad); 
 #legend span.on { background: rgba(255,255,255,.12); }
 .status { position: absolute; left: 10px; bottom: 10px; right: 10px; padding: 7px 10px; border-radius: 8px; background: rgba(18,23,34,.82); backdrop-filter: blur(6px); border: 1px solid var(--line); font-variant-numeric: tabular-nums; display: flex; gap: 14px; flex-wrap: wrap; min-height: 34px; }
 .status b { color: var(--neon); font-weight: 600; }
-.find { position: absolute; top: 54px; right: 10px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; background: rgba(18,23,34,.9); backdrop-filter: blur(6px); border: 1px solid #ff4fd8; z-index: 5; }
+.find { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; background: rgba(18,23,34,.9); backdrop-filter: blur(6px); border: 1px solid #ff4fd8; z-index: 5; }
 .find input { width: 300px; background: transparent; border: 0; outline: none; color: inherit; font: inherit; }
 .find span { color: #9aa6bd; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .find.none { border-color: var(--bad); }

@@ -1604,18 +1604,20 @@ export class BoardView {
     this.onNet(this.net);
   }
 
-  // The picked net as a bright copy of its tracks, seen through the board, with sparks along it.
+  // The picked net (or the nets a search found) drawn again in its own shape, seen through the
+  // board: tracks as wide as they are with round ends, vias as rings round their holes, pads as
+  // they are cut. It beats in colour (twinkle).
   glowNet() {
     if (this.glow) {
       this.glow.traverse((o) => {
-        o.geometry?.dispose();
+        if (o.geometry && !o.userData.shared) o.geometry.dispose();
         o.material?.dispose();
       });
+      for (const g of this.glow.userData.dispose || []) g.dispose();
       this.root.remove(this.glow);
       this.glow = null;
     }
     if (!this.data) return;
-    // The picked net, or else the nets a search found.
     const nets = this.net ? new Set([this.net.net]) : this.foundNets;
     if (!nets.size) return;
     const tracks = this.data.tracks.filter((t) => nets.has(t[6]));
@@ -1631,69 +1633,90 @@ export class BoardView {
       return;
     }
     const group = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({ color: 0xfff1b8, transparent: true, opacity: 0.8, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false });
-    const bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, Math.max(1, tracks.length + vias.length + pads.length));
+    // Solid and over everything: where pieces overlap nothing doubles up.
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffe08a, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const hole = new THREE.MeshBasicMaterial({ color: 0x0b0e14, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
     const M = new THREE.Matrix4();
     const Q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const sparks = [];
-    tracks.forEach((t, i) => {
-      const [ax, ay, bx, by, w, l] = t;
-      const y = this.layerY(l);
-      const len = Math.hypot(bx - ax, by - ay);
-      Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
-      M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(len + w, 0.09, w * 1.6));
-      bars.setMatrixAt(i, M);
-      // Sparks along the track, about one a millimetre.
-      for (let k = 0; k <= Math.floor(len / 1.0); k++) {
-        const f = len > 0 ? Math.min(1, (k * 1.0 + 0.37 * ((i * 7 + k * 3) % 5)) / len) : 0;
-        sparks.push(ax + (bx - ax) * f, y + 0.06, ay + (by - ay) * f);
+    const thick = this.copperThick() * 1.2;
+    const face = (l) => this.layerY(l) + (l === 0 ? 1 : l === n - 1 ? -1 : 0) * (thick / 2 + 0.004);
+    if (tracks.length) {
+      const bars = new THREE.InstancedMesh(this.barGeo, mat, tracks.length);
+      const caps = new THREE.InstancedMesh(this.capGeo, mat, tracks.length * 2);
+      tracks.forEach((t, i) => {
+        const [ax, ay, bx, by, w, l] = t;
+        const y = face(l);
+        const len = Math.hypot(bx - ax, by - ay);
+        Q.setFromAxisAngle(up, -Math.atan2(by - ay, bx - ax));
+        M.compose(new THREE.Vector3((ax + bx) / 2, y, (ay + by) / 2), Q, new THREE.Vector3(Math.max(len, 1e-4), thick, w));
+        bars.setMatrixAt(i, M);
+        M.compose(new THREE.Vector3(ax, y, ay), Q, new THREE.Vector3(w, thick, w));
+        caps.setMatrixAt(2 * i, M);
+        M.compose(new THREE.Vector3(bx, y, by), Q, new THREE.Vector3(w, thick, w));
+        caps.setMatrixAt(2 * i + 1, M);
+      });
+      bars.userData.shared = caps.userData.shared = true;
+      bars.renderOrder = caps.renderOrder = 6;
+      group.add(bars, caps);
+    }
+    // A via: a ring on each face it reaches, the hole dark in it.
+    const ring = new THREE.RingGeometry(0.5, 1, 28).rotateX(-Math.PI / 2);
+    const disc = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+    for (const v of vias) {
+      const faces = v.length < 7 ? [0, n - 1] : [v[5], v[6]];
+      for (const l of faces) {
+        const y = face(l) + (l === n - 1 ? -1 : 1) * thick / 2;
+        const r = new THREE.Mesh(ring, mat);
+        r.scale.set(v[2] / 2, 1, v[2] / 2);
+        r.position.set(v[0], y, v[1]);
+        r.renderOrder = 7;
+        const h = new THREE.Mesh(disc, hole);
+        h.scale.set(v[3] / 2, 1, v[3] / 2);
+        h.position.set(v[0], y, v[1]);
+        h.renderOrder = 8;
+        r.userData.shared = h.userData.shared = true;
+        group.add(r, h);
       }
-    });
-    Q.identity();
-    vias.forEach((v, i) => {
-      const top = this.layerY(v.length < 7 ? 0 : v[5]);
-      const bot = this.layerY(v.length < 7 ? this.data.layers.length - 1 : v[6]);
-      M.compose(new THREE.Vector3(v[0], (top + bot) / 2, v[1]), Q, new THREE.Vector3(v[2] * 1.2, Math.abs(top - bot) + 0.12, v[2] * 1.2));
-      bars.setMatrixAt(tracks.length + i, M);
-      sparks.push(v[0], top + 0.08, v[1]);
-    });
+    }
+    // A pad in its own outline, on the face of its part (both faces for one through the board).
+    const shapes = new Map();
     const at = new THREE.Vector3();
-    pads.forEach(([it, p], i) => {
-      const [px, py, hx, hy, , prot, mask] = p;
-      const l = mask & 1 || !it.part.back ? 0 : n - 1;
-      const y = this.layerY(it.part.back && mask & (1 << (n - 1)) ? n - 1 : l);
+    for (const [it, p] of pads) {
+      const [px, py, hx, hy, r, prot, , kind, , drill] = p;
+      const k = `${hx},${hy},${r}`;
+      if (!shapes.has(k)) shapes.set(k, new THREE.ShapeGeometry(roundedRect(hx, hy, r), 6).rotateX(Math.PI / 2));
       at.set(px, 0, py).applyEuler(it.group.rotation).add(it.group.position);
-      Q.setFromAxisAngle(up, it.group.rotation.y + rad(prot));
-      M.compose(new THREE.Vector3(at.x, y, at.z), Q, new THREE.Vector3(hx * 2 + 0.1, 0.1, hy * 2 + 0.1));
-      bars.setMatrixAt(tracks.length + vias.length + i, M);
-    });
-    bars.count = tracks.length + vias.length + pads.length;
-    bars.renderOrder = 6;
-    group.add(bars);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(sparks, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(sparks.length).fill(1), 3));
-    const points = new THREE.Points(geo, new THREE.PointsMaterial({ size: Math.max(0.35, this.size * 0.006), vertexColors: true, transparent: true, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false }));
-    points.renderOrder = 7;
-    group.add(points);
+      const faces = kind === 1 ? [0, n - 1] : [it.part.back ? n - 1 : 0];
+      for (const l of faces) {
+        const y = face(l) + (l === n - 1 ? -1 : 1) * thick / 2;
+        const m = new THREE.Mesh(shapes.get(k), mat);
+        m.position.set(at.x, y, at.z);
+        m.rotation.y = it.group.rotation.y + rad(prot);
+        m.renderOrder = 7;
+        m.userData.shared = true;
+        group.add(m);
+        if (drill > 0) {
+          const h = new THREE.Mesh(disc, hole);
+          h.scale.set(drill / 2, 1, drill / 2);
+          h.position.set(at.x, y, at.z);
+          h.renderOrder = 8;
+          h.userData.shared = true;
+          group.add(h);
+        }
+      }
+    }
+    group.userData.dispose = [ring, disc, ...shapes.values()];
     this.root.add(group);
     this.glow = group;
-    this.glowBars = mat;
-    this.glowPoints = points;
+    this.glowMat = mat;
   }
 
-  // Every picture: the picked net breathes, and its sparks flare one after another along it.
+  // Every picture: the lit copper beats between warm copper and pale gold.
   twinkle() {
     if (!this.glow) return;
-    const t = performance.now() / 1000;
-    this.glowBars.opacity = 0.5 + 0.25 * Math.sin(t * 5);
-    const c = this.glowPoints.geometry.getAttribute('color');
-    for (let i = 0; i < c.count; i++) {
-      const a = Math.max(0, Math.sin(t * 9 - i * 0.55)) ** 6 + 0.12 * Math.random();
-      c.setXYZ(i, a, a * 0.92, a * 0.6);
-    }
-    c.needsUpdate = true;
+    const k = 0.5 + 0.5 * Math.sin((performance.now() / 1000) * 5);
+    this.glowMat.color.setRGB(1, 0.62 + 0.34 * k, 0.22 + 0.6 * k);
   }
 
   rotateSelected(step = 90) {
