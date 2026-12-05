@@ -808,13 +808,29 @@ export class BoardView {
     canvas.height = ch;
     const g = canvas.getContext('2d');
     const fit = (text, share) => Math.min(ch * share, (cw * 0.88) / (text.length * 0.62));
-    // The part number goes under the reference when it can be read at 0.3 mm or more.
-    let mpn = part.mpn || '';
-    let fsRef = fit(part.ref, 0.5);
-    let fsMpn = mpn ? fit(mpn, 0.24) : 0;
-    if (fsMpn / ppm < 0.3) mpn = '';
-    if (mpn) fsRef = fit(part.ref, 0.36);
-    if (fsRef / ppm < 0.22) return null;
+    // The reference is not written again when the part's silkscreen already shows it: the less
+    // there is to read, the sooner a fault stands out.
+    const onSilk = (part.texts || []).some((t) => !t[7] && t[8] === part.ref);
+    // A chip of many legs carries its type under a smaller reference, as a real one is marked;
+    // a long type loses its tail.
+    const chip = /^(U|IC)\d/.test(part.ref) && part.pads.length >= 8;
+    const lines = []; // [text, share of the height]
+    if (chip) {
+      if (!onSilk) lines.push([part.ref, Math.min(0.26, (ppm * 1.8) / ch)]);
+      let type = part.value || part.mpn || '';
+      // Never larger than a maker's marking, about a millimetre, however big the package.
+      const size = Math.min(ch * 0.16, ppm * 1.1, fit('0'.repeat(Math.min(type.length, 12)), 1));
+      const room = Math.floor((cw * 0.88) / (size * 0.62));
+      if (type.length > room) type = `${type.slice(0, Math.max(1, room - 1))}…`;
+      if (type && size / ppm >= 0.3) lines.push([type, size / ch]);
+    } else if (!onSilk) {
+      // The part number goes under the reference when it can be read at 0.3 mm or more.
+      const mpn = part.mpn || '';
+      if (mpn && fit(mpn, 0.24) / ppm >= 0.3) lines.push([part.ref, 0.36], [mpn, 0.24]);
+      else lines.push([part.ref, 0.5]);
+    }
+    const sizes = lines.map(([t, share]) => fit(t, share));
+    if (lines.length && sizes[0] / ppm < 0.22) lines.length = 0;
     const write = (text, size, y) => {
       g.font = `600 ${size}px -apple-system, "Segoe UI", system-ui, sans-serif`;
       g.textAlign = 'center';
@@ -826,12 +842,15 @@ export class BoardView {
       g.fillStyle = '#f5f2e8';
       g.fillText(text, cw / 2, y);
     };
-    if (mpn) {
-      write(part.ref, fsRef, ch * 0.36);
-      write(mpn, fsMpn, ch * 0.72);
-    } else {
-      write(part.ref, fsRef, ch * 0.5);
-    }
+    // The lines stacked about the middle, a little room between them.
+    const total = sizes.reduce((a, b) => a + b * 1.25, 0);
+    let y = (ch - total) / 2;
+    lines.forEach(([t], i) => {
+      write(t, sizes[i], y + (sizes[i] * 1.25) / 2);
+      y += sizes[i] * 1.25;
+    });
+    const dotted = part.pin1 && (part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref));
+    if (!lines.length && !dotted) return null;
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
@@ -842,7 +861,7 @@ export class BoardView {
     mesh.renderOrder = 2;
     // Pin 1: a dot where it is, as on a real package. Its own mesh, so it stays put when the
     // text is turned to stay readable.
-    if (part.pin1 && (part.pads.length >= 3 || /^(D|LED|U|Q)/.test(part.ref))) {
+    if (dotted) {
       const r = Math.max(0.14, Math.min(short * 0.07, 0.5));
       const cg = new THREE.CircleGeometry(r, 18);
       cg.rotateX(-Math.PI / 2);

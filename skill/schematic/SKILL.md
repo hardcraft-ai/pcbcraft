@@ -107,7 +107,7 @@ pcbcraft packages FILE --json     # with its part number and datasheet beside
 ```
 
 - Always tell chip sizes in inches (0402, 0603, 0805), the metric size in brackets when it helps: "0603 (1608
-  metric)". A bare "0603" in someone's library may be metric (that is an 0201): the list marks such with `?`.
+  metric)". A bare `C_0603`, `R_0402`, `L_0805` is KiCad's older naming and means inches too.
 - For each part with a datasheet or a part number, read the package from the datasheet (its ordering or package
   section, or the maker's product page; for chip passives the part number says it: Samsung CL10… is 0603, CL05… 0402;
   Yageo RC0603…, UniOhm 0603WAF…): the package name, pins, pitch, body size.

@@ -3752,12 +3752,8 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
             println!("{:<6} datasheet {}", "", r[3]);
         }
     }
-    println!(
-        "{} part(s); {} with no package in the footprint's name; {} read as inches though the name could be either (?)",
-        rows.len(),
-        unknown,
-        unsure
-    );
+    let unsure = if unsure > 0 { format!("; {unsure} not sure (?)") } else { String::new() };
+    println!("{} part(s); {} with no package in the footprint's name{unsure}", rows.len(), unknown);
     Ok(true)
 }
 

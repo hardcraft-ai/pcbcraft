@@ -72,7 +72,7 @@ fn chip_package(i: &(&str, &str, f64, f64), sure: bool, extra: &str) -> Package 
 }
 
 /// `R_0603_1608Metric`, `C_0402_1005Metric_Pad0.74x0.62mm_HandSolder`, `LED_0805_2012Metric`,
-/// `R_1608Metric`, and a bare `C_0603` (read as inches, not sure).
+/// `R_1608Metric`, and a bare `C_0603`: KiCad's older names, in inches.
 fn chip(tokens: &[&str]) -> Option<Package> {
     let extra = if tokens.iter().any(|t| t.eq_ignore_ascii_case("HandSolder")) { ", hand-solder pads" } else { "" };
     for (k, t) in tokens.iter().enumerate() {
@@ -85,11 +85,11 @@ fn chip(tokens: &[&str]) -> Option<Package> {
             return Some(chip_package(size, true, extra));
         }
     }
-    // A bare size after a passive's letter: inches by habit, but it could be either.
+    // A bare size after a passive's letter: KiCad's older way of naming, always inches.
     const PASSIVE: [&str; 9] = ["R", "C", "L", "D", "LED", "FB", "Fuse", "F", "CP"];
     if tokens.len() >= 2 && PASSIVE.contains(&tokens[0]) {
         if let Some(size) = CHIPS.iter().find(|c| c.0 == tokens[1]) {
-            return Some(chip_package(size, false, extra));
+            return Some(chip_package(size, true, extra));
         }
     }
     None
@@ -269,7 +269,8 @@ mod tests {
         assert_eq!(name("R_01005_0402Metric"), "01005");
         let bare = of("mylib:C_0603").unwrap();
         assert_eq!(bare.name, "0603");
-        assert!(!bare.sure);
+        assert!(bare.sure);
+        assert_eq!(name("L_0805"), "0805");
         // The two sizes disagree: nothing is said rather than something wrong.
         assert_eq!(of("C_0603_1005Metric"), None);
     }
