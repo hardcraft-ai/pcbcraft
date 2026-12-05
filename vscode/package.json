@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel.",
-  "version": "0.0.30",
+  "version": "0.0.31",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
@@ -25,7 +25,9 @@
   "main": "./extension.js",
   "activationEvents": [
     "workspaceContains:**/*.kicad_pcb",
-    "onCustomEditor:pcbcraft.board"
+    "onCustomEditor:pcbcraft.board",
+    "onCustomEditor:pcbcraft.schematic",
+    "workspaceContains:**/*.kicad_sch"
   ],
   "contributes": {
     "commands": [
@@ -56,6 +58,11 @@
         "icon": "$(circuit-board)"
       },
       {
+        "command": "pcbcraft.schematic",
+        "title": "Show the schematic",
+        "category": "PCBCraft"
+      },
+      {
         "command": "pcbcraft.skills",
         "title": "Install the skills for Claude",
         "category": "PCBCraft"
@@ -71,6 +78,11 @@
         {
           "command": "pcbcraft.diff",
           "when": "resourceExtname == '.kicad_pcb'",
+          "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.schematic",
+          "when": "resourceExtname == '.kicad_sch' || resourceExtname == '.kicad_pcb'",
           "group": "navigation"
         }
       ],
@@ -160,6 +172,16 @@
         "selector": [
           {
             "filenamePattern": "*.kicad_pcb"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "pcbcraft.schematic",
+        "displayName": "PCBCraft schematic",
+        "selector": [
+          {
+            "filenamePattern": "*.kicad_sch"
           }
         ],
         "priority": "option"

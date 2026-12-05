@@ -138,6 +138,10 @@ committed yet, place by place before and after, as a diff of code reads; from th
 the graph too. `ci/board-diff.yml` writes the same as a comment on every pull request that changes a board
 ([vscode/README.md](vscode/README.md)).
 
+The **Schematic** button opens the project's schematic beside the board, drawn by KiCad: click a part or a wire on
+either and the other shows it, double-click a sheet to go in, Cmd-F to find; Claude's highlights show on both
+(`pcbcraft schematic FILE.kicad_sch --json` gives Claude where everything is on the sheets).
+
 ## The app
 
 `app/` is a desktop app (Tauri) on top of the same engine: the board in 3D with solder mask, pads and parts, the

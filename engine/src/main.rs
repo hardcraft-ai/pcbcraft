@@ -544,6 +544,12 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
                                            where pads are: part, pad, net, centre, size, turn, layers
                                            and kind, for the parts, pads and nets named (all without)
+  pcbcraft schematic FILE.kicad_sch [--json] [--svg DIR] [--no-kicad]
+                                           the schematic and its sheets as they are used, for looking
+                                           at beside the board: symbols with their pins on the page,
+                                           wires, labels and sheet boxes, each on its net by the
+                                           board's names (KiCad's netlist; --no-kicad: from the
+                                           labels). --svg DIR draws each sheet there (kicad-cli)
   pcbcraft follow BOARD REF [--show] [--json]
                                            follow a part's signals out: from each pin along its net,
                                            through parts of two pins in series (a resistor, a bead),
@@ -911,6 +917,7 @@ fn main() -> ExitCode {
         "exits" => exits_cmd(&argv[1..]),
         "pads" => pads_cmd(&argv[1..]),
         "follow" => follow_cmd(&argv[1..]),
+        "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "models" => models_cmd(&argv[1..]),
@@ -3992,6 +3999,36 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// Where pads are, as lines or as data.
+fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::schematic;
+    let a = Args::parse(argv, &["json", "no-kicad"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
+    if !file.is_file() {
+        return Err(format!("{}: no such file", file.display()));
+    }
+    let s = schematic::load(&file, !a.has("no-kicad"))?;
+    let svg = a.get("svg").map(PathBuf::from);
+    if let Some(d) = &svg {
+        schematic::draw(&s.root, d)?;
+    }
+    if a.has("json") {
+        println!("{}", s.to_json(svg.as_deref()).write());
+        return Ok(true);
+    }
+    for sh in &s.sheets {
+        let name = if sh.names.is_empty() { "(top)".to_string() } else { sh.names.join("/") };
+        let parts = sh.symbols.iter().filter(|y| !y.power).count();
+        println!("sheet      {:>3} {name} ({}): {parts} symbols, {} wires, {} labels, {} sheets", sh.page, sh.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), sh.wires.len(), sh.labels.len(), sh.boxes.len());
+    }
+    let loose = schematic::loose_pins(&s);
+    println!("nets       {} ({})", s.nets.len() - 1, if s.kicad_names { "named as KiCad names them" } else { "named from the labels" });
+    if !loose.is_empty() {
+        let list: Vec<String> = loose.iter().take(12).map(|(sh, r, p)| format!("{r}.{p}{}", if sh.is_empty() { String::new() } else { format!(" ({sh})") })).collect();
+        println!("loose      {} pin(s) with nothing at them: {}{}", loose.len(), list.join(", "), if loose.len() > 12 { " …" } else { "" });
+    }
+    Ok(true)
+}
+
 fn follow_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::follow::{self, End};
     let a = Args::parse(argv, &["json", "show"])?;

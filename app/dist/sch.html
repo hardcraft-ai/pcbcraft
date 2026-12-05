@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PCBCraft · schematic</title>
+<style>
+:root { --bg: #0b0e14; --panel: rgba(18,23,34,.88); --line: #26304a; --dim: #8a96ad; --text: #d7deea; --neon: #7dd3fc; --brass: #d9b45a; --bad: #f87171; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px ui-sans-serif, system-ui, -apple-system, sans-serif; overflow: hidden; }
+body.paper { --bg: #e9e7e0; }
+#stage { position: absolute; inset: 0; overflow: hidden; cursor: default; }
+#stage.grab { cursor: grab; }
+#stage.grabbing { cursor: grabbing; }
+#page { position: absolute; left: 0; top: 0; transform-origin: 0 0; box-shadow: 0 4px 30px rgba(0,0,0,.5); }
+#page img { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+body:not(.paper) #page img { filter: invert(.9) hue-rotate(180deg) brightness(1.05) contrast(.95); }
+#page svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.bar { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; pointer-events: none; z-index: 5; }
+.bar > * { pointer-events: auto; }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); backdrop-filter: blur(6px); }
+.seg button { border: 0; background: transparent; color: var(--text); padding: 5px 9px; font: inherit; cursor: pointer; }
+.seg button:hover { color: var(--neon); }
+.seg button.on { background: var(--brass); color: #17130a; }
+.crumbs { display: flex; align-items: center; gap: 2px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); backdrop-filter: blur(6px); }
+.crumbs a { color: var(--text); cursor: pointer; text-decoration: none; padding: 2px 4px; border-radius: 4px; }
+.crumbs a:hover { background: #1c2438; color: var(--neon); }
+.crumbs span { color: var(--dim); }
+select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; }
+.find { position: absolute; top: 48px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; background: rgba(18,23,34,.92); border: 1px solid #ff4fd8; z-index: 6; }
+.find input { width: 300px; background: transparent; border: 0; outline: none; color: var(--text); font: inherit; }
+.find span { color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.find.none { border-color: var(--bad); }
+.status { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); min-height: 30px; z-index: 5; display: flex; gap: 14px; flex-wrap: wrap; }
+.status b { color: var(--neon); font-weight: 600; }
+.status .err { color: var(--bad); }
+#coords { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+#tip { position: absolute; z-index: 7; pointer-events: none; padding: 5px 8px; border-radius: 6px; background: rgba(11,14,20,.94); border: 1px solid var(--line); max-width: 360px; display: none; line-height: 1.35; }
+#tip b { color: var(--neon); }
+#tip i { color: var(--dim); font-style: normal; }
+#empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); }
+</style>
+</head>
+<body>
+<div id="stage"><div id="page"><img id="img" alt=""><svg id="over" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
+<div id="empty">Reading the schematic…</div>
+<div class="bar">
+  <div class="crumbs" id="crumbs"></div>
+  <select id="sheets" title="Every sheet as it is used, by page (PgUp / PgDn)"></select>
+  <div class="seg"><button id="b_up" title="Up to the sheet this one is in (Backspace)">Up</button><button id="b_fit" title="The whole sheet (F)">Fit</button></div>
+  <div class="seg"><button id="b_paper" title="White paper as KiCad draws it, or dark like the board">Paper</button></div>
+  <div class="seg"><button id="b_board" title="The board beside, linked: what you click here is shown there">Board</button><button id="b_kicad" title="The project in KiCad">KiCad</button><button id="b_claude" title="What you see and picked here, into the chat with Claude">Show Claude</button></div>
+</div>
+<div class="find" id="find" style="display:none"><input id="find_q" placeholder="R5, 10k, gnd · U1.12 a pin · >D1 what it is wired to" spellcheck="false" autocomplete="off"><span id="find_n"></span></div>
+<div id="tip"></div>
+<div class="status"><span id="status">Click a part or a wire: the board beside shows it. Double-click a sheet to go in.</span><span id="coords"></span></div>
+<script type="module" src="./sch.js"></script>
+</body>
+</html>

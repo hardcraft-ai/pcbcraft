@@ -410,6 +410,22 @@ decide the open questions this way, and say in the report what you decided:
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
   brings one back. Try a few seeds (`place --seed N`) and keep the best.
 
+## The schematic
+
+`pcbcraft schematic FILE.kicad_sch --json` reads the whole hierarchy: every sheet as it is used (path, page, name),
+its symbols with their pins and where they are on the page (mm, y down), wires, labels, sheet boxes, and the net of
+every pin, wire and label - named as KiCad names them on the board, so a net found here is the same net on the board.
+Use it to find where a part or net is drawn before telling the user or changing the file. Without `--json` it prints
+the sheets, the net count and pins that touch nothing (often a symbol a little off grid).
+
+In VS Code the **Schematic** button on the board tab (or **PCBCraft: Show the schematic**, or Open With on a
+`.kicad_sch`) opens the schematic as KiCad draws it, beside the board. It is a viewer, not an editor: click a part,
+pin or wire and the board beside shows it, and what is picked on the board is shown on the schematic; double-click a
+sheet box to go in, Backspace to go up, Cmd-F to find. `pcbcraft highlight` shows its marks on the schematic as well.
+To change the schematic, edit the `.kicad_sch` file (symbols, values, fields, labels); the tab draws it again when the
+file is written. Check with `pcbcraft schematic FILE` that no new loose pins appeared, and do not edit while KiCad
+has the project open.
+
 ## Parts
 
 `pcbcraft parts` asks JLCPCB's public part search. A part with a manufacturer's part number in its fields is looked

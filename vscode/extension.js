@@ -13,6 +13,8 @@ const path = require('path');
 
 let diagnostics;
 const panels = new Map();
+// Schematic tabs, by the file opened.
+const schPanels = new Map();
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
@@ -25,6 +27,24 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
     vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
     vscode.commands.registerCommand('pcbcraft.skills', () => skills(context, true)),
+    vscode.commands.registerCommand('pcbcraft.schematic', (uri) => openSchematic(context, uri?.fsPath)),
+    // Open With… on a schematic: looked at here, beside its board.
+    vscode.window.registerCustomEditorProvider(
+      'pcbcraft.schematic',
+      {
+        openCustomDocument: (uri) => ({ uri, dispose() {} }),
+        resolveCustomEditor: (doc, panel) => {
+          const file = doc.uri.fsPath;
+          schPanels.get(file)?.panel.dispose();
+          try {
+            schPanels.set(file, new SchematicPanel(context, file, panel));
+          } catch (e) {
+            vscode.window.showErrorMessage(String(e.message || e));
+          }
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
     // Open With… on a board file: the board in this editor's own tab.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.board',
@@ -86,6 +106,57 @@ async function skills(context, asked) {
 
 function deactivate() {
   panels.forEach((p) => p.dispose());
+  schPanels.forEach((p) => p.dispose());
+}
+
+/// Board and schematic of the same project: in the same folder.
+function sameProject(a, b) {
+  return path.dirname(a) === path.dirname(b);
+}
+
+/// A pick in one tab shown in the others of its project: parts by reference, nets by name and a pin.
+function probe(from, m) {
+  for (const p of [...panels.values(), ...schPanels.values()]) if (p !== from && sameProject(p.root || p.file, from.root || from.file)) p.emit('probe', m);
+}
+
+/// The schematic of a board (or a schematic file), beside it.
+async function openSchematic(context, file) {
+  if (!file) file = [...panels.values()].find((p) => p.panel.active)?.file || [...panels.keys()][0] || vscode.window.activeTextEditor?.document.uri.fsPath;
+  let sch = file?.endsWith('.kicad_sch') ? file : null;
+  if (!sch && file) {
+    const twin = file.replace(/\.kicad_pcb$/, '.kicad_sch');
+    if (fs.existsSync(twin)) sch = twin;
+    else {
+      const pro = fs.readdirSync(path.dirname(file)).find((f) => f.endsWith('.kicad_pro'));
+      const top = pro && path.join(path.dirname(file), pro.replace(/\.kicad_pro$/, '.kicad_sch'));
+      if (top && fs.existsSync(top)) sch = top;
+    }
+  }
+  if (!sch) {
+    const found = await vscode.workspace.findFiles('**/*.kicad_sch', '**/{node_modules,.git,backups}/**', 200);
+    const pick = await vscode.window.showQuickPick(found.map((u) => ({ label: path.basename(u.fsPath), description: vscode.workspace.asRelativePath(u), u })), { placeHolder: 'Which schematic?' });
+    if (!pick) return;
+    sch = pick.u.fsPath;
+  }
+  const had = [...schPanels.values()].find((p) => p.file === sch || (p.root && sameProject(p.root, sch)));
+  if (had) return had.panel.reveal(vscode.ViewColumn.Beside, true);
+  try {
+    schPanels.set(sch, new SchematicPanel(context, sch));
+  } catch (e) {
+    vscode.window.showErrorMessage(String(e.message || e));
+  }
+}
+
+/// The board of a schematic, beside it.
+async function openBoardOf(context, sch) {
+  const dir = path.dirname(sch);
+  const stem = path.join(dir, path.basename(sch, '.kicad_sch') + '.kicad_pcb');
+  const any = fs.readdirSync(dir).filter((f) => f.endsWith('.kicad_pcb'));
+  const board = fs.existsSync(stem) ? stem : any.length ? path.join(dir, any[0]) : null;
+  if (!board) return vscode.window.showInformationMessage('PCBCraft: no board beside this schematic yet. `pcbcraft new` makes one from it.');
+  const had = panels.get(board);
+  if (had) return had.panel.reveal(vscode.ViewColumn.Beside, true);
+  await open(context, vscode.Uri.file(board));
 }
 
 /// The pcbcraft program: as set, or found where it is usually installed.
@@ -248,6 +319,7 @@ async function diffBetween(context, file, from, to) {
 class BoardPanel {
   constructor(context, file, panel) {
     this.file = file;
+    this.context = context;
     this.faults = [];
     this.memory = context.workspaceState;
     const dir = page(context);
@@ -312,8 +384,9 @@ class BoardPanel {
     // The board on paper at its true size, and the project in KiCad.
     const more = document.createElement('div');
     more.className = 'seg';
-    more.innerHTML = '<button id="t_proof" title="The board at its true size on paper, as a PDF opened to be printed: print at 100 %, the ruler on each page tells">Proof on paper</button><button id="t_kicad" title="The project in KiCad, its schematic and board a click away">KiCad</button>';
+    more.innerHTML = '<button id="t_sch" title="The schematic beside, linked: what you click there is shown here, and the other way">Schematic</button><button id="t_proof" title="The board at its true size on paper, as a PDF opened to be printed: print at 100 %, the ruler on each page tells">Proof on paper</button><button id="t_kicad" title="The project in KiCad, its schematic and board a click away">KiCad</button>';
     bar.appendChild(more);
+    more.querySelector('#t_sch').addEventListener('click', () => host.postMessage({ type: 'schematic' }));
     more.querySelector('#t_proof').addEventListener('click', () => host.postMessage({ type: 'proof' }));
     more.querySelector('#t_kicad').addEventListener('click', () => host.postMessage({ type: 'kicad' }));
     seg.firstChild.addEventListener('click', () => {
@@ -343,6 +416,8 @@ class BoardPanel {
     if (m.type === 'proof') return this.proof().catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type === 'kicad') return this.kicad().catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
     if (m.type === 'show') return this.showClaude(m).catch((e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`));
+    if (m.type === 'probe') return probe(this, { refs: m.refs || [], nets: m.nets || [] });
+    if (m.type === 'schematic') return openSchematic(this.context, this.file);
     if (m.type !== 'call') return;
     let value, error;
     try {
@@ -630,6 +705,193 @@ class BoardPanel {
     this.proc?.kill();
     diagnostics.delete(vscode.Uri.file(this.file));
     panels.delete(this.file);
+  }
+}
+
+/// A schematic in a tab: KiCad's drawing of each sheet with what is under the pointer, picked and
+/// lit over it (app/dist/sch.html), linked to the board's tab. Drawn again when a sheet's file
+/// changes, by KiCad, the AI or a hand.
+class SchematicPanel {
+  constructor(context, file, panel) {
+    this.context = context;
+    this.file = file;
+    const dir = page(context);
+    const key = require('crypto').createHash('sha1').update(file).digest('hex').slice(0, 12);
+    this.cache = path.join(os.tmpdir(), 'pcbcraft-sch', key);
+    fs.mkdirSync(this.cache, { recursive: true });
+    const options = { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.file(dir), vscode.Uri.file(this.cache)] };
+    this.panel = panel || vscode.window.createWebviewPanel('pcbcraft.sch', `Schematic · ${path.basename(file, '.kicad_sch')}`, vscode.ViewColumn.Beside, options);
+    this.panel.webview.options = options;
+    this.panel.webview.html = this.html(dir);
+    this.panel.webview.onDidReceiveMessage((m) => this.receive(m));
+    this.panel.onDidDispose(() => this.dispose());
+    this.files = [file];
+    this.watch();
+    this.watchAI().catch((e) => log().appendLine(`watch: ${e}`));
+  }
+
+  html(dir) {
+    const w = this.panel.webview;
+    const base = w.asWebviewUri(vscode.Uri.file(dir)).toString() + '/';
+    const csp = [
+      "default-src 'none'",
+      `img-src ${w.cspSource} data: blob:`,
+      `style-src ${w.cspSource} 'unsafe-inline'`,
+      `script-src ${w.cspSource} 'unsafe-inline'`,
+      `font-src ${w.cspSource}`,
+      `connect-src ${w.cspSource}`,
+    ].join('; ');
+    const shim = `<script>
+(() => {
+  const host = acquireVsCodeApi();
+  const handlers = {};
+  window.addEventListener('message', (e) => {
+    const m = e.data;
+    if (m.type === 'event') (handlers[m.event] || []).forEach((f) => f({ payload: m.payload }));
+  });
+  window.__pcbcraftHost = { on: (ev, fn) => (handlers[ev] ||= []).push(fn), post: (m) => host.postMessage(m) };
+  window.__pcbcraftFocus = ${JSON.stringify(path.basename(this.file))};
+})();
+</script>`;
+    const head = `<base href="${base}"><meta http-equiv="Content-Security-Policy" content="${csp}">${shim}`;
+    return fs.readFileSync(path.join(dir, 'sch.html'), 'utf8').replace('<head>', `<head>${head}`);
+  }
+
+  emit(event, payload) {
+    this.panel.webview.postMessage({ type: 'event', event, payload });
+  }
+
+  async receive(m) {
+    const fail = (e) => vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`);
+    if (m.type === 'ready') {
+      this.emit('paper', this.context.globalState.get('schPaper', false));
+      return this.refresh(false);
+    }
+    if (m.type === 'probe') return probe(this, { refs: m.refs || [], nets: m.nets || [] });
+    if (m.type === 'board') return openBoardOf(this.context, this.root || this.file).catch(fail);
+    if (m.type === 'paper') return this.context.globalState.update('schPaper', !!m.on);
+    if (m.type === 'kicad') return this.kicad().catch(fail);
+    if (m.type === 'show') return this.showClaude(m).catch(fail);
+  }
+
+  /// Read the schematic and have KiCad draw its sheets; the page gets both.
+  async refresh(keep) {
+    if (this.busy) return void (this.again = true);
+    this.busy = true;
+    try {
+      const data = JSON.parse(await run(['schematic', this.file, '--json', '--svg', this.cache]));
+      this.root = data.root;
+      const dir = path.dirname(data.root);
+      this.files = [...new Set(data.sheets.map((s) => path.join(dir, s.file)))];
+      const v = Date.now();
+      const svgs = Object.fromEntries(data.sheets.filter((s) => s.svg).map((s) => [s.svg, `${this.panel.webview.asWebviewUri(vscode.Uri.file(path.join(this.cache, s.svg)))}?v=${v}`]));
+      this.emit('schematic', { data, svgs, keep });
+    } catch (e) {
+      this.emit('error', `The schematic could not be read: ${e.message || e}`);
+    } finally {
+      this.busy = false;
+      if (this.again) {
+        this.again = false;
+        this.refresh(true);
+      }
+    }
+  }
+
+  /// Drawn again when any of its sheets' files is written: their times asked every second.
+  watch() {
+    const times = () => this.files.map(mtime).join(',');
+    let last = times();
+    let timer = null;
+    this.timer = setInterval(() => {
+      const now = times();
+      if (now === last) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (times() !== now) return;
+        last = now;
+        this.refresh(true);
+      }, 400);
+    }, 1000);
+  }
+
+  /// The AI's marks (pcbcraft highlight) on the boards of this folder are shown here too.
+  async watchAI() {
+    const gitdir = (await git(path.dirname(this.file), ['rev-parse', '--absolute-git-dir']).catch(() => '')).trim();
+    if (!gitdir) return;
+    const trail = path.join(gitdir, 'pcbcraft', 'watch.jsonl');
+    let at = fs.existsSync(trail) ? fs.statSync(trail).size : 0;
+    const dir = fs.realpathSync(path.dirname(this.file));
+    this.aiTimer = setInterval(() => {
+      let size;
+      try {
+        size = fs.statSync(trail).size;
+      } catch {
+        return;
+      }
+      if (size < at) at = 0;
+      if (size === at) return;
+      const buf = Buffer.alloc(size - at);
+      const fd = fs.openSync(trail, 'r');
+      fs.readSync(fd, buf, 0, buf.length, at);
+      fs.closeSync(fd);
+      at = size;
+      for (const l of buf.toString('utf8').split('\n')) {
+        let j;
+        try {
+          j = JSON.parse(l);
+        } catch {
+          continue;
+        }
+        if (j.highlight && (!j.board || path.dirname(j.board) === dir)) this.emit('ai', j);
+      }
+    }, 300);
+  }
+
+  async kicad() {
+    const pro = (this.root || this.file).replace(/\.kicad_sch$/, '.kicad_pro');
+    const target = fs.existsSync(pro) ? pro : this.root || this.file;
+    if (process.platform === 'darwin') {
+      await new Promise((resolve, reject) => cp.execFile('open', ['-a', 'KiCad', target], (e) => (e ? cp.execFile('open', [target], (e2) => (e2 ? reject(e2) : resolve())) : resolve())));
+    } else {
+      await vscode.env.openExternal(vscode.Uri.file(target));
+    }
+  }
+
+  /// What the person looks at on the schematic, as a note and a picture, into Claude's chat.
+  async showClaude(m) {
+    const gitdir = (await git(path.dirname(this.file), ['rev-parse', '--absolute-git-dir']).catch(() => '')).trim();
+    const dir = gitdir ? path.join(gitdir, 'pcbcraft', 'look') : path.join(os.tmpdir(), 'pcbcraft-look');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const png = path.join(dir, `look-${stamp}.png`);
+    const note = path.join(dir, `look-${stamp}.md`);
+    fs.writeFileSync(png, Buffer.from(String(m.png).split(',').pop(), 'base64'));
+    const lines = [
+      '# Pointed at on the schematic',
+      '',
+      `Schematic: ${this.root || this.file}`,
+      `Sheet: ${m.sheet}`,
+      `Picture: ${png} (the sheet as the person sees it in PCBCraft's schematic tab)`,
+      m.parts.length ? `Parts picked (${m.parts.length}):` : 'No part picked.',
+      ...m.parts.slice(0, 40).map((p) => `- ${p.ref} ${p.value || ''} (${p.footprint || 'no footprint'})`),
+      m.nets.length ? `Nets picked: ${m.nets.join(', ')}` : 'No net picked.',
+      '',
+      '`pcbcraft schematic FILE --json` gives every sheet with its symbols, pins and nets; the board beside has the same parts and nets.',
+    ];
+    fs.writeFileSync(note, lines.join('\n') + '\n');
+    const uris = [vscode.Uri.file(note), vscode.Uri.file(png)];
+    try {
+      await vscode.commands.executeCommand('claude-vscode.addToChat', uris[0], uris);
+    } catch {
+      await vscode.env.clipboard.writeText(`@${note} @${png}`);
+      vscode.window.showInformationMessage('PCBCraft: Claude Code was not found; the note and picture are on the clipboard to paste into a chat.');
+    }
+  }
+
+  dispose() {
+    clearInterval(this.timer);
+    clearInterval(this.aiTimer);
+    for (const [k, v] of schPanels) if (v === this) schPanels.delete(k);
   }
 }
 

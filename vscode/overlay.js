@@ -61,6 +61,71 @@
     notes = (payload || []).filter((n) => n.kind !== 'done');
     showNotes();
   });
+  // The schematic beside (or another tab of the project) picked something: shown here, picked
+  // too, and not told back.
+  let quietProbe = false;
+  window.__pcbcraftHost.on('probe', ({ payload }) => {
+    const P = window.pcbcraft;
+    const b = P?.board?.();
+    if (!P?.finder || !b) return;
+    const parts = (payload.refs || []).map((r) => b.parts.findIndex((q) => q.ref === r)).filter((k) => k >= 0);
+    const nets = [];
+    for (const n of payload.nets || []) {
+      let k = b.nets.indexOf(n.name ?? n);
+      // A net without a name of its own is named otherwise here: found by a pin on it.
+      if (k <= 0 && n.ref) {
+        const p = b.parts.find((q) => q.ref === n.ref);
+        const i = p?.pins ? p.pins.indexOf(String(n.pin)) : -1;
+        if (i >= 0) k = p.pads[i][8];
+      }
+      if (k > 0) nets.push(k);
+    }
+    quietProbe = true;
+    try {
+      P.view.select(-1);
+      parts.forEach((k, i) => P.view.select(k, i > 0));
+      P.finder.show(parts, nets);
+    } finally {
+      quietProbe = false;
+    }
+  });
+  // What is picked here, told to the schematic beside: parts, and the net with one of its pins.
+  const tellPick = () => {
+    const P = window.pcbcraft;
+    const b = P?.board?.();
+    if (quietProbe || !b) return;
+    const refs = [...P.view.selection].map((k) => b.parts[k]?.ref).filter(Boolean);
+    const nets = [];
+    const n = P.view.net?.net;
+    if (n) {
+      let pin = null;
+      for (const p of b.parts) {
+        const i = p.pads.findIndex((d) => d[8] === n);
+        if (i >= 0) {
+          pin = [p.ref, p.pins ? p.pins[i] : String(i + 1)];
+          break;
+        }
+      }
+      nets.push({ name: b.nets[n], ref: pin?.[0], pin: pin?.[1] });
+    }
+    window.__pcbcraftHost.post({ type: 'probe', refs, nets });
+  };
+  window.addEventListener('DOMContentLoaded', () => {
+    const P = window.pcbcraft;
+    if (!P?.view) return;
+    const sel = P.view.onSelect;
+    P.view.onSelect = (i) => {
+      sel(i);
+      tellPick();
+    };
+    for (const v of [P.view, P.flat]) {
+      const on = v.onNet;
+      v.onNet = (hit) => {
+        on(hit);
+        setTimeout(tellPick, 0);
+      };
+    }
+  });
   window.__pcbcraftHost.on('ai', ({ payload: j }) => {
     if (j.highlight) {
       lit = { title: j.title || '', marks: j.marks || [], refs: j.refs || [], nets: j.nets || [] };

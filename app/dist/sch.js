@@ -1,0 +1,696 @@
+// SPDX-License-Identifier: Apache-2.0
+// A schematic to look at beside its board: KiCad's own drawing of each sheet, and over it what is
+// under the pointer, what is picked and the nets lit. Clicked parts and nets are shown on the board
+// too, and what is picked on the board is shown here. Not an editor: the schematic is changed in
+// KiCad, or by the AI in its file, and drawn again when the file changes.
+//
+// The data is `pcbcraft schematic FILE --json --svg DIR` (engine/src/schematic.rs): every sheet as
+// it is used, with its symbols, pins, wires and labels in page mm, each on its net.
+
+import { search } from './find.js';
+
+const $ = (id) => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const esc = (s) => String(s ?? '').replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' })[c]);
+const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+
+// The extension's side: messages both ways. Without it (a browser), ?data=FILE.json&svg=DIR/.
+const host = window.__pcbcraftHost || { post() {}, on() {} };
+
+let sch = null; // the schematic
+let svgs = {}; // sheet's picture name → URL
+let at = 0; // the sheet shown
+const view = { s: 4, ox: 0, oy: 0 }; // px per mm, where the page's corner is on the screen
+let laid = { s: 0 }; // the size the page is laid out at; between, the browser scales it
+let crispTimer = 0;
+let picked = { refs: new Set(), nets: new Set() }; // what is picked here or on the board
+let found = { refs: new Set(), nets: new Set() }; // what a search found
+let hover = null;
+let paper = false;
+let quiet = false; // a pick told from the board is not told back
+
+// ---------------------------------------------------------------- reading
+
+function load(data, urls, keep) {
+  const before = sch?.sheets[at]?.path;
+  sch = data;
+  svgs = urls || {};
+  sch.board = boardLike(sch);
+  // Parts of more than one unit are on several symbols: a part is its reference.
+  $('empty').style.display = 'none';
+  const back = keep && sch.sheets.findIndex((s) => s.path === before);
+  sheetList();
+  go(back >= 0 ? back : startSheet(), !keep || back < 0);
+}
+
+// The sheet of the file opened, when that was a sheet inside.
+function startSheet() {
+  const want = window.__pcbcraftFocus;
+  const k = want ? sch.sheets.findIndex((s) => s.file === want) : -1;
+  return k >= 0 ? k : 0;
+}
+
+// The schematic as find.js reads a board: parts with their pins and the nets of them.
+function boardLike(s) {
+  const by = new Map();
+  for (const sh of s.sheets)
+    for (const y of sh.symbols) {
+      if (y.power || !y.ref || y.ref.startsWith('#')) continue;
+      let p = by.get(y.ref);
+      if (!p) {
+        const f = Object.fromEntries(y.fields);
+        p = { ref: y.ref, value: y.value, footprint: y.footprint, mpn: f.MPN || f.Manufacturer_Part_Number || f.LCSC || '', pads: [], pins: [], funcs: [] };
+        by.set(y.ref, p);
+      }
+      for (const q of y.pins) {
+        if (p.pins.includes(q[2])) continue;
+        p.pads.push([0, 0, 0, 0, 0, 0, 0, 0, q[4]]);
+        p.pins.push(q[2]);
+        p.funcs.push(q[3]);
+      }
+    }
+  return { parts: [...by.values()], nets: s.nets };
+}
+
+// ---------------------------------------------------------------- sheets
+
+function sheetName(sh) {
+  return sh.names.length ? sh.names[sh.names.length - 1] : 'Top';
+}
+
+function sheetList() {
+  const order = sch.sheets.map((s, i) => i).sort((a, b) => natural(sch.sheets[a].page, sch.sheets[b].page) || a - b);
+  sch.order = order;
+  $('sheets').innerHTML = order
+    .map((i) => {
+      const sh = sch.sheets[i];
+      const lit = sheetLit(sh) ? ' ●' : '';
+      return `<option value="${i}">${esc(sh.page)} · ${esc(sh.names.join(' / ') || 'Top')}${lit}</option>`;
+    })
+    .join('');
+  $('sheets').value = String(at);
+}
+
+// Whether a sheet holds something picked or found.
+function sheetLit(sh) {
+  const nets = new Set([...picked.nets, ...found.nets]);
+  const refs = new Set([...picked.refs, ...found.refs]);
+  return sh.symbols.some((y) => refs.has(y.ref)) || sh.wires.some((w) => nets.has(w[4])) || sh.symbols.some((y) => y.pins.some((p) => nets.has(p[4])));
+}
+
+function go(i, fit = true) {
+  at = Math.max(0, Math.min(sch.sheets.length - 1, i));
+  hover = null;
+  $('tip').style.display = 'none';
+  const sh = sch.sheets[at];
+  $('sheets').value = String(at);
+  const url = sh.svg && svgs[sh.svg];
+  $('img').src = url || '';
+  $('img').style.display = url ? '' : 'none';
+  const [W, H] = sh.paper;
+  $('over').setAttribute('viewBox', `0 0 ${W} ${H}`);
+  crumbs();
+  if (fit) fitPage();
+  else layout(true);
+  draw();
+}
+
+function crumbs() {
+  const sh = sch.sheets[at];
+  const parts = [`<a data-p="${esc(pathUp(sh.path, sh.names.length))}">Top</a>`];
+  sh.names.forEach((n, k) => {
+    parts.push('<span>›</span>');
+    parts.push(`<a data-p="${esc(pathUp(sh.path, sh.names.length - k - 1))}">${esc(n)}</a>`);
+  });
+  $('crumbs').innerHTML = parts.join('');
+}
+
+// An instance path so many sheets up.
+function pathUp(path, n) {
+  const bits = path.split('/');
+  return bits.slice(0, bits.length - n).join('/');
+}
+
+$('crumbs').addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-p]');
+  if (!a) return;
+  const k = sch.sheets.findIndex((s) => s.path === a.dataset.p);
+  if (k >= 0) go(k);
+});
+$('sheets').addEventListener('change', () => go(+$('sheets').value));
+$('b_up').addEventListener('click', up);
+$('b_fit').addEventListener('click', fitPage);
+$('b_paper').addEventListener('click', () => {
+  paper = !paper;
+  document.body.classList.toggle('paper', paper);
+  $('b_paper').classList.toggle('on', paper);
+  host.post({ type: 'paper', on: paper });
+});
+$('b_board').addEventListener('click', () => host.post({ type: 'board' }));
+$('b_kicad').addEventListener('click', () => host.post({ type: 'kicad' }));
+$('b_claude').addEventListener('click', showClaude);
+
+function up() {
+  const sh = sch.sheets[at];
+  if (!sh.names.length) return;
+  const k = sch.sheets.findIndex((s) => s.path === pathUp(sh.path, 1));
+  if (k >= 0) {
+    go(k);
+    // The sheet left, outlined in the one above.
+    const box = sch.sheets[k].boxes.find((b) => b.path === sh.path);
+    if (box) flash(box.at);
+  }
+}
+
+// ---------------------------------------------------------------- the view
+
+function fitPage() {
+  const [W, H] = sch.sheets[at].paper;
+  const r = $('stage').getBoundingClientRect();
+  const top = 46;
+  const bottom = 48;
+  view.s = Math.min((r.width - 24) / W, (r.height - top - bottom) / H);
+  view.ox = (r.width - W * view.s) / 2;
+  view.oy = top + (r.height - top - bottom - H * view.s) / 2;
+  layout(true);
+}
+
+// Look at a box of the sheet [x0, y0, x1, y1] in mm, with a margin.
+function zoomTo(b) {
+  const r = $('stage').getBoundingClientRect();
+  const m = Math.max(6, 0.3 * Math.max(b[2] - b[0], b[3] - b[1]));
+  const w = b[2] - b[0] + 2 * m;
+  const h = b[3] - b[1] + 2 * m;
+  const [W, H] = sch.sheets[at].paper;
+  const fit = Math.min((r.width - 24) / W, (r.height - 94) / H);
+  view.s = Math.min(Math.max(fit, Math.min(r.width / w, (r.height - 94) / h)), fit * 12);
+  view.ox = r.width / 2 - ((b[0] + b[2]) / 2) * view.s;
+  view.oy = 46 + (r.height - 94) / 2 - ((b[1] + b[3]) / 2) * view.s;
+  layout(true);
+}
+
+// The page at the view: scaled by the browser at once, laid out sharp again once still.
+function layout(now) {
+  const [W, H] = sch.sheets[at].paper;
+  const page = $('page');
+  if (now || !laid.s) {
+    laid = { s: view.s };
+    page.style.width = `${W * view.s}px`;
+    page.style.height = `${H * view.s}px`;
+    page.style.transform = `translate(${view.ox}px, ${view.oy}px)`;
+    return;
+  }
+  page.style.transform = `translate(${view.ox}px, ${view.oy}px) scale(${view.s / laid.s})`;
+  clearTimeout(crispTimer);
+  crispTimer = setTimeout(() => layout(true), 160);
+}
+
+function toPage(e) {
+  const r = $('stage').getBoundingClientRect();
+  return [(e.clientX - r.left - view.ox) / view.s, (e.clientY - r.top - view.oy) / view.s];
+}
+
+function zoomAt(e, k) {
+  const r = $('stage').getBoundingClientRect();
+  const [px, py] = [e.clientX - r.left, e.clientY - r.top];
+  const s = Math.min(400, Math.max(0.3, view.s * k));
+  view.ox = px - ((px - view.ox) * s) / view.s;
+  view.oy = py - ((py - view.oy) * s) / view.s;
+  view.s = s;
+  layout(false);
+}
+
+function panBy(dx, dy) {
+  view.ox -= dx;
+  view.oy -= dy;
+  layout(false);
+}
+
+// ---------------------------------------------------------------- what is where
+
+function dist(p, a, b) {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const u = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p[0] - a[0] - u * dx, p[1] - a[1] - u * dy);
+}
+
+// What is under a page point: a pin, a wire, a label, a symbol or a sheet box.
+function hit(p) {
+  const sh = sch.sheets[at];
+  const reach = Math.max(0.5, 6 / view.s);
+  for (const y of sh.symbols)
+    for (const q of y.pins) if (!q[5] && Math.hypot(p[0] - q[0], p[1] - q[1]) < reach * 0.8) return { kind: 'pin', y, pin: q, net: q[4] };
+  let best = null;
+  for (const w of sh.wires) {
+    const d = dist(p, [w[0], w[1]], [w[2], w[3]]);
+    if (d < reach && (!best || d < best.d)) best = { kind: 'wire', w, net: w[4], d };
+  }
+  if (best) return best;
+  for (const l of sh.labels) {
+    const len = l[0].length * 1.0 + 2;
+    if (Math.abs(p[1] - l[3]) < 1.2 && p[0] > l[2] - len && p[0] < l[2] + len) return { kind: 'label', l, net: l[4] };
+  }
+  let sym = null;
+  for (const y of sh.symbols) {
+    const [x0, y0, x1, y1] = y.bbox;
+    if (p[0] >= x0 - 0.3 && p[0] <= x1 + 0.3 && p[1] >= y0 - 0.3 && p[1] <= y1 + 0.3) {
+      const a = (x1 - x0) * (y1 - y0);
+      if (!sym || a < sym.a) sym = { kind: 'symbol', y, a };
+    }
+  }
+  if (sym) return sym;
+  for (const b of sh.boxes) {
+    const [x0, y0, x1, y1] = b.at;
+    if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) return { kind: 'box', b };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- drawing over the page
+
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  parent?.appendChild(e);
+  return e;
+}
+
+function draw() {
+  const o = $('over');
+  o.replaceChildren();
+  if (!sch) return;
+  const sh = sch.sheets[at];
+  const [W, H] = sh.paper;
+  const nets = new Set([...picked.nets, ...found.nets]);
+  const refs = new Set([...picked.refs, ...found.refs]);
+  if (nets.size) {
+    // The rest of the sheet steps back, so that the net stands out.
+    el('rect', { x: 0, y: 0, width: W, height: H, fill: paper ? 'rgba(255,255,255,.5)' : 'rgba(11,14,20,.45)' }, o);
+    const g = el('g', { stroke: paper ? '#d97706' : '#ffd76a', 'stroke-linecap': 'round', fill: 'none' }, o);
+    for (const w of sh.wires) if (nets.has(w[4])) el('line', { x1: w[0], y1: w[1], x2: w[2], y2: w[3], 'stroke-width': 0.55 }, g);
+    for (const j of sh.junctions) if (nets.has(j[2])) el('circle', { cx: j[0], cy: j[1], r: 0.55, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
+    for (const y of sh.symbols) for (const q of y.pins) if (nets.has(q[4]) && !q[5]) el('circle', { cx: q[0], cy: q[1], r: 0.6, fill: 'none', stroke: paper ? '#d97706' : '#ffd76a', 'stroke-width': 0.3 }, o);
+    for (const l of sh.labels) if (nets.has(l[4])) el('circle', { cx: l[2], cy: l[3], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
+    for (const b of sh.boxes) for (const q of b.pins) if (nets.has(q[3])) el('circle', { cx: q[1], cy: q[2], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
+  }
+  for (const y of sh.symbols) {
+    const isPicked = picked.refs.has(y.ref);
+    const isFound = !isPicked && found.refs.has(y.ref);
+    if (!isPicked && !isFound) continue;
+    box(o, y.bbox, isPicked ? '#35b8ff' : '#ff4fd8', 0.6);
+  }
+  // Sheet boxes that hold a lit net or part a level down.
+  for (const b of sh.boxes) {
+    const inside = sch.sheets.filter((s) => s.path.startsWith(b.path));
+    if (inside.some((s) => s.symbols.some((y) => refs.has(y.ref)) || s.wires.some((w) => nets.has(w[4])))) box(o, b.at, '#ffd76a', 0.8, '1.2 0.8');
+  }
+  if (hover) {
+    const hb = hover.kind === 'symbol' || hover.kind === 'pin' ? hover.y.bbox : hover.kind === 'box' ? hover.b.at : null;
+    if (hb) box(o, hb, paper ? '#334155' : '#e2e8f0', 0.35, '0.8 0.6');
+    if (hover.kind === 'wire' && !nets.has(hover.net)) {
+      const g = el('g', { stroke: paper ? '#0369a1' : '#7dd3fc', 'stroke-width': 0.4, 'stroke-linecap': 'round', opacity: 0.9 }, o);
+      for (const w of sh.wires) if (w[4] === hover.net) el('line', { x1: w[0], y1: w[1], x2: w[2], y2: w[3] }, g);
+    }
+  }
+  if (flashBox) box(o, flashBox, '#ffd76a', 1, '');
+}
+
+let flashBox = null;
+function flash(b) {
+  flashBox = b;
+  draw();
+  setTimeout(() => {
+    flashBox = null;
+    draw();
+  }, 1200);
+}
+
+function box(o, b, colour, w, dash = '') {
+  const m = 0.6;
+  el('rect', { x: b[0] - m, y: b[1] - m, width: b[2] - b[0] + 2 * m, height: b[3] - b[1] + 2 * m, rx: 0.6, fill: 'none', stroke: colour, 'stroke-width': w, 'stroke-dasharray': dash }, o);
+}
+
+// ---------------------------------------------------------------- picking
+
+function tell() {
+  sheetList();
+  draw();
+  if (quiet) return;
+  // A net goes with one of its pins: the board may name an unnamed net otherwise.
+  const nets = [...picked.nets].map((n) => {
+    let pin = null;
+    for (const sh of sch.sheets)
+      for (const y of sh.symbols)
+        for (const q of y.pins)
+          if (!pin && q[4] === n && !y.power) pin = [y.ref, q[2]];
+    return { name: sch.nets[n], ref: pin?.[0], pin: pin?.[1] };
+  });
+  host.post({ type: 'probe', refs: [...picked.refs], nets });
+}
+
+function pick(h, add) {
+  if (!add) picked = { refs: new Set(), nets: new Set() };
+  if (!h) return tell();
+  if (h.kind === 'symbol') {
+    if (h.y.power) picked.nets.add(h.y.pins[0]?.[4]);
+    else picked.refs.add(h.y.ref);
+    say(h);
+  } else if (h.kind === 'pin') {
+    picked.refs.add(h.y.ref);
+    if (h.net) picked.nets.add(h.net);
+    say(h);
+  } else if (h.net) {
+    picked.nets.add(h.net);
+    say(h);
+  }
+  tell();
+}
+
+// What is picked, in words at the bottom.
+function say(h) {
+  if (h.kind === 'symbol' || h.kind === 'pin') {
+    const y = h.y;
+    const where = sheetsOf(y.ref);
+    const pin = h.kind === 'pin' ? ` · pin <b>${esc(h.pin[2])}</b>${h.pin[3] && h.pin[3] !== h.pin[2] ? ` ${esc(h.pin[3])}` : ''} on <b>${esc(sch.nets[h.pin[4]] || 'no net')}</b>` : '';
+    status(`<b>${esc(y.ref)}</b> ${esc(y.value)} · ${esc(y.footprint || 'no footprint')}${pin}${where.length > 1 ? ` · on ${where.length} sheets` : ''}`);
+  } else if (h.net) {
+    const n = sch.nets[h.net];
+    const on = sch.sheets.filter((s) => s.wires.some((w) => w[4] === h.net) || s.symbols.some((y) => y.pins.some((q) => q[4] === h.net)));
+    const pins = sch.board.parts.reduce((k, p) => k + p.pads.filter((d) => d[8] === h.net).length, 0);
+    status(`Net <b>${esc(n)}</b> · ${pins} pins · on ${on.length} sheet${on.length > 1 ? 's' : ''}: ${on.map((s) => esc(sheetName(s))).join(', ')}`);
+  }
+}
+
+function sheetsOf(ref) {
+  return sch.sheets.filter((s) => s.symbols.some((y) => y.ref === ref));
+}
+
+function status(html) {
+  $('status').innerHTML = html;
+}
+
+// Shown from outside: the board's pick, or the AI's marks. Parts by reference, nets by name or by
+// a pin on them.
+function show(refs, nets, from) {
+  const want = new Set();
+  for (const n of nets || []) {
+    let k = sch.nets.indexOf(n.name ?? n);
+    if (k <= 0 && n.ref) {
+      for (const sh of sch.sheets) for (const y of sh.symbols) if (y.ref === n.ref) for (const q of y.pins) if (q[2] === n.pin) k = q[4];
+    }
+    if (k > 0) want.add(k);
+  }
+  const target = { refs: new Set(refs || []), nets: want };
+  if (from === 'ai') found = target;
+  else picked = target;
+  quiet = true;
+  tell();
+  quiet = false;
+  goTo([...target.refs], [...target.nets]);
+}
+
+// To the sheet where the most of these are, and close to them there.
+function goTo(refs, nets) {
+  if (!refs.length && !nets.length) return;
+  const score = (s) => s.symbols.filter((y) => refs.includes(y.ref)).length * 10 + s.wires.filter((w) => nets.includes(w[4])).length;
+  const here = score(sch.sheets[at]);
+  let best = at;
+  sch.sheets.forEach((s, i) => {
+    if (score(s) > score(sch.sheets[best])) best = i;
+  });
+  if (score(sch.sheets[best]) > here || here === 0) go(best, false);
+  const sh = sch.sheets[at];
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  const grow = (x, y) => ((b[0] = Math.min(b[0], x)), (b[1] = Math.min(b[1], y)), (b[2] = Math.max(b[2], x)), (b[3] = Math.max(b[3], y)));
+  for (const y of sh.symbols) if (refs.includes(y.ref)) (grow(y.bbox[0], y.bbox[1]), grow(y.bbox[2], y.bbox[3]));
+  if (!refs.length) for (const w of sh.wires) if (nets.includes(w[4])) (grow(w[0], w[1]), grow(w[2], w[3]));
+  if (b[0] <= b[2]) zoomTo(b);
+  draw();
+}
+
+// ---------------------------------------------------------------- the pointer
+
+const stage = $('stage');
+let pan = null;
+let space = false;
+let wheelKind = null;
+
+stage.addEventListener(
+  'wheel',
+  (e) => {
+    if (!sch) return;
+    e.preventDefault();
+    // A mouse wheel turns in notches; a trackpad scrolls finely. One gesture keeps its kind.
+    const now = performance.now();
+    if (!wheelKind || now - wheelKind.t > 200) wheelKind = { mouse: e.deltaMode !== 0 || (e.wheelDeltaY && e.wheelDeltaY % 120 === 0) || (e.deltaX === 0 && Math.abs(e.deltaY) >= 50) };
+    wheelKind.t = now;
+    if (e.ctrlKey || wheelKind.mouse) zoomAt(e, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+    else panBy(e.deltaX, e.deltaY);
+  },
+  { passive: false },
+);
+stage.addEventListener('contextmenu', (e) => e.preventDefault());
+stage.addEventListener('pointerdown', (e) => {
+  if (!sch) return;
+  const now = e.button === 1 || e.button === 2 || space;
+  pan = { x: e.clientX, y: e.clientY, on: now, moved: false, add: e.shiftKey || e.metaKey || e.ctrlKey, button: e.button };
+  if (now) {
+    stage.setPointerCapture(e.pointerId);
+    stage.className = 'grabbing';
+  }
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!sch) return;
+  const p = toPage(e);
+  $('coords').textContent = `${p[0].toFixed(2)}, ${p[1].toFixed(2)} mm · ${sheetName(sch.sheets[at])}`;
+  if (pan) {
+    if (!pan.on && Math.hypot(e.clientX - pan.x, e.clientY - pan.y) > 4) {
+      pan.on = true;
+      stage.setPointerCapture(e.pointerId);
+      stage.className = 'grabbing';
+    }
+    if (pan.on) {
+      panBy(pan.x - e.clientX, pan.y - e.clientY);
+      pan.x = e.clientX;
+      pan.y = e.clientY;
+      pan.moved = true;
+      return;
+    }
+  }
+  const h = hit(p);
+  const same = h && hover && h.kind === hover.kind && (h.y || h.w || h.l || h.b) === (hover.y || hover.w || hover.l || hover.b) && h.pin === hover.pin;
+  if (!same) {
+    hover = h;
+    draw();
+  }
+  tip(e, h);
+});
+stage.addEventListener('pointerleave', () => {
+  hover = null;
+  $('tip').style.display = 'none';
+  draw();
+});
+stage.addEventListener('pointerup', (e) => {
+  const was = pan;
+  pan = null;
+  stage.className = space ? 'grab' : '';
+  if (!was || was.moved || was.button !== 0) return;
+  pick(hit(toPage(e)), was.add);
+});
+stage.addEventListener('dblclick', (e) => {
+  const h = hit(toPage(e));
+  if (h?.kind === 'box') {
+    const k = sch.sheets.findIndex((s) => s.path === h.b.path);
+    if (k >= 0) go(k);
+  }
+});
+
+function tip(e, h) {
+  const t = $('tip');
+  if (!h || pan?.on) return (t.style.display = 'none');
+  let html = '';
+  if (h.kind === 'symbol') {
+    const y = h.y;
+    const f = y.fields.filter(([k]) => !/^(Datasheet|ki_|Sim\.)/.test(k)).slice(0, 4);
+    html = y.power ? `power <b>${esc(y.value)}</b>` : `<b>${esc(y.ref)}</b> ${esc(y.value)}<br><i>${esc(y.footprint || 'no footprint')}</i>${f.map(([k, v]) => `<br><i>${esc(k)}</i> ${esc(v)}`).join('')}${y.dnp ? '<br><b>not fitted</b>' : ''}`;
+  } else if (h.kind === 'pin') html = `<b>${esc(h.y.ref)}.${esc(h.pin[2])}</b> ${esc(h.pin[3] !== h.pin[2] ? h.pin[3] : '')}<br>net <b>${esc(sch.nets[h.net] || '—')}</b>`;
+  else if (h.kind === 'wire' || h.kind === 'label') html = `net <b>${esc(sch.nets[h.net] || '—')}</b>`;
+  else if (h.kind === 'box') html = `sheet <b>${esc(h.b.name)}</b> <i>${esc(h.b.file)}</i><br><i>double-click to go in</i>`;
+  t.innerHTML = html;
+  t.style.display = html ? 'block' : 'none';
+  t.style.left = `${e.clientX + 14}px`;
+  t.style.top = `${e.clientY + 14}px`;
+}
+
+// ---------------------------------------------------------------- keys
+
+window.addEventListener('keydown', (e) => {
+  if (!sch) return;
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
+    e.preventDefault();
+    openFind();
+    return;
+  }
+  if (e.target.matches?.('input, select, textarea') || e.metaKey || e.ctrlKey) return;
+  if (e.key === ' ') {
+    space = true;
+    stage.className = 'grab';
+    e.preventDefault();
+  } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') fitPage();
+  else if (e.key === 'PageDown' || e.key === 'PageUp') {
+    e.preventDefault();
+    const o = sch.order;
+    const k = o.indexOf(at);
+    go(o[(k + (e.key === 'PageDown' ? 1 : o.length - 1)) % o.length]);
+  } else if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowUp')) {
+    e.preventDefault();
+    up();
+  } else if (e.key === 'Escape') {
+    picked = { refs: new Set(), nets: new Set() };
+    tell();
+  } else if (e.key === '+' || e.key === '=') zoomCentre(1.4);
+  else if (e.key === '-') zoomCentre(1 / 1.4);
+  else {
+    const step = e.shiftKey ? 12 : 48;
+    const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (by) {
+      e.preventDefault();
+      panBy(by[0], by[1]);
+    }
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === ' ') {
+    space = false;
+    stage.className = '';
+  }
+});
+
+function zoomCentre(k) {
+  const r = stage.getBoundingClientRect();
+  zoomAt({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }, k);
+}
+
+// ---------------------------------------------------------------- finding (Cmd-F)
+
+let finds = [];
+let findAt = -1;
+let findTimer = 0;
+
+function openFind() {
+  $('find').style.display = 'flex';
+  $('find_q').focus();
+  $('find_q').select();
+}
+
+$('find_q').addEventListener('input', findNow);
+$('find_q').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    $('find').style.display = 'none';
+    found = { refs: new Set(), nets: new Set() };
+    sheetList();
+    draw();
+    $('find_q').blur();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    stepFind(e.shiftKey ? -1 : 1);
+  }
+});
+
+function findNow() {
+  const words = $('find_q').value.trim();
+  finds = search(sch.board, words);
+  findAt = -1;
+  const parts = sch.board.parts;
+  found = { refs: new Set(finds.flatMap((f) => f.parts.map((k) => parts[k].ref))), nets: new Set(finds.flatMap((f) => f.nets).slice(0, 24)) };
+  const ways = finds.filter((f) => f.way).length;
+  $('find_n').textContent = words ? (ways ? `${ways} ways` : `${finds.length} found`) : '';
+  $('find').classList.toggle('none', !!words && !finds.length);
+  if (ways) status(finds.slice(0, 6).map((f) => esc(f.name)).join('<br>'));
+  sheetList();
+  draw();
+  clearTimeout(findTimer);
+  if (finds.length) findTimer = setTimeout(() => goTo([...found.refs].slice(0, 40), [...found.nets]), 250);
+}
+
+function stepFind(by) {
+  if (!finds.length) return;
+  const n = finds.length;
+  findAt = findAt < 0 ? (by > 0 ? 0 : n - 1) : (findAt + by + n) % n;
+  const f = finds[findAt];
+  $('find_n').textContent = `${findAt + 1} / ${n}`;
+  const refs = f.parts.map((k) => sch.board.parts[k].ref);
+  if (f.pick != null) {
+    picked = { refs: new Set([sch.board.parts[f.pick].ref]), nets: new Set(f.nets) };
+    tell();
+  }
+  goTo(refs, f.nets);
+  status(`<b>${esc(f.name)}</b> ${esc(f.about || '')} · ${findAt + 1} of ${n}. <b>Enter</b> the next, <b>Esc</b> closes.`);
+}
+
+// ---------------------------------------------------------------- to Claude
+
+async function showClaude() {
+  const sh = sch.sheets[at];
+  const img = $('img');
+  const r = $('stage').getBoundingClientRect();
+  const c = document.createElement('canvas');
+  c.width = Math.round(r.width);
+  c.height = Math.round(r.height);
+  const g = c.getContext('2d');
+  g.fillStyle = paper ? '#f5f4ef' : '#0b0e14';
+  g.fillRect(0, 0, c.width, c.height);
+  try {
+    const [W, H] = sh.paper;
+    // KiCad's picture and what is drawn over it, as they stand on the screen.
+    const over = new XMLSerializer().serializeToString($('over'));
+    const pics = [img.src, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(over.replace('<svg ', `<svg width="${W * view.s}" height="${H * view.s}" `))}`];
+    for (const src of pics) {
+      if (!src) continue;
+      const im = new Image();
+      im.src = src;
+      await im.decode();
+      if (!paper && src === img.src) g.filter = 'invert(.9) hue-rotate(180deg)';
+      g.drawImage(im, view.ox, view.oy, W * view.s, H * view.s);
+      g.filter = 'none';
+    }
+  } catch {}
+  const refs = [...picked.refs];
+  const parts = refs.map((ref) => sch.board.parts.find((p) => p.ref === ref)).filter(Boolean).map((p) => ({ ref: p.ref, value: p.value, footprint: p.footprint }));
+  host.post({ type: 'show', png: c.toDataURL('image/png'), sheet: `${sh.page} ${sh.names.join(' / ') || 'Top'} (${sh.file})`, parts, nets: [...picked.nets].map((n) => sch.nets[n]) });
+}
+
+// ---------------------------------------------------------------- from the extension
+
+host.on('schematic', ({ payload }) => load(payload.data, payload.svgs, payload.keep));
+host.on('probe', ({ payload }) => sch && show(payload.refs, payload.nets, 'board'));
+host.on('ai', ({ payload }) => {
+  if (!sch || !payload.highlight) return;
+  show(payload.refs || [], payload.nets || [], 'ai');
+});
+host.on('error', ({ payload }) => {
+  $('empty').style.display = 'grid';
+  $('empty').innerHTML = `<div class="err" style="max-width:600px;text-align:center">${esc(payload)}</div>`;
+});
+host.on('paper', ({ payload }) => {
+  paper = !!payload;
+  document.body.classList.toggle('paper', paper);
+  $('b_paper').classList.toggle('on', paper);
+});
+window.addEventListener('resize', () => sch && layout(true));
+host.post({ type: 'ready' });
+
+// In a browser, for trying: ?data=FILE.json&svg=DIR/
+const q = new URLSearchParams(location.search);
+if (q.get('data') && !window.__pcbcraftHost) {
+  fetch(q.get('data'))
+    .then((r) => r.json())
+    .then((d) => {
+      const dir = q.get('svg') || '';
+      load(d, Object.fromEntries(d.sheets.filter((s) => s.svg).map((s) => [s.svg, dir + encodeURIComponent(s.svg)])));
+    });
+}
+// For the console.
+window.pcbcraftSch = { get sch() { return sch; }, show, go };

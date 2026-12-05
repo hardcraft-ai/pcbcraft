@@ -51,6 +51,7 @@ pub mod project;
 pub mod rng;
 pub mod route;
 pub mod scene;
+pub mod schematic;
 pub mod session;
 pub mod share;
 pub mod silk;
