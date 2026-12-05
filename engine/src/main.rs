@@ -228,6 +228,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            without it every part stays on the side it is on
       --style NAME         balanced (default), compact, roomy, grouped, grid
       --group X            how strongly the parts of one schematic sheet hold together, default 0.5
+      --tie X              how strongly a bypass capacitor is pulled to the supply pin it serves, a
+                           crystal to its chip and a load capacitor to its crystal, default 3 (0 = no pull)
       --align X            how strongly small two-pad parts form rows, default 2.5 (0 = not at all)
       --shy X              what a millimetre missing between two parts that wish to stand apart
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
@@ -1166,12 +1168,24 @@ fn note_rules(board: &Path) {
     }
 }
 
+/// Pin types and names from the schematic beside the board, when the board does not carry them:
+/// which pins are supply inputs and outputs, for what serves a chip (`support`).
+fn learn_from_schematic(b: &mut Board, board: &Path) {
+    let sch = board.with_extension("kicad_sch");
+    if sch.exists() {
+        if let Ok(s) = pcbcraft::schematic::load(&sch, false) {
+            pcbcraft::support::learn_pins(b, &s);
+        }
+    }
+}
+
 fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json", "kicad"])?;
-    let (b, doc) = kicad::load(&a.board()?)?;
+    let (mut b, doc) = kicad::load(&a.board()?)?;
     if a.has("kicad") {
         return kicad_check(&a.board()?, a.has("json"));
     }
+    learn_from_schematic(&mut b, &a.board()?);
     if !a.has("json") {
         note_rules(&a.board()?);
     }
@@ -2579,6 +2593,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     if let Some(v) = a.num("group")? {
         p.group_weight = v;
     }
+    if let Some(v) = a.num("tie")? {
+        p.tie_weight = v;
+    }
     if let Some(v) = a.num("align")? {
         p.align_weight = v;
     }
@@ -2636,6 +2653,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(n) = turned {
         println!("sides      {n} parts brought from the back to the front");
     }
+    learn_from_schematic(&mut b, &source);
     let mut p = place_params(&b, &a)?;
     pcbcraft::habits::apply_place(&mut p, &habit_options(&a, "place"))?;
     let board_path = a.board()?;
@@ -2733,6 +2751,7 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("utilization", p.utilization.into()),
         ("aspect", p.aspect.into()),
         ("group", p.group_weight.into()),
+        ("tie", p.tie_weight.into()),
         ("align", p.align_weight.into()),
         ("shy", p.shy.into()),
         ("rotate", p.rotate.into()),

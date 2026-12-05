@@ -766,6 +766,9 @@ fn place_params(board: &Board, j: &Json) -> PlaceParams {
     if let Some(v) = num(j, "group") {
         p.group_weight = v;
     }
+    if let Some(v) = num(j, "tie") {
+        p.tie_weight = v;
+    }
     if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
         p.rotate = v;
     }

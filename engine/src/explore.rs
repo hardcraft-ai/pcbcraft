@@ -131,6 +131,7 @@ pub fn place_to_json(p: &PlaceParams) -> Json {
         ("aspect", p.aspect.into()),
         ("edge_margin", p.edge_margin.into()),
         ("group", p.group_weight.into()),
+        ("tie", p.tie_weight.into()),
         ("orient", p.orient_weight.into()),
         ("align", p.align_weight.into()),
         ("shy", p.shy.into()),
@@ -157,6 +158,7 @@ pub fn place_from_json(j: &Json) -> PlaceParams {
     take!(aspect, "aspect");
     take!(edge_margin, "edge_margin");
     take!(group_weight, "group");
+    take!(tie_weight, "tie");
     take!(orient_weight, "orient");
     take!(align_weight, "align");
     take!(shy, "shy");

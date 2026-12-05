@@ -179,11 +179,22 @@ A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` f
 line; a stub left from older work or from KiCad goes with `pcbcraft route BOARD --link NET`, which tidies that net.
 A board with zones not poured reads them by their outlines; KiCad's own check wants them poured (`pcbcraft fill`).
 
-`check` also prints `support` lines: a part that serves a chip, standing too far from the pin it serves, the farthest
-first. A bypass capacitor belongs to the chip on its own sheet with a supply pin on its net (within 5 mm pad to pad
-for 0201–0603, 10 mm for bigger ones); a crystal to the chip pin it drives (8 mm); a load capacitor to its crystal
-(6 mm). Tens of mm is a part left where placement put it: move it to its pin (`pcbcraft room`, then `move`). A few
-mm over can be the tracks' room; weigh it with the user. In `--json` they are under `support`.
+`check` also prints `support` lines, the farthest first (`--json`: `support`): a part that serves a chip standing
+too far from the pin it serves, and a chip's supply input with no capacitor near. Pin types (supply input, output)
+come from the board, else from the schematic beside it (`BOARD.kicad_sch`); without either, from the net names.
+- A capacitor to ground serves a crystal on its net (a load capacitor, 6 mm), else a regulator's output on its
+  sheet (an output pin, or the far end of a switcher's inductor) or the supply inputs of the chips of its sheet on
+  its net, whichever is nearest: 5 mm for 0201–0603, 10 mm bigger, 3 mm for 100 pF or less at a radio chip. A sense
+  input (INA's Vin±) serves nothing.
+- A crystal wants to be within 8 mm of the chip pin it drives.
+- "U6 pin 16 VDD33 (+3.3V) has no bypass capacitor within 5 mm": every supply input wants one of its own.
+Distances are pad centre to pad centre. Tens of mm is a part left where it was put; a few mm over can be the
+tracks' room, weigh it with the user.
+
+`place` pulls each such part to its pin (`--tie X`, default 3; 0 = no pull) and, after making room, fetches the
+ones left behind back to the free spot nearest their pin. On a board that is placed already, or routed, do not
+place it all again for that: for each line, `pcbcraft room BOARD C59 --near IC7.21 --pad 1 --within 5` (the pad on
+the served net) gives the spots and the `move` that puts it there; `move` gives it its tracks back.
 
 ## A small change to a routed board
 

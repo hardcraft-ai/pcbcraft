@@ -34,6 +34,9 @@ pub struct Pad {
     /// What the schematic symbol calls the pin: `USB_DP`, `VIN`, `RF_ANT`. Empty when it has
     /// no name.
     pub func: String,
+    /// The pin's electrical type in the schematic as KiCad writes it: `power_in`, `power_out`,
+    /// `input`, `passive` … Empty when the board does not say.
+    pub pin_type: String,
 }
 
 /// An area where tracks or vias may not go.

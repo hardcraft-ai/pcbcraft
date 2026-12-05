@@ -842,6 +842,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             drill,
             power: p.child("pintype").and_then(|t| t.text(1)).is_some_and(|t| t.starts_with("power")),
             func: p.child("pinfunction").and_then(|t| t.text(1)).unwrap_or("").to_string(),
+            pin_type: p.child("pintype").and_then(|t| t.text(1)).unwrap_or("").to_string(),
         });
     }
 
@@ -887,7 +888,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             layers,
             drill: 0.0,
             power: false,
-func: String::new(),
+            func: String::new(),
+            pin_type: String::new(),
         });
     }
 

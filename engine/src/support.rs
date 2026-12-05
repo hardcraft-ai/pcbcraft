@@ -2,8 +2,9 @@
 //! The parts that serve a chip, at the chip: a bypass capacitor by the supply pin it serves, a
 //! crystal by the processor pins it drives and its load capacitors by the crystal. Far off, the
 //! track between them is an inductor and an antenna, and the part does little of what it is for.
-//! Read from the board alone: a capacitor belongs to the chip of its own sheet that has a supply
-//! pin on the capacitor's net; a crystal to the chip its pins go to. Distances are pad centre to
+//! Read from the board alone: a capacitor belongs to a crystal on its net, else to a regulator's
+//! output on its sheet, else to the supply inputs of the chips of its sheet on its net (a sense
+//! input that only measures the supply is none); a crystal to the chip its pins go to. Distances are pad centre to
 //! pad centre, so the limits are what a hand-placed board meets with room for its tracks: past
 //! them the part is in the wrong place, not merely a little loose.
 
@@ -18,6 +19,8 @@ pub const BULK: f64 = 10.0;
 pub const CRYSTAL: f64 = 8.0;
 /// A load capacitor from its crystal, mm.
 pub const LOAD: f64 = 6.0;
+/// A small capacitor (100 pF or less) at the supply of a chip with radio pins, mm.
+pub const RADIO: f64 = 3.0;
 
 /// The reference without a panel's board prefix: T-C165 is C165.
 fn own_ref(r: &str) -> &str {
@@ -61,103 +64,351 @@ fn is_cap(p: &Part) -> bool {
     prefix(&p.refdes) == "C" && p.pads.len() == 2
 }
 
-/// Where each pad is on the board.
-fn pads_at(p: &Part) -> Vec<(usize, Pt, &Pad)> {
-    p.pads.iter().map(|q| (q.net, p.to_abs(q.pos), q)).collect()
+/// Where a pad is on the board.
+fn pad_at(board: &Board, part: usize, pad: usize) -> Pt {
+    let p = &board.parts[part];
+    p.to_abs(p.pads[pad].pos)
 }
 
-/// A note for each part that is too far from the pin it serves, the farthest out first.
-pub fn review(board: &Board) -> Vec<String> {
-    let mut out: Vec<(f64, String)> = Vec::new();
-    let name = |n: usize| board.net_name(n).to_string();
-    let chips: Vec<&Part> = board.parts.iter().filter(|p| is_chip(p)).collect();
-    let crystals: Vec<&Part> = board.parts.iter().filter(|p| is_crystal(p)).collect();
-    // Nets a crystal drives: its pins that are not ground.
-    let mut crystal_nets: Vec<(usize, &Part, Pt)> = Vec::new();
-    for y in &crystals {
-        for (n, at, _) in pads_at(y) {
-            if n != 0 && !is_ground(&name(n)) {
-                crystal_nets.push((n, y, at));
+/// A capacitance in farads from a value such as 22p, 0.1u, 4.7µF, 100nF.
+fn farads(v: &str) -> Option<f64> {
+    let v = v.trim();
+    let n: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let x: f64 = n.parse().ok()?;
+    let scale = match v[n.len()..].chars().next() {
+        Some('p') => 1e-12,
+        Some('n') => 1e-9,
+        Some('u' | 'µ' | 'μ') => 1e-6,
+        Some('m') => 1e-3,
+        _ => 1.0,
+    };
+    Some(x * scale)
+}
+
+/// A pin that measures a supply rather than feeds from it: a current sense input, IN+, VIN-.
+fn sense_pin(func: &str) -> bool {
+    let f = func.to_uppercase();
+    f.starts_with("SENSE") || f.contains("SNS") || f.ends_with('+') || f.ends_with('-') || f == "CS"
+}
+
+/// What a regulator puts out by: its output pin, or the output end of the inductor of a switcher.
+fn output_pin(q: &Pad) -> bool {
+    let f = q.func.to_uppercase();
+    q.pin_type == "power_out" || matches!(f.as_str(), "VOUT" | "VOS" | "OUT" | "VO") || f.starts_with("VOUT")
+}
+
+/// What a board tells about its chips, read once.
+struct Look<'a> {
+    board: &'a Board,
+    chips: Vec<usize>,
+    crystals: Vec<usize>,
+    /// Pads of the crystals that are not ground: net, crystal, pad.
+    crystal_pads: Vec<(usize, usize, usize)>,
+    /// Regulator outputs: net, part, pad (a chip's output pin, or the far end of a switcher's
+    /// inductor).
+    outputs: Vec<(usize, usize, usize)>,
+    /// The board says which pins are supply inputs.
+    typed: bool,
+}
+
+/// A capacitor and the pins it may serve, nearest wins; how near it wants to be.
+struct Serves {
+    pad: usize,
+    net: usize,
+    pins: Vec<(usize, usize)>,
+    limit: f64,
+    what: &'static str,
+}
+
+impl<'a> Look<'a> {
+    fn new(board: &'a Board) -> Look<'a> {
+        let parts = &board.parts;
+        let name = |n: usize| board.net_name(n).to_string();
+        let chips: Vec<usize> = (0..parts.len()).filter(|&i| is_chip(&parts[i])).collect();
+        let crystals: Vec<usize> = (0..parts.len()).filter(|&i| is_crystal(&parts[i])).collect();
+        let mut crystal_pads = Vec::new();
+        for &y in &crystals {
+            for (k, q) in parts[y].pads.iter().enumerate() {
+                if q.net != 0 && !is_ground(&name(q.net)) {
+                    crystal_pads.push((q.net, y, k));
+                }
             }
         }
+        let mut outputs = Vec::new();
+        for &c in &chips {
+            for (k, q) in parts[c].pads.iter().enumerate() {
+                if q.net != 0 && output_pin(q) && !is_ground(&name(q.net)) {
+                    outputs.push((q.net, c, k));
+                }
+            }
+        }
+        // A switcher's inductor: one end on a chip's SW or LX pin, the other its output.
+        let sw_nets: Vec<usize> = chips
+            .iter()
+            .flat_map(|&c| parts[c].pads.iter())
+            .filter(|q| {
+                let f = q.func.to_uppercase();
+                q.net != 0 && (f == "SW" || f.starts_with("SW") && f.len() <= 3 || f == "LX" || f.starts_with("LX"))
+            })
+            .map(|q| q.net)
+            .collect();
+        for (i, l) in parts.iter().enumerate().filter(|(_, l)| prefix(&l.refdes) == "L" && l.pads.len() == 2) {
+            for k in 0..2 {
+                if sw_nets.contains(&l.pads[k].net) && l.pads[1 - k].net != 0 && !is_ground(&name(l.pads[1 - k].net)) {
+                    outputs.push((l.pads[1 - k].net, i, 1 - k));
+                }
+            }
+        }
+        let typed = chips.iter().any(|&c| parts[c].pads.iter().any(|q| !q.pin_type.is_empty()));
+        Look { board, chips, crystals, crystal_pads, outputs, typed }
     }
+
+    fn name(&self, n: usize) -> String {
+        self.board.net_name(n).to_string()
+    }
+
+    /// The supply inputs of a chip: by the board's pin types, else by the net's name.
+    fn supply_in(&self, q: &Pad) -> bool {
+        if q.net == 0 || is_ground(&self.name(q.net)) {
+            return false;
+        }
+        if q.func.to_uppercase().replace('_', "").contains("VCAP") {
+            return true;
+        }
+        if output_pin(q) {
+            return false;
+        }
+        if self.typed {
+            q.pin_type == "power_in"
+        } else {
+            named_supply(&self.name(q.net)) && !sense_pin(&q.func)
+        }
+    }
+
+    /// What a capacitor serves: a crystal's pin (a load capacitor), a regulator's output on its
+    /// own sheet, else the supply inputs of the chips of its sheet on its net.
+    fn serves(&self, i: usize) -> Option<Serves> {
+        let parts = &self.board.parts;
+        let p = &parts[i];
+        if !is_cap(p) {
+            return None;
+        }
+        let (a, b) = (p.pads[0].net, p.pads[1].net);
+        let (net, pad) = match (is_ground(&self.name(a)), is_ground(&self.name(b))) {
+            (true, false) => (b, 1),
+            (false, true) => (a, 0),
+            _ => return None,
+        };
+        if net == 0 {
+            return None;
+        }
+        let small = matches!(crate::parts::chip_size(&p.footprint).as_deref(), Some("0201" | "0402" | "0603"));
+        let crystal: Vec<(usize, usize)> = self.crystal_pads.iter().filter(|c| c.0 == net).map(|c| (c.1, c.2)).collect();
+        if !crystal.is_empty() {
+            return Some(Serves { pad, net, pins: crystal, limit: LOAD, what: "load" });
+        }
+        // A regulator's output on its sheet and the supply inputs of the chips of its sheet: any
+        // of them is a place for it, the output first.
+        let mut pins: Vec<(usize, usize)> = self.outputs.iter().filter(|o| o.0 == net && parts[o.1].sheet == p.sheet).map(|o| (o.1, o.2)).collect();
+        let outputs = pins.len();
+        pins.extend(self
+            .chips
+            .iter()
+            .filter(|&&c| parts[c].sheet == p.sheet)
+            .flat_map(|&c| parts[c].pads.iter().enumerate().filter(|(_, q)| q.net == net && self.supply_in(q)).map(move |(k, _)| (c, k))));
+        if pins.is_empty() {
+            return None;
+        }
+        // A small capacitor at a radio chip's supply: the radio's own frequencies, kept shortest.
+        let radio = pins.iter().any(|&(c, _)| parts[c].pads.iter().any(|q| {
+            let f = q.func.to_uppercase();
+            f.contains("RF") || f.contains("ANT")
+        }));
+        let limit = if radio && farads(&p.value).is_some_and(|f| f <= 100e-12) {
+            RADIO
+        } else if small {
+            BYPASS
+        } else {
+            BULK
+        };
+        let what = if limit == RADIO { "radio bypass" } else if outputs == pins.len() { "output" } else if small { "bypass" } else { "bulk" };
+        Some(Serves { pad, net, pins, limit, what })
+    }
+}
+
+/// The nearest of some pins to a point: distance, part, pad.
+fn nearest(board: &Board, at: Pt, pins: &[(usize, usize)]) -> Option<(f64, usize, usize)> {
+    pins.iter().map(|&(c, k)| (at.dist(pad_at(board, c, k)), c, k)).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// A note for each part that is too far from the pin it serves, and for each supply input of a
+/// chip with no bypass capacitor near; the farthest out first.
+pub fn review(board: &Board) -> Vec<String> {
+    let look = Look::new(board);
+    let parts = &board.parts;
+    let mut out: Vec<(f64, String)> = Vec::new();
 
     // Crystals: to the nearest chip pin on one of their nets.
-    for y in &crystals {
-        let mut best: Option<(f64, &Part, String)> = None;
-        for (n, at, _) in pads_at(y) {
-            if n == 0 || is_ground(&name(n)) {
+    for &y in &look.crystals {
+        let mut pins = Vec::new();
+        for (k, q) in parts[y].pads.iter().enumerate() {
+            if q.net == 0 || is_ground(&look.name(q.net)) {
                 continue;
             }
-            for c in &chips {
-                for (m, cat, q) in pads_at(c) {
-                    if m == n {
-                        let d = at.dist(cat);
-                        if best.as_ref().is_none_or(|b| d < b.0) {
-                            best = Some((d, c, q.name.clone()));
-                        }
+            for &c in &look.chips {
+                for (ck, cq) in parts[c].pads.iter().enumerate() {
+                    if cq.net == q.net {
+                        pins.push((pad_at(board, y, k).dist(pad_at(board, c, ck)), c, ck));
                     }
                 }
             }
         }
-        if let Some((d, c, pin)) = best {
+        if let Some((d, c, ck)) = pins.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
             if d > CRYSTAL + 0.05 {
-                out.push((d / CRYSTAL, format!("{} ({}) is {:.1} mm from {} pin {pin}: a crystal wants to be within {CRYSTAL} mm", y.refdes, y.value, d, c.refdes)));
+                let y = &parts[y];
+                out.push((d / CRYSTAL, format!("{} ({}) is {:.1} mm from {} pin {}: a crystal wants to be within {CRYSTAL} mm", y.refdes, y.value, d, parts[c].refdes, parts[c].pads[ck].name)));
             }
         }
     }
 
-    for p in board.parts.iter().filter(|p| is_cap(p)) {
-        let at = pads_at(p);
-        let (a, b) = (&at[0], &at[1]);
-        // One end on ground, the other on the net it serves.
-        let (n, end) = match (is_ground(&name(a.0)), is_ground(&name(b.0))) {
-            (true, false) => (b.0, b.1),
-            (false, true) => (a.0, a.1),
-            _ => continue,
-        };
-        if n == 0 {
-            continue;
-        }
-        // A crystal's load capacitor: by the crystal.
-        if let Some((_, y, yat)) = crystal_nets.iter().filter(|c| c.0 == n).min_by(|x, z| x.2.dist(end).total_cmp(&z.2.dist(end))) {
-            let d = yat.dist(end);
-            if d > LOAD + 0.05 {
-                out.push((d / LOAD, format!("{} ({}) is {:.1} mm from crystal {}: a load capacitor wants to be within {LOAD} mm", p.refdes, p.value, d, y.refdes)));
+    // Capacitors: to the pin they serve.
+    let mut told: Vec<(usize, usize)> = Vec::new();
+    let mut caps_on: std::collections::HashMap<usize, Vec<(usize, Pt)>> = std::collections::HashMap::new();
+    // Every capacitor from a net to ground counts for the pins of that net, whatever sheet it is on.
+    for (i, p) in parts.iter().enumerate().filter(|(_, p)| is_cap(p)) {
+        for k in 0..2 {
+            if is_ground(&look.name(p.pads[1 - k].net)) && p.pads[k].net != 0 && !is_ground(&look.name(p.pads[k].net)) {
+                caps_on.entry(p.pads[k].net).or_default().push((i, pad_at(board, i, k)));
             }
+        }
+    }
+    for i in 0..parts.len() {
+        let Some(s) = look.serves(i) else { continue };
+        let end = pad_at(board, i, s.pad);
+        let Some((d, c, ck)) = nearest(board, end, &s.pins) else { continue };
+        if d <= s.limit + 0.05 {
             continue;
         }
-        // A bypass capacitor: by the nearest supply pin on its net of a chip on its own sheet.
-        let supply = named_supply(&name(n));
-        let mut best: Option<(f64, &Part, String)> = None;
-        for c in chips.iter().filter(|c| c.sheet == p.sheet) {
-            for (m, cat, q) in pads_at(c) {
-                if m == n && (q.power || supply || q.func.to_uppercase().contains("VCAP")) {
-                    let d = end.dist(cat);
-                    if best.as_ref().is_none_or(|bb| d < bb.0) {
-                        best = Some((d, c, q.name.clone()));
+        told.push((c, ck));
+        let p = &parts[i];
+        let (to, q) = (&parts[c], &parts[c].pads[ck]);
+        let line = match s.what {
+            "load" => format!("{} ({}) is {:.1} mm from crystal {}: a load capacitor wants to be within {} mm", p.refdes, p.value, d, to.refdes, s.limit),
+            _ if look.outputs.iter().any(|o| o.1 == c && o.2 == ck) => format!("{} ({}, {}) is {:.1} mm from the output of {} (pin {}): an output capacitor wants to be within {} mm", p.refdes, p.value, short(&look.name(s.net)), d, to.refdes, q.name, s.limit),
+            w => format!("{} ({}, {}) is {:.1} mm from {} pin {}: a {w} capacitor wants to be within {} mm", p.refdes, p.value, short(&look.name(s.net)), d, to.refdes, q.name, s.limit),
+        };
+        out.push((d / s.limit, line));
+    }
+
+    // Supply inputs with no capacitor near, one line per chip and net. Only where the board
+    // says which pins are supply inputs: by names alone it would guess too much.
+    if look.typed {
+        for &c in &look.chips {
+            let mut alone: Vec<(usize, Vec<String>, f64, Option<usize>)> = Vec::new();
+            for (k, q) in parts[c].pads.iter().enumerate() {
+                // A pin a capacitor's own line has named already is told.
+                if !look.supply_in(q) || look.crystal_pads.iter().any(|y| y.0 == q.net) || told.contains(&(c, k)) {
+                    continue;
+                }
+                let at = pad_at(board, c, k);
+                let near = caps_on.get(&q.net).and_then(|v| v.iter().map(|(i, e)| (e.dist(at), *i)).min_by(|a, b| a.0.total_cmp(&b.0)));
+                if near.is_some_and(|(d, _)| d <= BYPASS + 0.05) {
+                    continue;
+                }
+                let label = if q.func.is_empty() { q.name.clone() } else { format!("{} {}", q.name, q.func) };
+                match alone.iter_mut().find(|a| a.0 == q.net) {
+                    Some(a) => {
+                        a.1.push(label);
+                        if let Some((d, i)) = near {
+                            if d < a.2 {
+                                a.2 = d;
+                                a.3 = Some(i);
+                            }
+                        }
                     }
+                    None => alone.push((q.net, vec![label], near.map(|n| n.0).unwrap_or(f64::INFINITY), near.map(|n| n.1))),
+                }
+            }
+            for (net, pins, d, i) in alone {
+                let nearest = match i {
+                    Some(i) => format!("nearest {} {:.1} mm", parts[i].refdes, d),
+                    None => "none on the net".to_string(),
+                };
+                let word = if pins.len() == 1 { "pin" } else { "pins" };
+                let weight = if d.is_finite() { d / BYPASS } else { 100.0 };
+                out.push((weight, format!("{} {word} {} ({}) has no bypass capacitor within {BYPASS} mm ({nearest})", parts[c].refdes, pins.join(", "), short(&look.name(net)))));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Fill in what a board's pads do not say from its schematic: each pin's electrical type and
+/// name, by the part's reference and the pin's number. What the board says already stays.
+pub fn learn_pins(board: &mut Board, sch: &crate::schematic::Schematic) {
+    let mut by: std::collections::HashMap<(&str, &str), (&str, &str)> = std::collections::HashMap::new();
+    for y in sch.sheets.iter().flat_map(|s| &s.symbols) {
+        for q in &y.pins {
+            by.insert((y.reference.as_str(), q.number.as_str()), (q.kind.as_str(), q.name.as_str()));
+        }
+    }
+    for p in board.parts.iter_mut() {
+        for q in p.pads.iter_mut() {
+            if let Some((kind, name)) = by.get(&(p.refdes.as_str(), q.name.as_str())) {
+                if q.pin_type.is_empty() {
+                    q.pin_type = kind.to_string();
+                }
+                if q.func.is_empty() && *name != "~" {
+                    q.func = name.to_string();
                 }
             }
         }
-        let Some((d, c, pin)) = best else { continue };
-        let small = matches!(crate::parts::chip_size(&p.footprint).as_deref(), Some("0201" | "0402" | "0603"));
-        let limit = if small { BYPASS } else { BULK };
-        if d > limit + 0.05 {
-            out.push((d / limit, format!(
-                "{} ({}, {}) is {:.1} mm from {} pin {pin}: a {} capacitor wants to be within {limit} mm",
-                p.refdes,
-                p.value,
-                short(&name(n)),
-                d,
-                c.refdes,
-                if small { "bypass" } else { "bulk" }
-            )));
+    }
+}
+
+/// Two pads that want to be side by side: a part that serves a chip and the pin it serves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tie {
+    /// The serving part and its pad, by index in the board's parts and that part's pads.
+    pub part: usize,
+    pub pad: usize,
+    /// The part and pad it serves.
+    pub to: usize,
+    pub to_pad: usize,
+}
+
+/// Which pin each serving part belongs to, by the same reading as `review` but without looking
+/// at where the parts are, so that placement can pull each to its own: a crystal's pins to the
+/// chip pins they drive, a load capacitor to its crystal's pin, a regulator's output capacitors to
+/// its output, bypass capacitors shared out over the supply inputs of their net on the chips of
+/// their sheet, the small ones first.
+pub fn ties(board: &Board) -> Vec<Tie> {
+    let look = Look::new(board);
+    let parts = &board.parts;
+    let mut out = Vec::new();
+    for &y in &look.crystals {
+        for (k, q) in parts[y].pads.iter().enumerate() {
+            if q.net == 0 || is_ground(&look.name(q.net)) {
+                continue;
+            }
+            if let Some((c, ck)) = look.chips.iter().find_map(|&c| parts[c].pads.iter().position(|cq| cq.net == q.net).map(|ck| (c, ck))) {
+                out.push(Tie { part: y, pad: k, to: c, to_pad: ck });
+            }
         }
     }
-    // The farthest out first.
-    out.sort_by(|a, b| b.0.total_cmp(&a.0));
-    out.into_iter().map(|(_, s)| s).collect()
+    let mut caps: Vec<(usize, Serves)> = (0..parts.len()).filter_map(|i| look.serves(i).map(|s| (i, s))).collect();
+    let big = |i: usize| !matches!(crate::parts::chip_size(&parts[i].footprint).as_deref(), Some("0201" | "0402" | "0603"));
+    // The big ones first: they go to a regulator's output, which comes first among the pins.
+    caps.sort_by(|a, b| (a.1.net, &parts[a.0].sheet, !big(a.0), &parts[a.0].refdes).cmp(&(b.1.net, &parts[b.0].sheet, !big(b.0), &parts[b.0].refdes)));
+    let mut turn: std::collections::HashMap<Vec<(usize, usize)>, usize> = std::collections::HashMap::new();
+    for (i, s) in caps {
+        let t = turn.entry(s.pins.clone()).or_insert(0);
+        let (c, ck) = s.pins[*t % s.pins.len()];
+        *t += 1;
+        out.push(Tie { part: i, pad: s.pad, to: c, to_pad: ck });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -192,5 +443,11 @@ mod tests {
         assert!(said.contains("C4 (10p) is") && said.contains("from crystal Y1"), "{said}");
         // The farthest out first: C2 is about 45 mm off a 5 mm limit.
         assert!(said.starts_with("C2 "), "{said}");
+        // Placement's ties: C1 and C2 shared out to U1's supply pin, Y1 to U1 pin 3, C4 to Y1.
+        let refs = |i: usize| b.parts[i].refdes.clone();
+        let t: Vec<(String, String)> = ties(&b).iter().map(|t| (refs(t.part), refs(t.to))).collect();
+        for want in [("C1", "U1"), ("C2", "U1"), ("Y1", "U1"), ("C4", "Y1")] {
+            assert!(t.contains(&(want.0.into(), want.1.into())), "{t:?}");
+        }
     }
 }

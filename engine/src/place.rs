@@ -44,6 +44,10 @@ pub struct PlaceParams {
     pub weak_nets: Vec<usize>,
     /// How strongly the parts of one schematic sheet hold together (0 = not at all).
     pub group_weight: f64,
+    /// How strongly a part that serves a chip is pulled to the pin it serves (a bypass capacitor
+    /// to its supply pin, a crystal to its chip, a load capacitor to its crystal), as a net of
+    /// those two pads alone (0 = only by their nets).
+    pub tie_weight: f64,
     /// Cost in mm of wiring for a part that lies across the board's main direction:
     /// above zero the parts line up the same way round.
     pub orient_weight: f64,
@@ -94,6 +98,7 @@ impl Default for PlaceParams {
             edge_margin: 1.5,
             weak_nets: Vec::new(),
             group_weight: 0.5,
+            tie_weight: 3.0,
             orient_weight: 0.0,
             align_weight: 2.5,
             shy: 1.0,
@@ -594,6 +599,21 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         }
     }
 
+    let mut tie_from = usize::MAX;
+    // A part that serves a chip at the pin it serves: a net of those two pads, pulling harder than
+    // the supply net it shares with everything else.
+    if p.tie_weight > 0.0 {
+        tie_from = nets.len();
+        for t in crate::support::ties(board) {
+            let pin_of = |part: usize, pad: usize| board.parts[part].pads.iter().take(pad + 1).filter(|d| d.net != NO_NET).count().checked_sub(1);
+            let (Some(ka), Some(kb)) = (pin_of(t.part, t.pad), pin_of(t.to, t.to_pad)) else { continue };
+            let n = nets.len();
+            nets.push(NetP { pins: vec![(t.part, ka), (t.to, kb)], w: p.tie_weight, len: 0.0 });
+            items[t.part].nets.push(n);
+            items[t.to].nets.push(n);
+        }
+    }
+
     // Placement area: the outline, or a rectangle sized for the parts.
     let fit = p.fit || p.size.is_some() || board.edges.is_empty();
     let region = if fit {
@@ -863,6 +883,10 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             }
         }
         legalize(&mut st, &movable, p);
+        // Making room moves chips away from what serves them: fetch those back.
+        if tie_from < st.nets.len() {
+            gather(&mut st, tie_from, p);
+        }
     }
 
     // A chosen board is drawn tight around the result.
@@ -908,6 +932,60 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
 
 /// Remove the last overlaps: each part still in trouble goes to the nearest free spot,
 /// and among equally near spots to the one with the shortest wiring.
+/// Parts that serve a chip, left behind when making room moved the chip: each put on the free spot
+/// nearest the pin it serves, rings out from there, the spot that costs least wiring in the
+/// nearest ring that has one. Crystals come before their load capacitors (ties are in that order).
+fn gather(st: &mut State, from: usize, p: &PlaceParams) {
+    let max_r = (12.0 / p.grid).ceil() as i64;
+    for n in from..st.nets.len() {
+        let (a, _) = st.nets[n].pins[0];
+        let (b, kb) = st.nets[n].pins[1];
+        if !st.items[a].movable || st.net_len(n) <= 3.0 {
+            continue;
+        }
+        let to = st.items[b].pin_abs[kb];
+        let (home, rot) = (st.items[a].pos, st.items[a].rot);
+        let before: f64 = st.items[a].nets.clone().iter().map(|&m| st.nets[m].w * st.net_len(m)).sum();
+        let mut best: Option<(f64, Pt, f64)> = None;
+        st.items[a].set_mid(to);
+        let centre = st.items[a].pos;
+        'rings: for r in 0..=max_r {
+            for k in -r..=r {
+                for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {
+                    for &turn in if p.rotate && !st.items[a].faces { &[0.0, 90.0][..] } else { &[0.0][..] } {
+                        st.items[a].rot = rot + turn;
+                        st.items[a].pos = Pt::new(st.snap(centre.x + dx as f64 * p.grid, p.grid), st.snap(centre.y + dy as f64 * p.grid, p.grid));
+                        st.items[a].update();
+                        if st.penalty(a) <= 1e-9 {
+                            let w: f64 = st.items[a].nets.clone().iter().map(|&m| st.nets[m].w * st.net_len(m)).sum();
+                            if best.is_none_or(|bb| w < bb.0) {
+                                best = Some((w, st.items[a].pos, st.items[a].rot));
+                            }
+                        }
+                    }
+                }
+            }
+            if best.is_some() {
+                break 'rings;
+            }
+        }
+        match best {
+            Some((w, at, r)) if w < before => {
+                st.items[a].pos = at;
+                st.items[a].rot = r;
+            }
+            _ => {
+                st.items[a].pos = home;
+                st.items[a].rot = rot;
+            }
+        }
+        st.items[a].update();
+        for m in st.items[a].nets.clone() {
+            st.nets[m].len = st.net_len(m);
+        }
+    }
+}
+
 fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
     let max_r = (st.region.w().max(st.region.h()) / p.grid).ceil() as i64;
     for _ in 0..8 {

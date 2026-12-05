@@ -23,6 +23,8 @@ pub struct Pin {
     pub name: String,
     pub hidden: bool,
     pub net: usize,
+    /// Its electrical type: power_in, power_out, input, passive …
+    pub kind: String,
 }
 
 #[derive(Clone, Debug)]
@@ -376,7 +378,7 @@ pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
                             let n = *named.entry(format!("\u{1}{v}")).or_insert(node);
                             joins.join(node, n);
                         }
-                        pins.push(Pin { x: qx, y: qy, number, name, hidden: hidden(it), net: 0 });
+                        pins.push(Pin { x: qx, y: qy, number, name, hidden: hidden(it), net: 0, kind: it.text(1).unwrap_or("").to_string() });
                         pin_nodes.push(node);
                     }
                 }
