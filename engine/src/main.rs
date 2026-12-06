@@ -320,7 +320,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --hdi STRUCT         blind vias of this structure: 1+N+1, 2+N+2 or 3+N+3 (laser steps on each
                            side), with the words no-buried (none through the middle), cores (buried
                            through each core too), steps (buried after each pressing), staggered
-                           (no hole stacked on another); or holes one by one, L1-L2,L2-L5; or any
+                           (no hole stacked on another); no-laser: buried holes only, through the
+                           middle (and its cores with cores; the cores alone, pressed once, with
+                           cores no-buried), on any build-up; or holes one by one, L1-L2,L2-L5; or any
                            (any hole, which no maker builds). A build-up the laser cannot go through
                            is refused, with the maker's build-ups that it can
       --rest               route only what is open and keep every other track where it is: for a
@@ -1639,8 +1641,15 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
             None => format!(" - none of {}'s build-ups for {nl} layers takes it: pcbcraft layers BOARD {nl} --hdi {} writes one for it, to agree with the maker", m.name, if spec.is_empty() { "1+N+1" } else { spec }),
         }
     };
+    // Buried holes alone need no laser and take the build-up the board has.
+    let no_laser = || -> String {
+        match (&stack, spec.contains("no-laser")) {
+            (Some(st), false) if Structure::parse("no-laser", nl, Some(st), &lim).is_ok() => " - or --hdi no-laser: buried holes only, no laser, on the build-up as it is".into(),
+            _ => String::new(),
+        }
+    };
     let s = match &stack {
-        Some(st) => Structure::parse(spec, nl, Some(st), &lim).map_err(|e| format!("--blind: {e}{}", fits()))?,
+        Some(st) => Structure::parse(spec, nl, Some(st), &lim).map_err(|e| format!("--blind: {e}{}{}", fits(), no_laser()))?,
         None => {
             let (st, s) = stackups_for(&m, nl, spec).into_iter().next().ok_or_else(|| format!("--blind: {}", Structure::parse(spec, nl, None, &lim).err().unwrap_or_default() + &fits()))?;
             println!("vias       the board names no build-up: {}'s {} {:.1} mm taken (pcbcraft layers BOARD {nl} --stackup {} writes it in)", m.name, st.name, st.nominal, st.name);
@@ -2226,7 +2235,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
             let stack = pcbcraft::maker::stack_of(&kicad::load(&path)?.1).filter(|st| st.copper_layers() == b.layers.len());
             let lim = pcbcraft::hdi::Limits::of(&m);
             let made = lim.as_ref().and_then(|lim| match &stack {
-                Some(st) => pcbcraft::hdi::Structure::parse("", b.layers.len(), Some(st), lim).ok().map(|s| (s, None)),
+                Some(st) => pcbcraft::hdi::Structure::parse("", b.layers.len(), Some(st), lim).or_else(|_| pcbcraft::hdi::Structure::parse("no-laser", b.layers.len(), Some(st), lim)).ok().map(|s| (s, None)),
                 None => pcbcraft::hdi::stackups_for(&m, b.layers.len(), "").into_iter().next().map(|(st, s)| (s, Some(st.name))),
             });
             match made {

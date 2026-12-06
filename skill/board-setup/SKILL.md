@@ -116,6 +116,11 @@ small for its parts:
   prepreg such as 1080, 2116 or 3313 between the outer two layers): `pcbcraft layers BOARD N --hdi 1+N+1` picks one.
 - **2+N+2, 3+N+3**: two or three laser steps a side, for the densest parts; no catalogue build-up has them, so
   `layers --hdi 2+N+2` writes one to agree with the maker, and prints how the board is made, step by step.
+- **No laser** (`no-laser`): buried holes only, through the middle of the board, so inner layers join without
+  taking room on the outer ones. Any build-up takes it, the maker's usual 4-layer one too (its 7628 prepreg is
+  too thick for a laser). `no-laser cores no-buried` drills the cores alone before the one pressing: the cheapest
+  step past through vias. Offer it when the outer layers are crowded but the parts are not so fine that only a
+  hole in the pad will do.
 - Words: `cores` (buried through each core too), `steps` (after each pressing), `no-buried` (cheaper: no drilling
   of the middle), `staggered` (no hole stacked on another: better yield, more room taken).
 - Then route with `--blind` (the structure written into the board) or `--hdi STRUCT`; `check` and `fab` name the

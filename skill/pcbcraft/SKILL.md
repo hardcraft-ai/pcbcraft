@@ -103,7 +103,7 @@ wants it otherwise. Do it before routing: making planes removes the tracks.
 
 Only as the maker makes them: `route --blind` uses laser holes one layer deep from each outer layer, buried holes
 through the middle and stacks of them, on the board's build-up (`--hdi 2+N+2`, `cores`, `staggered` … for other
-structures, see `route --help`). A build-up the laser cannot go through is refused with the maker's build-ups that
+structures, see `route --help`; `--hdi no-laser` for buried holes only, which any build-up takes). A build-up the laser cannot go through is refused with the maker's build-ups that
 it can; `layers BOARD N --hdi STRUCT` writes one. `probe` says on a board with fine parts what blind vias would
 change. They make the board dearer: ask before using them (the board-setup skill has the questions), and say what
 `check` and `fab` print about the order (`HDI: order 1 …`). `--hdi any` is the old way, any hole between any two

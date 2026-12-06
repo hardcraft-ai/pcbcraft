@@ -208,12 +208,14 @@ impl Structure {
         }
         let mut order = None;
         let mut buried = true;
+        let mut laser_ok = true;
         let (mut cores, mut steps_drill, mut stacked) = (false, false, lim.stacked);
         let mut named: Vec<(usize, usize)> = Vec::new();
         for w in &words {
             let ord = w.split('+').next().and_then(|n| n.parse::<usize>().ok()).filter(|_| w.chars().all(|c| c.is_ascii_digit() || c == '+' || c == 'N' || c == 'n'));
             match *w {
                 "no-buried" => buried = false,
+                "no-laser" => laser_ok = false,
                 "cores" => cores = true,
                 "steps" => steps_drill = true,
                 "staggered" => stacked = false,
@@ -224,11 +226,17 @@ impl Structure {
                     stacked = true
                 }
                 _ if ord.is_some() => order = ord,
-                _ => named.push(parse_span(w, nl).ok_or_else(|| format!("'{w}' is not a structure (1+N+1, 2+N+2, 3+N+3), a word (no-buried, cores, steps, staggered, any) nor two layers (L1-L2)"))?),
+                _ => named.push(parse_span(w, nl).ok_or_else(|| format!("'{w}' is not a structure (1+N+1, 2+N+2, 3+N+3), a word (no-buried, no-laser, cores, steps, staggered, any) nor two layers (L1-L2)"))?),
             }
         }
         if !named.is_empty() && order.is_some() {
             return Err("either an order (1+N+1 …) or holes named one by one (L1-L2 …), not both".into());
+        }
+        if !laser_ok && order.is_some_and(|o| o > 1) {
+            return Err("no-laser: buried holes only, through the middle and its cores; 2+N+2 and 3+N+3 are laser steps".into());
+        }
+        if !laser_ok && !buried && !cores {
+            return Err("no-laser and no-buried leave no hole but through the board".into());
         }
         let order = match order {
             Some(o) => o,
@@ -269,7 +277,7 @@ impl Structure {
             Ok(Drill { span: (lo, hi), kind: Kind::Laser, drill, dia: drill + 2.0 * lim.laser_ring })
         };
         let mut lasers: Vec<Drill> = Vec::new();
-        if named.is_empty() {
+        if named.is_empty() && laser_ok {
             for k in 0..order {
                 lasers.push(laser(k)?);
                 lasers.push(laser(nl - 2 - k)?);
@@ -315,6 +323,9 @@ impl Structure {
                 }
                 let outer = a < order || b > nl - 1 - order || a == 0 || b + 1 == nl;
                 if b == a + 1 && (a < order || b > nl - 1 - order) {
+                    if !laser_ok {
+                        return Err(format!("{}-{} is a laser hole, and no-laser was asked", layer_name(a, nl), layer_name(b, nl)));
+                    }
                     lasers.push(laser(a)?);
                 } else if outer {
                     return Err(format!("{}-{}: from an outer step deeper than the next layer is no hole a maker drills: two laser holes stacked, or a buried one", layer_name(a, nl), layer_name(b, nl)));
@@ -331,24 +342,26 @@ impl Structure {
         buried_drills.sort_by_key(|d| d.0.span);
         buried_drills.dedup_by_key(|d| d.0.span);
 
-        // How it is made, step by step.
+        // How it is made, step by step. A package with a hole through it is pressed and drilled
+        // first; else it is pressed with the first step, or with the whole board.
         let has_cores = buried_drills.iter().any(|d| d.1 == "core");
         let pkg_layers = pkg.1 - pkg.0 + 1;
+        let pkg_drilled = buried_drills.iter().any(|d| d.0.span == pkg);
         if has_cores {
             let list: Vec<String> = buried_drills.iter().filter(|d| d.1 == "core").map(|d| format!("{}-{}", layer_name(d.0.span.0, nl), layer_name(d.0.span.1, nl))).collect();
             s.steps.push(format!("drill the cores {} (buried) before pressing", list.join(", ")));
         }
-        if pkg_layers > 2 {
+        if pkg_drilled && pkg_layers > 2 {
             s.pressings += 1;
             s.steps.push(format!("press the package {}-{}", layer_name(pkg.0, nl), layer_name(pkg.1, nl)));
         }
-        if buried_drills.iter().any(|d| d.0.span == pkg) {
+        if pkg_drilled {
             s.steps.push(format!("drill the package {}-{} (buried), fill with resin and cap", layer_name(pkg.0, nl), layer_name(pkg.1, nl)));
         }
         for st in 1..=order {
             let (a, b) = (order - st, nl - 1 - order + st);
             s.pressings += 1;
-            s.steps.push(format!("press {} and {} on", layer_name(a, nl), layer_name(b, nl)));
+            s.steps.push(if st == 1 && !pkg_drilled && pkg_layers > 2 { format!("press the board up to {} and {}", layer_name(a, nl), layer_name(b, nl)) } else { format!("press {} and {} on", layer_name(a, nl), layer_name(b, nl)) });
             let burned: Vec<String> = lasers.iter().filter(|d| d.span == (a, a + 1) || d.span == (b - 1, b)).map(|d| format!("{}-{} ({} mm)", layer_name(d.span.0, nl), layer_name(d.span.1, nl), d.drill)).collect();
             if !burned.is_empty() {
                 s.steps.push(format!("laser {}, fill with copper", burned.join(", ")));
@@ -357,8 +370,9 @@ impl Structure {
                 s.steps.push(format!("drill {}-{} (buried)", layer_name(a, nl), layer_name(b, nl)));
             }
         }
-        if order == 0 && pkg_layers <= 2 {
-            s.pressings = s.pressings.max(1);
+        s.pressings = s.pressings.max(1);
+        if !laser_ok {
+            s.order = 0;
         }
         s.steps.push("drill through the board".into());
         s.drills = lasers;
@@ -481,7 +495,11 @@ impl Structure {
         if !b.is_empty() {
             parts.push(format!("buried {}", b.join(", ")));
         }
-        parts.push(if self.stacked { "stacked".into() } else { "staggered".into() });
+        // Stacking matters where two holes can meet end to end.
+        let inner: Vec<&Drill> = self.drills.iter().filter(|d| d.kind != Kind::Through).collect();
+        if inner.iter().any(|a| inner.iter().any(|b| a.span.1 == b.span.0)) {
+            parts.push(if self.stacked { "stacked".into() } else { "staggered".into() });
+        }
         format!("{}: {}; {} pressing(s)", self.name, parts.join(", "), self.pressings.max(1))
     }
 }
@@ -611,10 +629,12 @@ pub fn check(board: &crate::board::Board, stack: Option<&Stackup>, lim: &Limits)
             let used: Vec<&Drill> = s.drills.iter().filter(|d| spans.contains(&d.span)).collect();
             let order = used.iter().filter(|d| d.kind == Kind::Laser).map(|d| if d.span.0 < nl / 2 { d.span.1 } else { nl - 1 - d.span.0 }).max().unwrap_or(0);
             let buried = used.iter().filter(|d| d.kind == Kind::Buried).count();
-            out.push(format!(
-                "HDI: order {order} ({order}+N+{order}), {} laser span(s), {buried} buried span(s): order the board as HDI; the maker quotes it after an engineer's review",
-                used.iter().filter(|d| d.kind == Kind::Laser).count()
-            ));
+            let lasers = used.iter().filter(|d| d.kind == Kind::Laser).count();
+            if lasers == 0 {
+                out.push(format!("buried vias only, no laser: {buried} buried span(s); order the board with buried vias, the maker quotes it after review"));
+            } else {
+                out.push(format!("HDI: order {order} ({order}+N+{order}), {lasers} laser span(s), {buried} buried span(s): order the board as HDI; the maker quotes it after an engineer's review"));
+            }
         }
         None => out.push(format!("blind or buried vias {}: the build-up has no laser step for them (prepreg of {} to {} mm between the outer layers)", spans.iter().map(|&sp| name(sp)).collect::<Vec<_>>().join(", "), lim.dielectric.0, lim.dielectric.1)),
     }
@@ -714,6 +734,29 @@ mod tests {
         assert!(s.drill((1, 2)).is_some_and(|d| d.kind == Kind::Laser));
         // The maker's own where it has one.
         assert!(build_up(&m, 6, "1+N+1", None).unwrap().2);
+    }
+
+    #[test]
+    fn buried_only_without_a_laser() {
+        let m = Maker::load("jlcpcb").unwrap();
+        // The maker's usual 4 layers: 7628 outside, which no laser goes through; buried holes do.
+        let st = m.stackup(4).unwrap();
+        assert!(Structure::parse("1+N+1", 4, Some(&st), &lim()).is_err());
+        let s = Structure::parse("no-laser", 4, Some(&st), &lim()).unwrap();
+        assert!(s.drills.iter().all(|d| d.kind != Kind::Laser), "{}", s.describe());
+        assert_eq!((s.order, s.pressings), (0, 1));
+        assert_eq!(s.cover(1, 2), Some((1, 2)));
+        assert_eq!(s.cover(0, 1), Some((0, 3)));
+        // Six layers: the middle pressed and drilled first (two pressings), or its cores alone (one).
+        let st6 = m.stackup(6).unwrap();
+        assert_eq!(Structure::parse("no-laser", 6, Some(&st6), &lim()).unwrap().pressings, 2);
+        let c = Structure::parse("no-laser cores no-buried", 6, Some(&st6), &lim()).unwrap();
+        assert_eq!(c.pressings, 1, "{:?}", c.steps);
+        assert!(c.drill((1, 2)).is_some() && c.drill((3, 4)).is_some() && c.drill((1, 4)).is_none());
+        // A laser board without buried holes is pressed once and burned after.
+        assert_eq!(Structure::parse("1+N+1 no-buried", 6, Some(&st6), &lim()).unwrap().pressings, 1);
+        assert!(Structure::parse("2+N+2 no-laser", 8, None, &lim()).is_err());
+        assert!(Structure::parse("no-laser no-buried", 6, None, &lim()).is_err());
     }
 
     #[test]
