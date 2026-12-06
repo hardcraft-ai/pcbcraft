@@ -100,7 +100,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft board-setup netclasses part-models enclosure jig bug-report; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft board-setup netclasses part-models enclosure jig bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with

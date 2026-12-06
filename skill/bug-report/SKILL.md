@@ -35,9 +35,15 @@ A wrong result or an odd refusal leaves no report: write down the command, what 
 ask to update and try again: it may be mended already. Look in the open and closed issues for the same place in
 the code (`gh issue list -R hardcraft-ai/pcbcraft --state all --search "FILE.rs"`).
 
-## 3. Make it happen again on a board of your own
+## 3. Make it happen again on a board that can be shown
 
-Find what in the board brings the fault on, then build the least board that has it:
+First try a piece of the user's own board with every name replaced: `pcbcraft snippet BOARD --around REF,REF -o
+piece.kicad_pcb` (the board-snippet skill tells how to cut it, check that it still fails and check that nothing of
+the owner is left). A real board's crowd of pads and rules brings on faults that made-up boards miss. The user
+decides whether the piece may go.
+
+When the piece may not go, or does not fail, find what in the board brings the fault on, then build the least
+board that has it:
 
 - Narrow it on a copy of the user's board, never the board itself (`-o` to a scratch file): leave out parts
   and nets, try the command on one part or one net, until the fault goes. What was last taken out is the cause.
@@ -72,7 +78,7 @@ The body:
 - the command, as in the crash report;
 - the place in the code and the message (names made neutral), and the backtrace's first lines from `pcbcraft::`;
 - what the board had that brought it on, in words;
-- the made-up board, inline in a fenced block when it is short;
+- the piece (`pcbcraft snippet`) or the made-up board, attached, or inline in a fenced block when it is short;
 - what was expected.
 
 Without `gh` or a GitHub account, give the user the text and the link
@@ -81,6 +87,7 @@ https://github.com/hardcraft-ai/pcbcraft/issues/new to paste it in.
 ## Do not
 
 - Do not attach, paste or describe the user's own board, its file name, project name, part values or net names,
-  unless the user says that this board may be shared.
+  unless the user says that this board may be shared. A piece made with `pcbcraft snippet` goes only with the
+  user's yes, and its name map never.
 - Do not send anything without the user's yes.
 - Do not work around a crash quietly and go on: tell the user it happened and offer the report.

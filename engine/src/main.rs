@@ -493,6 +493,16 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            jlc3dp-sls, jlc3dp-fdm
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
                                            a made-up board for trying things out
+  pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE]
+                                           a piece of the board that may be shown to others, for a bug
+                                           report: the parts round REF (or a square round X,Y, or the
+                                           whole board) with their copper, pads, courtyards, zones,
+                                           layers and rules, every name replaced (nets N1…, GND, VCC1…;
+                                           references by their letters; values that are not plain
+                                           quantities; footprint names from libraries of one's own),
+                                           texts, drawings, models and schematic links left out, moved
+                                           to (10, 10). Writes OUT and OUT's project file. --map writes
+                                           which new name was which old one: for you, never to be sent
 
   pcbcraft changes BOARD [--json]          what was changed by hand (in KiCad) since the last restore point:
                                            parts that stand elsewhere, nets with other copper, the rest
@@ -966,6 +976,7 @@ fn main() -> ExitCode {
         "scene" => scene_cmd(&argv[1..]),
         "serve" => serve_cmd(&argv[1..]),
         "synth" => synth_cmd(&argv[1..]),
+        "snippet" => snippet_cmd(&argv[1..]),
         "home" => home_cmd(&argv[1..]),
         "adopt" => adopt_cmd(&argv[1..]),
         "branch" => branch_cmd(&argv[1..]),
@@ -5502,6 +5513,58 @@ impl Recorder {
             let _ = writeln!(f, "{}", make().write());
         }
     }
+}
+
+fn snippet_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["hide-classes"])?;
+    let path = a.board()?;
+    let out = PathBuf::from(a.get("o").ok_or("snippet: -o OUT, a new file (the board itself is never written)")?);
+    if out.exists() || out.with_extension("kicad_pro").exists() {
+        return Err(format!("{} is there already: give a new name", out.display()));
+    }
+    let src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let project = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
+    let (b, _) = kicad::load(&path)?;
+    let window = match (a.get("around"), a.get("at")) {
+        (Some(_), Some(_)) => return Err("snippet: --around or --at, not both".into()),
+        (Some(list), None) => pcbcraft::snippet::Window::Parts(list.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect(), a.num("margin")?.unwrap_or(3.0)),
+        (None, Some(at)) => { let (x, y) = xy_of(at, "at")?; pcbcraft::snippet::Window::Point(pcbcraft::geom::Pt::new(x, y), a.num("margin")?.unwrap_or(5.0)) },
+        (None, None) => pcbcraft::snippet::Window::All,
+    };
+    let s = pcbcraft::snippet::make(&b, &src, project.as_deref(), &window, a.has("hide-classes"))?;
+    std::fs::write(&out, &s.board).map_err(|e| format!("{}: {e}", out.display()))?;
+    if let Some(p) = &s.project {
+        std::fs::write(out.with_extension("kicad_pro"), p).map_err(|e| format!("{}: {e}", out.with_extension("kicad_pro").display()))?;
+    }
+    if let Some(o) = s.outline {
+        println!("snippet    {:.1} x {:.1} mm: {} parts, {} tracks, {} vias, {} zones, {} nets", o.w(), o.h(), s.parts, s.tracks, s.vias, s.zones, s.nets);
+    }
+    println!("renamed    nets (GND, VCC1…, N1…), references, values that are not plain quantities, footprints from libraries of one's own");
+    for (what, n) in &s.dropped {
+        println!("  left out {what}: {n}");
+    }
+    if path.with_extension("kicad_dru").exists() {
+        println!("  left out the custom rules file (.kicad_dru): it names nets and classes; when the fault needs a rule, write it again with the new names");
+    }
+    if !s.classes.is_empty() && !a.has("hide-classes") {
+        println!("kept       net class names {}: --hide-classes renames them, if they say too much", s.classes.join(", "));
+    }
+    if let Some(m) = a.get("map") {
+        let j = Json::Obj(s.map.iter().map(|(n, o)| (n.clone(), o.as_str().into())).collect());
+        std::fs::write(m, j.pretty()).map_err(|e| format!("{m}: {e}"))?;
+        println!("map        {m}: new names to old, for you only; do not send it with the piece");
+    }
+    if s.leaks.is_empty() {
+        println!("checked    no name of the board is left in the piece's text");
+    } else {
+        println!("LEFT IN    {}: these names of the board are still in the piece; do not send it as it is", s.leaks.join(", "));
+    }
+    let (nb, _) = kicad::load(&out).map_err(|e| format!("the piece does not read back: {e}"))?;
+    let chk = drc::check(&nb);
+    println!("piece      reads back: {} parts, {} nets; check finds {} courtyard, {} clearance", nb.parts.len(), nb.nets.len().saturating_sub(1), chk.count("courtyard"), chk.count("clearance"));
+    println!("next       run the command that failed on {} the same way; when it fails there too, the piece can go with the report", out.display());
+    println!("wrote {}", out.display());
+    Ok(s.leaks.is_empty())
 }
 
 fn synth_cmd(argv: &[String]) -> Result<bool, String> {
