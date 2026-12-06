@@ -2234,7 +2234,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
                     let p2 = RouteParams { blind: true, vias: Some(s.clone()), ..p.clone() };
                     let pb = pcbcraft::probe::probe(&b, &p2);
                     println!(
-                        "blind      with {}{}: difficulty {} ({:.2}) against {:.2}, walled links {} against {}; {} pressing(s), quoted as HDI after review: pcbcraft route {} --blind",
+                        "blind      with {}{}: difficulty {} ({:.2}) against {:.2}, walled links {} against {}; quoted as HDI after review: pcbcraft route {} --blind",
                         s.describe(),
                         on.map(|n| format!(" on {} {n}", m.name)).unwrap_or_default(),
                         pb.grade(),
@@ -2242,7 +2242,6 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
                         pr.difficulty,
                         pb.walled,
                         pr.walled,
-                        s.pressings.max(1),
                         path.display()
                     );
                 }
