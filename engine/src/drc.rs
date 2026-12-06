@@ -791,3 +791,22 @@ pub fn violation_json(v: &Violation) -> Json {
         ("required", v.required.into()),
     ])
 }
+
+/// Take up the copper that ends in the pads of some parts, as far back as the nearest via or
+/// junction, and the vias in those pads: the parts may move, the rest of each run stays for
+/// `route --link` to build on. Locked copper stays. Returns tracks and vias taken up.
+pub fn take_up_at(board: &mut Board, parts: &[usize]) -> (usize, usize) {
+    let pads: Vec<crate::board::AbsPad> = board.abs_pads().into_iter().filter(|ap| parts.contains(&ap.part)).collect();
+    let mut nets: Vec<usize> = pads.iter().map(|ap| ap.net).filter(|&n| n != NO_NET).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let (t0, v0) = (board.tracks.len(), board.vias.len());
+    board.tracks.retain(|t| t.locked || !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
+    board.vias.retain(|v| v.locked || !pads.iter().any(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0));
+    loop {
+        if drop_dangling(board, &nets) + drop_loose_vias(board, &nets, 1) == 0 {
+            break;
+        }
+    }
+    (t0 - board.tracks.len(), v0 - board.vias.len())
+}

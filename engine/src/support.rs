@@ -297,7 +297,10 @@ pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
                 continue;
             }
             let mut near: Vec<(f64, String)> = Vec::new();
-            for c in sh.symbols.iter().filter(|c| !c.power && matches!(prefix(&c.reference).as_str(), "U" | "IC") && c.pins.len() >= 3) {
+            // A chip not fitted (DNP) is the owner only when no fitted chip is on the net.
+            let chips: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|c| !c.power && matches!(prefix(&c.reference).as_str(), "U" | "IC") && c.pins.len() >= 3 && c.pins.iter().any(|q| q.net == rail.net)).collect();
+            let fitted = chips.iter().any(|c| !c.dnp);
+            for c in chips.into_iter().filter(|c| !fitted || !c.dnp) {
                 for q in c.pins.iter().filter(|q| q.net == rail.net) {
                     let d = ((q.x - rail.x).powi(2) + (q.y - rail.y).powi(2)).sqrt();
                     match near.iter_mut().find(|n| n.1 == c.reference) {
@@ -306,7 +309,7 @@ pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
                     }
                 }
             }
-            if near.len() < 2 {
+            if near.len() < 2 && !sh.symbols.iter().any(|c| c.dnp && c.pins.iter().any(|q| q.net == rail.net) && matches!(prefix(&c.reference).as_str(), "U" | "IC")) {
                 continue;
             }
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -378,7 +381,7 @@ pub fn review(board: &Board) -> Vec<String> {
         };
         let line = match s.by {
             "field" => format!("{line} (its Serves field)"),
-            "schematic" => format!("{line} (its chip by the schematic, drawn nearest {}; a Serves field names another)", to.refdes),
+            "schematic" => format!("{line} (drawn nearest {} in the schematic; set a Serves field if another chip owns it)", to.refdes),
             _ => line,
         };
         out.push((d / s.limit, line));

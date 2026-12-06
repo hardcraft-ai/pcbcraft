@@ -349,3 +349,88 @@ pub fn exits_lines(board: &Board, ex: &[Exit]) -> Vec<String> {
     }
     lines
 }
+
+/// Room by some chips on a board placed already: the `free` parts are taken off, then put back
+/// one at a time on the nearest place that fits, each by the pin it serves (crystals first, then
+/// the capacitors, the smallest limit first), the rest by where they stood. What fits nowhere
+/// within reach goes back where it was, and is named. Returns per part: its index and whether it
+/// found a place, with the distance from where it was aimed.
+pub fn make_room(board: &mut Board, free: &[usize], reach: f64) -> Vec<(usize, Option<f64>)> {
+    let ties = crate::support::ties(board);
+    let was: Vec<(Pt, f64)> = free.iter().map(|&i| (board.parts[i].pos, board.parts[i].rot)).collect();
+    let mids: Vec<Pt> = free.iter().map(|&i| board.parts[i].abs_body().center()).collect();
+    let waiting = board.waiting();
+    let kind = |i: usize| -> u8 {
+        let q = &board.parts[i];
+        let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        match ties.iter().find(|t| t.part == i) {
+            Some(_) if pre == "Y" || pre == "X" => 0,
+            Some(_) => 1,
+            None => 2,
+        }
+    };
+    let kinds: Vec<u8> = free.iter().map(|&i| kind(i)).collect();
+    // Off the board, out of one another's way, while the places are sought.
+    let far = board.bbox().hi + Pt::new(1000.0, 1000.0);
+    for (k, &i) in free.iter().enumerate() {
+        board.parts[i].pos = far + Pt::new(20.0 * k as f64, 0.0);
+    }
+    // Crystals, then capacitors, then the rest; the big ones of a kind first, as they fit fewer places.
+    let area = |k: usize| board.parts[free[k]].body.w() * board.parts[free[k]].body.h();
+    let mut order: Vec<usize> = (0..free.len()).collect();
+    order.sort_by(|&a, &b| kinds[a].cmp(&kinds[b]).then(area(b).total_cmp(&area(a))));
+    let mut placed: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for k in order {
+        let i = free[k];
+        // Aimed when its turn comes, so that a load capacitor goes by its crystal where the
+        // crystal now stands: the pin it serves; else, for a part that stood beside the board,
+        // the middle of the pads it joins on small nets; else where it stood.
+        let tie = ties.iter().find(|t| t.part == i);
+        let (aim, pad) = match tie {
+            Some(t) => {
+                let to = &board.parts[t.to];
+                (to.to_abs(to.pads[t.to_pad].pos), Some(t.pad))
+            }
+            None if waiting[i] => {
+                let nets: Vec<usize> = board.parts[i].pads.iter().map(|d| d.net).filter(|&n| n != NO_NET).collect();
+                let mut pts = Vec::new();
+                for &n in &nets {
+                    let on: Vec<Pt> = board.parts.iter().enumerate().filter(|(j, _)| *j != i && (!free.contains(j) || placed.contains(j))).flat_map(|(_, q)| q.pads.iter().filter(move |d| d.net == n).map(move |d| q.to_abs(d.pos))).collect();
+                    if !on.is_empty() && on.len() <= 6 {
+                        pts.extend(on);
+                    }
+                }
+                if pts.is_empty() {
+                    (mids[k], None)
+                } else {
+                    let n = pts.len() as f64;
+                    (Pt::new(pts.iter().map(|p| p.x).sum::<f64>() / n, pts.iter().map(|p| p.y).sum::<f64>() / n), None)
+                }
+            }
+            None => (mids[k], None),
+        };
+        let rot0 = was[k].1;
+        let mut rots = vec![rot0];
+        for d in [90.0, 180.0, 270.0] {
+            rots.push((rot0 + d) % 360.0);
+        }
+        let p = Params { near: aim, count: 1, within: reach, step: 0.25, rots, apart: 0.5, pad, clear: Vec::new() };
+        let part = board.parts[i].clone();
+        let found = find(board, &part, Some(i), &p);
+        match found.spots.first() {
+            Some(s) => {
+                board.parts[i].pos = s.pos;
+                board.parts[i].rot = s.rot;
+                out.push((i, Some(s.dist)));
+            }
+            None => {
+                board.parts[i].pos = was[k].0;
+                board.parts[i].rot = was[k].1;
+                out.push((i, None));
+            }
+        }
+        placed.push(i);
+    }
+    out
+}

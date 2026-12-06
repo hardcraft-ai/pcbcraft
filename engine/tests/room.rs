@@ -97,3 +97,36 @@ fn the_ways_out_of_a_pad_name_what_ends_them() {
     assert!(right.stop.as_deref().is_some_and(|w| w.contains("R1.2")), "{right:?}");
     assert!(right.free < 0.8, "{right:?}");
 }
+
+/// Room by a chip: its capacitor, far off, comes by the pin it serves; a resistor in the way of
+/// nothing stays where it stood.
+#[test]
+fn make_room_brings_a_capacitor_to_its_pin() {
+    let src = r#"(kicad_pcb (version 20240108) (generator test)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "+3V3") (net 2 "GND") (net 3 "A")
+  (gr_rect (start 0 0) (end 60 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "Package_SO:SOIC-8" (layer "F.Cu") (at 20 20) (property "Reference" "U1") (property "Value" "x") (sheetname "/")
+    (fp_rect (start -2 -2) (end 2 2) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 2 "GND"))
+    (pad "3" smd rect (at 0 1.5) (size 0.6 0.6) (layers "F.Cu") (net 3 "A")))
+  (footprint "Capacitor_SMD:C_0402_1005Metric" (layer "F.Cu") (at 50 30) (property "Reference" "C1") (property "Value" "100n") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND")))
+  (footprint "Resistor_SMD:R_0402_1005Metric" (layer "F.Cu") (at 10 10) (property "Reference" "R1") (property "Value" "1k") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 3 "A"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND"))))"#;
+    let (mut b, _) = pcbcraft::kicad::parse(src).unwrap();
+    let c1 = b.parts.iter().position(|q| q.refdes == "C1").unwrap();
+    let r1 = b.parts.iter().position(|q| q.refdes == "R1").unwrap();
+    let got = pcbcraft::room::make_room(&mut b, &[c1, r1], 40.0);
+    assert!(got.iter().all(|g| g.1.is_some()), "{got:?}");
+    let pin = b.parts[0].to_abs(b.parts[0].pads[0].pos);
+    let cap = b.parts[c1].to_abs(b.parts[c1].pads[0].pos);
+    assert!(cap.dist(pin) < 3.0, "C1 pad 1 at {cap:?}, U1 pin 1 at {pin:?}");
+    assert!(b.parts[r1].pos.dist(pcbcraft::geom::Pt::new(10.0, 10.0)) < 0.01);
+    assert_eq!(pcbcraft::drc::check(&b).count("courtyard"), 0);
+}

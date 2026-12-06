@@ -195,8 +195,10 @@ come from the board, else from the schematic beside it (`BOARD.kicad_sch`); with
   says it; else the chip whose pin on the net is drawn nearest the capacitor in the schematic. The line says which
   ("its Serves field", "its chip by the schematic"); `place` pulls it to that chip. When the schematic is drawn
   otherwise, move the capacitor symbol by its chip (`pcbcraft schematic set FILE C158 --at X,Y`) or write the field
-  (`pcbcraft schematic set FILE C158 --field Serves=U38.16`, then `pcbcraft fields BOARD` brings it onto the board).
-  A chip not fitted (DNP) gets no "no bypass" line.
+  (`pcbcraft schematic set FILE C158 --field Serves=U38.16`). `check` and `place` read the schematic beside the
+  board, so the field counts at once; `pcbcraft fields BOARD` (or `update --apply`, which brings the fields too)
+  writes it onto the footprint as well, for a board read without its schematic. A chip not fitted (DNP) is not
+  taken as the owner while a fitted chip is on the rail, and gets no "no bypass" line.
 - A crystal wants to be within 8 mm of the chip pin it drives.
 - "U6 pin 16 VDD33 (+3.3V) has no bypass capacitor within 5 mm": every supply input wants one of its own.
 Distances are pad centre to pad centre. Tens of mm is a part left where it was put; a few mm over can be the
@@ -206,6 +208,13 @@ tracks' room, weigh it with the user.
 ones left behind back to the free spot nearest their pin. On a board that is placed already, or routed, do not
 place it all again for that: for each line, `pcbcraft room BOARD C59 --near IC7.21 --pad 1 --within 5` (the pad on
 the served net) gives the spots and the `move` that puts it there; `move` gives it its tracks back.
+When `room` finds no spot because the area round a chip is full (a crystal or a shunt beside the board, capacitors
+two chips away), `pcbcraft place BOARD --make-room IC4,IC7 --radius 6 [--clear-copper] -o TRY.kicad_pcb` takes the
+small parts within the radius off, with what serves those chips wherever it stands and what waits beside the board,
+and puts them back one at a time by their pins: crystals, then capacitors (the big ones first), then the rest where
+they stood. Every other part stays and so does its copper; `--clear-copper` takes up every net's copper within the
+radius as well, so that the parts can come right up to the chips. Then `route TRY --link open`, `check`, and compare
+with the board before (`pcbcraft diff`): keep it or drop it.
 
 ## A small change to a routed board
 
