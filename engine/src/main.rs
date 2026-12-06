@@ -1770,6 +1770,11 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         if !open.is_empty() {
             let (again, _) = pcbcraft::rework::link(&mut b, &open, &[], &p, &mut |_, _| true);
             println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
+            // What was routed to a piece now taken up leads nowhere (GitHub #15).
+            let tidy = drc::drop_dangling(&mut b, &open);
+            if tidy > 0 {
+                println!("  stubs      {tidy} track(s) that led to a piece taken up");
+            }
         }
         // A piece that the routing did not meet ends in nothing: it goes, on any net (GitHub #15).
         let ends: Vec<pcbcraft::geom::Pt> = drc::check(&b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
