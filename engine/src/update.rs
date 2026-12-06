@@ -374,6 +374,7 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     }
     let mut done = Done::default();
     let before_tracks = now.tracks.len();
+    let tracks_were = now.tracks.clone();
     now.tracks.retain(|t| t.locked || !hit.iter().any(|ap| ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
     let before_vias = now.vias.len();
     now.vias.retain(|v| v.locked || !hit.iter().any(|ap| ap.shape.sdf(v.pos) <= v.dia / 2.0));
@@ -399,6 +400,24 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     // Taken up only as far as the nearest via or junction: a run a person may have shaped stays,
     // and `route --link` builds on it. A via left joining nothing goes.
     drc::tidy(now, &ids, 1);
+    // A via at the end of a run that went, left joining nothing but its net's zone: it was the
+    // changed pad's way down to the plane, and would stand in the way of its new track. A via
+    // that never had a track (one that stitches the plane) stays.
+    let same = |x: &crate::board::Track, t: &crate::board::Track| x.net == t.net && x.layer == t.layer && x.a.dist(t.a) < 1e-6 && x.b.dist(t.b) < 1e-6;
+    let gone: Vec<&crate::board::Track> = tracks_were.iter().filter(|t| ids.contains(&t.net) && !now.tracks.iter().any(|x| same(x, t))).collect();
+    let nl = now.layers.len();
+    let now_pads = now.abs_pads();
+    let orphan: Vec<bool> = now
+        .vias
+        .iter()
+        .map(|v| {
+            let span = v.layer_mask(nl);
+            let meets = |t: &crate::board::Track| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0;
+            !v.locked && ids.contains(&v.net) && gone.iter().any(|t| meets(t)) && !now.tracks.iter().any(meets) && !now_pads.iter().any(|ap| ap.net == v.net && ap.layers & span != 0 && ap.shape.sdf(v.pos) <= v.dia / 2.0)
+        })
+        .collect();
+    let mut k = orphan.iter();
+    now.vias.retain(|_| !*k.next().unwrap());
     done.tracks = before_tracks - now.tracks.len();
     done.vias = before_vias - now.vias.len();
     // The nets this change opened, not every net open on the board (a plane net counted open

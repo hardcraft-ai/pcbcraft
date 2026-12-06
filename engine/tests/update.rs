@@ -111,3 +111,26 @@ fn a_run_is_taken_up_as_far_as_its_first_via() {
     assert_eq!((done.tracks, done.vias), (1, 0), "only the piece from the pad to the first via");
     assert_eq!(now.tracks.iter().filter(|t| now.net_name(t.net) == "Net-(R1-Pad2)").count(), 2);
 }
+
+/// A pad leaves a plane net: its stub to the plane and the via at its end go, so that the way out
+/// of the pad is free for its new net; a via that only stitches the plane stays.
+#[test]
+fn the_via_to_the_plane_goes_with_the_pad_that_left_it() {
+    let board = BOARD.replace(
+        r#"  (segment (start 10.8 10) (end 19.2 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))"#,
+        r#"  (segment (start 10.8 10) (end 13 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))
+  (via (at 13 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "Net-(R1-Pad2)") (uuid "v1"))
+  (via (at 16 14) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "Net-(R1-Pad2)") (uuid "v2"))
+  (zone (net "Net-(R1-Pad2)") (net_name "Net-(R1-Pad2)") (layer "B.Cu") (polygon (pts (xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19))))"#,
+    );
+    let (b, _) = kicad::parse(&board).unwrap();
+    let n = b.net_id("Net-(R1-Pad2)").unwrap();
+    assert!(b.zone_layers(n) != 0, "the net has a zone");
+    assert_eq!(b.vias.len(), 2);
+    let p = Plan { changes: vec![Change::PadNet { part: "R1".into(), pad: "2".into(), from: "Net-(R1-Pad2)".into(), to: "A".into() }], ..Default::default() };
+    let mut now = b.clone();
+    let done = take_up(&b, &mut now, &p);
+    assert_eq!((done.tracks, done.vias), (1, 1), "the stub and the via at its end");
+    assert_eq!(now.vias.len(), 1);
+    assert!((now.vias[0].pos.x - 16.0).abs() < 1e-9, "the stitching via stays");
+}
