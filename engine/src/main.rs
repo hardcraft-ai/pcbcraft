@@ -238,6 +238,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                            of the chips (route --link open lays it again). Locked parts stay;
                            so do parts on nets of a class kept to its layers or without vias
                            (RF), copper and all, unless --free-rf
+      --from-here [--radius 2] [--reach 15]
+                           on a board placed near a fit already (by hand, or every part
+                           where an earlier revision has it): only the small parts that stand
+                           in one another's way (courtyards, pads too near) and those within
+                           R mm of them are put back as --make-room does, by the pins they
+                           serve; chips, connectors and locked parts stay and are named
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
       --size WxH           board size in mm, when you have decided it
@@ -2457,7 +2463,7 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here"])?;
     let source = a.board()?;
     let mut turned = None;
     let (mut b, doc) = match a.get("sides") {
@@ -2491,10 +2497,17 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     // parts within --radius of them, and those waiting beside the board, are free for this run;
     // every other part stays where it is, and only the copper at the freed parts' pads is taken up.
     let say = |line: String| println!("{line}");
+    // --from-here: the same, round the parts that stand in one another's way, on a board placed
+    // near a fit already (by hand, or from an earlier revision).
+    let from_here = a.has("from-here");
     let making = match a.get("make-room") {
-        None => None,
-        Some(list) => {
-            let m = pcbcraft::room::MakeRoom { chips: pcbcraft::room::chips_named(&b, list)?, radius: a.num("radius")?.unwrap_or(8.0), reach: a.num("reach")?.unwrap_or(15.0), clear_copper: a.has("clear-copper"), free_rf: a.has("free-rf") };
+        None if !from_here => None,
+        list => {
+            let chips = match list {
+                Some(list) => pcbcraft::room::chips_named(&b, list)?,
+                None => pcbcraft::room::all_chips(&b),
+            };
+            let m = pcbcraft::room::MakeRoom { chips, radius: a.num("radius")?.unwrap_or(if from_here { 2.0 } else { 8.0 }), reach: a.num("reach")?.unwrap_or(15.0), clear_copper: a.has("clear-copper"), free_rf: a.has("free-rf"), from_here: from_here && list.is_none() };
             let freed = pcbcraft::room::free_parts(&mut b, &m, &say)?;
             Some((m, freed))
         }
@@ -2515,7 +2528,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
         println!("next       pcbcraft route {} --link open lays what the freed parts left open", out.display());
         println!("wrote {}", out.display());
-        record(&a, &out, &b, &chk, "place", &format!("make room by {}", a.get("make-room").unwrap_or("")), Json::Null)?;
+        record(&a, &out, &b, &chk, "place", &a.get("make-room").map_or("make legal from here".to_string(), |l| format!("make room by {l}")), Json::Null)?;
         return Ok(missed.is_empty() && chk.count("courtyard") == 0);
     }
     let quiet = a.has("quiet");

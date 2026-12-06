@@ -464,10 +464,12 @@ pub fn make_room(board: &mut Board, chips: &[usize], free: &[usize], reach: f64)
     for (k, &i) in free.iter().enumerate() {
         board.parts[i].pos = far + Pt::new(20.0 * k as f64, 0.0);
     }
-    // Crystals, then capacitors, then the rest; the big ones of a kind first, as they fit fewer places.
+    // Crystals, then capacitors, then the rest; among the capacitors the one held nearest its pin
+    // first (a radio bypass of 3 mm before a bulk one of 10), then the big ones, as they fit fewer places.
     let area = |k: usize| board.parts[free[k]].body.w() * board.parts[free[k]].body.h();
+    let limit = |k: usize| ties.iter().find(|t| t.part == free[k]).map_or(f64::MAX, |t| t.limit);
     let mut order: Vec<usize> = (0..free.len()).collect();
-    order.sort_by(|&a, &b| kinds[a].cmp(&kinds[b]).then(area(b).total_cmp(&area(a))));
+    order.sort_by(|&a, &b| kinds[a].cmp(&kinds[b]).then(limit(a).total_cmp(&limit(b))).then(area(b).total_cmp(&area(a))));
     let mut placed: Vec<usize> = Vec::new();
     let mut out = Vec::new();
     for k in order {
@@ -504,10 +506,24 @@ pub fn make_room(board: &mut Board, chips: &[usize], free: &[usize], reach: f64)
         for d in [90.0, 180.0, 270.0] {
             rots.push((rot0 + d) % 360.0);
         }
-        let p = Params { near: aim, count: 1, within: reach, step: 0.25, rots, apart: 0.5, pad, clear: Vec::new() };
+        // A part that serves a pin is sought first within the distance `check` asks of it, and
+        // only then farther out (place_freed tells it).
         let part = board.parts[i].clone();
-        let found = find(board, &part, Some(i), &p);
-        match found.spots.first() {
+        let mut spot = None;
+        let mut reaches = vec![reach];
+        if let Some(t) = tie {
+            if t.limit < reach {
+                reaches.insert(0, t.limit);
+            }
+        }
+        for within in reaches {
+            let p = Params { near: aim, count: 1, within, step: 0.25, rots: rots.clone(), apart: 0.5, pad, clear: Vec::new() };
+            if let Some(s) = find(board, &part, Some(i), &p).spots.into_iter().next() {
+                spot = Some(s);
+                break;
+            }
+        }
+        match spot {
             Some(s) => {
                 board.parts[i].pos = s.pos;
                 board.parts[i].rot = s.rot;
@@ -536,6 +552,39 @@ pub struct MakeRoom {
     pub clear_copper: bool,
     /// Parts on nets of a class kept to its layers or without vias are free as well.
     pub free_rf: bool,
+    /// `--from-here`: no chips named; the room is made where parts stand in one another's way
+    /// (courtyards, pads too near), and `chips` are all parts that are not small.
+    pub from_here: bool,
+}
+
+/// The parts that stand in one another's way: courtyards that overlap on the same side (as the
+/// check counts them) and parts with a pad too near another part's copper.
+pub fn standing_in_the_way(b: &Board) -> Vec<usize> {
+    let tol = crate::drc::COURTYARD_TOL;
+    let mut out = Vec::new();
+    for i in 0..b.parts.len() {
+        for j in i + 1..b.parts.len() {
+            let (p, q) = (&b.parts[i], &b.parts[j]);
+            if p.back != q.back && !p.is_through() && !q.is_through() {
+                continue;
+            }
+            if p.abs_body().grow(-tol).overlap(&q.abs_body().grow(-tol)) > 0.0 {
+                out.extend([i, j]);
+            }
+        }
+    }
+    for v in crate::drc::check(b).violations.iter().filter(|v| v.kind == "clearance") {
+        out.extend((0..b.parts.len()).filter(|&i| b.parts[i].abs_body().grow(0.05).contains(v.at)));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `--from-here`: every part that is not small counts as a chip, so that what serves one is
+/// brought to its pin.
+pub fn all_chips(b: &Board) -> Vec<usize> {
+    (0..b.parts.len()).filter(|&i| !crate::names::small(&b.parts[i])).collect()
 }
 
 /// The parts set free for one making of room, and the locks as they were before it.
@@ -560,14 +609,26 @@ pub fn chips_named(b: &Board, list: &str) -> Result<Vec<usize>, String> {
 /// are told.
 pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<Freed, String> {
     let (chips, radius) = (&m.chips, m.radius);
-    let list = chips.iter().map(|&c| b.parts[c].refdes.as_str()).collect::<Vec<_>>().join(",");
+    let list = if m.from_here { "the parts in one another's way".to_string() } else { chips.iter().map(|&c| b.parts[c].refdes.as_str()).collect::<Vec<_>>().join(",") };
     let locks: Vec<bool> = b.parts.iter().map(|q| q.locked).collect();
     let waiting = b.waiting();
     // What serves those chips is freed wherever it stands, and what serves a freed crystal.
     let ties = crate::support::ties(b);
-    let mut serving: Vec<usize> = ties.iter().filter(|t| chips.contains(&t.to)).map(|t| t.part).collect();
+    let mut serving: Vec<usize> = if m.from_here { Vec::new() } else { ties.iter().filter(|t| chips.contains(&t.to)).map(|t| t.part).collect() };
     serving.extend(ties.iter().filter(|t| serving.contains(&t.to)).map(|t| t.part).collect::<Vec<_>>());
-    let boxes: Vec<Aabb> = chips.iter().map(|&c| b.parts[c].abs_body().grow(radius)).collect();
+    // Room by the chips named, or (--from-here) round the parts that stand in one another's way.
+    let trouble = if m.from_here { standing_in_the_way(b) } else { Vec::new() };
+    if m.from_here {
+        let big: Vec<&str> = trouble.iter().filter(|&&i| !crate::names::small(&b.parts[i]) || b.parts[i].locked).map(|&i| b.parts[i].refdes.as_str()).collect();
+        if trouble.is_empty() {
+            return Err("--from-here: no part stands in another's way; nothing to do".into());
+        }
+        if !big.is_empty() {
+            say(format!("in the way {}: chips, connectors or locked parts; they stay, so move them first (pcbcraft move) if they overlap one another", big.join(" ")));
+        }
+    }
+    let centres: &[usize] = if m.from_here { &trouble } else { chips };
+    let boxes: Vec<Aabb> = centres.iter().map(|&c| b.parts[c].abs_body().grow(radius)).collect();
     let near = |b: &Board, i: usize| boxes.iter().any(|bx| bx.contains(b.parts[i].pos));
     // A part on a net whose class keeps it to its layers or without vias (a radio line and its
     // matching) stays, unless free_rf: its line has one way out, and the parts moved round it
@@ -613,6 +674,11 @@ pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<F
         t += t0 - b.tracks.len();
         v += v0 - b.vias.len();
     }
+    // Not every small part is a passive: a shield clip or a small connector that moves is told.
+    let other: Vec<&str> = free.iter().map(|&i| b.parts[i].refdes.as_str()).filter(|r| !matches!(crate::names::prefix(r).as_str(), "R" | "C" | "L" | "FB" | "D" | "Y" | "X" | "TP")).collect();
+    if !other.is_empty() {
+        say(format!("freed too  {}: not resistors, capacitors or the like; lock them if they must stay (pcbcraft lock BOARD REF)", other.join(" ")));
+    }
     let names: Vec<&str> = free.iter().map(|&i| b.parts[i].refdes.as_str()).collect();
     say(format!("make room  {} part(s) free within {radius} mm of {list} or beside the board: {}; every other part stays; {t} track(s) and {v} via(s) at their pads taken up", free.len(), names.join(" ")));
     Ok(Freed { parts: free, locks })
@@ -625,9 +691,14 @@ pub fn place_freed(b: &mut Board, m: &MakeRoom, freed: Freed, say: &dyn Fn(Strin
     let got = make_room(b, chips, free, m.reach);
     let tied = crate::support::ties(b);
     let mut missed = Vec::new();
+    let mut far: Vec<String> = Vec::new();
     for (i, d) in &got {
         let q = &b.parts[*i];
         match (d, tied.iter().find(|t| t.part == *i && (chips.contains(&t.to) || free.contains(&t.to)))) {
+            (Some(d), Some(t)) if *d > t.limit + 0.05 => {
+                far.push(format!("{} {:.1} mm from {}.{} (check wants {} mm)", q.refdes, d, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, t.limit));
+                say(format!("  placed   {} by {}.{}: {:.1} mm from where it was aimed, beyond the {} mm it wants", q.refdes, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, d, t.limit))
+            }
             (Some(d), Some(t)) => say(format!("  placed   {} by {}.{}: {:.1} mm from where it was aimed", q.refdes, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, d)),
             (Some(d), None) => say(format!("  placed   {} {:.1} mm from where it was aimed (by its nets, or where it stood)", q.refdes, d)),
             (None, _) => missed.push(q.refdes.clone()),
@@ -635,6 +706,9 @@ pub fn place_freed(b: &mut Board, m: &MakeRoom, freed: Freed, say: &dyn Fn(Strin
     }
     if !missed.is_empty() {
         say(format!("  no room  {}: left where they stood; a larger --radius frees more around them", missed.join(" ")));
+    }
+    if !far.is_empty() {
+        say(format!("  too far  {}: no room nearer; lock what must not take their place, or free less (a smaller --radius)", far.join("; ")));
     }
     for (q, was) in b.parts.iter_mut().zip(&freed.locks) {
         q.locked = *was;

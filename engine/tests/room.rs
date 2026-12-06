@@ -195,7 +195,7 @@ fn making_room_frees_the_small_parts_by_the_chip_and_holds_the_rest() {
     assert_eq!(start.tracks.len(), 1);
     let (c1, r1) = (start.parts.iter().position(|q| q.refdes == "C1").unwrap(), start.parts.iter().position(|q| q.refdes == "R1").unwrap());
     assert!(chips_named(&start, "U1,U9").unwrap_err().contains("U9: no such part"));
-    let m = MakeRoom { chips: chips_named(&start, "U1").unwrap(), radius: 12.0, reach: 40.0, clear_copper: false, free_rf: false };
+    let m = MakeRoom { chips: chips_named(&start, "U1").unwrap(), radius: 12.0, reach: 40.0, clear_copper: false, free_rf: false, from_here: false };
 
     // The capacitor serves the chip and is free wherever it stands; the resistor is within reach.
     let mut b = start.clone();
@@ -258,4 +258,102 @@ fn making_room_frees_the_small_parts_by_the_chip_and_holds_the_rest() {
     assert_eq!(kept.tracks.len(), 1, "a track of a net of no freed pad stays");
     free_parts(&mut b, &MakeRoom { clear_copper: true, ..m.clone() }, &say).unwrap();
     assert!(b.tracks.is_empty());
+}
+
+/// Room by a chip walled in: one pocket by its supply pin, room enough for one capacitor. The one
+/// held nearest its pin (a bypass of 5 mm) gets the pocket before a bulk one of 10 mm, which is
+/// bigger; the bulk one goes farther out, past its own limit (place_freed names it).
+#[test]
+fn make_room_gives_the_pocket_to_the_capacitor_held_nearest() {
+    let wall = |r: &str, x0: f64, y0: f64, x1: f64, y1: f64| {
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hw, hh) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+        format!(r#"  (footprint "Package_X:Wall" (layer "F.Cu") (at {cx} {cy}) (property "Reference" "{r}") (property "Value" "w") (sheetname "/")
+    (fp_rect (start {} {}) (end {hw} {hh}) (layer "F.CrtYd") (stroke (width 0.05))))
+"#, -hw, -hh)
+    };
+    let mut src = String::from(r#"(kicad_pcb (version 20240108) (generator test)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "+3V3") (net 2 "GND")
+  (gr_rect (start 0 0) (end 60 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "Package_SO:SOIC-8" (layer "F.Cu") (at 20 20) (property "Reference" "U1") (property "Value" "x") (sheetname "/")
+    (fp_rect (start -2 -1) (end 2 1) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 2 "GND"))
+    (pad "3" smd rect (at -0.5 -0.5) (size 0.3 0.3) (layers "F.Cu")) (pad "4" smd rect (at 0 -0.5) (size 0.3 0.3) (layers "F.Cu"))
+    (pad "5" smd rect (at 0.5 -0.5) (size 0.3 0.3) (layers "F.Cu")) (pad "6" smd rect (at -0.5 0.5) (size 0.3 0.3) (layers "F.Cu"))
+    (pad "7" smd rect (at 0 0.5) (size 0.3 0.3) (layers "F.Cu")) (pad "8" smd rect (at 0.5 0.5) (size 0.3 0.3) (layers "F.Cu")))
+  (footprint "Capacitor_SMD:C_0402_1005Metric" (layer "F.Cu") (at 50 35) (property "Reference" "C1") (property "Value" "100n") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND")))
+  (footprint "Capacitor_SMD:C_0805_2012Metric" (layer "F.Cu") (at 50 5) (property "Reference" "C2") (property "Value" "10u") (sheetname "/")
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1 0) (size 0.9 1.2) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 1 0) (size 0.9 1.2) (layers "F.Cu") (net 2 "GND")))
+"#);
+    // The pocket: x 14.9 to 18, y 18.8 to 21.2, room for one of the two; everything else within
+    // 10 mm of the pin is wall.
+    src += &wall("W1", 2.0, 8.0, 14.9, 32.0);
+    src += &wall("W2", 14.9, 8.0, 32.0, 18.8);
+    src += &wall("W3", 14.9, 21.2, 32.0, 32.0);
+    src += &wall("W4", 22.0, 18.8, 32.0, 21.2);
+    src += ")";
+    let (mut b, _) = pcbcraft::kicad::parse(&src).unwrap();
+    let at = |b: &pcbcraft::board::Board, r: &str| b.parts.iter().position(|q| q.refdes == r).unwrap();
+    let (c1, c2) = (at(&b, "C1"), at(&b, "C2"));
+    let got = pcbcraft::room::make_room(&mut b, &[0], &[c2, c1], 40.0);
+    assert!(got.iter().all(|g| g.1.is_some()), "{got:?}");
+    let pin = b.parts[0].to_abs(b.parts[0].pads[0].pos);
+    let d = |i: usize| b.parts[i].to_abs(b.parts[i].pads[0].pos).dist(pin);
+    assert!(d(c1) < 5.0, "C1 {:.1} mm from the pin, C2 {:.1}", d(c1), d(c2));
+    assert!(d(c2) > 10.0, "C2 {:.1} mm", d(c2));
+    assert_eq!(pcbcraft::drc::check(&b).count("courtyard"), 0);
+}
+
+/// --from-here: two capacitors on top of each other by their chip are put apart, by the pin they
+/// serve; a resistor that stands in nobody's way stays where it is.
+#[test]
+fn from_here_moves_only_what_stands_in_the_way() {
+    let src = r#"(kicad_pcb (version 20240108) (generator test)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "+3V3") (net 2 "GND") (net 3 "A")
+  (gr_rect (start 0 0) (end 60 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "Package_SO:SOIC-8" (layer "F.Cu") (at 20 20) (property "Reference" "U1") (property "Value" "x") (sheetname "/")
+    (fp_rect (start -2 -1) (end 2 1) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 1.5 0) (size 0.6 0.6) (layers "F.Cu") (net 2 "GND"))
+    (pad "3" smd rect (at -0.5 -0.5) (size 0.3 0.3) (layers "F.Cu") (net 3 "A")) (pad "4" smd rect (at 0 -0.5) (size 0.3 0.3) (layers "F.Cu"))
+    (pad "5" smd rect (at 0.5 -0.5) (size 0.3 0.3) (layers "F.Cu")) (pad "6" smd rect (at -0.5 0.5) (size 0.3 0.3) (layers "F.Cu"))
+    (pad "7" smd rect (at 0 0.5) (size 0.3 0.3) (layers "F.Cu")) (pad "8" smd rect (at 0.5 0.5) (size 0.3 0.3) (layers "F.Cu")))
+  (footprint "Capacitor_SMD:C_0402_1005Metric" (layer "F.Cu") (at 16 20) (property "Reference" "C1") (property "Value" "100n") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND")))
+  (footprint "Capacitor_SMD:C_0402_1005Metric" (layer "F.Cu") (at 16.3 20.2) (property "Reference" "C2") (property "Value" "1u") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND")))
+  (footprint "Resistor_SMD:R_0402_1005Metric" (layer "F.Cu") (at 40 30) (property "Reference" "R1") (property "Value" "1k") (sheetname "/")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 3 "A"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND"))))"#;
+    let (mut b, _) = kicad::parse(src).unwrap();
+    let at = |b: &pcbcraft::board::Board, r: &str| b.parts.iter().position(|q| q.refdes == r).unwrap();
+    let (c1, c2, r1) = (at(&b, "C1"), at(&b, "C2"), at(&b, "R1"));
+    assert!(drc::check(&b).count("courtyard") > 0);
+    let m = room::MakeRoom { chips: room::all_chips(&b), radius: 2.0, reach: 15.0, clear_copper: false, free_rf: false, from_here: true };
+    let said = std::cell::RefCell::new(Vec::new());
+    let say = |l: String| said.borrow_mut().push(l);
+    let freed = room::free_parts(&mut b, &m, &say).unwrap();
+    assert!(freed.parts.contains(&c1) && freed.parts.contains(&c2) && !freed.parts.contains(&r1), "{:?}", said.borrow());
+    let (placed, missed) = room::place_freed(&mut b, &m, freed, &say);
+    assert_eq!((placed, missed.len()), (2, 0), "{:?}", said.borrow());
+    assert_eq!(drc::check(&b).count("courtyard"), 0);
+    assert!(b.parts[r1].pos.dist(Pt::new(40.0, 30.0)) < 1e-9);
+    let pin = b.parts[0].to_abs(b.parts[0].pads[0].pos);
+    for c in [c1, c2] {
+        let d = b.parts[c].to_abs(b.parts[c].pads[0].pos).dist(pin);
+        assert!(d < 5.0, "{} {d:.1} mm from its pin", b.parts[c].refdes);
+    }
 }

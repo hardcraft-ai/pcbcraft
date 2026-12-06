@@ -423,6 +423,8 @@ pub struct Tie {
     /// The part and pad it serves.
     pub to: usize,
     pub to_pad: usize,
+    /// How near the pin `check` wants it, mm.
+    pub limit: f64,
 }
 
 /// Which pin each serving part belongs to, by the same reading as `review` but without looking
@@ -440,7 +442,7 @@ pub fn ties(board: &Board) -> Vec<Tie> {
                 continue;
             }
             if let Some((c, ck)) = look.chips.iter().find_map(|&c| parts[c].pads.iter().position(|cq| cq.net == q.net).map(|ck| (c, ck))) {
-                out.push(Tie { part: y, pad: k, to: c, to_pad: ck });
+                out.push(Tie { part: y, pad: k, to: c, to_pad: ck, limit: CRYSTAL });
             }
         }
     }
@@ -453,7 +455,7 @@ pub fn ties(board: &Board) -> Vec<Tie> {
         let t = turn.entry(s.pins.clone()).or_insert(0);
         let (c, ck) = s.pins[*t % s.pins.len()];
         *t += 1;
-        out.push(Tie { part: i, pad: s.pad, to: c, to_pad: ck });
+        out.push(Tie { part: i, pad: s.pad, to: c, to_pad: ck, limit: s.limit });
     }
     out
 }

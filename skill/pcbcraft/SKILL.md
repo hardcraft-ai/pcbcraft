@@ -237,8 +237,10 @@ the served net) gives the spots and the `move` that puts it there; `move` gives 
 When `room` finds no spot because the area round a chip is full (a crystal or a shunt beside the board, capacitors
 two chips away), `pcbcraft place BOARD --make-room IC4,IC7 --radius 6 [--clear-copper] -o TRY.kicad_pcb` takes the
 small parts within the radius off, with what serves those chips wherever it stands and what waits beside the board,
-and puts them back one at a time by their pins: crystals, then capacitors (the big ones first), then the rest where
-they stood. Every other part stays and so does its copper; `--clear-copper` takes up every net's copper within the
+and puts them back one at a time by their pins: crystals, then capacitors (the one held nearest its pin first, a
+radio bypass before a bulk one; then the big ones), then the rest where they stood. A capacitor is sought within
+the distance `check` wants of it first; one that finds room only farther out is named (`too far`). Shield clips and
+other small parts that are not passives are named when freed (`freed too`): lock what must stay. Every other part stays and so does its copper; `--clear-copper` takes up every net's copper within the
 radius as well, so that the parts can come right up to the chips. Parts on nets of a class kept to its layers or
 without vias (RF lines and their matching) stay, with their copper, so that the line keeps its one way out;
 `--free-rf` frees them too. Locked parts never move; they are named when they stand in the area. `room` (and so
@@ -248,6 +250,13 @@ via right outside the pad, for two rows of vias where the pins are closer than a
 0.5 mm pitch with the usual via: every other via stands a row further out). A refused spot says "the way out of
 pad IC7.28". A part placed before this rule may stand there still: a failed `route` names it. `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
 with the board before (`pcbcraft diff`): keep it or drop it.
+
+A dense board (a small card that is nearly all courtyard) is seldom placed from nothing: annealing heaps the small
+parts on the chips. Place the chips, connectors and the parts at the edge first, by hand or where an earlier
+revision has them (`move`, then `lock`), set the rest near where they belong, and then
+`pcbcraft place BOARD --from-here [--radius 2] -o TRY.kicad_pcb`: only the small parts that stand in one another's
+way (courtyards, pads too near) and those within the radius of them are put back as `--make-room` does, by the pins
+they serve; everything else stays. Chips that overlap one another are named and stay: move them first.
 
 ## A small change to a routed board
 
