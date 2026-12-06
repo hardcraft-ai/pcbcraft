@@ -47,6 +47,13 @@ impl Report {
         self.violations.iter().filter(|v| v.kind == kind).count()
     }
 
+    /// Courtyard overlaps between two locked parts: put so by the designer (a probe by a guide
+    /// pin), which no placement can change.
+    pub fn courtyard_fixed(&self, board: &Board) -> usize {
+        let locked: std::collections::HashSet<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
+        self.violations.iter().filter(|v| v.kind == "courtyard" && v.what.split(" – ").all(|r| locked.contains(r))).count()
+    }
+
     pub fn clean(&self) -> bool {
         self.violations.is_empty() && self.unconnected.is_empty()
     }

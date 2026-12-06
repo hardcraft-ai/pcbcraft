@@ -373,9 +373,7 @@ fn figures(board: &crate::board::Board) -> Json {
     m.set("open_nets", Json::Arr(rep.unconnected.iter().map(|(n, _)| board.net_name(*n).into()).collect()));
     // Courtyards of two locked parts that overlap were put so by the designer: no branch can
     // change them, and they are not held against any.
-    let locked: HashSet<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
-    let fixed = rep.violations.iter().filter(|v| v.kind == "courtyard" && v.what.split(" – ").all(|r| locked.contains(r))).count();
-    m.set("courtyard_fixed", fixed.into());
+    m.set("courtyard_fixed", rep.courtyard_fixed(board).into());
     m
 }
 

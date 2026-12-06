@@ -1848,6 +1848,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     b.drop_copper();
     print_info(&b);
     print_maker(&b, &a)?;
+    for n in make_up_notes(&b, &board_path) {
+        println!("  note       {n}");
+    }
     let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
     let mut rec = Recorder::new(a.get("record"), &b)?;
@@ -2800,7 +2803,8 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         let (placed, missed) = pcbcraft::room::place_freed(&mut b, &m, freed, &say);
         save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
         let chk = drc::check(&b);
-        println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
+        let fixed = chk.courtyard_fixed(&b);
+        println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}{}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), fixed_note(fixed), chk.count("clearance"));
         println!("next       pcbcraft route {} --link open lays what the freed parts left open", out.display());
         println!("wrote {}", out.display());
         let what = match (a.get("make-room"), a.get("area")) {
@@ -2809,7 +2813,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
             _ => "make legal from here".to_string(),
         };
         record(&a, &out, &b, &chk, "place", &what, Json::Null)?;
-        return Ok(missed.is_empty() && chk.count("courtyard") == 0);
+        return Ok(missed.is_empty() && chk.count("courtyard") == fixed);
     }
     let quiet = a.has("quiet");
     let mut rec = Recorder::new(a.get("record"), &b)?;
@@ -2861,7 +2865,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     }
     save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
-    println!("check      courtyard overlaps {}, airwires {:.1} mm", chk.count("courtyard"), b.airwire_length());
+    println!("check      courtyard overlaps {}{}, airwires {:.1} mm", chk.count("courtyard"), fixed_note(chk.courtyard_fixed(&b)), b.airwire_length());
 
     if let Some(f) = a.get("svg") {
         std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
@@ -2874,6 +2878,32 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "place", a.get("m").unwrap_or(""), place_params_json(&p), m)?;
     }
     Ok(rep.overlap < 1e-6)
+}
+
+/// The overlaps between two locked parts, named apart: no placement changes them, and they do not
+/// fail the command.
+fn fixed_note(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" ({n} between locked parts: not counted against the placement)") }
+}
+
+/// What a board lacks before routing that the result would show only afterwards: net classes, and
+/// planes on inner layers that have nothing on them.
+fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let shown = path.display();
+    if b.classes.is_empty() {
+        let beside = path.with_extension("classes.json");
+        let how = if beside.exists() { format!("pcbcraft classes {shown} --apply {}", beside.display()) } else { format!("sort them first (pcbcraft classes {shown} --apply FILE, skill netclasses)") };
+        notes.push(format!("no net classes: every net goes with the Default track, supplies and pairs too; {how}"));
+    }
+    let n = b.layers.len();
+    if n > 2 {
+        let inner = ((1u32 << n) - 1) & !1 & !(1 << (n - 1));
+        if !b.zones.iter().any(|z| z.layers & inner != 0) {
+            notes.push(format!("the {} inner layer(s) are empty: pcbcraft planes {shown} gives them to ground and the biggest supply", n - 2));
+        }
+    }
+    notes
 }
 
 fn route_params_json(p: &RouteParams) -> Json {
@@ -6584,6 +6614,9 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
             let seated = jig::seat(&mut tb, &mut tdoc, &b, &plan, &p, &name)?;
             if !a.has("json") {
                 println!("  tester     {seated} probes of {} seated and locked, {} parts left to place", t.display(), tb.parts.iter().filter(|q| !q.locked).count());
+                for n in make_up_notes(&tb, &out) {
+                    println!("  note       {n}");
+                }
             }
             kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline) })
         }

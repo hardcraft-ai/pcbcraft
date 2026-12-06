@@ -83,6 +83,9 @@ pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber z
 ```
 
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
+`route` starts with a `note` when the board has no net classes (every net then routes with the Default track) or
+empty inner layers: sort the classes and lay the planes before the run, not after comparing results. Courtyard
+overlaps between two locked parts (a probe by a guide pin) are counted apart and do not fail `place`.
 `pcbcraft help` lists the commands, `pcbcraft COMMAND --help` gives one in full.
 
 ## The schematic first
@@ -399,7 +402,8 @@ locks them first.
 
 ## Names on the silkscreen
 
-`pcbcraft silk board.kicad_pcb --place` after routing. It prints how many names stand beside their part, how many
+`pcbcraft silk board.kicad_pcb --place` after every placement, as a habit, and again after routing: the names
+show the person where things went while the layout is still changing. It prints how many names stand beside their part, how many
 with a line, how many in tables, and which parts got none (`no room`). Tell the user that list: on a dense board it
 is the price of the density, and the cure is a sparser placement or accepting it, not a text below 0.8 mm. Ask before
 changing `--height` or `--min-height`; the maker's smallest legible text decides, not the wish to fit everything.
