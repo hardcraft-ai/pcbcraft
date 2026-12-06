@@ -2322,6 +2322,17 @@ impl Router {
         self.tell(ni);
     }
 
+    /// The cells of each pad of a net, to be put back when a try is undone.
+    fn term_cells(&self, ni: usize) -> Vec<Vec<u32>> {
+        self.nets[ni].terms.iter().map(|t| t.cells.clone()).collect()
+    }
+
+    fn put_term_cells(&mut self, ni: usize, cells: Vec<Vec<u32>>) {
+        for (t, c) in self.nets[ni].terms.iter_mut().zip(cells) {
+            t.cells = c;
+        }
+    }
+
     fn ripup(&mut self, ni: usize) {
         for kb in 0..self.sizes.len() {
             let ct = std::mem::take(&mut self.nets[ni].claims_t[kb]);
@@ -2505,7 +2516,8 @@ impl Router {
                 // crossed, and the order in which they come back decides who gets the room.
                 let mut gained = false;
                 for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
-                    let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing);
+                    // The pads too: a try may give up a pad the old paths reach (#14).
+                    let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing, self.term_cells(ni));
                     self.ripup(ni);
                     self.pres = cross;
                     self.route_net(ni, false);
@@ -2519,7 +2531,7 @@ impl Router {
                         }
                     }
                     let blockers: Vec<usize> = (0..self.nets.len()).filter(|&nj| nj != ni && self.conflicts(nj, false) > 0).collect();
-                    let theirs: Vec<(Vec<Path>, usize)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing)).collect();
+                    let theirs: Vec<(Vec<Path>, usize, Vec<Vec<u32>>)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing, self.term_cells(nj))).collect();
                     let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
                     let mut after = self.nets[ni].missing;
                     let through = after < mine.1;
@@ -2548,11 +2560,13 @@ impl Router {
                     self.ripup(ni);
                     self.nets[ni].paths = mine.0;
                     self.nets[ni].missing = mine.1;
+                    self.put_term_cells(ni, mine.2);
                     self.stamp(ni);
-                    for (&nj, (paths, missing)) in blockers.iter().zip(theirs) {
+                    for (&nj, (paths, missing, cells)) in blockers.iter().zip(theirs) {
                         self.ripup(nj);
                         self.nets[nj].paths = paths;
                         self.nets[nj].missing = missing;
+                        self.put_term_cells(nj, cells);
                         self.stamp(nj);
                     }
                     if !through {
@@ -2849,7 +2863,7 @@ impl Router {
                         // A track that ends on the pad itself is led to the pad's middle; one that
                         // ends on the pad's escape is connected already.
                         let term = &ns.terms[t];
-                        if !term.cells[..term.pad_cells].contains(&node) || (term.entry && !drawn.insert((t, node))) {
+                        if !term.cells.get(..term.pad_cells).is_some_and(|c| c.contains(&node)) || (term.entry && !drawn.insert((t, node))) {
                             return;
                         }
                         let (l, p) = self.pos(node);
