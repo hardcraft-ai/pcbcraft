@@ -1110,9 +1110,9 @@ fn print_setup(b: &Board, path: &Path) {
 }
 
 /// What the pass that brings tracks into pads along their length did.
-fn print_axial((done, left): (usize, usize)) {
-    if done + left > 0 {
-        println!("  axial      {done} track(s) laid again to leave their pad from its middle along its length; {left} could not be, for want of room (check names them)");
+fn print_axial(done: (usize, usize)) {
+    if let Some(l) = pcbcraft::entries::axial_line(done) {
+        println!("{l}");
     }
 }
 
@@ -1583,86 +1583,14 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
 /// What the router warns of, the plane nets, and every net that did not get through with the
 /// reason why.
 fn print_failed(b: &Board, r: &route::Router) {
-    for w in &r.warnings {
-        println!("  warning: {w}");
-    }
-    let planes: Vec<&str> = r.plane_nets().iter().map(|&n| b.net_name(n)).collect();
-    if !planes.is_empty() {
-        println!("  planes     {} (pads get a via to the plane)", planes.join(" "));
-    }
-    for (n, k) in r.failed() {
-        let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
-        let why = match walled {
-            0 => "other nets are in the way",
-            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
-            _ => "partly fixed copper, partly other nets in the way",
-        };
-        println!("  failed     {} ({} link(s)): {why}", b.net_name(n), k);
-        // A class that keeps to some layers or takes no vias has less room than the others.
-        let class = b.class_of(n).name;
-        let mut kept: Vec<String> = Vec::new();
-        if b.layers_of(n) != b.all_layers() {
-            kept.push(format!("to {}", b.layers.iter().enumerate().filter(|(i, _)| b.layers_of(n) & (1 << i) != 0).map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(" ")));
-        }
-        if b.no_vias(n) {
-            kept.push("without vias".into());
-        }
-        if !kept.is_empty() {
-            println!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and "));
-        }
-        walled_ends(b, n);
-    }
-}
-
-/// For a net left open: the pads at the ends of its open links whose ways out all end within
-/// 1.5 mm, with what ends them: the copper to move to free the pad.
-fn walled_ends(b: &Board, net: usize) {
-    use pcbcraft::room;
-    let chk = drc::check(b);
-    let pads = b.abs_pads();
-    let mut seen = Vec::new();
-    for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net).take(4) {
-        for end in [p, q] {
-            let Some(ap) = pads.iter().find(|ap| ap.net == n && ap.shape.sdf(end) <= 1e-6) else { continue };
-            if seen.contains(&(ap.part, ap.pad)) {
-                continue;
-            }
-            seen.push((ap.part, ap.pad));
-            let ex = room::exits(b, ap.part, ap.pad, b.class_of(net).track_width, 0.5);
-            if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
-                let part = &b.parts[ap.part];
-                for l in room::exits_lines(b, &ex) {
-                    println!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name);
-                }
-                // The tracks and vias that wall it in may move: laid again with this net, they
-                // make room for it.
-                let mut walls: Vec<String> = ex
-                    .iter()
-                    .filter_map(|e| e.blocked.as_ref().map(|x| x.0.as_str()).or(e.stop.as_deref()))
-                    .filter_map(|w| w.strip_prefix("track ").or_else(|| w.strip_prefix("via ")))
-                    .filter_map(|w| w.rsplit_once(" at (").map(|x| x.0.to_string()))
-                    .collect();
-                walls.sort();
-                walls.dedup();
-                // A net with a zone is not laid anew for this: its vias to the plane would go with
-                // it, and filling does not bring them back. Its piece is moved by hand.
-                let (planes, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| b.zone_layers(n) != 0));
-                if !planes.is_empty() {
-                    println!("    a wall is of {}, a net with a zone: not to be laid anew (its vias to the plane would go). Move that piece: pcbcraft copper BOARD --at X,Y names it, --drop or --move takes it out of the way", planes.join(", "));
-                }
-                if !walls.is_empty() {
-                    let links: Vec<String> = std::iter::once(b.net_name(net).to_string()).chain(walls).map(|n| format!("--link {n}")).collect();
-                    println!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", links.join(" "));
-                }
-            }
-        }
+    for l in pcbcraft::link::failed_lines(b, r) {
+        println!("{l}");
     }
 }
 
 /// `route --link`: add what joins up the nets named, and touch nothing else.
 fn route_link(a: &Args) -> Result<bool, String> {
-    use pcbcraft::board::Keepout;
-    use pcbcraft::geom::Pt;
+    use pcbcraft::link;
     let path = a.board()?;
     // Where it goes is settled before any work is spent.
     let out = a.out(&path)?;
@@ -1670,301 +1598,24 @@ fn route_link(a: &Args) -> Result<bool, String> {
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
-    // The nets: by name, by a pad on them (U1.12), or every open one.
-    let mut nets: Vec<usize> = Vec::new();
-    for v in a.all("link") {
-        for w in v.split(',').map(|w| w.trim()).filter(|w| !w.is_empty()) {
-            let found: Vec<usize> = if w == "open" {
-                drc::check(&b).unconnected.iter().map(|u| u.0).collect()
-            } else if let Some(n) = b.net_id(w).or_else(|| b.net_id(&format!("/{w}"))) {
-                vec![n]
-            } else if let Some((r, pad)) = w.split_once('.') {
-                let part = b.parts.iter().find(|q| q.refdes == r).ok_or_else(|| format!("--link {w}: no part {r}"))?;
-                let pd = part.pads.iter().find(|q| q.name == pad).ok_or_else(|| format!("--link {w}: {r} has no pad {pad}"))?;
-                if pd.net == pcbcraft::board::NO_NET {
-                    return Err(format!("--link {w}: the pad is on no net"));
-                }
-                vec![pd.net]
-            } else {
-                return Err(format!("--link {w}: no net, pad (REF.PAD) or 'open' by that name"));
-            };
-            for n in found {
-                if !nets.contains(&n) {
-                    nets.push(n);
-                }
-            }
-        }
-    }
+    let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, ..Default::default() };
     // A pair: its two nets, laid together anew.
-    let pair = match a.get("pair") {
-        Some(v) => {
-            let names: Vec<&str> = v.split(',').map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
-            let [x, y] = names[..] else { return Err(format!("--pair {v}: two nets, NET,NET")) };
-            let id = |w: &str| b.net_id(w).or_else(|| b.net_id(&format!("/{w}"))).ok_or_else(|| format!("--pair: no net '{w}'"));
-            let (x, y) = (id(x)?, id(y)?);
-            nets = vec![x, y];
-            Some((x, y))
-        }
-        None => None,
-    };
-    // Fences for the new copper: areas to keep out of, and layers it may not use.
-    let bb = b.bbox().grow(5.0);
-    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Pt::new(x0, y0), Pt::new(x1, y0), Pt::new(x1, y1), Pt::new(x0, y1)];
-    let all = b.all_layers();
-    let mut fence: Vec<Keepout> = Vec::new();
-    for v in a.all("avoid") {
-        let n: Vec<f64> = v.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("--avoid {v}: X1,Y1,X2,Y2 in mm"))).collect::<Result<_, _>>()?;
-        let [x0, y0, x1, y1] = n[..] else { return Err(format!("--avoid {v}: X1,Y1,X2,Y2 in mm")) };
-        fence.push(Keepout { poly: rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)), layers: all, no_tracks: true, no_vias: true, no_pour: false, no_parts: false });
+    if let Some(v) = a.get("pair") {
+        let (x, y) = link::pair_named(&b, v)?;
+        (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
-    if let Some(on) = a.get("on") {
-        let mut allowed = 0u32;
-        for l in on.split(',').map(|l| l.trim()) {
-            let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
-            allowed |= 1 << i;
-        }
-        let whole = rect(bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y);
-        fence.push(Keepout { poly: whole.clone(), layers: all & !allowed, no_tracks: true, no_vias: false, no_pour: false, no_parts: false });
-        if allowed.count_ones() == 1 {
-            fence.push(Keepout { poly: whole, layers: all, no_tracks: false, no_vias: true, no_pour: false, no_parts: false });
-        }
-    }
-    // --anew: the nets' own copper is taken up first (what is locked stays), and they are laid again.
-    // A neck, narrower than the line, out of one of its pads, was laid on purpose and stays.
-    let pads_now = b.abs_pads();
-    let line_width = |n: usize| -> Result<f64, String> { Ok(a.num("width")?.unwrap_or_else(|| b.class_of(n).track_width)) };
-    let mut necks: Vec<pcbcraft::board::Track> = Vec::new();
-    for t in b.tracks.iter().filter(|t| nets.contains(&t.net)) {
-        // Out of a pad narrower than the line, and no wider than that pad.
-        let w = line_width(t.net)?;
-        let at_pad = pads_now.iter().any(|ap| {
-            let across = 2.0 * ap.shape.hx.min(ap.shape.hy);
-            ap.net == t.net && ap.layers & (1 << t.layer) != 0 && across + 1e-6 < w && t.width <= across + 1e-6 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6)
-        });
-        if at_pad && t.width < w - 1e-6 && t.a.dist(t.b) < 3.0 {
-            necks.push(t.clone());
-        }
-    }
-    // As the board came, before --anew takes the nets' copper up: a net taken back goes to this.
-    let came = b.clone();
-    if a.has("anew") || pair.is_some() {
-        // A net with a zone keeps its copper: its vias to the plane would go with it, and neither
-        // the router nor filling brings them all back.
-        let planes: Vec<usize> = if pair.is_some() { Vec::new() } else { nets.iter().copied().filter(|&n| b.zone_layers(n) != 0).collect() };
-        if !planes.is_empty() {
-            println!("  note       {} has a zone: --anew leaves its copper as it is (its vias to the plane would go); what is open of it is joined", planes.iter().map(|&n| b.net_name(n)).collect::<Vec<_>>().join(", "));
-        }
-        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || planes.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
-        b.vias.retain(|v| v.locked || !nets.contains(&v.net) || planes.contains(&v.net));
-        if !necks.is_empty() {
-            println!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len());
-        }
-    }
-    // A width and a gap for this routing only: the nets go into a class of their own for it, and
-    // the project's classes are left as they are.
-    let classes_before = (b.classes.clone(), b.net_class.clone());
-    let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
-    if (a.has("width") || a.has("gap")) && pair.is_none() {
-        let mut noted: Vec<String> = Vec::new();
-        for &n in &nets {
-            let base = b.class_of(n);
-            if let Some(g) = a.num("gap")?.filter(|g| *g < base.clearance - 1e-9 && !noted.contains(&base.name)) {
-                println!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name);
-                noted.push(base.name.clone());
-            }
-            // The class's wishes to keep apart go with it into the one for this routing.
-            let name = format!("link {}", b.net_name(n));
-            let wishes: Vec<(String, String, f64)> = b
-                .apart
-                .iter()
-                .filter_map(|(x, y, d)| match (x == &base.name, y == &base.name) {
-                    (true, _) => Some((name.clone(), y.clone(), *d)),
-                    (_, true) => Some((x.clone(), name.clone(), *d)),
-                    _ => None,
-                })
-                .collect();
-            b.apart.extend(wishes);
-            // So do its rules of layers and vias.
-            if let Some(l) = b.class_layers.iter().find(|(c, _)| *c == base.name).map(|x| x.1.clone()) {
-                b.class_layers.push((name.clone(), l));
-            }
-            if b.class_no_vias.contains(&base.name) {
-                b.class_no_vias.push(name.clone());
-            }
-            b.classes.push(pcbcraft::board::NetClass {
-                name: format!("link {}", b.net_name(n)),
-                clearance: a.num("gap")?.unwrap_or(base.clearance),
-                track_width: a.num("width")?.unwrap_or(base.track_width),
-                via_dia: base.via_dia,
-                via_drill: base.via_drill,
-            });
-            if b.net_class.len() <= n {
-                b.net_class.resize(n + 1, 0);
-            }
-            b.net_class[n] = b.classes.len();
-        }
-    }
-    // Pads too narrow for the width asked: the track cannot leave them at full width.
-    if let Some(w) = a.num("width")? {
-        for ap in b.abs_pads().iter().filter(|ap| nets.contains(&ap.net)) {
-            let narrow = 2.0 * ap.shape.hx.min(ap.shape.hy);
-            let has_neck = necks.iter().any(|k| k.net == ap.net && (ap.shape.sdf(k.a) <= 1e-6 || ap.shape.sdf(k.b) <= 1e-6));
-            if narrow + 1e-6 < w && !has_neck {
-                let part = &b.parts[ap.part];
-                println!("  neck?      pad {}.{} is {:.2} mm across, narrower than {w} mm: the track will meet it at full width, wider than the pad; for a neck lay one out of it first (copper --track LAYER:{:.2}:NET:…)", part.refdes, part.pads[ap.pad].name, narrow, narrow);
-            }
-        }
-    }
-    let start = b.clone();
-    let (rep, router) = match pair {
-        Some((x, y)) => {
-            let c = b.class_of(x);
-            let (w, gap) = (a.num("width")?.unwrap_or(c.track_width), a.num("gap")?.unwrap_or(c.clearance));
-            let open_before = |n: usize, r: &drc::Report| r.unconnected.iter().find(|u| u.0 == n).map_or(0, |u| u.1);
-            let before = drc::check(&b);
-            let t0 = std::time::Instant::now();
-            let r = pcbcraft::pair::route(&mut b, x, y, (w, gap, c.via_dia, c.via_drill), &fence, &p);
-            println!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y));
-            match &r.why {
-                None => println!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias),
-                Some(why) => {
-                    println!("  failed     {why}");
-                    for f in &r.failed {
-                        println!("    {f}");
-                    }
-                }
-            }
-            let after = drc::check(&b);
-            let mut lr = pcbcraft::rework::LinkReport { ms: t0.elapsed().as_millis(), ..Default::default() };
-            for n in [x, y] {
-                lr.nets.push((n, open_before(n, &before), open_before(n, &after), 0, b.tracks.iter().filter(|t| t.net == n).count(), b.vias.iter().filter(|v| v.net == n).count()));
-            }
-            (lr, None)
-        }
-        None => pcbcraft::rework::link(&mut b, &nets, &fence, &p, &mut |_, _| true),
-    };
-    (b.apart, b.class_layers, b.class_no_vias) = apart_before;
-    // The passes that tidy the ends lay only the new copper again: what the nets had before stays
-    // as it was, held for the time of them.
-    let key = |t: &pcbcraft::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
-    let old: std::collections::HashSet<_> = start.tracks.iter().filter(|t| !t.locked).map(key).collect();
-    for t in b.tracks.iter_mut() {
-        if !t.locked && old.contains(&key(t)) {
-            t.locked = true;
-        }
-    }
-    // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
-    let straight = if pair.is_some() { 0 } else { pcbcraft::rework::straighten_ends(&mut b, &nets, p.grid) };
-    if straight > 0 {
-        println!("  straight   {straight} jog(s) at pads off the {} mm grid taken out: the runs meet the pads' middles", p.grid);
-    }
-    if p.axial && pair.is_none() {
-        print_axial(pcbcraft::entries::straighten(&mut b, &nets));
-    }
-    // What the nets had before is theirs again to change.
-    for t in b.tracks.iter_mut() {
-        if t.locked && old.contains(&key(t)) {
-            t.locked = false;
-        }
-    }
-    (b.classes, b.net_class) = classes_before;
-    // A fault the new copper brought, by the project's own rules: the net it came with is taken
-    // back to what it was, as copper refuses a new fault, and stays open with the fault named.
-    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).collect() };
-    let mut start_ruled = start.clone();
-    (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
-    let old = faults(&start_ruled);
-    let faults_came = if a.has("anew") {
-        let mut c = came.clone();
-        (c.classes, c.net_class) = (b.classes.clone(), b.net_class.clone());
-        faults(&c)
-    } else {
-        Vec::new()
-    };
-    let new: Vec<drc::Violation> = faults(&b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
-    let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
-    backed.dedup();
-    for &n in &backed {
-        b.tracks.retain(|t| t.net != n);
-        b.vias.retain(|v| v.net != n);
-        b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
-        b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
-        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
-        // With --anew what it was is the copper it came with, taken up before the routing: back
-        // onto the board when it still fits beside what the other nets got; else the net is left
-        // with what was kept of it, and that is said.
-        let mut state = "so it stays as it was";
-        if a.has("anew") {
-            let mut with = b.clone();
-            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
-            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
-            with.vias.extend(came.vias.iter().filter(|v| v.net == n && !b.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned());
-            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05) && !faults_came.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05));
-            if clash {
-                state = "and the copper it came with no longer fits beside the new of the others: it is left without, open";
-            } else {
-                b = with;
-                state = "so it has the copper it came with again";
-            }
-        }
-        println!("  taken back {}: its new copper brought a fault, {state}: {}", b.net_name(n), why.join("; "));
-    }
-    let open_now: std::collections::HashMap<usize, usize> = if backed.is_empty() { Default::default() } else { drc::check(&b).unconnected.iter().map(|u| (u.0, u.1)).collect() };
-    println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
-    for &(n, before, after, kept, tracks, vias) in &rep.nets {
-        if backed.contains(&n) {
-            // Taken back: what the routing did to it is gone, the count is of the board as it is.
-            println!("  {:<10} {before} link(s) open → taken back, {} open now", b.net_name(n), open_now.get(&n).copied().unwrap_or(0));
-            continue;
-        }
-        let state = match (before, after) {
-            (0, _) => "whole already, left as it was".to_string(),
-            (_, 0) => format!("{before} link(s) open → joined"),
-            _ => format!("{before} link(s) open → {after} still open"),
-        };
-        println!("  {:<10} {state}; its {kept} piece(s) kept, {tracks} track(s) and {vias} via(s) added", b.net_name(n));
-    }
-    if let Some(r) = &router {
-        print_failed(&b, r);
-    }
-    // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
-    // joins one layer only, and on until every end meets something.
-    // The vias the nets had before stay, set by hand or by `copper --via` for the router to use.
-    let vkey = |v: &pcbcraft::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
-    let old_vias: std::collections::HashSet<_> = start.vias.iter().filter(|v| !v.locked).map(vkey).collect();
-    for v in b.vias.iter_mut() {
-        v.locked |= old_vias.contains(&vkey(v));
-    }
-    let (mut tidy, mut tidy_vias) = (0, 0);
-    loop {
-        let (t, v) = (drc::drop_dangling(&mut b, &nets), drc::drop_loose_vias(&mut b, &nets, 2));
-        (tidy, tidy_vias) = (tidy + t, tidy_vias + v);
-        if t + v == 0 {
-            break;
-        }
-    }
-    for v in b.vias.iter_mut() {
-        if old_vias.contains(&vkey(v)) {
-            v.locked = false;
-        }
-    }
-    if tidy + tidy_vias > 0 {
-        println!("  tidy       {tidy} track(s) and {tidy_vias} via(s) of these nets that led nowhere taken up or cut short");
-    }
+    let done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
-    let chk = drc::check(&b);
-    // A net said joined above that the tidy left open again is said so, and the call fails.
-    let reopened: Vec<&str> = rep.nets.iter().filter(|x| x.2 == 0 && x.1 > 0 && chk.unconnected.iter().any(|u| u.0 == x.0)).map(|x| b.net_name(x.0)).collect();
-    for n in &reopened {
-        println!("  open again {n}: joined, then open after the tidy");
+    for &n in &done.reopened {
+        println!("  open again {}: joined, then open after the tidy", b.net_name(n));
     }
-    print_check(&b, &chk);
+    print_check(&b, &done.check);
     println!("wrote {}", out.display());
     if !a.has("o") {
-        let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
-        save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &chk))?;
+        let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
+        save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &done.check))?;
     }
-    Ok(backed.is_empty() && reopened.is_empty() && rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
+    Ok(done.good())
 }
 
 /// `route --rest`: route what is open, keep everything else.

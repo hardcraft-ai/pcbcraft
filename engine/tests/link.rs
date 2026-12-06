@@ -49,3 +49,97 @@ fn a_whole_net_is_left_as_it_is() {
     assert_eq!(rep.nets[0].1, 0);
     assert!(changes::between(&before, &b).is_empty());
 }
+
+fn told() -> (std::rc::Rc<std::cell::RefCell<Vec<String>>>, impl Fn(String)) {
+    let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    (lines, move |l: String| sink.borrow_mut().push(l))
+}
+
+#[test]
+fn nets_are_named_by_name_by_pad_or_as_open() {
+    use pcbcraft::link;
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let (a, nb) = (b.net_id("A").unwrap(), b.net_id("B").unwrap());
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    assert_eq!(link::nets_named(&b, &words(&["B,A"])).unwrap(), vec![nb, a]);
+    assert_eq!(link::nets_named(&b, &words(&["P3.1", "B"])).unwrap(), vec![nb], "a net is named once");
+    assert_eq!(link::nets_named(&b, &words(&["open"])).unwrap(), vec![a], "only A is open");
+    assert!(link::nets_named(&b, &words(&["P9.1"])).unwrap_err().contains("no part P9"));
+    assert!(link::nets_named(&b, &words(&["C"])).unwrap_err().contains("no net, pad"));
+    assert_eq!(link::pair_named(&b, "A, B").unwrap(), (a, nb));
+    assert!(link::pair_named(&b, "A").is_err());
+    // --on one layer: the others closed to tracks, and no vias anywhere.
+    let f = link::fence(&b, &words(&["10,2,12,8"]), Some("F")).unwrap();
+    assert_eq!(f.len(), 3);
+    assert!(f[0].no_tracks && f[0].no_vias && f[2].no_vias && !f[2].no_tracks);
+    assert_eq!(f[1].layers, 0b10, "B.Cu is closed");
+    assert!(link::fence(&b, &[], Some("In1.Cu")).unwrap_err().contains("copper layers are"));
+}
+
+#[test]
+fn a_linking_as_asked_joins_tells_and_tidies() {
+    use pcbcraft::link;
+    // A stub of A that leads nowhere is on the board as it comes.
+    let (mut b, _) = kicad::parse(&BOARD.replace("(segment (start 3 15)", "(segment (start 9 5) (end 9 9) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"a2\"))\n  (segment (start 3 15)")).unwrap();
+    let a = b.net_id("A").unwrap();
+    // Two ends lead nowhere: the stub's, and that of the half-laid track.
+    assert_eq!(drc::check(&b).count("dangling"), 2);
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    let (lines, say) = told();
+    let done = link::run(&mut b, &link::Ask { nets: vec![a], ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    assert!(done.good(), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("link       1 net(s)")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("1 link(s) open → joined")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("  tidy       1 track(s)")), "{lines:?}");
+    assert_eq!(done.check.count("dangling"), 0);
+    assert!(done.backed.is_empty() && done.reopened.is_empty());
+}
+
+#[test]
+fn laid_anew_a_net_gives_up_the_copper_it_had() {
+    use pcbcraft::link;
+    // B is whole, by a detour: laid anew it goes straight.
+    let (mut b, _) = kicad::parse(&BOARD.replace("(segment (start 3 15) (end 27 15)", "(segment (start 3 15) (end 3 18) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"b2\"))\n  (segment (start 3 18) (end 27 18) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"b3\"))\n  (segment (start 27 18) (end 27 15)")).unwrap();
+    let nb = b.net_id("B").unwrap();
+    let length = |b: &pcbcraft::board::Board| b.tracks.iter().filter(|t| t.net == nb).map(|t| t.a.dist(t.b)).sum::<f64>();
+    assert!((length(&b) - 30.0).abs() < 1e-6);
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    let (lines, say) = told();
+    // As it is, whole already: nothing is done to it.
+    let done = link::run(&mut b, &link::Ask { nets: vec![nb], ..Default::default() }, &p, &say);
+    assert!(done.good() && (length(&b) - 30.0).abs() < 1e-6, "{:?}", lines.borrow());
+    let done = link::run(&mut b, &link::Ask { nets: vec![nb], anew: true, ..Default::default() }, &p, &say);
+    assert!(done.good(), "{:?}", lines.borrow());
+    assert!(length(&b) < 26.0, "{} mm", length(&b));
+}
+
+#[test]
+fn a_net_whose_new_copper_brings_a_fault_is_taken_back() {
+    use pcbcraft::link;
+    // A wall of B across the board, on both layers, with one gap, 0.55 mm between the copper: a 0.25 mm track of A
+    // goes through 0.15 mm from each side, which a gap of 0.1 mm asked for this routing allows and
+    // the project's 0.2 mm does not.
+    let wall = "(segment (start 15 0.3) (end 15 4.6) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"w1\"))\n  (segment (start 15 5.4) (end 15 19.7) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"w2\"))\n  (segment (start 15 0.3) (end 15 4.6) (width 0.25) (layer \"B.Cu\") (net 2) (uuid \"w3\"))\n  (segment (start 15 5.4) (end 15 19.7) (width 0.25) (layer \"B.Cu\") (net 2) (uuid \"w4\"))\n  (segment (start 3 15)";
+    let (mut b, _) = kicad::parse(&BOARD.replace("(segment (start 3 5) (end 15 5) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"a1\"))", "").replace("(segment (start 3 15)", wall)).unwrap();
+    let a = b.net_id("A").unwrap();
+    assert!((b.class_of(a).clearance - 0.2).abs() < 1e-9, "the test counts on 0.2 mm");
+    let before = b.clone();
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    let (lines, say) = told();
+    // Both nets are asked, so the gap is that of both for the routing.
+    let nb = b.net_id("B").unwrap();
+    let done = link::run(&mut b, &link::Ask { nets: vec![a, nb], gap: Some(0.1), ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    assert_eq!(done.backed, vec![a, nb], "{lines:?}");
+    assert!(!done.good());
+    assert!(lines.iter().any(|l| l.starts_with("  note       --gap 0.1 is less than")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("  taken back A: its new copper brought a fault, so it stays as it was")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("taken back, 1 open now")), "{lines:?}");
+    // A had no copper and has none; B's own track is where it was.
+    assert!(b.tracks.iter().all(|t| t.net != a) && b.vias.iter().all(|v| v.net != a));
+    assert!(b.tracks.iter().any(|t| t.net == nb && (t.a.dist(t.b) - 24.0).abs() < 1e-6));
+    // The class made for this routing is gone again.
+    assert_eq!(b.classes.len(), before.classes.len());
+}

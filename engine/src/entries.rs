@@ -283,3 +283,8 @@ pub fn stubs(b: &Board, skip: &[usize], beyond: f64) -> Vec<Track> {
     }
     out
 }
+
+/// What `straighten` did, as a line to tell; nothing when there was nothing to do.
+pub fn axial_line((done, left): (usize, usize)) -> Option<String> {
+    (done + left > 0).then(|| format!("  axial      {done} track(s) laid again to leave their pad from its middle along its length; {left} could not be, for want of room (check names them)"))
+}
