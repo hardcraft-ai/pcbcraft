@@ -373,11 +373,7 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
         }
     }
     let mut done = Done::default();
-    let before_tracks = now.tracks.len();
-    let tracks_were = now.tracks.clone();
-    now.tracks.retain(|t| t.locked || !hit.iter().any(|ap| ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
-    let before_vias = now.vias.len();
-    now.vias.retain(|v| v.locked || !hit.iter().any(|ap| ap.shape.sdf(v.pos) <= v.dia / 2.0));
+    let (before_tracks, before_vias) = (now.tracks.len(), now.vias.len());
     let ids: Vec<usize> = nets.iter().filter(|n| !n.is_empty()).filter_map(|n| now.net_id(n)).collect();
     // A via of a pad's own net so near a new or changed pad that its paste would run in (as
     // `check` counts "via by pad") goes too: the router sets it again where it belongs.
@@ -397,12 +393,12 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     })).collect();
     let mut k = near_pad.iter();
     now.vias.retain(|_| !*k.next().unwrap());
-    // Taken up only as far as the nearest via or junction: a run a person may have shaped stays,
-    // and `route --link` builds on it. A via left joining nothing goes.
-    drc::tidy(now, &ids, 1);
-    // A via at the end of a run that went, left joining nothing but its net's zone: it was the
-    // changed pad's way down to the plane, and would stand in the way of its new track.
-    drc::drop_orphan_vias(now, &ids, &tracks_were);
+    // The copper of any net that ends in the hit pads, and the vias in them, taken up only as far
+    // as the nearest via or junction: a run a person may have shaped stays, and `route --link`
+    // builds on it. A via at the end of a run that went, left joining nothing but its net's zone,
+    // goes too: it was the changed pad's way down to the plane, and would stand in its new track's way.
+    let hit: Vec<crate::board::AbsPad> = hit.into_iter().cloned().collect();
+    drc::take_up_runs(now, &drc::TakeUp { pads: &hit, any_net: true, nets: &ids, orphan_vias: true, ..Default::default() });
     done.tracks = before_tracks - now.tracks.len();
     done.vias = before_vias - now.vias.len();
     // The nets this change opened, not every net open on the board (a plane net counted open

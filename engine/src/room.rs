@@ -81,7 +81,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     let body_refs: Vec<&str> = others.iter().map(|q| q.refdes.as_str()).collect();
     let clear: Vec<(Aabb, &str, f64)> = p.clear.iter().map(|&(i, d)| (board.parts[i].abs_body(), board.parts[i].refdes.as_str(), d)).collect();
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|a| Some(a.part) != skip && near(&a.shape.aabb())).collect();
-    let tracks: Vec<_> = board.tracks.iter().filter(|t| near(&Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width))).collect();
+    let tracks: Vec<_> = board.tracks.iter().filter(|t| near(&t.bbox().grow(t.width))).collect();
     let vias: Vec<_> = board.vias.iter().filter(|v| near(&Aabb { lo: v.pos, hi: v.pos }.grow(v.dia))).collect();
     let keepouts: Vec<_> = board.abs_keepouts().into_iter().filter(|k| k.no_parts).collect();
     let all = board.all_layers();

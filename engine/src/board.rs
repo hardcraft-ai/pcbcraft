@@ -157,6 +157,13 @@ pub struct Track {
     pub locked: bool,
 }
 
+impl Track {
+    /// The box round its centre line, without its width.
+    pub fn bbox(&self) -> Aabb {
+        Aabb { lo: Pt::new(self.a.x.min(self.b.x), self.a.y.min(self.b.y)), hi: Pt::new(self.a.x.max(self.b.x), self.a.y.max(self.b.y)) }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Via {
     pub pos: Pt,
@@ -247,6 +254,14 @@ pub struct AbsPad {
     pub layers: u32,
     pub kind: PadKind,
     pub drill: f64,
+}
+
+impl AbsPad {
+    /// Does the track end in this pad, on a layer the pad has? `within` mm past the pad's edge
+    /// counts too (half the track's width: its round end reaches in). The net is not looked at.
+    pub fn holds_end(&self, t: &Track, within: f64) -> bool {
+        self.layers & (1 << t.layer) != 0 && (self.shape.sdf(t.a) <= within || self.shape.sdf(t.b) <= within)
+    }
 }
 
 /// A stroke of silkscreen ink. On a part: in the part's own frame.

@@ -867,7 +867,7 @@ pub fn near(board: &Board) -> Vec<Near> {
     type Dist<'a> = Box<dyn Fn(Pt) -> f64 + 'a>;
     let mut items: Vec<(usize, u32, Aabb, Dist)> = Vec::new();
     for t in board.tracks.iter().filter(|t| t.net != NO_NET && wishing[t.net]) {
-        let bx = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width / 2.0);
+        let bx = t.bbox().grow(t.width / 2.0);
         items.push((t.net, 1 << t.layer, bx, Box::new(move |p| dist_pt_seg(p, t.a, t.b) - t.width / 2.0)));
     }
     for v in board.vias.iter().filter(|v| v.net != NO_NET && wishing[v.net]) {
@@ -881,7 +881,7 @@ pub fn near(board: &Board) -> Vec<Near> {
     // that of the higher net's, and the least distance.
     let mut found: HashMap<(usize, usize, usize), [f64; 4]> = HashMap::new();
     for t in board.tracks.iter().filter(|t| t.net != NO_NET && wishing[t.net]) {
-        let mine = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width / 2.0);
+        let mine = t.bbox().grow(t.width / 2.0);
         // What is within the distance wished of this track, by net.
         let mut by_net: Vec<(usize, f64, Vec<&Dist>)> = Vec::new();
         for (net, _, bx, d) in items.iter().filter(|x| x.0 != t.net && x.1 & (1 << t.layer) != 0) {

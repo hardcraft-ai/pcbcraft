@@ -1332,25 +1332,17 @@ fn kicad_check(path: &Path, json: bool) -> Result<bool, String> {
     Ok(!bad)
 }
 
-/// A length match out of range: its nets, the millimetres allowed, and their lengths.
-type Skew = (Vec<String>, f64, Vec<f64>);
+use pcbcraft::report::Skew;
 
 fn print_skews(skews: &[Skew]) {
-    for (nets, within, lens) in skews {
-        let parts: Vec<String> = nets.iter().zip(lens).map(|(n, l)| format!("{n} {l:.2}")).collect();
-        let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
-        println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
+    for l in pcbcraft::report::skew_lines(skews) {
+        println!("{l}");
     }
 }
 
-/// Nets nearer to each other than their classes wish: no fault of the check, and what KiCad's
-/// check lists as warnings. The longest few, and the sum.
 fn print_near(b: &Board, near: &[pcbcraft::classes::Near]) {
-    for n in near.iter().take(4) {
-        println!("  near       {} and {} on {}: {:.1} mm of track nearer than {} mm, {:.2} mm at the nearest (their classes wish apart; no fault)", b.net_name(n.a), b.net_name(n.b), b.layers[n.layer], n.length, n.by, n.least.max(0.0));
-    }
-    if near.len() > 4 {
-        println!("  near       … and {} more pairs of nets, {:.1} mm of track in all (pcbcraft classes lists them)", near.len() - 4, near.iter().map(|n| n.length).sum::<f64>());
+    for l in pcbcraft::report::near_lines(b, near) {
+        println!("{l}");
     }
 }
 
@@ -1368,16 +1360,7 @@ fn print_wishes(b: &Board, doc: &kicad::Doc, a: &Args, nets: &[usize], out: &Pat
     Ok(())
 }
 
-/// One fault as a line: what and where, and for a fault of distance how near it is and how near
-/// it may be. A kind without a distance (a track end that meets nothing) has no figures.
-fn violation_line(v: &drc::Violation) -> String {
-    let head = format!("  {:<10} {} at ({:.2}, {:.2})", v.kind, v.what, v.at.x, v.at.y);
-    if v.actual == 0.0 && v.required == 0.0 {
-        head
-    } else {
-        format!("{head}: {:.3} mm, needs {:.3}", v.actual, v.required)
-    }
-}
+use pcbcraft::report::violation_line;
 
 fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<Skew>, String> {
     let dru = a.board()?.with_extension("kicad_dru");
@@ -5835,7 +5818,7 @@ fn turn_points(a: &Args, path: &Path, mut b: pcbcraft::board::Board, mut doc: ki
     // The tracks that reached a turned pad on the side it leaves would end in nothing.
     let pads: Vec<_> = b.abs_pads().into_iter().filter(|ap| turned.contains(&ap.part)).collect();
     let before = b.tracks.len();
-    b.tracks.retain(|t| !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= 0.05 || ap.shape.sdf(t.b) <= 0.05)));
+    b.tracks.retain(|t| !pads.iter().any(|ap| ap.net == t.net && ap.holds_end(t, 0.05)));
     let cut = before - b.tracks.len();
     for &i in &turned {
         if let Some(n) = doc.part_node_mut(i) {

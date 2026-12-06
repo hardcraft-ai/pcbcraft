@@ -60,7 +60,7 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
     let unrouted: Vec<_> = pads
         .iter()
         .filter(|a| a.net != NO_NET && a.net != p.ground && a.kind != PadKind::NpThru && !nets.contains(&a.net))
-        .filter(|a| !board.tracks.iter().any(|t| t.net == a.net && a.layers & (1 << t.layer) != 0 && (a.shape.sdf(t.a) <= t.width / 2.0 + 1e-6 || a.shape.sdf(t.b) <= t.width / 2.0 + 1e-6)))
+        .filter(|a| !board.tracks.iter().any(|t| t.net == a.net && a.holds_end(t, t.width / 2.0 + 1e-6)))
         .filter(|a| !board.vias.iter().any(|v| v.net == a.net && a.shape.sdf(v.pos) <= v.dia / 2.0 + 1e-6))
         .filter(|a| !(0..nl).any(|l| a.layers & (1 << l) != 0 && board.zone_at(a.shape.c, l, &keepouts).is_some_and(|z| board.zones[z].net == a.net)))
         .cloned()

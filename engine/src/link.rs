@@ -121,7 +121,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         let w = line_width(t.net);
         let at_pad = pads_now.iter().any(|ap| {
             let across = 2.0 * ap.shape.hx.min(ap.shape.hy);
-            ap.net == t.net && ap.layers & (1 << t.layer) != 0 && across + 1e-6 < w && t.width <= across + 1e-6 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6)
+            ap.net == t.net && across + 1e-6 < w && t.width <= across + 1e-6 && ap.holds_end(t, 1e-6)
         });
         if at_pad && t.width < w - 1e-6 && t.a.dist(t.b) < 3.0 {
             necks.push(t.clone());
@@ -405,7 +405,7 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             let (is, ex) = walled(b, ap.part, ap.pad);
             // A pad its own copper already leaves is not what holds the link, however close its
             // neighbours stand: the link goes on from that copper.
-            let left_already = b.tracks.iter().any(|t| t.net == net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6));
+            let left_already = b.tracks.iter().any(|t| t.net == net && ap.holds_end(t, 1e-6));
             if !is || left_already {
                 continue;
             }
@@ -421,17 +421,14 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             let stops = ends(&ex);
             // A via of a net with a zone that joins nothing but the plane: the way down of a pad
             // that has since left the net, or a via that stitches the plane. It can go by name.
-            let nl = b.layers.len();
             let lone: Vec<usize> = (0..b.vias.len())
                 .filter(|&i| {
                     let v = &b.vias[i];
-                    let span = v.layer_mask(nl);
                     !v.locked
                         && v.net != net
                         && b.zone_layers(v.net) != 0
                         && stops.contains(&format!("via {} at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y))
-                        && !b.tracks.iter().any(|t| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0)
-                        && !pads.iter().any(|q| q.net == v.net && q.layers & span != 0 && q.shape.sdf(v.pos) <= v.dia / 2.0)
+                        && crate::drc::joins_nothing(b, &pads, v)
                 })
                 .collect();
             // The tracks and vias of other nets that wall it in may move: laid again with this

@@ -1637,7 +1637,7 @@ impl Router {
                             }
                         };
                         for t in b.tracks.iter().filter(stays_t).filter(|t| t.net == net) {
-                            let bx = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) };
+                            let bx = t.bbox();
                             mark(bx, &|p| dist_pt_seg(p, t.a, t.b) - t.width / 2.0, 1 << t.layer);
                         }
                         for v in b.vias.iter().filter(stays_v).filter(|v| v.net == net) {

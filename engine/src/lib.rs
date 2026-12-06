@@ -48,6 +48,7 @@ pub mod planes;
 pub mod probe;
 pub mod proof;
 pub mod release;
+pub mod report;
 pub mod rework;
 pub mod room;
 pub mod project;

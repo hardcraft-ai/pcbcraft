@@ -7,7 +7,7 @@
 use crate::board::*;
 use crate::geom::*;
 use crate::json::Json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct Violation {
@@ -800,10 +800,51 @@ pub fn take_up_at(board: &mut Board, parts: &[usize]) -> (usize, usize) {
     let mut nets: Vec<usize> = pads.iter().map(|ap| ap.net).filter(|&n| n != NO_NET).collect();
     nets.sort_unstable();
     nets.dedup();
+    take_up_runs(board, &TakeUp { pads: &pads, nets: &nets, ..TakeUp::default() })
+}
+
+/// What `take_up_runs` takes up.
+#[derive(Default)]
+pub struct TakeUp<'a> {
+    /// Tracks that end in these pads go (half the track's width in counts), and vias in them.
+    pub pads: &'a [crate::board::AbsPad],
+    /// Copper of any net goes from the pads, not only the pad's own.
+    pub any_net: bool,
+    /// Tracks and vias that go besides, by index.
+    pub tracks: HashSet<usize>,
+    pub vias: HashSet<usize>,
+    /// The nets whose runs are tidied back to the nearest junction afterwards.
+    pub nets: &'a [usize],
+    /// A plane via left joining nothing but its zone goes with the run that led to it.
+    pub orphan_vias: bool,
+}
+
+/// Take up copper as `what` says, then what led to it and now leads nowhere, back to the nearest
+/// junction, via or pad. Locked copper stays. Returns tracks and vias taken up.
+pub fn take_up_runs(board: &mut Board, what: &TakeUp) -> (usize, usize) {
+    let own = |ap: &crate::board::AbsPad, net: usize| what.any_net || ap.net == net;
+    let tracks: Vec<bool> = board
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| !t.locked && (what.tracks.contains(&i) || what.pads.iter().any(|ap| own(ap, t.net) && ap.holds_end(t, t.width / 2.0))))
+        .collect();
+    let vias: Vec<bool> = board
+        .vias
+        .iter()
+        .enumerate()
+        .map(|(i, v)| !v.locked && (what.vias.contains(&i) || what.pads.iter().any(|ap| own(ap, v.net) && ap.shape.sdf(v.pos) <= v.dia / 2.0)))
+        .collect();
+    let tracks_were = if what.orphan_vias { board.tracks.clone() } else { Vec::new() };
     let (t0, v0) = (board.tracks.len(), board.vias.len());
-    board.tracks.retain(|t| t.locked || !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
-    board.vias.retain(|v| v.locked || !pads.iter().any(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0));
-    tidy(board, &nets, 1);
+    let mut k = tracks.iter();
+    board.tracks.retain(|_| !*k.next().unwrap());
+    let mut k = vias.iter();
+    board.vias.retain(|_| !*k.next().unwrap());
+    tidy(board, what.nets, 1);
+    if what.orphan_vias {
+        drop_orphan_vias(board, what.nets, &tracks_were);
+    }
     (t0 - board.tracks.len(), v0 - board.vias.len())
 }
 
@@ -820,14 +861,25 @@ pub fn drop_orphan_vias(board: &mut Board, nets: &[usize], tracks_were: &[Track]
         .vias
         .iter()
         .map(|v| {
-            let span = v.layer_mask(nl);
-            let meets = |t: &Track| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0;
-            !v.locked && nets.contains(&v.net) && gone.iter().any(|t| meets(t)) && !board.tracks.iter().any(meets) && !pads.iter().any(|ap| ap.net == v.net && ap.layers & span != 0 && ap.shape.sdf(v.pos) <= v.dia / 2.0)
+            !v.locked && nets.contains(&v.net) && gone.iter().any(|t| via_meets(v, t, nl)) && joins_nothing(board, &pads, v)
         })
         .collect();
     let mut k = orphan.iter();
     board.vias.retain(|_| !*k.next().unwrap());
     orphan.iter().filter(|o| **o).count()
+}
+
+/// Does the via meet the track: of its net, on a layer it spans, the two touching?
+pub fn via_meets(v: &Via, t: &Track, layers: usize) -> bool {
+    t.net == v.net && v.layer_mask(layers) & (1 << t.layer) != 0 && dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0
+}
+
+/// A via that meets no track and no pad of its net (`pads` are the board's): it joins nothing but
+/// its net's zone, if that.
+pub fn joins_nothing(board: &Board, pads: &[AbsPad], v: &Via) -> bool {
+    let nl = board.layers.len();
+    let span = v.layer_mask(nl);
+    !board.tracks.iter().any(|t| via_meets(v, t, nl)) && !pads.iter().any(|ap| ap.net == v.net && ap.layers & span != 0 && ap.shape.sdf(v.pos) <= v.dia / 2.0)
 }
 
 /// Take up what leads nowhere of these nets, and on until every end meets something: a track with

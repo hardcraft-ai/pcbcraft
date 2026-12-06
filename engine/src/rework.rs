@@ -121,9 +121,9 @@ fn move_parts_unrouted(board: &mut Board, moves: &[(usize, Pt, f64)]) -> Result<
 fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around: f64, route: Option<Reroute>) -> Result<MoveReport, String> {
     let moved = |part: usize| moves.iter().any(|m| m.0 == part);
     let name = moves.iter().map(|m| board.parts[m.0].refdes.as_str()).collect::<Vec<_>>().join(" and ");
-    let old_pads: Vec<(usize, crate::geom::RBox, u32)> = before.abs_pads().into_iter().filter(|p| moved(p.part)).map(|p| (p.net, p.shape, p.layers)).collect();
+    let old_pads: Vec<crate::board::AbsPad> = before.abs_pads().into_iter().filter(|p| moved(p.part)).collect();
     let own: Vec<usize> = {
-        let mut v: Vec<usize> = old_pads.iter().map(|p| p.0).filter(|&n| n != NO_NET).collect();
+        let mut v: Vec<usize> = old_pads.iter().map(|p| p.net).filter(|&n| n != NO_NET).collect();
         v.sort();
         v.dedup();
         v
@@ -164,20 +164,14 @@ fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around
     // stays and the router builds on it, so a small move does not lay the whole net again. Of a
     // plane net the lumps that hang on the part's pads or lie in the way: the rest of the net has
     // its own vias to the plane and stays.
-    let mut gone_tracks: HashSet<usize> = HashSet::new();
-    let mut gone_vias: HashSet<usize> = HashSet::new();
+    let mut gone_tracks: HashSet<usize> = hit_tracks.iter().copied().collect();
+    let mut gone_vias: HashSet<usize> = hit_vias.iter().copied().collect();
     for &net in &nets {
-        let ts: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net).collect();
-        let vs: Vec<usize> = (0..board.vias.len()).filter(|&i| board.vias[i].net == net).collect();
         if before.plane_layers(net) == 0 {
-            let on_pad = |p: Pt, half: f64, layers: u32| old_pads.iter().any(|(n, shape, pl)| *n == net && pl & layers != 0 && shape.sdf(p) <= half);
-            gone_tracks.extend(ts.into_iter().filter(|&i| {
-                let t = &board.tracks[i];
-                hit_tracks.contains(&i) || on_pad(t.a, t.width / 2.0, 1 << t.layer) || on_pad(t.b, t.width / 2.0, 1 << t.layer)
-            }));
-            gone_vias.extend(vs.into_iter().filter(|&i| hit_vias.contains(&i) || on_pad(board.vias[i].pos, board.vias[i].dia / 2.0, u32::MAX)));
             continue;
         }
+        let ts: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net).collect();
+        let vs: Vec<usize> = (0..board.vias.len()).filter(|&i| board.vias[i].net == net).collect();
         // Copper hangs together where track ends and vias meet at a point.
         let mut at: HashMap<(i64, i64), Vec<(bool, usize)>> = HashMap::new();
         for &i in &ts {
@@ -187,7 +181,7 @@ fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around
         for &i in &vs {
             at.entry(key(board.vias[i].pos)).or_default().push((false, i));
         }
-        let on_pad = |p: Pt, layers: u32| old_pads.iter().any(|(n, shape, pl)| *n == net && pl & layers != 0 && shape.sdf(p) <= 1e-6);
+        let on_pad = |p: Pt, layers: u32| old_pads.iter().any(|ap| ap.net == net && ap.layers & layers != 0 && ap.shape.sdf(p) <= 1e-6);
         let mut stack: Vec<Pt> = Vec::new();
         for &i in &ts {
             let t = &board.tracks[i];
@@ -215,21 +209,10 @@ fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around
         }
     }
     let (n_tracks, n_vias) = (board.tracks.len(), board.vias.len());
-    let mut i = 0;
-    board.tracks.retain(|t| {
-        i += 1;
-        t.locked || !gone_tracks.contains(&(i - 1))
-    });
-    let mut i = 0;
-    board.vias.retain(|v| {
-        i += 1;
-        v.locked || !gone_vias.contains(&(i - 1))
-    });
     // What led to the taken-up pieces and now leads nowhere goes back to the nearest junction,
     // and a plane via left joining nothing but its zone goes with the run that led to it.
-    let tracks_were = before.tracks.clone();
-    drc::tidy(board, &nets, 1);
-    drc::drop_orphan_vias(board, &nets, &tracks_were);
+    let tracks_only: Vec<crate::board::AbsPad> = old_pads.iter().filter(|ap| ap.net != NO_NET && before.plane_layers(ap.net) == 0).cloned().collect();
+    drc::take_up_runs(board, &drc::TakeUp { pads: &tracks_only, tracks: gone_tracks, vias: gone_vias, nets: &nets, orphan_vias: true, ..Default::default() });
 
     // Does it fit? Against the board with the part where it was and the same copper taken up,
     // so that only what the move itself does is counted. Copper in the way is gone by now: what
