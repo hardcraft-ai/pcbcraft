@@ -31,19 +31,16 @@ pub struct Params {
 /// Put the shunt in. `say` is given each line of what was done, as it is done. Returns the sheet
 /// file written. On an error the sheet is as it was.
 pub fn shunt(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<PathBuf, String> {
-    // The sheet is the file the edits go to (with --sheet, not the root's).
-    let target = schedit::open(file, p.sheet.as_deref())?.file.clone();
-    let before = std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-    match steps(file, p, say) {
-        Ok(()) => Ok(target),
-        Err(e) => {
-            let _ = std::fs::write(&target, &before);
-            Err(e)
-        }
-    }
+    // The sheet is the file the edits go to (with --sheet, not the root's). It is changed in
+    // memory, one change after another, and written once when all of them went through.
+    let mut d = schedit::open(file, p.sheet.as_deref())?;
+    crate::changes::not_open(&d.file)?;
+    steps(&mut d, p, say)?;
+    d.save()?;
+    Ok(d.file.clone())
 }
 
-fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
+fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
     let spec = &p.spec;
     // U22, U22.7, or a list of REF.PIN over several parts (a chip and the module that stands in
     // for it): the first part names the shunt, the others' pins go behind it too.
@@ -56,9 +53,7 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
         Some((r, _)) => (r.to_string(), None),
         None => (spec.clone(), None),
     };
-    let sheet = p.sheet.as_deref();
-    let d = schedit::open(file, sheet)?;
-    let sch = crate::schematic::load(&d.file, false)?;
+    let sch = d.sch.clone();
     let sh = sch.sheets.iter().find(|s| s.path == d.paths[0]).ok_or("the sheet is not in the schematic's hierarchy")?;
     let ground = |n: usize| n != 0 && crate::support::ground_name(&sch.nets[n]);
     let short = |n: usize| sch.nets[n].rsplit('/').next().unwrap_or("").to_string();
@@ -152,22 +147,12 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
     if !points_left.is_empty() {
         say(format!("note       {} stay(s) on {} (the rail's side); --with {} puts it on the part's side", points_left.join(", "), short(n), points_left[0]));
     }
-    let rail_name = d_name(&d, &r, &pins[0].0).unwrap_or_else(|| short(n));
+    let rail_name = d_name(d, &r, &pins[0].0).unwrap_or_else(|| short(n));
     let paths0 = d.paths[0].clone();
     let sheet_before = sh.names.join("/");
     let loose_before: std::collections::HashSet<(String, String)> = crate::schematic::loose_pins(&sch).into_iter().filter(|(s, _, _)| *s == sheet_before).map(|(_, r, p)| (r, p)).collect();
-    drop(d);
-    let step = |f: &mut dyn FnMut(&mut schedit::Doc) -> Result<(), String>| -> Result<(), String> {
-        let mut d = schedit::open(file, sheet)?;
-        f(&mut d)?;
-        d.save()?;
-        for s in &d.said {
-            say(s.clone());
-        }
-        Ok(())
-    };
-    step(&mut |d| d.disconnect(&moving))?;
-    step(&mut |d| d.connect(&moving, Some(&new_net), Some("labels")))?;
+    d.step(say, &mut |d| d.disconnect(&moving))?;
+    d.step(say, &mut |d| d.connect(&moving, Some(&new_net), Some("labels")))?;
     let value = p.value.as_deref().unwrap_or("1R").to_string();
     let reference = p.reference.as_deref().unwrap_or("RS1+").to_string();
     // The package by the power it takes: --current A, the peak through it; twice the power in
@@ -193,7 +178,7 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
     };
     let at = p.at;
     let mut made = String::new();
-    step(&mut |d| {
+    d.step(say, &mut |d| {
         made = d.add(
             "Device:R",
             &AddOptions {
@@ -208,13 +193,13 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
         )?;
         Ok(())
     })?;
-    step(&mut |d| d.connect(&[format!("{made}.1")], Some(&rail_name), Some("labels")))?;
-    step(&mut |d| d.connect(&[format!("{made}.2")], Some(&new_net), Some("labels")))?;
+    d.step(say, &mut |d| d.connect(&[format!("{made}.1")], Some(&rail_name), Some("labels")))?;
+    d.step(say, &mut |d| d.connect(&[format!("{made}.2")], Some(&new_net), Some("labels")))?;
     // Taking the part's pins off the rail may have cut what held other things to it: a pin left
     // with nothing (the ferrite or regulator that feeds the rail) goes back on the rail by a label,
     // and a label of the rail left hanging (a hierarchical one, to the sheet's pin) takes the place
     // of the new label at the shunt.
-    let now = crate::schematic::load(file, false)?;
+    let now = d.sch.clone();
     let here = |s: &crate::schematic::Schematic| s.sheets.iter().find(|x| x.path == paths0).map(|x| x.names.join("/")).unwrap_or_default();
     let sheet_now = here(&now);
     let cut: Vec<String> = crate::schematic::loose_pins(&now)
@@ -226,31 +211,31 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
     let (flags, cut): (Vec<String>, Vec<String>) = cut.into_iter().partition(|p| p.starts_with('#'));
     if !flags.is_empty() {
         let refs: Vec<String> = flags.iter().map(|p| p.split('.').next().unwrap_or(p).to_string()).collect();
-        step(&mut |d| d.remove(&refs))?;
+        d.step(say, &mut |d| d.remove(&refs))?;
     }
     if !cut.is_empty() {
-        step(&mut |d| d.connect(&cut, Some(&rail_name), Some("labels"))).map_err(|e| format!("{} left with nothing, back onto {rail_name}: {e}", cut.join(",")))?;
+        d.step(say, &mut |d| d.connect(&cut, Some(&rail_name), Some("labels"))).map_err(|e| format!("{} left with nothing, back onto {rail_name}: {e}", cut.join(",")))?;
     }
-    let now = crate::schematic::load(file, false)?;
+    let now = d.sch.clone();
     let hanging: Vec<(f64, f64)> = crate::schematic::loose_labels(&now).into_iter().filter(|(p, t, _, _)| *t == rail_name && *p == sheet_now).map(|l| l.3).collect();
     if let Some(from) = hanging.first().copied() {
         let joined: Vec<(f64, f64)> = now.sheets.iter().filter(|x| x.path == paths0).flat_map(|x| &x.labels).filter(|l| l.text == rail_name && l.kind == "local" && !hanging.contains(&(l.x, l.y))).map(|l| (l.x, l.y)).collect();
         if let Some(to) = joined.first().copied() {
-            step(&mut |d| {
+            d.step(say, &mut |d| {
                 d.adopt_label(&rail_name, from, to);
                 Ok(())
             })?;
         }
     }
     // KiCad's check wants a supply input fed by an output: the shunt is that feed.
-    step(&mut |d| {
+    d.step(say, &mut |d| {
         let flag = d.add("power:PWR_FLAG", &AddOptions { near: Some(format!("{made}.2")), ..Default::default() })?;
         d.connect(&[format!("{flag}.1")], Some(&new_net), Some("labels"))
     })
     .or_else(|_| {
         // No room for a wire out of the flag where it was put: the flag stands on the shunt's
         // pin itself, its pin on the pin's end.
-        step(&mut |d| {
+        d.step(say, &mut |d| {
             let (_, q) = d.pins_of(&format!("{made}.2"))?.into_iter().next().ok_or("the shunt has no pin 2")?;
             d.add("power:PWR_FLAG", &AddOptions { at: Some((q.x, q.y)), ..Default::default() })?;
             Ok(())
@@ -258,14 +243,13 @@ fn steps(file: &Path, p: &Params, say: &dyn Fn(String)) -> Result<(), String> {
     })?;
     // What KiCad will join, read again: no net may have joined another, and the moved pins are on
     // a net of their own. Else the whole shunt is taken back.
-    let after = crate::schematic::load(file, false)?;
+    let after = d.sch.clone();
     let faults = crate::schematic::joined(&sch, &after, &sheet_before, &moving);
     if !faults.is_empty() {
         return Err(format!("the shunt would join nets that were apart, so nothing was written: {}", faults.join("; ")));
     }
     say(format!("shunt      {made} {value} between {rail_name} and {new_net}: {r} pin(s) {}{} and {} capacitor(s) {}", pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(","), also.iter().map(|p| format!(", {}", p.0)).collect::<String>(), caps.len(), caps.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>().join(", ")));
     // What is left on the rail: a regulator's output that lost its only capacitors wants one.
-    let after = crate::schematic::load(file, false)?;
     let rail = after.sheets.iter().flat_map(|s| &s.symbols).find(|y| y.reference == made).and_then(|y| y.pins.iter().find(|q| q.number == "1")).map(|q| q.net).filter(|&x| x != 0);
     if let Some(rn) = rail {
         let left = after.sheets.iter().flat_map(|s| &s.symbols).filter(|y| y.reference.starts_with('C') && y.pins.len() == 2 && y.pins.iter().any(|q| q.net == rn)).count();

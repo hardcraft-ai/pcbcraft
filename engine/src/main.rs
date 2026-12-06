@@ -4104,9 +4104,7 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     // What was joined before: an edit may not join two nets that were apart (a wire's end put on
     // another wire runs them together, and KiCad's check does not say so). The pins `connect`
     // names go where it is told.
-    let joins_before = pcbcraft::schematic::load(&d.file, false)?;
-    let bytes_before = std::fs::read(&d.file).map_err(|e| format!("{}: {e}", d.file.display()))?;
-    let sheet_before = joins_before.sheets.iter().find(|s| s.path == d.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
+    let joins_before = d.sch.clone();
     match verb {
         "pins" => {
             let r = a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?;
@@ -4114,7 +4112,7 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             if parts.is_empty() {
                 return Err(format!("{r}: no such part on this sheet"));
             }
-            let sch = pcbcraft::schematic::load(&d.file, false)?;
+            let sch = &d.sch;
             let sheet = sch.sheets.iter().find(|s| s.path == d.paths[0]);
             let net_of = |num: &str| -> String {
                 sheet
@@ -4123,7 +4121,7 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
                     .map(|q| sch.nets.get(q.net).cloned().unwrap_or_default())
                     .unwrap_or_default()
             };
-            let loose: std::collections::HashSet<(String, String)> = pcbcraft::schematic::loose_pins(&sch).into_iter().map(|(_, r, p)| (r, p)).collect();
+            let loose: std::collections::HashSet<(String, String)> = pcbcraft::schematic::loose_pins(sch).into_iter().map(|(_, r, p)| (r, p)).collect();
             let mut rows = Vec::new();
             for p in &parts {
                 for q in &p.pins {
@@ -4204,21 +4202,13 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         }
         _ => unreachable!(),
     }
-    d.save()?;
-    {
-        let named: Vec<String> = if verb == "connect" { a.pos[1..].to_vec() } else { Vec::new() };
-        let now = pcbcraft::schematic::load(&d.file, false)?;
-        let faults: Vec<String> = pcbcraft::schematic::joined(&joins_before, &now, &sheet_before, &named).into_iter().filter(|f| !(verb == "connect" && f.contains(" ended on "))).collect();
-        if !faults.is_empty() {
-            let _ = std::fs::write(&d.file, &bytes_before);
-            return Err(format!("this would join nets that were apart, so nothing was written: {}", faults.join("; ")));
-        }
-    }
+    // Written, unless the change joined nets that were apart.
+    let named: Vec<String> = if verb == "connect" { a.pos[1..].to_vec() } else { Vec::new() };
+    let after = d.save_apart(&joins_before, &named)?;
     for s in &d.said {
         println!("{s}");
     }
     // What it is now: pins left with nothing at them on this sheet.
-    let after = pcbcraft::schematic::load(&d.file, false)?;
     let sheet_name = after.sheets.iter().find(|s| s.path == d.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
     let loose: Vec<String> = pcbcraft::schematic::loose_pins(&after).into_iter().filter(|(sh, _, _)| *sh == sheet_name).map(|(_, r, p)| format!("{r}.{p}")).collect();
     if loose.is_empty() {

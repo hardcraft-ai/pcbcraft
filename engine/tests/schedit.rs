@@ -240,3 +240,55 @@ fn a_hierarchical_name_stays_hierarchical() {
     assert!(said.iter().any(|s| s.contains("V18 is new on this sheet") && s.contains("BME_V18 (hierarchical)")), "{said:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Several changes in memory, each seeing the nets the one before left, written once; a change
+/// that fails leaves the sheet as it was before it, and one that joined two nets is not written.
+#[test]
+fn changes_are_made_in_memory_and_written_once() {
+    if schedit::search(Path::new("."), &["Device".into(), "R".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schedit-mem-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    edit(&file, |d| {
+        d.add("Device:R", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() })?;
+        d.add("Device:R", &AddOptions { at: Some((140.0, 80.0)), ..Default::default() }).map(|_| ())
+    })
+    .unwrap();
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    let said = std::cell::RefCell::new(Vec::new());
+    let say = |l: String| said.borrow_mut().push(l);
+
+    let mut d = schedit::open(&file, None).unwrap();
+    let before = d.sch.clone();
+    d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("SIG_A"), Some("labels"))).unwrap();
+    d.step(&say, &mut |d| d.connect(&["R2.1".into()], Some("SIG_B"), Some("labels"))).unwrap();
+    // The second change saw the first: the editor knows the net by its name now.
+    assert_eq!(d.net_name_of("R1", "1").as_deref(), Some("SIG_A"));
+    assert_eq!(said.borrow().len(), 2 + said.borrow().iter().filter(|l| l.starts_with("note")).count(), "{:?}", said.borrow());
+    // A change that fails: the pin is on a net already. The sheet is as it was before it.
+    let text = d.written();
+    assert!(d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("OTHER"), None)).is_err());
+    assert_eq!(d.written(), text);
+    // Nothing is on the disk yet.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
+    let now = d.now().unwrap();
+    assert!(now.nets.iter().any(|n| n.ends_with("SIG_A")) && !before.nets.iter().any(|n| n.ends_with("SIG_A")));
+    d.save_apart(&before, &[]).unwrap();
+    assert_eq!(net(&file, "R1", "1"), "SIG_A");
+    assert_eq!(net(&file, "R2", "1"), "SIG_B");
+
+    // Two nets run together behind the editor's back (a label given the other's name): refused,
+    // and the file stays as it is.
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    let mut d = schedit::open(&file, None).unwrap();
+    let before = d.sch.clone();
+    d.root = pcbcraft::sexpr::Sx::parse(&on_disk.replace("\"SIG_B\"", "\"SIG_A\"")).unwrap();
+    let e = d.save_apart(&before, &[]).err().unwrap();
+    assert!(e.contains("nothing was written") && e.contains("SIG_A") && e.contains("SIG_B"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
+}

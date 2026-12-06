@@ -433,6 +433,9 @@ pub struct Doc {
     pub project_dir: PathBuf,
     pub style: Style,
     pub sch: schematic::Schematic,
+    /// The sheet's text as it was read, or as it stood when the changes were last taken in: what
+    /// is written is laid out like it.
+    base: String,
     rng: Rng,
     /// What changed, for the summary and for showing.
     pub said: Vec<String>,
@@ -515,18 +518,66 @@ pub fn open(file: &Path, sheet: Option<&str>) -> Result<Doc, String> {
     let project_dir = sch.root.parent().unwrap_or(Path::new(".")).to_path_buf();
     let style = schstyle::of(&sch.root)?;
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ (std::process::id() as u64) << 32;
-    Ok(Doc { file: target, root, paths, project, project_dir, style, sch, rng: Rng::new(seed), said: vec![], refs: vec![], nets: vec![] })
+    Ok(Doc { file: target, root, paths, project, project_dir, style, sch, base: text, rng: Rng::new(seed), said: vec![], refs: vec![], nets: vec![] })
 }
 
 impl Doc {
     pub fn save(&self) -> Result<(), String> {
         crate::changes::not_open(&self.file)?;
-        // What did not change keeps its layout, so that a small change makes a small diff.
-        let text = match std::fs::read_to_string(&self.file) {
-            Ok(old) => self.root.write_like(&old),
-            Err(_) => self.root.write(),
-        };
-        std::fs::write(&self.file, text).map_err(|e| format!("{}: {e}", self.file.display()))
+        std::fs::write(&self.file, self.written()).map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+
+    /// The sheet's text as `save` writes it. What did not change keeps its layout, so that a small
+    /// change makes a small diff.
+    pub fn written(&self) -> String {
+        self.root.write_like(&self.base)
+    }
+
+    /// The whole schematic as it will be when this sheet is written: its nets, and what is loose.
+    pub fn now(&self) -> Result<schematic::Schematic, String> {
+        schematic::load_over(&self.sch.root, false, Some((&self.file, &self.written())))
+    }
+
+    /// Write the sheet, unless the changes joined nets that were apart in `before` (a wire's end
+    /// put on another wire runs them together, and KiCad's check does not say so): then nothing
+    /// is written. `named` are the pins a connect was asked to move (REF.PIN), which go where
+    /// they were told. Returns the schematic as it is now.
+    pub fn save_apart(&self, before: &schematic::Schematic, named: &[String]) -> Result<schematic::Schematic, String> {
+        let after = self.now()?;
+        let sheet = before.sheets.iter().find(|s| s.path == self.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
+        let faults: Vec<String> = schematic::joined(before, &after, &sheet, named).into_iter().filter(|f| !(!named.is_empty() && f.contains(" ended on "))).collect();
+        if !faults.is_empty() {
+            return Err(format!("this would join nets that were apart, so nothing was written: {}", faults.join("; ")));
+        }
+        self.save()?;
+        Ok(after)
+    }
+
+    /// Take the changes made so far in: the sheet is read again from its own text, as if it had
+    /// been written and opened, so that the next change sees the nets as they are now. Nothing is
+    /// written; `save` writes once at the end.
+    pub fn settle(&mut self) -> Result<(), String> {
+        let text = self.written();
+        self.root = Sx::parse(&text).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        self.sch = schematic::load_over(&self.sch.root, false, Some((&self.file, &text)))?;
+        self.base = text;
+        Ok(())
+    }
+
+    /// One change of several: made, taken in, and what it did handed to `say`. A change that
+    /// fails leaves the sheet as it was before it.
+    pub fn step(&mut self, say: &dyn Fn(String), f: &mut dyn FnMut(&mut Doc) -> Result<(), String>) -> Result<(), String> {
+        let before = self.root.clone();
+        let told = self.said.len();
+        if let Err(e) = f(self).and_then(|_| self.settle()) {
+            self.root = before;
+            self.said.truncate(told);
+            return Err(e);
+        }
+        for s in self.said.drain(told..) {
+            say(s);
+        }
+        Ok(())
     }
 
     fn uuid(&mut self) -> Sx {

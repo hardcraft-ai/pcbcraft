@@ -198,11 +198,21 @@ struct Raw {
 }
 
 /// Read the hierarchy from the top: each use of a sheet file, with its instance path.
-fn walk(file: &Path, path: &str, names: Vec<String>, page: String, out: &mut Vec<Raw>, depth: usize) -> Result<(), String> {
+/// A sheet file's text: that given in its place (a sheet being changed, not written yet), else
+/// the file's.
+fn text_of(file: &Path, over: Option<(&Path, &str)>) -> Result<String, String> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    match over {
+        Some((f, text)) if f == file || canon(f) == canon(file) => Ok(text.to_string()),
+        _ => std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display())),
+    }
+}
+
+fn walk(file: &Path, path: &str, names: Vec<String>, page: String, out: &mut Vec<Raw>, depth: usize, over: Option<(&Path, &str)>) -> Result<(), String> {
     if depth > 16 {
         return Err(format!("{}: sheets inside each other deeper than 16", file.display()));
     }
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = text_of(file, over)?;
     let root = Sx::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = file.parent().unwrap_or(Path::new("."));
     let mut children = Vec::new();
@@ -229,7 +239,7 @@ fn walk(file: &Path, path: &str, names: Vec<String>, page: String, out: &mut Vec
     out.push(Raw { path: path.to_string(), names, file: file.to_path_buf(), page, root });
     for (f, sub, nm, pg) in children {
         if f.exists() {
-            walk(&f, &sub, nm, pg, out, depth + 1)?;
+            walk(&f, &sub, nm, pg, out, depth + 1, over)?;
         }
     }
     Ok(())
@@ -281,12 +291,18 @@ fn on_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
 /// Read a schematic and its sheets, and work out its nets. With `kicad` the nets are named by
 /// KiCad's netlist of it (the board's names); without, from the labels.
 pub fn load(file: &Path, kicad: bool) -> Result<Schematic, String> {
+    load_over(file, kicad, None)
+}
+
+/// As `load`, with one sheet file's text given in place of what is on the disk: the schematic as
+/// it will be when that sheet is written.
+pub fn load_over(file: &Path, kicad: bool, over: Option<(&Path, &str)>) -> Result<Schematic, String> {
     let root_file = root_of(file);
-    let top = std::fs::read_to_string(&root_file).map_err(|e| format!("{}: {e}", root_file.display()))?;
+    let top = text_of(&root_file, over)?;
     let top_sx = Sx::parse(&top)?;
     let root_uuid = top_sx.child("uuid").and_then(|u| u.text(1)).unwrap_or("").to_string();
     let mut raws = Vec::new();
-    walk(&root_file, &format!("/{root_uuid}"), vec![], "1".into(), &mut raws, 0)?;
+    walk(&root_file, &format!("/{root_uuid}"), vec![], "1".into(), &mut raws, 0, over)?;
 
     let mut joins = Joins { up: vec![] };
     let mut at: HashMap<(usize, i64, i64), usize> = HashMap::new();
