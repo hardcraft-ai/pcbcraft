@@ -258,7 +258,7 @@ pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
             }
             let mut near: Vec<(f64, String)> = Vec::new();
             // A chip not fitted (DNP) is the owner only when no fitted chip is on the net.
-            let chips: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|c| !c.power && names::chip_ref(&c.reference, c.pins.len()) && c.pins.iter().any(|q| q.net == rail.net)).collect();
+            let chips: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|c| !c.power && names::chip_named(&c.reference, c.pins.len()) && c.pins.iter().any(|q| q.net == rail.net)).collect();
             let fitted = chips.iter().any(|c| !c.dnp);
             for c in chips.into_iter().filter(|c| !fitted || !c.dnp) {
                 for q in c.pins.iter().filter(|q| q.net == rail.net) {
@@ -269,7 +269,7 @@ pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
                     }
                 }
             }
-            if near.len() < 2 && !sh.symbols.iter().any(|c| c.dnp && c.pins.iter().any(|q| q.net == rail.net) && matches!(prefix(&c.reference).as_str(), "U" | "IC")) {
+            if near.len() < 2 && !sh.symbols.iter().any(|c| c.dnp && c.pins.iter().any(|q| q.net == rail.net) && names::chip_named(&c.reference, c.pins.len())) {
                 continue;
             }
             near.sort_by(|a, b| a.0.total_cmp(&b.0));

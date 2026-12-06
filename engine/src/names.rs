@@ -46,7 +46,14 @@ pub fn chip_ref(r: &str, pins: usize) -> bool {
 /// A chip: U or IC with three pads or more, or a part of more than eight pads that is no
 /// connector, switch or test point, whatever its letter (some houses name their chips Q…).
 pub fn chip(p: &Part) -> bool {
-    chip_ref(&p.refdes, p.pads.len()) || (p.pads.len() > 8 && !matches!(prefix(&p.refdes).as_str(), "J" | "P" | "CN" | "SW" | "TP" | "X" | "XS"))
+    chip_named(&p.refdes, p.pads.len())
+}
+
+/// The same by a reference and a count of pins, for a symbol of the schematic: the schematic and
+/// the board must tell the same parts for chips, or a capacitor's owner read from the drawing is
+/// lost on a chip named Q….
+pub fn chip_named(r: &str, pins: usize) -> bool {
+    chip_ref(r, pins) || (pins > 8 && !matches!(prefix(r).as_str(), "J" | "P" | "CN" | "SW" | "TP" | "X" | "XS"))
 }
 
 /// A part small enough to be moved out of a chip's way: no chip, connector, switch or hole, and
@@ -58,6 +65,15 @@ pub fn small(p: &Part) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chip_is_known_by_its_pins_whatever_its_letter() {
+        assert!(chip_named("U3", 8));
+        assert!(chip_named("Q7", 48), "a house that names its chips Q");
+        assert!(!chip_named("Q1", 3), "a transistor");
+        assert!(!chip_named("J2", 20), "a connector");
+        assert!(!chip_named("TP4", 12));
+    }
 
     #[test]
     fn a_reference_by_its_letters() {
