@@ -175,9 +175,11 @@ beside the board: `room` finds it a place, `move` puts it there. Show the result
 A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
 `route --rest` and `route --link` keep the wishes of the classes as the full routing does: a net laid again keeps
-apart from the copper that stays where there is room. Where it could not, a `near` line after the check names the
-two nets and how long they run nearer than wished (no fault; `--link NET --anew` may find a way further off, or the
-pins simply stand side by side). A `skew` line names a matched pair or bundle that the new copper has put out of
+apart from the copper that stays, pads too, where there is room. Where it could not, a `near` line after the check
+names the two nets and how long a track of one runs nearer than wished to copper of the other, a track, a via or a
+pad (no fault; `--link NET --anew` may find a way further off, or the pins simply stand side by side). `check`
+prints the same lines for the whole board: they are what KiCad's own check lists as clearance warnings of the
+"pcbcraft apart" rules. A `skew` line names a matched pair or bundle that the new copper has put out of
 its range: `pcbcraft tune BOARD` brings the lengths together again. Look for both after a `make-room
 --clear-copper`, which takes up every net's copper near the chips, the analog and the paired ones too.
 

@@ -13,6 +13,8 @@
 //! stand apart from another, and the placer keeps that where there is room.
 
 use crate::board::{Board, PadKind};
+use crate::geom::Pt;
+use std::collections::HashMap;
 use crate::json::Json;
 use crate::kicad::glob;
 
@@ -837,50 +839,90 @@ pub struct Near {
     pub layer: usize,
     /// Wished distance, mm.
     pub by: f64,
-    /// Length of `a`'s track that has `b`'s nearer than wished, mm.
+    /// Length of track of the one net that has copper of the other nearer than wished, mm: of
+    /// `a`'s or of `b`'s, whichever has more.
     pub length: f64,
     /// Copper to copper at the nearest point, mm.
     pub least: f64,
 }
 
-/// Every pair of nets whose classes wish to keep apart and whose tracks come nearer than that,
-/// the longest stretch first.
+/// Every pair of nets whose classes wish to keep apart and where a track of one comes nearer
+/// than that to copper of the other (a track, a via, a pad), the longest stretch first. The
+/// length is that of the one net's track or of the other's, whichever has more of it near.
 pub fn near(board: &Board) -> Vec<Near> {
-    let mut out: Vec<Near> = Vec::new();
+    use crate::board::NO_NET;
+    use crate::geom::{dist_pt_seg, Aabb};
     if board.apart.is_empty() {
-        return out;
+        return Vec::new();
     }
-    for (i, t) in board.tracks.iter().enumerate() {
-        for u in board.tracks.iter().skip(i + 1).filter(|u| u.layer == t.layer && u.net != t.net) {
-            let Some(by) = board.wish(t.net, u.net) else { continue };
-            let copper = (t.width + u.width) / 2.0;
-            if crate::geom::dist_seg_seg(t.a, t.b, u.a, u.b) >= by + copper {
+    let nl = board.layers.len();
+    let wishing: Vec<bool> = (0..board.nets.len())
+        .map(|n| {
+            let c = board.class_of(n).name;
+            board.apart.iter().any(|w| w.0 == c || w.1 == c)
+        })
+        .collect();
+    // The copper a track can be near: the net, its layers, a box round it, and how far a point
+    // is from its edge.
+    type Dist<'a> = Box<dyn Fn(Pt) -> f64 + 'a>;
+    let mut items: Vec<(usize, u32, Aabb, Dist)> = Vec::new();
+    for t in board.tracks.iter().filter(|t| t.net != NO_NET && wishing[t.net]) {
+        let bx = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width / 2.0);
+        items.push((t.net, 1 << t.layer, bx, Box::new(move |p| dist_pt_seg(p, t.a, t.b) - t.width / 2.0)));
+    }
+    for v in board.vias.iter().filter(|v| v.net != NO_NET && wishing[v.net]) {
+        items.push((v.net, v.layer_mask(nl), Aabb { lo: v.pos, hi: v.pos }.grow(v.dia / 2.0), Box::new(move |p| p.dist(v.pos) - v.dia / 2.0)));
+    }
+    for ap in board.abs_pads().into_iter().filter(|ap| ap.net != NO_NET && wishing[ap.net]) {
+        items.push((ap.net, ap.layers, ap.shape.aabb(), Box::new(move |p| ap.shape.sdf(p))));
+    }
+    let mut wishes: HashMap<(usize, usize), Option<f64>> = HashMap::new();
+    // Per pair of nets and layer: the length of the lower net's track near the other's copper,
+    // that of the higher net's, and the least distance.
+    let mut found: HashMap<(usize, usize, usize), [f64; 4]> = HashMap::new();
+    for t in board.tracks.iter().filter(|t| t.net != NO_NET && wishing[t.net]) {
+        let mine = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) }.grow(t.width / 2.0);
+        // What is within the distance wished of this track, by net.
+        let mut by_net: Vec<(usize, f64, Vec<&Dist>)> = Vec::new();
+        for (net, _, bx, d) in items.iter().filter(|x| x.0 != t.net && x.1 & (1 << t.layer) != 0) {
+            let Some(by) = *wishes.entry((t.net, *net)).or_insert_with(|| board.wish(t.net, *net)) else { continue };
+            if mine.gap(bx) >= by {
                 continue;
             }
-            // Along the first track in steps of a tenth of a millimetre.
-            let run = t.a.dist(t.b);
-            let steps = (run / 0.1).ceil().max(1.0) as usize;
+            match by_net.iter_mut().find(|x| x.0 == *net) {
+                Some(x) => x.2.push(d),
+                None => by_net.push((*net, by, vec![d])),
+            }
+        }
+        if by_net.is_empty() {
+            continue;
+        }
+        // Along the track in steps of a tenth of a millimetre.
+        let run = t.a.dist(t.b);
+        let steps = (run / 0.1).ceil().max(1.0) as usize;
+        for (net, by, ds) in by_net {
             let (mut length, mut least) = (0.0, f64::INFINITY);
             for k in 0..=steps {
                 let p = t.a + (t.b - t.a) * (k as f64 / steps as f64);
-                let d = crate::geom::dist_pt_seg(p, u.a, u.b) - copper;
+                let d = ds.iter().map(|d| d(p)).fold(f64::INFINITY, f64::min) - t.width / 2.0;
                 if d < by {
                     length += run / (steps + 1) as f64;
                     least = least.min(d);
                 }
             }
-            let (a, b) = (t.net.min(u.net), t.net.max(u.net));
-            match out.iter_mut().find(|n| n.a == a && n.b == b && n.layer == t.layer) {
-                Some(n) => {
-                    n.length += length;
-                    n.least = n.least.min(least);
+            if least.is_finite() {
+                let e = found.entry((t.net.min(net), t.net.max(net), t.layer)).or_insert([0.0, 0.0, f64::INFINITY, by]);
+                if t.net < net {
+                    e[0] += length;
+                } else {
+                    e[1] += length;
                 }
-                None => out.push(Near { a, b, layer: t.layer, by, length, least }),
+                e[2] = e[2].min(least);
             }
         }
     }
-    out.retain(|n| n.length > 0.0);
-    out.sort_by(|x, y| y.length.total_cmp(&x.length).then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)));
+    let mut out: Vec<Near> = found.into_iter().map(|((a, b, layer), [la, lb, least, by])| Near { a, b, layer, by, length: la.max(lb), least }).filter(|n| n.length > 0.0).collect();
+    out.sort_by(|x, y| y.length.total_cmp(&x.length).then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)).then(x.layer.cmp(&y.layer)));
     out
 }
 

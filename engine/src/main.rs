@@ -511,7 +511,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft habits BOARD --point NAME N     the habit's example is the change kept in restore point N
                                            place, route and silk follow the habits that are on;
                                            --no-habits runs one of them without
-  pcbcraft room   BOARD (REF | --footprint LIB:NAME|FILE.kicad_mod) [--near X,Y|REF.PAD] [--count N]
+  pcbcraft room   BOARD (REF | --footprint LIB:NAME|FILE.kicad_mod) [--near X,Y|REF|REF.PAD] [--count N]
                  [--within MM] [--step MM] [--rot any|keep|DEG,DEG…] [--apart MM] [--pad NAME]
                  [--clear REF:MM]… [--json]
                                            where a part fits, nearest first: the N places (5) within MM
@@ -1268,6 +1268,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
     } else {
         print_check(&b, &rep);
         print_skews(&skews);
+        print_near(&b, &pcbcraft::classes::near(&b));
         print_marks(&b, &a.board()?);
         for n in pcbcraft::testpoints::review(&b) {
             println!("  test point {n}");
@@ -1341,6 +1342,17 @@ fn print_skews(skews: &[Skew]) {
     }
 }
 
+/// Nets nearer to each other than their classes wish: no fault of the check, and what KiCad's
+/// check lists as warnings. The longest few, and the sum.
+fn print_near(b: &Board, near: &[pcbcraft::classes::Near]) {
+    for n in near.iter().take(4) {
+        println!("  near       {} and {} on {}: {:.1} mm of track nearer than {} mm, {:.2} mm at the nearest (their classes wish apart; no fault)", b.net_name(n.a), b.net_name(n.b), b.layers[n.layer], n.length, n.by, n.least.max(0.0));
+    }
+    if near.len() > 4 {
+        println!("  near       … and {} more pairs of nets, {:.1} mm of track in all (pcbcraft classes lists them)", near.len() - 4, near.iter().map(|n| n.length).sum::<f64>());
+    }
+}
+
 /// After nets were laid again beside copper that stays: what of their classes' wishes the new
 /// copper does not keep, and the matched lengths it has put out of range. Neither is a fault of
 /// the check; both are what the full routing would have looked after.
@@ -1348,12 +1360,7 @@ fn print_wishes(b: &Board, doc: &kicad::Doc, a: &Args, nets: &[usize], out: &Pat
     // Measured on the board as it was written, so that pcbcraft classes gives the same figures.
     let written = kicad::load(out).map(|x| x.0);
     let near: Vec<pcbcraft::classes::Near> = pcbcraft::classes::near(written.as_ref().unwrap_or(b)).into_iter().filter(|n| nets.contains(&n.a) || nets.contains(&n.b)).collect();
-    for n in near.iter().take(4) {
-        println!("  near       {} and {} on {}: {:.1} mm of track nearer than {} mm, {:.2} mm at the nearest (their classes wish apart; no fault)", b.net_name(n.a), b.net_name(n.b), b.layers[n.layer], n.length, n.by, n.least.max(0.0));
-    }
-    if near.len() > 4 {
-        println!("  near       … and {} more pairs of nets, {:.1} mm of track in all (pcbcraft classes lists them)", near.len() - 4, near.iter().map(|n| n.length).sum::<f64>());
-    }
+    print_near(b, &near);
     let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
     let skews: Vec<Skew> = match_skews(b, doc, a)?.into_iter().filter(|s| s.0.iter().any(|n| names.contains(&n.as_str()))).collect();
     print_skews(&skews);
@@ -4512,6 +4519,8 @@ fn room_cmd(argv: &[String]) -> Result<bool, String> {
             let (pi, di) = pad_by_name(&b, v)?;
             b.parts[pi].to_abs(b.parts[pi].pads[di].pos)
         }
+        // A part by name: its middle.
+        Some(v) if !v.contains(',') => b.parts.iter().find(|q| q.refdes == v).map(|q| q.center()).ok_or_else(|| format!("--near {v}: no part by that name. It takes X,Y in mm, a part (RS6) or a pad of one (RS6.2)"))?,
         Some(v) => pair(v, "--near")?,
         None if skip.is_some() => part.abs_body().center(),
         None => return Err("--near X,Y: where to look for room".into()),
@@ -5862,6 +5871,13 @@ fn testpoints_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if rep.added.len() > 12 {
         println!("  … {} more", rep.added.len() - 12);
+    }
+    for (tp, shunt, net, d) in &rep.far {
+        println!(
+            "  note       {tp} for the shunt {shunt} on {} is {d:.1} mm from its pad, further than the {} mm that measure at the shunt itself: no nearer spot was free. Turned or moved, the shunt may have room by both ends (pcbcraft room BOARD {shunt} --rot any, pcbcraft move), then testpoints again",
+            b.net_name(*net),
+            pcbcraft::testpoints::KELVIN
+        );
     }
     if a.has("guides") {
         println!("guides     {} holes made for pins of {pin} mm", guides.len());

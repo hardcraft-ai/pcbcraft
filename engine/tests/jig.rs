@@ -297,3 +297,30 @@ fn a_part_is_of_the_class_its_field_names() {
     assert_eq!(part("RS3").classes, vec!["Shunt", "Analog"]);
     assert!(part("R4").classes.is_empty());
 }
+
+/// A shunt hemmed in by a larger part: its ends get their points where there is room, and the
+/// ones too far to measure at the shunt itself are told, with the distance.
+#[test]
+fn a_point_too_far_from_its_shunt_is_told() {
+    let big = |layer: &str, r: &str| format!(
+        "  (footprint \"big\" (layer \"{layer}\") (at 20 20) (property \"Reference\" \"{r}\") (property \"Value\" \"x\")\n    (fp_rect (start -5 -5) (end 5 5) (layer \"{}\") (stroke (width 0.05))))\n",
+        if layer == "F.Cu" { "F.CrtYd" } else { "B.CrtYd" }
+    );
+    let src = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "VIN") (net 2 "VOUT")
+  (gr_rect (start 0 0) (end 40 40) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "Resistor_SMD:R_0603_1608Metric" (layer "F.Cu") (at 20 20) (property "Reference" "RS1") (property "Value" "1R") (property "Component Class" "Shunt")
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.95) (layers "F.Cu") (net 1 "VIN"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.95) (layers "F.Cu") (net 2 "VOUT")))
+{}{})"#,
+        big("F.Cu", "U1"),
+        big("B.Cu", "U2")
+    );
+    let (b, mut doc) = kicad::parse(&src).unwrap();
+    let rep = testpoints::add(&b, &mut doc, &TestPointParams::default());
+    assert_eq!(rep.added.len(), 2, "{:?}", rep.added);
+    assert_eq!(rep.far.len(), 2, "{:?}", rep.far);
+    assert!(rep.far.iter().all(|f| f.1 == "RS1" && f.3 > testpoints::KELVIN), "{:?}", rep.far);
+}

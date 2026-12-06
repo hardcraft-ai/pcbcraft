@@ -1598,16 +1598,14 @@ impl Router {
         let mut wish_t: Vec<Vec<u16>> = (0..sizes.len()).map(|kb| if disc_wt.iter().any(|from| !from[kb].is_empty()) { vec![0; plane * nl] } else { Vec::new() }).collect();
         // Copper that stays counts in the wishes as the router's own does: a net laid beside it
         // (route --rest, --link, a move) keeps as far from it as from one laid in the same run.
-        // A net counts once at a cell, and once more within half the distance, as there.
+        // So do the pads, which stay in every run. A net counts once at a cell, and once more
+        // within half the distance, as there.
         if wish_t.iter().any(|w| !w.is_empty()) {
-            let stays_t = |t: &&Track| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET && sizes[net_k[t.net]].grp != 0;
-            let stays_v = |v: &&Via| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET && sizes[net_k[v.net]].grp != 0;
-            let mut staying: Vec<usize> = b.tracks.iter().filter(stays_t).map(|t| t.net).chain(b.vias.iter().filter(stays_v).map(|v| v.net)).collect();
-            staying.sort_unstable();
-            staying.dedup();
+            let stays_t = |t: &&Track| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET;
+            let stays_v = |v: &&Via| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET;
             let mut seen = vec![0u32; plane * nl];
             let mut gen = 0u32;
-            for net in staying {
+            for net in (1..b.nets.len().min(ALL as usize)).filter(|&n| sizes[net_k[n]].grp != 0) {
                 let a = sizes[net_k[net]];
                 for kb in 0..sizes.len() {
                     let d = wish(&a, &sizes[kb]);
@@ -1617,17 +1615,18 @@ impl Router {
                     for share in [1.0, 0.5] {
                         gen += 1;
                         let reach = sizes[kb].w / 2.0 + share * d;
-                        let mut mark = |p: Pt, q: Pt, half: f64, layers: std::ops::RangeInclusive<usize>| {
-                            let r = half + reach;
+                        // Every cell no further than `reach` from a piece of copper: its box, and
+                        // how far a point is from its edge.
+                        let mut mark = |bx: Aabb, dist: &dyn Fn(Pt) -> f64, layers: u32| {
                             let cell = |v: f64, o: f64, n: usize| (((v - o) / g).floor().max(0.0) as usize).min(n - 1);
-                            let (ix0, ix1) = (cell(p.x.min(q.x) - r, x0, nx), cell(p.x.max(q.x) + r + g, x0, nx));
-                            let (iy0, iy1) = (cell(p.y.min(q.y) - r, y0, ny), cell(p.y.max(q.y) + r + g, y0, ny));
+                            let (ix0, ix1) = (cell(bx.lo.x - reach, x0, nx), cell(bx.hi.x + reach + g, x0, nx));
+                            let (iy0, iy1) = (cell(bx.lo.y - reach, y0, ny), cell(bx.hi.y + reach + g, y0, ny));
                             for iy in iy0..=iy1 {
                                 for ix in ix0..=ix1 {
-                                    if dist_pt_seg(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g), p, q) > r {
+                                    if dist(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g)) > reach {
                                         continue;
                                     }
-                                    for l in layers.clone() {
+                                    for l in (0..nl).filter(|l| layers & (1 << l) != 0) {
                                         let c = l * plane + iy * nx + ix;
                                         if seen[c] != gen {
                                             seen[c] = gen;
@@ -1638,11 +1637,14 @@ impl Router {
                             }
                         };
                         for t in b.tracks.iter().filter(stays_t).filter(|t| t.net == net) {
-                            mark(t.a, t.b, t.width / 2.0, t.layer..=t.layer);
+                            let bx = Aabb { lo: Pt::new(t.a.x.min(t.b.x), t.a.y.min(t.b.y)), hi: Pt::new(t.a.x.max(t.b.x), t.a.y.max(t.b.y)) };
+                            mark(bx, &|p| dist_pt_seg(p, t.a, t.b) - t.width / 2.0, 1 << t.layer);
                         }
                         for v in b.vias.iter().filter(stays_v).filter(|v| v.net == net) {
-                            let span = v.span.unwrap_or((0, nl - 1));
-                            mark(v.pos, v.pos, v.dia / 2.0, span.0.min(nl - 1)..=span.1.min(nl - 1));
+                            mark(Aabb { lo: v.pos, hi: v.pos }, &|p| p.dist(v.pos) - v.dia / 2.0, v.layer_mask(nl));
+                        }
+                        for ap in pads.iter().filter(|ap| ap.net == net) {
+                            mark(ap.shape.aabb(), &|p| ap.shape.sdf(p), ap.layers);
                         }
                     }
                 }

@@ -42,6 +42,9 @@ pub struct TestPointReport {
     pub added: Vec<(String, usize, Pt)>,
     /// Nets that got no point because no free spot was found near them.
     pub no_room: Vec<usize>,
+    /// Points for a shunt's end that found room only further from its pad than measures at the
+    /// shunt: the point, the shunt, the net, the distance in mm.
+    pub far: Vec<(String, String, usize, f64)>,
 }
 
 /// The component class that marks a part as a shunt: a resistor in the supply line of one part
@@ -98,13 +101,13 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
     // What gets a point, and where it should be near. First both ends of every shunt, each by its
     // own pad: the voltage across a shunt is measured at the shunt, not somewhere along its nets.
     // Then every wanted net that has no point yet, near the middle of the net.
-    let mut jobs: Vec<(usize, Pt, Vec<Pt>)> = Vec::new();
+    let mut jobs: Vec<(usize, Pt, Vec<Pt>, Option<&str>)> = Vec::new();
     for q in board.parts.iter().filter(|q| is_shunt(q)) {
         for d in &q.pads {
             let at = q.to_abs(d.pos);
             let has = board.parts.iter().any(|t| t.refdes.starts_with("TP") && t.pads.iter().any(|x| x.net == d.net) && t.center().dist(at) <= KELVIN);
             if !has {
-                jobs.push((d.net, at, vec![at]));
+                jobs.push((d.net, at, vec![at], Some(q.refdes.as_str())));
             }
         }
     }
@@ -114,9 +117,9 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
             continue;
         }
         let c = pads[net].iter().fold(Pt::default(), |a, b| a + *b) * (1.0 / pads[net].len() as f64);
-        jobs.push((net, c, pads[net].clone()));
+        jobs.push((net, c, pads[net].clone(), None));
     }
-    for (net, c, near) in jobs {
+    for (net, c, near, shunt) in jobs {
         // Nearest free spot to where the point should be, searched in growing rings.
         let home = Pt::new((c.x * 2.0).round() / 2.0, (c.y * 2.0).round() / 2.0);
         let free = |q: Pt| {
@@ -152,6 +155,9 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
         points.push(at);
         number += 1;
         let refdes = format!("TP{number}");
+        if let Some(sh) = shunt.filter(|_| at.dist(c) > KELVIN) {
+            rep.far.push((refdes.clone(), sh.to_string(), net, at.dist(c)));
+        }
         let text = |name: &str, value: &str, layer: &str, hide: bool| {
             let mut v = vec![
                 Sx::str(name),

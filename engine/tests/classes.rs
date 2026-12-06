@@ -191,6 +191,36 @@ fn a_net_laid_later_keeps_apart_from_the_copper_that_stays() {
     assert!(open1 <= open0 && errors1 <= errors0, "{open1} open and {errors1} errors with the wish, {open0} and {errors0} without");
 }
 
+/// The wish holds against pads as against tracks: KiCad's rule is of all copper. A loud track
+/// that would pass right by a quiet pad goes round it where the board is empty, and what is
+/// near is seen whether it is a track, a via or a pad.
+#[test]
+fn a_track_keeps_apart_from_a_pad_of_the_other_class() {
+    let src = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "Q")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "pad" (layer "F.Cu") (at 3 10) (property "Reference" "P1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A")))
+  (footprint "pad" (layer "F.Cu") (at 27 10) (property "Reference" "P2") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A")))
+  (footprint "pad" (layer "F.Cu") (at 15 11.1) (property "Reference" "P3") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 2 "Q")))
+)"#;
+    let (mut board, _) = kicad::parse(src).unwrap();
+    let like_default = |name: &str| NetClass { name: name.into(), clearance: board.rules.clearance, track_width: board.rules.track_width, via_dia: board.rules.via_dia, via_drill: board.rules.via_drill };
+    board.classes = vec![like_default("Loud"), like_default("Quiet")];
+    board.net_class = vec![0, 1, 2];
+    board.apart = vec![("Quiet".into(), "Loud".into(), 1.0)];
+    let run = |shy: f64| {
+        let mut b = board.clone();
+        route::route(&mut b, &RouteParams { shy, ..RouteParams::default() }, &mut |_, _| true);
+        assert_eq!(drc::check(&b).missing_links(), 0);
+        classes::near(&b).iter().map(|n| n.length).sum::<f64>()
+    };
+    let (plain, shy) = (run(0.0), run(1.0));
+    // Straight past the pad, 0.5 mm from it: some 2 mm of the track is nearer than 1 mm.
+    assert!(plain > 1.0, "{plain:.1} mm near the pad without the wish");
+    assert!(shy < 0.3, "{shy:.1} mm near the pad with the wish, {plain:.1} mm without");
+}
+
 /// Parts sorted into component classes carry them through the board file, and classes that wish
 /// to stand apart are placed apart where the board has the room, at no cost in overlaps.
 #[test]
