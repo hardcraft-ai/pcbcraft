@@ -166,3 +166,54 @@ fn probe_sees_what_blind_vias_would_change() {
     assert!(blind.difficulty <= thru.difficulty + 1e-9 && blind.walled <= thru.walled, "blind {:.3}/{} through {:.3}/{}", blind.difficulty, blind.walled, thru.difficulty, thru.walled);
     eprintln!("blind {:.3}/{} through {:.3}/{}", blind.difficulty, blind.walled, thru.difficulty, thru.walled);
 }
+
+/// A ball of the outer ring named in `in_pad` (as route --learn names the walled ones) is given a
+/// via in the pad before routing; here it has a way out on top as well, which the router takes,
+/// and the via gives its room back as any escape not used does (GitHub #13).
+#[test]
+fn a_ball_named_gets_its_via_in_the_pad() {
+    let at = pcbcraft::geom::Pt::new(11.0 + (1.0 - 2.5) * 0.4, 15.0 + (0.0 - 2.5) * 0.4);
+    let in_pad = |b: &pcbcraft::board::Board| b.vias.iter().any(|v| v.pos.dist(at) < 0.06);
+    let mut plain = board();
+    let r0 = route::route(&mut plain, &RouteParams::default(), &mut |_, _| true);
+    assert!(!in_pad(&plain), "an outer ball escapes outward");
+    let mut named = board();
+    let p = RouteParams { in_pad: vec!["U1.A2".into()], ..Default::default() };
+    let r = route::route(&mut named, &p, &mut |_, _| true);
+    assert_eq!(r.in_pad, r0.in_pad + 1, "A2 named: one via in a pad more");
+    assert!(pcbcraft::link::fine_ball(&named, 0, 0, 0.8), "the balls are fine-pitch");
+    assert_eq!(drc::check(&named).count("clearance"), 0);
+}
+
+/// The top row of balls walled in on top by fixed copper of another net: the ends left open are
+/// named as walled in, and those balls, given a via in the pad, are reached from below. What
+/// `route --learn` does round by round (GitHub #13).
+#[test]
+fn walled_balls_named_are_reached_through_their_pads() {
+    let wall = |b: &mut pcbcraft::board::Board| {
+        let gnd = b.net_id("GND").unwrap();
+        let seg = |a: (f64, f64), c: (f64, f64)| pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(a.0, a.1), b: pcbcraft::geom::Pt::new(c.0, c.1), width: 0.1, layer: 0, net: gnd, locked: true };
+        b.tracks.push(seg((9.75, 13.75), (12.65, 13.75)));
+        b.tracks.push(seg((9.75, 13.75), (9.75, 14.2)));
+        b.tracks.push(seg((12.65, 13.75), (12.65, 14.6)));
+    };
+    let p = RouteParams::default();
+    let mut b = board();
+    wall(&mut b);
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    let chk = drc::check(&b);
+    let mut walled = Vec::new();
+    for (n, _) in r.failed() {
+        walled.extend(pcbcraft::link::walled_pads(&b, &chk, n));
+    }
+    let names: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(&b, q, d, p.fanout_pitch)).map(|&(q, d)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name)).collect();
+    eprintln!("open {} walled {:?}", chk.airwires.len(), names);
+    assert!(!names.is_empty(), "open {}: the walled balls are named", chk.airwires.len());
+    let mut again = board();
+    wall(&mut again);
+    let r2 = route::route(&mut again, &RouteParams { in_pad: names.clone(), ..p.clone() }, &mut |_, _| true);
+    let chk2 = drc::check(&again);
+    eprintln!("open {} -> {}, in pad {} -> {}", chk.airwires.len(), chk2.airwires.len(), r.in_pad, r2.in_pad);
+    assert!(chk2.airwires.len() < chk.airwires.len());
+    assert_eq!(chk2.count("clearance"), 0);
+}

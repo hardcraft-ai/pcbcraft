@@ -33,7 +33,7 @@ fn from_here_takes_a_part_out_of_a_keepout() {
     assert_eq!(drc::check(&b).count("keepout"), 1);
     let r1 = b.parts.iter().position(|q| q.refdes == "R1").unwrap();
     assert!(room::standing_in_the_way(&b).contains(&r1));
-    let m = room::MakeRoom { chips: room::all_chips(&b), radius: 2.0, reach: 15.0, clear_copper: false, free_rf: false, from_here: true };
+    let m = room::MakeRoom { chips: room::all_chips(&b), radius: 2.0, reach: 15.0, clear_copper: false, free_rf: false, from_here: true, area: None };
     let freed = room::free_parts(&mut b, &m, &|_| {}).unwrap();
     let (placed, missed) = room::place_freed(&mut b, &m, freed, &|_| {});
     assert_eq!((placed, missed.len()), (1, 0));

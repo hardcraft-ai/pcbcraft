@@ -794,6 +794,7 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
     p.blind = j.get("blind").and_then(|v| v.as_bool()).unwrap_or(false);
     p.vias_spec = j.get("hdi").and_then(|v| v.as_str()).unwrap_or("").to_string();
     p.blind |= !p.vias_spec.is_empty();
+    p.in_pad = j.get("in_pad").map(|v| v.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
     if let Some(v) = num(j, "via_cost") {
         p.via_cost = v;
     }

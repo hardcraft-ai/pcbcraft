@@ -64,6 +64,7 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("blind", p.blind.into()),
         ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_else(|| p.vias_spec.clone()).as_str().into()),
         ("rest", p.keep.into()),
+        ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
     ])
 }
 
@@ -96,6 +97,7 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     p.blind = flag("blind");
     p.vias_spec = j.get("hdi").and_then(|v| v.as_str()).unwrap_or("").to_string();
     p.keep = flag("rest");
+    p.in_pad = j.get("in_pad").map(|v| v.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
     if let Some(l) = j.get("layers") {
         p.roles = l
             .as_arr()

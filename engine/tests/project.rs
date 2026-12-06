@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use pcbcraft::json::Json;
-use pcbcraft::project::Project;
+use pcbcraft::project::{self, Project};
 use pcbcraft::synth::{self, SynthParams};
 
 #[test]
@@ -49,4 +49,21 @@ fn the_file_is_the_persons() {
     let read = project.points().into_iter().find(|q| q.id == p.id).unwrap();
     assert_eq!(read.cmd, vec!["route", "board.kicad_pcb", "--link", "SDA"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where the open links gather (GitHub #13): every end of an open link in one cell, the fullest
+/// first, with the parts they are at; kept with the figures of a restore point.
+#[test]
+fn the_ends_of_open_links_are_counted_by_cell() {
+    let (b, _) = pcbcraft::kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 4, layers: 2, placed: true })).unwrap();
+    let rep = pcbcraft::drc::check(&b);
+    assert!(!rep.airwires.is_empty());
+    let hot = project::hot_cells(&b, &rep, 3.0);
+    assert_eq!(hot.iter().map(|h| h.ends).sum::<usize>(), 2 * rep.airwires.len());
+    assert!(hot.windows(2).all(|w| w[0].ends >= w[1].ends));
+    assert!(!hot[0].parts.is_empty());
+    let area = pcbcraft::room::parse_area(&hot[0].area()).unwrap();
+    assert!((area.w() - 3.0).abs() < 1e-9);
+    let m = project::characterize(&b, &rep);
+    assert!(m.get("hot").is_some() && m.get("open_by_part").is_some());
 }

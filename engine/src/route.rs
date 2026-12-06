@@ -152,6 +152,9 @@ pub struct RouteParams {
     /// The structure asked for by name (`1+N+1`, `2+N+2 cores` …), when `vias` is not given: made
     /// on the maker's build-up for the layer count. Empty: `1+N+1`.
     pub vias_spec: String,
+    /// Pads (`REF.PAD`) of fine-pitch parts that get a via in the pad, filled and capped, as the
+    /// balls boxed in by their neighbours do: those that `route --learn` found walled in.
+    pub in_pad: Vec<String>,
 }
 
 impl Default for RouteParams {
@@ -182,6 +185,7 @@ impl Default for RouteParams {
             blind: false,
             vias: None,
             vias_spec: String::new(),
+            in_pad: Vec::new(),
         }
     }
 }
@@ -1523,11 +1527,14 @@ impl Router {
                     let sz = mine.iter().filter_map(|i| term_of.get(i)).map(|&(ni, _)| sizes[nets[ni].k]).fold(sizes[0], |a, c| if c.w + 2.0 * c.cl < a.w + 2.0 * a.cl { c } else { a });
                     pitch - 2.0 * pr < sz.w + 2.0 * sz.cl && pitch * std::f64::consts::FRAC_1_SQRT_2 < pr + sz.cl + sz.vd / 2.0
                 };
-                if boxed {
+                // Pads asked for by name (route --learn, --in-pad) get the via in the pad too.
+                let wished = |i: usize| !params.in_pad.is_empty() && params.in_pad.iter().any(|w| w.split_once('.').is_some_and(|(r, n)| r == part.refdes && n == part.pads[pads[i].pad].name));
+                let vip = |i: usize| (boxed && inner(i)) || (ball(i) && wished(i));
+                if boxed || mine.iter().any(|&i| wished(i)) {
                     let sz_vd = |k: usize| sizes[k].vd;
                     let sz_cl = |k: usize| sizes[k].cl;
                     let sz_gap = |k: usize, net: usize| sizes[k].gap(&size_of(net));
-                    for &i in mine.iter().filter(|&&i| inner(i)) {
+                    for &i in mine.iter().filter(|&&i| vip(i)) {
                         let Some(&(ni, ti)) = term_of.get(&i) else { continue };
                         if nets[ni].terms[ti].on_plane || nets[ni].terms[ti].fan.is_some() {
                             continue;
@@ -1555,7 +1562,11 @@ impl Router {
                         let vias_clear = b.vias.iter().map(|w| (w.pos, w.dia, w.drill, w.net, w.layer_mask(nl))).chain(placed_in_pad.iter().copied()).all(|(p, dia, drill, n2, m2)| {
                             m2 & mask == 0 || n2 == ap.net && p.dist(at) < 1e-6 || p.dist(at) >= (sz_vd(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole) - 1e-6
                         });
-                        if !pads_clear || !vias_clear || !(span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net)) {
+                        // Fixed copper of other nets (locked tracks kept through the routing).
+                        let tracks_clear = b.tracks.iter().all(|t| {
+                            t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vd(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
+                        });
+                        if !pads_clear || !vias_clear || !tracks_clear || !(span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net)) {
                             continue;
                         }
                         placed_in_pad.push((at, sizes[k].vd, sizes[k].drill, ap.net, mask));
@@ -1573,7 +1584,7 @@ impl Router {
                 }
                 let mut sides: Vec<(i32, i32, f64, usize)> = Vec::new(); // (side x, side y, place along the side, pad)
                 for &i in &mine {
-                    if boxed && inner(i) {
+                    if vip(i) {
                         continue; // reached through its pad, or not at all
                     }
                     let l = part.pads[pads[i].pad].pos - mid;

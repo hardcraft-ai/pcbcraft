@@ -492,14 +492,25 @@ decide the open questions this way, and say in the report what you decided:
   pad is not there yet.
 - **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
   before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
-  turns it off; compare the open connections of both.
+  turns it off; compare the open connections of both. Balls of the outer rings that the failure lines name as walled
+  in: `route BOARD --learn 3` routes, gives each walled-in ball of a fine-pitch part a via in the pad (filled and
+  capped), routes again from the start, and stops when a round no longer lowers the open links; it keeps the best
+  round and prints its pads as `--in-pad U1.A3,…` to give on the next `route`. Tell the user the via in the pad costs
+  at the maker (filled and capped).
+- **Where the trouble gathers**: `pcbcraft check BOARD --hot` counts the ends of the open links on a 3 mm grid
+  (`--cell`) and names the parts in the fullest cells. Many in one band says the placement is the matter, not the
+  layers or vias: `pcbcraft place BOARD --area X0,Y0,X1,Y1 -o TRY.kicad_pcb` frees the small parts standing in
+  that cell and puts them back by the pins they serve, then `route TRY.kicad_pcb --link open`.
 - **Not sure which parameters or which placement**: let the machine try several at once.
   `pcbcraft explore board.kicad_pcb --branches 8` varies the routing parameters, `--place` varies the placement seed;
   the best three become restore points and the best is the board on disk. Read the ranked table to the user.
   `--generations 4` breeds the best ones further; use it when the first round leaves connections open.
 - **Many vias**: raise `--via-cost` (default 2 mm of track per via), or lower `--dir-penalty` (default 1.0).
 - **Compare**: `pcbcraft points board.kicad_pcb` lists every result with its figures; `pcbcraft restore board.kicad_pcb N`
-  brings one back. Try a few seeds (`place --seed N`) and keep the best.
+  brings one back. Try a few seeds (`place --seed N`) and keep the best. `pcbcraft points BOARD --rank --all` is the
+  ledger of trials: the routed restore points of every branch, the best first (open links, faults, vias, copper),
+  each with its holes in pads and the cell where its open links gather. Make each variant of the board (a part
+  left out, another placement) on its own branch, and the ledger compares them.
 
 ## The schematic
 

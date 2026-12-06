@@ -374,6 +374,48 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
     out
 }
 
+/// For a net left open: the pads at the ends of its open links that are walled in (every way out
+/// ends within 1.5 mm) and that no copper of the net leaves yet, as (part, pad): what
+/// `route --learn` gives a via in the pad.
+pub fn walled_pads(b: &Board, chk: &drc::Report, net: usize) -> Vec<(usize, usize)> {
+    let pads = b.abs_pads();
+    let class_width = b.class_of(net).track_width;
+    let narrow_pad = pads.iter().any(|ap| ap.net == net && 2.0 * ap.shape.hx.min(ap.shape.hy) + 1e-6 < class_width);
+    let width = if narrow_pad { class_width.min(b.rules.track_width) } else { class_width };
+    let mut out = Vec::new();
+    for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net) {
+        for end in [p, q] {
+            let Some(ap) = pads.iter().find(|ap| ap.net == n && ap.shape.sdf(end) <= 1e-6) else { continue };
+            if out.contains(&(ap.part, ap.pad)) || b.tracks.iter().any(|t| t.net == net && ap.holds_end(t, 1e-6)) {
+                continue;
+            }
+            let ex = crate::room::exits(b, ap.part, ap.pad, width, 0.5);
+            if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
+                out.push((ap.part, ap.pad));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a pad is a ball of a fine-pitch part, as the router fans them out: one of eight or more
+/// surface pads with nets, at a pitch of `fanout_pitch` or less, and smaller than the pitch.
+pub fn fine_ball(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool {
+    let q = &b.parts[part];
+    let mine: Vec<&crate::board::Pad> = q.pads.iter().filter(|d| d.kind == crate::board::PadKind::Smd && d.net != crate::board::NO_NET).collect();
+    if mine.len() < 8 {
+        return false;
+    }
+    let mut pitch = f64::INFINITY;
+    for (i, a) in mine.iter().enumerate() {
+        for c in &mine[i + 1..] {
+            pitch = pitch.min(a.pos.dist(c.pos));
+        }
+    }
+    let d = &q.pads[pad];
+    pitch <= fanout_pitch && 2.0 * d.hx.max(d.hy) < pitch
+}
+
 /// For a net left open: the pads at the ends of its open links whose ways out all end within
 /// 1.5 mm, with what ends them, and what would free the pad: a via of a plane net that joins
 /// nothing but its plane and can be dropped by name, tracks of other nets that can be laid again

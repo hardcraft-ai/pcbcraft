@@ -195,7 +195,7 @@ fn making_room_frees_the_small_parts_by_the_chip_and_holds_the_rest() {
     assert_eq!(start.tracks.len(), 1);
     let (c1, r1) = (start.parts.iter().position(|q| q.refdes == "C1").unwrap(), start.parts.iter().position(|q| q.refdes == "R1").unwrap());
     assert!(chips_named(&start, "U1,U9").unwrap_err().contains("U9: no such part"));
-    let m = MakeRoom { chips: chips_named(&start, "U1").unwrap(), radius: 12.0, reach: 40.0, clear_copper: false, free_rf: false, from_here: false };
+    let m = MakeRoom { chips: chips_named(&start, "U1").unwrap(), radius: 12.0, reach: 40.0, clear_copper: false, free_rf: false, from_here: false, area: None };
 
     // The capacitor serves the chip and is free wherever it stands; the resistor is within reach.
     let mut b = start.clone();
@@ -258,6 +258,21 @@ fn making_room_frees_the_small_parts_by_the_chip_and_holds_the_rest() {
     assert_eq!(kept.tracks.len(), 1, "a track of a net of no freed pad stays");
     free_parts(&mut b, &MakeRoom { clear_copper: true, ..m.clone() }, &say).unwrap();
     assert!(b.tracks.is_empty());
+
+    // An area of the board (GitHub #13): only what stands in it is freed, whatever it serves,
+    // and it goes back by the pin it serves.
+    let at = start.parts[r1].pos;
+    let area = pcbcraft::room::parse_area(&format!("{},{},{},{}", at.x + 0.5, at.y + 0.5, at.x - 0.5, at.y - 0.5)).unwrap();
+    assert!(pcbcraft::room::parse_area("1,2,3").is_err() && pcbcraft::room::parse_area("1,2,1,5").is_err());
+    let ma = MakeRoom { chips: pcbcraft::room::all_chips(&start), area: Some(area), ..m.clone() };
+    let mut b = start.clone();
+    let (lines, say) = told();
+    let freed = free_parts(&mut b, &ma, &say).unwrap();
+    assert_eq!(freed.parts, vec![r1], "{:?}", lines.borrow());
+    assert!(lines.borrow().last().unwrap().contains("free in the area ("), "{:?}", lines.borrow());
+    let (placed, missed) = place_freed(&mut b, &ma, freed, &say);
+    assert_eq!((placed, missed.len()), (1, 0), "{:?}", lines.borrow());
+    assert!(b.parts[c1].pos.dist(start.parts[c1].pos) < 1e-9, "the capacitor outside the area stays");
 }
 
 /// Room by a chip walled in: one pocket by its supply pin, room enough for one capacitor. The one
@@ -342,7 +357,7 @@ fn from_here_moves_only_what_stands_in_the_way() {
     let at = |b: &pcbcraft::board::Board, r: &str| b.parts.iter().position(|q| q.refdes == r).unwrap();
     let (c1, c2, r1) = (at(&b, "C1"), at(&b, "C2"), at(&b, "R1"));
     assert!(drc::check(&b).count("courtyard") > 0);
-    let m = room::MakeRoom { chips: room::all_chips(&b), radius: 2.0, reach: 15.0, clear_copper: false, free_rf: false, from_here: true };
+    let m = room::MakeRoom { chips: room::all_chips(&b), radius: 2.0, reach: 15.0, clear_copper: false, free_rf: false, from_here: true, area: None };
     let said = std::cell::RefCell::new(Vec::new());
     let say = |l: String| said.borrow_mut().push(l);
     let freed = room::free_parts(&mut b, &m, &say).unwrap();

@@ -419,6 +419,25 @@ impl Project {
         Ok(out)
     }
 
+    /// The restore points of every branch, by branch name: the one in use as it is on disk.
+    pub fn all_points(&self) -> Result<Vec<(String, Point)>, String> {
+        if !self.is_repo() {
+            return Ok(self.points().into_iter().map(|p| (String::new(), p)).collect());
+        }
+        let current = self.branch()?;
+        let prefix = self.git(&["rev-parse", "--show-prefix"]).unwrap_or_default();
+        let mut out = Vec::new();
+        let mut names: Vec<String> = self.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"])?.lines().map(str::to_string).collect();
+        if !names.contains(&current) {
+            names.push(current.clone());
+        }
+        for name in names {
+            let log = if name == current { std::fs::read_to_string(self.log_path()).unwrap_or_default() } else { self.git(&["show", &format!("{name}:{prefix}{LOG_FILE}")]).unwrap_or_default() };
+            out.extend(log.lines().filter_map(|l| Json::parse(l).ok()).filter_map(|j| Point::from_json(&j)).map(|p| (name.clone(), p)));
+        }
+        Ok(out)
+    }
+
     fn top(&self) -> Result<PathBuf, String> {
         self.git(&["rev-parse", "--show-toplevel"]).map(PathBuf::from)
     }
@@ -592,7 +611,102 @@ pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
         .count();
     j.set("small_parts", small.len().into());
     j.set("small_in_line", lined.into());
+    // Where the open links gather, and the parts they are left open at (GitHub #13): kept with
+    // every restore point, so that the trials can be compared by where their trouble is.
+    let hot = hot_cells(board, rep, HOT_CELL);
+    if !hot.is_empty() {
+        j.set("hot", Json::Arr(hot.iter().take(5).map(|h| h.to_json()).collect()));
+        let by_part = open_by_part(board, rep);
+        j.set("open_by_part", Json::Arr(by_part.iter().take(8).map(|(r, n)| Json::Arr(vec![r.as_str().into(), (*n).into()])).collect()));
+    }
     j
+}
+
+/// Parts by reference with a count each.
+type PartCounts = Vec<(String, usize)>;
+
+/// The side of a cell of `hot_cells` that restore points keep, mm.
+pub const HOT_CELL: f64 = 3.0;
+
+/// A square of the board where ends of open links gather.
+#[derive(Clone, Debug)]
+pub struct Hot {
+    /// Its lower corner, mm; it is `cell` mm on a side.
+    pub x: f64,
+    pub y: f64,
+    pub cell: f64,
+    /// Ends of open links in it.
+    pub ends: usize,
+    /// The parts whose pads hold those ends, the most first.
+    pub parts: Vec<(String, usize)>,
+}
+
+impl Hot {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("x0", self.x.into()),
+            ("y0", self.y.into()),
+            ("x1", (self.x + self.cell).into()),
+            ("y1", (self.y + self.cell).into()),
+            ("ends", self.ends.into()),
+            ("parts", Json::Arr(self.parts.iter().map(|(r, n)| Json::Arr(vec![r.as_str().into(), (*n).into()])).collect())),
+        ])
+    }
+    /// As `place --area` takes it.
+    pub fn area(&self) -> String {
+        format!("{},{},{},{}", self.x, self.y, self.x + self.cell, self.y + self.cell)
+    }
+}
+
+/// The part whose pad holds a point, by its reference.
+fn part_at(board: &Board, pads: &[crate::board::AbsPad], p: crate::geom::Pt, net: usize) -> Option<String> {
+    pads.iter().find(|ap| ap.net == net && ap.shape.sdf(p) <= 1e-6).map(|ap| board.parts[ap.part].refdes.clone())
+}
+
+/// The ends of the open links counted on a grid of `cell` mm, the fullest cells first.
+pub fn hot_cells(board: &Board, rep: &drc::Report, cell: f64) -> Vec<Hot> {
+    let pads = board.abs_pads();
+    let mut cells: std::collections::HashMap<(i64, i64), (usize, PartCounts)> = std::collections::HashMap::new();
+    for &(p, q, n) in &rep.airwires {
+        for e in [p, q] {
+            let k = ((e.x / cell).floor() as i64, (e.y / cell).floor() as i64);
+            let c = cells.entry(k).or_default();
+            c.0 += 1;
+            if let Some(r) = part_at(board, &pads, e, n) {
+                match c.1.iter_mut().find(|x| x.0 == r) {
+                    Some(x) => x.1 += 1,
+                    None => c.1.push((r, 1)),
+                }
+            }
+        }
+    }
+    let mut out: Vec<Hot> = cells
+        .into_iter()
+        .map(|((ix, iy), (ends, mut parts))| {
+            parts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            Hot { x: ix as f64 * cell, y: iy as f64 * cell, cell, ends, parts }
+        })
+        .collect();
+    out.sort_by(|a, b| b.ends.cmp(&a.ends).then(a.y.total_cmp(&b.y)).then(a.x.total_cmp(&b.x)));
+    out
+}
+
+/// Ends of open links per part, the most first.
+pub fn open_by_part(board: &Board, rep: &drc::Report) -> Vec<(String, usize)> {
+    let pads = board.abs_pads();
+    let mut v: Vec<(String, usize)> = Vec::new();
+    for &(p, q, n) in &rep.airwires {
+        for e in [p, q] {
+            if let Some(r) = part_at(board, &pads, e, n) {
+                match v.iter_mut().find(|x| x.0 == r) {
+                    Some(x) => x.1 += 1,
+                    None => v.push((r, 1)),
+                }
+            }
+        }
+    }
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
 }
 
 /// UTC time as `2026-11-28T14:05:09Z`.

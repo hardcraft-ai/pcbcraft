@@ -185,7 +185,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the net classes, the habits that change routing
   pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards;
                                            also test points and parts far from the chip they serve;
-                                           --kind dangling[,clearance…] lists every fault of those kinds
+                                           --kind dangling[,clearance…] lists every fault of those kinds;
+                                           --hot [--cell 3] [--top 8]: where the open links gather, the
+                                           ends counted on a grid of cells, with the parts they are at
+                                           (place --area takes a cell)
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -249,6 +252,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            in one another's way (courtyards, pads too near) and those within
                            R mm of them are put back as --make-room does, by the pins they
                            serve; chips, connectors and locked parts stay and are named
+      --area X0,Y0,X1,Y1 [--reach 15] [--clear-copper] [--free-rf]
+                           the same for the small parts that stand in a rectangle of the board
+                           (a crowded cell that check --hot names): they are taken off and put
+                           back by the pin they serve, nearest first, where room is
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
       --size WxH           board size in mm, when you have decided it
@@ -298,6 +305,12 @@ pcbcraft: automatic placement and routing for KiCad boards
       --via-cost MM --dir-penalty X --turn-cost MM
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
+      --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
+                           capped), as the balls boxed in by their neighbours do
+      --learn N            route, give the balls of fine-pitch parts that the failure is walled
+                           in at a via in the pad, and route again from the start, at most N more
+                           rounds, until a round no longer lowers the open links; the best round
+                           is kept and its pads are told as --in-pad for the next route
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -756,6 +769,11 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft version                         the version of this command and the commit it was built from
   pcbcraft point   BOARD [-m NOTE]         save the board as it is as a restore point (after hand edits)
   pcbcraft points  BOARD                   list the restore points with their numbers
+  pcbcraft points  BOARD --rank [--all] [--top 10] [--json]
+                                           the ledger of trials: the routed restore points, of this
+                                           branch or (--all) of every branch, the best first by open
+                                           links, faults, vias and copper, with the holes in pads and
+                                           the cell where the open links gather most (check --hot)
   pcbcraft restore BOARD N                 bring back restore point N
 
 BOARD is a .kicad_pcb file, or the name of a project of the workspace. Design rules and net
@@ -1264,7 +1282,7 @@ fn learn_from_schematic(b: &mut Board, board: &Path) {
 }
 
 fn check(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["json", "kicad"])?;
+    let a = Args::parse(argv, &["json", "kicad", "hot"])?;
     let (mut b, doc) = kicad::load(&a.board()?)?;
     if a.has("kicad") {
         return kicad_check(&a.board()?, a.has("json"));
@@ -1278,6 +1296,33 @@ fn check(argv: &[String]) -> Result<bool, String> {
         }
     }
     let rep = drc::check(&b);
+    // --hot: where the open links gather (GitHub #13).
+    if a.has("hot") {
+        let cell = a.num("cell")?.unwrap_or(project::HOT_CELL);
+        if cell <= 0.0 {
+            return Err("--cell: a size in mm above 0".into());
+        }
+        let top = a.num("top")?.unwrap_or(8.0) as usize;
+        let hot = project::hot_cells(&b, &rep, cell);
+        let ends: usize = hot.iter().map(|h| h.ends).sum();
+        if a.has("json") {
+            println!("{}", Json::obj(vec![("cell", cell.into()), ("ends", ends.into()), ("cells", Json::Arr(hot.iter().take(top).map(|h| h.to_json()).collect()))]).pretty());
+            return Ok(true);
+        }
+        if hot.is_empty() {
+            println!("hot        nothing open");
+            return Ok(true);
+        }
+        println!("hot        {ends} ends of {} open link(s) in {} cell(s) of {cell} mm; the fullest:", rep.airwires.len(), hot.len());
+        let mut shown = 0;
+        for h in hot.iter().take(top) {
+            shown += h.ends;
+            let parts: Vec<String> = h.parts.iter().take(6).map(|(r, n)| format!("{r} {n}")).collect();
+            println!("  {:>4} ends  ({:.1}, {:.1})-({:.1}, {:.1})  {:>3.0} %  {}", h.ends, h.x, h.y, h.x + h.cell, h.y + h.cell, 100.0 * h.ends as f64 / ends as f64, parts.join(", "));
+        }
+        println!("           these {} hold {:.0} % of the ends; room in one: pcbcraft place {} --area {} -o …", hot.len().min(top), 100.0 * shown as f64 / ends as f64, a.board()?.display(), hot[0].area());
+        return Ok(true);
+    }
     // --kind dangling[,clearance…]: every fault of those kinds, none left out for the others.
     if let Some(kinds) = a.get("kind") {
         let kinds: Vec<&str> = kinds.split(',').map(str::trim).collect();
@@ -1692,6 +1737,18 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
+    // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
+    for list in a.all("in-pad") {
+        for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            let (r, n) = w.split_once('.').ok_or_else(|| format!("--in-pad {w}: REF.PAD, as U1.A3"))?;
+            if !b.parts.iter().any(|q| q.refdes == r && q.pads.iter().any(|d| d.name == n)) {
+                return Err(format!("--in-pad {w}: no such pad"));
+            }
+            if !p.in_pad.iter().any(|x| x == w) {
+                p.in_pad.push(w.to_string());
+            }
+        }
+    }
     if let Some(v) = a.get("layers") {
         p.roles = v.split(',').map(|s| LayerRole::parse(s).ok_or_else(|| format!("--layers: unknown role '{s}'"))).collect::<Result<_, _>>()?;
         if p.roles.len() != b.layers.len() {
@@ -1788,12 +1845,55 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
     let mut rec = Recorder::new(a.get("record"), &b)?;
+    let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
+    let r = if rounds == 0 {
+        route_whole(&mut b, &p, &mut rec, quiet)
+    } else {
+        let (nb, r) = route_learning(&b, &mut p, &mut rec, rounds)?;
+        b = nb;
+        r
+    };
+    let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
+    println!(
+        "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+        p.grid,
+        r.nx,
+        r.ny,
+        r.nl,
+        roles.join(","),
+        r.net_count(),
+        t0.elapsed().as_secs_f64()
+    );
+    print_memory(Some(&r));
+    print_failed(&b, &r);
+    save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    println!("wrote {}", out.display());
+    if !a.has("o") {
+        let mut m = project::characterize(&b, &rep);
+        m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
+        m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
+        m.set("escapes", r.fans_used.into());
+        m.set("in_pad", r.in_pad.into());
+        m.set("walled_links", r.walled.iter().map(|w| w.1).sum::<usize>().into());
+        save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
+    }
+    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
+}
+
+/// One whole routing of a board with its copper taken up: straight pieces out of the pads first,
+/// the router, the tidying after it. What it does is told as it goes.
+fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) -> route::Router {
     // Every surface pad gets its straight piece out first, where it fits, and the router meets it
     // there. Nets that stay open lose their pieces and are routed again freely.
     let axial_first = p.axial;
     let stub_keys: Vec<(i64, i64, usize)> = if axial_first {
         let planes = b.zones.iter().map(|z| z.net).collect::<Vec<_>>();
-        let st = pcbcraft::entries::stubs(&b, &planes, 0.3);
+        let st = pcbcraft::entries::stubs(b, &planes, 0.3);
         println!("  stubs      {} pads given a straight piece out before routing", st.len());
         let keys = st.iter().map(|t| ((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net)).collect();
         b.tracks.extend(st);
@@ -1801,7 +1901,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     } else {
         Vec::new()
     };
-    let r = route::route(&mut b, &p, &mut |r, st| {
+    let r = route::route(b, p, &mut |r, st| {
         rec.event(|| pcbcraft::scene::route_event(r, st));
         if !quiet {
             println!(
@@ -1836,23 +1936,23 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if axial_first {
         let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
-        let open: Vec<usize> = drc::check(&b).unconnected.iter().map(|u| u.0).collect();
+        let open: Vec<usize> = drc::check(b).unconnected.iter().map(|u| u.0).collect();
         let dropped = b.tracks.iter().filter(|t| t.locked && is_stub(t) && open.contains(&t.net)).count();
         b.tracks.retain(|t| !(t.locked && is_stub(t) && open.contains(&t.net)));
         for t in b.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
             t.locked = false;
         }
         if !open.is_empty() {
-            let (again, _) = pcbcraft::rework::link(&mut b, &open, &[], &p, &mut |_, _| true);
+            let (again, _) = pcbcraft::rework::link(b, &open, &[], p, &mut |_, _| true);
             println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
             // What was routed to a piece now taken up leads nowhere (GitHub #15).
-            let tidy = drc::drop_dangling(&mut b, &open);
+            let tidy = drc::drop_dangling(b, &open);
             if tidy > 0 {
                 println!("  stubs      {tidy} track(s) that led to a piece taken up");
             }
         }
         // A piece that the routing did not meet ends in nothing: it goes, on any net (GitHub #15).
-        let ends: Vec<pcbcraft::geom::Pt> = drc::check(&b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
+        let ends: Vec<pcbcraft::geom::Pt> = drc::check(b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
         let near = |p: pcbcraft::geom::Pt| ends.iter().any(|e| e.dist(p) < 0.05);
         let before = b.tracks.len();
         b.tracks.retain(|t| !(is_stub(t) && (near(t.b) || near(t.a))));
@@ -1862,36 +1962,65 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if p.axial {
         let all: Vec<usize> = (1..b.nets.len()).collect();
-        print_axial(pcbcraft::entries::straighten(&mut b, &all));
+        print_axial(pcbcraft::entries::straighten(b, &all));
     }
-    let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
-    println!(
-        "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
-        p.grid,
-        r.nx,
-        r.ny,
-        r.nl,
-        roles.join(","),
-        r.net_count(),
-        t0.elapsed().as_secs_f64()
-    );
-    print_memory(Some(&r));
-    print_failed(&b, &r);
-    save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
-    let rep = drc::check(&b);
-    print_check(&b, &rep);
-    if let Some(f) = a.get("svg") {
-        std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    r
+}
+
+/// `route --learn N` (GitHub #13): route, give the walled-in balls of fine-pitch parts a via in the
+/// pad, route again from the same start, and stop when a round no longer lowers the open links or
+/// finds no ball to help, at most N rounds after the first. The best round is kept, and its pads
+/// stay in the parameters (`--in-pad`) for the restore point.
+fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds: usize) -> Result<(Board, route::Router), String> {
+    struct Round {
+        n: usize,
+        open: usize,
+        board: Board,
+        router: route::Router,
+        pads: Vec<String>,
     }
-    println!("wrote {}", out.display());
-    if !a.has("o") {
-        let mut m = project::characterize(&b, &rep);
-        m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
-        m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
-        m.set("escapes", r.fans_used.into());
-        save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
+    let mut best: Option<Round> = None;
+    for round in 0..=rounds {
+        let mut b = start.clone();
+        let r = route_whole(&mut b, p, rec, true);
+        let chk = drc::check(&b);
+        let open = chk.airwires.len();
+        let mut walled: Vec<(usize, usize)> = Vec::new();
+        for (n, _) in r.failed() {
+            for w in pcbcraft::link::walled_pads(&b, &chk, n) {
+                if !walled.contains(&w) {
+                    walled.push(w);
+                }
+            }
+        }
+        let name = |&(q, d): &(usize, usize)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name);
+        let new: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(&b, q, d, p.fanout_pitch)).map(name).filter(|w| !p.in_pad.contains(w)).collect();
+        let better = best.as_ref().is_none_or(|x| open < x.open);
+        println!(
+            "learn      round {}: {open} open link(s), {} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads{}",
+            round + 1,
+            walled.len(),
+            new.len(),
+            r.in_pad,
+            if better { "" } else { "; no better than before" }
+        );
+        if better {
+            best = Some(Round { n: round + 1, open, board: b, router: r, pads: p.in_pad.clone() });
+        } else {
+            break;
+        }
+        if new.is_empty() || round == rounds {
+            break;
+        }
+        p.in_pad.extend(new);
     }
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
+    let Round { n: round, open, board: b, router: r, pads } = best.ok_or("no routing")?;
+    p.in_pad = pads;
+    println!("learn      round {round} kept: {open} open link(s), {} pad(s) given a via in the pad by name", p.in_pad.len());
+    if !p.in_pad.is_empty() {
+        println!("           the next route gives them again with: --in-pad {}", p.in_pad.join(","));
+    }
+    Ok((b, r))
 }
 
 /// One result of a branch: the job that made it, how it measures, and its board once we hold it.
@@ -2634,14 +2763,17 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     // --from-here: the same, round the parts that stand in one another's way, on a board placed
     // near a fit already (by hand, or from an earlier revision).
     let from_here = a.has("from-here");
+    // --area X0,Y0,X1,Y1: the same, for the small parts standing in that rectangle (a crowded
+    // cell that check --hot names), each put back by the pin it serves (GitHub #13).
+    let area = a.get("area").map(pcbcraft::room::parse_area).transpose()?;
     let making = match a.get("make-room") {
-        None if !from_here => None,
+        None if !from_here && area.is_none() => None,
         list => {
             let chips = match list {
                 Some(list) => pcbcraft::room::chips_named(&b, list)?,
                 None => pcbcraft::room::all_chips(&b),
             };
-            let m = pcbcraft::room::MakeRoom { chips, radius: a.num("radius")?.unwrap_or(if from_here { 2.0 } else { 8.0 }), reach: a.num("reach")?.unwrap_or(15.0), clear_copper: a.has("clear-copper"), free_rf: a.has("free-rf"), from_here: from_here && list.is_none() };
+            let m = pcbcraft::room::MakeRoom { chips, radius: a.num("radius")?.unwrap_or(if from_here { 2.0 } else { 8.0 }), reach: a.num("reach")?.unwrap_or(15.0), clear_copper: a.has("clear-copper"), free_rf: a.has("free-rf"), from_here: from_here && list.is_none() && area.is_none(), area: if list.is_none() { area } else { None } };
             let freed = pcbcraft::room::free_parts(&mut b, &m, &say)?;
             Some((m, freed))
         }
@@ -2662,7 +2794,12 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
         println!("next       pcbcraft route {} --link open lays what the freed parts left open", out.display());
         println!("wrote {}", out.display());
-        record(&a, &out, &b, &chk, "place", &a.get("make-room").map_or("make legal from here".to_string(), |l| format!("make room by {l}")), Json::Null)?;
+        let what = match (a.get("make-room"), a.get("area")) {
+            (Some(l), _) => format!("make room by {l}"),
+            (None, Some(r)) => format!("make room in {r}"),
+            _ => "make legal from here".to_string(),
+        };
+        record(&a, &out, &b, &chk, "place", &what, Json::Null)?;
         return Ok(missed.is_empty() && chk.count("courtyard") == 0);
     }
     let quiet = a.has("quiet");
@@ -2743,6 +2880,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("blind", p.blind.into()),
         ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_default().as_str().into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
+        ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
     ])
 }
 
@@ -5343,7 +5481,10 @@ fn habits_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn points_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["json"])?;
+    let a = Args::parse(argv, &["json", "rank", "all"])?;
+    if a.has("rank") || a.has("all") {
+        return points_ranked(&a);
+    }
     let pts = Project::of(&a.board()?).points();
     if a.has("json") {
         println!("{}", Json::Arr(pts.iter().map(|p| p.to_json()).collect()).pretty());
@@ -5363,6 +5504,56 @@ fn points_cmd(argv: &[String]) -> Result<bool, String> {
             n("vias"),
             n("board_w"),
             n("board_h"),
+            p.note
+        );
+    }
+    Ok(true)
+}
+
+/// `points --rank [--all]`: the ledger of trials (GitHub #13). The routed restore points, of this
+/// branch or of every branch, the best first: by open links, then faults, then vias and copper;
+/// each with where its open links gather.
+fn points_ranked(a: &Args) -> Result<bool, String> {
+    let proj = Project::of(&a.board()?);
+    let mut pts: Vec<(String, project::Point)> = if a.has("all") { proj.all_points()? } else { proj.points().into_iter().map(|p| (String::new(), p)).collect() };
+    pts.retain(|(_, p)| p.metrics.get("unconnected_links").is_some() && p.metrics.get("track_mm").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0);
+    let n = |p: &project::Point, k: &str| p.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let faults = |p: &project::Point| n(p, "clearance") + n(p, "edge") + n(p, "keepout") + n(p, "via_pad");
+    pts.sort_by(|(_, x), (_, y)| n(x, "unconnected_links").total_cmp(&n(y, "unconnected_links")).then(faults(x).total_cmp(&faults(y))).then(n(x, "vias").total_cmp(&n(y, "vias"))).then(n(x, "track_mm").total_cmp(&n(y, "track_mm"))));
+    let top = a.num("top")?.unwrap_or(10.0) as usize;
+    let shown: Vec<&(String, project::Point)> = pts.iter().take(top).collect();
+    let hot_of = |p: &project::Point| -> String {
+        let Some(Json::Arr(h)) = p.metrics.get("hot") else { return String::new() };
+        let Some(c) = h.first() else { return String::new() };
+        let f = |k: &str| c.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let parts: Vec<String> = match c.get("parts") {
+            Some(Json::Arr(v)) => v.iter().take(3).filter_map(|x| x.as_arr().first().and_then(|r| r.as_str()).map(str::to_string)).collect(),
+            _ => vec![],
+        };
+        format!("{} at ({:.0}, {:.0}) {}", f("ends"), f("x0"), f("y0"), parts.join(" "))
+    };
+    if a.has("json") {
+        println!("{}", Json::Arr(shown.iter().map(|(br, p)| {
+            let mut j = p.to_json();
+            j.set("branch", br.as_str().into());
+            j
+        }).collect()).pretty());
+        return Ok(true);
+    }
+    println!("{} routed restore point(s){}, the best {}:", pts.len(), if a.has("all") { " on every branch" } else { "" }, shown.len());
+    println!("  {:<14} {:>4}  {:>5} {:>6} {:>5} {:>7} {:>9}  {:<6}  {:<28} note", "branch", "#", "open", "faults", "vias", "in pad", "track mm", "layers", "most ends");
+    for (br, p) in &shown {
+        println!(
+            "  {:<14} {:>4}  {:>5} {:>6} {:>5} {:>7} {:>9.1}  {:<6}  {:<28} {}",
+            if br.is_empty() { "-" } else { br.as_str() },
+            p.id,
+            n(p, "unconnected_links"),
+            faults(p),
+            n(p, "vias"),
+            n(p, "in_pad"),
+            n(p, "track_mm"),
+            n(p, "layers"),
+            hot_of(p),
             p.note
         );
     }
