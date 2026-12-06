@@ -107,9 +107,16 @@ another way.
   rail. `--with TP4` takes other parts' pins on the rail along (a test point there becomes the shunt's sense
   point on the part's side); test points left on the rail are named, since one may be wanted there. What the
   cut left hanging goes back on the rail by a label, a hierarchical label of the rail moves to the
-  shunt, and a PWR_FLAG on the new net keeps ERC quiet. When the rail has no capacitor left it says so: copy one
-  to the regulator's output. Either the whole change is written or none of it. Run `erc` after it and show the
-  user the two nets.
+  shunt, a power symbol of the rail left feeding nothing is taken away, and a PWR_FLAG on the new net keeps ERC
+  quiet. When the rail has no capacitor left it says so: copy one to the regulator's output.
+  `REF.PIN,REF.PIN…` puts pins of several parts behind one shunt (a chip and the module fitted instead of it:
+  `U22.7,U22.15,U22.18,U21.2 --caps C169,C170,C85,C86`). `--current A` (the peak) picks the package by the power,
+  twice in hand, and says the drop; a value under 1 Ω without it gets a note. `--at X,Y` puts the resistor there.
+  The nets are read again before anything is kept: if any net joined another (a wire's end on a wire running
+  past, which KiCad joins and its check does not report), or a moved pin ended on a net with other pins, the
+  whole shunt is refused and nothing is written. Run `erc` after it and show the user the two nets.
+- Every edit (add, set, connect, remove…) reads the nets again after writing: an edit that joined two nets that
+  were apart is refused and the sheet put back, with the nets and a pin of each named.
 - `pcbcraft schematic remove FILE REF…` takes parts away with what hangs off their pins, nothing further.
 - `pcbcraft schematic text FILE "Power" --at 20,20 --size 2.5` for a heading over an area;
   `pcbcraft schematic page FILE --paper A3 --title … --rev …` for the paper and the title block.

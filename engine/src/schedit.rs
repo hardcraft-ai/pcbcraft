@@ -1136,7 +1136,10 @@ impl Doc {
         for m in 1..=4 {
             let len = self.style.stub * m as f64;
             let e = (snap(q.x + q.out.0 * len), snap(q.y + q.out.1 * len));
-            let clear = !pts.contains_key(&k(e.0, e.1)) && pts.keys().all(|p| {
+            // KiCad joins a wire's end to another wire anywhere along it: the stub's end (and the
+            // label on it) must not touch a wire that runs past, or the pin is joined to its net.
+            let on_a_wire = self.items().iter().filter(|w| w.head() == "wire" || w.head() == "bus").map(wire_pts).any(|w| w.windows(2).any(|s| on_segment(e, s[0], s[1])));
+            let clear = !on_a_wire && !pts.contains_key(&k(e.0, e.1)) && pts.keys().all(|p| {
                 let (px, py) = (p.0 as f64 / 100.0, p.1 as f64 / 100.0);
                 (px - q.x).abs() < 0.01 && (py - q.y).abs() < 0.01 || !on_segment((px, py), (q.x, q.y), e)
             });

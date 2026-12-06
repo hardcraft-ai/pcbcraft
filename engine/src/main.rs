@@ -592,7 +592,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            U1.GND is every pin called GND
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
   pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
-                                                put a current-sense resistor into the part's supply
+                           [--current A] [--at X,Y] [--footprint LIB:NAME]
+                                                put a current-sense resistor into the part's supply;
+                                                REF.PIN,REF.PIN… puts pins of several parts behind one
+                                                (U22.7,U22.15,U21.2); --current sizes the package by the
+                                                peak; refused, nothing written, if any other net joins
   pcbcraft schematic noconnect FILE REF.PIN...    flag pins that stay open
   pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
   pcbcraft schematic remove FILE REF...           take parts away, with their stubs and labels
@@ -4346,6 +4350,12 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         return schematic_shunt(&a, &file);
     }
     let mut d = schedit::open(&file, a.get("sheet"))?;
+    // What was joined before: an edit may not join two nets that were apart (a wire's end put on
+    // another wire runs them together, and KiCad's check does not say so). The pins `connect`
+    // names go where it is told.
+    let joins_before = pcbcraft::schematic::load(&d.file, false)?;
+    let bytes_before = std::fs::read(&d.file).map_err(|e| format!("{}: {e}", d.file.display()))?;
+    let sheet_before = joins_before.sheets.iter().find(|s| s.path == d.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
     match verb {
         "pins" => {
             let r = a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?;
@@ -4444,6 +4454,15 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         _ => unreachable!(),
     }
     d.save()?;
+    {
+        let named: Vec<String> = if verb == "connect" { a.pos[1..].to_vec() } else { Vec::new() };
+        let now = pcbcraft::schematic::load(&d.file, false)?;
+        let faults: Vec<String> = joined_wrongly(&joins_before, &now, &sheet_before, &named).into_iter().filter(|f| !(verb == "connect" && f.contains(" ended on "))).collect();
+        if !faults.is_empty() {
+            let _ = std::fs::write(&d.file, &bytes_before);
+            return Err(format!("this would join nets that were apart, so nothing was written: {}", faults.join("; ")));
+        }
+    }
     for s in &d.said {
         println!("{s}");
     }
@@ -4488,9 +4507,16 @@ fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
 
 fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     use pcbcraft::schedit::{self, AddOptions};
-    let spec = a.pos.get(1).ok_or("shunt which part? pcbcraft schematic shunt FILE U3 [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME] [--sheet S]")?;
+    let spec = a.pos.get(1).ok_or("shunt which part? pcbcraft schematic shunt FILE U3 [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--current A] [--at X,Y] [--net NAME] [--sheet S]")?;
+    // U22, U22.7, or a list of REF.PIN over several parts (a chip and the module that stands in
+    // for it): the first part names the shunt, the others' pins go behind it too.
+    let listed: Vec<(String, String)> = spec.split(',').filter_map(|x| x.trim().split_once('.').map(|(r, p)| (r.to_string(), p.to_string()))).collect();
+    if spec.contains(',') && listed.len() != spec.split(',').count() {
+        return Err(format!("'{spec}': a list is of REF.PIN, as U22.7,U22.15,U21.2"));
+    }
     let (r, one_pin) = match spec.split_once('.') {
-        Some((r, p)) => (r.to_string(), Some(p.to_string())),
+        Some((r, p)) if !spec.contains(',') => (r.to_string(), Some(p.to_string())),
+        Some((r, _)) => (r.to_string(), None),
         None => (spec.clone(), None),
     };
     let sheet = a.get("sheet");
@@ -4503,7 +4529,11 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     if units.is_empty() {
         return Err(format!("{r}: no such part on this sheet"));
     }
-    let asked: Option<Vec<String>> = one_pin.map(|p| vec![p]).or_else(|| a.get("pins").map(|p| p.split(',').map(|s| s.trim().to_string()).collect()));
+    let asked: Option<Vec<String>> = if listed.len() > 1 {
+        Some(listed.iter().filter(|x| x.0 == r).map(|x| x.1.clone()).collect())
+    } else {
+        one_pin.map(|p| vec![p]).or_else(|| a.get("pins").map(|p| p.split(',').map(|s| s.trim().to_string()).collect()))
+    };
     let pins: Vec<(String, usize)> = units
         .iter()
         .flat_map(|y| y.pins.iter())
@@ -4513,7 +4543,13 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
         })
         .map(|q| (q.number.clone(), q.net))
         .collect();
-    let mut nets: Vec<usize> = pins.iter().map(|p| p.1).collect();
+    // The other parts' pins of the list, as REF.PIN and net.
+    let mut also: Vec<(String, usize)> = Vec::new();
+    for (pr, pn) in listed.iter().filter(|x| x.0 != r) {
+        let y = sh.symbols.iter().filter(|y| y.reference == *pr).flat_map(|y| y.pins.iter()).find(|q| q.number == *pn || q.name.eq_ignore_ascii_case(pn)).ok_or_else(|| format!("{pr}.{pn}: no such pin on this sheet"))?;
+        also.push((format!("{pr}.{}", y.number), y.net));
+    }
+    let mut nets: Vec<usize> = pins.iter().map(|p| p.1).chain(also.iter().map(|p| p.1)).collect();
     nets.sort();
     nets.dedup();
     let n = match nets.as_slice() {
@@ -4531,7 +4567,7 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     let others: Vec<&str> = sh
         .symbols
         .iter()
-        .filter(|y| y.reference != r && !y.power && !cap(y) && y.pins.iter().any(|q| q.net == n && q.kind == "power_in"))
+        .filter(|y| y.reference != r && !listed.iter().any(|x| x.0 == y.reference) && !y.power && !cap(y) && y.pins.iter().any(|q| q.net == n && q.kind == "power_in"))
         .map(|y| y.reference.as_str())
         .collect();
     let caps: Vec<&pcbcraft::schematic::Symbol> = match a.get("caps") {
@@ -4556,7 +4592,7 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
         }
     };
     let new_net = a.get("net").map(|s| s.to_string()).unwrap_or_else(|| format!("{}_{r}", short(n)));
-    let mut moving: Vec<String> = pins.iter().map(|p| format!("{r}.{}", p.0)).collect();
+    let mut moving: Vec<String> = pins.iter().map(|p| format!("{r}.{}", p.0)).chain(also.iter().map(|p| p.0.clone())).collect();
     for c in &caps {
         if let Some(q) = c.pins.iter().find(|q| q.net == n) {
             moving.push(format!("{}.{}", c.reference, q.number));
@@ -4597,6 +4633,28 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     step(&mut |d| d.connect(&moving, Some(&new_net), Some("labels")))?;
     let value = a.get("value").unwrap_or("1R").to_string();
     let reference = a.get("ref").unwrap_or("RS1+").to_string();
+    // The package by the power it takes: --current A, the peak through it; twice the power in
+    // hand. Without, 0603, and a note when the value is small enough for the current to matter.
+    let ohms = shunt_ohms(&value);
+    let footprint = match (a.get("footprint"), a.num("current")?) {
+        (Some(f), _) => f.to_string(),
+        (None, Some(amps)) => {
+            let w = amps * amps * ohms.unwrap_or(1.0);
+            let (fp, rated) = [("Resistor_SMD:R_0603_1608Metric", 0.1), ("Resistor_SMD:R_0805_2012Metric", 0.125), ("Resistor_SMD:R_1206_3216Metric", 0.25), ("Resistor_SMD:R_2010_5025Metric", 0.5), ("Resistor_SMD:R_2512_6332Metric", 1.0)]
+                .into_iter()
+                .find(|(_, rated)| *rated >= 2.0 * w)
+                .ok_or_else(|| format!("{amps} A through {value} is {w:.2} W: more than one resistor of 2512 takes; a shunt of less value"))?;
+            println!("note       {amps} A through {value}: {:.0} mW, {:.0} mV across it; {} (rated {rated} W)", w * 1000.0, amps * ohms.unwrap_or(1.0) * 1000.0, fp.rsplit(':').next().unwrap_or(fp));
+            fp.to_string()
+        }
+        (None, None) => {
+            if ohms.is_some_and(|o| o < 1.0) {
+                println!("note       {value} is for a larger current: --current A (the peak) sizes the package; 0603 takes 0.1 W");
+            }
+            "Resistor_SMD:R_0603_1608Metric".to_string()
+        }
+    };
+    let at = a.get("at").map(|v| xy_of(v, "at")).transpose()?;
     let mut made = String::new();
     step(&mut |d| {
         made = d.add(
@@ -4604,9 +4662,10 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
             &AddOptions {
                 reference: Some(reference.clone()),
                 value: Some(value.clone()),
-                footprint: Some(a.get("footprint").unwrap_or("Resistor_SMD:R_0603_1608Metric").to_string()),
+                footprint: Some(footprint.clone()),
                 fields: vec![("Component Class".into(), pcbcraft::testpoints::SHUNT_CLASS.into())],
-                near: Some(format!("{r}.{}", pins[0].0)),
+                at,
+                near: if at.is_some() { None } else { Some(format!("{r}.{}", pins[0].0)) },
                 ..Default::default()
             },
         )?;
@@ -4626,8 +4685,14 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
         .filter(|(sh, r, p)| *sh == sheet_now && !loose_before.contains(&(r.clone(), p.clone())) && !moving.contains(&format!("{r}.{p}")) && *r != made)
         .map(|(_, r, p)| format!("{r}.{p}"))
         .collect();
+    // A power symbol of the rail that only fed the moved pins has nothing left to feed: it goes.
+    let (flags, cut): (Vec<String>, Vec<String>) = cut.into_iter().partition(|p| p.starts_with('#'));
+    if !flags.is_empty() {
+        let refs: Vec<String> = flags.iter().map(|p| p.split('.').next().unwrap_or(p).to_string()).collect();
+        step(&mut |d| d.remove(&refs))?;
+    }
     if !cut.is_empty() {
-        step(&mut |d| d.connect(&cut, Some(&rail_name), Some("labels")))?;
+        step(&mut |d| d.connect(&cut, Some(&rail_name), Some("labels"))).map_err(|e| format!("{} left with nothing, back onto {rail_name}: {e}", cut.join(",")))?;
     }
     let now = pcbcraft::schematic::load(file, false)?;
     let hanging: Vec<(f64, f64)> = pcbcraft::schematic::loose_labels(&now).into_iter().filter(|(p, t, _, _)| *t == rail_name && *p == sheet_now).map(|l| l.3).collect();
@@ -4644,8 +4709,24 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
     step(&mut |d| {
         let flag = d.add("power:PWR_FLAG", &AddOptions { near: Some(format!("{made}.2")), ..Default::default() })?;
         d.connect(&[format!("{flag}.1")], Some(&new_net), Some("labels"))
+    })
+    .or_else(|_| {
+        // No room for a wire out of the flag where it was put: the flag stands on the shunt's
+        // pin itself, its pin on the pin's end.
+        step(&mut |d| {
+            let (_, q) = d.pins_of(&format!("{made}.2"))?.into_iter().next().ok_or("the shunt has no pin 2")?;
+            d.add("power:PWR_FLAG", &AddOptions { at: Some((q.x, q.y)), ..Default::default() })?;
+            Ok(())
+        })
     })?;
-    println!("shunt      {made} {value} between {rail_name} and {new_net}: {r} pin(s) {} and {} capacitor(s) {}", pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(","), caps.len(), caps.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>().join(", "));
+    // What KiCad will join, read again: no net may have joined another, and the moved pins are on
+    // a net of their own. Else the whole shunt is taken back.
+    let after = pcbcraft::schematic::load(file, false)?;
+    let faults = joined_wrongly(&sch, &after, &sheet_before, &moving);
+    if !faults.is_empty() {
+        return Err(format!("the shunt would join nets that were apart, so nothing was written: {}", faults.join("; ")));
+    }
+    println!("shunt      {made} {value} between {rail_name} and {new_net}: {r} pin(s) {}{} and {} capacitor(s) {}", pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(","), also.iter().map(|p| format!(", {}", p.0)).collect::<String>(), caps.len(), caps.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>().join(", "));
     // What is left on the rail: a regulator's output that lost its only capacitors wants one.
     let after = pcbcraft::schematic::load(file, false)?;
     let rail = after.sheets.iter().flat_map(|s| &s.symbols).find(|y| y.reference == made).and_then(|y| y.pins.iter().find(|q| q.number == "1")).map(|q| q.net).filter(|&x| x != 0);
@@ -4657,6 +4738,67 @@ fn shunt_steps(a: &Args, file: &Path) -> Result<bool, String> {
         }
     }
     Ok(true)
+}
+
+/// Nets that an edit joined: pins that were on different nets before (or on none) and are on one
+/// now, and pins in `moved` (REF.PIN on the sheet named) that ended on a net with pins that were
+/// not moved. Each as a line naming the nets and a pin of each.
+fn joined_wrongly(before: &pcbcraft::schematic::Schematic, after: &pcbcraft::schematic::Schematic, sheet: &str, moved: &[String]) -> Vec<String> {
+    use std::collections::HashMap;
+    let key = |sh: &pcbcraft::schematic::Sheet, y: &pcbcraft::schematic::Symbol, q: &pcbcraft::schematic::Pin| (sh.names.join("/"), format!("{}.{}", y.reference, q.number));
+    let mut was: HashMap<(String, String), String> = HashMap::new();
+    for sh in &before.sheets {
+        for y in sh.symbols.iter().filter(|y| !y.power) {
+            for q in &y.pins {
+                let k = key(sh, y, q);
+                let name = if q.net == 0 { format!("(nothing at {})", k.1) } else { before.nets[q.net].clone() };
+                was.insert(k, name);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+    for sh in &after.sheets {
+        for y in sh.symbols.iter().filter(|y| !y.power) {
+            for q in y.pins.iter().filter(|q| q.net != 0) {
+                groups.entry(q.net).or_default().push(key(sh, y, q));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut ids: Vec<&usize> = groups.keys().collect();
+    ids.sort();
+    for id in ids {
+        let pins = &groups[id];
+        let is_moved = |k: &(String, String)| k.0 == sheet && moved.contains(&k.1);
+        // Untouched pins that were here before, by the net they were on.
+        let mut from: Vec<(&String, &String)> = pins.iter().filter(|k| !is_moved(k)).filter_map(|k| was.get(k).map(|n| (n, &k.1))).collect();
+        from.sort();
+        from.dedup_by(|a, b| a.0 == b.0);
+        let name = &after.nets[*id];
+        if from.len() > 1 {
+            out.push(format!("{name} now joins {}", from.iter().map(|(n, p)| format!("{n} ({p})")).collect::<Vec<_>>().join(" and ")));
+        }
+        let mv: Vec<&String> = pins.iter().filter(|k| is_moved(k)).map(|k| &k.1).collect();
+        if !mv.is_empty() && !from.is_empty() {
+            out.push(format!("{} ended on {} with {}", mv.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(","), from[0].0, from[0].1));
+        }
+    }
+    out
+}
+
+/// A resistor's value in ohms: 1R, 0R1, 4R7, 100m, 10, 1k.
+fn shunt_ohms(v: &str) -> Option<f64> {
+    let v = v.trim().trim_end_matches(['Ω', 'Ω']).replace("ohm", "");
+    let (num, mul) = if let Some(i) = v.find(['R', 'r']) {
+        (format!("{}.{}", &v[..i], &v[i + 1..]), 1.0)
+    } else if let Some(i) = v.find('m') {
+        (format!("{}.{}", &v[..i], &v[i + 1..]), 1e-3)
+    } else if let Some(i) = v.find(['k', 'K']) {
+        (format!("{}.{}", &v[..i], &v[i + 1..]), 1e3)
+    } else {
+        (v.clone(), 1.0)
+    };
+    num.trim_end_matches('.').parse::<f64>().ok().map(|x| x * mul)
 }
 
 /// The name a pin's net goes by on the open sheet.

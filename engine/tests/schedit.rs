@@ -186,3 +186,27 @@ fn cuts_stop_where_the_wires_branched() {
     assert!(!left.contains("(wire") && !left.contains("(junction"), "{left}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A wire that runs past a pin, a stub's length out: a label put on the pin must not end on it,
+/// for KiCad joins a wire's end to another wire anywhere along it.
+#[test]
+fn a_stub_does_not_end_on_a_wire_running_past() {
+    let text = r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
+  (symbol (lib_id "Device:R") (at 100.33 100.33 0) (unit 1) (property "Reference" "R1" (at 0 0 0)) (property "Value" "1k" (at 0 0 0)) (instances (project "t" (path "/root" (reference "R1") (unit 1)))))
+  (symbol (lib_id "Device:R") (at 120.65 100.33 0) (unit 1) (property "Reference" "R2" (at 0 0 0)) (property "Value" "1k" (at 0 0 0)) (instances (project "t" (path "/root" (reference "R2") (unit 1)))))
+  (wire (pts (xy 106.68 90.17) (xy 106.68 110.49)) (uuid "w1"))
+  (label "GND" (at 106.68 90.17 0) (effects (font (size 1.27 1.27))) (uuid "l1"))
+  (label "GND" (at 116.84 100.33 0) (effects (font (size 1.27 1.27))) (uuid "l2")))"#;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-past-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into()], Some("NEW"), Some("labels"))).unwrap();
+    assert_eq!(net(&file, "R1", "2"), "NEW");
+    assert_eq!(net(&file, "R2", "1"), "GND");
+    let _ = std::fs::remove_dir_all(&dir);
+}
