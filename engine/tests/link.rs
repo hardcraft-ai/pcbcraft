@@ -143,3 +143,68 @@ fn a_net_whose_new_copper_brings_a_fault_is_taken_back() {
     // The class made for this routing is gone again.
     assert_eq!(b.classes.len(), before.classes.len());
 }
+
+/// The board with P1 (net A, joined to nothing) and `more` beside it.
+fn held(more: &str) -> pcbcraft::board::Board {
+    let text = BOARD.replace("  (segment (start 3 5) (end 15 5) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"a1\"))\n", "").replace("(net 2 \"B\")", "(net 2 \"B\") (net 3 \"GND\")").replace("  (segment (start 3 15)", &format!("{more}\n  (segment (start 3 15)"));
+    kicad::parse(&text).unwrap().0
+}
+
+/// A ring of four tracks of `net` round P1, 1.2 mm from its middle.
+fn ring(net: usize, locked: bool) -> String {
+    let c = [(1.8, 3.8), (4.2, 3.8), (4.2, 6.2), (1.8, 6.2)];
+    let lock = if locked { " (locked yes)" } else { "" };
+    (0..4).map(|i| format!("  (segment (start {} {}) (end {} {}) (width 0.25){lock} (layer \"F.Cu\") (net {net}) (uuid \"r{i}\"))", c[i].0, c[i].1, c[(i + 1) % 4].0, c[(i + 1) % 4].1)).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_pad_behind_vias_that_join_only_the_plane_is_told_to_drop_them() {
+    use pcbcraft::link;
+    // Eight vias of GND round the pad, none at a track or a pad of GND: what a pad leaves behind
+    // when it moves off the plane's net.
+    let at = [(4.2, 5.0), (4.0, 6.0), (3.0, 6.2), (2.0, 6.0), (1.8, 5.0), (2.0, 4.0), (3.0, 3.8), (4.0, 4.0)];
+    let vias: String = at.iter().enumerate().map(|(i, p)| format!("  (via (at {} {}) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 3) (uuid \"v{i}\"))\n", p.0, p.1)).collect();
+    let b = held(&format!("{vias}  (zone (net 3) (net_name \"GND\") (layer \"B.Cu\") (polygon (pts (xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19))))"));
+    let gnd = b.net_id("GND").unwrap();
+    assert!(b.zone_layers(gnd) != 0 && b.vias.len() == 8);
+    let lines = link::walled_ends(&b, b.net_id("A").unwrap());
+    assert!(lines.iter().any(|l| l.starts_with("    pad P1.1 ")), "{lines:?}");
+    let drops: Vec<&String> = lines.iter().filter(|l| l.contains("joins nothing but its plane") && l.contains("pcbcraft copper BOARD --drop v.")).collect();
+    assert!(!drops.is_empty(), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "    with that via gone the pad has a way out: pcbcraft route BOARD --link A"), "{lines:?}");
+    // Nothing is to be laid anew, and the plane's own copper is not called a wall that stays.
+    assert!(!lines.iter().any(|l| l.contains("--anew") || l.contains("a wall is of")), "{lines:?}");
+    // The other end, out in the open, is not spoken of.
+    assert!(!lines.iter().any(|l| l.contains("P2.1")), "{lines:?}");
+}
+
+#[test]
+fn a_pad_behind_tracks_is_told_to_lay_them_again_with_it() {
+    use pcbcraft::link;
+    let b = held(&ring(2, false));
+    let lines = link::walled_ends(&b, b.net_id("A").unwrap());
+    assert!(lines.iter().any(|l| l.starts_with("    pad P1.1 ")), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "    to free it: pcbcraft route BOARD --link A --link B --anew (the walls laid again with it)"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("--drop") || l.contains("does not free it")), "{lines:?}");
+}
+
+#[test]
+fn a_pad_behind_copper_that_stays_is_not_told_to_route_again() {
+    use pcbcraft::link;
+    // The same ring, locked: laying B again leaves it where it is.
+    let b = held(&ring(2, true));
+    let lines = link::walled_ends(&b, b.net_id("A").unwrap());
+    assert!(lines.iter().any(|l| l.starts_with("    laying the tracks beside it again does not free it; what holds it then: F.Cu: ") && l.contains("track B at (")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("--anew") || l.contains("--link")), "{lines:?}");
+}
+
+#[test]
+fn a_pad_its_own_copper_already_leaves_is_not_called_held() {
+    use pcbcraft::link;
+    // The locked ring again, and a track of A that starts in the pad: the link goes on from that
+    // track, so the pad is not what holds it.
+    let b = held(&format!("{}\n  (segment (start 3 5) (end 3.4 5) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"o1\"))", ring(2, true)));
+    let lines = link::walled_ends(&b, b.net_id("A").unwrap());
+    assert!(!lines.iter().any(|l| l.contains("P1.1")), "{lines:?}");
+    assert!(lines.is_empty(), "{lines:?}");
+}

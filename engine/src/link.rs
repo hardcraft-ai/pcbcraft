@@ -375,12 +375,25 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
 }
 
 /// For a net left open: the pads at the ends of its open links whose ways out all end within
-/// 1.5 mm, with what ends them: the copper to move to free the pad.
+/// 1.5 mm, with what ends them, and what would free the pad: a via of a plane net that joins
+/// nothing but its plane and can be dropped by name, tracks of other nets that can be laid again
+/// with this one, or, where neither would do, what stays in the way whatever is laid again.
 pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
     let mut out = Vec::new();
     use crate::room;
     let chk = drc::check(b);
     let pads = b.abs_pads();
+    // The width the router takes: the class's, or the default where a pad of the net is narrower
+    // than the class's track (the net falls back to it).
+    let class_width = b.class_of(net).track_width;
+    let narrow_pad = pads.iter().any(|ap| ap.net == net && 2.0 * ap.shape.hx.min(ap.shape.hy) + 1e-6 < class_width);
+    let width = if narrow_pad { class_width.min(b.rules.track_width) } else { class_width };
+    let walled = |x: &Board, part: usize, pad: usize| {
+        let ex = room::exits(x, part, pad, width, 0.5);
+        (ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5), ex)
+    };
+    // What ends the ways, as the exits name it.
+    let ends = |ex: &[room::Exit]| -> Vec<String> { ex.iter().filter_map(|e| e.blocked.as_ref().map(|x| x.0.clone()).or(e.stop.clone())).collect() };
     let mut seen = Vec::new();
     for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net).take(4) {
         for end in [p, q] {
@@ -389,32 +402,81 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
                 continue;
             }
             seen.push((ap.part, ap.pad));
-            let ex = room::exits(b, ap.part, ap.pad, b.class_of(net).track_width, 0.5);
-            if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
-                let part = &b.parts[ap.part];
-                for l in room::exits_lines(b, &ex) {
-                    out.push(format!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name));
-                }
-                // The tracks and vias that wall it in may move: laid again with this net, they
-                // make room for it.
-                let mut walls: Vec<String> = ex
-                    .iter()
-                    .filter_map(|e| e.blocked.as_ref().map(|x| x.0.as_str()).or(e.stop.as_deref()))
-                    .filter_map(|w| w.strip_prefix("track ").or_else(|| w.strip_prefix("via ")))
-                    .filter_map(|w| w.rsplit_once(" at (").map(|x| x.0.to_string()))
-                    .collect();
-                walls.sort();
-                walls.dedup();
-                // A net with a zone is not laid anew for this: its vias to the plane would go with
-                // it, and filling does not bring them back. Its piece is moved by hand.
-                let (planes, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| b.zone_layers(n) != 0));
-                if !planes.is_empty() {
-                    out.push(format!("    a wall is of {}, a net with a zone: not to be laid anew (its vias to the plane would go). Move that piece: pcbcraft copper BOARD --at X,Y names it, --drop or --move takes it out of the way", planes.join(", ")));
-                }
-                if !walls.is_empty() {
-                    let links: Vec<String> = std::iter::once(b.net_name(net).to_string()).chain(walls).map(|n| format!("--link {n}")).collect();
-                    out.push(format!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", links.join(" ")));
-                }
+            let (is, ex) = walled(b, ap.part, ap.pad);
+            // A pad its own copper already leaves is not what holds the link, however close its
+            // neighbours stand: the link goes on from that copper.
+            let left_already = b.tracks.iter().any(|t| t.net == net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= 1e-6 || ap.shape.sdf(t.b) <= 1e-6));
+            if !is || left_already {
+                continue;
+            }
+            let part = &b.parts[ap.part];
+            for l in room::exits_lines(b, &ex) {
+                out.push(format!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name));
+            }
+            let stops = ends(&ex);
+            // A via of a net with a zone that joins nothing but the plane: the way down of a pad
+            // that has since left the net, or a via that stitches the plane. It can go by name.
+            let nl = b.layers.len();
+            let lone: Vec<usize> = (0..b.vias.len())
+                .filter(|&i| {
+                    let v = &b.vias[i];
+                    let span = v.layer_mask(nl);
+                    !v.locked
+                        && v.net != net
+                        && b.zone_layers(v.net) != 0
+                        && stops.contains(&format!("via {} at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y))
+                        && !b.tracks.iter().any(|t| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0)
+                        && !pads.iter().any(|q| q.net == v.net && q.layers & span != 0 && q.shape.sdf(v.pos) <= v.dia / 2.0)
+                })
+                .collect();
+            // The tracks and vias of other nets that wall it in may move: laid again with this
+            // net, they make room for it. A net with a zone is not laid anew for this: its vias
+            // to the plane would go with it, and filling does not bring them back.
+            let mut walls: Vec<String> = stops.iter().filter_map(|w| w.strip_prefix("track ").or_else(|| w.strip_prefix("via "))).filter_map(|w| w.rsplit_once(" at (").map(|x| x.0.to_string())).collect();
+            walls.sort();
+            walls.dedup();
+            let (planes, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| b.zone_layers(n) != 0));
+            let wall_ids: Vec<usize> = walls.iter().filter_map(|w| b.net_id(w)).collect();
+            // Would it be free without the lone vias? Without the tracks that can be laid again too?
+            let mut bare = b.clone();
+            let mut k = 0;
+            bare.vias.retain(|_| {
+                k += 1;
+                !lone.contains(&(k - 1))
+            });
+            let free_without_vias = !lone.is_empty() && !walled(&bare, ap.part, ap.pad).0;
+            bare.tracks.retain(|t| t.locked || !wall_ids.contains(&t.net));
+            bare.vias.retain(|v| v.locked || !wall_ids.contains(&v.net));
+            let left = walled(&bare, ap.part, ap.pad).1;
+            // Shut: no way out at all, not even a short one.
+            let shut = left.iter().all(|e| e.blocked.is_some());
+            for &i in &lone {
+                let v = &b.vias[i];
+                out.push(format!("    via {} at ({:.2}, {:.2}) joins nothing but its plane (the way down of a pad that has left the net, or a stitching via): pcbcraft copper BOARD --drop {} takes it out of the way", b.net_name(v.net), v.pos.x, v.pos.y, crate::copper::via_id(b, v)));
+            }
+            let other_planes: Vec<&String> = planes.iter().filter(|w| lone.iter().all(|&i| b.net_name(b.vias[i].net) != w.as_str()) || stops.iter().any(|s| s.starts_with(&format!("track {w} at ")))).collect();
+            if !other_planes.is_empty() && !free_without_vias {
+                out.push(format!("    a wall is of {}, a net with a zone: not to be laid anew (its vias to the plane would go). Move that piece: pcbcraft copper BOARD --at X,Y names it, --drop or --move takes it out of the way", other_planes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            let name = b.net_name(net);
+            let anew: Vec<String> = std::iter::once(name.to_string()).chain(walls.iter().cloned()).map(|n| format!("--link {n}")).collect();
+            if shut && walls.is_empty() && lone.is_empty() {
+                out.push("    nothing of that is laid again by routing: a part in the way is moved (pcbcraft move), copper by hand (pcbcraft copper)".to_string());
+            } else if shut {
+                // Nothing that can be laid again frees it: what stays is named, and no routing
+                // is advised that could not help.
+                out.push(format!(
+                    "    laying the tracks beside it again does not free it; what holds it then: {}. A part in the way is moved (pcbcraft move), copper by hand (pcbcraft copper)",
+                    room::exits_lines(&bare, &left).join("; ")
+                ));
+            } else if free_without_vias {
+                out.push(format!("    with that via gone the pad has a way out: pcbcraft route BOARD --link {name}"));
+            } else if !walls.is_empty() && lone.is_empty() {
+                out.push(format!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", anew.join(" ")));
+            } else if !walls.is_empty() {
+                out.push(format!("    after the via: pcbcraft route BOARD --link {name}; if the pad stays open, the walls laid again with it: pcbcraft route BOARD {} --anew", anew.join(" ")));
+            } else if !lone.is_empty() {
+                out.push(format!("    after the via: pcbcraft route BOARD --link {name}"));
             }
         }
     }

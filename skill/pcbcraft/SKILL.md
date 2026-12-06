@@ -174,8 +174,15 @@ no library, a part on the back) is a `not done` line, the part and its copper st
 beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
 A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
-A "to free it" line after a failed `route` names the nets whose copper walls a pad in, to be laid again with
-`--anew`. A net with a zone (GND, a supply plane) is never among them and `--anew` leaves its copper alone: its vias
+After a failed `route` the lines under a net tell what holds each open pad and what to do, in this order. A
+`via NET at (X, Y) joins nothing but its plane … copper BOARD --drop v.xxxxxx` line names a via of a plane's net
+that meets no track and no pad: what a pad left behind when a change of the schematic took it off that net (a shunt
+put before a supply pin), or a via that stitches the plane. Look at it (`render --at X,Y`), drop the ones that stand
+before the pin, then `route --link NET`: that is often all it takes. A "to free it" line names the nets whose tracks
+wall the pad in, to be laid again with `--anew`; "after the via: … if the pad stays open" gives both steps, the plain
+`--link` first. "does not free it" means no routing helps: a pad of another part stands in the way, so the part is
+moved or the copper drawn by hand. A pad its own track already leaves is not listed. A net with a zone (GND, a
+supply plane) is never among the nets to lay anew and `--anew` leaves its copper alone: its vias
 to the plane would go with it. Move that one piece with `copper --drop` or `--move`. A net "taken back" (its new
 copper brought a fault) has the copper it came with again, or says that it is left without; its line gives the
 count as the board now is.
