@@ -74,6 +74,9 @@ def entry(e):
             stack.append({"type": "copper", "thickness": mm(c["coreBoardThickness1"])})
             stack.append({"type": "core", "thickness": mm(c["coreBoardThickness2"]), "material": "FR4", "epsilon_r": CORE_EPSILON})
             stack.append({"type": "copper", "thickness": mm(c["coreBoardThickness3"])})
+        elif it["iaminationType"] == 9:
+            # A core without copper on it (JLCPCB: "light plate"), in thick build-ups of many layers.
+            stack.append({"type": "core", "thickness": mm(c["lightPlateThickness"]), "material": "FR4", "epsilon_r": CORE_EPSILON})
         else:
             raise ValueError("unknown layer kind %r in %s" % (it["iaminationType"], e["templateName"]))
     out = {
