@@ -810,6 +810,9 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
     if let Some(v) = num(j, "fanout_pitch") {
         p.fanout_pitch = v;
     }
+    if let Some(v) = num(j, "rescue_seconds") {
+        p.rescue_seconds = v;
+    }
     if let Some(v) = num(j, "passes") {
         p.optimize_passes = v as usize;
     }

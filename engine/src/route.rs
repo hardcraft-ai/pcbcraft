@@ -2694,7 +2694,12 @@ impl Router {
         let mut tried = 0;
         // A budget: on a large board one net of many links, tried four ways with the nets in its
         // way, takes minutes; the nets are tried cheapest first, and what the time leaves is told.
-        let budget = if self.rescue_seconds > 0.0 { self.rescue_seconds } else { self.born.elapsed().as_secs_f64().max(120.0) };
+        // 0: as long as the routing before it, ten minutes at the least; below 0: no limit.
+        let budget = match self.rescue_seconds {
+            s if s > 0.0 => s,
+            s if s < 0.0 => f64::INFINITY,
+            _ => self.born.elapsed().as_secs_f64().max(600.0),
+        };
         let mut told = Instant::now();
         let mut left_out = 0;
         'rounds: for round in 0..3 {
@@ -2791,7 +2796,7 @@ impl Router {
         self.pres = pres;
         self.hist_w = hist_w;
         if left_out > 0 {
-            self.warnings.push(format!("rescue stopped after {:.0} s, its budget (--rescue-seconds): {left_out} net(s) with links open not tried again", t0.elapsed().as_secs_f64()));
+            self.warnings.push(format!("rescue stopped after {:.0} s, its budget: {left_out} net(s) with links open not tried again; route --rest goes on from here, --rescue-seconds S gives it more time (none = no limit)", t0.elapsed().as_secs_f64()));
         }
         // Whatever happened above, nothing leaves here lying across another net.
         self.legalize(cb);

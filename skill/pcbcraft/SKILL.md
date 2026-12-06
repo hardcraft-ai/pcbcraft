@@ -489,6 +489,11 @@ decide the open questions this way, and say in the report what you decided:
 
 ## When the result is not good
 
+- **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
+  (as long as the routing before it, ten minutes at the least). On a large board give it more with
+  `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. Ask the person
+  which they prefer when the run took long already.
+
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
   `--utilization`, or a larger `--size WxH`. Then route again.
 - **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.

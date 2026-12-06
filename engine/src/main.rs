@@ -306,8 +306,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
       --rescue-seconds S   how long the rescue of the nets left open may take (default: as long as
-                           the routing before it, 2 minutes at the least); it tries the cheapest
-                           nets first, tells how far it is every 30 s, and names what it left
+                           the routing before it, 10 minutes at the least; none = no limit); it
+                           tries the cheapest nets first, tells how far it is every 30 s, and
+                           names what it left (route --rest goes on from there)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped), as the balls boxed in by their neighbours do
       --learn N            route, give the balls of fine-pitch parts that the failure is walled
@@ -1740,8 +1741,11 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
-    if let Some(v) = a.num("rescue-seconds")? {
-        p.rescue_seconds = v.max(0.0);
+    // --rescue-seconds none: no limit (stored as a negative number).
+    match a.get("rescue-seconds") {
+        Some("none" | "off") => p.rescue_seconds = -1.0,
+        Some(_) => p.rescue_seconds = a.num("rescue-seconds")?.unwrap_or(0.0).max(0.0),
+        None => {}
     }
     // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
     for list in a.all("in-pad") {
@@ -2920,6 +2924,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_default().as_str().into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
         ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
+        ("rescue_seconds", p.rescue_seconds.into()),
     ])
 }
 

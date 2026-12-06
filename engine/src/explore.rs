@@ -65,6 +65,7 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_else(|| p.vias_spec.clone()).as_str().into()),
         ("rest", p.keep.into()),
         ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
+        ("rescue_seconds", p.rescue_seconds.into()),
     ])
 }
 
@@ -92,6 +93,7 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     take!(opt_dir_penalty, "opt_dir_penalty");
     take!(opt_via_cost, "opt_via_cost");
     take!(fanout_pitch, "fanout_pitch");
+    take!(rescue_seconds, "rescue_seconds");
     take!(shy, "shy");
     let flag = |k: &str| j.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     p.blind = flag("blind");
