@@ -807,6 +807,29 @@ pub fn take_up_at(board: &mut Board, parts: &[usize]) -> (usize, usize) {
     (t0 - board.tracks.len(), v0 - board.vias.len())
 }
 
+/// A via at the end of a run that went, left joining nothing but its net's zone: it was a pad's
+/// way down to the plane, and would stand in the way of that pad's new track. `tracks_were` is
+/// the board's tracks before the run was taken up. A via that never had a track (one that
+/// stitches the plane) stays, and so does a locked one. Returns how many went.
+pub fn drop_orphan_vias(board: &mut Board, nets: &[usize], tracks_were: &[Track]) -> usize {
+    let same = |x: &Track, t: &Track| x.net == t.net && x.layer == t.layer && x.a.dist(t.a) < 1e-6 && x.b.dist(t.b) < 1e-6;
+    let gone: Vec<&Track> = tracks_were.iter().filter(|t| nets.contains(&t.net) && !board.tracks.iter().any(|x| same(x, t))).collect();
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let orphan: Vec<bool> = board
+        .vias
+        .iter()
+        .map(|v| {
+            let span = v.layer_mask(nl);
+            let meets = |t: &Track| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0;
+            !v.locked && nets.contains(&v.net) && gone.iter().any(|t| meets(t)) && !board.tracks.iter().any(meets) && !pads.iter().any(|ap| ap.net == v.net && ap.layers & span != 0 && ap.shape.sdf(v.pos) <= v.dia / 2.0)
+        })
+        .collect();
+    let mut k = orphan.iter();
+    board.vias.retain(|_| !*k.next().unwrap());
+    orphan.iter().filter(|o| **o).count()
+}
+
 /// Take up what leads nowhere of these nets, and on until every end meets something: a track with
 /// a loose end (cut where another meets it part-way), a via that joins fewer than `least` things.
 /// Locked copper stays. Returns the tracks and the vias taken up or cut short.

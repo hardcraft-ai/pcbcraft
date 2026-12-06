@@ -252,8 +252,8 @@ with the board before (`pcbcraft diff`): keep it or drop it.
 ## A small change to a routed board
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
-`pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
-only its nets again. A refusal names what the part would lie on; tell the user, do not force it. Two parts that
+`pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up the runs that lead to that
+part's pads, back to the nearest junction, via or pad, and routes only those again: the rest of its nets stays. A refusal names what the part would lie on; tell the user, do not force it. Two parts that
 are to change places: `pcbcraft move board.kicad_pcb TP60 --swap TP93` does it in one step (each keeps its own
 turn), where a move of either onto the other would be refused.
 

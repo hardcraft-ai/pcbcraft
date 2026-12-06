@@ -87,3 +87,30 @@ fn two_parts_change_places() {
     assert!(rep.tracks_added == 0 && rep.tracks_removed > 0);
     assert!(rework::swap_parts_unrouted(&mut bare, i, i).is_err());
 }
+
+/// A small move lays again only the run that leads to the part: of a net of three pads joined at
+/// a T, the two runs to the other pads stay as they were.
+#[test]
+fn a_move_lays_again_only_the_run_to_the_part() {
+    let src = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "pad" (layer "F.Cu") (at 3 5) (property "Reference" "P1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A")))
+  (footprint "pad" (layer "F.Cu") (at 27 5) (property "Reference" "P2") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A")))
+  (footprint "pad" (layer "F.Cu") (at 15 15) (property "Reference" "P3") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A")))
+  (segment (start 3 5) (end 15 5) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
+  (segment (start 15 5) (end 27 5) (width 0.25) (layer "F.Cu") (net 1) (uuid "t2"))
+  (segment (start 15 5) (end 15 15) (width 0.25) (layer "F.Cu") (net 1) (uuid "t3"))
+)"#;
+    let (mut board, _) = kicad::parse(src).unwrap();
+    let p1 = board.parts.iter().position(|q| q.refdes == "P1").unwrap();
+    let (to, rot) = (board.parts[p1].pos + Pt::new(0.0, 2.0), board.parts[p1].rot);
+    let params = RouteParams { grid: 0.25, ..RouteParams::default() };
+    let rep = rework::move_part(&mut board, p1, to, rot, &params, &mut |_, _| true).unwrap();
+    assert!(rep.open.is_empty(), "{:?}", rep.open);
+    assert_eq!(rep.tracks_removed, 1, "only the run to P1");
+    let stays = |a: Pt, b: Pt| board.tracks.iter().any(|t| t.a.dist(a) < 1e-6 && t.b.dist(b) < 1e-6);
+    assert!(stays(Pt::new(15.0, 5.0), Pt::new(27.0, 5.0)) && stays(Pt::new(15.0, 5.0), Pt::new(15.0, 15.0)));
+    assert_eq!(drc::check(&board).missing_links(), 0);
+}
