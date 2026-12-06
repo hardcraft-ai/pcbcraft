@@ -81,11 +81,29 @@ impl Modules {
     }
 
     /// The smallest module whose fixture holds a box of `w` by `h` mm, as steps wide and deep.
-    /// Of two as small, the one lying wide.
+    /// Of two as small, the one lying wide. A size the person chose is taken as they wrote it,
+    /// wide by deep, and turned only when the box does not go in that way.
     pub fn choose(&self, w: f64, h: f64) -> Option<(usize, usize)> {
-        let sizes = self.fixed.map_or_else(|| self.sizes.clone(), |s| vec![s]);
+        if let Some((a, b)) = self.fixed {
+            return [(a, b), (b, a)].into_iter().find(|&(wide, deep)| {
+                let (mw, mh) = self.size(wide, deep);
+                w <= mw + 1e-9 && h <= mh + 1e-9
+            });
+        }
+        self.best_of(&self.sizes, w, h)
+    }
+
+    /// The smallest module of any number of steps, up to the largest of the list, that holds the
+    /// box: when the list's choice leaves much more than asked, this is the size to name.
+    pub fn tightest(&self, w: f64, h: f64) -> Option<(usize, usize)> {
+        let most = self.sizes.iter().map(|s| s.0.max(s.1)).max().unwrap_or(12);
+        let all: Vec<(usize, usize)> = (1..=most).flat_map(|a| (a..=most).map(move |b| (a, b))).collect();
+        self.best_of(&all, w, h)
+    }
+
+    fn best_of(&self, sizes: &[(usize, usize)], w: f64, h: f64) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize)> = None;
-        for (a, b) in sizes {
+        for &(a, b) in sizes {
             for (wide, deep) in [(a.max(b), a.min(b)), (a.min(b), a.max(b))] {
                 let (mw, mh) = self.size(wide, deep);
                 if w <= mw + 1e-9 && h <= mh + 1e-9 && best.is_none_or(|x| wide * deep < x.0 * x.1) {
@@ -233,6 +251,9 @@ pub struct Plan {
     pub module: Option<(usize, usize)>,
     /// The strip of the fixture above the board's margin, free of probes.
     pub room: Option<Aabb>,
+    /// A module of any steps smaller than the list's choice that holds the board and the strip
+    /// asked: steps wide and deep, and the mm it leaves free above the board.
+    pub tighter: Option<(usize, usize, f64)>,
     /// The boards of a panel, when the board is one.
     pub sections: Vec<Section>,
     pub bridges: Vec<Bridge>,
@@ -392,7 +413,7 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
 
     let sections = sections(board);
     let section_of = |net: usize| prefix_of(&board.nets[net]).filter(|x| sections.iter().any(|s| s.prefix == *x)).map(|x| x.to_string());
-    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), shunts: Vec::new(), module: None, room: None, sections: sections.clone(), bridges: Vec::new() };
+    let mut plan = Plan { back, points: Vec::new(), guides: Vec::new(), headers: Vec::new(), other_side: Vec::new(), tight: Vec::new(), notes: Vec::new(), board: bb, outline: bb.grow(p.margin), shunts: Vec::new(), module: None, room: None, tighter: None, sections: sections.clone(), bridges: Vec::new() };
     for q in &points {
         if q.pads[0].kind == PadKind::Smd && q.back != back {
             plan.other_side.push(q.refdes.clone());
@@ -634,6 +655,11 @@ pub fn plan(board: &Board, p: &JigParams) -> Result<Plan, String> {
         plan.outline = Aabb { lo: Pt::new(c - w / 2.0, need.hi.y - h), hi: Pt::new(c + w / 2.0, need.hi.y) };
         plan.module = Some((wide, deep));
         plan.room = Some(Aabb { lo: plan.outline.lo, hi: Pt::new(plan.outline.hi.x, need.lo.y) });
+        if m.fixed.is_none() {
+            if let Some((tw, td)) = m.tightest(need.w(), need.h() + m.room).filter(|t| t.0 * t.1 < wide * deep) {
+                plan.tighter = Some((tw, td, m.size(tw, td).1 - need.h()));
+            }
+        }
     }
     Ok(plan)
 }

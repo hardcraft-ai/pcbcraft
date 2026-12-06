@@ -324,3 +324,17 @@ fn a_point_too_far_from_its_shunt_is_told() {
     assert_eq!(rep.far.len(), 2, "{:?}", rep.far);
     assert!(rep.far.iter().all(|f| f.1 == "RS1" && f.3 > testpoints::KELVIN), "{:?}", rep.far);
 }
+
+#[test]
+fn a_module_named_is_taken_wide_by_deep_and_a_tighter_one_is_told() {
+    // A panel of 210 x 164 mm with its margin and a strip of 60: no standard size between 6 x 6
+    // and 6 x 12 holds it, 6 x 7 would.
+    let m = Modules { room: 60.0, ..Modules::default() };
+    assert_eq!(m.choose(210.0, 164.0 + 60.0), Some((6, 12)));
+    assert_eq!(m.tightest(210.0, 164.0 + 60.0), Some((6, 7)));
+    // As written, wide by deep; turned only when it does not go in so.
+    let fixed = |w, d| Modules { fixed: Some((w, d)), room: 60.0, ..Modules::default() };
+    assert_eq!(fixed(6, 7).choose(210.0, 164.0 + 60.0), Some((6, 7)));
+    assert_eq!(fixed(7, 6).choose(210.0, 164.0 + 60.0), Some((6, 7)), "7 wide leaves 215 deep, too little for 224");
+    assert_eq!(fixed(7, 6).choose(240.0, 150.0), Some((7, 6)));
+}

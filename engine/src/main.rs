@@ -391,10 +391,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the hole for a guide pin's shank (default 3.7). --module
                                            takes the fixture's size from a grid, so that fixtures stand
                                            side by side on a shelf and share frames: auto is the
-                                           smallest module that holds the board, 6x4 that many steps
-                                           wide and deep. A step is 36 mm (--unit): twelve go across a
-                                           19-inch rack. --room keeps a strip that wide free above the
-                                           board, for what the fixture carries besides probes.
+                                           smallest standard module (2x3, 2x6, 3x4, 4x6, 6x6, 6x12)
+                                           that holds the board, and names a smaller one of any steps
+                                           when there is; 6x4 that many steps wide and deep, turned
+                                           only when the board does not go in so. A step is 36 mm
+                                           (--unit): twelve go across a 19-inch rack. --room keeps a
+                                           strip at least that wide free above the board, for what the
+                                           fixture carries besides probes.
                                            --tester seats a tester on the fixture: a board made from a
                                            schematic of its own, with a part named after every test
                                            point (TP1 …). Those parts go under the points and are
@@ -6083,6 +6086,12 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
     if tester.is_some() && p.modules.is_none() {
         p.modules = Some(jig::Modules { room: 60.0, ..Default::default() });
     }
+    // A module named for a tester keeps the strip too, unless --room says otherwise.
+    if tester.is_some() && !a.has("room") {
+        if let Some(m) = p.modules.as_mut() {
+            m.room = 60.0;
+        }
+    }
     if tester.is_some() && !a.has("margin") {
         p.margin = 20.0;
     }
@@ -6097,7 +6106,11 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
         println!("jig        {} probes ({}{}) on the {} of {name}, {} nets, {} guide pins", plan.points.len(), p.probe.name, if p.sockets { " in sockets" } else { "" }, if plan.back { "back" } else { "front" }, nets.len(), plan.guides.len());
         println!("  fixture    {:.1} x {:.1} mm, probe holes {:.2} mm in pads of {:.2} mm, nearest two points {:.2} mm apart", plan.outline.w(), plan.outline.h(), p.drill(), p.pad(), nearest(&plan));
         if let (Some((wide, deep)), Some(m), Some(r)) = (plan.module, &p.modules, plan.room) {
-            println!("  module     {wide} x {deep} steps of {} mm, {:.1} mm free above the board", m.unit, r.h());
+            println!("  module     {wide} x {deep} steps of {} mm (wide x deep), {:.1} mm free above the board", m.unit, r.h());
+            if let Some((tw, td, free)) = plan.tighter {
+                let (fw, fh) = m.size(tw, td);
+                println!("  smaller    {tw} x {td} steps ({fw:.1} x {fh:.1} mm) holds it with {free:.1} mm free above the board: --module {tw}x{td} (not one of the standard sizes, which share frames and shelves)");
+            }
         }
         for h in &plan.headers {
             println!("  {:<10} 2 x {} pins, {} nets", h.refdes, h.nets.len().div_ceil(2).max(2), h.nets.len());
