@@ -15,6 +15,8 @@ name = "pcbcraft"
 path = "src/main.rs"
 
 [dependencies]
+# The parts catalogue and the public facts about parts (package, marking, footprints).
+sourcecraft = { git = "https://github.com/hardcraft-ai/sourcecraft", rev = "e212081dc3c305360498efa013eacfc7a24e2e73" }
 
 [profile.release]
 opt-level = 3

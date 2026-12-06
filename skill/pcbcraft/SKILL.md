@@ -521,6 +521,14 @@ error that blocks `fab` and `release` until the person has decided; a custom foo
 only info. Fill each part's `Marking` field from the datasheet at the same time (the schematic skill, "The marking on
 each package").
 
+A part whose number has public facts (SourceCraft's `facts/`, found by the maker's number, by a seller's code
+through the SourceCraft catalogue, or by a value that is the number itself) is checked by `packages` on its own:
+`checked fits the datasheet`, `the datasheet's package …` (same package, another footprint) or `CONFLICT` (another
+package, or fewer pads than the datasheet's pins). A conflict ends `packages` with 1 and is the same blocker; the
+marking it prints `(from the datasheet)` is ready for the `Marking` field. Where there are no facts, read the
+datasheet as above; a part checked that way is worth writing as facts with the sourcecraft skill, so the next board
+has it.
+
 ## Bill of materials
 
 `pcbcraft bom BOARD` is the bill of materials on its own, read from the board and nothing written: one line per thing
@@ -530,7 +538,11 @@ to buy, the parts without a number, the parts left out (not fitted, board only).
 pcbcraft bom BOARD --prices --boards 10    # price, stock, basic or extended, what is short for 10, the cost
 pcbcraft bom BOARD --from r2               # what changed since a release tag, a commit or point:N
 pcbcraft bom BOARD -o bom.md               # or .csv, .json; --json to read it yourself
+pcbcraft bom BOARD --json --catalogue      # each line as the SourceCraft catalogue sees it: part, offers, shelf, warnings
 ```
+
+The `datasheet` line says how many lines were checked against the public facts of their part, and names each
+conflict.
 
 `--prices` asks the maker once per number, slowly, and keeps the answers on disk: the first run of a large board
 takes a minute or two, later ones nothing. Lines it flags are yours to settle with the user: `misfit` (the number is

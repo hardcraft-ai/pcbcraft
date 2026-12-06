@@ -155,6 +155,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --layer NAME         one layer only
       --plating MM         copper in a via's barrel, default 0.018
   pcbcraft bom    BOARD [--boards N] [--prices] [--from STATE] [-o FILE.csv|.md|.json] [--json]
+                  [--catalogue [--org ORG]]
                                            the bill of materials on its own: one line per thing to buy
                                            (quantity, value, footprint, references, supplier's and
                                            manufacturer's number), the parts without a number and those
@@ -162,7 +163,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            basic or extended library of each number at the maker (slowly,
                                            kept on disk), what is short for N boards, and the cost.
                                            --from: what changed since a restore point (point:N), a git
-                                           commit or tag, or another board file. Nothing is written but -o
+                                           commit or tag, or another board file. Nothing is written but -o.
+                                           Each line's footprint is checked against the public facts of
+                                           its part (SourceCraft's). --catalogue: the JSON with each line
+                                           as the SourceCraft catalogue sees it (part, offers, shelf,
+                                           warnings, facts), as PCBCraft's view of the BOM shows it
   pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
@@ -568,7 +573,10 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft packages FILE [--json]        each part's package as its footprint's name says it (0603,
                                            SOT-23-5, LQFP-64 …; chip sizes in inches, metric beside),
                                            with its datasheet and part number: what the datasheet says
-                                           is to be compared with it. FILE is a schematic or a board
+                                           is to be compared with it. FILE is a schematic or a board.
+                                           A part with public facts (SourceCraft's, by its number) is
+                                           checked: the footprint and its pads against the datasheet's
+                                           package and pins, the marking. A conflict ends it with 1
   pcbcraft entries BOARD [NET]... [--fix] [--json] [-o OUT]
                                            the surface pads a track comes into from the side, at a slant
                                            or off the pad's middle line, by kind, for the nets named (all
@@ -3333,7 +3341,7 @@ fn pad_by_name(b: &Board, name: &str) -> Result<(usize, usize), String> {
 /// parts cost for N boards, with --from what changed since another state of the board.
 fn bom_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::fab::{bom_lines, csv, left_out, ref_key};
-    let a = Args::parse(argv, &["prices", "json"])?;
+    let a = Args::parse(argv, &["prices", "json", "catalogue"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let boards = a.num("boards")?.unwrap_or(1.0).max(1.0) as usize;
@@ -3387,15 +3395,45 @@ fn bom_cmd(argv: &[String]) -> Result<bool, String> {
         ]
     };
     let head = ["qty", "for boards", "value", "footprint", "references", "supplier", "number", "manufacturer number", "library", "stock", "unit price", "line cost"];
+    // With --catalogue, each line as the organisation's SourceCraft catalogue and the public facts
+    // see it: its part, the sellers' offers, the shelf, the watch's warnings and the facts.
+    let through_catalogue = |j: Json| -> Json {
+        if !a.has("catalogue") {
+            return j;
+        }
+        let facts = pcbcraft::datasheet::all();
+        let cat = sourcecraft::catalog::Catalog::open(a.get("org")).ok();
+        let watch = cat.as_ref().map(|c| sourcecraft::products::watch(c, &facts)).unwrap_or_default();
+        let Ok(sj) = sourcecraft::json::Json::parse(&j.pretty()) else { return j };
+        Json::parse(&sourcecraft::bom::enrich(&sj, cat.as_ref(), &facts, &watch).pretty()).unwrap_or(j)
+    };
+    // Each line's footprint against the public facts of its part (SourceCraft's).
+    let facts = pcbcraft::datasheet::all();
+    let cat = if facts.is_empty() { Vec::new() } else { pcbcraft::datasheet::catalogue() };
+    let checks: Vec<Option<pcbcraft::datasheet::Checked>> = lines
+        .iter()
+        .map(|l| {
+            let number = if l.mpn.is_empty() { &l.number } else { &l.mpn };
+            let pads = l.refs.first().and_then(|r| b.parts.iter().find(|p| &p.refdes == r)).map(pcbcraft::datasheet::numbered_pads);
+            pcbcraft::datasheet::check(&l.footprint, &pcbcraft::datasheet::numbers_of(number, &l.value, &cat), pads, &facts)
+        })
+        .collect();
+    let line_json = |i: usize| {
+        let mut j = Json::Obj(head.iter().zip(row(i)).map(|(h, v)| (h.replace(' ', "_"), Json::from(v.as_str()))).collect());
+        if let Some(c) = &checks[i] {
+            j.set("datasheet_check", Json::obj(vec![("conflict", c.conflict().into()), ("said", c.say().into()), ("package", c.package.as_str().into())]));
+        }
+        j
+    };
     let json = || {
-        Json::obj(vec![
+        through_catalogue(Json::obj(vec![
             ("boards", boards.into()),
-            ("lines", Json::Arr((0..lines.len()).map(|i| Json::Obj(head.iter().zip(row(i)).map(|(h, v)| (h.replace(' ', "_"), Json::from(v.as_str()))).collect())).collect())),
+            ("lines", Json::Arr((0..lines.len()).map(line_json).collect())),
             ("parts", parts.into()),
             ("no_number", Json::Arr(none.iter().map(|r| r.as_str().into()).collect())),
             ("left_out", Json::Arr(left_out(&b).iter().map(|(r, why)| Json::obj(vec![("ref", r.as_str().into()), ("why", (*why).into())])).collect())),
             ("cost", if a.has("prices") { ((total * 100.0).round() / 100.0).into() } else { Json::Null }),
-        ])
+        ]))
     };
     if let Some(o) = a.get("o") {
         let text = if o.ends_with(".json") {
@@ -3435,6 +3473,14 @@ fn bom_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if !none.is_empty() {
         println!("no number  {} part(s) without a supplier's number: {} (pcbcraft parts BOARD finds them)", none.len(), none.join(" "));
+    }
+    if !facts.is_empty() {
+        let n = checks.iter().flatten().count();
+        let bad: Vec<String> = lines.iter().zip(&checks).filter_map(|(l, c)| c.as_ref().filter(|c| c.conflict()).map(|c| format!("{} ({}): {}", l.refs.join(","), l.value, c.say()))).collect();
+        println!("datasheet  {n} of {} line(s) checked against the public facts of their part{}", lines.len(), if bad.is_empty() { String::new() } else { format!("; {} conflict(s), pcbcraft packages BOARD tells more:", bad.len()) });
+        for w in &bad {
+            println!("  conflict {w}");
+        }
     }
     let out = left_out(&b);
     if !out.is_empty() {
@@ -3590,6 +3636,8 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     // [ref, value, footprint, datasheet, part number, marking]
     let mut rows: Vec<[String; 6]> = Vec::new();
+    // The numbered pads of each part on a board, held against the datasheet's pins.
+    let mut pads: Vec<Option<usize>> = Vec::new();
     let datasheet = |fields: &[(String, String)]| fields.iter().find(|(k, v)| k.eq_ignore_ascii_case("datasheet") && v.trim() != "~").map(|f| f.1.trim().to_string()).unwrap_or_default();
     let number = |fields: &[(String, String)]| {
         fields
@@ -3606,11 +3654,13 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
                 continue;
             }
             rows.push([y.reference.clone(), y.value.clone(), y.footprint.clone(), datasheet(&y.fields), number(&y.fields), pcbcraft::package::marking(&y.fields)]);
+            pads.push(None);
         }
     } else {
         let (b, _) = kicad::load(&path)?;
         for p in &b.parts {
             rows.push([p.refdes.clone(), p.value.clone(), p.footprint.clone(), datasheet(&p.fields), pcbcraft::parts::manufacturer_number(p).map(str::to_string).unwrap_or_else(|| number(&p.fields)), pcbcraft::package::marking(&p.fields)]);
+            pads.push(Some(pcbcraft::datasheet::numbered_pads(p)));
         }
     }
     // R2 before R10.
@@ -3619,12 +3669,20 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
         let num: usize = r[head.len()..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
         (head, num, r.to_string())
     };
-    rows.sort_by_key(|r| key(&r[0]));
+    let mut rows: Vec<([String; 6], Option<usize>)> = rows.into_iter().zip(pads).collect();
+    rows.sort_by_key(|r| key(&r.0[0]));
+    // Against the public facts read from each part's datasheet (SourceCraft's).
+    let facts = pcbcraft::datasheet::all();
+    let cat = if facts.is_empty() { Vec::new() } else { pcbcraft::datasheet::catalogue() };
+    let checked: Vec<Option<pcbcraft::datasheet::Checked>> = rows.iter().map(|(r, n)| pcbcraft::datasheet::check(&r[2], &pcbcraft::datasheet::numbers_of(&r[4], &r[1], &cat), *n, &facts)).collect();
+    let conflicts = checked.iter().flatten().filter(|c| c.conflict()).count();
+    let rows: Vec<[String; 6]> = rows.into_iter().map(|r| r.0).collect();
     if a.has("json") {
         let list = rows
             .iter()
-            .map(|r| {
-                Json::obj(vec![
+            .zip(&checked)
+            .map(|(r, c)| {
+                let mut j = Json::obj(vec![
                     ("ref", r[0].as_str().into()),
                     ("value", r[1].as_str().into()),
                     ("footprint", r[2].as_str().into()),
@@ -3632,15 +3690,25 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
                     ("datasheet", r[3].as_str().into()),
                     ("number", r[4].as_str().into()),
                     ("marking", r[5].as_str().into()),
-                ])
+                ]);
+                if let Some(c) = c {
+                    let verdict = match &c.verdict {
+                        pcbcraft::datasheet::Verdict::Listed => "listed",
+                        pcbcraft::datasheet::Verdict::SamePackage => "same package",
+                        pcbcraft::datasheet::Verdict::Conflict(_) => "conflict",
+                        pcbcraft::datasheet::Verdict::NotCompared => "not compared",
+                    };
+                    j.set("datasheet_check", Json::obj(vec![("verdict", verdict.into()), ("said", c.say().into()), ("package", c.package.as_str().into()), ("marking", c.marking.as_str().into()), ("doc", c.doc.as_str().into())]));
+                }
+                j
             })
             .collect();
         println!("{}", Json::Arr(list).pretty());
-        return Ok(true);
+        return Ok(conflicts == 0);
     }
     let mut unknown = 0;
     let mut unsure = 0;
-    for r in &rows {
+    for (r, c) in rows.iter().zip(&checked) {
         let p = pcbcraft::package::of(&r[2]);
         let name = match &p {
             Some(p) if p.sure => p.name.clone(),
@@ -3664,10 +3732,20 @@ fn packages_cmd(argv: &[String]) -> Result<bool, String> {
         if !r[5].is_empty() {
             println!("{:<6} marking   {}", "", r[5]);
         }
+        if let Some(c) = c {
+            println!("{:<6} checked   {}", "", c.say());
+            if r[5].is_empty() && !c.marking.is_empty() {
+                println!("{:<6} marking   {} (from the datasheet)", "", c.marking);
+            }
+        }
     }
     let unsure = if unsure > 0 { format!("; {unsure} not sure (?)") } else { String::new() };
     println!("{} part(s); {} with no package in the footprint's name{unsure}", rows.len(), unknown);
-    Ok(true)
+    let n_checked = checked.iter().flatten().count();
+    if n_checked > 0 || !facts.is_empty() {
+        println!("datasheet  {n_checked} of {} checked against the public facts of their number{}", rows.len(), if conflicts > 0 { format!("; {conflicts} CONFLICT(S): the footprint does not fit the part, put it right before the board is made") } else { String::new() });
+    }
+    Ok(conflicts == 0)
 }
 
 /// The project's notes on the board: read, written, settled.

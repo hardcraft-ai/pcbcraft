@@ -930,8 +930,8 @@ function sourcecraft() {
   return dirs.map((d) => d && path.join(d, name)).find((p) => p && fs.existsSync(p)) || null;
 }
 
-/// The bill of materials of a board in a tab: `pcbcraft bom --json`, through `sourcecraft bom` when
-/// it is there, read again whenever the board is written. Files go out through a save dialog.
+/// The bill of materials of a board in a tab: `pcbcraft bom --json --catalogue` (through
+/// `sourcecraft bom` for an older pcbcraft), read again whenever the board is written. Files go out through a save dialog.
 class BomPanel {
   constructor(context, file, panel) {
     this.file = file;
@@ -989,12 +989,21 @@ class BomPanel {
     const post = (x) => this.panel.webview.postMessage(x);
     post({ busy: prices ? 'asking JLCPCB, a few seconds a number…' : 'reading…' });
     let text;
+    const args = ['bom', this.file, '--json', '--boards', String(this.boards), ...(prices ? ['--prices'] : [])];
+    // pcbcraft 0.0.20 and later see the lines through the SourceCraft catalogue themselves; an older
+    // one goes through the sourcecraft command when it is installed.
+    let seen = true;
     try {
-      text = await run(['bom', this.file, '--json', '--boards', String(this.boards), ...(prices ? ['--prices'] : [])]);
+      text = await run([...args, '--catalogue']);
     } catch (e) {
-      return post({ error: `pcbcraft bom: ${e}` });
+      seen = false;
+      try {
+        text = await run(args);
+      } catch (e2) {
+        return post({ error: `pcbcraft bom: ${e2}` });
+      }
     }
-    const sc = sourcecraft();
+    const sc = seen ? null : sourcecraft();
     if (sc) {
       try {
         text = await new Promise((resolve, reject) => {

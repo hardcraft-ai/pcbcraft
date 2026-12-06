@@ -51,6 +51,8 @@ const money = (v, cur) => (v == null ? '' : `${v >= 1 ? v.toFixed(2) : v.toFixed
 // What to know about a line: [level, text], the worst first.
 function notes(l) {
   const out = [];
+  // A footprint that does not fit the datasheet's package is to be put right before the board is made.
+  if (l.datasheet_check?.conflict) out.push(['bad', l.datasheet_check.said]);
   for (const w of arr(l.warnings)) out.push([w.level, w.what]);
   const n = num(l.for_boards) ?? 0;
   const shelf = l.part?.on_shelf || 0;
@@ -75,9 +77,9 @@ const COLUMNS = [
   { key: 'qty', label: 'Qty', get: (l) => num(l.qty) ?? 0, cls: 'num' },
   { key: 'for_boards', label: 'For boards', get: (l) => num(l.for_boards) ?? 0, cls: 'num' },
   { key: 'value', label: 'Value', get: (l) => l.value },
-  { key: 'package', label: 'Package', get: (l) => l.facts?.package?.name || l.footprint, html: (l) => (l.facts ? `${esc(l.facts.package?.name)} <span class="tag ok" title="checked against the datasheet">✓</span>` : `<span class="mono">${esc(l.footprint)}</span>`), csv: (l) => l.footprint },
+  { key: 'package', label: 'Package', get: (l) => l.facts?.package?.name || l.footprint, html: (l) => (l.datasheet_check?.conflict ? `<span class="mono">${esc(l.footprint)}</span> <span class="tag bad" title="${esc(l.datasheet_check.said)}">✗</span>` : l.facts ? `${esc(l.facts.package?.name)} <span class="tag ok" title="${esc(l.datasheet_check?.said || 'checked against the datasheet')}">✓</span>` : `<span class="mono">${esc(l.footprint)}</span>`), csv: (l) => l.footprint },
   { key: 'references', label: 'References', get: (l) => l.references, html: (l) => `<div class="clip mono" title="${esc(l.references)}">${esc(l.references)}</div>` },
-  { key: 'part', label: 'Part', get: (l) => l.part?.mpn || l.manufacturer_number || '', html: (l) => { const m = l.part?.mpn || l.manufacturer_number; return m ? `<span class="mono">${esc(m)}</span>${l.part?.preferred ? ' <span class="star" title="preferred">★</span>' : ''}<div class="muted">${esc(l.part?.maker || '')}</div>` : ''; } },
+  { key: 'part', label: 'Part', get: (l) => l.part?.mpn || l.manufacturer_number || '', html: (l) => { const m = l.part?.mpn || l.manufacturer_number; return m ? `<span class="mono">${esc(m)}</span>${l.part?.preferred ? (arr(l.part.gaps).length ? ` <span class="muted" title="preferred, but: ${esc(arr(l.part.gaps).join('; '))}">☆</span>` : ' <span class="star" title="preferred">★</span>') : ''}<div class="muted">${esc(l.part?.maker || '')}</div>` : ''; } },
   { key: 'number', label: 'Seller code', get: (l) => l.number || '', html: (l) => (l.number ? `<span class="mono">${esc(l.number)}</span> <span class="muted">${esc(l.supplier || '')}</span>` : '') },
   { key: 'each', label: 'Each', get: (l) => { const b = best(l); return b ? inHome(b.p, b.s.currency) : Infinity; }, html: (l) => { const b = best(l); return b ? `${esc(money(b.p, b.s.currency))} <div class="muted">${esc(b.s.seller)} · stock ${esc(b.s.stock)}</div>` : ''; }, csv: (l) => { const b = best(l); return b ? `${b.p} ${b.s.currency} ${b.s.seller} ${b.s.code}` : ''; }, cls: 'num' },
   { key: 'cost', label: 'Line', get: (l) => { const b = best(l); return b ? inHome(b.p, b.s.currency) * (num(l.for_boards) ?? 0) : -1; }, html: (l) => { const b = best(l); return b ? esc(money(b.p * (num(l.for_boards) ?? 0), b.s.currency)) : ''; }, csv: (l) => { const b = best(l); return b ? `${(b.p * (num(l.for_boards) ?? 0)).toFixed(4)} ${b.s.currency}` : ''; }, cls: 'num' },
