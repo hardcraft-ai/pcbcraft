@@ -152,7 +152,7 @@ pub fn model_dir() -> Option<PathBuf> {
 /// The file a footprint's model path names, with the library variables filled in.
 pub fn model_file(path: &str, project: &Path) -> Option<PathBuf> {
     // A relative project folder would be joined twice: once for ${KIPRJMOD}, once as the base.
-    let project = &std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let project = &crate::import::project_dir(project);
     let mut resolved = String::new();
     let mut rest = path;
     while let Some(i) = rest.find("${") {

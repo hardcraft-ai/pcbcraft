@@ -45,7 +45,9 @@ fn stock_dir() -> Option<PathBuf> {
 /// empty folder for parent, which would put the project's libraries at the root.
 pub(crate) fn project_dir(project: &Path) -> PathBuf {
     let p = if project.as_os_str().is_empty() { Path::new(".") } else { project };
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    // Absolute, not canonical: Windows gives a canonical path the \\?\ prefix, under which the
+    // "/" of a library table's path is not a separator.
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 pub(crate) fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
