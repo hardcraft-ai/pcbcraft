@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The parts catalogue and the public facts about parts (package, marking, footprints).
-sourcecraft = { git = "https://github.com/hardcraft-ai/sourcecraft", rev = "e212081dc3c305360498efa013eacfc7a24e2e73" }
+sourcecraft = { git = "https://github.com/hardcraft-ai/sourcecraft", rev = "828b72b0f106016c627c3b399c17367bf64bf2c2" }
 
 [profile.release]
 opt-level = 3

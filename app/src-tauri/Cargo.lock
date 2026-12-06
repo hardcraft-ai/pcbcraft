@@ -3122,8 +3122,8 @@ dependencies = [
 
 [[package]]
 name = "sourcecraft"
-version = "0.0.5"
-source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=e212081dc3c305360498efa013eacfc7a24e2e73#e212081dc3c305360498efa013eacfc7a24e2e73"
+version = "0.0.7"
+source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=828b72b0f106016c627c3b399c17367bf64bf2c2#828b72b0f106016c627c3b399c17367bf64bf2c2"
 
 [[package]]
 name = "stable_deref_trait"
