@@ -73,3 +73,65 @@ fn the_whole_board_keeps_its_outline_and_all_its_parts() {
     let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
     assert!(!p.edges.is_empty());
 }
+
+/// A file with a table of numbered nets (KiCad 9 and before): the pads, tracks and zones get the
+/// numbers of the piece's own table, so that the piece reads as the board did (GitHub #15).
+#[test]
+fn numbered_nets_get_the_numbers_of_the_new_table() {
+    let src = r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "/SECRET/A") (net 2 "GND") (net 3 "+3V3_SECRET")
+  (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts") (stroke (width 0.05)))
+  (footprint "Resistor_SMD:R_0402_1005Metric" (layer "F.Cu") (at 10 10)
+    (property "Reference" "R9" (at 0 -1) (layer "F.SilkS")) (property "Value" "10k" (at 0 1) (layer "F.SilkS"))
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "/SECRET/A"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 3 "+3V3_SECRET")))
+  (footprint "Resistor_SMD:R_0402_1005Metric" (layer "F.Cu") (at 20 10)
+    (property "Reference" "R10" (at 0 -1) (layer "F.SilkS")) (property "Value" "10k" (at 0 1) (layer "F.SilkS"))
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "/SECRET/A"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND")))
+  (segment (start 10.5 10) (end 19.5 10) (width 0.2) (layer "F.Cu") (net 3))
+  (zone (net 2) (net_name "GND") (layer "B.Cu") (hatch edge 0.5) (polygon (pts (xy 0 0) (xy 30 0) (xy 30 20) (xy 0 20)))))"#;
+    let (b, _) = pcbcraft::kicad::parse(src).unwrap();
+    let s = make(&b, src, None, &Window::All, false).unwrap();
+    assert!(!s.board.contains("SECRET"), "{}", s.board);
+    let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
+    let pad = |r: &str, k: usize| {
+        let q = p.parts.iter().find(|q| q.refdes == r).unwrap();
+        p.net_name(q.pads[k].net).to_string()
+    };
+    // As on the board: pad 1 of both on one net, a supply and a ground.
+    assert_eq!((pad("R1", 0), pad("R2", 0)), ("N1".to_string(), "N1".to_string()), "{}", s.board);
+    assert_eq!((pad("R1", 1), pad("R2", 1)), ("VCC1".to_string(), "GND".to_string()));
+    assert_eq!(p.net_name(p.tracks[0].net), "VCC1");
+    assert_eq!(p.net_name(p.zones[0].net), "GND");
+    assert_eq!(p.nets.len(), 4, "{:?}", p.nets);
+}
+
+/// A footprint's keep-out is stored in board coordinates: it moves with the piece, as the part does.
+#[test]
+fn a_keepout_inside_a_footprint_moves_with_its_part() {
+    let src = r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (gr_rect (start 0 0) (end 40 30) (layer "Edge.Cuts") (stroke (width 0.05)))
+  (footprint "Connector_Card:Edge" (layer "F.Cu") (at 20 25)
+    (property "Reference" "J1" (at 0 -3) (layer "F.SilkS")) (property "Value" "EDGE" (at 0 3) (layer "F.SilkS"))
+    (fp_rect (start -3 -4) (end 3 1.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1 0) (size 0.6 2.5) (layers "F.Cu") (net 1 "A"))
+    (pad "2" smd rect (at 1 0) (size 0.6 2.5) (layers "F.Cu") (net 2 "B"))
+    (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (hatch edge 0.5)
+      (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+      (polygon (pts (xy 17 25) (xy 23 25) (xy 23 27) (xy 17 27))))))"#;
+    let (b, _) = pcbcraft::kicad::parse(src).unwrap();
+    let before = b.abs_keepouts()[0].poly.clone();
+    let s = make(&b, src, None, &Window::Parts(vec!["J1".into()], 1.0), false).unwrap();
+    let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
+    let d = p.parts[0].pos - b.parts[0].pos;
+    let after = p.abs_keepouts()[0].poly.clone();
+    for (x, y) in before.iter().zip(&after) {
+        assert!((*x + d).dist(*y) < 1e-6, "{before:?} moved by {d:?} is not {after:?}");
+    }
+}

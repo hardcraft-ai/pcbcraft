@@ -1771,6 +1771,14 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
             let (again, _) = pcbcraft::rework::link(&mut b, &open, &[], &p, &mut |_, _| true);
             println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
         }
+        // A piece that the routing did not meet ends in nothing: it goes, on any net (GitHub #15).
+        let ends: Vec<pcbcraft::geom::Pt> = drc::check(&b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
+        let near = |p: pcbcraft::geom::Pt| ends.iter().any(|e| e.dist(p) < 0.05);
+        let before = b.tracks.len();
+        b.tracks.retain(|t| !(is_stub(t) && (near(t.b) || near(t.a))));
+        if b.tracks.len() < before {
+            println!("  stubs      {} piece(s) the routing did not meet taken up", before - b.tracks.len());
+        }
     }
     if p.axial {
         let all: Vec<usize> = (1..b.nets.len()).collect();

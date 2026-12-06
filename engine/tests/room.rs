@@ -357,3 +357,28 @@ fn from_here_moves_only_what_stands_in_the_way() {
         assert!(d < 5.0, "{} {d:.1} mm from its pin", b.parts[c].refdes);
     }
 }
+
+/// A chip named Q… (an old house style) is told by its pads: it is a chip, not a small part to
+/// move out of the way; a transistor Q2 with three pads stays small (GitHub #13, item 12).
+#[test]
+fn a_chip_named_q_is_a_chip_by_its_pads() {
+    let mut balls = String::new();
+    for k in 0..9 {
+        balls += &format!("(pad \"{}\" smd circle (at {} {}) (size 0.25 0.25) (layers \"F.Cu\"))", k + 1, 0.4 * (k % 3) as f64, 0.4 * (k / 3) as f64);
+    }
+    let src = format!(
+        r#"(kicad_pcb (version 20240108) (generator test)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "")
+  (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "Package_CSP:WLCSP-9" (layer "F.Cu") (at 5 5) (property "Reference" "Q1") (property "Value" "x")
+    (fp_rect (start -0.5 -0.5) (end 1.3 1.3) (layer "F.CrtYd") (stroke (width 0.05))) {balls})
+  (footprint "Package_TO_SOT_SMD:SOT-23" (layer "F.Cu") (at 15 15) (property "Reference" "Q2") (property "Value" "x")
+    (fp_rect (start -1.5 -1.5) (end 1.5 1.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1 1) (size 0.6 0.6) (layers "F.Cu")) (pad "2" smd rect (at 1 1) (size 0.6 0.6) (layers "F.Cu")) (pad "3" smd rect (at 0 -1) (size 0.6 0.6) (layers "F.Cu"))))"#
+    );
+    let (b, _) = kicad::parse(&src).unwrap();
+    assert!(pcbcraft::names::chip(&b.parts[0]) && !pcbcraft::names::small(&b.parts[0]));
+    assert!(!pcbcraft::names::chip(&b.parts[1]) && pcbcraft::names::small(&b.parts[1]));
+    assert_eq!(room::all_chips(&b), vec![0]);
+}

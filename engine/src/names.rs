@@ -43,15 +43,16 @@ pub fn chip_ref(r: &str, pins: usize) -> bool {
     matches!(prefix(r).as_str(), "U" | "IC") && pins >= 3
 }
 
-/// A chip: U or IC, with three pads or more.
+/// A chip: U or IC with three pads or more, or a part of more than eight pads that is no
+/// connector, switch or test point, whatever its letter (some houses name their chips Q…).
 pub fn chip(p: &Part) -> bool {
-    chip_ref(&p.refdes, p.pads.len())
+    chip_ref(&p.refdes, p.pads.len()) || (p.pads.len() > 8 && !matches!(prefix(&p.refdes).as_str(), "J" | "P" | "CN" | "SW" | "TP" | "X" | "XS"))
 }
 
 /// A part small enough to be moved out of a chip's way: no chip, connector, switch or hole, and
 /// its body 40 mm² at most.
 pub fn small(p: &Part) -> bool {
-    !matches!(prefix(&p.refdes).as_str(), "U" | "IC" | "J" | "P" | "CN" | "SW" | "H" | "MH") && p.body.w() * p.body.h() <= 40.0
+    !matches!(prefix(&p.refdes).as_str(), "U" | "IC" | "J" | "P" | "CN" | "SW" | "H" | "MH") && !chip(p) && p.body.w() * p.body.h() <= 40.0
 }
 
 #[cfg(test)]

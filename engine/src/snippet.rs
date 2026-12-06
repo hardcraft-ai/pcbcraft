@@ -434,7 +434,7 @@ pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hi
     let numbered = !table.is_empty();
     let mut ids: HashMap<String, usize> = HashMap::new();
     ids.insert(String::new(), 0);
-    for (i, (_, new)) in s.map.iter().enumerate() {
+    for (i, (new, _)) in s.map.iter().enumerate() {
         ids.insert(new.clone(), i + 1);
     }
     s.nets = s.map.len();
@@ -479,6 +479,19 @@ pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hi
                 clean_footprint(&mut n, &fname, &refdes, &value, &mut s.dropped);
                 if let Some(at) = n.child_mut("at") {
                     shift_xy(at, d);
+                }
+                // A footprint's own zones (keep-outs) are written in board coordinates: they move too.
+                for z in n.items_mut().unwrap().iter_mut().filter(|c| c.head() == "zone") {
+                    if let Some(v) = z.items_mut() {
+                        v.retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
+                        for poly in v.iter_mut().filter(|c| c.head() == "polygon") {
+                            if let Some(pts) = poly.child_mut("pts") {
+                                for c in pts.items_mut().unwrap().iter_mut().filter(|c| c.head() == "xy") {
+                                    shift_xy(c, d);
+                                }
+                            }
+                        }
+                    }
                 }
                 s.parts += 1;
             }

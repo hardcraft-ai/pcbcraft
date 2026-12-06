@@ -116,6 +116,20 @@ fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, (a, c): (Pt, Pt),
         && b.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
         && b.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.pair_clearance(net, v.net) - 1e-6)
         && b.edges.iter().all(|e| dist_seg_seg(a, c, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
+        && !in_keepout(b, layer, (a, c), w)
+}
+
+/// Whether a piece of track of width `w` on `layer` reaches into a keep-out that forbids tracks
+/// there (of the board, or of a footprint: a card edge's fingers).
+fn in_keepout(b: &Board, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
+    if b.keepouts.is_empty() && b.parts.iter().all(|q| q.keepouts.is_empty()) {
+        return false;
+    }
+    b.abs_keepouts().iter().filter(|k| k.no_tracks && k.layers & (1 << layer) != 0 && k.poly.len() > 2).any(|k| {
+        crate::geom::point_in_poly(a, &k.poly)
+            || crate::geom::point_in_poly(c, &k.poly)
+            || (0..k.poly.len()).any(|i| dist_seg_seg(a, c, k.poly[i], k.poly[(i + 1) % k.poly.len()]) < w / 2.0 - 1e-9)
+    })
 }
 
 /// Lay the entries of `nets` again from the pads' middles along their length, where there is
