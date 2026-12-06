@@ -36,7 +36,76 @@ export const DEFAULTS = {
   chamfer: 0.6, // the outer edges of the floor and of the lid's top
   margin: 0.5, // around a part in its opening
   openings: [],
+  texts: [], // markings: { text, on, at, size, style: sunk | raised, depth, rotate }
 };
+
+/// What a marking leaves out. Sunk 0.6 mm is three layers of 0.2 mm; the strokes are at least two
+/// lines of a 0.4 mm nozzle wide.
+export const TEXT = { size: 5.0, style: 'sunk', depth: 0.6, rotate: 0, stroke: 0.8 };
+export const TEXT_FACES = ['top', 'front', 'back', 'left', 'right', 'bottom'];
+
+/// A single stroke font of our own for markings, drawn on a grid four wide and six high (the
+/// capitals' height), the baseline at 0. Each glyph is strokes separated by spaces, each stroke its
+/// points as two digits x and y joined by commas; a stroke of one point is a dot. Small letters are
+/// written as capitals. The corners are cut, as on a lettering stencil, so that no curve is needed.
+const FONT = {
+  A: '00,05,16,36,45,40 03,43', B: '00,06,36,45,44,33,03 33,42,41,30,00', C: '45,36,16,05,01,10,30,41',
+  D: '00,06,36,45,41,30,00', E: '40,00,06,46 03,33', F: '00,06,46 03,33', G: '45,36,16,05,01,10,30,41,43,23',
+  H: '00,06 40,46 03,43', I: '10,30 20,26 16,36', J: '01,10,30,41,46', K: '00,06 46,02 13,40', L: '06,00,40',
+  M: '00,06,23,46,40', N: '00,06,40,46', O: '10,01,05,16,36,45,41,30,10', P: '00,06,36,45,44,33,03',
+  Q: '10,01,05,16,36,45,41,30,10 22,40', R: '00,06,36,45,44,33,03 23,40', S: '45,36,16,05,04,13,33,42,41,30,10,01',
+  T: '06,46 20,26', U: '06,01,10,30,41,46', V: '06,20,46', W: '06,10,23,30,46', X: '00,46 06,40', Y: '06,23,46 23,20',
+  Z: '06,46,00,40', Ä: '00,05,16,36,45,40 03,43 18 38', Ö: '10,01,05,16,36,45,41,30,10 18 38',
+  Å: '00,05,16,36,45,40 03,43 27,18,29,38,27', Ü: '06,01,10,30,41,46 18 38',
+  0: '10,01,05,16,36,45,41,30,10 41,05', 1: '14,26,20 10,30', 2: '05,16,36,45,44,00,40',
+  3: '05,16,36,45,44,33,13 33,42,41,30,10,01', 4: '30,36,02,42', 5: '46,06,03,33,42,41,30,00',
+  6: '45,36,16,05,01,10,30,41,42,33,03', 7: '06,46,10', 8: '13,04,05,16,36,45,44,33,13,02,01,10,30,41,42,33',
+  9: '01,10,30,41,45,36,16,05,04,13,43',
+  '-': '13,33', '+': '13,33 22,24', '.': '20', ',': '21,10', ':': '22 24', '/': '00,46', '(': '36,24,22,30',
+  ')': '16,24,22,10', _: '00,40', '=': '02,42 04,44', '°': '25,26,36,35,25', '!': '22,26 20', '?': '05,16,36,45,44,23,22 20',
+  '#': '10,36 30,56 02,52 04,54', '*': '22,24 13,35 15,33', '<': '45,03,41', '>': '05,43,01', '&': '40,05,16,26,35,34,01,10,20,42',
+  "'": '26,25', '"': '16,15 36,35', '%': '05,06,16,15,05 31,30,40,41,31 00,46', '@': '32,23,13,22,32,41,45,36,16,05,01,10,30',
+};
+const ADVANCE = 5.5; // a glyph and the space after it, in the grid's units
+const LINE = 10; // from one line's baseline to the next
+
+/// A marking's strokes in the face's own plane, in mm: lines centred on `at`, turned by `rotate`.
+/// Returns the strokes and the characters the font does not have.
+export function strokes(text, size, rotate = 0) {
+  const unit = size / 6;
+  const lines = String(text).toUpperCase().split('\n');
+  const missing = new Set();
+  const out = [];
+  lines.forEach((line, row) => {
+    const width = Math.max(line.length * ADVANCE - (ADVANCE - 4), 0);
+    const y0 = ((lines.length - 1) / 2 - row) * LINE - 3;
+    [...line].forEach((ch, i) => {
+      if (ch === ' ') return;
+      const glyph = FONT[ch];
+      if (!glyph) return missing.add(ch);
+      for (const s of glyph.split(' ')) out.push(s.split(',').map((p) => [i * ADVANCE - width / 2 + Number(p[0]), y0 + Number(p[1])]));
+    });
+  });
+  const [c, s] = [Math.cos((rotate * Math.PI) / 180), Math.sin((rotate * Math.PI) / 180)];
+  return { strokes: out.map((st) => st.map(([u, v]) => [(u * c - v * s) * unit, (u * s + v * c) * unit])), missing: [...missing] };
+}
+
+/// The strokes as an area: each segment a bar of the stroke's width, each point a round end.
+function lettering(CrossSection, list, width) {
+  const r = width / 2;
+  const pieces = [];
+  for (const st of list) {
+    for (const p of st) pieces.push(CrossSection.circle(r, 16).translate(p));
+    for (let i = 1; i < st.length; i++) {
+      const [a, b] = [st[i - 1], st[i]];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1e-9) continue;
+      const [nx, ny] = [((a[1] - b[1]) / len) * r, ((b[0] - a[0]) / len) * r];
+      pieces.push(CrossSection.ofPolygons([[[a[0] + nx, a[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny]]]));
+    }
+  }
+  return pieces.length ? CrossSection.union(pieces) : null;
+}
 
 const FACES = { left: [-1, 0], right: [1, 0], front: [0, -1], back: [0, 1] };
 const SEGMENTS = 64;
@@ -257,6 +326,17 @@ export function make(M, box, facts) {
       lid = lid.subtract(cut);
     }
   }
+  // --- Markings: sunk into a face or raised from it
+  const marks = markings(M, m, facts, notes);
+  for (const k of marks) {
+    for (const part of k.parts) {
+      let s = k.solid;
+      if (k.style === 'raised' && k.parts.length > 1) s = s.intersect(part === 'base' ? slab(m.out + 2, m.zBottom - 1, m.zSplit) : slab(m.out + 2, m.zSplit, m.zTop + 1));
+      if (part === 'base') base = k.style === 'raised' ? base.add(s) : base.subtract(s);
+      else lid = k.style === 'raised' ? lid.add(s) : lid.subtract(s);
+    }
+  }
+
   // Openings that nearly meet leave crumbs of wall between them: a file is one part, so the
   // largest piece is kept and the crumbs are told.
   const whole = (solid, what) => {
@@ -276,7 +356,71 @@ export function make(M, box, facts) {
     const between = b.along - b.across / 2 - (a.along + a.across / 2);
     if (between < m.wall) notes.push(`${a.name} and ${b.name}: ${Math.max(between, 0).toFixed(1)} mm of wall between their openings, less than the wall (${m.wall}): make them one opening, or less margin`);
   }
-  return { base, lid, measures: m, openings: made, notes, screws: screwLength };
+  return { base, lid, measures: m, openings: made, notes, screws: screwLength, texts: marks.map(({ solid, ...k }) => k) };
+}
+
+/// Each face of the box as a plane of its own: the way the text reads (u), up (v), out of the box
+/// (n), and where a point `at` of the file is on it. Walls are the planes of the outline's box.
+export function faces(m, facts) {
+  const [W, H] = facts.board.size;
+  const o = m.out;
+  return {
+    top: { u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1], point: ([x, y]) => [x, y, m.zTop], centre: [W / 2, H / 2], length: W + 2 * o, part: 'lid', thick: m.top },
+    bottom: { u: [1, 0, 0], v: [0, -1, 0], n: [0, 0, -1], point: ([x, y]) => [x, y, m.zBottom], centre: [W / 2, H / 2], length: W + 2 * o, part: 'base', thick: m.floor },
+    front: { u: [1, 0, 0], v: [0, 0, 1], n: [0, -1, 0], point: ([x, z]) => [x, -o, z], length: W + 2 * o, along: W / 2, thick: m.wall },
+    back: { u: [-1, 0, 0], v: [0, 0, 1], n: [0, 1, 0], point: ([x, z]) => [x, H + o, z], length: W + 2 * o, along: W / 2, thick: m.wall },
+    left: { u: [0, -1, 0], v: [0, 0, 1], n: [-1, 0, 0], point: ([y, z]) => [-o, y, z], length: H + 2 * o, along: H / 2, thick: m.wall },
+    right: { u: [0, 1, 0], v: [0, 0, 1], n: [1, 0, 0], point: ([y, z]) => [W + o, y, z], length: H + 2 * o, along: H / 2, thick: m.wall },
+  };
+}
+
+/// The file's markings as solids to cut out of a face or add to it, with the part(s) each is on.
+/// What will not print or does not fit is told in `notes`.
+function markings(M, m, facts, notes) {
+  const { Manifold, CrossSection } = M;
+  const all = faces(m, facts);
+  const out = [];
+  (m.texts || []).forEach((t, i) => {
+    const k = { ...TEXT, ...t };
+    const name = `text "${String(k.text ?? '').split('\n')[0]}"`;
+    const f = all[k.on || 'top'];
+    if (!f) return notes.push(`${name}: on "${k.on}": it is ${TEXT_FACES.join(', ')}`);
+    if (!String(k.text ?? '').trim()) return;
+    const stroke = Math.max(k.stroke, k.size * 0.14);
+    const { strokes: list, missing } = strokes(k.text, k.size, k.rotate);
+    if (missing.length) notes.push(`${name}: the font has no ${missing.join(' ')}: left out`);
+    const area = lettering(CrossSection, list, stroke);
+    if (!area) return;
+    const [lo, hi] = area.bounds ? [area.bounds().min, area.bounds().max] : [[0, 0], [0, 0]];
+    // Where it stands: the file's place, or the middle of the face (a wall: of the lid's part of it
+    // if the letters fit there, else of the tray's).
+    const lidWall = m.zTop - m.zSplit;
+    const zMid = lidWall >= hi[1] - lo[1] + 2 ? (m.zSplit + m.zTop) / 2 : (m.zBottom + m.zSplit) / 2;
+    const at = k.at || f.centre || [f.along, zMid];
+    const z = f.n[2] ? null : [at[1] + lo[1], at[1] + hi[1]];
+    const parts = f.part ? [f.part] : z[0] >= m.zSplit ? ['lid'] : z[1] <= m.zSplit ? ['base'] : ['base', 'lid'];
+    if (parts.length > 1) notes.push(`${name}: crosses the joint between the tray and the lid at z ${m.zSplit.toFixed(1)}`);
+    if (k.style === 'raised' && f.n[2]) notes.push(`${name}: raised letters on the ${k.on} lie on the bed when the ${k.on === 'top' ? 'lid' : 'tray'} is printed: they cannot be printed; make them sunk`);
+    if (k.style !== 'raised' && k.depth > f.thick - 0.8) notes.push(`${name}: ${k.depth} mm deep leaves less than 0.8 mm of the ${k.on === 'top' ? 'top' : k.on === 'bottom' ? 'floor' : 'wall'} (${f.thick} mm)`);
+    if (m.process === 'fdm' && k.size < 4) notes.push(`${name}: letters under 4 mm high print poorly on an own printer`);
+    if (hi[0] - lo[0] > f.length - 2) notes.push(`${name}: ${(hi[0] - lo[0]).toFixed(1)} mm long on a face of ${f.length.toFixed(1)} mm`);
+    // From the face's plane: into it for sunk letters, out of it (and a little into it, to be one
+    // with the wall) for raised.
+    const [w0, w1] = k.style === 'raised' ? [-INTO, k.depth] : [-k.depth, 0.2];
+    // The plane's own axes are turned the right way round: mirrored, the solid would be inside out.
+    const det = f.u[0] * (f.v[1] * f.n[2] - f.v[2] * f.n[1]) - f.u[1] * (f.v[0] * f.n[2] - f.v[2] * f.n[0]) + f.u[2] * (f.v[0] * f.n[1] - f.v[1] * f.n[0]);
+    const sec = det < 0 ? area.mirror([1, 0]) : area;
+    const u = det < 0 ? f.u.map((x) => -x) : f.u;
+    const p0 = f.point(at);
+    const solid = Manifold.extrude(sec, w1 - w0)
+      .translate([0, 0, w0])
+      .warp((p) => {
+        const [a, b, c] = p;
+        for (let j = 0; j < 3; j++) p[j] = p0[j] + a * u[j] + b * f.v[j] + c * f.n[j];
+      });
+    out.push({ index: i, name, on: k.on || 'top', style: k.style, at, parts, solid });
+  });
+  return out;
 }
 
 function isConvex(points) {

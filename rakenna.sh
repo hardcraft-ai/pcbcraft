@@ -37,6 +37,8 @@ case "${1:-build}" in
       (cd ../vscode && npm install --silent --no-save manifold-3d@3.5.5)
       export PCBCRAFT="$(cd "$(dirname "$exe")" && pwd)/pcbcraft"
       node ../vscode/pcbox.mjs --new "$out/placed.kicad_pcb" 2>/dev/null
+      # With markings on every face, sunk and raised: the parts must stay one closed piece each.
+      node -e 'const f=process.argv[1],fs=require("fs"),b=JSON.parse(fs.readFileSync(f));b.texts=["top","bottom","front","back","left","right"].map((on,i)=>({text:"PCB "+i,on,size:4,style:i>1&&i%2?"raised":"sunk"}));fs.writeFileSync(f,JSON.stringify(b))' "$out/placed.pc_box"
       node ../vscode/pcbox.mjs "$out/placed.pc_box" 2>/dev/null
       "$exe" enclosure "$out/placed.kicad_pcb" "$out/placed-base.stl" "$out/placed-lid.stl" >"$out/box.txt" || { cat "$out/box.txt"; exit 1; }
       grep -E "^(  solid|fit)" "$out/box.txt"

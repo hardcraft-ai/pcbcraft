@@ -34,3 +34,5 @@ button.quiet:hover { background: var(--vscode-list-hoverBackground); }
 .warn { color: var(--vscode-editorWarning-foreground, #cca700); }
 .ok { color: var(--vscode-testing-iconPassed, #73c991); }
 .info { color: var(--vscode-editorInfo-foreground, #3794ff); }
+.op input[type=number] { width: 3.4rem; }
+input[type=color] { width: 3rem; height: 1.6rem; padding: 0 .1rem; }

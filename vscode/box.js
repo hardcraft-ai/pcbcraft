@@ -181,7 +181,7 @@ class BoxPanel {
     this.made = { base, lid, mod };
     const ms = Date.now() - t0;
     this.h.log().appendLine(`box ${path.basename(this.file)}: made in ${ms} ms, ${base.tri.length / 3 + lid.tri.length / 3} triangles${made.notes.length ? `; ${made.notes.join('; ')}` : ''}`);
-    this.post({ type: 'model', box, facts: this.facts, measures: made.measures, openings: made.openings, notes: made.notes, screws: made.screws, base, lid, volume, ms, proposals: mod.proposals(this.facts), processes: processes(this.h) });
+    this.post({ type: 'model', box, facts: this.facts, measures: made.measures, openings: made.openings, notes: made.notes, screws: made.screws, texts: made.texts, base, lid, volume, ms, proposals: mod.proposals(this.facts), processes: processes(this.h) });
     // The check, on files of its own outside the person's folder.
     const files = ['base', 'lid'].map((k) => path.join(this.work, `${path.basename(this.file, '.pc_box')}-${k}.stl`));
     fs.writeFileSync(files[0], mod.stl(base, 'base'));

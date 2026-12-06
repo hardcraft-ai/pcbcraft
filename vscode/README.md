@@ -27,7 +27,8 @@ by hand. You watch the board come along as the work goes on, and can point at wh
   printer makes) is in the tab and in the **Problems** panel. **Export STL** writes the tray and the lid beside the
   file. **Slice** (process `fdm`) slices them for your own printer with PrusaSlicer and the printer maker's
   profiles, in the material the file says: time, grams, which way each lies, what prints in the air. With
-  `pcbcraft.printerHost` set, a part ready to print goes to the printer over PrusaLink, asked first. The solids are made by [Manifold](https://github.com/elalish/manifold), packed with the extension.
+  `pcbcraft.printerHost` set, a part ready to print goes to the printer over PrusaLink, asked first. Markings (sunk or raised text on any face, in PCBCraft's own stroke font) and the
+  spool's colour for the picture are in the file too; **+ Text** puts one where you clicked. The solids are made by [Manifold](https://github.com/elalish/manifold), packed with the extension.
 - The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
   commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
 

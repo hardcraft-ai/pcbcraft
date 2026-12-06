@@ -127,6 +127,11 @@ sends you a picture and what the user pointed at.
     { "part": "SW1", "through": "top", "shape": "round", "size": 3 },
     { "part": "U4", "through": "top", "size": [36, 20], "why": "the display module, larger than its header" },
     { "name": "cable", "through": "back", "shape": "round", "at": [40, 6], "size": 5 }
+  ],
+  "color": "#e8742a",
+  "texts": [
+    { "text": "PGM2023", "on": "top", "at": [20, 8], "size": 6 },
+    { "text": "USB", "on": "right", "size": 4, "style": "raised" }
   ]
 }
 ```
@@ -141,6 +146,8 @@ default, and the frame is the one of step 1. What each key does:
 | `fit`, `lap` | the play of the lap joint and how far the tray's rim stands up into the lid |
 | `screw` | `M2`, `M2.5`, `M3` through every mounting hole from below into a post of the lid, or `none`: the board lies on a ledge (`rest`) and posts of the lid press it down where `press` says |
 | `process` | the way of printing the check holds the box to |
+| `material`, `color` | what the own printer prints it of (PETG, ASA, PLA, PC; skill print) and the spool's colour as `#rrggbb`, which only the picture uses |
+| `texts` | markings in PCBCraft's own stroke font: `text` (`\n` a new line; capitals, digits, ÄÖÅÜ, common signs), `on` a face (`top` the lid, `bottom` the floor, a wall as seen from outside), `at` its middle (`[x, y]` on top and bottom, `[x, z]` on front and back, `[y, z]` on left and right; left out: the middle of the face), `size` the capitals' height (5), `style` `sunk` or `raised`, `depth` (0.6), `rotate` |
 | `openings` | each with `part` or `parts` (sized and placed from the listing), or `name` with `at` and `size` (free). `through`: `left`, `right`, `front`, `back`, `top`, `bottom`. `shape`: `rect` or `round` (`size` the diameter). Through a wall: `across` and `up` in place of the listing's body when that is a courtyard or a guess, `plug` for a grip larger than the connector. `why` is kept for the user |
 
 The tab tells, beside its check, what it could not do: an opening for a part that is not on the board, openings
@@ -148,7 +155,11 @@ in one wall with less than a wall between them (make them one, with `parts`), cr
 (left out of the file). **Export STL** writes `NAME-base.stl` and `NAME-lid.stl` beside the file, as they sit when
 the box is closed: the lid is turned over to print it.
 
-What the tab does not do: snap fits, mounting ears, bosses for anything but the board's screws, text, ribs, a
+Markings print well sunk 0.6 mm and at least 4 mm high on an own printer. The lid's top and the tray's floor lie
+on the bed when printed, so text there is sunk, never raised (the tab says so); on the walls either. Sunk text is
+easy to fill with a paint marker on a prototype; two colours are for printers with more than one filament.
+
+What the tab does not do: snap fits, mounting ears, bosses for anything but the board's screws, logos, ribs, a
 shape other than the board's outline grown. For those, draw the box as a script (4b), starting from the `.pc_box`'s
 numbers.
 

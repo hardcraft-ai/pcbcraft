@@ -7,6 +7,25 @@
   "properties": {
     "board": { "type": "string", "description": "The board, relative to this file: NAME.kicad_pcb." },
     "material": { "enum": ["PETG", "ASA", "PLA", "PC"], "default": "PETG", "description": "What it is printed of on the own printer (process fdm): PETG indoors, ASA outdoors or warm, PLA only to look at, PC near heat. Used by Slice; skill print." },
+    "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "The spool's colour as #rrggbb: the tab draws the box in it. The printer prints with what is loaded." },
+    "texts": {
+      "type": "array",
+      "description": "Markings sunk into a face of the box or raised from it, in PCBCraft's own stroke font (capitals, digits, ÄÖÅÜ and common signs).",
+      "items": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "description": "The text; \n starts a new line. Small letters are written as capitals." },
+          "on": { "enum": ["top", "front", "back", "left", "right", "bottom"], "default": "top", "description": "The face: top is the lid, bottom the tray's floor, the walls as seen from outside." },
+          "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "The middle of the text, mm: [x, y] on top and bottom, [x, z] on front and back, [y, z] on left and right. Left out: the middle of the face." },
+          "size": { "type": "number", "default": 5, "description": "Height of the capitals, mm. Under 4 mm prints poorly on an own printer." },
+          "style": { "enum": ["sunk", "raised"], "default": "sunk", "description": "Sunk into the face or raised from it. Top and bottom lie on the bed when printed: only sunk." },
+          "depth": { "type": "number", "default": 0.6, "description": "How deep sunk or how high raised, mm." },
+          "rotate": { "type": "number", "default": 0, "description": "Turned in the face, degrees, anticlockwise as seen from outside." },
+          "stroke": { "type": "number", "default": 0.8, "description": "The least width of a stroke, mm; it grows with size." }
+        }
+      }
+    },
     "process": { "enum": ["fdm", "jlc3dp-sla", "jlc3dp-mjf", "jlc3dp-sls", "jlc3dp-fdm"], "default": "fdm", "description": "How it is printed: the check holds the box to its limits (walls, holes, fit)." },
     "gap": { "type": "number", "default": 0.5, "description": "Between the board's edge and the wall." },
     "wall": { "type": "number", "default": 2.8, "description": "The wall. The lap joint halves it: each half must be a wall the process makes." },

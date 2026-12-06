@@ -91,8 +91,10 @@ function build() {
     if (p.ref === picked) mesh.material.emissive = new THREE.Color(0x0b5f6b);
     groups.parts.add(mesh);
   }
-  groups.base.add(solid(base, 0xd8d2c4));
-  groups.lid.add(solid(lid, 0xc9d3dc));
+  // The spool's colour when the file says one, else two light greys that tell the parts apart.
+  const colour = /^#[0-9a-f]{6}$/i.test(model.box.color || '') ? model.box.color : null;
+  groups.base.add(solid(base, colour || 0xd8d2c4));
+  groups.lid.add(solid(lid, colour || 0xc9d3dc));
   groups.lid.userData.lift = m.size[2] * 1.4;
   if (!kept.camera) fit();
   place();
@@ -204,7 +206,11 @@ canvas.addEventListener('pointerup', (e) => {
     const on = groups.lid.getObjectById(hit.object.id) ? 'lid' : 'tray';
     const p = hit.point.clone();
     if (on === 'lid') p.z -= groups.lid.position.z;
-    point = { at: p.toArray(), on };
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    const big = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
+    const axis = big.indexOf(Math.max(...big));
+    const face = axis === 2 ? (n.z > 0 ? 'top' : 'bottom') : axis === 0 ? (n.x > 0 ? 'right' : 'left') : n.y > 0 ? 'back' : 'front';
+    point = { at: p.toArray(), on, face };
   }
   build();
   side();
@@ -238,6 +244,7 @@ const NUMBERS = [
 ];
 const refsOf = (o) => o.parts || (o.part ? [o.part] : []);
 const THROUGH = ['left', 'right', 'front', 'back', 'top', 'bottom'];
+const TEXT_FACES = ['top', 'front', 'back', 'left', 'right', 'bottom'];
 const MATERIALS = ['PETG', 'ASA', 'PLA', 'PC'];
 
 function side() {
@@ -255,6 +262,7 @@ function side() {
   lines.push('<h2>Print</h2><div class="grid">');
   lines.push(`<label>Process</label><select data-key="process">${model.processes.map((p) => `<option ${p === m.process ? 'selected' : ''}>${p}</option>`).join('')}</select>`);
   if (m.process === 'fdm') lines.push(`<label title="What the own printer prints it of (skill print)">Material</label><select data-key="material">${MATERIALS.map((x) => `<option ${x === (box.material || 'PETG') ? 'selected' : ''}>${x}</option>`).join('')}</select>`);
+  lines.push(`<label title="The spool's colour: for the picture only, the printer takes what is loaded">Colour</label><span class="row" style="margin:0"><input type="color" data-key="color" value="${esc(/^#[0-9a-f]{6}$/i.test(box.color || '') ? box.color : '#d8d2c4')}">${box.color ? '<button class="quiet x" data-uncolour title="No colour: the two greys">✕</button>' : ''}</span>`);
   lines.push(`<label>Screws</label><select data-key="screw">${['M2', 'M2.5', 'M3', 'none'].map((s) => `<option ${s === m.screw ? 'selected' : ''}>${s}</option>`).join('')}</select>`);
   for (const [k, label, title] of NUMBERS) {
     const set = box[k] != null;
@@ -278,6 +286,22 @@ function side() {
       <div class="row small">${size}</div>
       ${made.problem ? `<div class="bad small">${esc(made.problem)}</div>` : ''}${o.why ? `<div class="muted small">${esc(o.why)}</div>` : ''}</div>`);
   });
+
+  const texts = box.texts || [];
+  lines.push(`<h2>Markings (${texts.length})</h2>`);
+  texts.forEach((t, i) => {
+    const made = (model.texts || []).find((k) => k.index === i);
+    lines.push(`<div class="op">
+      <div class="head"><input type="text" data-text="${i}" data-field="text" value="${esc(String(t.text ?? '').replace(/\n/g, '\\n'))}" title="The text; a new line as \\n in the file" style="flex:1;min-width:0">
+      <button class="quiet x" data-deltext="${i}" title="Take the marking out">✕</button></div>
+      <div class="row small"><select data-text="${i}" data-field="on">${TEXT_FACES.map((f) => `<option ${f === (t.on || 'top') ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <select data-text="${i}" data-field="style">${['sunk', 'raised'].map((f) => `<option ${f === (t.style || 'sunk') ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <input type="number" step="0.5" min="2" data-text="${i}" data-field="size" value="${t.size ?? ''}" placeholder="5" title="height of the capitals, mm"> mm
+      <input type="number" step="0.1" min="0.2" data-text="${i}" data-field="depth" value="${t.depth ?? ''}" placeholder="0.6" title="how deep it is sunk or how high it stands, mm"> deep
+      <input type="number" step="15" data-text="${i}" data-field="rotate" value="${t.rotate ?? ''}" placeholder="0" title="turned, degrees"> °</div>
+      ${made ? `<div class="muted small">at ${made.at.map(f1).join(', ')} on the ${made.parts.map((p) => (p === 'base' ? 'tray' : p)).join(' and ')}</div>` : ''}</div>`);
+  });
+  lines.push(`<div class="row"><button class="quiet" data-newtext title="${point?.face ? `Text where you clicked, on the ${point.face}` : 'Text in the middle of the lid; click a face of the box first to put it there'}">+ Text${point?.face ? ` on the ${point.face}` : ''}</button></div>`);
 
   lines.push(`<h2>Parts without an opening (${free.length})</h2>`);
   if (!free.length) lines.push('<div class="muted small">every part a box has to know has one</div>');
@@ -347,9 +371,17 @@ $('#side').addEventListener('change', (e) => {
   if (el.dataset.key) {
     const k = el.dataset.key;
     change((b) => {
-      if (el.tagName === 'SELECT') b[k] = el.value;
+      if (el.tagName === 'SELECT' || el.type === 'color') b[k] = el.value;
       else if (el.value === '') delete b[k];
       else b[k] = Number(el.value);
+    });
+  } else if (el.dataset.text) {
+    const i = Number(el.dataset.text);
+    const f = el.dataset.field;
+    change((b) => {
+      const t = b.texts[i];
+      if (el.value === '') delete t[f];
+      else t[f] = el.tagName === 'SELECT' || el.type === 'text' ? (el.type === 'text' ? el.value.replace(/\\n/g, '\n') : el.value) : Number(el.value);
     });
   } else if (el.dataset.op) {
     const i = Number(el.dataset.op);
@@ -372,6 +404,17 @@ $('#side').addEventListener('click', (e) => {
   if (b?.id === 'source') return host.postMessage({ type: 'source' });
   if (b?.id === 'claude') return host.postMessage({ type: 'show', png: canvas.toDataURL('image/png'), view: `${view} view`, part: picked, at: point?.at, on: point?.on });
   if (b?.dataset.del != null) return change((x) => x.openings.splice(Number(b.dataset.del), 1));
+  if (b?.dataset.deltext != null) return change((x) => x.texts.splice(Number(b.dataset.deltext), 1));
+  if (b?.dataset.uncolour != null) return change((x) => delete x.color);
+  if (b?.dataset.newtext != null) {
+    const t = { text: model.box.board.replace(/\.kicad_pcb$/, ''), on: point?.face || 'top' };
+    if (point?.face) {
+      const [x, y, z] = point.at;
+      t.at = ['top', 'bottom'].includes(point.face) ? [x, y] : ['front', 'back'].includes(point.face) ? [x, z] : [y, z];
+      t.at = t.at.map((v) => Math.round(v * 10) / 10);
+    }
+    return change((x) => (x.texts ||= []).push(t));
+  }
   if (b?.dataset.add) {
     const o = { part: b.dataset.add, through: b.dataset.through };
     if (b.dataset.shape) o.shape = b.dataset.shape;
