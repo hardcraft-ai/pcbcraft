@@ -8,6 +8,7 @@
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
+use crate::notes::Anchor;
 use crate::sexpr::Sx;
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,6 +21,60 @@ pub enum Window {
     Parts(Vec<String>, f64),
     /// A square round a point, the margin from the point to each side.
     Point(Pt, f64),
+}
+
+/// A note on the piece: a ring round a place (a box round an area), a line from it and a few
+/// words, on the drawing layer (Dwgs.User), where no check and no command looks. It points at what
+/// goes wrong. The places are those of the project's notes (`pcbcraft notes`): a part, a net, a
+/// point X,Y or an area X0,Y0,X1,Y1 - and a pad, REF.PAD - all in the board's own terms.
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub place: Place,
+    pub text: String,
+    /// Given by hand: an error when it is not on the piece. A project note off the piece is left out.
+    pub must: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Place {
+    Anchor(Anchor),
+    Pad(String, String),
+}
+
+impl Place {
+    pub fn parse(t: &str) -> Place {
+        let t = t.trim();
+        if let Some((r, k)) = t.split_once('.') {
+            if matches!(Anchor::parse(r), Anchor::Part(_)) && !k.is_empty() && !k.contains(',') {
+                return Place::Pad(r.to_string(), k.to_string());
+            }
+        }
+        Place::Anchor(Anchor::parse(t))
+    }
+}
+
+impl Note {
+    /// `PLACE: words`.
+    pub fn parse(t: &str) -> Result<Note, String> {
+        let (at, text) = t.split_once(':').ok_or_else(|| format!("note '{t}': PLACE: TEXT, the place REF, REF.PAD, a net, X,Y or X0,Y0,X1,Y1"))?;
+        if text.trim().is_empty() {
+            return Err(format!("note '{t}': no words after the place"));
+        }
+        Ok(Note { place: Place::parse(at), text: text.trim().to_string(), must: true })
+    }
+
+    /// The project's own notes, those not settled, as notes on a piece: the number and kind with
+    /// the words at the first place, the number alone at the others. Who wrote them stays behind.
+    pub fn of_project(notes: &crate::notes::Notes, pick: &[u32]) -> Vec<Note> {
+        let mut out = Vec::new();
+        for n in notes.notes.iter().filter(|n| n.kind != "done" && (pick.is_empty() || pick.contains(&n.id))) {
+            for (k, a) in n.about.iter().enumerate() {
+                let text = if k == 0 { format!("N{} {}: {}", n.id, n.kind, n.text.replace('\n', " ")) } else { format!("N{}", n.id) };
+                out.push(Note { place: Place::Anchor(a.clone()), text, must: !pick.is_empty() });
+            }
+        }
+        out
+    }
 }
 
 #[derive(Default, Debug)]
@@ -43,6 +98,10 @@ pub struct Snippet {
     pub leaks: Vec<String>,
     /// The piece's outline, in its own coordinates.
     pub outline: Option<Aabb>,
+    /// Notes put on the piece.
+    pub notes: usize,
+    /// Project notes whose places are not on the piece: left out.
+    pub notes_off: usize,
 }
 
 /// The libraries that come with KiCad: their footprint names say nothing of the board's owner.
@@ -283,7 +342,7 @@ fn clean_footprint(fp: &mut Sx, name: &str, refdes: &str, value: &str, dropped: 
 }
 
 /// Cut the piece. `src` is the board file's text, `project` the project file's.
-pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hide_classes: bool) -> Result<Snippet, String> {
+pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hide_classes: bool, notes: &[Note]) -> Result<Snippet, String> {
     let root = Sx::parse(src)?;
     if root.head() != "kicad_pcb" {
         return Err("not a KiCad board file".into());
@@ -561,6 +620,70 @@ pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hi
         ));
     }
     s.outline = Some(o2);
+    for n in notes {
+        // The place: a point, or an area for a box.
+        let find = |r: &str| board.parts.iter().find(|q| q.refdes == r).ok_or_else(|| format!("note: no part {r} on the board"));
+        let place: Option<(Pt, Option<Aabb>)> = match &n.place {
+            Place::Anchor(Anchor::Point(x, y)) => Some((Pt::new(*x, *y), None)),
+            Place::Anchor(Anchor::Area(a)) => {
+                let bb = Aabb { lo: Pt::new(a[0], a[1]), hi: Pt::new(a[2], a[3]) };
+                Some(((bb.lo + bb.hi) * 0.5, Some(bb)))
+            }
+            Place::Anchor(Anchor::Part(r)) => Some((find(r)?.pos, None)),
+            Place::Pad(r, k) => {
+                let q = find(r)?;
+                Some((q.to_abs(q.pads.iter().find(|d| &d.name == k).ok_or_else(|| format!("note: {r} has no pad {k}"))?.pos), None))
+            }
+            // A net: its first pad on the piece.
+            Place::Anchor(Anchor::Net(name)) => {
+                let net = board.nets.iter().position(|x| x.trim_start_matches('/') == name.trim_start_matches('/'));
+                net.and_then(|net| kept.iter().flat_map(|&i| board.parts[i].pads.iter().filter(move |d| d.net == net).map(move |d| board.parts[i].to_abs(d.pos))).find(|p| inside(*p)))
+                    .map(|p| (p, None))
+            }
+        };
+        let Some((at, area)) = place.filter(|(p, a)| inside(*p) || a.is_some_and(|a| a.overlap(&outline) > 0.0)) else {
+            if n.must {
+                return Err(format!("note '{}': its place is not on the piece", n.text));
+            }
+            s.notes_off += 1;
+            continue;
+        };
+        let c = at + d;
+        let stroke = || Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.1)]), Sx::list("type", vec![Sx::atom("solid")])]);
+        let layer = || Sx::list("layer", vec![Sx::str("Dwgs.User")]);
+        // The words stand off to the side with more room, above the place.
+        let side = if c.x - o2.lo.x > o2.hi.x - c.x { -1.0 } else { 1.0 };
+        let (from, t) = match area {
+            Some(a) => {
+                let (lo, hi) = (a.lo + d, a.hi + d);
+                out.push(Sx::list("gr_rect", vec![Sx::list("start", vec![Sx::num(lo.x), Sx::num(lo.y)]), Sx::list("end", vec![Sx::num(hi.x), Sx::num(hi.y)]), stroke(), Sx::list("fill", vec![Sx::atom("no")]), layer()]));
+                let corner = Pt::new(if side > 0.0 { hi.x } else { lo.x }, lo.y);
+                (corner, corner + Pt::new(side * 1.5, -1.5))
+            }
+            None => {
+                out.push(Sx::list("gr_circle", vec![Sx::list("center", vec![Sx::num(c.x), Sx::num(c.y)]), Sx::list("end", vec![Sx::num(c.x + 0.6), Sx::num(c.y)]), stroke(), Sx::list("fill", vec![Sx::atom("no")]), layer()]));
+                let h = 0.6 * std::f64::consts::FRAC_1_SQRT_2;
+                (c + Pt::new(side * h, -h), c + Pt::new(side * 2.0, -2.0))
+            }
+        };
+        out.push(Sx::list("gr_line", vec![Sx::list("start", vec![Sx::num(from.x), Sx::num(from.y)]), Sx::list("end", vec![Sx::num(t.x), Sx::num(t.y)]), stroke(), layer()]));
+        let justify = if side > 0.0 { "left" } else { "right" };
+        out.push(Sx::list(
+            "gr_text",
+            vec![
+                Sx::str(n.text.clone()),
+                Sx::list("at", vec![Sx::num(t.x), Sx::num(t.y)]),
+                layer(),
+                Sx::list("effects", vec![Sx::list("font", vec![Sx::list("size", vec![Sx::num(0.8), Sx::num(0.8)]), Sx::list("thickness", vec![Sx::num(0.12)])]), Sx::list("justify", vec![Sx::atom(justify), Sx::atom("bottom")])]),
+            ],
+        ));
+        s.notes += 1;
+    }
+    if !notes.is_empty() && !out.iter().any(|n| n.head() == "layers" && n.items().iter().any(|l| l.text(1) == Some("Dwgs.User"))) {
+        if let Some(Sx::List(v)) = out.iter_mut().find(|n| n.head() == "layers") {
+            v.push(Sx::list("17", vec![Sx::str("Dwgs.User"), Sx::atom("user"), Sx::str("User.Drawings")]));
+        }
+    }
     s.board = Sx::List(out).write();
 
     // The project file: the rules and the classes, the classes bound to the new net names.
@@ -628,6 +751,15 @@ pub fn make(board: &Board, src: &str, project: Option<&str>, window: &Window, hi
     olds.retain(|o| !pad_numbers.contains(o.as_str()));
     // Nor the letters of a reference, which stand as the value of a part whose value was replaced.
     olds.retain(|o| !refs_by_prefix.contains_key(o));
-    s.leaks = olds.into_iter().filter(|o| quoted.contains(o.as_str())).collect();
+    // The notes are the user's own words: any old name in them, as a word, is a leak too.
+    let words: std::collections::HashSet<&str> = notes.iter().flat_map(|n| n.text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '+' || c == '-'))).collect();
+    let mut old_refs: Vec<&String> = s.map.iter().filter(|(n, o)| n != o && kept.iter().any(|&i| &board.parts[i].refdes == o)).map(|(_, o)| o).collect();
+    old_refs.retain(|o| words.contains(o.as_str()));
+    s.leaks = olds.into_iter().filter(|o| quoted.contains(o.as_str()) || words.contains(o.as_str())).collect();
+    for r in old_refs {
+        if !s.leaks.contains(r) {
+            s.leaks.push(format!("{r} (a reference of the board in a note: the piece calls the part otherwise)"));
+        }
+    }
     Ok(s)
 }

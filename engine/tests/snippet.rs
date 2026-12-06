@@ -38,7 +38,7 @@ const BOARD: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew") (gener
 #[test]
 fn a_piece_round_a_part_keeps_its_copper_and_loses_every_name() {
     let (b, _) = pcbcraft::kicad::parse(BOARD).unwrap();
-    let s = make(&b, BOARD, None, &Window::Parts(vec!["U7".into()], 11.0), false).unwrap();
+    let s = make(&b, BOARD, None, &Window::Parts(vec!["U7".into()], 11.0), false, &[]).unwrap();
     for secret in ["ACME", "Acme", "RADIO", "TX_SECRET", "U7", "JP4", "1234/5678", "radio.kicad_sch", "100,"] {
         assert!(!s.board.contains(secret), "{secret} is still in the piece:\n{}", s.board);
     }
@@ -66,7 +66,7 @@ fn a_piece_round_a_part_keeps_its_copper_and_loses_every_name() {
 #[test]
 fn the_whole_board_keeps_its_outline_and_all_its_parts() {
     let (b, _) = pcbcraft::kicad::parse(BOARD).unwrap();
-    let s = make(&b, BOARD, None, &Window::All, false).unwrap();
+    let s = make(&b, BOARD, None, &Window::All, false, &[]).unwrap();
     assert_eq!((s.parts, s.tracks), (3, 2));
     assert!(s.board.contains("100n"), "a plain value stays");
     assert!(!s.board.contains("title_block") && !s.board.contains("CONFIDENTIAL"));
@@ -95,7 +95,7 @@ fn numbered_nets_get_the_numbers_of_the_new_table() {
   (segment (start 10.5 10) (end 19.5 10) (width 0.2) (layer "F.Cu") (net 3))
   (zone (net 2) (net_name "GND") (layer "B.Cu") (hatch edge 0.5) (polygon (pts (xy 0 0) (xy 30 0) (xy 30 20) (xy 0 20)))))"#;
     let (b, _) = pcbcraft::kicad::parse(src).unwrap();
-    let s = make(&b, src, None, &Window::All, false).unwrap();
+    let s = make(&b, src, None, &Window::All, false, &[]).unwrap();
     assert!(!s.board.contains("SECRET"), "{}", s.board);
     let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
     let pad = |r: &str, k: usize| {
@@ -127,11 +127,38 @@ fn a_keepout_inside_a_footprint_moves_with_its_part() {
       (polygon (pts (xy 17 25) (xy 23 25) (xy 23 27) (xy 17 27))))))"#;
     let (b, _) = pcbcraft::kicad::parse(src).unwrap();
     let before = b.abs_keepouts()[0].poly.clone();
-    let s = make(&b, src, None, &Window::Parts(vec!["J1".into()], 1.0), false).unwrap();
+    let s = make(&b, src, None, &Window::Parts(vec!["J1".into()], 1.0), false, &[]).unwrap();
     let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
     let d = p.parts[0].pos - b.parts[0].pos;
     let after = p.abs_keepouts()[0].poly.clone();
     for (x, y) in before.iter().zip(&after) {
         assert!((*x + d).dist(*y) < 1e-6, "{before:?} moved by {d:?} is not {after:?}");
     }
+}
+
+#[test]
+fn notes_point_at_the_place_on_the_drawing_layer_and_their_words_are_checked() {
+    use pcbcraft::snippet::Note;
+    let (b, _) = pcbcraft::kicad::parse(BOARD).unwrap();
+    let win = Window::Parts(vec!["U7".into()], 11.0);
+    let notes = [Note::parse("U7.1: the stub starts here").unwrap(), Note::parse("10,15,25,25: and runs into this").unwrap()];
+    let s = make(&b, BOARD, None, &win, false, &notes).unwrap();
+    assert_eq!(s.notes, 2);
+    assert!(s.leaks.is_empty(), "{:?}", s.leaks);
+    // The board had no drawing layer: the piece has one, and the notes are on it.
+    assert!(s.board.contains("\"Dwgs.User\" user"), "{}", s.board);
+    let (p, _) = pcbcraft::kicad::parse(&s.board).unwrap();
+    let u = p.parts.iter().find(|q| q.refdes == "U1").unwrap();
+    let pad = u.to_abs(u.pads[0].pos);
+    // The ring sits on the pad, wherever the piece moved it.
+    assert!(s.board.contains(&format!("(center {} {})", pcbcraft::sexpr::fmt_num(pad.x), pcbcraft::sexpr::fmt_num(pad.y))), "{}", s.board);
+    // Nothing on the drawing layer is anything to the checks.
+    let bare = make(&b, BOARD, None, &win, false, &[]).unwrap();
+    let (q, _) = pcbcraft::kicad::parse(&bare.board).unwrap();
+    assert_eq!(pcbcraft::drc::check(&p).violations.len(), pcbcraft::drc::check(&q).violations.len());
+    assert_eq!((p.silk.len(), p.texts.len(), p.edges.len()), (q.silk.len(), q.texts.len(), q.edges.len()));
+    // An old name in the words is caught, a place off the piece refused.
+    let s = make(&b, BOARD, None, &win, false, &[Note::parse("U7: ACME-RX9000 runs hot").unwrap()]).unwrap();
+    assert!(s.leaks.iter().any(|l| l == "ACME-RX9000"), "{:?}", s.leaks);
+    assert!(make(&b, BOARD, None, &win, false, &[Note::parse("C33: far off").unwrap()]).is_err());
 }

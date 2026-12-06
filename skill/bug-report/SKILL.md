@@ -39,8 +39,8 @@ the code (`gh issue list -R hardcraft-ai/pcbcraft --state all --search "FILE.rs"
 
 First try a piece of the user's own board with every name replaced: `pcbcraft snippet BOARD --around REF,REF -o
 piece.kicad_pcb` (the board-snippet skill tells how to cut it, check that it still fails and check that nothing of
-the owner is left). A real board's crowd of pads and rules brings on faults that made-up boards miss. The user
-decides whether the piece may go.
+the owner is left), with `--note 'PLACE: TEXT'` on the place where it goes wrong. A real board's crowd of pads and
+rules brings on faults that made-up boards miss. The user decides whether the piece may go.
 
 When the piece may not go, or does not fail, find what in the board brings the fault on, then build the least
 board that has it:

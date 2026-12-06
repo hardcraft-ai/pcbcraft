@@ -493,7 +493,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            jlc3dp-sls, jlc3dp-fdm
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
                                            a made-up board for trying things out
-  pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE]
+  pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE] [--note 'PLACE: TEXT']… [--notes all|N,…]
                                            a piece of the board that may be shown to others, for a bug
                                            report: the parts round REF (or a square round X,Y, or the
                                            whole board) with their copper, pads, courtyards, zones,
@@ -502,7 +502,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            quantities; footprint names from libraries of one's own),
                                            texts, drawings, models and schematic links left out, moved
                                            to (10, 10). Writes OUT and OUT's project file. --map writes
-                                           which new name was which old one: for you, never to be sent
+                                           which new name was which old one: for you, never to be sent.
+                                           --note 'PLACE: TEXT' (again for more) points at what goes wrong:
+                                           a ring (a box round an area), a line and the words on Dwgs.User;
+                                           PLACE as in pcbcraft notes (REF, a net, X,Y, X0,Y0,X1,Y1) or
+                                           REF.PAD, of the board; write the words without its names.
+                                           --notes all puts the project's open notes on the piece too
+                                           (--notes N3,N5 those only); the leak check reads every note's words
 
   pcbcraft changes BOARD [--json]          what was changed by hand (in KiCad) since the last restore point:
                                            parts that stand elsewhere, nets with other copper, the rest
@@ -5544,7 +5550,14 @@ fn snippet_cmd(argv: &[String]) -> Result<bool, String> {
         (None, Some(at)) => { let (x, y) = xy_of(at, "at")?; pcbcraft::snippet::Window::Point(pcbcraft::geom::Pt::new(x, y), a.num("margin")?.unwrap_or(5.0)) },
         (None, None) => pcbcraft::snippet::Window::All,
     };
-    let s = pcbcraft::snippet::make(&b, &src, project.as_deref(), &window, a.has("hide-classes"))?;
+    let mut notes = a.all("note").iter().map(|t| pcbcraft::snippet::Note::parse(t)).collect::<Result<Vec<_>, _>>()?;
+    // --notes all: the project's own notes (pcbcraft notes) on the piece; --notes N3,N5 those only.
+    if a.has("notes") {
+        let pick: Vec<u32> = a.get("notes").unwrap_or("").split(',').filter_map(|n| n.trim().trim_start_matches(['N', 'n']).parse().ok()).collect();
+        let project_notes = pcbcraft::notes::Notes::read(&path)?;
+        notes.extend(pcbcraft::snippet::Note::of_project(&project_notes, &pick));
+    }
+    let s = pcbcraft::snippet::make(&b, &src, project.as_deref(), &window, a.has("hide-classes"), &notes)?;
     std::fs::write(&out, &s.board).map_err(|e| format!("{}: {e}", out.display()))?;
     if let Some(p) = &s.project {
         std::fs::write(out.with_extension("kicad_pro"), p).map_err(|e| format!("{}: {e}", out.with_extension("kicad_pro").display()))?;
@@ -5558,6 +5571,12 @@ fn snippet_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if path.with_extension("kicad_dru").exists() {
         println!("  left out the custom rules file (.kicad_dru): it names nets and classes; when the fault needs a rule, write it again with the new names");
+    }
+    if s.notes > 0 {
+        println!("notes      {} on the drawing layer (Dwgs.User): a ring at the place (a box round an area), a line and the words", s.notes);
+    }
+    if s.notes_off > 0 {
+        println!("  left out {} place(s) of the project's notes: not on the piece", s.notes_off);
     }
     if !s.classes.is_empty() && !a.has("hide-classes") {
         println!("kept       net class names {}: --hide-classes renames them, if they say too much", s.classes.join(", "));

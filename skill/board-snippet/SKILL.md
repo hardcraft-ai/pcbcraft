@@ -47,6 +47,23 @@ again with the new names.
 the board). It never goes with the piece. `--hide-classes` renames the net classes too, when their names say
 something (`snippet` lists the names it kept).
 
+### Point at it
+
+A note on the piece shows the reader where to look, without words in the report about where the place is:
+
+```
+pcbcraft snippet BOARD.kicad_pcb --around U3 -o piece.kicad_pcb \
+  --note "U3.7: the stub out of this pad is left dangling" --note "40,22,46,25: the stub runs into this keep-out"
+```
+
+Each `--note 'PLACE: TEXT'` draws a ring round the place (a box round an area), a line and the words on the drawing
+layer (Dwgs.User), where no check and no command of pcbcraft or KiCad looks: the fault stays as it was. The place is
+named as in the project's notes (`pcbcraft notes`): a part `U3`, a pad `U3.7`, a net, a point `X,Y` or an area
+`X0,Y0,X1,Y1`, all of the board as it is; `snippet` moves them with the piece. `--notes all` puts the project's own
+open notes that fall on the piece there too (`--notes N3,N5` those only), so a decision or a warning about the place
+goes with it. Write the words in the piece's terms ("the stub", "the second pad"), not with the board's names: the
+leak check reads the notes too, and an old net, value or reference in them is listed as `LEFT IN`.
+
 ## 3. Does it still fail?
 
 Run the command that failed on the piece, the same way. Because the piece has an outline of its own and less round
@@ -71,6 +88,6 @@ it, a fault can go away:
 
 ## 5. With the report
 
-Attach `piece.kicad_pcb` and `piece.kicad_pro` to the issue (or paste the board inline in a fenced block when it is
+Attach `piece.kicad_pcb` and `piece.kicad_pro` (with its notes pointing at the place) to the issue (or paste the board inline in a fenced block when it is
 short), with the command that fails on it, what it printed, and what was expected. The bug-report skill
 has the rest of the report. Send nothing without the user's yes, and never the map.
