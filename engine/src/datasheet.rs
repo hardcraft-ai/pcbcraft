@@ -105,3 +105,31 @@ pub fn numbered_pads(part: &crate::board::Part) -> usize {
     names.dedup();
     names.len()
 }
+
+/// Does a library symbol's name stand for this maker's number? The same, an `x` of the symbol
+/// standing for any letter or digit (`STM32F072C8Tx` for `STM32F072C8T6`), or the number going on
+/// from the whole name (`BSS123` for `BSS123-7-F`).
+pub fn symbol_fits(symbol: &str, mpn: &str) -> bool {
+    let name = symbol.rsplit(':').next().unwrap_or(symbol).to_uppercase();
+    let mpn = mpn.trim().to_uppercase();
+    if name.is_empty() || mpn.is_empty() {
+        return false;
+    }
+    if name == mpn {
+        return true;
+    }
+    let wild = name.len() == mpn.len() && name.chars().zip(mpn.chars()).all(|(a, b)| a == b || a == 'X' && b.is_ascii_alphanumeric());
+    wild || name.len() >= 5 && !name.contains('X') && mpn.starts_with(&name) && mpn[name.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric())
+}
+
+/// A preferred part of the catalogue: its id, its maker's number, and whether nothing is missing.
+pub type Preferred = (String, String, bool);
+
+/// The organisation's preferred part a symbol stands for, if any (`sourcecraft preferred`).
+pub fn preferred_for(symbol: &str, catalogue: &[Json], facts: &[Json]) -> Option<Preferred> {
+    catalogue
+        .iter()
+        .filter(|p| sourcecraft::preferred::wished(p) && symbol_fits(symbol, &text(p, "mpn")))
+        .map(|p| (text(p, "id"), text(p, "mpn"), sourcecraft::preferred::gaps(p, facts).is_empty()))
+        .max_by_key(|x| x.2)
+}

@@ -45,3 +45,20 @@ fn a_part_found_by_its_sellers_code_or_its_value() {
     assert!(check("Package_TO_SOT_SMD:SOT-23-6", &numbers_of("", "USBLC6-4SC6", &[]), None, &facts()).is_some());
     assert!(check("Package_TO_SOT_SMD:SOT-23-6", &numbers_of("", "100n", &[]), None, &facts()).is_none());
 }
+
+#[test]
+fn a_symbol_stands_for_the_numbers_it_names() {
+    use pcbcraft::datasheet::symbol_fits;
+    assert!(symbol_fits("MCU_ST_STM32F0:STM32F072C8Tx", "STM32F072C8T6"));
+    assert!(symbol_fits("Power_Protection:USBLC6-4SC6", "usblc6-4sc6"));
+    assert!(symbol_fits("Transistor_FET:BSS123", "BSS123-7-F"));
+    assert!(!symbol_fits("Transistor_FET:BSS123", "BSS1234"));
+    assert!(!symbol_fits("MCU_ST_STM32F0:STM32F072C8Tx", "STM32F072CBT6"));
+}
+
+#[test]
+fn a_symbol_of_a_preferred_part_is_marked() {
+    let cat = vec![Json::parse(r#"{"id":"P0002","mpn":"USBLC6-4SC6","package":"SOT-23-6","lifecycle":"Active","preferred":true,"sources":[{"seller":"digikey","stock":9},{"seller":"jlcpcb","stock":9}]}"#).unwrap()];
+    assert_eq!(pcbcraft::datasheet::preferred_for("Power_Protection:USBLC6-4SC6", &cat, &facts()), Some(("P0002".into(), "USBLC6-4SC6".into(), true)));
+    assert_eq!(pcbcraft::datasheet::preferred_for("Power_Protection:USBLC6-2SC6", &cat, &facts()), None);
+}

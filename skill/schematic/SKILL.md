@@ -45,6 +45,9 @@ nothing at them yet. A pin meant to stay open takes `noconnect`.
 symbol's name, description, key words or footprint. Words may be the part (`stm32f072`), the package (`lqfp64`,
 `0402`), what it is (`ldo 3.3`, `usb c receptacle`). The list shows pins, the description and the footprint.
 
+- The organisation's preferred parts come first when it keeps a SourceCraft catalogue: `★` a preferred part with
+  nothing missing, `☆` one that still misses something (`sourcecraft preferred` says what), with its number.
+  Take a ★ part when it does the job; say so when you take another.
 - Choose the plainest symbol that fits; when the choice matters (pins or socket, which package, which variant),
   ask, naming the two or three choices in a line each.
 - A symbol without a footprint (`footprints DSUB*` in the list): give one with `--footprint LIB:NAME` when adding.

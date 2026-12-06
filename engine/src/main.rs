@@ -595,7 +595,9 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic symbols WORDS... [--project DIR] [--limit N] [--json]
                                            find symbols in KiCad's libraries (and the project's):
                                            every word in the name, description, key words or
-                                           footprint. stm32f072 lqfp64, db15, usb c receptacle
+                                           footprint. stm32f072 lqfp64, db15, usb c receptacle.
+                                           The organisation's preferred parts (SourceCraft) first:
+                                           ★ nothing missing, ☆ something (sourcecraft preferred)
   pcbcraft schematic new FILE.kicad_sch [--title T] [--paper A4] [--style NAME]
                                            a new empty schematic and its project
   pcbcraft schematic add FILE LIB:NAME [--ref R] [--value V] [--footprint LIB:FP] [--field K=V]...
@@ -4135,10 +4137,28 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         let project = a.get("project").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let limit = a.num("limit")?.unwrap_or(15.0) as usize;
         let hits = schedit::search(&project, &a.pos, limit);
+        // The organisation's preferred parts first (SourceCraft's catalogue): ★ nothing missing, ☆ something.
+        let cat = pcbcraft::datasheet::catalogue();
+        let facts = if cat.is_empty() { Vec::new() } else { pcbcraft::datasheet::all() };
+        let mut hits: Vec<(schedit::Found, Option<pcbcraft::datasheet::Preferred>)> = hits.into_iter().map(|f| {
+            let p = pcbcraft::datasheet::preferred_for(&f.id, &cat, &facts);
+            (f, p)
+        }).collect();
+        hits.sort_by_key(|(_, p)| match p {
+            Some((_, _, true)) => 0,
+            Some(_) => 1,
+            None => 2,
+        });
         if a.has("json") {
             let list: Vec<Json> = hits
                 .iter()
-                .map(|f| Json::obj(vec![("id", f.id.as_str().into()), ("description", f.description.as_str().into()), ("footprint", f.footprint.as_str().into()), ("filters", f.filters.as_str().into()), ("reference", f.reference.as_str().into()), ("pins", f.pins.into()), ("power", f.power.into())]))
+                .map(|(f, p)| {
+                    let mut j = Json::obj(vec![("id", f.id.as_str().into()), ("description", f.description.as_str().into()), ("footprint", f.footprint.as_str().into()), ("filters", f.filters.as_str().into()), ("reference", f.reference.as_str().into()), ("pins", f.pins.into()), ("power", f.power.into())]);
+                    if let Some((id, mpn, whole)) = p {
+                        j.set("preferred", Json::obj(vec![("part", id.as_str().into()), ("mpn", mpn.as_str().into()), ("nothing_missing", (*whole).into())]));
+                    }
+                    j
+                })
                 .collect();
             println!("{}", Json::Arr(list).pretty());
             return Ok(true);
@@ -4147,9 +4167,15 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             println!("symbols    none with every word; try fewer, or the part's family (stm32f072 → STM32F072R)");
             return Ok(false);
         }
-        for f in &hits {
+        for (f, p) in &hits {
             let fp = if f.footprint.is_empty() { if f.filters.is_empty() { String::new() } else { format!("  footprints {}", f.filters) } } else { format!("  {}", f.footprint) };
-            println!("{:<44} {:>3} pins  {}{fp}", f.id, f.pins, f.description.chars().take(90).collect::<String>());
+            let star = match p {
+                Some((_, _, true)) => "★",
+                Some(_) => "☆",
+                None => " ",
+            };
+            let pref = p.as_ref().map(|(id, mpn, _)| format!("  preferred {mpn} ({id})")).unwrap_or_default();
+            println!("{star} {:<44} {:>3} pins  {}{fp}{pref}", f.id, f.pins, f.description.chars().take(90).collect::<String>());
         }
         return Ok(true);
     }
