@@ -309,6 +309,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
+      --jobs J             the rescue tries open nets on J cores side by side, then keeps for
+                           good only what gained there (default: the cores but one, as many as
+                           the memory holds copies of the router; 1 = one after another)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped), as the balls boxed in by their neighbours do
       --learn N            route, give the balls of fine-pitch parts that the failure is walled
@@ -1747,6 +1750,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
         Some(_) => p.rescue_seconds = a.num("rescue-seconds")?.unwrap_or(0.0).max(0.0),
         None => {}
     }
+    if let Some(v) = a.num("jobs")? {
+        p.rescue_jobs = v.max(1.0) as usize;
+    }
     // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
     for list in a.all("in-pad") {
         for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
@@ -1878,6 +1884,10 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         t0.elapsed().as_secs_f64()
     );
     print_memory(Some(&r));
+    if r.rescue_side.0 > 1 {
+        let (n, side, tried) = r.rescue_side;
+        println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
+    }
     print_failed(&b, &r);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
@@ -1995,42 +2005,99 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
         router: route::Router,
         pads: Vec<String>,
     }
-    let mut best: Option<Round> = None;
-    for round in 0..=rounds {
-        let mut b = start.clone();
-        let r = route_whole(&mut b, p, rec, true);
-        let chk = drc::check(&b);
-        let open = chk.airwires.len();
+    // A round's result: its open links, its walled pads, and the balls among them not yet given a
+    // via in the pad.
+    let measure = |b: &Board, r: &route::Router, in_pad: &[String], pitch: f64| {
+        let chk = drc::check(b);
         let mut walled: Vec<(usize, usize)> = Vec::new();
         for (n, _) in r.failed() {
-            for w in pcbcraft::link::walled_pads(&b, &chk, n) {
+            for w in pcbcraft::link::walled_pads(b, &chk, n) {
                 if !walled.contains(&w) {
                     walled.push(w);
                 }
             }
         }
         let name = |&(q, d): &(usize, usize)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name);
-        let new: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(&b, q, d, p.fanout_pitch)).map(name).filter(|w| !p.in_pad.contains(w)).collect();
-        let better = best.as_ref().is_none_or(|x| open < x.open);
-        println!(
-            "learn      round {}: {open} open link(s), {} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads{}",
-            round + 1,
-            walled.len(),
-            new.len(),
-            r.in_pad,
-            if better { "" } else { "; no better than before" }
-        );
-        if better {
-            best = Some(Round { n: round + 1, open, board: b, router: r, pads: p.in_pad.clone() });
+        let new: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
+        (chk.airwires.len(), walled.len(), new)
+    };
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let mut b = start.clone();
+    let r = route_whole(&mut b, p, rec, true);
+    let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
+    println!("learn      round 1: {open} open link(s), {walled} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads", new.len(), r.in_pad);
+    let mut best = Round { n: 1, open, board: b, router: r, pads: p.in_pad.clone() };
+    for round in 2..=rounds + 1 {
+        if new.is_empty() {
+            break;
+        }
+        // On many cores a round tries more than one way side by side: every walled ball given a
+        // via in the pad, only those of the part with the most of them, the first half of them.
+        let mut ways: Vec<Vec<String>> = vec![new.clone()];
+        if cores >= 2 {
+            let part = |w: &String| w.rsplit_once('.').map(|x| x.0.to_string()).unwrap_or_default();
+            let mut parts: Vec<String> = new.iter().map(part).collect();
+            parts.sort();
+            parts.dedup();
+            if let Some(most) = parts.iter().max_by_key(|q| new.iter().filter(|w| part(w) == **q).count()) {
+                ways.push(new.iter().filter(|w| part(w) == *most).cloned().collect());
+            }
+        }
+        if cores >= 3 && new.len() >= 4 {
+            ways.push(new[..new.len() / 2].to_vec());
+        }
+        ways.dedup();
+        let jobs = (cores.saturating_sub(1) / ways.len()).max(1);
+        let tries: Vec<(RouteParams, Board, route::Router)> = if ways.len() == 1 {
+            let mut q = p.clone();
+            q.in_pad.extend(ways[0].iter().cloned());
+            let mut b = start.clone();
+            let r = route_whole(&mut b, &q, rec, true);
+            vec![(q, b, r)]
         } else {
+            println!("learn      round {round}: {} ways side by side, the rescue of each on {jobs} core(s)", ways.len());
+            std::thread::scope(|s| {
+                let handles: Vec<_> = ways
+                    .iter()
+                    .map(|w| {
+                        let mut q = p.clone();
+                        q.in_pad.extend(w.iter().cloned());
+                        q.rescue_jobs = jobs;
+                        s.spawn(move || {
+                            let mut b = start.clone();
+                            let mut quiet_rec = Recorder(None);
+                            let r = route_whole(&mut b, &q, &mut quiet_rec, true);
+                            (q, b, r)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            })
+        };
+        // The way with the fewest open links; of equals, the first (the most balls given).
+        let mut kept: Option<(usize, usize, Vec<String>, RouteParams, Board, route::Router)> = None;
+        for (k, (q, b, r)) in tries.into_iter().enumerate() {
+            let (open, walled, new) = measure(&b, &r, &q.in_pad, q.fanout_pitch);
+            let way = if ways.len() > 1 { format!(".{}", k + 1) } else { String::new() };
+            println!(
+                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads",
+                new.len(),
+                r.in_pad
+            );
+            if kept.as_ref().is_none_or(|x| open < x.0) {
+                kept = Some((open, walled, new, q, b, r));
+            }
+        }
+        let Some((open, _, next, q, b, r)) = kept else { break };
+        if open >= best.open {
+            println!("learn      round {round}: no better than before");
             break;
         }
-        if new.is_empty() || round == rounds {
-            break;
-        }
-        p.in_pad.extend(new);
+        p.in_pad = q.in_pad.clone();
+        best = Round { n: round, open, board: b, router: r, pads: q.in_pad };
+        new = next;
     }
-    let Round { n: round, open, board: b, router: r, pads } = best.ok_or("no routing")?;
+    let Round { n: round, open, board: b, router: r, pads } = best;
     p.in_pad = pads;
     println!("learn      round {round} kept: {open} open link(s), {} pad(s) given a via in the pad by name", p.in_pad.len());
     if !p.in_pad.is_empty() {

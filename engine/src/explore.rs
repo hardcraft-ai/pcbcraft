@@ -350,7 +350,9 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
         return Err("job: layer roles do not match the board".into());
     }
     let go = &mut |_: &route::Router, _: &route::IterStat| !stop.load(Ordering::Relaxed);
-    let router = if rest { crate::rework::complete(&mut board, &job.route, go).1 } else { Some(route::route(&mut board, &job.route, go)) };
+    // The branches run side by side already: each rescues on one core.
+    let rp = RouteParams { rescue_jobs: 1, ..job.route.clone() };
+    let router = if rest { crate::rework::complete(&mut board, &rp, go).1 } else { Some(route::route(&mut board, &rp, go)) };
     let mut m = figures(&board);
     m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
     m.set("escapes", router.map_or(0, |r| r.fans_used).into());

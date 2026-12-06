@@ -491,7 +491,9 @@ decide the open questions this way, and say in the report what you decided:
 
 - **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
   (as long as the routing before it, ten minutes at the least). On a large board give it more with
-  `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. Ask the person
+  `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. The rescue tries the open nets
+  on several cores side by side (`--jobs J`, by default the cores but one, as many as the memory holds copies of the
+  router); `--learn` tries more than one way per round side by side. Ask the person
   which they prefer when the run took long already.
 
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower

@@ -156,8 +156,11 @@ pub struct RouteParams {
     /// balls boxed in by their neighbours do: those that `route --learn` found walled in.
     pub in_pad: Vec<String>,
     /// How long the rescue of the nets left open may take, seconds; 0: as long as the routing
-    /// before it took, two minutes at the least.
+    /// before it took, ten minutes at the least; below 0: no limit.
     pub rescue_seconds: f64,
+    /// Threads the rescue tries nets in, side by side; 0: the cores and memory decide, 1: one
+    /// after another (what each branch of an explore does, the branches being side by side).
+    pub rescue_jobs: usize,
 }
 
 impl Default for RouteParams {
@@ -190,6 +193,7 @@ impl Default for RouteParams {
             vias_spec: String::new(),
             in_pad: Vec::new(),
             rescue_seconds: 0.0,
+            rescue_jobs: 0,
         }
     }
 }
@@ -207,6 +211,7 @@ pub struct IterStat {
     pub ms: u128,
 }
 
+#[derive(Clone)]
 struct Term {
     center: Pt,
     /// Where a track of the net may start or end: first the cells on the pad itself (for a small
@@ -251,6 +256,7 @@ struct Path {
     to: Option<usize>,
 }
 
+#[derive(Clone)]
 struct NetState {
     net: usize,
     /// Routing class: index into the router's list of distinct track and via sizes.
@@ -304,6 +310,7 @@ enum Goal<'a> {
     Via(&'a [u32]),
 }
 
+#[derive(Clone)]
 pub struct Router {
     pub nx: usize,
     pub ny: usize,
@@ -396,6 +403,9 @@ pub struct Router {
     /// When the router was made, for the rescue's budget.
     born: Instant,
     rescue_seconds: f64,
+    rescue_jobs: usize,
+    /// The rescue on many cores: threads, nets that gained nothing on the side, nets tried.
+    pub rescue_side: (usize, usize, usize),
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
     /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
@@ -407,7 +417,7 @@ pub struct Router {
     pub walled: Vec<(usize, usize)>,
     /// Small pads that are entered through a stub from their middle to a grid point next to them.
     pub entries: usize,
-    tap: Option<Tap>,
+    tap: TapSlot,
     /// Per plane layer: the net whose zone has the copper at each grid point (FREE: nobody's).
     plane_owner: Vec<Vec<u16>>,
     /// The copper layer of each of those.
@@ -423,7 +433,25 @@ pub struct Router {
 }
 
 /// A listener for the copper of single nets: the net, its tracks and its vias.
+/// How many open nets the rescue takes at a time when it tries them side by side.
+const RESCUE_BATCH: usize = 8;
+
 pub type Tap = Box<dyn FnMut(usize, Vec<Track>, Vec<Via>) + Send>;
+
+/// Where the tap sits. A copy of the router (a try on the side, in another thread) hears
+/// nothing; and the tap is reached only through `&mut Router`, so sharing `&Router` among
+/// threads never touches it.
+struct TapSlot(Option<Tap>);
+
+impl Clone for TapSlot {
+    fn clone(&self) -> Self {
+        TapSlot(None)
+    }
+}
+
+// SAFETY: the tap is used only by `Router::tell` and `set_tap`, both through `&mut self`; a
+// shared `&Router` gives no way to reach it.
+unsafe impl Sync for TapSlot {}
 
 /// Copper of a net that hangs together, and where its vias land on plane copper: the grid point
 /// and the layers the via joins.
@@ -1836,7 +1864,7 @@ impl Router {
             tdir: vec![0; plane * nl],
             fdir,
             sharp,
-            tap: None,
+            tap: TapSlot(None),
             plane_owner,
             plane_layer,
             plane_anywhere,
@@ -1866,6 +1894,8 @@ impl Router {
             fans,
             born: Instant::now(),
             rescue_seconds: params.rescue_seconds,
+            rescue_jobs: params.rescue_jobs,
+            rescue_side: (0, 0, 0),
             fans_used: fans,
             in_pad,
             centred: Default::default(),
@@ -2681,6 +2711,120 @@ impl Router {
         self.rescue(cb);
     }
 
+    /// How many threads the rescue may try nets in: the cores less one, as many copies of the
+    /// router as the memory holds, a batch at the most.
+    fn rescue_threads(&self) -> usize {
+        if self.rescue_jobs > 0 {
+            return self.rescue_jobs.min(RESCUE_BATCH);
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).saturating_sub(1).max(1);
+        // Copies of the router in 60 % of the memory, less what the process holds already.
+        let one = self.bytes().max(1);
+        let copies = crate::memory::installed().map(|m| ((m as usize * 6 / 10).saturating_sub(crate::memory::peak().unwrap_or(0) as usize)) / one).unwrap_or(1).max(1);
+        cores.min(copies).min(RESCUE_BATCH)
+    }
+
+    /// Try each net of a batch on a copy of the router as it stands, side by side: for each,
+    /// whether it gained and how many of its links fixed copper holds up; None for a net the
+    /// time did not reach.
+    fn rescue_side_by_side(&self, batch: &[usize], threads: usize, t0: &Instant, budget: f64) -> Vec<Option<(bool, usize)>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let out = std::sync::Mutex::new(vec![None; batch.len()]);
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(batch.len()) {
+                s.spawn(|| loop {
+                    let j = next.fetch_add(1, Ordering::Relaxed);
+                    if j >= batch.len() || t0.elapsed().as_secs_f64() > budget {
+                        break;
+                    }
+                    let mut copy = self.clone();
+                    let got = copy.rescue_net(batch[j], t0, budget);
+                    drop(copy);
+                    if let Ok(mut o) = out.lock() {
+                        o[j] = Some(got);
+                    }
+                });
+            }
+        });
+        out.into_inner().unwrap_or_default()
+    }
+
+    /// Remember how many links of a net fixed copper holds up.
+    fn note_walled(&mut self, ni: usize, walled: usize) {
+        let name = self.nets[ni].net;
+        self.walled.retain(|w| w.0 != name);
+        if walled > 0 {
+            self.walled.push((name, walled));
+        }
+    }
+
+    /// One open net routed again with the other nets yielding, asked four ways; kept when fewer
+    /// links are open after, else everything put back. Whether it gained, and how many of its
+    /// links stayed open with every other net yielding (held up by fixed copper).
+    fn rescue_net(&mut self, ni: usize, t0: &Instant, budget: f64) -> (bool, usize) {
+        let mut walled = 0;
+        // A few ways of asking: how dear crossing another net is decides which nets are
+        // crossed, and the order in which they come back decides who gets the room.
+        for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
+            if attempt > 0 && t0.elapsed().as_secs_f64() > budget {
+                break;
+            }
+            // The pads too: a try may give up a pad the old paths reach (#14).
+            let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing, self.term_cells(ni));
+            self.ripup(ni);
+            self.pres = cross;
+            self.route_net(ni, false);
+            self.stamp(ni);
+            if attempt == 0 {
+                walled = self.nets[ni].missing;
+                self.note_walled(ni, walled);
+            }
+            let blockers: Vec<usize> = (0..self.nets.len()).filter(|&nj| nj != ni && self.conflicts(nj, false) > 0).collect();
+            let theirs: Vec<(Vec<Path>, usize, Vec<Vec<u32>>)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing, self.term_cells(nj))).collect();
+            let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
+            let mut after = self.nets[ni].missing;
+            let through = after < mine.1;
+            if through {
+                for &nj in &blockers {
+                    self.ripup(nj);
+                }
+                let mut order = blockers.clone();
+                order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+                if long_first {
+                    order.reverse();
+                }
+                for &nj in &order {
+                    self.route_net(nj, true);
+                    self.stamp(nj);
+                    after += self.nets[nj].missing;
+                }
+            }
+            // Only a net that got through and whose blockers all came back counts. (One
+            // that did not get through still lies across the others: it must go back.)
+            if through && after < before {
+                return (true, walled);
+            }
+            // No gain: everything back as it was.
+            self.ripup(ni);
+            self.nets[ni].paths = mine.0;
+            self.nets[ni].missing = mine.1;
+            self.put_term_cells(ni, mine.2);
+            self.stamp(ni);
+            for (&nj, (paths, missing, cells)) in blockers.iter().zip(theirs) {
+                self.ripup(nj);
+                self.nets[nj].paths = paths;
+                self.nets[nj].missing = missing;
+                self.put_term_cells(nj, cells);
+                self.stamp(nj);
+            }
+            if !through {
+                break; // fixed copper: asking differently changes nothing
+            }
+        }
+        (false, walled)
+    }
+
     /// Make room for the nets that are still open. An open net is routed once more with the
     /// other nets merely in its way, not blocking it; the nets it then crosses are taken out and
     /// put back around it. The exchange is kept when fewer connections are open after it than
@@ -2702,12 +2846,19 @@ impl Router {
         };
         let mut told = Instant::now();
         let mut left_out = 0;
+        let over = |t0: &Instant| t0.elapsed().as_secs_f64() > budget;
+        // On many cores the nets of a batch are first tried side by side, each on a copy of the
+        // router as the batch found it; only those that gained there are tried here for good.
+        // The batch is the same on every machine, so the result does not hang on the cores.
+        let threads = self.rescue_threads();
+        let mut side = 0;
         'rounds: for round in 0..3 {
             let mut open: Vec<usize> = (0..self.nets.len()).filter(|&ni| self.nets[ni].missing > 0).collect();
             open.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
             let mut progress = false;
-            for (i, &ni) in open.iter().enumerate() {
-                if t0.elapsed().as_secs_f64() > budget {
+            let mut i = 0;
+            while i < open.len() {
+                if over(&t0) {
                     left_out = open.len() - i;
                     break 'rounds;
                 }
@@ -2719,79 +2870,34 @@ impl Router {
                         break 'rounds;
                     }
                 }
-                tried += 1;
-                // A few ways of asking: how dear crossing another net is decides which nets are
-                // crossed, and the order in which they come back decides who gets the room.
-                let mut gained = false;
-                for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
-                    if attempt > 0 && t0.elapsed().as_secs_f64() > budget {
-                        break;
+                let batch = &open[i..(i + RESCUE_BATCH).min(open.len())];
+                let seen = if threads > 1 && batch.len() > 1 { self.rescue_side_by_side(batch, threads, &t0, budget) } else { vec![None; batch.len()] };
+                for (j, &ni) in batch.iter().enumerate() {
+                    if let Some((false, walled)) = seen[j] {
+                        // Tried on the side and nothing gained: what it said of fixed copper stands.
+                        tried += 1;
+                        side += 1;
+                        self.note_walled(ni, walled);
+                        continue;
                     }
-                    // The pads too: a try may give up a pad the old paths reach (#14).
-                    let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing, self.term_cells(ni));
-                    self.ripup(ni);
-                    self.pres = cross;
-                    self.route_net(ni, false);
-                    self.stamp(ni);
-                    if attempt == 0 {
-                        let walled = self.nets[ni].missing;
-                        let name = self.nets[ni].net;
-                        self.walled.retain(|w| w.0 != name);
-                        if walled > 0 {
-                            self.walled.push((name, walled));
-                        }
+                    if j > 0 && over(&t0) {
+                        left_out = open.len() - i - j;
+                        break 'rounds;
                     }
-                    let blockers: Vec<usize> = (0..self.nets.len()).filter(|&nj| nj != ni && self.conflicts(nj, false) > 0).collect();
-                    let theirs: Vec<(Vec<Path>, usize, Vec<Vec<u32>>)> = blockers.iter().map(|&nj| (self.nets[nj].paths.clone(), self.nets[nj].missing, self.term_cells(nj))).collect();
-                    let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
-                    let mut after = self.nets[ni].missing;
-                    let through = after < mine.1;
-                    if through {
-                        for &nj in &blockers {
-                            self.ripup(nj);
-                        }
-                        let mut order = blockers.clone();
-                        order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
-                        if long_first {
-                            order.reverse();
-                        }
-                        for &nj in &order {
-                            self.route_net(nj, true);
-                            self.stamp(nj);
-                            after += self.nets[nj].missing;
-                        }
-                    }
-                    // Only a net that got through and whose blockers all came back counts. (One
-                    // that did not get through still lies across the others: it must go back.)
-                    if through && after < before {
-                        gained = true;
-                        break;
-                    }
-                    // No gain: everything back as it was.
-                    self.ripup(ni);
-                    self.nets[ni].paths = mine.0;
-                    self.nets[ni].missing = mine.1;
-                    self.put_term_cells(ni, mine.2);
-                    self.stamp(ni);
-                    for (&nj, (paths, missing, cells)) in blockers.iter().zip(theirs) {
-                        self.ripup(nj);
-                        self.nets[nj].paths = paths;
-                        self.nets[nj].missing = missing;
-                        self.put_term_cells(nj, cells);
-                        self.stamp(nj);
-                    }
-                    if !through {
-                        break; // fixed copper: asking differently changes nothing
+                    tried += 1;
+                    if self.rescue_net(ni, &t0, budget).0 {
+                        won += 1;
+                        progress = true;
                     }
                 }
-                if gained {
-                    won += 1;
-                    progress = true;
-                }
+                i += batch.len();
             }
             if !progress {
                 break;
             }
+        }
+        if threads > 1 && tried > 0 {
+            self.rescue_side = (threads, side, tried);
         }
         self.pres = pres;
         self.hist_w = hist_w;
@@ -3138,15 +3244,15 @@ impl Router {
     /// Hear of every net as its copper changes: laid, laid anew or taken up (then with nothing).
     /// For showing the routing as it happens, track by track.
     pub fn set_tap(&mut self, tap: Option<Tap>) {
-        self.tap = tap;
+        self.tap = TapSlot(tap);
     }
 
     fn tell(&mut self, ni: usize) {
-        let Some(mut tap) = self.tap.take() else { return };
+        let Some(mut tap) = self.tap.0.take() else { return };
         let (mut tracks, mut vias) = (Vec::new(), Vec::new());
         self.emit_net(&self.nets[ni], &mut tracks, &mut vias);
         tap(self.nets[ni].net, tracks, vias);
-        self.tap = Some(tap);
+        self.tap.0 = Some(tap);
     }
 
     /// Cells where two nets currently overlap, as board positions with their layer.

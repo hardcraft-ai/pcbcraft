@@ -190,13 +190,6 @@ fn a_ball_named_gets_its_via_in_the_pad() {
 /// `route --learn` does round by round (GitHub #13).
 #[test]
 fn walled_balls_named_are_reached_through_their_pads() {
-    let wall = |b: &mut pcbcraft::board::Board| {
-        let gnd = b.net_id("GND").unwrap();
-        let seg = |a: (f64, f64), c: (f64, f64)| pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(a.0, a.1), b: pcbcraft::geom::Pt::new(c.0, c.1), width: 0.1, layer: 0, net: gnd, locked: true };
-        b.tracks.push(seg((9.75, 13.75), (12.65, 13.75)));
-        b.tracks.push(seg((9.75, 13.75), (9.75, 14.2)));
-        b.tracks.push(seg((12.65, 13.75), (12.65, 14.6)));
-    };
     let p = RouteParams::default();
     let mut b = board();
     wall(&mut b);
@@ -253,4 +246,30 @@ fn the_rescue_keeps_to_its_budget_and_says_what_it_left() {
     let r = route::route(&mut b, &p, &mut |_, _| true);
     assert!(drc::check(&b).missing_links() > 0);
     assert!(r.warnings.iter().any(|w| w.starts_with("rescue stopped after") && w.contains("not tried again")), "{:?}", r.warnings);
+}
+
+/// The rescue on many cores ends where it ends on one: the nets of a batch are tried side by
+/// side on copies of the router as the batch found it, and only those that gained there are
+/// tried again for good, so the result does not hang on the number of cores.
+#[test]
+fn the_rescue_side_by_side_ends_as_on_one_core() {
+    let run = |jobs: usize| {
+        let mut b = board();
+        wall(&mut b);
+        let r = route::route(&mut b, &RouteParams { rescue_jobs: jobs, ..RouteParams::default() }, &mut |_, _| true);
+        let chk = drc::check(&b);
+        (chk.airwires.len(), b.tracks.len(), b.vias.len(), r.rescue_side)
+    };
+    let (two, four) = (run(2), run(4));
+    assert_eq!((two.0, two.1, two.2), (four.0, four.1, four.2), "the same board on 2 and on 4 cores");
+    assert!(four.3 .2 == 0 || four.3 .0 == 4, "{:?}", four.3);
+}
+
+/// A locked GND track round three balls of the BGA: they are walled in.
+fn wall(b: &mut pcbcraft::board::Board) {
+    let gnd = b.net_id("GND").unwrap();
+    let seg = |a: (f64, f64), c: (f64, f64)| pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(a.0, a.1), b: pcbcraft::geom::Pt::new(c.0, c.1), width: 0.1, layer: 0, net: gnd, locked: true };
+    b.tracks.push(seg((9.75, 13.75), (12.65, 13.75)));
+    b.tracks.push(seg((9.75, 13.75), (9.75, 14.2)));
+    b.tracks.push(seg((12.65, 13.75), (12.65, 14.6)));
 }
