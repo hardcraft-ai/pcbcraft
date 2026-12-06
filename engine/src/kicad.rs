@@ -770,6 +770,17 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             None => {}
         }
     }
+    // The classes KiCad wrote for the footprint, and those its "Component Class" field names (one
+    // or several, with commas): KiCad writes the first from the second when it updates a board from
+    // its schematic, and a board updated by other means has the field alone.
+    let mut classes: Vec<String> = fp.children("component_classes").flat_map(|c| c.children("class")).filter_map(|c| c.text(1)).map(String::from).collect();
+    for (_, v) in fields.iter().filter(|f: &&(String, String)| f.0 == "Component Class") {
+        for c in v.split(',').map(|c| c.trim()).filter(|c| !c.is_empty()) {
+            if !classes.iter().any(|x| x == c) {
+                classes.push(c.to_string());
+            }
+        }
+    }
     let attrs: Vec<String> = fp.child("attr").map(|a| (1..a.items().len()).filter_map(|i| a.text(i)).map(String::from).collect()).unwrap_or_default();
     // Silkscreen: the footprint's drawing, its reference and any other text printed there.
     let mut silk: Vec<SilkLine> = Vec::new();
@@ -954,7 +965,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         fields,
         attrs,
-        classes: fp.children("component_classes").flat_map(|c| c.children("class")).filter_map(|c| c.text(1)).map(String::from).collect(),
+        classes,
         keepouts,
         zone_polys: zone_outlines,
         model: fp.children("model").find(|m| !m.flag("hide")).and_then(|m| {

@@ -5952,6 +5952,10 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
                 println!("  {:<10} DIP switch of {} for {}: {}{grounds}", br.refdes, br.pairs.len(), br.spec, pairs.join(", "));
             }
         }
+        for sh in &plan.shunts {
+            let ends: Vec<String> = sh.ends.iter().map(|(n, t)| format!("{} at {}", b.nets[*n], t.as_deref().unwrap_or("no point"))).collect();
+            println!("  {:<10} {} {}: {}", "shunt", sh.refdes, sh.value, ends.join(", "));
+        }
         for n in &plan.notes {
             println!("  note       {n}");
         }

@@ -267,3 +267,33 @@ fn a_panel_gets_sections_rail_pins_and_bridges() {
     let p2 = JigParams { pin: 2.9, bridges: vec!["A-V_CAN_5V=B-NOPE".into()], ..JigParams::default() };
     assert!(jig::plan(&b, &p2).is_err());
 }
+
+/// A part is of a component class by the block KiCad writes for it, and by its "Component Class"
+/// field alike: a board brought up to its schematic by other means than KiCad has the field alone,
+/// and its shunts are shunts all the same.
+#[test]
+fn a_part_is_of_the_class_its_field_names() {
+    use pcbcraft::testpoints::is_shunt;
+    let fp = |r: &str, extra: &str| {
+        format!(
+            r#"  (footprint "Resistor_SMD:R_0603_1608Metric" (layer "F.Cu") (at 10 10) (property "Reference" "{r}") (property "Value" "1R")
+    {extra}
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.95) (layers "F.Cu") (net 1 "A"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.95) (layers "F.Cu") (net 2 "B")))
+"#
+        )
+    };
+    let src = format!(
+        "(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"A\") (net 2 \"B\")\n{}{}{}{})",
+        fp("RS1", r#"(property "Component Class" "Shunt")"#),
+        fp("RS2", r#"(component_classes (class "Shunt"))"#),
+        fp("RS3", r#"(property "Component Class" "Analog, Shunt") (component_classes (class "Shunt"))"#),
+        fp("R4", ""),
+    );
+    let (b, _) = kicad::parse(&src).unwrap();
+    let part = |r: &str| b.parts.iter().find(|q| q.refdes == r).unwrap();
+    assert!(is_shunt(part("RS1")) && is_shunt(part("RS2")) && is_shunt(part("RS3")) && !is_shunt(part("R4")));
+    assert_eq!(part("RS1").classes, vec!["Shunt"]);
+    assert_eq!(part("RS3").classes, vec!["Shunt", "Analog"]);
+    assert!(part("R4").classes.is_empty());
+}
