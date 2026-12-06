@@ -125,7 +125,7 @@ pub(crate) fn at3(s: &Sx) -> (f64, f64, f64) {
 }
 
 pub(crate) fn prop<'a>(s: &'a Sx, name: &str) -> Option<&'a str> {
-    s.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2))
+    s.children("property").find(|p| p.prop_name() == Some(name)).and_then(|p| p.prop_value())
 }
 
 pub(crate) fn hidden(s: &Sx) -> bool {
@@ -405,7 +405,8 @@ pub fn load_over(file: &Path, kicad: bool, over: Option<(&Path, &str)>) -> Resul
             }
             let fields: Vec<(String, String)> = s
                 .children("property")
-                .filter_map(|p| Some((p.text(1)?.to_string(), p.text(2)?.to_string())))
+                .filter(|p| !p.is_private())
+                .filter_map(|p| Some((p.prop_name()?.to_string(), p.prop_value()?.to_string())))
                 .filter(|(k, v)| !v.is_empty() && !matches!(k.as_str(), "Reference" | "Value" | "Footprint" | "Description"))
                 .collect();
             sheet.symbols.push(Symbol {

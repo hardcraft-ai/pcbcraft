@@ -361,8 +361,8 @@ fn merge(base: &Sx, derived: &Sx, base_name: &str, name: &str) -> Sx {
     for it in base.items().iter().skip(2) {
         match it.head() {
             "property" => {
-                let k = it.text(1).unwrap_or("");
-                match own.iter().find(|p| p.text(1) == Some(k)) {
+                let k = it.prop_name().unwrap_or("");
+                match own.iter().find(|p| p.prop_name() == Some(k)) {
                     Some(p) => out.push((*p).clone()),
                     None => out.push(it.clone()),
                 }
@@ -379,8 +379,8 @@ fn merge(base: &Sx, derived: &Sx, base_name: &str, name: &str) -> Sx {
         }
     }
     for p in own {
-        let k = p.text(1).unwrap_or("");
-        if !base.children("property").any(|q| q.text(1) == Some(k)) {
+        let k = p.prop_name().unwrap_or("");
+        if !base.children("property").any(|q| q.prop_name() == Some(k)) {
             out.push(p.clone());
         }
     }
@@ -1003,12 +1003,13 @@ impl Doc {
         v.push(Sx::list("dnp", vec![yes_no(o.dnp)]));
         v.push(self.uuid());
         let mut props: Vec<(String, String, (f64, f64), bool)> = Vec::new();
-        for p in lib.children("property") {
-            let name = p.text(1).unwrap_or("").to_string();
+        // A private property is the library's own note: it stays there.
+        for p in lib.children("property").filter(|p| !p.is_private()) {
+            let name = p.prop_name().unwrap_or("").to_string();
             if name.starts_with("ki_") {
                 continue;
             }
-            let mut val = p.text(2).unwrap_or("").to_string();
+            let mut val = p.prop_value().unwrap_or("").to_string();
             match name.as_str() {
                 "Reference" => val = reference.to_string(),
                 "Value" => {

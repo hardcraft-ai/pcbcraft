@@ -762,11 +762,11 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     let mut refdes = String::new();
     let mut value = String::new();
     let mut fields = Vec::new();
-    for p in fp.children("property") {
-        match p.text(1) {
-            Some("Reference") => refdes = p.text(2).unwrap_or("").to_string(),
-            Some("Value") => value = p.text(2).unwrap_or("").to_string(),
-            Some(name) => fields.push((name.to_string(), p.text(2).unwrap_or("").to_string())),
+    for p in fp.children("property").filter(|p| !p.is_private()) {
+        match p.prop_name() {
+            Some("Reference") => refdes = p.prop_value().unwrap_or("").to_string(),
+            Some("Value") => value = p.prop_value().unwrap_or("").to_string(),
+            Some(name) => fields.push((name.to_string(), p.prop_value().unwrap_or("").to_string())),
             None => {}
         }
     }

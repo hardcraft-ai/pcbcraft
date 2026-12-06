@@ -292,3 +292,26 @@ fn changes_are_made_in_memory_and_written_once() {
     assert!(e.contains("nothing was written") && e.contains("SIG_A") && e.contains("SIG_B"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
 }
+
+/// KiCad 10 marks a library's own notes `(property private "NAME" "VALUE")`. Such a symbol goes on
+/// the sheet without them, and every field it has is written with its name, not the word private:
+/// KiCad does not open a sheet that has `(property "private" …)`.
+#[test]
+fn a_private_property_of_the_library_stays_there() {
+    if schedit::search(Path::new("."), &["Amplifier_Operational".into(), "ADL5303ACP".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-private-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    edit(&file, |d| d.add("Amplifier_Operational:ADL5303ACP", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() }).map(|_| ())).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    // The library copy in the sheet keeps the note as KiCad wrote it; the placed part has none.
+    assert!(!text.contains("(property \"private\""), "a field named private");
+    let s = schematic::load(&file, false).unwrap();
+    let y = s.sheets.iter().flat_map(|sh| &sh.symbols).find(|y| y.reference.starts_with('U')).unwrap();
+    assert!(!y.fields.iter().any(|f| f.0 == "private" || f.0.starts_with("KLC_")), "{:?}", y.fields);
+}

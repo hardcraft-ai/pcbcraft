@@ -69,6 +69,18 @@ impl Sx {
         self.items().iter().filter(move |x| x.head() == name)
     }
 
+    /// Of a `(property …)`: whether KiCad marks it `private` (a note of the library, KiCad 10:
+    /// `(property private "NAME" "VALUE" …)`), its name and its value, past that word.
+    pub fn is_private(&self) -> bool {
+        matches!(self.items().get(1), Some(Sx::Atom(a)) if a == "private")
+    }
+    pub fn prop_name(&self) -> Option<&str> {
+        self.text(if self.is_private() { 2 } else { 1 })
+    }
+    pub fn prop_value(&self) -> Option<&str> {
+        self.text(if self.is_private() { 3 } else { 2 })
+    }
+
     /// Item `i` (0 is the head) as text, for atoms and strings.
     pub fn text(&self, i: usize) -> Option<&str> {
         match self.items().get(i) {
