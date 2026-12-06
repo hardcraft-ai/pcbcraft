@@ -107,6 +107,12 @@ will be kept before the first one is ordered, since the step is chosen once. Tak
 one: a size larger costs little, and room that is missing costs a new fixture. `--room` is for what the fixture
 carries besides probes, such as a tester's parts, a display or connectors.
 
+`auto` takes only the standard sizes, which share frames and shelves, so the room left can be far more than
+`--room` asked: it is a least, not a target. When a size between them would hold the board, the output names it
+(`smaller 6 x 7 steps ...`); take it with `--module 6x7` if a frame of its own is fine. A size is written wide by
+deep and turned only when the board does not go in that way. With `--tester` the strip is 60 mm unless `--room`
+says otherwise, also with a named module.
+
 - Points nearer than the probes can stand stop it, with the pairs named and the probe size that would reach them.
   Finer probes are frailer: moving two pads apart is the better cure when there is room.
 - No guide holes: nothing holds the board over the probes. Go back to step 2.
