@@ -195,6 +195,16 @@
           "default": "",
           "description": "The pcbcraft program. Empty: looked for on the PATH, in ~/.local/bin and in ~/.cargo/bin."
         },
+        "pcbcraft.printerHost": {
+          "type": "string",
+          "default": "",
+          "description": "The own 3D printer on the network (its name or IP; PrusaLink). Empty: the box tab slices but does not send. Its API key goes in PRUSALINK_KEY or the keychain as prusalink-HOST."
+        },
+        "pcbcraft.printerProfile": {
+          "type": "string",
+          "default": "",
+          "description": "The printer's PrusaSlicer profile by name. Empty: Prusa CORE One HF0.4 nozzle."
+        },
         "pcbcraft.paper": {
           "type": "string",
           "enum": [

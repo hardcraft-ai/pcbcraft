@@ -17,6 +17,7 @@ const f2 = (v) => (v == null ? '' : String(Math.round(Number(v) * 100) / 100));
 const kept = host.getState() || {};
 let model = null;
 let check = null;
+let sliced = null; // the slicer's answer for the tray and the lid
 let picked = null; // a part's reference
 let view = kept.view || 'open';
 let editing = null;
@@ -237,6 +238,7 @@ const NUMBERS = [
 ];
 const refsOf = (o) => o.parts || (o.part ? [o.part] : []);
 const THROUGH = ['left', 'right', 'front', 'back', 'top', 'bottom'];
+const MATERIALS = ['PETG', 'ASA', 'PLA', 'PC'];
 
 function side() {
   if (!model) return;
@@ -252,12 +254,14 @@ function side() {
 
   lines.push('<h2>Print</h2><div class="grid">');
   lines.push(`<label>Process</label><select data-key="process">${model.processes.map((p) => `<option ${p === m.process ? 'selected' : ''}>${p}</option>`).join('')}</select>`);
+  if (m.process === 'fdm') lines.push(`<label title="What the own printer prints it of (skill print)">Material</label><select data-key="material">${MATERIALS.map((x) => `<option ${x === (box.material || 'PETG') ? 'selected' : ''}>${x}</option>`).join('')}</select>`);
   lines.push(`<label>Screws</label><select data-key="screw">${['M2', 'M2.5', 'M3', 'none'].map((s) => `<option ${s === m.screw ? 'selected' : ''}>${s}</option>`).join('')}</select>`);
   for (const [k, label, title] of NUMBERS) {
     const set = box[k] != null;
     lines.push(`<label title="${esc(title)}">${label}</label><input type="number" step="0.1" min="0" data-key="${k}" value="${set ? box[k] : ''}" placeholder="${f2(m[k])}" title="${esc(title)}${set ? '' : ' (the default; type to set)'}">`);
   }
   lines.push('</div>');
+  if (m.process === 'fdm') lines.push(`<div class="row"><button id="slice" class="quiet" title="The tray and the lid sliced with the printer maker's profiles: time, grams, how each lies, what prints in the air">Slice</button></div><div id="sliced"></div>`);
 
   lines.push(`<h2>Openings (${ops.length})</h2>`);
   ops.forEach((o, i) => {
@@ -285,6 +289,23 @@ function side() {
   lines.push('<h2>Check</h2><div id="check"></div>');
   $('#side').innerHTML = lines.join('');
   showCheck();
+  showSliced();
+}
+
+function showSliced() {
+  const el = $('#sliced');
+  if (!el || !sliced) return;
+  if (sliced.busy) return (el.innerHTML = `<div class="muted small">${esc(sliced.busy)}</div>`);
+  if (sliced.error) return (el.innerHTML = `<div class="bad small">${esc(sliced.error)}</div>`);
+  const out = [];
+  for (const c of sliced.parts) {
+    const part = c.part.includes('-lid') ? 'lid' : 'tray';
+    out.push(`<div class="line small"><b>${part}</b> ${esc(c.time)}, ${f1(c.grams)} g, laid ${esc(c.laid)}</div>`);
+    for (const a of c.air) out.push(`<div class="line small muted">in the air: ${esc(a.kind.toLowerCase())} ${f1(a.mm)} mm at z ${a.z}</div>`);
+    out.push(c.verdict.length ? `<div class="line small warn">${esc(c.verdict.join('; '))}</div>` : `<div class="line small ok">ready to print${sliced.host ? ` <button class="quiet" data-send="${esc(c.file)}" title="To the printer ${esc(sliced.host)}: asked first">Send</button>` : ''}</div>`);
+  }
+  out.push(`<div class="muted small">${esc(sliced.parts[0]?.material || '')} · ${esc(sliced.parts[0]?.print || '')}</div>`);
+  el.innerHTML = out.join('');
 }
 
 function showCheck() {
@@ -345,6 +366,8 @@ $('#side').addEventListener('change', (e) => {
 $('#side').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (b?.id === 'export') return host.postMessage({ type: 'export' });
+  if (b?.id === 'slice') return host.postMessage({ type: 'slice' });
+  if (b?.dataset.send) return host.postMessage({ type: 'send', file: b.dataset.send });
   if (b?.id === 'board') return host.postMessage({ type: 'board' });
   if (b?.id === 'source') return host.postMessage({ type: 'source' });
   if (b?.id === 'claude') return host.postMessage({ type: 'show', png: canvas.toDataURL('image/png'), view: `${view} view`, part: picked, at: point?.at, on: point?.on });
@@ -371,8 +394,12 @@ window.addEventListener('message', (e) => {
   if (m.type === 'model') {
     model = m;
     check = null;
+    sliced = null;
     build();
     side();
+  } else if (m.type === 'sliced') {
+    sliced = m;
+    showSliced();
   } else if (m.type === 'check') {
     check = m.check;
     showCheck();

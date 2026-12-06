@@ -237,6 +237,9 @@ the check's output, and the list of what was decided.
 - Write `enclosure/README.md`: what was decided and why, the parts and their volume, the screws or inserts to
   buy with their lengths, and either how to print (which face on the bed, material, no supports or where) or
   what to choose at the service.
+- On the user's own printer: skill print slices the two parts with the printer maker's profiles, says how long,
+  how many grams and what prints in the air, and sends them over PrusaLink when the user says so. In the box tab
+  the same is the **Slice** button, with the material in the file (`"material": "PETG"`).
 - The first print is a fit test. Say so, and say what to try: the board in the tray, every plug in its opening,
   the lid on, the screws in. What comes back (a tight joint, a hole too small) goes into the block of decisions
   at the top of the script as a corrected figure with its reason, not into the drawing as a patch.

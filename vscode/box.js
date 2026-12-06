@@ -137,6 +137,8 @@ class BoxPanel {
     if (m.type === 'ready') return this.make();
     if (m.type === 'edit') return this.edit(m.box);
     if (m.type === 'export') return this.export();
+    if (m.type === 'slice') return this.slice();
+    if (m.type === 'send') return this.send(m.file);
     if (m.type === 'show') return this.showClaude(m);
     if (m.type === 'board') return vscode.commands.executeCommand('pcbcraft.open', vscode.Uri.file(this.board()));
     if (m.type === 'source') return vscode.window.showTextDocument(this.doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
@@ -219,6 +221,42 @@ class BoxPanel {
     vscode.window.showInformationMessage(`PCBCraft: written ${out.map((f) => vscode.workspace.asRelativePath(f)).join(' and ')} (as they sit when the box is closed: turn the lid over to print it)`);
   }
 
+  /// The tray and the lid sliced for the own printer with the printer maker's profiles (skill print,
+  /// printjob.py): time, grams, which way each lies and what prints in the air. In the tab's own
+  /// folder; nothing beside the person's file until it is sent.
+  async slice() {
+    if (!this.made) return;
+    const stem = path.basename(this.file, '.pc_box');
+    const parts = ['base', 'lid'].map((k) => path.join(this.work, `${stem}-${k}.stl`));
+    const material = this.box.material || 'PETG';
+    this.post({ type: 'sliced', busy: `slicing the tray and the lid in ${material}…` });
+    const args = ['--log', this.work, 'slice', ...parts, '--material', material, '--out', this.work, '--json'];
+    const printer = vscode.workspace.getConfiguration('pcbcraft').get('printerProfile');
+    if (printer) args.push('--printer', printer);
+    try {
+      const out = await printjob(this.context, args);
+      this.post({ type: 'sliced', parts: JSON.parse(out), host: printerHost() });
+    } catch (e) {
+      this.post({ type: 'sliced', error: String(e.message || e) });
+    }
+  }
+
+  /// One sliced part to the printer, after the person has said so; started only if they say that too.
+  async send(file) {
+    const host = printerHost();
+    if (!host || !file?.startsWith(this.work)) return;
+    const name = path.basename(file);
+    const go = await vscode.window.showWarningMessage(`Send ${name} to the printer ${host}?`, { modal: true, detail: 'Upload only: it waits on the printer to be started there. Upload and print: it starts at once; watch the first layer.' }, 'Upload only', 'Upload and print');
+    if (!go) return;
+    const log = path.dirname(this.file);
+    try {
+      const out = await printjob(this.context, ['--log', log, 'send', file, '--host', host, ...(go === 'Upload and print' ? ['--start'] : [])]);
+      vscode.window.showInformationMessage(`PCBCraft: ${out.trim()}`);
+    } catch (e) {
+      vscode.window.showErrorMessage(`PCBCraft: ${e.message || e}`);
+    }
+  }
+
   /// What the person sees and points at, into the chat with Claude: a note and a picture in the
   /// board's git folder (or the system's temporary folder), nothing left in their work.
   async showClaude(m) {
@@ -265,6 +303,23 @@ class BoxPanel {
 /// repository is beside, else the ones every pcbcraft has.
 function processes() {
   return ['fdm', 'jlc3dp-sla', 'jlc3dp-mjf', 'jlc3dp-sls', 'jlc3dp-fdm'];
+}
+
+function printerHost() {
+  return vscode.workspace.getConfiguration('pcbcraft').get('printerHost') || '';
+}
+
+/// The print skill's script, packed with the extension (or beside it in the repository). Its answer
+/// is on stdout even when it says the part is not ready (exit 1); only no answer is a failure.
+function printjob(context, args) {
+  const script = [path.join(context.extensionPath, 'media', 'skills', 'print', 'printjob.py'), path.join(context.extensionPath, '..', 'skill', 'print', 'printjob.py')].find((f) => fs.existsSync(f));
+  if (!script) return Promise.reject(new Error('the print skill is not packed with the extension'));
+  return new Promise((resolve, reject) =>
+    cp.execFile(process.platform === 'win32' ? 'python' : 'python3', [script, ...args], { maxBuffer: 1 << 24, timeout: 600000 }, (e, out, err) => {
+      if (out && out.trim()) return resolve(out);
+      reject(new Error((err || '').trim().split('\n').pop() || e?.message || 'no answer'));
+    }),
+  );
 }
 
 /// The check and the making as problems of the file, each on the line it is about.

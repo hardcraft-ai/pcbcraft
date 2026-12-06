@@ -25,7 +25,10 @@ needed to start.
    program: you draw it in a solid modeller, the program tells you what the board asks and checks what you drew.
 6. [skill/jig/SKILL.md](skill/jig/SKILL.md): a test fixture for a board. The tool lays out the probes and writes
    the pin map; what is tested, the height the board rests at and the frame are worked out with the person.
-7. `pcbcraft help`: every command and option, always up to date with the code.
+7. [skill/print/SKILL.md](skill/print/SKILL.md): printing a part on the person's own Prusa printer: material from
+   what the part is for, laid on its face, sliced with the maker's profiles by name, checked for what prints in
+   the air, sent over PrusaLink, logged. `skill/print/printjob.py` does it, with Python and PrusaSlicer only.
+8. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 

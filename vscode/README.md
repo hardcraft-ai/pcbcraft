@@ -25,7 +25,9 @@ by hand. You watch the board come along as the work goes on, and can point at wh
   writes into the file is drawn at once: ask it in the chat ("make the USB opening 2 mm wider for the plug"). The
   check (`pcbcraft enclosure`: the board goes in, every part that has to be reached is, the walls are what the
   printer makes) is in the tab and in the **Problems** panel. **Export STL** writes the tray and the lid beside the
-  file. The solids are made by [Manifold](https://github.com/elalish/manifold), packed with the extension.
+  file. **Slice** (process `fdm`) slices them for your own printer with PrusaSlicer and the printer maker's
+  profiles, in the material the file says: time, grams, which way each lies, what prints in the air. With
+  `pcbcraft.printerHost` set, a part ready to print goes to the printer over PrusaLink, asked first. The solids are made by [Manifold](https://github.com/elalish/manifold), packed with the extension.
 - The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
   commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
 

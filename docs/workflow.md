@@ -470,7 +470,11 @@ a printer of your own, and JLC3DP's resin, nylon and FDM as their design guideli
 In VS Code the common box needs no modeller: **PCBCraft: Make a box for the board** writes `NAME.pc_box` beside the
 board (what was decided: walls, room, screws, openings by the parts they are for) and opens it in a tab that makes
 the tray and the lid, shows them round the board and checks them as above, into the Problems panel. The file is
-the box: you change it in the tab, your AI in the chat, and **Export STL** writes the two parts.
+the box: you change it in the tab, your AI in the chat, and **Export STL** writes the two parts. For a printer of
+your own, **Slice** slices them with PrusaSlicer and the printer maker's profiles in the material the file says
+(`material`: PETG, ASA, PLA or PC) and shows the time, the grams, which way each lies and what prints in the air;
+with the setting `pcbcraft.printerHost` each part ready to print can be sent to the printer over PrusaLink. The
+same from the command line, for any STL: the skill [skill/print](../skill/print/SKILL.md) and its `printjob.py`.
 
 What stands between the two is the skill [skill/enclosure](../skill/enclosure/SKILL.md): what to ask, what each way
 of printing wants of a design, rules for joints, screws and openings, and an example script for build123d that draws

@@ -6,6 +6,7 @@
   "required": ["board"],
   "properties": {
     "board": { "type": "string", "description": "The board, relative to this file: NAME.kicad_pcb." },
+    "material": { "enum": ["PETG", "ASA", "PLA", "PC"], "default": "PETG", "description": "What it is printed of on the own printer (process fdm): PETG indoors, ASA outdoors or warm, PLA only to look at, PC near heat. Used by Slice; skill print." },
     "process": { "enum": ["fdm", "jlc3dp-sla", "jlc3dp-mjf", "jlc3dp-sls", "jlc3dp-fdm"], "default": "fdm", "description": "How it is printed: the check holds the box to its limits (walls, holes, fit)." },
     "gap": { "type": "number", "default": 0.5, "description": "Between the board's edge and the wall." },
     "wall": { "type": "number", "default": 2.8, "description": "The wall. The lap joint halves it: each half must be a wall the process makes." },

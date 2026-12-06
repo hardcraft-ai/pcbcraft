@@ -36,7 +36,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 11. Fiducials | `pcbcraft fiducial` | Three marks a side for the assembly machine's camera, in three corners of four, kept bare; on a panel on its rails. |
 | 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. |
 | 11. Proof | `pcbcraft proof` | The board on A4 or A3 at its true size, as a PDF: parts, print and every copper layer side by side, to lay real parts on. |
-| 12. A box | the VS Code tab (`.pc_box`) or your AI, `pcbcraft enclosure` | A printed box around the board: a tray and a lid in VS Code from a `.pc_box` file you and your AI edit, or drawn in a solid modeller from what the board asks of it; checked against the board either way. |
+| 12. A box | the VS Code tab (`.pc_box`) or your AI, `pcbcraft enclosure` | A printed box around the board: a tray and a lid in VS Code from a `.pc_box` file you and your AI edit, or drawn in a solid modeller from what the board asks of it; checked against the board either way, sliced and sent to your own printer by the print skill. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
 else is taken in first (`pcbcraft adopt`): a copy, sorted and committed with a record of where every file came from,
@@ -100,7 +100,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft board-setup netclasses part-models enclosure jig bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft board-setup netclasses part-models enclosure print jig bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
