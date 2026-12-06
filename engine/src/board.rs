@@ -320,6 +320,10 @@ pub struct Mark {
 
 #[derive(Clone, Debug, Default)]
 pub struct Board {
+    /// Which chip a capacitor serves, as its schematic says: its reference, the chip's, a pin of
+    /// it when one is named, and how it was told ("field" for a Serves field, "schematic" for the
+    /// chip drawn nearest it). Read with the schematic, not written to the board.
+    pub owners: std::collections::HashMap<String, (String, Option<String>, &'static str)>,
     /// Copper layers from front to back.
     pub layers: Vec<String>,
     /// Net names, index is the net number, 0 is "no net".

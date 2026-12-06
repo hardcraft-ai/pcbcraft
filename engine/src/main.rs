@@ -1192,6 +1192,7 @@ fn learn_from_schematic(b: &mut Board, board: &Path) {
     if sch.exists() {
         if let Ok(s) = pcbcraft::schematic::load(&sch, false) {
             pcbcraft::support::learn_pins(b, &s);
+            pcbcraft::support::learn_owners(b, &s);
         }
     }
 }
@@ -3091,7 +3092,8 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     }
     let word = if lock { "locked" } else { "unlocked" };
     if changed.is_empty() {
-        println!("{word}     nothing: no part named so stands otherwise");
+        let state = if lock { "locked already" } else { "not locked: free for place to move" };
+        println!("{word}     nothing to change: the parts named are {state}");
         return Ok(true);
     }
     pcbcraft::changes::not_open(&out)?;

@@ -123,6 +123,8 @@ struct Look<'a> {
 
 /// A capacitor and the pins it may serve, nearest wins; how near it wants to be.
 struct Serves {
+    /// Where the pins came from: "field", "schematic" or "sheet" (every chip of the sheet).
+    by: &'static str,
     pad: usize,
     net: usize,
     pins: Vec<(usize, usize)>,
@@ -215,7 +217,7 @@ impl<'a> Look<'a> {
         let small = matches!(crate::parts::chip_size(&p.footprint).as_deref(), Some("0201" | "0402" | "0603"));
         let crystal: Vec<(usize, usize)> = self.crystal_pads.iter().filter(|c| c.0 == net).map(|c| (c.1, c.2)).collect();
         if !crystal.is_empty() {
-            return Some(Serves { pad, net, pins: crystal, limit: LOAD, what: "load" });
+            return Some(Serves { by: "sheet", pad, net, pins: crystal, limit: LOAD, what: "load" });
         }
         // A regulator's output on its sheet and the supply inputs of the chips of its sheet: any
         // of them is a place for it, the output first.
@@ -226,6 +228,21 @@ impl<'a> Look<'a> {
             .iter()
             .filter(|&&c| parts[c].sheet == p.sheet)
             .flat_map(|&c| parts[c].pads.iter().enumerate().filter(|(_, q)| q.net == net && self.supply_in(q)).map(move |(k, _)| (c, k))));
+        // The chip it serves, when its field or the schematic says: that chip's pins only (the one
+        // named, else its supply inputs on the net, else any of its pins on the net).
+        let mut by = "sheet";
+        if let Some((chip, pin, how)) = self.board.owners.get(own_ref(&p.refdes)).or_else(|| self.board.owners.get(&p.refdes)).cloned().or_else(|| serves_field(p).map(|(c, q)| (c, q, "field"))) {
+            let on_chip = |c: usize| own_ref(&parts[c].refdes) == chip || parts[c].refdes == chip;
+            let mine: Vec<(usize, usize)> = match &pin {
+                Some(pn) => (0..parts.len()).filter(|&c| on_chip(c)).flat_map(|c| parts[c].pads.iter().enumerate().filter(|(_, q)| &q.name == pn).map(move |(k, _)| (c, k))).collect(),
+                None => pins.iter().copied().filter(|&(c, _)| on_chip(c)).collect(),
+            };
+            let mine = if mine.is_empty() { (0..parts.len()).filter(|&c| on_chip(c)).flat_map(|c| parts[c].pads.iter().enumerate().filter(|(_, q)| q.net == net).map(move |(k, _)| (c, k))).collect() } else { mine };
+            if !mine.is_empty() {
+                pins = mine;
+                by = how;
+            }
+        }
         if pins.is_empty() {
             return None;
         }
@@ -242,7 +259,59 @@ impl<'a> Look<'a> {
             BULK
         };
         let what = if limit == RADIO { "radio bypass" } else if outputs == pins.len() { "output" } else if small { "bypass" } else { "bulk" };
-        Some(Serves { pad, net, pins, limit, what })
+        Some(Serves { by, pad, net, pins, limit, what })
+    }
+}
+
+/// A part's own word on the chip it serves: a field Serves = "U38" or "U38.16".
+fn serves_field(p: &Part) -> Option<(String, Option<String>)> {
+    let v = p.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case("serves"))?.1.trim().to_string();
+    if v.is_empty() {
+        return None;
+    }
+    Some(match v.split_once('.') {
+        Some((c, q)) => (c.to_string(), Some(q.to_string())),
+        None => (v, None),
+    })
+}
+
+/// Which chip each capacitor serves by the schematic: its Serves field, else the chip on its sheet
+/// whose pin on the capacitor's net is drawn nearest it (a designer draws a chip's capacitors by
+/// it). Only where more than one chip on the sheet feeds from the net; a capacitor alone with its
+/// chip needs no telling.
+pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
+    for sh in &sch.sheets {
+        let ground = |n: usize| n == 0 || is_ground(&sch.nets[n]);
+        for y in sh.symbols.iter().filter(|y| y.reference.starts_with('C') && y.pins.len() == 2) {
+            if let Some((_, v)) = y.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case("serves")).filter(|(_, v)| !v.trim().is_empty()) {
+                let v = v.trim();
+                let (c, q) = match v.split_once('.') {
+                    Some((c, q)) => (c.to_string(), Some(q.to_string())),
+                    None => (v.to_string(), None),
+                };
+                board.owners.insert(y.reference.clone(), (c, q, "field"));
+                continue;
+            }
+            let Some(rail) = y.pins.iter().find(|q| !ground(q.net)) else { continue };
+            if !y.pins.iter().any(|q| q.net != rail.net && ground(q.net)) {
+                continue;
+            }
+            let mut near: Vec<(f64, String)> = Vec::new();
+            for c in sh.symbols.iter().filter(|c| !c.power && matches!(prefix(&c.reference).as_str(), "U" | "IC") && c.pins.len() >= 3) {
+                for q in c.pins.iter().filter(|q| q.net == rail.net) {
+                    let d = ((q.x - rail.x).powi(2) + (q.y - rail.y).powi(2)).sqrt();
+                    match near.iter_mut().find(|n| n.1 == c.reference) {
+                        Some(n) => n.0 = n.0.min(d),
+                        None => near.push((d, c.reference.clone())),
+                    }
+                }
+            }
+            if near.len() < 2 {
+                continue;
+            }
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            board.owners.insert(y.reference.clone(), (near[0].1.clone(), None, "schematic"));
+        }
     }
 }
 
@@ -307,13 +376,18 @@ pub fn review(board: &Board) -> Vec<String> {
             _ if look.outputs.iter().any(|o| o.1 == c && o.2 == ck) => format!("{} ({}, {}) is {:.1} mm from the output of {} (pin {}): an output capacitor wants to be within {} mm", p.refdes, p.value, short(&look.name(s.net)), d, to.refdes, q.name, s.limit),
             w => format!("{} ({}, {}) is {:.1} mm from {} pin {}: a {w} capacitor wants to be within {} mm", p.refdes, p.value, short(&look.name(s.net)), d, to.refdes, q.name, s.limit),
         };
+        let line = match s.by {
+            "field" => format!("{line} (its Serves field)"),
+            "schematic" => format!("{line} (its chip by the schematic, drawn nearest {}; a Serves field names another)", to.refdes),
+            _ => line,
+        };
         out.push((d / s.limit, line));
     }
 
     // Supply inputs with no capacitor near, one line per chip and net. Only where the board
     // says which pins are supply inputs: by names alone it would guess too much.
     if look.typed {
-        for &c in &look.chips {
+        for &c in look.chips.iter().filter(|&&c| !parts[c].has_attr("dnp")) {
             let mut alone: Vec<(usize, Vec<String>, f64, Option<usize>)> = Vec::new();
             for (k, q) in parts[c].pads.iter().enumerate() {
                 // A pin a capacitor's own line has named already is told.
@@ -459,5 +533,35 @@ mod tests {
         for want in [("C1", "U1"), ("C2", "U1"), ("Y1", "U1"), ("C4", "Y1")] {
             assert!(t.contains(&(want.0.into(), want.1.into())), "{t:?}");
         }
+    }
+
+    /// Two chips on one rail: C1 and C2 by their references would be shared out in turn; the
+    /// owners say C1 is U2's and C2 is U1's, and a Serves field on C3 names U2's pin 1.
+    #[test]
+    fn the_owner_decides_which_chip_a_capacitor_serves() {
+        let nets = ["+3V3", "GND"];
+        let mut src = String::from("(kicad_pcb (version 20240108) (generator test) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user)) (net 0 \"\")");
+        for (i, n) in nets.iter().enumerate() {
+            src += &format!(" (net {} \"{n}\")", i + 1);
+        }
+        let pad = |name: &str, x: f64, net: usize| format!("(pad \"{name}\" smd rect (at {x} 0) (size 0.5 0.5) (layers \"F.Cu\") (net {net} \"{}\"))", nets[net - 1]);
+        let part = |r: &str, fp: &str, x: f64, extra: &str, pads: String| format!(" (footprint \"{fp}\" (layer \"F.Cu\") (at {x} 10) (property \"Reference\" \"{r}\") (property \"Value\" \"x\") {extra} (sheetname \"/\") {pads})");
+        src += &part("U1", "Package_SO:SOIC-8", 10.0, "", format!("{}{}{}", pad("1", 0.0, 1), pad("2", 1.0, 2), pad("3", 2.0, 2)));
+        src += &part("U2", "Package_SO:SOIC-8", 40.0, "", format!("{}{}{}", pad("1", 0.0, 1), pad("2", 1.0, 2), pad("3", 2.0, 2)));
+        src += &part("C1", "Capacitor_SMD:C_0402_1005Metric", 12.0, "", format!("{}{}", pad("1", 0.0, 1), pad("2", 1.0, 2)));
+        src += &part("C2", "Capacitor_SMD:C_0402_1005Metric", 42.0, "", format!("{}{}", pad("1", 0.0, 1), pad("2", 1.0, 2)));
+        src += &part("C3", "Capacitor_SMD:C_0402_1005Metric", 25.0, "(property \"Serves\" \"U2.1\")", format!("{}{}", pad("1", 0.0, 1), pad("2", 1.0, 2)));
+        src += ")";
+        let (mut b, _) = crate::kicad::parse(&src).unwrap();
+        b.owners.insert("C1".into(), ("U2".into(), None, "schematic"));
+        b.owners.insert("C2".into(), ("U1".into(), None, "schematic"));
+        let refs = |i: usize| b.parts[i].refdes.clone();
+        let t: Vec<(String, String)> = ties(&b).iter().map(|t| (refs(t.part), refs(t.to))).collect();
+        for want in [("C1", "U2"), ("C2", "U1"), ("C3", "U2")] {
+            assert!(t.contains(&(want.0.into(), want.1.into())), "{t:?}");
+        }
+        let said = review(&b).join("\n");
+        assert!(said.contains("C1 (x, +3V3) is") && said.contains("from U2 pin 1") && said.contains("drawn nearest U2"), "{said}");
+        assert!(said.contains("C3 (x, +3V3) is") && said.contains("(its Serves field)"), "{said}");
     }
 }

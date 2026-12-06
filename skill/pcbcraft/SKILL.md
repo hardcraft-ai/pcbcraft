@@ -191,6 +191,12 @@ come from the board, else from the schematic beside it (`BOARD.kicad_sch`); with
   sheet (an output pin, or the far end of a switcher's inductor) or the supply inputs of the chips of its sheet on
   its net, whichever is nearest: 5 mm for 0201–0603, 10 mm bigger, 3 mm for 100 pF or less at a radio chip. A sense
   input (INA's Vin±) serves nothing.
+- Which chip, when several on the sheet feed from the rail: a `Serves` field on the capacitor (`U38` or `U38.16`)
+  says it; else the chip whose pin on the net is drawn nearest the capacitor in the schematic. The line says which
+  ("its Serves field", "its chip by the schematic"); `place` pulls it to that chip. When the schematic is drawn
+  otherwise, move the capacitor symbol by its chip (`pcbcraft schematic set FILE C158 --at X,Y`) or write the field
+  (`pcbcraft schematic set FILE C158 --field Serves=U38.16`, then `pcbcraft fields BOARD` brings it onto the board).
+  A chip not fitted (DNP) gets no "no bypass" line.
 - A crystal wants to be within 8 mm of the chip pin it drives.
 - "U6 pin 16 VDD33 (+3.3V) has no bypass capacitor within 5 mm": every supply input wants one of its own.
 Distances are pad centre to pad centre. Tens of mm is a part left where it was put; a few mm over can be the
