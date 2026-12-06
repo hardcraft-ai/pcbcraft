@@ -174,6 +174,12 @@ no library, a part on the back) is a `not done` line, the part and its copper st
 beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
 A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
+A "to free it" line after a failed `route` names the nets whose copper walls a pad in, to be laid again with
+`--anew`. A net with a zone (GND, a supply plane) is never among them and `--anew` leaves its copper alone: its vias
+to the plane would go with it. Move that one piece with `copper --drop` or `--move`. A net "taken back" (its new
+copper brought a fault) has the copper it came with again, or says that it is left without; its line gives the
+count as the board now is.
+
 ## Track ends that lead nowhere
 
 `check` counts "dangling": a track end that touches nothing of its net, no track, via, pad or zone (KiCad's
@@ -216,8 +222,9 @@ they stood. Every other part stays and so does its copper; `--clear-copper` take
 radius as well, so that the parts can come right up to the chips. Parts on nets of a class kept to its layers or
 without vias (RF lines and their matching) stay, with their copper, so that the line keeps its one way out;
 `--free-rf` frees them too. Locked parts never move; they are named when they stand in the area. `room` (and so
-`make-room`) keeps the lane in front of a chip's pad on such a net free of parts not on that net, as wide as the
-class's line with its clearance each side. `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
+`make-room` and what you `move` to its spots) keeps the way out of a chip's pads free of parts not on the pad's net:
+for a pad on such a net 1 mm of lane, and for every edge pad of a chip of fine pitch (0.65 mm or less) room for a
+via right outside the pad. A refused spot says "the way out of pad IC7.28". `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
 with the board before (`pcbcraft diff`): keep it or drop it.
 
 ## A small change to a routed board

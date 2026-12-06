@@ -1644,6 +1644,12 @@ fn walled_ends(b: &Board, net: usize) {
                     .collect();
                 walls.sort();
                 walls.dedup();
+                // A net with a zone is not laid anew for this: its vias to the plane would go with
+                // it, and filling does not bring them back. Its piece is moved by hand.
+                let (planes, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| b.zone_layers(n) != 0));
+                if !planes.is_empty() {
+                    println!("    a wall is of {}, a net with a zone: not to be laid anew (its vias to the plane would go). Move that piece: pcbcraft copper BOARD --at X,Y names it, --drop or --move takes it out of the way", planes.join(", "));
+                }
                 if !walls.is_empty() {
                     let links: Vec<String> = std::iter::once(b.net_name(net).to_string()).chain(walls).map(|n| format!("--link {n}")).collect();
                     println!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", links.join(" "));
@@ -1739,9 +1745,17 @@ fn route_link(a: &Args) -> Result<bool, String> {
             necks.push(t.clone());
         }
     }
+    // As the board came, before --anew takes the nets' copper up: a net taken back goes to this.
+    let came = b.clone();
     if a.has("anew") || pair.is_some() {
-        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
-        b.vias.retain(|v| v.locked || !nets.contains(&v.net));
+        // A net with a zone keeps its copper: its vias to the plane would go with it, and neither
+        // the router nor filling brings them all back.
+        let planes: Vec<usize> = if pair.is_some() { Vec::new() } else { nets.iter().copied().filter(|&n| b.zone_layers(n) != 0).collect() };
+        if !planes.is_empty() {
+            println!("  note       {} has a zone: --anew leaves its copper as it is (its vias to the plane would go); what is open of it is joined", planes.iter().map(|&n| b.net_name(n)).collect::<Vec<_>>().join(", "));
+        }
+        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || planes.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
+        b.vias.retain(|v| v.locked || !nets.contains(&v.net) || planes.contains(&v.net));
         if !necks.is_empty() {
             println!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len());
         }
@@ -1860,6 +1874,13 @@ fn route_link(a: &Args) -> Result<bool, String> {
     let mut start_ruled = start.clone();
     (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
     let old = faults(&start_ruled);
+    let faults_came = if a.has("anew") {
+        let mut c = came.clone();
+        (c.classes, c.net_class) = (b.classes.clone(), b.net_class.clone());
+        faults(&c)
+    } else {
+        Vec::new()
+    };
     let new: Vec<drc::Violation> = faults(&b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
     let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
     backed.dedup();
@@ -1869,10 +1890,33 @@ fn route_link(a: &Args) -> Result<bool, String> {
         b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
         b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
         let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
-        println!("  taken back {}: its new copper brought a fault, so it stays as it was: {}", b.net_name(n), why.join("; "));
+        // With --anew what it was is the copper it came with, taken up before the routing: back
+        // onto the board when it still fits beside what the other nets got; else the net is left
+        // with what was kept of it, and that is said.
+        let mut state = "so it stays as it was";
+        if a.has("anew") {
+            let mut with = b.clone();
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            with.vias.extend(came.vias.iter().filter(|v| v.net == n && !b.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned());
+            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05) && !faults_came.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05));
+            if clash {
+                state = "and the copper it came with no longer fits beside the new of the others: it is left without, open";
+            } else {
+                b = with;
+                state = "so it has the copper it came with again";
+            }
+        }
+        println!("  taken back {}: its new copper brought a fault, {state}: {}", b.net_name(n), why.join("; "));
     }
+    let open_now: std::collections::HashMap<usize, usize> = if backed.is_empty() { Default::default() } else { drc::check(&b).unconnected.iter().map(|u| (u.0, u.1)).collect() };
     println!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0);
     for &(n, before, after, kept, tracks, vias) in &rep.nets {
+        if backed.contains(&n) {
+            // Taken back: what the routing did to it is gone, the count is of the board as it is.
+            println!("  {:<10} {before} link(s) open → taken back, {} open now", b.net_name(n), open_now.get(&n).copied().unwrap_or(0));
+            continue;
+        }
         let state = match (before, after) {
             (0, _) => "whole already, left as it was".to_string(),
             (_, 0) => format!("{before} link(s) open → joined"),
@@ -3233,6 +3277,7 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
         return Ok(true);
     }
     pcbcraft::changes::not_open(&out)?;
+    carry_project(&path, &out);
     std::fs::write(&out, kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).map_err(|e| format!("{}: {e}", out.display()))?;
     let parts: Vec<&String> = changed.iter().filter(|c| !c.starts_with("copper ")).collect();
     if !parts.is_empty() {

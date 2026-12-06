@@ -85,9 +85,8 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     let vias: Vec<_> = board.vias.iter().filter(|v| near(&Aabb { lo: v.pos, hi: v.pos }.grow(v.dia))).collect();
     let keepouts: Vec<_> = board.abs_keepouts().into_iter().filter(|k| k.no_parts).collect();
     let all = board.all_layers();
-    // A chip's pad on a net whose class keeps it to its layers or without vias (a radio line) has
-    // one way out: the lane in front of it, as wide as the line and its clearance each side, is
-    // kept free of parts that are not on that net.
+    // The ways out of chips' pads (a radio line's one way out; every edge pad of a fine-pitch
+    // chip): the lane in front of each is kept free of parts that are not on that pad's net.
     let exits = rf_exits(board, skip, &area);
 
     // Every grid point within reach, nearest first.
@@ -357,31 +356,45 @@ pub fn exits_lines(board: &Board, ex: &[Exit]) -> Vec<String> {
     lines
 }
 
-/// The lanes out of the chips' pads on nets of a class kept to its layers or without vias: each
-/// pad's box, out from the chip's middle, 1 mm and the class's clearance long, as wide as the
-/// class's track and its clearance each side. With the net and the pad's name.
+/// The lanes out of chips' pads, to be kept free of parts not on the pad's net:
+/// - a pad on a net of a class kept to its layers or without vias (a radio line): 1 mm and the
+///   class's clearance long, for the line's one way out;
+/// - every netted pad round the edge of a chip of fine pitch (0.65 mm or less): room for a via of
+///   its class right outside the pad, since between such pads nothing else gets out.
+///
+/// Each as wide as the class's track and its clearance each side, with the net and the pad's name.
 fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize, String)> {
     let restricted = |n: usize| {
-        if n == NO_NET {
-            return false;
-        }
         let c = board.class_of(n).name;
         board.class_layers.iter().any(|x| x.0 == c) || board.class_no_vias.contains(&c)
     };
     let mut out = Vec::new();
     for (i, q) in board.parts.iter().enumerate() {
         let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-        if Some(i) == skip || !matches!(pre.as_str(), "U" | "IC") || q.pads.len() < 3 {
+        if Some(i) == skip || !matches!(pre.as_str(), "U" | "IC") || q.pads.len() < 3 || !area.grow(q.body.w().max(q.body.h())).contains(q.pos) {
             continue;
         }
+        let smd: Vec<&crate::board::Pad> = q.pads.iter().filter(|d| d.kind == PadKind::Smd).collect();
+        let pitch = smd.iter().enumerate().flat_map(|(a, x)| smd[a + 1..].iter().map(move |y| x.pos.dist(y.pos))).filter(|d| *d > 1e-6).fold(f64::INFINITY, f64::min);
+        let fine = pitch <= 0.65 + 1e-6;
         let mid = q.abs_body().center();
-        for d in q.pads.iter().filter(|d| restricted(d.net)) {
-            let c = board.class_of(d.net);
+        let (hw, hh) = (q.body.w() / 2.0, q.body.h() / 2.0);
+        for d in q.pads.iter().filter(|d| d.net != NO_NET && d.kind == PadKind::Smd) {
+            let rf = restricted(d.net);
             let at = q.to_abs(d.pos);
-            let shape = RBox { c: at, hx: d.hx, hy: d.hy, r: d.r, rot: q.rot + d.rot }.aabb();
             let (dx, dy) = (at.x - mid.x, at.y - mid.y);
-            let (len, half) = (1.0 + c.clearance, c.track_width / 2.0 + c.clearance);
-            let lane = if dx.abs() >= dy.abs() {
+            // Round the edge: not the pad under the chip's middle, nor a ball inside a grid.
+            let (bw, bh) = if (q.rot.rem_euclid(180.0) - 90.0).abs() < 1.0 { (hh, hw) } else { (hw, hh) };
+            let edge = dx.abs() > 0.6 * bw || dy.abs() > 0.6 * bh;
+            if !(rf || fine && edge) {
+                continue;
+            }
+            let c = board.class_of(d.net);
+            let shape = RBox { c: at, hx: d.hx, hy: d.hy, r: d.r, rot: q.rot + d.rot }.aabb();
+            let len = if rf { 1.0 + c.clearance } else { c.via_dia + c.clearance };
+            let half = c.track_width / 2.0 + c.clearance;
+            // Out of the chip: across the edge the pad is nearest to.
+            let lane = if bw - dx.abs() <= bh - dy.abs() {
                 let (x0, x1) = if dx >= 0.0 { (shape.hi.x, shape.hi.x + len) } else { (shape.lo.x - len, shape.lo.x) };
                 Aabb { lo: Pt::new(x0, at.y - half), hi: Pt::new(x1, at.y + half) }
             } else {
