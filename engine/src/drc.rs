@@ -803,10 +803,40 @@ pub fn take_up_at(board: &mut Board, parts: &[usize]) -> (usize, usize) {
     let (t0, v0) = (board.tracks.len(), board.vias.len());
     board.tracks.retain(|t| t.locked || !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && (ap.shape.sdf(t.a) <= t.width / 2.0 || ap.shape.sdf(t.b) <= t.width / 2.0)));
     board.vias.retain(|v| v.locked || !pads.iter().any(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0));
+    tidy(board, &nets, 1);
+    (t0 - board.tracks.len(), v0 - board.vias.len())
+}
+
+/// Take up what leads nowhere of these nets, and on until every end meets something: a track with
+/// a loose end (cut where another meets it part-way), a via that joins fewer than `least` things.
+/// Locked copper stays. Returns the tracks and the vias taken up or cut short.
+pub fn tidy(board: &mut Board, nets: &[usize], least: u32) -> (usize, usize) {
+    let (mut tracks, mut vias) = (0, 0);
     loop {
-        if drop_dangling(board, &nets) + drop_loose_vias(board, &nets, 1) == 0 {
-            break;
+        let (t, v) = (drop_dangling(board, nets), drop_loose_vias(board, nets, least));
+        (tracks, vias) = (tracks + t, vias + v);
+        if t + v == 0 {
+            return (tracks, vias);
         }
     }
-    (t0 - board.tracks.len(), v0 - board.vias.len())
+}
+
+/// Take up the copper of other nets that comes nearer the pads of these parts than its clearance
+/// allows, and a via of a pad's own net that stands beside the pad where its paste would run in
+/// (as the check counts "via by pad"): parts newly put on a routed board, as test points are.
+/// Locked copper stays. Returns the tracks and vias taken up, and their nets.
+pub fn take_up_near(board: &mut Board, parts: &[usize]) -> (usize, usize, Vec<usize>) {
+    let new_pads: Vec<crate::board::AbsPad> = board.abs_pads().into_iter().filter(|ap| parts.contains(&ap.part)).collect();
+    let (cl, nl) = (|a: usize, c: usize| board.pair_clearance(a, c), board.layers.len());
+    let drop_t: Vec<bool> = board.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
+    let by_pad = |ap: &crate::board::AbsPad, v: &crate::board::Via| ap.net == v.net && ap.kind == crate::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < via_pad_gap(board, ap.layers) - 1e-6;
+    let drop_v: Vec<bool> = board.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
+    let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
+    let mut taken: Vec<usize> = board.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(board.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();
+    taken.sort();
+    taken.dedup();
+    let (mut it, mut iv) = (drop_t.iter(), drop_v.iter());
+    board.tracks.retain(|_| !*it.next().unwrap());
+    board.vias.retain(|_| !*iv.next().unwrap());
+    (nt, nv, taken)
 }

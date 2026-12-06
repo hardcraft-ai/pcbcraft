@@ -51,3 +51,37 @@ fn a_loose_track_is_cut_where_another_meets_it() {
     assert!(drc::dangling(&b).is_empty());
     assert!(drc::check(&b).unconnected.is_empty());
 }
+
+/// A part put on a routed board: the copper of other nets too near its pads goes, what is far
+/// enough or locked stays; and the tidy takes up what then leads nowhere.
+#[test]
+fn copper_too_near_a_new_pad_is_taken_up() {
+    let src = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "TestPoint:TP" (layer "F.Cu") (at 15 10) (property "Reference" "TP1" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (segment (start 5 10.6) (end 25 10.6) (width 0.2) (layer "F.Cu") (net 2) (uuid "near"))
+  (segment (start 5 12) (end 25 12) (width 0.2) (layer "F.Cu") (net 2) (uuid "far"))
+  (segment (start 5 9.4) (end 25 9.4) (width 0.2) (layer "F.Cu") (net 2) (locked yes) (uuid "held"))
+  (segment (start 5 10.6) (end 25 10.6) (width 0.2) (layer "B.Cu") (net 2) (uuid "under"))
+  (segment (start 15 10) (end 15 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "own"))
+)"#;
+    let (mut b, _) = kicad::parse(src).unwrap();
+    assert_eq!(b.tracks.len(), 5);
+    let nb = b.net_id("B").unwrap();
+    let (t, v, nets) = drc::take_up_near(&mut b, &[0]);
+    assert_eq!((t, v, nets), (1, 0, vec![nb]));
+    // The near one on the pad's layer is gone; the far one, the locked one, the one on the other
+    // layer and the pad's own stay.
+    assert_eq!(b.tracks.len(), 4);
+    assert!(!b.tracks.iter().any(|x| x.layer == 0 && (x.a.y - 10.6).abs() < 1e-9));
+    assert!(b.tracks.iter().any(|x| x.locked));
+    // Nothing near any more: a second pass takes nothing.
+    assert_eq!(drc::take_up_near(&mut b, &[0]).0, 0);
+    // The tidy: the tracks of B all lead nowhere here (no pad of B), and go; the locked one stays.
+    let (t, v) = drc::tidy(&mut b, &[nb], 1);
+    assert_eq!((t, v), (2, 0));
+    assert_eq!(b.tracks.iter().filter(|x| x.net == nb).count(), 1);
+}

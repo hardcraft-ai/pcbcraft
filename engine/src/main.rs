@@ -1611,10 +1611,8 @@ fn route_link(a: &Args) -> Result<bool, String> {
     }
     print_check(&b, &done.check);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
-        save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &done.check))?;
-    }
+    let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
+    record(a, &out, &b, &done.check, "route", &format!("link {}", names.join(" ")), route_params_json(&p))?;
     Ok(done.good())
 }
 
@@ -1639,9 +1637,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let rep = drc::check(&b);
     print_check(&b, &rep);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        save_point(&out, "route", "the rest", route_params_json(&p), project::characterize(&b, &rep))?;
-    }
+    record(a, &out, &b, &rep, "route", "the rest", route_params_json(&p))?;
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
 }
 
@@ -2192,9 +2188,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     let chk = drc::check(&b);
     print_check(&b, &chk);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        save_point(&out, "move", &format!("{name} moved"), Json::Null, project::characterize(&b, &chk))?;
-    }
+    record(&a, &out, &b, &chk, "move", &format!("{name} moved"), Json::Null)?;
     Ok(rep.open.is_empty())
 }
 
@@ -2458,9 +2452,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
         println!("next       pcbcraft route {} --link open lays what the freed parts left open", out.display());
         println!("wrote {}", out.display());
-        if !a.has("o") {
-            save_point(&out, "place", &format!("make room by {}", a.get("make-room").unwrap_or("")), Json::Null, project::characterize(&b, &chk))?;
-        }
+        record(&a, &out, &b, &chk, "place", &format!("make room by {}", a.get("make-room").unwrap_or("")), Json::Null)?;
         return Ok(missed.is_empty() && chk.count("courtyard") == 0);
     }
     let quiet = a.has("quiet");
@@ -2570,11 +2562,19 @@ fn carry_project(from: &Path, out: &Path) {
     }
 }
 
+/// Before any board is written: over the board it was read from, what is on disk is kept as a
+/// restore point first; elsewhere, the project's rules go along. Every command that writes a
+/// board comes through here, whatever it does to the board after.
+fn prepare_to_write(from: &Path, out: &Path) -> Result<(), String> {
+    keep_original(from, out)?;
+    carry_project(from, out);
+    Ok(())
+}
+
 /// Write a board. When that goes over the board it was read from, what is on disk is kept as a
 /// restore point first, unless a point holds it already.
 fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad::SaveOptions) -> Result<(), String> {
-    keep_original(from, out)?;
-    carry_project(from, out);
+    prepare_to_write(from, out)?;
     // A board that was released is not that revision any more once it is changed: what it
     // says of itself moves on to a trial of the next.
     if let Some((nb, nd, rev)) = pcbcraft::release::moved_on(b, doc, out)? {
@@ -2718,7 +2718,7 @@ fn mark_cmd(argv: &[String]) -> Result<bool, String> {
     println!("mark       '{}', and '{}' as a code", rep.text, rep.code_text);
     print_mark_report(&rep);
     let out = a.out(&path)?;
-    keep_original(&path, &out)?;
+    prepare_to_write(&path, &out)?;
     kicad::save(&nb, &nd, &out, &kicad::SaveOptions::default())?;
     println!("wrote {}", out.display());
     if !a.has("o") {
@@ -2779,6 +2779,15 @@ fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A restore point of the board just written, when it went to the project's own board: with -o
+/// the board went elsewhere and the project has nothing to take back.
+fn record(a: &Args, out: &Path, b: &Board, chk: &drc::Report, stage: &str, note: &str, params: Json) -> Result<(), String> {
+    if a.has("o") {
+        return Ok(());
+    }
+    save_point(out, stage, note, params, project::characterize(b, chk))
 }
 
 fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
@@ -3156,9 +3165,7 @@ fn frame_cmd(argv: &[String]) -> Result<bool, String> {
     let chk = drc::check(&after);
     print_check(&after, &chk);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        save_point(&out, "frame", &format!("{} mm", p.margin), Json::Null, project::characterize(&after, &chk))?;
-    }
+    record(&a, &out, &after, &chk, "frame", &format!("{} mm", p.margin), Json::Null)?;
     Ok(true)
 }
 
@@ -3258,10 +3265,8 @@ fn fence_cmd(argv: &[String]) -> Result<bool, String> {
     let chk = drc::check(&b);
     print_check(&b, &chk);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
-        save_point(&out, "fence", &names.join(" "), Json::Null, project::characterize(&b, &chk))?;
-    }
+    let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
+    record(&a, &out, &b, &chk, "fence", &names.join(" "), Json::Null)?;
     Ok(r.placed > 0 && chk.count("clearance") == 0)
 }
 
@@ -3492,9 +3497,7 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
     if b.waiting().iter().any(|w| *w) {
         println!("next       new parts wait beside the board: pcbcraft room BOARD REF --near X,Y finds them a place, move puts them there");
     }
-    if !a.has("o") {
-        save_point(&out, "update", &format!("{} change(s) from the schematic", plan.changes.len()), Json::Null, project::characterize(&b, &chk))?;
-    }
+    record(&a, &out, &b, &chk, "update", &format!("{} change(s) from the schematic", plan.changes.len()), Json::Null)?;
     // A change not made is a failure the caller sees, though the rest was written.
     Ok(plan.skipped.is_empty())
 }
@@ -3942,9 +3945,7 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         print_check(&b, &chk);
         println!("wrote {}", out.display());
-        if !a.has("o") {
-            save_point(&out, "entries", &format!("{done} entries laid along their pads"), Json::Null, project::characterize(&b, &chk))?;
-        }
+        record(&a, &out, &b, &chk, "entries", &format!("{done} entries laid along their pads"), Json::Null)?;
     }
     let now = list(&b);
     if a.has("json") {
@@ -4914,6 +4915,7 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
     let after = e.apply(&board)?;
     // --open-ok: copper taken up on purpose may leave links open; a fault is still refused.
     let said = copper::judge_with(&board, &after, a.has("open-ok"))?;
+    carry_project(&path, &out);
     kicad::save(&after, &doc, &out, &kicad::SaveOptions::default())?;
     println!("copper     {said}");
     if out == path {
@@ -5607,8 +5609,7 @@ fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
     let out = a.out(&path)?;
-    keep_original(&path, &out)?;
-    carry_project(&path, &out);
+    prepare_to_write(&path, &out)?;
     // Zones that overlap on a layer get priorities of their own first, as KiCad 10 asks.
     let (b0, mut doc0) = kicad::load(&path)?;
     let shared = kicad::distinct_zone_priorities(&mut doc0.root);
@@ -5628,9 +5629,7 @@ fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let rep = drc::check(&b);
     print_check(&b, &rep);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        save_point(&out, "fill", "zones poured", Json::Null, project::characterize(&b, &rep))?;
-    }
+    record(&a, &out, &b, &rep, "fill", "zones poured", Json::Null)?;
     Ok(true)
 }
 
@@ -5741,21 +5740,10 @@ fn fiducial_cmd(argv: &[String]) -> Result<bool, String> {
 /// stays), what was taken up is named, and the board is written again. Returns the board as written.
 fn take_up_near(out: &Path, refs: &[String]) -> Result<pcbcraft::board::Board, String> {
     let (mut nb, nd) = kicad::load(out)?;
-    let new_pads: Vec<_> = nb.abs_pads().into_iter().filter(|ap| refs.iter().any(|r| *r == nb.parts[ap.part].refdes)).collect();
-    let (cl, nl) = (|a: usize, c: usize| nb.pair_clearance(a, c), nb.layers.len());
-    let drop_t: Vec<bool> = nb.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
-    // A via of the point's own net beside it takes its paste, as the check counts it.
-    let by_pad = |ap: &pcbcraft::board::AbsPad, v: &pcbcraft::board::Via| ap.net == v.net && ap.kind == pcbcraft::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < drc::via_pad_gap(&nb, ap.layers) - 1e-6;
-    let drop_v: Vec<bool> = nb.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
-    let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
+    let parts: Vec<usize> = (0..nb.parts.len()).filter(|&i| refs.contains(&nb.parts[i].refdes)).collect();
+    let (nt, nv, taken) = drc::take_up_near(&mut nb, &parts);
     if nt + nv > 0 {
-        let mut taken: Vec<usize> = nb.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(nb.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();
-        let (mut it, mut iv) = (drop_t.iter(), drop_v.iter());
-        nb.tracks.retain(|_| !*it.next().unwrap());
-        nb.vias.retain(|_| !*iv.next().unwrap());
         kicad::save(&nb, &nd, out, &kicad::SaveOptions::default())?;
-        taken.sort();
-        taken.dedup();
         let names: Vec<&str> = taken.iter().map(|&n| nb.net_name(n)).collect();
         println!("taken up   {nt} track(s) and {nv} via(s) too near the new pads, of {}: route --link open lays them again", names.join(" "));
     }
@@ -6375,9 +6363,7 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
         let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("wrote {}", out.display());
-        if !a.has("o") {
-            save_point(&out, "tune", &format!("{} matches", done.len()), Json::Null, project::characterize(&b, &after))?;
-        }
+        record(&a, &out, &b, &after, "tune", &format!("{} matches", done.len()), Json::Null)?;
     } else {
         println!("tune       nothing to do");
     }

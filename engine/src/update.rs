@@ -398,12 +398,7 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     now.vias.retain(|_| !*k.next().unwrap());
     // Taken up only as far as the nearest via or junction: a run a person may have shaped stays,
     // and `route --link` builds on it. A via left joining nothing goes.
-    loop {
-        let n = drc::drop_dangling(now, &ids) + drc::drop_loose_vias(now, &ids, 1);
-        if n == 0 {
-            break;
-        }
-    }
+    drc::tidy(now, &ids, 1);
     done.tracks = before_tracks - now.tracks.len();
     done.vias = before_vias - now.vias.len();
     // The nets this change opened, not every net open on the board (a plane net counted open

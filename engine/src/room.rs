@@ -581,11 +581,7 @@ pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<F
         let (t0, v0) = (b.tracks.len(), b.vias.len());
         b.tracks.retain(|x| x.locked || keep_net[x.net] || !(inside(x.a) || inside(x.b)));
         b.vias.retain(|x| x.locked || keep_net[x.net] || !inside(x.pos));
-        loop {
-            if crate::drc::drop_dangling(b, &nets) + crate::drc::drop_loose_vias(b, &nets, 1) == 0 {
-                break;
-            }
-        }
+        crate::drc::tidy(b, &nets, 1);
         t += t0 - b.tracks.len();
         v += v0 - b.vias.len();
     }

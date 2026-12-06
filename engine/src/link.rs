@@ -321,14 +321,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     for v in b.vias.iter_mut() {
         v.locked |= old_vias.contains(&vkey(v));
     }
-    let (mut tidy, mut tidy_vias) = (0, 0);
-    loop {
-        let (t, v) = (drc::drop_dangling(b, nets), drc::drop_loose_vias(b, nets, 2));
-        (tidy, tidy_vias) = (tidy + t, tidy_vias + v);
-        if t + v == 0 {
-            break;
-        }
-    }
+    let (tidy, tidy_vias) = drc::tidy(b, nets, 2);
     for v in b.vias.iter_mut() {
         if old_vias.contains(&vkey(v)) {
             v.locked = false;
