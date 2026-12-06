@@ -104,6 +104,11 @@ impl Maker {
         &self.data
     }
 
+    /// Every build-up in the catalogue.
+    pub fn catalogue(&self) -> &[Stackup] {
+        &self.catalogue
+    }
+
     /// Layer counts the maker has a build-up for.
     pub fn layer_counts(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.catalogue.iter().map(|s| s.copper_layers()).collect();

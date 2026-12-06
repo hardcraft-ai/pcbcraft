@@ -105,6 +105,22 @@ pcbcraft classes BOARD --apply /tmp/default.json
 
 Narrower than the maker allows is refused by `check`; wider than the narrowest pad's width means necks at pads.
 
+Blind and buried vias (HDI), when through vias leave no room - balls at 0.5 mm pitch or less, a card too
+small for its parts:
+- They cost: the board is pressed more than once and the maker quotes it after an engineer's review. Offer
+  them when `pcbcraft probe` says the board is hard and shows that blind vias make it easier (its `blind` line),
+  or the user asks; not as a default.
+- **1+N+1** is the usual and cheapest: laser holes from each outer layer to the next one in (0.1 mm, pad
+  0.25 mm, filled with copper, so they may stand in a pad), buried holes through the middle, stacked where a via
+  goes deeper. The maker's catalogue has build-ups for it on 4 to 10 layers (the laser goes only through a thin
+  prepreg such as 1080, 2116 or 3313 between the outer two layers): `pcbcraft layers BOARD N --hdi 1+N+1` picks one.
+- **2+N+2, 3+N+3**: two or three laser steps a side, for the densest parts; no catalogue build-up has them, so
+  `layers --hdi 2+N+2` writes one to agree with the maker, and prints how the board is made, step by step.
+- Words: `cores` (buried through each core too), `steps` (after each pressing), `no-buried` (cheaper: no drilling
+  of the middle), `staggered` (no hole stacked on another: better yield, more room taken).
+- Then route with `--blind` (the structure written into the board) or `--hdi STRUCT`; `check` and `fab` name the
+  order and every hole the maker does not make.
+
 Vias in the solder mask:
 - **Covered (tented)**: the default. No solder runs into them, no bridge to a pad nearby, the board looks clean.
 - **Open**: when a jig or a probe touches vias, or the vias are to be soldered (a wire, a thermal via under a part

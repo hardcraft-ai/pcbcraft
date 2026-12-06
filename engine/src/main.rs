@@ -76,14 +76,18 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft like   BOARD OLD_BOARD [-o OUT]
                                            take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
-  pcbcraft layers BOARD N [-o OUT] [--stackup NAME] [--thickness MM] [--vias covered|open]
+  pcbcraft layers BOARD N [-o OUT] [--stackup NAME | --hdi STRUCT] [--thickness MM] [--vias covered|open]
                                            change the number of copper layers (2, 4, 6 …) and write the
                                            maker's layer build-up into the board; route again afterwards.
                                            With the number the board has already only the build-up changes,
                                            and the tracks stay. --vias says whether the vias are covered
                                            by solder mask (tented) or open in it: names are printed over
                                            covered vias only, and the pictures show them so. Without N
-                                           it changes that alone
+                                           it changes that alone. --hdi STRUCT (1+N+1, 2+N+2 …, as for
+                                           route --hdi) writes a build-up for blind and buried vias: the
+                                           maker's own if one takes them, else one made for them (laser
+                                           prepreg in the steps), to agree with the maker, and how the
+                                           board is made, step by step
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
@@ -2215,6 +2219,37 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     println!("difficulty {} ({:.2}): an estimate from one round, not a promise", pr.grade(), pr.difficulty);
     for r in &pr.reasons {
         println!("  because  {r}");
+    }
+    // A board with fine parts, routed with through vias only: what blind ones would change.
+    if !p.blind && b.layers.len() >= 4 && pr.fine_parts > 0 {
+        if let Some(m) = maker_of(&a)? {
+            let stack = pcbcraft::maker::stack_of(&kicad::load(&path)?.1).filter(|st| st.copper_layers() == b.layers.len());
+            let lim = pcbcraft::hdi::Limits::of(&m);
+            let made = lim.as_ref().and_then(|lim| match &stack {
+                Some(st) => pcbcraft::hdi::Structure::parse("", b.layers.len(), Some(st), lim).ok().map(|s| (s, None)),
+                None => pcbcraft::hdi::stackups_for(&m, b.layers.len(), "").into_iter().next().map(|(st, s)| (s, Some(st.name))),
+            });
+            match made {
+                Some((s, on)) => {
+                    let p2 = RouteParams { blind: true, vias: Some(s.clone()), ..p.clone() };
+                    let pb = pcbcraft::probe::probe(&b, &p2);
+                    println!(
+                        "blind      with {}{}: difficulty {} ({:.2}) against {:.2}, walled links {} against {}; {} pressing(s), quoted as HDI after review: pcbcraft route {} --blind",
+                        s.describe(),
+                        on.map(|n| format!(" on {} {n}", m.name)).unwrap_or_default(),
+                        pb.grade(),
+                        pb.difficulty,
+                        pr.difficulty,
+                        pb.walled,
+                        pr.walled,
+                        s.pressings.max(1),
+                        path.display()
+                    );
+                }
+                None if lim.is_some() => println!("blind      the board's build-up takes no laser holes: pcbcraft layers BOARD {} --hdi 1+N+1 writes one that does", b.layers.len()),
+                None => {}
+            }
+        }
     }
     println!("effort     what you can order, on {cores} cores of this machine{}:", if hurry { ", in a hurry" } else { "" });
     let name = path.display();
@@ -6402,7 +6437,25 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     if !same {
         pcbcraft::maker::set_copper_layers(&mut doc, n)?;
     }
-    if let Some(m) = maker_of(&a)?.filter(|_| !vias_only) {
+    if let (Some(spec), Some(m)) = (a.get("hdi"), maker_of(&a)?) {
+        // A build-up for blind and buried vias: the maker's own if one takes them, else one made.
+        let (st, s, own) = pcbcraft::hdi::build_up(&m, n, spec, a.num("thickness")?)?;
+        pcbcraft::maker::set_stackup(&mut doc, &st)?;
+        if own {
+            println!("stackup    {} {} ({:.2} mm) takes {}", m.name, st.name, st.thickness(), s.name);
+        } else {
+            println!("stackup    {} ({:.2} mm): none of {}'s own takes {}; this one is made for it, to agree with the maker before ordering", st.name, st.thickness(), m.name, s.name);
+            for l in &st.layers {
+                if l.kind != "copper" {
+                    println!("  {:<8} {:.3} mm {}", l.kind, l.thickness, l.material);
+                }
+            }
+        }
+        println!("vias       {}", s.describe());
+        for (i, step) in s.steps.iter().enumerate() {
+            println!("  step {}   {step}", i + 1);
+        }
+    } else if let Some(m) = maker_of(&a)?.filter(|_| !vias_only) {
         let st = match a.get("stackup") {
             Some(name) => Some(m.stackup_named(n, name, a.num("thickness")?).ok_or_else(|| format!("{} has no {n}-layer build-up named '{name}': see pcbcraft stackups {n}", m.name))?),
             None => match a.num("thickness")? {

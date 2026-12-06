@@ -113,6 +113,8 @@ pub struct Structure {
     pub stacked: bool,
     /// Any span at all, as one hole: what the router did before it knew of makers.
     pub free: bool,
+    /// The least distance from a laser hole to the board edge, mm.
+    pub laser_edge: f64,
     /// How many times the board is pressed.
     pub pressings: usize,
     /// What the maker drills or burns, in order.
@@ -178,7 +180,7 @@ fn parse_span(t: &str, nl: usize) -> Option<(usize, usize)> {
 impl Structure {
     /// Every span, as one hole: no maker would make most of them.
     pub fn free(nl: usize) -> Structure {
-        let mut s = Structure { name: "any".into(), nl, order: 0, drills: Vec::new(), stacked: false, free: true, pressings: 1, steps: vec!["any hole between any two layers (no maker builds this as it is)".into()], cover: Vec::new() };
+        let mut s = Structure { name: "any".into(), nl, order: 0, drills: Vec::new(), stacked: false, free: true, laser_edge: 0.0, pressings: 1, steps: vec!["any hole between any two layers (no maker builds this as it is)".into()], cover: Vec::new() };
         s.cover = (0..nl * nl).map(|i| (i / nl < i % nl).then_some((i / nl, i % nl))).collect();
         s
     }
@@ -241,7 +243,7 @@ impl Structure {
             return Err(format!("{order}+N+{order} needs at least {} layers: {order} laser steps on each side and a package of two", 2 * order + 2));
         }
         let pkg = (order, nl - 1 - order);
-        let mut s = Structure { name: words.join(" "), nl, order, drills: Vec::new(), stacked, free: false, pressings: 0, steps: Vec::new(), cover: Vec::new() };
+        let mut s = Structure { name: words.join(" "), nl, order, drills: Vec::new(), stacked, free: false, laser_edge: lim.laser_edge, pressings: 0, steps: Vec::new(), cover: Vec::new() };
         if s.name.is_empty() {
             s.name = "1+N+1".into();
         }
@@ -491,6 +493,93 @@ pub fn stackups_for(maker: &Maker, nl: usize, spec: &str) -> Vec<(Stackup, Struc
     maker.stackups(nl).into_iter().filter_map(|st| Structure::parse(spec, nl, Some(st), &lim).ok().map(|s| (st.clone(), s))).collect()
 }
 
+/// A build-up for the structure `spec` on `nl` layers, `thickness` mm finished (default 1.6): one
+/// of the maker's own if one takes it, else one made for it, to agree with the maker - its
+/// package for the middle layers, and a laser prepreg (the thinnest the catalogue uses that the
+/// laser goes through, with its dielectric constant) for each step, the package's dielectrics
+/// scaled so that the board keeps its thickness. Returns the build-up, the structure on it, and
+/// whether it is the maker's own.
+pub fn build_up(maker: &Maker, nl: usize, spec: &str, thickness: Option<f64>) -> Result<(Stackup, Structure, bool), String> {
+    let lim = Limits::of(maker).ok_or_else(|| format!("{} has no blind or buried vias in its profile", maker.name))?;
+    let t = thickness.unwrap_or(1.6);
+    if let Some((st, s)) = stackups_for(maker, nl, spec).into_iter().find(|(st, _)| (st.nominal - t).abs() < 1e-6) {
+        return Ok((st, s, true));
+    }
+    let order = Structure::parse(spec, nl, None, &lim)?.order;
+    if order == 0 {
+        return Err("holes named one by one with no laser step: the maker's build-ups take them as they are".into());
+    }
+    // The laser prepreg: the commonest ply in the catalogue that the default hole goes through.
+    let mut plies: Vec<(String, f64, f64, usize)> = Vec::new();
+    for st in maker.catalogue() {
+        for l in st.layers.iter().filter(|l| l.kind == "prepreg") {
+            if l.thickness >= lim.dielectric.0 && l.thickness * lim.aspect <= lim.laser_default + 1e-9 {
+                match plies.iter_mut().find(|p| p.0 == l.material && (p.1 - l.thickness).abs() < 1e-4) {
+                    Some(p) => p.3 += 1,
+                    None => plies.push((l.material.clone(), l.thickness, l.epsilon_r, 1)),
+                }
+            }
+        }
+    }
+    let ply = plies.into_iter().max_by_key(|p| p.3).ok_or("the catalogue has no prepreg the laser goes through")?;
+    let pkg_n = nl - 2 * order;
+    let base = maker.stackup(pkg_n).or_else(|| maker.stackups(pkg_n).first().map(|s| (*s).clone())).ok_or_else(|| format!("{} has no {pkg_n}-layer build-up for the package", maker.name))?;
+    let (outer_cu, inner_cu) = (0.035, 0.0152);
+    // Copper: every layer inner but the two outer ones.
+    let copper = 2.0 * outer_cu + (nl - 2) as f64 * inner_cu;
+    let steps = 2.0 * order as f64 * ply.1;
+    let diel: f64 = base.layers.iter().filter(|l| l.kind != "copper").map(|l| l.thickness).sum();
+    let scale = (t - copper - steps) / diel;
+    if scale <= 0.2 {
+        return Err(format!("{t} mm is too thin for {order}+N+{order} on {nl} layers"));
+    }
+    let mut layers = Vec::new();
+    let cu = |th: f64| crate::maker::StackLayer { kind: "copper".into(), thickness: th, material: String::new(), epsilon_r: 0.0 };
+    let pp = || crate::maker::StackLayer { kind: "prepreg".into(), thickness: ply.1, material: ply.0.clone(), epsilon_r: ply.2 };
+    layers.push(cu(outer_cu));
+    for _ in 0..order {
+        layers.push(pp());
+        layers.push(cu(inner_cu));
+    }
+    // The package, its outer copper now inside the board.
+    let inner: Vec<_> = base.layers.iter().skip(1).take(base.layers.len() - 2).cloned().collect();
+    for l in inner {
+        if l.kind == "copper" {
+            layers.push(cu(inner_cu));
+        } else {
+            layers.push(crate::maker::StackLayer { thickness: (l.thickness * scale * 1e4).round() / 1e4, ..l });
+        }
+    }
+    for k in 0..order {
+        layers.push(cu(inner_cu));
+        layers.push(pp());
+        if k + 1 == order {
+            layers.push(cu(outer_cu));
+        }
+    }
+    // The package's own outer copper was pushed once on each side above: drop the doubles.
+    let mut out: Vec<crate::maker::StackLayer> = Vec::new();
+    for l in layers {
+        if l.kind == "copper" && out.last().is_some_and(|p: &crate::maker::StackLayer| p.kind == "copper") {
+            continue;
+        }
+        out.push(l);
+    }
+    let st = Stackup {
+        name: format!("HDI {order}+N+{order}, {} {} in the middle, {} steps (to agree with {})", pkg_n, base.name, ply.0, maker.name),
+        nominal: t,
+        outer_oz: 1.0,
+        inner_oz: 0.5,
+        default: false,
+        layers: out,
+    };
+    if st.copper_layers() != nl {
+        return Err(format!("made a build-up of {} copper layers for {nl}", st.copper_layers()));
+    }
+    let s = Structure::parse(spec, nl, Some(&st), &lim)?;
+    Ok((st, s, false))
+}
+
 /// What is wrong with a board's blind and buried vias, for the maker: holes no structure of the
 /// maker's has, laser holes of the wrong size or too near the edge or one another, and how the
 /// board is made.
@@ -555,9 +644,9 @@ pub fn check(board: &crate::board::Board, stack: Option<&Stackup>, lim: &Limits)
         out.push(format!("{small} laser via(s) with a pad smaller than the hole and {} mm all round", lim.laser_ring));
     }
     let lasers: Vec<&&crate::board::Via> = blind.iter().filter(|v| v.span.is_some_and(|(a, b)| b == a + 1 && (a == 0 || b + 1 == nl))).collect();
-    let near_edge = lasers.iter().filter(|v| board.edges.iter().any(|&(a, c)| crate::geom::dist_pt_seg(v.pos, a, c) < lim.laser_edge - 1e-9)).count();
+    let near_edge = lasers.iter().filter(|v| board.edges.iter().any(|&(a, c)| crate::geom::dist_pt_seg(v.pos, a, c) - v.dia / 2.0 < lim.laser_edge - 1e-9)).count();
     if near_edge > 0 {
-        out.push(format!("{near_edge} laser via(s) nearer the board edge than {} mm", lim.laser_edge));
+        out.push(format!("{near_edge} laser via(s) with the pad nearer the board edge than {} mm", lim.laser_edge));
     }
     let mut close = 0;
     for (i, v) in lasers.iter().enumerate() {
@@ -618,6 +707,13 @@ mod tests {
         assert_eq!(s.cover(0, 3), Some((0, 3)));
         assert_eq!(s.decompose(0, 3).map(|c| c.len()), Some(3));
         assert!(Structure::parse("4+N+4", 10, None, &lim()).is_err());
+        // A build-up made for it: 1080 steps on a four-layer package, 1.6 mm all told.
+        let (st, s, own) = build_up(&m, 8, "2+N+2", None).unwrap();
+        assert!(!own && st.copper_layers() == 8 && (st.thickness() - 1.6).abs() < 0.01, "{} {:.3}", st.name, st.thickness());
+        assert_eq!(s.order, 2);
+        assert!(s.drill((1, 2)).is_some_and(|d| d.kind == Kind::Laser));
+        // The maker's own where it has one.
+        assert!(build_up(&m, 6, "1+N+1", None).unwrap().2);
     }
 
     #[test]

@@ -155,3 +155,14 @@ fn blind_vias_are_holes_the_maker_makes() {
         assert!(!pcbcraft::hdi::check(&b, None, &lim).iter().any(|w| w.contains("no hole the maker makes")), "{spec}");
     }
 }
+
+#[test]
+fn probe_sees_what_blind_vias_would_change() {
+    let b = board();
+    let thru = pcbcraft::probe::probe(&b, &RouteParams::default());
+    let blind = pcbcraft::probe::probe(&b, &RouteParams { blind: true, ..RouteParams::default() });
+    assert!(thru.fine_parts > 0);
+    // Blind vias leave the layers under the ball part's escapes free: never harder.
+    assert!(blind.difficulty <= thru.difficulty + 1e-9 && blind.walled <= thru.walled, "blind {:.3}/{} through {:.3}/{}", blind.difficulty, blind.walled, thru.difficulty, thru.walled);
+    eprintln!("blind {:.3}/{} through {:.3}/{}", blind.difficulty, blind.walled, thru.difficulty, thru.walled);
+}

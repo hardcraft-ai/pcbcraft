@@ -99,6 +99,16 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+## Blind and buried vias
+
+Only as the maker makes them: `route --blind` uses laser holes one layer deep from each outer layer, buried holes
+through the middle and stacks of them, on the board's build-up (`--hdi 2+N+2`, `cores`, `staggered` … for other
+structures, see `route --help`). A build-up the laser cannot go through is refused with the maker's build-ups that
+it can; `layers BOARD N --hdi STRUCT` writes one. `probe` says on a board with fine parts what blind vias would
+change. They make the board dearer: ask before using them (the board-setup skill has the questions), and say what
+`check` and `fab` print about the order (`HDI: order 1 …`). `--hdi any` is the old way, any hole between any two
+layers: no maker builds that; use it only to try.
+
 ## A frame for a prototype
 
 A prototype board can be a couple of centimetres larger on every side; the margin costs nothing on a small batch.

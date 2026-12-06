@@ -326,6 +326,8 @@ pub struct Router {
     /// The laser hole's pad, and the band of closed cells round the grid.
     laser_dia: f64,
     band: usize,
+    /// Cells too near the board edge for a laser hole, by the maker's rule.
+    laser_edge: Vec<bool>,
     /// Per routing class: how many nets' copper is too close for a centre line or via there.
     occ_t: Vec<Vec<u16>>,
     occ_v: Vec<Vec<u16>>,
@@ -1045,6 +1047,21 @@ impl Router {
         };
         let cov = cover_table(nl, hdi.as_ref());
         let cov_holes = cover_holes(nl, &cov, hdi.as_ref());
+        let laser_edge_cells: Vec<bool> = match hdi.as_ref().filter(|h| h.laser_edge > 0.0 && !cov_holes.is_empty()) {
+            Some(h) => {
+                let mg = |d: f64| (d * d + g * g / 2.0).sqrt();
+                let mut m = vec![FREE; plane];
+                let lvd = h.drills.iter().filter(|d| d.kind == crate::hdi::Kind::Laser).map(|d| d.dia).fold(0.0, f64::max);
+                for &(a, c) in &b.edges {
+                    let mut ebb = Aabb::empty();
+                    ebb.add(a);
+                    ebb.add(c);
+                    grid.stamp(&mut m, ebb, mg(h.laser_edge + lvd / 2.0), ALL, |p| dist_pt_seg(p, a, c));
+                }
+                m.into_iter().map(|v| v != FREE).collect()
+            }
+            None => Vec::new(),
+        };
         let laser_dia = hdi.as_ref().map(|h| h.drills.iter().filter(|d| d.kind == crate::hdi::Kind::Laser).map(|d| d.dia).fold(0.0, f64::max)).unwrap_or(0.0);
         let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
@@ -1773,6 +1790,7 @@ impl Router {
             hard_lv: Vec::new(),
             laser_dia,
             band: bw,
+            laser_edge: laser_edge_cells,
             occ_v: vec![vec![0; plane * vl]; nk],
             wish_t,
             shy_now: 0.0,
@@ -2093,6 +2111,16 @@ impl Router {
     fn laser_maps(&mut self) {
         if self.laser_dia > 0.0 && !self.cov_holes.is_empty() {
             self.hard_lv = erode_laser(&self.hard_v, &self.sizes, self.laser_dia, (self.nx, self.ny, self.g, self.band));
+            let plane = self.plane;
+            for lv in &mut self.hard_lv {
+                for vi in 0..lv.len() / plane {
+                    for (c, &near) in self.laser_edge.iter().enumerate() {
+                        if near {
+                            lv[vi * plane + c] = ALL;
+                        }
+                    }
+                }
+            }
         }
     }
 
