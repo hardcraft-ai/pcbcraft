@@ -496,3 +496,131 @@ pub fn make_room(board: &mut Board, chips: &[usize], free: &[usize], reach: f64)
     }
     out
 }
+
+/// What `place --make-room` is asked: room by these chips, on a board placed (and routed) already.
+#[derive(Clone, Debug)]
+pub struct MakeRoom {
+    pub chips: Vec<usize>,
+    /// Small parts this near the chips are free to move, mm.
+    pub radius: f64,
+    /// How far from where it is aimed a part may end, mm.
+    pub reach: f64,
+    /// The copper within the area goes too, every net's.
+    pub clear_copper: bool,
+    /// Parts on nets of a class kept to its layers or without vias are free as well.
+    pub free_rf: bool,
+}
+
+/// The parts set free for one making of room, and the locks as they were before it.
+pub struct Freed {
+    pub parts: Vec<usize>,
+    locks: Vec<bool>,
+}
+
+/// The chips of --make-room IC4,IC7.
+pub fn chips_named(b: &Board, list: &str) -> Result<Vec<usize>, String> {
+    let mut chips = Vec::new();
+    for r in list.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+        chips.push(b.parts.iter().position(|q| q.refdes == r).ok_or_else(|| format!("--make-room {r}: no such part"))?);
+    }
+    Ok(chips)
+}
+
+/// A part small enough to be moved out of a chip's way: no chip, connector, switch or hole.
+fn small(q: &Part) -> bool {
+    let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    !matches!(pre.as_str(), "U" | "IC" | "J" | "P" | "CN" | "SW" | "H" | "MH") && q.body.w() * q.body.h() <= 40.0
+}
+
+/// Set free the small parts within the radius of the chips, those that serve the chips wherever
+/// they stand, and those waiting beside the board; every other part is locked for the run. The
+/// copper at the freed parts' pads is taken up, and with `clear_copper` all that is in the area.
+/// A part on a net of a restricted class stays (unless `free_rf`), and so does a locked one: both
+/// are told.
+pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<Freed, String> {
+    let (chips, radius) = (&m.chips, m.radius);
+    let list = chips.iter().map(|&c| b.parts[c].refdes.as_str()).collect::<Vec<_>>().join(",");
+    let locks: Vec<bool> = b.parts.iter().map(|q| q.locked).collect();
+    let waiting = b.waiting();
+    // What serves those chips is freed wherever it stands, and what serves a freed crystal.
+    let ties = crate::support::ties(b);
+    let mut serving: Vec<usize> = ties.iter().filter(|t| chips.contains(&t.to)).map(|t| t.part).collect();
+    serving.extend(ties.iter().filter(|t| serving.contains(&t.to)).map(|t| t.part).collect::<Vec<_>>());
+    let boxes: Vec<Aabb> = chips.iter().map(|&c| b.parts[c].abs_body().grow(radius)).collect();
+    let near = |b: &Board, i: usize| boxes.iter().any(|bx| bx.contains(b.parts[i].pos));
+    // A part on a net whose class keeps it to its layers or without vias (a radio line and its
+    // matching) stays, unless free_rf: its line has one way out, and the parts moved round it
+    // would wall that in.
+    let restricted_net: Vec<bool> = (0..b.nets.len())
+        .map(|n| {
+            let c = b.class_of(n).name;
+            n != 0 && (b.class_layers.iter().any(|x| x.0 == c) || b.class_no_vias.contains(&c))
+        })
+        .collect();
+    let restricted = |n: usize| restricted_net.get(n).copied().unwrap_or(false);
+    let on_rf: Vec<bool> = b.parts.iter().map(|q| !m.free_rf && q.pads.iter().any(|d| restricted(d.net))).collect();
+    let kept_rf: Vec<&str> = (0..b.parts.len()).filter(|&i| on_rf[i] && !chips.contains(&i) && small(&b.parts[i]) && near(b, i)).map(|i| b.parts[i].refdes.as_str()).collect();
+    if !kept_rf.is_empty() {
+        say(format!("held       {} on nets of a class kept to its layers or without vias: they stay with their copper (--free-rf frees them)", kept_rf.join(" ")));
+    }
+    // A locked part stays where it is: it is named when it stands in the area.
+    let locked_here: Vec<&str> = (0..b.parts.len()).filter(|&i| b.parts[i].locked && !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && (serving.contains(&i) || near(b, i))).map(|i| b.parts[i].refdes.as_str()).collect();
+    if !locked_here.is_empty() {
+        say(format!("held       {} locked: they stay (unlock them to let them move)", locked_here.join(" ")));
+    }
+    let free: Vec<usize> = (0..b.parts.len()).filter(|&i| !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && !b.parts[i].locked).filter(|&i| waiting[i] || serving.contains(&i) || near(b, i)).collect();
+    if free.is_empty() {
+        return Err(format!("--make-room: no small part within {radius} mm of {list}"));
+    }
+    for (i, q) in b.parts.iter_mut().enumerate() {
+        q.locked = !free.contains(&i);
+    }
+    let (mut t, mut v) = crate::drc::take_up_at(b, &free);
+    // The copper within the area goes too, every net's, so that the parts can come right up to
+    // the chips; route --link open lays it again.
+    if m.clear_copper {
+        let inside = |p: Pt| boxes.iter().any(|bx| bx.contains(p));
+        let keep_net: Vec<bool> = (0..b.nets.len()).map(|n| !m.free_rf && restricted(n)).collect();
+        let mut nets: Vec<usize> = b.tracks.iter().filter(|x| !x.locked && !keep_net[x.net] && (inside(x.a) || inside(x.b))).map(|x| x.net).collect();
+        nets.extend(b.vias.iter().filter(|x| !x.locked && !keep_net[x.net] && inside(x.pos)).map(|x| x.net));
+        nets.sort_unstable();
+        nets.dedup();
+        let (t0, v0) = (b.tracks.len(), b.vias.len());
+        b.tracks.retain(|x| x.locked || keep_net[x.net] || !(inside(x.a) || inside(x.b)));
+        b.vias.retain(|x| x.locked || keep_net[x.net] || !inside(x.pos));
+        loop {
+            if crate::drc::drop_dangling(b, &nets) + crate::drc::drop_loose_vias(b, &nets, 1) == 0 {
+                break;
+            }
+        }
+        t += t0 - b.tracks.len();
+        v += v0 - b.vias.len();
+    }
+    let names: Vec<&str> = free.iter().map(|&i| b.parts[i].refdes.as_str()).collect();
+    say(format!("make room  {} part(s) free within {radius} mm of {list} or beside the board: {}; every other part stays; {t} track(s) and {v} via(s) at their pads taken up", free.len(), names.join(" ")));
+    Ok(Freed { parts: free, locks })
+}
+
+/// Place the freed parts, each by the pin it serves, tell where each went, and give the locks back
+/// as they were. Returns how many were placed and the names of those that found no room.
+pub fn place_freed(b: &mut Board, m: &MakeRoom, freed: Freed, say: &dyn Fn(String)) -> (usize, Vec<String>) {
+    let (chips, free) = (&m.chips, &freed.parts);
+    let got = make_room(b, chips, free, m.reach);
+    let tied = crate::support::ties(b);
+    let mut missed = Vec::new();
+    for (i, d) in &got {
+        let q = &b.parts[*i];
+        match (d, tied.iter().find(|t| t.part == *i && (chips.contains(&t.to) || free.contains(&t.to)))) {
+            (Some(d), Some(t)) => say(format!("  placed   {} by {}.{}: {:.1} mm from where it was aimed", q.refdes, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, d)),
+            (Some(d), None) => say(format!("  placed   {} {:.1} mm from where it was aimed (by its nets, or where it stood)", q.refdes, d)),
+            (None, _) => missed.push(q.refdes.clone()),
+        }
+    }
+    if !missed.is_empty() {
+        say(format!("  no room  {}: left where they stood; a larger --radius frees more around them", missed.join(" ")));
+    }
+    for (q, was) in b.parts.iter_mut().zip(&freed.locks) {
+        q.locked = *was;
+    }
+    (got.len() - missed.len(), missed)
+}

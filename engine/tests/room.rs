@@ -98,11 +98,8 @@ fn the_ways_out_of_a_pad_name_what_ends_them() {
     assert!(right.free < 0.8, "{right:?}");
 }
 
-/// Room by a chip: its capacitor, far off, comes by the pin it serves; a resistor in the way of
-/// nothing stays where it stood.
-#[test]
-fn make_room_brings_a_capacitor_to_its_pin() {
-    let src = r#"(kicad_pcb (version 20240108) (generator test)
+/// A chip, its bypass capacitor far from it, and a resistor on one of its signals.
+const CHIP_AND_PARTS: &str = r#"(kicad_pcb (version 20240108) (generator test)
   (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
   (net 0 "") (net 1 "+3V3") (net 2 "GND") (net 3 "A")
   (gr_rect (start 0 0) (end 60 40) (layer "Edge.Cuts") (stroke (width 0.1)))
@@ -119,6 +116,12 @@ fn make_room_brings_a_capacitor_to_its_pin() {
     (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd") (stroke (width 0.05)))
     (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 3 "A"))
     (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "GND"))))"#;
+
+/// Room by a chip: its capacitor, far off, comes by the pin it serves; a resistor in the way of
+/// nothing stays where it stood.
+#[test]
+fn make_room_brings_a_capacitor_to_its_pin() {
+    let src = CHIP_AND_PARTS;
     let (mut b, _) = pcbcraft::kicad::parse(src).unwrap();
     let c1 = b.parts.iter().position(|q| q.refdes == "C1").unwrap();
     let r1 = b.parts.iter().position(|q| q.refdes == "R1").unwrap();
@@ -162,4 +165,85 @@ fn the_way_out_of_a_fine_pitch_pad_is_kept_free() {
     let need = 22.4 + b.rules.via_dia + b.rules.clearance;
     assert!(s.mid.x - 0.9 >= need - 1e-6 || (s.mid.y - 20.0).abs() > 1.25 + 0.45, "R1 at {:?} stands in the pads' way out (needs x ≥ {need})", s.mid);
     assert!(f.first_refusal.as_deref().is_some_and(|w| w.contains("the way out of pad U1.")), "{:?}", f.first_refusal);
+}
+
+/// Making room: the small parts by the chip and those that serve it are free, a locked one and one
+/// on a net of a class without vias are held and told, and the locks come back as they were.
+#[test]
+fn making_room_frees_the_small_parts_by_the_chip_and_holds_the_rest() {
+    use pcbcraft::room::{chips_named, free_parts, place_freed, MakeRoom};
+    let told = || {
+        let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        (lines, move |l: String| sink.borrow_mut().push(l))
+    };
+    // A track out of the resistor's pad, to nowhere.
+    let src = CHIP_AND_PARTS.replace("(footprint \"Resistor_SMD", "(segment (start 9.5 10) (end 9.5 14) (width 0.2) (layer \"F.Cu\") (net 3))\n  (footprint \"Resistor_SMD");
+    let (start, _) = kicad::parse(&src).unwrap();
+    assert_eq!(start.tracks.len(), 1);
+    let (c1, r1) = (start.parts.iter().position(|q| q.refdes == "C1").unwrap(), start.parts.iter().position(|q| q.refdes == "R1").unwrap());
+    assert!(chips_named(&start, "U1,U9").unwrap_err().contains("U9: no such part"));
+    let m = MakeRoom { chips: chips_named(&start, "U1").unwrap(), radius: 12.0, reach: 40.0, clear_copper: false, free_rf: false };
+
+    // The capacitor serves the chip and is free wherever it stands; the resistor is within reach.
+    let mut b = start.clone();
+    let (lines, say) = told();
+    let freed = free_parts(&mut b, &m, &say).unwrap();
+    assert_eq!(freed.parts, vec![c1, r1], "{:?}", lines.borrow());
+    assert!(b.tracks.is_empty(), "the copper at a freed part's pad is taken up");
+    assert!(b.parts[0].locked, "every other part is held for the run");
+    assert!(lines.borrow().last().unwrap().starts_with("make room  2 part(s) free within 12 mm of U1 or beside the board: C1 R1;"), "{:?}", lines.borrow());
+    let (placed, missed) = place_freed(&mut b, &m, freed, &say);
+    assert_eq!((placed, missed.len()), (2, 0), "{:?}", lines.borrow());
+    assert!(b.parts.iter().all(|q| !q.locked), "the locks are as they were");
+    assert!(lines.borrow().iter().any(|l| l.starts_with("  placed   C1 by U1.1")), "{:?}", lines.borrow());
+
+    // Locked, the capacitor stays and is named.
+    let mut b = start.clone();
+    b.parts[c1].locked = true;
+    let (lines, say) = told();
+    let freed = free_parts(&mut b, &m, &say).unwrap();
+    assert_eq!(freed.parts, vec![r1]);
+    assert!(lines.borrow().iter().any(|l| l.starts_with("held       C1 locked")), "{:?}", lines.borrow());
+    place_freed(&mut b, &m, freed, &say);
+    assert!(b.parts[c1].locked && !b.parts[r1].locked && !b.parts[0].locked);
+    assert!(b.parts[c1].pos.dist(start.parts[c1].pos) < 1e-9);
+
+    // The resistor's signal in a class that takes no vias: the resistor stays with its copper.
+    let mut b = start.clone();
+    let n = b.net_id("A").unwrap();
+    let base = b.class_of(n);
+    b.classes.push(pcbcraft::board::NetClass { name: "RF".into(), ..base });
+    if b.net_class.len() <= n {
+        b.net_class.resize(n + 1, 0);
+    }
+    b.net_class[n] = b.classes.len();
+    b.class_no_vias.push("RF".into());
+    let ruled = b.clone();
+    let (lines, say) = told();
+    let freed = free_parts(&mut b, &m, &say).unwrap();
+    assert_eq!(freed.parts, vec![c1]);
+    assert_eq!(b.tracks.len(), 1);
+    assert!(lines.borrow().iter().any(|l| l.starts_with("held       R1 on nets of a class")), "{:?}", lines.borrow());
+    // Asked to, it is freed as well.
+    let mut b = ruled.clone();
+    let freed = free_parts(&mut b, &MakeRoom { free_rf: true, ..m.clone() }, &say).unwrap();
+    assert_eq!(freed.parts, vec![c1, r1]);
+
+    // Nothing to free is an error, and nothing is changed.
+    let mut b = start.clone();
+    b.parts[c1].locked = true;
+    b.parts[r1].locked = true;
+    let e = free_parts(&mut b, &m, &say).err().unwrap();
+    assert!(e.contains("no small part within 12 mm of U1"), "{e}");
+    assert_eq!(b.tracks.len(), 1);
+
+    // With the copper cleared, what is in the area goes, every net's.
+    let src = CHIP_AND_PARTS.replace("(footprint \"Resistor_SMD", "(segment (start 24 14) (end 24 26) (width 0.2) (layer \"F.Cu\") (net 4))\n  (footprint \"Resistor_SMD").replace("(net 3 \"A\")\n", "(net 3 \"A\") (net 4 \"X\")\n");
+    let (mut b, _) = kicad::parse(&src).unwrap();
+    let mut kept = b.clone();
+    free_parts(&mut kept, &m, &say).unwrap();
+    assert_eq!(kept.tracks.len(), 1, "a track of a net of no freed pad stays");
+    free_parts(&mut b, &MakeRoom { clear_copper: true, ..m.clone() }, &say).unwrap();
+    assert!(b.tracks.is_empty());
 }

@@ -2433,112 +2433,29 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     // --make-room IC4,IC7: room by those chips on a board placed (and routed) already. The small
     // parts within --radius of them, and those waiting beside the board, are free for this run;
     // every other part stays where it is, and only the copper at the freed parts' pads is taken up.
-    let locks_before: Vec<bool> = b.parts.iter().map(|q| q.locked).collect();
-    let freed: Option<Vec<usize>> = match a.get("make-room") {
+    let say = |line: String| println!("{line}");
+    let making = match a.get("make-room") {
         None => None,
         Some(list) => {
-            let radius = a.num("radius")?.unwrap_or(8.0);
-            let mut chips = Vec::new();
-            for r in list.split(',').map(str::trim).filter(|r| !r.is_empty()) {
-                chips.push(b.parts.iter().position(|q| q.refdes == r).ok_or_else(|| format!("--make-room {r}: no such part"))?);
-            }
-            let waiting = b.waiting();
-            let small = |q: &pcbcraft::board::Part| {
-                let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                !matches!(pre.as_str(), "U" | "IC" | "J" | "P" | "CN" | "SW" | "H" | "MH") && q.body.w() * q.body.h() <= 40.0
-            };
-            // What serves those chips is freed wherever it stands, and what serves a freed crystal.
-            let ties = pcbcraft::support::ties(&b);
-            let mut serving: Vec<usize> = ties.iter().filter(|t| chips.contains(&t.to)).map(|t| t.part).collect();
-            serving.extend(ties.iter().filter(|t| serving.contains(&t.to)).map(|t| t.part).collect::<Vec<_>>());
-            let boxes: Vec<pcbcraft::geom::Aabb> = chips.iter().map(|&c| b.parts[c].abs_body().grow(radius)).collect();
-            // A part on a net whose class keeps it to its layers or without vias (a radio line and
-            // its matching) stays, unless --free-rf: its line has one way out, and the parts
-            // moved round it would wall that in.
-            let restricted_net: Vec<bool> = (0..b.nets.len())
-                .map(|n| {
-                    let c = b.class_of(n).name;
-                    n != 0 && (b.class_layers.iter().any(|x| x.0 == c) || b.class_no_vias.contains(&c))
-                })
-                .collect();
-            let restricted = |n: usize| restricted_net.get(n).copied().unwrap_or(false);
-            let on_rf: Vec<bool> = b.parts.iter().map(|q| !a.has("free-rf") && q.pads.iter().any(|d| restricted(d.net))).collect();
-            let kept_rf: Vec<&str> = (0..b.parts.len()).filter(|&i| on_rf[i] && !chips.contains(&i) && small(&b.parts[i]) && boxes_hit(&b, &chips, radius, i)).map(|i| b.parts[i].refdes.as_str()).collect();
-            if !kept_rf.is_empty() {
-                println!("held       {} on nets of a class kept to its layers or without vias: they stay with their copper (--free-rf frees them)", kept_rf.join(" "));
-            }
-            // A locked part stays where it is: it is named when it stands in the area.
-            let locked_here: Vec<&str> = (0..b.parts.len()).filter(|&i| b.parts[i].locked && !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && (serving.contains(&i) || boxes_hit(&b, &chips, radius, i))).map(|i| b.parts[i].refdes.as_str()).collect();
-            if !locked_here.is_empty() {
-                println!("held       {} locked: they stay (unlock them to let them move)", locked_here.join(" "));
-            }
-            let free: Vec<usize> = (0..b.parts.len())
-                .filter(|&i| !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && !b.parts[i].locked)
-                .filter(|&i| waiting[i] || serving.contains(&i) || boxes.iter().any(|bx| bx.contains(b.parts[i].pos)))
-                .collect();
-            if free.is_empty() {
-                return Err(format!("--make-room: no small part within {radius} mm of {list}"));
-            }
-            for (i, q) in b.parts.iter_mut().enumerate() {
-                q.locked = !free.contains(&i);
-            }
-            let (mut t, mut v) = drc::take_up_at(&mut b, &free);
-            // --clear-copper: the copper within the area goes too, every net's, so that the parts
-            // can come right up to the chips; route --link open lays it again.
-            if a.has("clear-copper") {
-                let inside = |p: pcbcraft::geom::Pt| boxes.iter().any(|bx| bx.contains(p));
-                let keep_net: Vec<bool> = (0..b.nets.len()).map(|n| !a.has("free-rf") && restricted(n)).collect();
-                let mut nets: Vec<usize> = b.tracks.iter().filter(|x| !x.locked && !keep_net[x.net] && (inside(x.a) || inside(x.b))).map(|x| x.net).collect();
-                nets.extend(b.vias.iter().filter(|x| !x.locked && !keep_net[x.net] && inside(x.pos)).map(|x| x.net));
-                nets.sort_unstable();
-                nets.dedup();
-                let (t0, v0) = (b.tracks.len(), b.vias.len());
-                b.tracks.retain(|x| x.locked || keep_net[x.net] || !(inside(x.a) || inside(x.b)));
-                b.vias.retain(|x| x.locked || keep_net[x.net] || !inside(x.pos));
-                loop {
-                    if drc::drop_dangling(&mut b, &nets) + drc::drop_loose_vias(&mut b, &nets, 1) == 0 {
-                        break;
-                    }
-                }
-                t += t0 - b.tracks.len();
-                v += v0 - b.vias.len();
-            }
-            let names: Vec<&str> = free.iter().map(|&i| b.parts[i].refdes.as_str()).collect();
-            println!("make room  {} part(s) free within {radius} mm of {list} or beside the board: {}; every other part stays; {t} track(s) and {v} via(s) at their pads taken up", free.len(), names.join(" "));
-            Some(free)
+            let m = pcbcraft::room::MakeRoom { chips: pcbcraft::room::chips_named(&b, list)?, radius: a.num("radius")?.unwrap_or(8.0), reach: a.num("reach")?.unwrap_or(15.0), clear_copper: a.has("clear-copper"), free_rf: a.has("free-rf") };
+            let freed = pcbcraft::room::free_parts(&mut b, &m, &say)?;
+            Some((m, freed))
         }
     };
-    if freed.is_none() {
+    if making.is_none() {
         b.drop_copper();
     }
     let had_outline = !b.edges.is_empty();
     let old_outline = b.bbox();
     print_info(&b);
     note_rules(&board_path);
-    if let Some(free) = &freed {
+    if let Some((m, freed)) = making {
         // Not annealed: each freed part, one at a time, on the nearest place that fits by its pin.
         let t0 = std::time::Instant::now();
-        let chips: Vec<usize> = a.get("make-room").unwrap_or("").split(',').filter_map(|r| b.parts.iter().position(|q| q.refdes == r.trim())).collect();
-        let got = pcbcraft::room::make_room(&mut b, &chips, free, a.num("reach")?.unwrap_or(15.0));
-        let tied = pcbcraft::support::ties(&b);
-        let mut missed = Vec::new();
-        for (i, d) in &got {
-            let q = &b.parts[*i];
-            match (d, tied.iter().find(|t| t.part == *i && (chips.contains(&t.to) || free.contains(&t.to)))) {
-                (Some(d), Some(t)) => println!("  placed   {} by {}.{}: {:.1} mm from where it was aimed", q.refdes, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, d),
-                (Some(d), None) => println!("  placed   {} {:.1} mm from where it was aimed (by its nets, or where it stood)", q.refdes, d),
-                (None, _) => missed.push(q.refdes.clone()),
-            }
-        }
-        if !missed.is_empty() {
-            println!("  no room  {}: left where they stood; a larger --radius frees more around them", missed.join(" "));
-        }
-        for (q, was) in b.parts.iter_mut().zip(&locks_before) {
-            q.locked = *was;
-        }
+        let (placed, missed) = pcbcraft::room::place_freed(&mut b, &m, freed, &say);
         save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
         let chk = drc::check(&b);
-        println!("place      {} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", got.len() - missed.len(), t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
+        println!("place      {placed} part(s) placed again in {:.1} s, {} left; courtyard overlaps {}, clearance {}", t0.elapsed().as_secs_f64(), missed.len(), chk.count("courtyard"), chk.count("clearance"));
         println!("next       pcbcraft route {} --link open lays what the freed parts left open", out.display());
         println!("wrote {}", out.display());
         if !a.has("o") {
@@ -4346,10 +4263,6 @@ fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
 }
 
 /// Whether part `i` stands within `radius` of one of the chips' courtyards.
-fn boxes_hit(b: &Board, chips: &[usize], radius: f64, i: usize) -> bool {
-    chips.iter().any(|&c| b.parts[c].abs_body().grow(radius).contains(b.parts[i].pos))
-}
-
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
     if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
