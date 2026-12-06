@@ -360,7 +360,8 @@ pub fn exits_lines(board: &Board, ex: &[Exit]) -> Vec<String> {
 /// - a pad on a net of a class kept to its layers or without vias (a radio line): 1 mm and the
 ///   class's clearance long, for the line's one way out;
 /// - every netted pad round the edge of a chip of fine pitch (0.65 mm or less): room for a via of
-///   its class right outside the pad, since between such pads nothing else gets out.
+///   its class right outside the pad, since between such pads nothing else gets out; for two rows
+///   of vias where the pads are closer than a via and its clearance.
 ///
 /// Each as wide as the class's track and its clearance each side, with the net and the pad's name.
 fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize, String)> {
@@ -390,7 +391,10 @@ fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize
             }
             let c = board.class_of(d.net);
             let shape = RBox { c: at, hx: d.hx, hy: d.hy, r: d.r, rot: q.rot + d.rot }.aabb();
-            let len = if rf { 1.0 + c.clearance } else { c.via_dia + c.clearance };
+            // Pins closer than a via and its clearance cannot have their vias side by side: every
+            // other one stands a row further out, and the lane is kept free that far.
+            let rows = if pitch + 1e-6 < c.via_dia + c.clearance { 2.0 } else { 1.0 };
+            let len = if rf { 1.0 + c.clearance } else { rows * (c.via_dia + c.clearance) + if rows > 1.0 { 0.1 } else { 0.0 } };
             let half = c.track_width / 2.0 + c.clearance;
             // Out of the chip: across the edge the pad is nearest to.
             let lane = if bw - dx.abs() <= bh - dy.abs() {
@@ -402,6 +406,30 @@ fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize
             };
             if lane.overlap(area) > 0.0 || area.contains(lane.center()) {
                 out.push((lane, d.net, format!("pad {}.{}", q.refdes, d.name)));
+            }
+        }
+    }
+    out
+}
+
+/// The parts that stand in the way out of a chip's pad, or of the pads right beside it (0.65 mm
+/// or nearer), without being on that pad's net: each with the pads whose way it stands in. Pads
+/// this close get out only with every one's lane free.
+pub fn in_the_way(board: &Board, part: usize, pad: usize) -> Vec<(String, Vec<String>)> {
+    let q = &board.parts[part];
+    let at = q.to_abs(q.pads[pad].pos);
+    let beside: Vec<String> = q.pads.iter().filter(|d| q.to_abs(d.pos).dist(at) <= 0.65 + 1e-6).map(|d| format!("pad {}.{}", q.refdes, d.name)).collect();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (lane, net, what) in rf_exits(board, None, &Aabb { lo: at, hi: at }.grow(4.0)) {
+        if !beside.contains(&what) {
+            continue;
+        }
+        for o in board.parts.iter().enumerate().filter(|(i, o)| *i != part && o.back == q.back && !o.pads.iter().any(|d| d.net == net)).map(|x| x.1) {
+            if o.abs_body().overlap(&lane) > 1e-6 {
+                match out.iter_mut().find(|x| x.0 == o.refdes) {
+                    Some(x) => x.1.push(what.clone()),
+                    None => out.push((o.refdes.clone(), vec![what.clone()])),
+                }
             }
         }
     }

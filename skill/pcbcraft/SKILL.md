@@ -180,7 +180,10 @@ that meets no track and no pad: what a pad left behind when a change of the sche
 put before a supply pin), or a via that stitches the plane. Look at it (`render --at X,Y`), drop the ones that stand
 before the pin, then `route --link NET`: that is often all it takes. A "to free it" line names the nets whose tracks
 wall the pad in, to be laid again with `--anew`; "after the via: … if the pad stays open" gives both steps, the plain
-`--link` first. "does not free it" means no routing helps: a pad of another part stands in the way, so the part is
+`--link` first. "RS6 stands in the way out of pad IC7.28, pad IC7.29" names a part in the room where the vias of
+this pin or the pins beside it go: where three pins in a row find room for one via, no order of routing and no
+`--anew` gets them all out, so move the part first (`room BOARD RS6`, `move … --no-route`, then
+`route --link open` with the pins' nets `--anew`). "does not free it" means no routing helps: a pad of another part stands in the way, so the part is
 moved or the copper drawn by hand. A pad its own track already leaves is not listed. A net with a zone (GND, a
 supply plane) is never among the nets to lay anew and `--anew` leaves its copper alone: its vias
 to the plane would go with it. Move that one piece with `copper --drop` or `--move`. A net "taken back" (its new
@@ -231,7 +234,9 @@ without vias (RF lines and their matching) stay, with their copper, so that the 
 `--free-rf` frees them too. Locked parts never move; they are named when they stand in the area. `room` (and so
 `make-room` and what you `move` to its spots) keeps the way out of a chip's pads free of parts not on the pad's net:
 for a pad on such a net 1 mm of lane, and for every edge pad of a chip of fine pitch (0.65 mm or less) room for a
-via right outside the pad. A refused spot says "the way out of pad IC7.28". `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
+via right outside the pad, for two rows of vias where the pins are closer than a via and its clearance (0.4 and
+0.5 mm pitch with the usual via: every other via stands a row further out). A refused spot says "the way out of
+pad IC7.28". A part placed before this rule may stand there still: a failed `route` names it. `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
 with the board before (`pcbcraft diff`): keep it or drop it.
 
 ## A small change to a routed board

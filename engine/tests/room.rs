@@ -161,10 +161,22 @@ fn the_way_out_of_a_fine_pitch_pad_is_kept_free() {
     // Right outside the pads' ends (x 22.4): the courtyard edge is at 22.5.
     let f = room::find(&b, &b.parts[r1], Some(r1), &room::Params { near: Pt::new(23.4, 20.0), count: 1, within: 4.0, step: 0.1, rots: vec![0.0], apart: 0.5, pad: None, clear: Vec::new() });
     let s = &f.spots[0];
-    // A via of the default class (its diameter and clearance) fits between the pads' ends and the part.
-    let need = 22.4 + b.rules.via_dia + b.rules.clearance;
+    // Two rows of vias of the default class fit between the pads' ends and the part: the pads are
+    // closer than a via and its clearance, so every other via stands a row further out.
+    assert!(0.5 < b.rules.via_dia + b.rules.clearance);
+    let need = 22.4 + 2.0 * (b.rules.via_dia + b.rules.clearance) + 0.1;
     assert!(s.mid.x - 0.9 >= need - 1e-6 || (s.mid.y - 20.0).abs() > 1.25 + 0.45, "R1 at {:?} stands in the pads' way out (needs x ≥ {need})", s.mid);
     assert!(f.first_refusal.as_deref().is_some_and(|w| w.contains("the way out of pad U1.")), "{:?}", f.first_refusal);
+    // A part that stands there already is named with the pads whose way it stands in, from any of
+    // the pads beside them; out of the lanes it is not.
+    let mut c = b.clone();
+    c.parts[r1].pos = Pt::new(23.8, 20.25);
+    let u1 = c.parts.iter().position(|q| q.refdes == "U1").unwrap();
+    let way = room::in_the_way(&c, u1, 2);
+    assert_eq!(way.len(), 1, "{way:?}");
+    assert_eq!(way[0].0, "R1");
+    assert!(way[0].1.contains(&"pad U1.4".to_string()) && !way[0].1.contains(&"pad U1.1".to_string()), "{way:?}");
+    assert!(room::in_the_way(&b, u1, 2).is_empty());
 }
 
 /// Making room: the small parts by the chip and those that serve it are free, a locked one and one

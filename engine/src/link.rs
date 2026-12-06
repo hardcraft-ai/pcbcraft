@@ -413,6 +413,11 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             for l in room::exits_lines(b, &ex) {
                 out.push(format!("    pad {}.{} {l}", part.refdes, part.pads[ap.pad].name));
             }
+            // A part in the lane of this pad or of the pads right beside it: no routing makes
+            // room where a part stands.
+            for (r, of) in room::in_the_way(b, ap.part, ap.pad) {
+                out.push(format!("    {r} stands in the way out of {}, where the pins' vias go: pcbcraft room BOARD {r} shows where else it fits, pcbcraft move puts it there", of.join(", ")));
+            }
             let stops = ends(&ex);
             // A via of a net with a zone that joins nothing but the plane: the way down of a pad
             // that has since left the net, or a via that stitches the plane. It can go by name.

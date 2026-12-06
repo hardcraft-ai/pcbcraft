@@ -208,3 +208,40 @@ fn a_pad_its_own_copper_already_leaves_is_not_called_held() {
     assert!(!lines.iter().any(|l| l.contains("P1.1")), "{lines:?}");
     assert!(lines.is_empty(), "{lines:?}");
 }
+
+#[test]
+fn a_part_in_the_way_out_of_a_fine_pitch_pin_is_named() {
+    use pcbcraft::link;
+    // Six pads 0.5 mm apart on the right edge of a chip, each on a net of its own with a pad far
+    // off, and a resistor on none of those nets right outside the pads' ends.
+    let mut pads = String::new();
+    let mut far = String::new();
+    let mut nets = String::new();
+    for k in 0..6 {
+        let y = -1.25 + 0.5 * k as f64;
+        nets += &format!(" (net {} \"N{}\")", k + 1, k + 1);
+        pads += &format!("(pad \"{}\" smd rect (at 2 {y}) (size 0.8 0.25) (layers \"F.Cu\") (net {} \"N{}\"))", k + 1, k + 1, k + 1);
+        far += &format!("  (footprint \"pad\" (layer \"F.Cu\") (at 35 {}) (property \"Reference\" \"P{}\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net {} \"N{}\")))\n", 5 + 5 * k, k + 1, k + 1, k + 1);
+    }
+    let src = format!(
+        r#"(kicad_pcb (version 20240108) (generator test)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 ""){nets} (net 7 "X")
+  (gr_rect (start 0 0) (end 40 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "Package_DFN_QFN:QFN" (layer "F.Cu") (at 20 20) (property "Reference" "U1") (property "Value" "x")
+    (fp_rect (start -2.5 -2.5) (end 2.5 2.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    {pads})
+{far}  (footprint "Resistor_SMD:R_0402_1005Metric" (layer "F.Cu") (at 23.3 20.25) (property "Reference" "R1") (property "Value" "1k")
+    (fp_rect (start -0.9 -0.45) (end 0.9 0.45) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 7 "X"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 7 "X")))
+  (segment (start 21.3 18) (end 21.3 22.5) (width 0.2) (layer "F.Cu") (net 7) (uuid "w")))"#
+    );
+    let (b, _) = kicad::parse(&src).unwrap();
+    // A track of X runs along the pads' inner ends, as a chip's middle pad would: no way out there.
+    // Pad 4 (y 20.25) has R1's pad right before it; pad 1 is two pads and more from R1's courtyard.
+    let lines = link::walled_ends(&b, b.net_id("N4").unwrap());
+    assert!(lines.iter().any(|l| l.starts_with("    R1 stands in the way out of pad U1.") && l.contains("pad U1.4") && l.contains("pcbcraft room BOARD R1")), "{lines:?}");
+    let lines = link::walled_ends(&b, b.net_id("N1").unwrap());
+    assert!(!lines.iter().any(|l| l.contains("stands in the way")), "{lines:?}");
+}
