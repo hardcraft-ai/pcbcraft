@@ -1,7 +1,7 @@
 {
   "name": "pcbcraft",
   "displayName": "PCBCraft",
-  "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel, and its bill of materials in a tab of its own.",
+  "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel, and its bill of materials in a tab of its own, and a printed box for it in a tab of its own (.pc_box).",
   "version": "0.0.45",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
@@ -28,7 +28,9 @@
     "onCustomEditor:pcbcraft.board",
     "onCustomEditor:pcbcraft.schematic",
     "workspaceContains:**/*.kicad_sch",
-    "onCustomEditor:pcbcraft.bom"
+    "onCustomEditor:pcbcraft.bom",
+    "onCustomEditor:pcbcraft.box",
+    "workspaceContains:**/*.pc_box"
   ],
   "contributes": {
     "commands": [
@@ -73,6 +75,12 @@
         "title": "Bill of materials",
         "category": "PCBCraft",
         "icon": "$(list-flat)"
+      },
+      {
+        "command": "pcbcraft.box",
+        "title": "Make a box for the board",
+        "category": "PCBCraft",
+        "icon": "$(package)"
       }
     ],
     "menus": {
@@ -96,6 +104,11 @@
           "command": "pcbcraft.bom",
           "when": "resourceExtname == '.kicad_pcb'",
           "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.box",
+          "when": "resourceExtname == '.kicad_pcb'",
+          "group": "navigation"
         }
       ],
       "editor/title/context": [
@@ -105,6 +118,10 @@
         },
         {
           "command": "pcbcraft.bom",
+          "when": "resourceExtname == '.kicad_pcb'"
+        },
+        {
+          "command": "pcbcraft.box",
           "when": "resourceExtname == '.kicad_pcb'"
         }
       ],
@@ -116,6 +133,11 @@
         },
         {
           "command": "pcbcraft.bom",
+          "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.box",
           "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
           "group": "navigation"
         }
@@ -224,6 +246,30 @@
           }
         ],
         "priority": "option"
+      },
+      {
+        "viewType": "pcbcraft.box",
+        "displayName": "PCBCraft box",
+        "selector": [
+          {
+            "filenamePattern": "*.pc_box"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "languages": [
+      {
+        "id": "json",
+        "extensions": [
+          ".pc_box"
+        ]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "*.pc_box",
+        "url": "./pc_box.schema.json"
       }
     ]
   }

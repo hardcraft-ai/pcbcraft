@@ -15,7 +15,7 @@ set -e
 cd "$(dirname "$0")/engine"
 H=/Volumes/HOMEROS/rust
 if [ -d "$H/cargo/bin" ]; then
-  export RUSTUP_HOME=$H/rustup CARGO_HOME=$H/cargo CARGO_TARGET_DIR=$H/target/pcbcraft
+  export RUSTUP_HOME=$H/rustup CARGO_HOME=$H/cargo CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$H/target/pcbcraft}
   export PATH=$H/cargo/bin:$PATH
 fi
 case "${1:-build}" in
@@ -32,6 +32,15 @@ case "${1:-build}" in
     "$exe" place "$out/demo.kicad_pcb" -o "$out/placed.kicad_pcb" --quiet >/dev/null
     "$exe" route "$out/placed.kicad_pcb" -o "$out/routed.kicad_pcb" --quiet >/dev/null
     "$exe" check "$out/routed.kicad_pcb"
+    # The box tab's solids (vscode/pcbox.mjs), where node is: a box for the made-up board, checked.
+    if command -v node >/dev/null; then
+      (cd ../vscode && npm install --silent --no-save manifold-3d@3.5.5)
+      export PCBCRAFT="$(cd "$(dirname "$exe")" && pwd)/pcbcraft"
+      node ../vscode/pcbox.mjs --new "$out/placed.kicad_pcb" 2>/dev/null
+      node ../vscode/pcbox.mjs "$out/placed.pc_box" 2>/dev/null
+      "$exe" enclosure "$out/placed.kicad_pcb" "$out/placed-base.stl" "$out/placed-lid.stl" >"$out/box.txt" || { cat "$out/box.txt"; exit 1; }
+      grep -E "^(  solid|fit)" "$out/box.txt"
+    fi
     rm -rf "$out"
     cd .. && PCBCRAFT="$(cd engine && cd "$(dirname "$exe")" && pwd)/pcbcraft" sh recipes/check.sh
     # The app uses the engine as a library: it must still build against it.
@@ -52,6 +61,10 @@ case "${1:-build}" in
   vscode)
     cd ../app && sh rakenna.sh vendor >/dev/null && cd ../vscode
     rm -rf media && cp -R ../app/dist media && rm -rf media/demo && cp -R ../skill media/skills
+    # Manifold makes the boxes' solids (pcbox.mjs): fetched by npm, packed beside the page.
+    npm install --silent --no-save manifold-3d@3.5.5
+    mkdir -p media/vendor/manifold && cp node_modules/manifold-3d/manifold.js node_modules/manifold-3d/manifold.wasm node_modules/manifold-3d/LICENSE media/vendor/manifold/
+    echo '{ "type": "module" }' > media/vendor/manifold/package.json
     cp ../LICENSE LICENSE
     npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
     rm -rf media LICENSE

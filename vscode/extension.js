@@ -10,6 +10,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { registerBox } = require('./box');
 
 let diagnostics;
 const panels = new Map();
@@ -21,6 +22,7 @@ const bomPanels = new Map();
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
   skills(context, false).catch((e) => log().appendLine(`skills: ${e}`));
+  registerBox(context, { run, page, log, whichBoard });
   context.subscriptions.push(
     diagnostics,
     vscode.commands.registerCommand('pcbcraft.open', (uri) => open(context, uri)),

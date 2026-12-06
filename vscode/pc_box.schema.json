@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PCBCraft box (.pc_box)",
+  "description": "A printed box for a KiCad board: what was decided about it. PCBCraft's tab makes the tray and the lid from this file and from the board, in the frame of `pcbcraft enclosure`: x to the right, y away from you, z up, 0,0,0 the near left corner of the board's outline at its bottom face. Lengths in mm. Left out: the default.",
+  "type": "object",
+  "required": ["board"],
+  "properties": {
+    "board": { "type": "string", "description": "The board, relative to this file: NAME.kicad_pcb." },
+    "process": { "enum": ["fdm", "jlc3dp-sla", "jlc3dp-mjf", "jlc3dp-sls", "jlc3dp-fdm"], "default": "fdm", "description": "How it is printed: the check holds the box to its limits (walls, holes, fit)." },
+    "gap": { "type": "number", "default": 0.5, "description": "Between the board's edge and the wall." },
+    "wall": { "type": "number", "default": 2.8, "description": "The wall. The lap joint halves it: each half must be a wall the process makes." },
+    "floor": { "type": "number", "default": 2.0, "description": "The tray's floor." },
+    "top": { "type": "number", "default": 2.0, "description": "The lid's top." },
+    "under": { "type": "number", "default": 3.0, "description": "Room under the board's bottom face: pins and parts of the back, and a little more. The screw posts are this high." },
+    "over": { "type": ["number", "null"], "default": null, "description": "Room over the board's top face to the lid's inside. null: the tallest part of the front and 1 mm." },
+    "fit": { "type": "number", "default": 0.25, "description": "Between printed parts that go together (the lap joint)." },
+    "lap": { "type": "number", "default": 2.0, "description": "How far the tray's inner rim stands up into the lid." },
+    "screw": { "enum": ["M2", "M2.5", "M3", "none"], "default": "M3", "description": "Screws from below through the tray and the board's mounting holes into posts of the lid. none, or a board without mounting holes: the board lies on a ledge and the lid presses it down." },
+    "rest": { "type": "number", "default": 1.2, "description": "Without screws: how far under the board's edge the ledge reaches." },
+    "press": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "Without screws: where posts of the lid press the board down, as [x, y] of free spots." },
+    "chamfer": { "type": "number", "default": 0.6, "description": "The outer edges of the floor and of the lid's top (an outline that is not convex keeps them sharp)." },
+    "margin": { "type": "number", "default": 0.5, "description": "Room round a part in its opening, unless the opening says its own." },
+    "openings": {
+      "type": "array",
+      "description": "Holes in the box. With a part: placed and sized from the part as `pcbcraft enclosure` lists it. Without: free, at a place of its own.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "part": { "type": "string", "description": "The part it is for, by reference (J1, SW2, D3)." },
+          "parts": { "type": "array", "items": { "type": "string" }, "description": "Several parts through one opening, their outlines taken together: connectors side by side, nearer than a wall to each other." },
+          "name": { "type": "string", "description": "A name for an opening without a part (a cable, a vent, a window)." },
+          "through": { "enum": ["left", "right", "front", "back", "top", "bottom"], "description": "Where it goes through: a wall, the lid's top or the tray's floor. With a part, left out: the edge the part stands at, else the top." },
+          "shape": { "enum": ["rect", "round"], "default": "rect" },
+          "size": { "description": "round: the diameter. rect without a part: [width, height] (a wall: along it and up; top or bottom: x and y). rect with a part, through top or bottom: [x, y] in place of the part's outline and margin.", "oneOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }] },
+          "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "Without a part: its middle. A wall: [along the wall (x for front and back, y for left and right), z]. Top or bottom: [x, y]." },
+          "margin": { "type": "number", "description": "Room round the part in this opening." },
+          "across": { "type": "number", "description": "Through a wall: the part's body along the wall, when the listing's (from its courtyard or a guess) is larger than the body." },
+          "up": { "type": "number", "description": "Through a wall: the part's body up from the board, when the listing's is a guess." },
+          "plug": { "type": "number", "description": "Through a wall: how much wider the opening is outside the connector's face, for a plug whose grip is larger." },
+          "why": { "type": "string", "description": "Why it is there: kept for the person and their AI." }
+        }
+      }
+    },
+    "notes": { "type": "string", "description": "Anything to remember about the box." }
+  }
+}
