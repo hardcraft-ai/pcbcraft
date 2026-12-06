@@ -173,7 +173,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            or open, each copper layer's role, routing direction and zones,
                                            the net classes, the habits that change routing
   pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards;
-                                           also test points and parts far from the chip they serve
+                                           also test points and parts far from the chip they serve;
+                                           --kind dangling[,clearance…] lists every fault of those kinds
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -189,7 +190,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            up, lay a track through points (as wide as its net is drawn
                                            where it starts, unless WIDTH is given), set or move a via (the
                                            net class's size, DIA/DRILL, or like: the size most of the net's
-                                           vias have). Refused, and
+                                           vias not of the class's size have, as the router's from pads
+                                           to a plane). Refused, and
                                            nothing written, when a connection is lost or a fault is new
                                            (--open-ok: taking copper up may leave links open, a fault is
                                            still refused); otherwise the board is written and kept as a
@@ -1201,6 +1203,24 @@ fn check(argv: &[String]) -> Result<bool, String> {
         note_rules(&a.board()?);
     }
     let rep = drc::check(&b);
+    // --kind dangling[,clearance…]: every fault of those kinds, none left out for the others.
+    if let Some(kinds) = a.get("kind") {
+        let kinds: Vec<&str> = kinds.split(',').map(str::trim).collect();
+        let known = ["clearance", "edge", "courtyard", "keepout", "via_pad", "dangling"];
+        if let Some(k) = kinds.iter().find(|k| !rep.violations.iter().any(|v| v.kind == **k) && !known.contains(k)) {
+            return Err(format!("--kind {k}: one of {}", known.join(", ")));
+        }
+        let only: Vec<&drc::Violation> = rep.violations.iter().filter(|v| kinds.contains(&v.kind)).collect();
+        if a.has("json") {
+            println!("{}", Json::obj(vec![("kinds", Json::Arr(kinds.iter().map(|k| (*k).into()).collect())), ("count", only.len().into()), ("violations", Json::Arr(only.iter().map(|v| drc::violation_json(v)).collect()))]).pretty());
+        } else {
+            println!("check      {} fault(s) of {}", only.len(), kinds.join(", "));
+            for v in &only {
+                println!("  {:<10} {} at ({:.2}, {:.2}): {:.3} mm, needs {:.3}", v.kind, v.what, v.at.x, v.at.y, v.actual, v.required);
+            }
+        }
+        return Ok(only.is_empty());
+    }
     let skews = match_skews(&b, &doc, &a)?;
     if a.has("json") {
         let mut j = rep.to_json(&b);
@@ -1842,19 +1862,44 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if let Some(r) = &router {
         print_failed(&b, r);
     }
-    let tidy = drc::drop_dangling(&mut b, &nets);
-    if tidy > 0 {
-        println!("  tidy       {tidy} track(s) of these nets that led nowhere taken up");
+    // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
+    // joins one layer only, and on until every end meets something.
+    // The vias the nets had before stay, set by hand or by `copper --via` for the router to use.
+    let vkey = |v: &pcbcraft::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
+    let old_vias: std::collections::HashSet<_> = start.vias.iter().filter(|v| !v.locked).map(vkey).collect();
+    for v in b.vias.iter_mut() {
+        v.locked |= old_vias.contains(&vkey(v));
+    }
+    let (mut tidy, mut tidy_vias) = (0, 0);
+    loop {
+        let (t, v) = (drc::drop_dangling(&mut b, &nets), drc::drop_loose_vias(&mut b, &nets, 2));
+        (tidy, tidy_vias) = (tidy + t, tidy_vias + v);
+        if t + v == 0 {
+            break;
+        }
+    }
+    for v in b.vias.iter_mut() {
+        if old_vias.contains(&vkey(v)) {
+            v.locked = false;
+        }
+    }
+    if tidy + tidy_vias > 0 {
+        println!("  tidy       {tidy} track(s) and {tidy_vias} via(s) of these nets that led nowhere taken up or cut short");
     }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
+    // A net said joined above that the tidy left open again is said so, and the call fails.
+    let reopened: Vec<&str> = rep.nets.iter().filter(|x| x.2 == 0 && x.1 > 0 && chk.unconnected.iter().any(|u| u.0 == x.0)).map(|x| b.net_name(x.0)).collect();
+    for n in &reopened {
+        println!("  open again {n}: joined, then open after the tidy");
+    }
     print_check(&b, &chk);
     println!("wrote {}", out.display());
     if !a.has("o") {
         let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
         save_point(&out, "route", &format!("link {}", names.join(" ")), route_params_json(&p), project::characterize(&b, &chk))?;
     }
-    Ok(backed.is_empty() && rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
+    Ok(backed.is_empty() && reopened.is_empty() && rep.nets.iter().all(|x| x.2 == 0) && chk.count("clearance") == 0 && chk.count("edge") == 0 && chk.count("keepout") == 0)
 }
 
 /// `route --rest`: route what is open, keep everything else.
@@ -3662,10 +3707,17 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
     for c in &plan.changes {
         println!("  {}", c.line());
     }
+    for c in &plan.skipped {
+        println!("  not done   {}", c.line().trim_start());
+    }
     for n in &plan.notes {
         println!("  note       {n}");
     }
     if plan.changes.is_empty() {
+        if !plan.skipped.is_empty() {
+            println!("nothing written: no change could be made");
+            return Ok(false);
+        }
         println!("nothing to do: the board is as the schematic says");
         return Ok(true);
     }
@@ -3680,7 +3732,7 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
     println!("wrote {}", out.display());
     if !done.open.is_empty() {
         let links: Vec<String> = done.open.iter().map(|n| format!("--link '{n}'")).collect();
-        println!("next       pcbcraft route {} {}", a.pos[0], links.join(" "));
+        println!("next       pcbcraft route {} {}", out.display(), links.join(" "));
     }
     if b.waiting().iter().any(|w| *w) {
         println!("next       new parts wait beside the board: pcbcraft room BOARD REF --near X,Y finds them a place, move puts them there");
@@ -3688,7 +3740,8 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
     if !a.has("o") {
         save_point(&out, "update", &format!("{} change(s) from the schematic", plan.changes.len()), Json::Null, project::characterize(&b, &chk))?;
     }
-    Ok(true)
+    // A change not made is a failure the caller sees, though the rest was written.
+    Ok(plan.skipped.is_empty())
 }
 
 fn fields_cmd(argv: &[String]) -> Result<bool, String> {
@@ -5208,7 +5261,8 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
     }
     for v in a.all("via") {
         // NET:X,Y, and a size after it when wanted: DIA/DRILL, or "like" for the size most of the
-        // net's vias have (those the router set from pads to a plane, often smaller than the class's).
+        // net's vias have that are not of its class's size (those the router set from pads to a
+        // plane, often smaller than the class's).
         let (head, last) = v.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y[:DIA/DRILL|like]"))?;
         let (n, p, size) = if last.contains('/') || last == "like" {
             let (n, p) = head.rsplit_once(':').ok_or_else(|| format!("--via '{v}': NET:X,Y[:DIA/DRILL|like]"))?;
@@ -5221,15 +5275,21 @@ fn copper_cmd(argv: &[String]) -> Result<bool, String> {
         let (dia, drill) = match size {
             None => (c.via_dia, c.via_drill),
             Some("like") => {
+                // The class's own size is what no size gives already: "like" is the size most of
+                // the net's other vias have, the router's from pads to a plane among them.
+                let class = ((c.via_dia * 1000.0).round() as i64, (c.via_drill * 1000.0).round() as i64);
                 let mut sizes: Vec<((i64, i64), usize)> = Vec::new();
                 for x in board.vias.iter().filter(|x| x.net == n) {
                     let k = ((x.dia * 1000.0).round() as i64, (x.drill * 1000.0).round() as i64);
+                    if k == class {
+                        continue;
+                    }
                     match sizes.iter_mut().find(|s| s.0 == k) {
                         Some(s) => s.1 += 1,
                         None => sizes.push((k, 1)),
                     }
                 }
-                let best = sizes.iter().max_by_key(|s| s.1).ok_or_else(|| format!("--via '{v}': the net has no vias to take the size of"))?;
+                let best = sizes.iter().max_by_key(|s| s.1).ok_or_else(|| format!("--via '{v}': the net has no vias but of its class's size ({}/{}); give DIA/DRILL", c.via_dia, c.via_drill))?;
                 (best.0 .0 as f64 / 1000.0, best.0 .1 as f64 / 1000.0)
             }
             Some(t) => {

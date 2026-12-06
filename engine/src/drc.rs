@@ -74,16 +74,7 @@ impl Report {
                     self.violations
                         .iter()
                         .take(200)
-                        .map(|v| {
-                            Json::obj(vec![
-                                ("kind", v.kind.into()),
-                                ("what", v.what.clone().into()),
-                                ("x", v.at.x.into()),
-                                ("y", v.at.y.into()),
-                                ("actual", ((v.actual * 1e4).round() / 1e4).into()),
-                                ("required", v.required.into()),
-                            ])
-                        })
+                        .map(violation_json)
                         .collect(),
                 ),
             ),
@@ -685,20 +676,118 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
 }
 
 /// Take up the tracks that lead nowhere: a track with an end that touches nothing, and then the
-/// one that led to it, until every end left touches something. Tracks laid by hand and locked
-/// stay, and so do the tracks of nets not named. Returns how many were taken up.
+/// one that led to it, until every end left touches something. A track that another track or a
+/// via meets part-way along is cut there instead, and only the piece beyond goes. Tracks laid by
+/// hand and locked stay, and so do the tracks of nets not named. Returns how many were taken up
+/// or cut.
 pub fn drop_dangling(board: &mut Board, nets: &[usize]) -> usize {
     let mut taken = 0;
     loop {
-        let mut gone: Vec<usize> = dangling(board).into_iter().map(|d| d.0).filter(|&i| !board.tracks[i].locked && nets.contains(&board.tracks[i].net)).collect();
-        gone.sort_unstable();
-        gone.dedup();
-        if gone.is_empty() {
+        let mut loose: Vec<(usize, Pt)> = dangling(board).into_iter().filter(|&(i, _)| !board.tracks[i].locked && nets.contains(&board.tracks[i].net)).collect();
+        loose.sort_by_key(|d| d.0);
+        loose.dedup_by_key(|d| d.0);
+        if loose.is_empty() {
             return taken;
         }
-        taken += gone.len();
+        taken += loose.len();
+        let mut gone = Vec::new();
+        for (i, e) in loose {
+            match part_way(board, i, e) {
+                Some(cut) => {
+                    let t = &mut board.tracks[i];
+                    if t.a.dist(e) < t.b.dist(e) {
+                        t.a = cut;
+                    } else {
+                        t.b = cut;
+                    }
+                }
+                None => gone.push(i),
+            }
+        }
         for i in gone.into_iter().rev() {
             board.tracks.remove(i);
         }
     }
+}
+
+/// Where another track's end or a via of its net meets track `i` part-way, the nearest to its
+/// loose end `e`: the track is cut there. None when nothing does short of its other end.
+fn part_way(board: &Board, i: usize, e: Pt) -> Option<Pt> {
+    let t = &board.tracks[i];
+    let far = if t.a.dist(e) < t.b.dist(e) { t.b } else { t.a };
+    let len = e.dist(far);
+    if len < 1e-6 {
+        return None;
+    }
+    let dir = (far - e) * (1.0 / len);
+    let nl = board.layers.len();
+    let along = |p: Pt, reach: f64| -> Option<f64> {
+        let s = (p - e).dot(dir);
+        let on = e + dir * s;
+        (s > 1e-3 && s < len - 1e-3 && on.dist(p) <= reach).then_some(s)
+    };
+    let mut best: Option<f64> = None;
+    for (j, u) in board.tracks.iter().enumerate() {
+        if j == i || u.net != t.net || u.layer != t.layer {
+            continue;
+        }
+        for p in [u.a, u.b] {
+            if let Some(s) = along(p, (t.width / 2.0).max(1e-3)) {
+                best = Some(best.map_or(s, |b: f64| b.min(s)));
+            }
+        }
+    }
+    for v in board.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & (1 << t.layer) != 0) {
+        if let Some(s) = along(v.pos, (v.dia / 2.0).max(1e-3)) {
+            best = Some(best.map_or(s, |b: f64| b.min(s)));
+        }
+    }
+    best.map(|s| e + dir * s)
+}
+
+/// Take up the vias of `nets` that join fewer than `least` copper layers by tracks and pads, and
+/// stand in no area of their net: with 1 a via that joins nothing, with 2 also the end of a run
+/// that goes nowhere through it. Locked vias stay. Returns how many went.
+pub fn drop_loose_vias(board: &mut Board, nets: &[usize], least: u32) -> usize {
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let keep: Vec<bool> = board
+        .vias
+        .iter()
+        .map(|v| {
+            if v.locked || !nets.contains(&v.net) {
+                return true;
+            }
+            let span = v.layer_mask(nl);
+            if board.zones.iter().any(|z| z.net == v.net && z.layers & span != 0 && z.polys.iter().any(|poly| point_in_poly(v.pos, poly))) {
+                return true;
+            }
+            let mut met = 0u32;
+            for t in board.tracks.iter().filter(|t| t.net == v.net && span & (1 << t.layer) != 0) {
+                if dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0 {
+                    met |= 1 << t.layer;
+                }
+            }
+            for ap in pads.iter().filter(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0) {
+                met |= ap.layers & span;
+            }
+            met.count_ones() >= least
+        })
+        .collect();
+    let before = board.vias.len();
+    let mut k = keep.iter();
+    board.vias.retain(|_| *k.next().unwrap());
+    before - board.vias.len()
+}
+
+/// One fault as `check --json` gives it.
+pub fn violation_json(v: &Violation) -> Json {
+    Json::obj(vec![
+        ("kind", v.kind.into()),
+        ("what", v.what.clone().into()),
+        ("x", v.at.x.into()),
+        ("y", v.at.y.into()),
+        ("actual", ((v.actual * 1e4).round() / 1e4).into()),
+        ("required", v.required.into()),
+    ])
 }

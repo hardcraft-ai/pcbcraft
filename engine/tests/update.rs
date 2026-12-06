@@ -48,9 +48,66 @@ fn the_differences_in_the_boards_terms() {
     // The copper that ended in R2's changed pad goes, and so does R3's; the renamed net's stays.
     let mut now = b.clone();
     now.parts.retain(|q| q.refdes != "R3");
-    let only_pad = Plan { changes: p.changes.iter().filter(|c| matches!(c, Change::PadNet { .. } | Change::Removed { .. })).cloned().collect(), notes: vec![] };
+    let only_pad = Plan { changes: p.changes.iter().filter(|c| matches!(c, Change::PadNet { .. } | Change::Removed { .. })).cloned().collect(), notes: vec![], skipped: vec![] };
     let done = take_up(&b, &mut now, &only_pad);
     assert_eq!(done.tracks, 1, "the track from R2.2 to R3.1");
     assert_eq!(now.tracks.len(), 1);
     assert_eq!(now.net_name(now.tracks[0].net), "Net-(R1-Pad2)");
+}
+
+/// A footprint from the project's own library by `${KIPRJMOD}`, the board named by its
+/// bare file name in its folder; and one in no library, kept with its copper.
+#[test]
+fn the_project_library_by_a_bare_name_and_a_change_not_made() {
+    use pcbcraft::update::write;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-update-lib-{}", std::process::id()));
+    let lib = dir.join("lib/mylib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(dir.join("fp-lib-table"), "(fp_lib_table (version 7)\n  (lib (name \"mylib\") (type \"KiCad\") (uri \"${KIPRJMOD}/lib/mylib.pretty\") (options \"\") (descr \"\")))\n").unwrap();
+    std::fs::write(
+        lib.join("R_0805.kicad_mod"),
+        "(footprint \"R_0805\" (layer \"F.Cu\")\n  (pad \"1\" smd rect (at -1 0) (size 1 1.2) (layers \"F.Cu\" \"F.Mask\"))\n  (pad \"2\" smd rect (at 1 0) (size 1 1.2) (layers \"F.Cu\" \"F.Mask\")))\n",
+    )
+    .unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    let (b, mut doc) = kicad::parse(BOARD).unwrap();
+    let net = Sx::parse(
+        r#"(export (version "E") (components (comp (ref "R1") (value "10k") (footprint "mylib:R_0805")) (comp (ref "R2") (value "1k") (footprint "nolib:R_0805")) (comp (ref "R3") (value "1k") (footprint "R_0603")))
+  (nets (net (code "1") (name "A") (node (ref "R1") (pin "1")) (node (ref "R3") (pin "2"))) (net (code "2") (name "Net-(R1-Pad2)") (node (ref "R1") (pin "2")) (node (ref "R2") (pin "1"))) (net (code "3") (name "B") (node (ref "R2") (pin "2")) (node (ref "R3") (pin "1")))))"#,
+    )
+    .unwrap();
+    let mut p = plan(&b, &net);
+    assert_eq!(p.changes.len(), 2, "{:#?}", p.changes);
+    write(&mut doc, &b, &mut p, &net, std::path::Path::new("board.kicad_pcb")).unwrap();
+    assert_eq!(p.changes, vec![Change::Footprint { part: "R1".into(), from: "R_0603".into(), to: "mylib:R_0805".into() }], "{:?}", p.notes);
+    assert_eq!(p.skipped.len(), 1, "R2's footprint is in no library");
+    let (mut now, _) = kicad::reparse(&doc, std::path::Path::new("board.kicad_pcb")).unwrap();
+    let r1 = now.parts.iter().find(|q| q.refdes == "R1").unwrap();
+    assert_eq!(r1.footprint, "mylib:R_0805");
+    // R1's copper goes; R2 was kept, and so is the track between R2 and R3.
+    let done = take_up(&b, &mut now, &p);
+    assert_eq!(done.tracks, 1, "{done:?}");
+    assert_eq!(now.net_name(now.tracks[0].net), "B");
+    // The nets of R1's pads are open, B (R2 kept) is not.
+    assert_eq!(done.open, vec!["A".to_string(), "Net-(R1-Pad2)".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run is taken up from the changed pad only as far as the nearest via: what lies beyond stays.
+#[test]
+fn a_run_is_taken_up_as_far_as_its_first_via() {
+    let board = BOARD.replace(
+        r#"  (segment (start 10.8 10) (end 19.2 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))"#,
+        r#"  (segment (start 10.8 10) (end 13 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))
+  (via (at 13 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "Net-(R1-Pad2)") (uuid "v1"))
+  (segment (start 13 10) (end 17 10) (width 0.25) (layer "B.Cu") (net "Net-(R1-Pad2)") (uuid "s3"))
+  (via (at 17 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "Net-(R1-Pad2)") (uuid "v2"))
+  (segment (start 17 10) (end 19.2 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s4"))"#,
+    );
+    let (b, _) = kicad::parse(&board).unwrap();
+    let p = Plan { changes: vec![Change::PadNet { part: "R1".into(), pad: "2".into(), from: "Net-(R1-Pad2)".into(), to: "A".into() }], ..Default::default() };
+    let mut now = b.clone();
+    let done = take_up(&b, &mut now, &p);
+    assert_eq!((done.tracks, done.vias), (1, 0), "only the piece from the pad to the first via");
+    assert_eq!(now.tracks.iter().filter(|t| now.net_name(t.net) == "Net-(R1-Pad2)").count(), 2);
 }

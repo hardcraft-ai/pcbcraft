@@ -41,7 +41,15 @@ fn stock_dir() -> Option<PathBuf> {
 }
 
 /// Library nickname -> directory, from the project's and the user's footprint library tables.
+/// A project's folder as `${KIPRJMOD}` must be: a board given by its bare file name has the
+/// empty folder for parent, which would put the project's libraries at the root.
+pub(crate) fn project_dir(project: &Path) -> PathBuf {
+    let p = if project.as_os_str().is_empty() { Path::new(".") } else { project };
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
 pub(crate) fn library_dirs(project: &Path) -> HashMap<String, PathBuf> {
+    let project = &project_dir(project);
     let stock = stock_dir();
     let mut tables = vec![project.join("fp-lib-table")];
     for base in [home().join("Library/Preferences/kicad"), home().join(".config/kicad"), home().join("AppData/Roaming/kicad")] {

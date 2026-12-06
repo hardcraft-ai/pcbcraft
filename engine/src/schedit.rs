@@ -39,6 +39,7 @@ fn stock_dir() -> Option<PathBuf> {
 /// Library nickname → file (or folder of one file a symbol), from the project's and the user's
 /// symbol library tables, and every library KiCad comes with by its file's name.
 pub fn libraries(project: &Path) -> Vec<(String, PathBuf)> {
+    let project = &crate::import::project_dir(project);
     let stock = stock_dir();
     let mut tables = vec![project.join("sym-lib-table")];
     for base in [home().join("Library/Preferences/kicad"), home().join(".config/kicad"), home().join("AppData/Roaming/kicad")] {

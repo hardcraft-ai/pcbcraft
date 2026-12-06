@@ -55,6 +55,9 @@ pub struct Plan {
     /// Said, not done: a footprint not in the libraries, a part on the back to exchange, a part
     /// without a symbol that has no nets (kept, as a hole or a logo is).
     pub notes: Vec<String>,
+    /// Changes that could not be written (a footprint in no library, a part on the back): the
+    /// part stays as it was, and so does its copper.
+    pub skipped: Vec<Change>,
 }
 
 /// What writing the plan did to the copper.
@@ -190,12 +193,12 @@ fn reference(fp: &Sx) -> Option<&str> {
 /// board read again.
 pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: &Path) -> Result<(), String> {
     let (syms, pins) = symbols(netlist);
-    let project = path.parent().unwrap_or(Path::new("."));
-    let libs = import::library_dirs(project);
+    let libs = import::library_dirs(path.parent().unwrap_or(Path::new("")));
     let mut rng = Rng::new(0x5550_4454);
     let bb = board.bbox();
     let mut beside = 0usize;
     let mut notes = Vec::new();
+    let mut skipped: Vec<Change> = Vec::new();
     let changes = plan.changes.clone();
     // Renames first, in the table and on every pad: tracks and vias carry the number only.
     for c in &changes {
@@ -231,12 +234,14 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
             }
             Change::Footprint { part, to, .. } => {
                 let Some(lib) = import::find_footprint(to, &libs) else {
-                    notes.push(format!("{part}: footprint {to} is in no library found: kept as it was"));
+                    notes.push(format!("{part}: footprint {to} is in no library found: kept as it was, its copper too"));
+                    skipped.push(c.clone());
                     continue;
                 };
                 let i = board.parts.iter().position(|q| &q.refdes == part).ok_or("part gone")?;
                 if board.parts[i].back {
                     notes.push(format!("{part} is on the back: its footprint is exchanged in KiCad (or flip it to the front first)"));
+                    skipped.push(c.clone());
                     continue;
                 }
                 let items = doc.root.items_mut().ok_or("bad board file")?;
@@ -265,6 +270,7 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
             Change::Added { part, footprint } => {
                 let Some(mut fp) = import::find_footprint(footprint, &libs) else {
                     notes.push(format!("{part}: footprint {footprint} is in no library found: not added"));
+                    skipped.push(c.clone());
                     continue;
                 };
                 let s = &syms[part];
@@ -330,6 +336,9 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
         }
     }
     plan.notes.extend(notes);
+    // What was not written is not taken as done: its copper stays.
+    plan.changes.retain(|c| !skipped.contains(c));
+    plan.skipped = skipped;
     Ok(())
 }
 
@@ -387,36 +396,20 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     })).collect();
     let mut k = near_pad.iter();
     now.vias.retain(|_| !*k.next().unwrap());
-    drc::drop_dangling(now, &ids);
-    // A via of those nets left joining fewer than two layers joins nothing.
-    let nl = now.layers.len();
-    let pads_now = now.abs_pads();
-    let layers_met = |b: &Board, v: &crate::board::Via| -> u32 {
-        let span = v.layer_mask(nl);
-        let mut met = 0u32;
-        for t in b.tracks.iter().filter(|t| t.net == v.net && span & (1 << t.layer) != 0) {
-            if crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0 {
-                met |= 1 << t.layer;
-            }
+    // Taken up only as far as the nearest via or junction: a run a person may have shaped stays,
+    // and `route --link` builds on it. A via left joining nothing goes.
+    loop {
+        let n = drc::drop_dangling(now, &ids) + drc::drop_loose_vias(now, &ids, 1);
+        if n == 0 {
+            break;
         }
-        for ap in pads_now.iter().filter(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= v.dia / 2.0) {
-            met |= ap.layers & span;
-        }
-        for z in b.zones.iter().filter(|z| z.net == v.net) {
-            if z.polys.iter().any(|poly| crate::geom::point_in_poly(v.pos, poly)) {
-                met |= z.layers & span;
-            }
-        }
-        met
-    };
-    let keep: Vec<bool> = now.vias.iter().map(|v| v.locked || !ids.contains(&v.net) || layers_met(now, v).count_ones() >= 2).collect();
-    let mut k = keep.iter();
-    now.vias.retain(|_| *k.next().unwrap());
-    drc::drop_dangling(now, &ids);
+    }
     done.tracks = before_tracks - now.tracks.len();
     done.vias = before_vias - now.vias.len();
+    // The nets this change opened, not every net open on the board (a plane net counted open
+    // where its area is not filled, say).
     let rep = drc::check(now);
-    let mut open: Vec<String> = rep.unconnected.iter().map(|u| now.net_name(u.0).to_string()).collect();
+    let mut open: Vec<String> = rep.unconnected.iter().filter(|u| ids.contains(&u.0)).map(|u| now.net_name(u.0).to_string()).collect();
     open.sort();
     open.dedup();
     done.open = open;

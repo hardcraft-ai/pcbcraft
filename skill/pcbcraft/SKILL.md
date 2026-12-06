@@ -167,16 +167,21 @@ errors). Show the change with `pcbcraft diff` before it is committed.
 ## The schematic changed after routing
 
 Do not make the board anew. `pcbcraft update BOARD` lists what differs from the schematic in the board's terms; show
-the list to the user. `pcbcraft update BOARD --apply` writes it, takes up only the copper of the changed pads and names
-the nets left open; `pcbcraft route BOARD --link NET …` with exactly those, then `fill`, `check`. A new part waits
+the list to the user. `pcbcraft update BOARD --apply` writes it, takes up the copper of the changed pads only as far as the nearest via or
+junction (the run beyond, shaped by hand perhaps, stays) and names the nets it opened on its `next` line;
+`pcbcraft route BOARD --link NET …` with exactly those, then `fill`, `check`. A change it could not make (a footprint in
+no library, a part on the back) is a `not done` line, the part and its copper stay, and the exit code is not 0. A new part waits
 beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
-A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias have.
+A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
 ## Track ends that lead nowhere
 
 `check` counts "dangling": a track end that touches nothing of its net, no track, via, pad or zone (KiCad's
 `track_dangling`). `move` and `route --link` take up such stubs of the nets they worked on, and say so on a `tidy`
-line; a stub left from older work or from KiCad goes with `pcbcraft route BOARD --link NET`, which tidies that net.
+line. A track that another meets part-way is cut there and only the piece beyond goes; a net that the tidy leaves open
+again is named on an `open again` line and the call fails. A stub left from older work or from KiCad goes with
+`pcbcraft route BOARD --link NET`, which tidies that net. `pcbcraft check BOARD --kind dangling` lists every one, not
+only the first among the other faults (`--json` the same).
 A board with zones not poured reads them by their outlines; KiCad's own check wants them poured (`pcbcraft fill`).
 
 `check` also prints `support` lines, the farthest first (`--json`: `support`): a part that serves a chip standing
