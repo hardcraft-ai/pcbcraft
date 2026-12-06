@@ -55,7 +55,7 @@ fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), S
     };
     let sch = d.sch.clone();
     let sh = sch.sheets.iter().find(|s| s.path == d.paths[0]).ok_or("the sheet is not in the schematic's hierarchy")?;
-    let ground = |n: usize| n != 0 && crate::support::ground_name(&sch.nets[n]);
+    let ground = |n: usize| n != 0 && crate::names::ground(&sch.nets[n]);
     let short = |n: usize| sch.nets[n].rsplit('/').next().unwrap_or("").to_string();
     let units: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|y| y.reference == r).collect();
     if units.is_empty() {

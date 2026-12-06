@@ -473,10 +473,7 @@ fn wants(board: &Board, points: &[&Part]) -> Vec<String> {
     let covered: std::collections::HashSet<usize> = points.iter().map(|q| q.pads[0].net).collect();
     let name = |n: usize| board.net_name(n).to_string();
     let open = |n: usize| n == 0 || name(n).starts_with("unconnected-");
-    let chip = |p: &Part| {
-        let pre: String = p.refdes.rsplit_once('-').map(|(_, b)| b).unwrap_or(&p.refdes).chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-        matches!(pre.as_str(), "U" | "IC") && p.pads.len() >= 3
-    };
+    let chip = crate::names::chip;
     // Processors: chips with a debug port.
     for p in board.parts.iter().filter(|p| chip(p)) {
         let roles: Vec<(&str, usize, &Pad)> = p.pads.iter().filter(|q| !open(q.net)).filter_map(|q| role(p, q, &name(q.net)).map(|r| (r, q.net, q))).collect();
@@ -508,14 +505,14 @@ fn wants(board: &Board, points: &[&Part]) -> Vec<String> {
     let mut grounds = 0;
     for n in 1..board.nets.len() {
         let nm = name(n);
-        if crate::support::ground_name(&nm) {
+        if crate::names::ground(&nm) {
             grounds += points.iter().filter(|q| q.pads[0].net == n).count();
         } else if !open(n) && !nm.starts_with("Net-(") && !nm.to_uppercase().replace('_', "").contains("VCAP") && {
             // Driven by a supply output, or named a supply and feeding a supply input or a
             // capacitor to ground (a signal with a voltage in its name, SDA_5V, does neither).
             let pin = |t: &str| board.parts.iter().any(|p| chip(p) && p.pads.iter().any(|q| q.net == n && q.pin_type == t));
-            let cap = board.parts.iter().any(|p| p.refdes.rsplit_once('-').map(|(_, b)| b).unwrap_or(&p.refdes).starts_with('C') && p.pads.len() == 2 && p.pads.iter().any(|q| q.net == n) && p.pads.iter().any(|q| crate::support::ground_name(&name(q.net))));
-            let named = crate::support::supply_name(&nm) || crate::parts::net_volts(&nm).is_some();
+            let cap = board.parts.iter().any(|p| crate::names::prefix(&p.refdes) == "C" && p.pads.len() == 2 && p.pads.iter().any(|q| q.net == n) && p.pads.iter().any(|q| crate::names::ground(&name(q.net))));
+            let named = crate::names::supply(&nm) || crate::parts::net_volts(&nm).is_some();
             pin("power_out") || named && (pin("power_in") || cap)
         } {
             rails.insert(n);

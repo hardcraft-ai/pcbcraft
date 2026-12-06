@@ -370,8 +370,7 @@ fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize
     };
     let mut out = Vec::new();
     for (i, q) in board.parts.iter().enumerate() {
-        let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-        if Some(i) == skip || !matches!(pre.as_str(), "U" | "IC") || q.pads.len() < 3 || !area.grow(q.body.w().max(q.body.h())).contains(q.pos) {
+        if Some(i) == skip || !crate::names::chip(q) || !area.grow(q.body.w().max(q.body.h())).contains(q.pos) {
             continue;
         }
         let smd: Vec<&crate::board::Pad> = q.pads.iter().filter(|d| d.kind == PadKind::Smd).collect();
@@ -424,7 +423,7 @@ pub fn make_room(board: &mut Board, chips: &[usize], free: &[usize], reach: f64)
     let waiting = board.waiting();
     let kind = |i: usize| -> u8 {
         let q = &board.parts[i];
-        let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let pre = crate::names::prefix(&q.refdes);
         match ties.iter().find(|t| t.part == i) {
             Some(_) if pre == "Y" || pre == "X" => 0,
             Some(_) => 1,
@@ -526,12 +525,6 @@ pub fn chips_named(b: &Board, list: &str) -> Result<Vec<usize>, String> {
     Ok(chips)
 }
 
-/// A part small enough to be moved out of a chip's way: no chip, connector, switch or hole.
-fn small(q: &Part) -> bool {
-    let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    !matches!(pre.as_str(), "U" | "IC" | "J" | "P" | "CN" | "SW" | "H" | "MH") && q.body.w() * q.body.h() <= 40.0
-}
-
 /// Set free the small parts within the radius of the chips, those that serve the chips wherever
 /// they stand, and those waiting beside the board; every other part is locked for the run. The
 /// copper at the freed parts' pads is taken up, and with `clear_copper` all that is in the area.
@@ -559,16 +552,16 @@ pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<F
         .collect();
     let restricted = |n: usize| restricted_net.get(n).copied().unwrap_or(false);
     let on_rf: Vec<bool> = b.parts.iter().map(|q| !m.free_rf && q.pads.iter().any(|d| restricted(d.net))).collect();
-    let kept_rf: Vec<&str> = (0..b.parts.len()).filter(|&i| on_rf[i] && !chips.contains(&i) && small(&b.parts[i]) && near(b, i)).map(|i| b.parts[i].refdes.as_str()).collect();
+    let kept_rf: Vec<&str> = (0..b.parts.len()).filter(|&i| on_rf[i] && !chips.contains(&i) && crate::names::small(&b.parts[i]) && near(b, i)).map(|i| b.parts[i].refdes.as_str()).collect();
     if !kept_rf.is_empty() {
         say(format!("held       {} on nets of a class kept to its layers or without vias: they stay with their copper (--free-rf frees them)", kept_rf.join(" ")));
     }
     // A locked part stays where it is: it is named when it stands in the area.
-    let locked_here: Vec<&str> = (0..b.parts.len()).filter(|&i| b.parts[i].locked && !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && (serving.contains(&i) || near(b, i))).map(|i| b.parts[i].refdes.as_str()).collect();
+    let locked_here: Vec<&str> = (0..b.parts.len()).filter(|&i| b.parts[i].locked && !chips.contains(&i) && crate::names::small(&b.parts[i]) && !on_rf[i] && (serving.contains(&i) || near(b, i))).map(|i| b.parts[i].refdes.as_str()).collect();
     if !locked_here.is_empty() {
         say(format!("held       {} locked: they stay (unlock them to let them move)", locked_here.join(" ")));
     }
-    let free: Vec<usize> = (0..b.parts.len()).filter(|&i| !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && !b.parts[i].locked).filter(|&i| waiting[i] || serving.contains(&i) || near(b, i)).collect();
+    let free: Vec<usize> = (0..b.parts.len()).filter(|&i| !chips.contains(&i) && crate::names::small(&b.parts[i]) && !on_rf[i] && !b.parts[i].locked).filter(|&i| waiting[i] || serving.contains(&i) || near(b, i)).collect();
     if free.is_empty() {
         return Err(format!("--make-room: no small part within {radius} mm of {list}"));
     }

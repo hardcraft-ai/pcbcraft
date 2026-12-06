@@ -237,7 +237,7 @@ pub fn model_box(part: &Part, project: &Path, seen: &mut HashMap<PathBuf, Option
 }
 
 fn prefix(part: &Part) -> String {
-    part.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_uppercase()
+    crate::names::prefix(&part.refdes)
 }
 
 /// A height for a part without a model, from what its reference says it is and how large it is.

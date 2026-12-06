@@ -39,25 +39,6 @@ pub struct Report {
     pub skipped: Vec<String>,
 }
 
-/// The last part of a net name, without sheet path and in capitals: `/Power/+3V3` is `+3V3`.
-fn short(name: &str) -> String {
-    name.rsplit('/').next().unwrap_or(name).to_uppercase()
-}
-
-fn is_ground(name: &str) -> bool {
-    let s = short(name);
-    // GND1 and GND_ISO are grounds; GNDDET is a signal that happens to begin the same way.
-    let numbered = s.strip_prefix("GND").is_some_and(|rest| rest.starts_with('_') || rest.chars().all(|c| c.is_ascii_digit()));
-    matches!(s.as_str(), "GNDD" | "GNDA" | "AGND" | "DGND" | "PGND" | "VSS" | "VSSA" | "GROUND" | "0V" | "EARTH") || numbered
-}
-
-/// A supply by its name, for boards whose symbols do not say which pins are supply pins.
-fn named_supply(name: &str) -> bool {
-    let s = short(name);
-    let rail = (s.starts_with('+') || s.starts_with('-')) && s.chars().nth(1).is_some_and(|c| c.is_ascii_digit());
-    rail || ["VCC", "VDD", "VBAT", "VBUS", "VIN", "VSYS", "3V3", "1V8", "5V0", "12V"].iter().any(|k| s.contains(k)) || matches!(s.as_str(), "5V" | "3V" | "12V" | "24V")
-}
-
 /// The nets a plane could carry, the one that gets the first plane first: ground, then supplies
 /// by the number of pads on them. A net with two pads is a wire, not a supply.
 pub fn rank(board: &Board) -> Vec<Candidate> {
@@ -69,8 +50,8 @@ pub fn rank(board: &Board) -> Vec<Candidate> {
         }
     }
     let mut v: Vec<Candidate> = (1..board.nets.len())
-        .map(|n| Candidate { net: n, name: board.nets[n].clone(), pads: count[n].0, power_pins: count[n].1, ground: is_ground(&board.nets[n]) })
-        .filter(|c| c.pads >= 3 && (c.ground || c.power_pins > 0 || named_supply(&c.name)))
+        .map(|n| Candidate { net: n, name: board.nets[n].clone(), pads: count[n].0, power_pins: count[n].1, ground: crate::names::ground(&board.nets[n]) })
+        .filter(|c| c.pads >= 3 && (c.ground || c.power_pins > 0 || crate::names::supply(&c.name)))
         .collect();
     v.sort_by(|a, b| b.pads.cmp(&a.pads).then(a.net.cmp(&b.net)));
     // The ground with the most pads goes to the front; other grounds stay where their size puts them.

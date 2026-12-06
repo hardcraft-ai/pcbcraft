@@ -10,6 +10,7 @@
 
 use crate::board::*;
 use crate::geom::*;
+use crate::names::{self, own_ref, prefix, short};
 
 /// A small bypass capacitor (0201 to 0603) wants to be this near its pin, mm.
 pub const BYPASS: f64 = 5.0;
@@ -22,47 +23,6 @@ pub const LOAD: f64 = 6.0;
 /// A small capacitor (100 pF or less) at the supply of a chip with radio pins, mm.
 pub const RADIO: f64 = 3.0;
 
-/// The reference without a panel's board prefix: T-C165 is C165.
-fn own_ref(r: &str) -> &str {
-    r.rsplit_once('-').map(|(_, b)| b).unwrap_or(r)
-}
-
-fn prefix(r: &str) -> String {
-    own_ref(r).chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_uppercase()
-}
-
-fn short(name: &str) -> String {
-    name.rsplit('/').next().unwrap_or(name).to_uppercase()
-}
-
-/// A ground by its name: GND, GND_ISO, AGND, VSS …
-pub fn ground_name(name: &str) -> bool {
-    is_ground(name)
-}
-
-/// A supply by its name: +3V3, VDD_MCU, VBAT …
-pub fn supply_name(name: &str) -> bool {
-    named_supply(name)
-}
-
-fn is_ground(name: &str) -> bool {
-    let s = short(name);
-    let s = s.split_once('-').filter(|(a, _)| a.len() == 1).map(|(_, b)| b.to_string()).unwrap_or(s);
-    let numbered = s.strip_prefix("GND").is_some_and(|rest| rest.is_empty() || rest.starts_with('_') || rest.chars().all(|c| c.is_ascii_digit()));
-    matches!(s.as_str(), "GNDD" | "GNDA" | "AGND" | "DGND" | "PGND" | "VSS" | "VSSA" | "GROUND" | "0V" | "EARTH") || numbered
-}
-
-/// A supply by its name, for boards whose pads do not say which pins are supply pins.
-fn named_supply(name: &str) -> bool {
-    let s = short(name);
-    let rail = (s.starts_with('+') || s.starts_with('-')) && s.chars().nth(1).is_some_and(|c| c.is_ascii_digit());
-    let bare: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    rail || ["VCC", "VDD", "VBAT", "VBUS", "VIN", "VSYS", "VCAP", "3V3", "1V8", "5V0", "12V"].iter().any(|k| bare.contains(k)) || matches!(s.as_str(), "5V" | "3V" | "12V" | "24V")
-}
-
-fn is_chip(p: &Part) -> bool {
-    matches!(prefix(&p.refdes).as_str(), "U" | "IC") && p.pads.len() >= 3
-}
 
 fn is_crystal(p: &Part) -> bool {
     let fp = p.footprint.to_lowercase();
@@ -136,12 +96,12 @@ impl<'a> Look<'a> {
     fn new(board: &'a Board) -> Look<'a> {
         let parts = &board.parts;
         let name = |n: usize| board.net_name(n).to_string();
-        let chips: Vec<usize> = (0..parts.len()).filter(|&i| is_chip(&parts[i])).collect();
+        let chips: Vec<usize> = (0..parts.len()).filter(|&i| names::chip(&parts[i])).collect();
         let crystals: Vec<usize> = (0..parts.len()).filter(|&i| is_crystal(&parts[i])).collect();
         let mut crystal_pads = Vec::new();
         for &y in &crystals {
             for (k, q) in parts[y].pads.iter().enumerate() {
-                if q.net != 0 && !is_ground(&name(q.net)) {
+                if q.net != 0 && !names::ground(&name(q.net)) {
                     crystal_pads.push((q.net, y, k));
                 }
             }
@@ -149,7 +109,7 @@ impl<'a> Look<'a> {
         let mut outputs = Vec::new();
         for &c in &chips {
             for (k, q) in parts[c].pads.iter().enumerate() {
-                if q.net != 0 && output_pin(q) && !is_ground(&name(q.net)) {
+                if q.net != 0 && output_pin(q) && !names::ground(&name(q.net)) {
                     outputs.push((q.net, c, k));
                 }
             }
@@ -166,7 +126,7 @@ impl<'a> Look<'a> {
             .collect();
         for (i, l) in parts.iter().enumerate().filter(|(_, l)| prefix(&l.refdes) == "L" && l.pads.len() == 2) {
             for k in 0..2 {
-                if sw_nets.contains(&l.pads[k].net) && l.pads[1 - k].net != 0 && !is_ground(&name(l.pads[1 - k].net)) {
+                if sw_nets.contains(&l.pads[k].net) && l.pads[1 - k].net != 0 && !names::ground(&name(l.pads[1 - k].net)) {
                     outputs.push((l.pads[1 - k].net, i, 1 - k));
                 }
             }
@@ -181,7 +141,7 @@ impl<'a> Look<'a> {
 
     /// The supply inputs of a chip: by the board's pin types, else by the net's name.
     fn supply_in(&self, q: &Pad) -> bool {
-        if q.net == 0 || is_ground(&self.name(q.net)) {
+        if q.net == 0 || names::ground(&self.name(q.net)) {
             return false;
         }
         if q.func.to_uppercase().replace('_', "").contains("VCAP") {
@@ -193,7 +153,7 @@ impl<'a> Look<'a> {
         if self.typed {
             q.pin_type == "power_in"
         } else {
-            named_supply(&self.name(q.net)) && !sense_pin(&q.func)
+            names::supply(&self.name(q.net)) && !sense_pin(&q.func)
         }
     }
 
@@ -206,7 +166,7 @@ impl<'a> Look<'a> {
             return None;
         }
         let (a, b) = (p.pads[0].net, p.pads[1].net);
-        let (net, pad) = match (is_ground(&self.name(a)), is_ground(&self.name(b))) {
+        let (net, pad) = match (names::ground(&self.name(a)), names::ground(&self.name(b))) {
             (true, false) => (b, 1),
             (false, true) => (a, 0),
             _ => return None,
@@ -281,7 +241,7 @@ fn serves_field(p: &Part) -> Option<(String, Option<String>)> {
 /// chip needs no telling.
 pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
     for sh in &sch.sheets {
-        let ground = |n: usize| n == 0 || is_ground(&sch.nets[n]);
+        let ground = |n: usize| n == 0 || names::ground(&sch.nets[n]);
         for y in sh.symbols.iter().filter(|y| y.reference.starts_with('C') && y.pins.len() == 2) {
             if let Some((_, v)) = y.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case("serves")).filter(|(_, v)| !v.trim().is_empty()) {
                 let v = v.trim();
@@ -298,7 +258,7 @@ pub fn learn_owners(board: &mut Board, sch: &crate::schematic::Schematic) {
             }
             let mut near: Vec<(f64, String)> = Vec::new();
             // A chip not fitted (DNP) is the owner only when no fitted chip is on the net.
-            let chips: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|c| !c.power && matches!(prefix(&c.reference).as_str(), "U" | "IC") && c.pins.len() >= 3 && c.pins.iter().any(|q| q.net == rail.net)).collect();
+            let chips: Vec<&crate::schematic::Symbol> = sh.symbols.iter().filter(|c| !c.power && names::chip_ref(&c.reference, c.pins.len()) && c.pins.iter().any(|q| q.net == rail.net)).collect();
             let fitted = chips.iter().any(|c| !c.dnp);
             for c in chips.into_iter().filter(|c| !fitted || !c.dnp) {
                 for q in c.pins.iter().filter(|q| q.net == rail.net) {
@@ -334,7 +294,7 @@ pub fn review(board: &Board) -> Vec<String> {
     for &y in &look.crystals {
         let mut pins = Vec::new();
         for (k, q) in parts[y].pads.iter().enumerate() {
-            if q.net == 0 || is_ground(&look.name(q.net)) {
+            if q.net == 0 || names::ground(&look.name(q.net)) {
                 continue;
             }
             for &c in &look.chips {
@@ -359,7 +319,7 @@ pub fn review(board: &Board) -> Vec<String> {
     // Every capacitor from a net to ground counts for the pins of that net, whatever sheet it is on.
     for (i, p) in parts.iter().enumerate().filter(|(_, p)| is_cap(p)) {
         for k in 0..2 {
-            if is_ground(&look.name(p.pads[1 - k].net)) && p.pads[k].net != 0 && !is_ground(&look.name(p.pads[k].net)) {
+            if names::ground(&look.name(p.pads[1 - k].net)) && p.pads[k].net != 0 && !names::ground(&look.name(p.pads[k].net)) {
                 caps_on.entry(p.pads[k].net).or_default().push((i, pad_at(board, i, k)));
             }
         }
@@ -476,7 +436,7 @@ pub fn ties(board: &Board) -> Vec<Tie> {
     let mut out = Vec::new();
     for &y in &look.crystals {
         for (k, q) in parts[y].pads.iter().enumerate() {
-            if q.net == 0 || is_ground(&look.name(q.net)) {
+            if q.net == 0 || names::ground(&look.name(q.net)) {
                 continue;
             }
             if let Some((c, ck)) = look.chips.iter().find_map(|&c| parts[c].pads.iter().position(|cq| cq.net == q.net).map(|ck| (c, ck))) {

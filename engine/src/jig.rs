@@ -252,7 +252,7 @@ fn own_name(net: &str) -> &str {
 
 /// A ground of a board of the panel.
 fn is_ground(net: &str) -> bool {
-    crate::support::ground_name(own_name(net))
+    crate::names::ground(own_name(net))
 }
 
 /// A net that feeds a board: its name says a supply (+5V, V_CAN_5V, VDD, …) or a regulator's
@@ -260,7 +260,7 @@ fn is_ground(net: &str) -> bool {
 fn carries_supply(net: &str) -> bool {
     let n = own_name(net).to_uppercase();
     let volts = n.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'V');
-    crate::support::supply_name(&n) || volts || n == "VOUT" || n.ends_with("_VOUT")
+    crate::names::supply(&n) || volts || n == "VOUT" || n.ends_with("_VOUT")
 }
 
 /// Current a DIP switch's position takes, mA: what keeps a supply off it.

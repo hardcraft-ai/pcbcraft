@@ -256,7 +256,7 @@ pub fn manufacturer_number(part: &Part) -> Option<&str> {
 }
 
 pub fn kind_of(part: &Part) -> Kind {
-    let prefix: String = part.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let prefix = crate::names::prefix(&part.refdes);
     match prefix.as_str() {
         "R" => Kind::Resistor,
         "C" => Kind::Capacitor,
@@ -581,7 +581,7 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     }
     if line.kind == Kind::Other {
         // A search is only worth making with something that looks like a part number.
-        let prefix: String = line.refs[0].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let prefix = crate::names::prefix(&line.refs[0]);
         if matches!(prefix.as_str(), "J" | "P" | "CN" | "CON" | "H" | "MH" | "TP" | "FID" | "SW" | "S" | "BT" | "G" | "LOGO") {
             line.note = "connector, switch or mechanical part: choose by hand".into();
             return Ok(false);
