@@ -108,8 +108,10 @@ pub fn apply(doc: &mut Doc, old: &Sx) -> Result<TemplateReport, String> {
 
 /// Bring the pattern project's design rules and net classes into the new project file.
 /// Net class patterns come along only when the new project has none of its own.
-pub fn adopt_rules(new_pro: &Path, old_pro: &Path) -> Result<bool, String> {
-    let Ok(old_txt) = std::fs::read_to_string(old_pro) else { return Ok(false) };
+/// With `nets` (the new board's net names), the old board's class patterns that match none of
+/// them are left behind, and so are the classes only they used; their names are returned.
+pub fn adopt_rules(new_pro: &Path, old_pro: &Path, nets: &[String]) -> Result<(bool, Vec<String>), String> {
+    let Ok(old_txt) = std::fs::read_to_string(old_pro) else { return Ok((false, Vec::new())) };
     let old = Json::parse(&old_txt)?;
     let mut new = match std::fs::read_to_string(new_pro) {
         Ok(t) => Json::parse(&t)?,
@@ -122,18 +124,62 @@ pub fn adopt_rules(new_pro: &Path, old_pro: &Path) -> Result<bool, String> {
         new.set("board", board);
         changed = true;
     }
+    let mut left = Vec::new();
     if let Some(classes) = old.path(&["net_settings", "classes"]) {
         let mut ns = new.get("net_settings").cloned().unwrap_or(Json::Obj(Vec::new()));
-        ns.set("classes", classes.clone());
+        let mut classes = classes.as_arr().to_vec();
         let none = ns.get("netclass_patterns").map(|p| p.as_arr().is_empty()).unwrap_or(true);
         if let (true, Some(p)) = (none, old.path(&["net_settings", "netclass_patterns"])) {
-            ns.set("netclass_patterns", p.clone());
+            let mut pats = p.as_arr().to_vec();
+            if !nets.is_empty() {
+                let text = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let used: Vec<String> = ns.get("netclass_patterns").map(|p| p.as_arr().iter().map(|x| text(x, "netclass")).collect()).unwrap_or_default();
+                let (keep, drop): (Vec<Json>, Vec<Json>) = pats.into_iter().partition(|x| nets.iter().any(|n| crate::kicad::class_match(&text(x, "pattern"), n)));
+                let kept: Vec<String> = keep.iter().map(|x| text(x, "netclass")).chain(used).collect();
+                for c in drop.iter().map(|x| text(x, "netclass")) {
+                    if !kept.contains(&c) && !left.contains(&c) {
+                        left.push(c);
+                    }
+                }
+                classes.retain(|c| !left.contains(&text(c, "name")));
+                pats = keep;
+            }
+            ns.set("netclass_patterns", Json::Arr(pats));
         }
+        ns.set("classes", Json::Arr(classes));
         new.set("net_settings", ns);
         changed = true;
     }
     if changed {
         std::fs::write(new_pro, new.pretty()).map_err(|e| format!("{}: {e}", new_pro.display()))?;
     }
-    Ok(changed)
+    Ok((changed, left))
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    use super::*;
+
+    /// The old board's classes come along only where their patterns match a net of the new one.
+    #[test]
+    fn classes_that_match_no_net_are_left_behind() {
+        let dir = std::env::temp_dir().join(format!("pcbcraft-adopt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("old.kicad_pro"), dir.join("new.kicad_pro"));
+        std::fs::write(
+            &old,
+            r#"{"net_settings": {"classes": [{"name": "Default"}, {"name": "Power"}, {"name": "RF"}],
+                "netclass_patterns": [{"netclass": "Power", "pattern": "+3V3"}, {"netclass": "RF", "pattern": "ANT*"}]}}"#,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&new);
+        let (changed, left) = adopt_rules(&new, &old, &["+3V3".to_string(), "GND".to_string()]).unwrap();
+        assert!(changed);
+        assert_eq!(left, vec!["RF".to_string()]);
+        let got = Json::parse(&std::fs::read_to_string(&new).unwrap()).unwrap();
+        let names: Vec<&str> = got.path(&["net_settings", "classes"]).unwrap().as_arr().iter().filter_map(|c| c.get("name").and_then(|n| n.as_str())).collect();
+        assert_eq!(names, ["Default", "Power"]);
+        assert_eq!(got.path(&["net_settings", "netclass_patterns"]).unwrap().as_arr().len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

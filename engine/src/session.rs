@@ -378,7 +378,7 @@ pub fn take_after(path: String, state: &App) -> Result<String, String> {
         let old = PathBuf::from(&path);
         let txt = std::fs::read_to_string(&old).map_err(|e| format!("{path}: {e}"))?;
         let rep = crate::template::apply(&mut s.doc, &crate::sexpr::Sx::parse(&txt)?)?;
-        crate::template::adopt_rules(&s.path.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+        crate::template::adopt_rules(&s.path.with_extension("kicad_pro"), &old.with_extension("kicad_pro"), s.board.nets.get(1..).unwrap_or(&[]))?;
         s.board.drop_copper();
         s.router = None;
         let note = format!(

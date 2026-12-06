@@ -298,6 +298,22 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
         let stamp = comp.child("tstamps").and_then(|t| t.text(1)).unwrap_or("");
         v.push(Sx::list("path", vec![Sx::str(format!("{stamps}{stamp}"))]));
         v.push(Sx::list("sheetname", vec![Sx::str(sheet.and_then(|s| s.child("names")).and_then(|t| t.text(1)).unwrap_or("/"))]));
+        // "Do not populate" and "exclude from bill of materials" follow the symbol, as KiCad's
+        // update from the schematic carries them (the netlist gives them as bare properties).
+        let flag = |n: &str| comp.children("property").any(|p| p.child("name").and_then(|x| x.text(1)) == Some(n));
+        let wants: Vec<&str> = ["dnp", "exclude_from_bom"].into_iter().filter(|n| flag(n)).collect();
+        if !wants.is_empty() {
+            match v.iter_mut().find(|c| c.head() == "attr").and_then(|c| c.items_mut()) {
+                Some(attr) => {
+                    for w in wants {
+                        if !attr.iter().any(|x| matches!(x, Sx::Atom(a) if a == w)) {
+                            attr.push(Sx::atom(w));
+                        }
+                    }
+                }
+                None => v.push(Sx::list("attr", wants.into_iter().map(Sx::atom).collect())),
+            }
+        }
         let sheetfile = comp.children("property").find(|p| p.child("name").and_then(|n| n.text(1)) == Some("Sheetfile"));
         if let Some(f) = sheetfile.and_then(|p| p.child("value")).and_then(|x| x.text(1)) {
             v.push(Sx::list("sheetfile", vec![Sx::str(f)]));

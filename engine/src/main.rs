@@ -88,7 +88,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
                                            (default 2) go next to the front, next to the back, then
-                                           inwards; --net names the nets by hand, in order; --list only
+                                           inwards; --net names the nets by hand, in order, one plane each
+                                           (--count more fills the rest with the first); --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
   pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [-o OUT]
@@ -2370,8 +2371,10 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     if inner == 0 {
         return Err("a two layer board has no inner layer for a plane: pcbcraft layers BOARD 4 first".into());
     }
-    let count = a.num("count")?.map(|v| v as usize).unwrap_or(2).min(inner);
-    let plan = pcbcraft::planes::plan(&b, count, &net_list(&b, &a.all("net"))?);
+    // One plane per net named; --count is for the planes chosen (or a net named once filling more).
+    let nets = net_list(&b, &a.all("net"))?;
+    let count = a.num("count")?.map(|v| v as usize).unwrap_or(if nets.is_empty() { 2 } else { nets.len() }).min(inner);
+    let plan = pcbcraft::planes::plan(&b, count, &nets);
     let rep = pcbcraft::planes::apply(&b, &mut doc, &plan)?;
     for (layer, net, pads) in &rep.made {
         println!("  plane    {layer}: {net} ({pads} pads)");
@@ -2388,6 +2391,8 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
+    let made: Vec<String> = rep.made.iter().map(|(l, n, _)| format!("{n} on {l}")).collect();
+    record(&a, &out, &b, &drc::check(&b), "planes", &format!("planes {}", made.join(", ")), Json::Null)?;
     Ok(true)
 }
 
@@ -6252,7 +6257,16 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
                 pcbcraft::maker::set_stackup(&mut doc, &st)?;
                 println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
             }
-            None => println!("  maker      {} has no build-up for {n} layers in its profile", m.name),
+            None => {
+                let mut have: Vec<String> = m.stackups(n).iter().map(|s| format!("{}", s.nominal)).collect();
+                have.sort();
+                have.dedup();
+                if have.is_empty() {
+                    println!("  maker      {} has no build-up for {n} layers in its profile", m.name)
+                } else {
+                    println!("  maker      {} has {n}-layer build-ups in its profile only in {} mm (pcbcraft stackups {n}); the maker may make more, the profile holds what was fetched", m.name, have.join(", "))
+                }
+            }
         }
     }
     // Tracks were made for the old layers.
@@ -6284,7 +6298,8 @@ fn make_like(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
     let rep = pcbcraft::template::apply(&mut doc, &pcbcraft::sexpr::Sx::parse(&old_txt)?)?;
     b.drop_copper();
     kicad::save(&b, &doc, out, &kicad::SaveOptions::default())?;
-    let rules = pcbcraft::template::adopt_rules(&out.with_extension("kicad_pro"), &old.with_extension("kicad_pro"))?;
+    let nets: Vec<String> = b.nets.iter().skip(1).cloned().collect();
+    let (rules, left) = pcbcraft::template::adopt_rules(&out.with_extension("kicad_pro"), &old.with_extension("kicad_pro"), &nets)?;
     println!(
         "like       {}: outline {} pieces, {} copper layers{}, {} fixed parts, {} zones{}",
         old.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
@@ -6303,6 +6318,9 @@ fn make_like(board: &Path, old: &Path, out: &Path) -> Result<(), String> {
     }
     if !rep.zones_skipped.is_empty() {
         println!("  no such net here, zone left behind: {}", rep.zones_skipped.join(" "));
+    }
+    if !left.is_empty() {
+        println!("  no such net here, net class left behind: {}", left.join(" "));
     }
     for n in &rep.notes {
         println!("  note       {n}");
