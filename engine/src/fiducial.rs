@@ -248,6 +248,15 @@ pub fn in_the_way(b: &Board, at: Pt, clear: f64, back: bool, skip: Option<usize>
             return Some(format!("the board's {}", m.kind));
         }
     }
+    // A mark is a footprint of copper: an area where no part may stand on its side, or no
+    // copper is poured, is no place for it.
+    for k in b.abs_keepouts().iter().filter(|k| (k.no_parts || k.no_pour) && k.layers & (1 << layer) != 0 && k.poly.len() > 2) {
+        // The courtyard counts as its box, as the check sees it: the circle round that box.
+        let reach = r * std::f64::consts::SQRT_2 + 0.05;
+        if crate::geom::point_in_poly(at, &k.poly) || (0..k.poly.len()).any(|i| crate::geom::dist_pt_seg(at, k.poly[i], k.poly[(i + 1) % k.poly.len()]) < reach) {
+            return Some("a keep-out area".into());
+        }
+    }
     None
 }
 

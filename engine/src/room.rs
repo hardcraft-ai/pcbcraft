@@ -573,7 +573,8 @@ pub fn standing_in_the_way(b: &Board) -> Vec<usize> {
             }
         }
     }
-    for v in crate::drc::check(b).violations.iter().filter(|v| v.kind == "clearance") {
+    // Pads too near, and parts in an area where no part may stand.
+    for v in crate::drc::check(b).violations.iter().filter(|v| v.kind == "clearance" || v.kind == "keepout" && v.what.starts_with("part ")) {
         out.extend((0..b.parts.len()).filter(|&i| b.parts[i].abs_body().grow(0.05).contains(v.at)));
     }
     out.sort_unstable();

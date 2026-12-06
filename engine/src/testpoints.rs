@@ -54,6 +54,13 @@ pub const SHUNT_CLASS: &str = "Shunt";
 pub const KELVIN: f64 = 3.0;
 
 /// A shunt: of the class, with two pads on two nets.
+/// Whether a square of half-side `half` round `q` reaches into a keep-out that `forbids` it.
+fn kept_out(keepouts: &[crate::board::Keepout], q: Pt, half: f64, forbids: impl Fn(&crate::board::Keepout) -> bool) -> bool {
+    keepouts.iter().filter(|k| forbids(k) && k.poly.len() > 2).any(|k| {
+        crate::geom::point_in_poly(q, &k.poly) || (0..k.poly.len()).any(|i| dist_pt_seg(q, k.poly[i], k.poly[(i + 1) % k.poly.len()]) < half * std::f64::consts::SQRT_2)
+    })
+}
+
 pub fn is_shunt(q: &Part) -> bool {
     q.classes.iter().any(|c| c == SHUNT_CLASS) && q.pads.len() == 2 && q.pads[0].net != NO_NET && q.pads[1].net != NO_NET && q.pads[0].net != q.pads[1].net
 }
@@ -70,6 +77,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
     let mut rep = TestPointReport::default();
     let pads = board.net_pads();
     let region = board.bbox().grow(-(board.rules.edge_clearance + p.size / 2.0 + 0.3));
+    let keepouts = board.abs_keepouts();
     let half = p.size / 2.0 + p.spacing;
     // Courtyards in the way on the chosen side, through-hole parts on both.
     // A part the size of the board (an outline footprint) is in the way only where its pads are.
@@ -128,6 +136,7 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
                 && taken.iter().all(|t| t.overlap(&b) == 0.0)
                 && points.iter().all(|t| t.dist(q) >= p.pitch)
                 && board.edges.iter().all(|e| dist_pt_seg(q, e.0, e.1) >= board.rules.edge_clearance + half)
+                && !kept_out(&keepouts, q, half, |k| k.no_parts || k.no_tracks)
         };
         let mut spot = if free(home) { Some(home) } else { None };
         let mut r = 1i64;
@@ -269,6 +278,7 @@ pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64, collar: 
     let drill = ((pin + 0.1) * 100.0).round() / 100.0;
     // The pin's collar rests against the board around the hole.
     let keep = (drill / 2.0 + 1.0).max(collar / 2.0 + 0.25);
+    let keepouts = board.abs_keepouts();
     let bb = board.bbox();
     let inset = board.rules.edge_clearance + keep + 0.5;
     let region = bb.grow(-inset);
@@ -304,6 +314,7 @@ pub fn add_guides(board: &Board, doc: &mut Doc, count: usize, pin: f64, collar: 
             q.x >= region.lo.x && q.y >= region.lo.y && q.x <= region.hi.x && q.y <= region.hi.y
                 && taken.iter().all(|t| t.overlap(&b) == 0.0)
                 && board.edges.iter().all(|e| dist_pt_seg(q, e.0, e.1) >= inset - 1e-9)
+                && !kept_out(&keepouts, q, keep, |k| k.no_parts || k.no_vias)
         };
         // Nearest free spot to the corner, in growing rings of half a millimetre.
         let mut spot = if free(corner) { Some(corner) } else { None };
