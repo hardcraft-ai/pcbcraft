@@ -792,3 +792,49 @@ impl Schematic {
         ])
     }
 }
+
+/// Nets that an edit joined: pins that were on different nets before (or on none) and are on one
+/// now, and pins in `moved` (REF.PIN on the sheet named) that ended on a net with pins that were
+/// not moved. Each as a line naming the nets and a pin of each.
+pub fn joined(before: &Schematic, after: &Schematic, sheet: &str, moved: &[String]) -> Vec<String> {
+    use std::collections::HashMap;
+    let key = |sh: &Sheet, y: &Symbol, q: &Pin| (sh.names.join("/"), format!("{}.{}", y.reference, q.number));
+    let mut was: HashMap<(String, String), String> = HashMap::new();
+    for sh in &before.sheets {
+        for y in sh.symbols.iter().filter(|y| !y.power) {
+            for q in &y.pins {
+                let k = key(sh, y, q);
+                let name = if q.net == 0 { format!("(nothing at {})", k.1) } else { before.nets[q.net].clone() };
+                was.insert(k, name);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+    for sh in &after.sheets {
+        for y in sh.symbols.iter().filter(|y| !y.power) {
+            for q in y.pins.iter().filter(|q| q.net != 0) {
+                groups.entry(q.net).or_default().push(key(sh, y, q));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut ids: Vec<&usize> = groups.keys().collect();
+    ids.sort();
+    for id in ids {
+        let pins = &groups[id];
+        let is_moved = |k: &(String, String)| k.0 == sheet && moved.contains(&k.1);
+        // Untouched pins that were here before, by the net they were on.
+        let mut from: Vec<(&String, &String)> = pins.iter().filter(|k| !is_moved(k)).filter_map(|k| was.get(k).map(|n| (n, &k.1))).collect();
+        from.sort();
+        from.dedup_by(|a, b| a.0 == b.0);
+        let name = &after.nets[*id];
+        if from.len() > 1 {
+            out.push(format!("{name} now joins {}", from.iter().map(|(n, p)| format!("{n} ({p})")).collect::<Vec<_>>().join(" and ")));
+        }
+        let mv: Vec<&String> = pins.iter().filter(|k| is_moved(k)).map(|k| &k.1).collect();
+        if !mv.is_empty() && !from.is_empty() {
+            out.push(format!("{} ended on {} with {}", mv.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(","), from[0].0, from[0].1));
+        }
+    }
+    out
+}

@@ -57,6 +57,7 @@ pub mod schedit;
 pub mod schstyle;
 pub mod session;
 pub mod share;
+pub mod shunt;
 pub mod silk;
 pub mod sexpr;
 pub mod svg;
