@@ -120,6 +120,15 @@ jobs:
           (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe)
           tar -czf rel/pcbcraft-skills.tar.gz skill recipes
           if [ -d art/pcbcraft-app-macos ]; then cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg; fi
+      # The VS Code extension, the app's page and the skills packed in it: made here so that no
+      # release goes out without it (0.0.18 did, when it was added by hand).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: the VS Code extension
+        run: |
+          sh rakenna.sh vscode
+          cp vscode/pcbcraft-*.vsix rel/
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}

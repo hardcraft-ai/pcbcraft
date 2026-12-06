@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "pcbcraft"
-version = "0.0.18"
+version = "0.0.19"
 
 [[package]]
 name = "pcbcraft-app"

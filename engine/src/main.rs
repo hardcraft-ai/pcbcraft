@@ -1155,7 +1155,7 @@ fn print_check(b: &Board, rep: &drc::Report) {
         println!("outline    none: the board has no edge (Edge.Cuts), so nothing was checked against it; KiCad's check will refuse it. place --fit or like draws one");
     }
     for v in rep.violations.iter().take(15) {
-        println!("  {:<10} {} at ({:.2}, {:.2}): {:.3} mm, needs {:.3}", v.kind, v.what, v.at.x, v.at.y, v.actual, v.required);
+        println!("{}", violation_line(v));
     }
     if rep.violations.len() > 15 {
         println!("  … {} more", rep.violations.len() - 15);
@@ -1238,7 +1238,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         } else {
             println!("check      {} fault(s) of {}", only.len(), kinds.join(", "));
             for v in &only {
-                println!("  {:<10} {} at ({:.2}, {:.2}): {:.3} mm, needs {:.3}", v.kind, v.what, v.at.x, v.at.y, v.actual, v.required);
+                println!("{}", violation_line(v));
             }
         }
         return Ok(only.is_empty());
@@ -1366,6 +1366,17 @@ fn print_wishes(b: &Board, doc: &kicad::Doc, a: &Args, nets: &[usize], out: &Pat
     let skews: Vec<Skew> = match_skews(b, doc, a)?.into_iter().filter(|s| s.0.iter().any(|n| names.contains(&n.as_str()))).collect();
     print_skews(&skews);
     Ok(())
+}
+
+/// One fault as a line: what and where, and for a fault of distance how near it is and how near
+/// it may be. A kind without a distance (a track end that meets nothing) has no figures.
+fn violation_line(v: &drc::Violation) -> String {
+    let head = format!("  {:<10} {} at ({:.2}, {:.2})", v.kind, v.what, v.at.x, v.at.y);
+    if v.actual == 0.0 && v.required == 0.0 {
+        head
+    } else {
+        format!("{head}: {:.3} mm, needs {:.3}", v.actual, v.required)
+    }
 }
 
 fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<Skew>, String> {
