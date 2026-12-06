@@ -115,6 +115,11 @@ another way.
   The nets are read again before anything is kept: if any net joined another (a wire's end on a wire running
   past, which KiCad joins and its check does not report), or a moved pin ended on a net with other pins, the
   whole shunt is refused and nothing is written. Run `erc` after it and show the user the two nets.
+- `connect … --net NAME` takes the name as the sheet knows it. A name the sheet has as a hierarchical label gets
+  another hierarchical label (a local one would rename the whole net after it). The board's name of a net
+  (`/TOP-MCU/VDD_1V8`) is turned into what the net is called on the sheet (`BME_VDD_1V8`). A name new on the sheet
+  makes a net of the named pins alone and a `note` says so, with the sheet's names that look like it: on a
+  sheet fed through the hierarchy read the note, and give the sheet's name or the board's.
 - Every edit (add, set, connect, remove…) reads the nets again after writing: an edit that joined two nets that
   were apart is refused and the sheet put back, with the nets and a pin of each named.
 - `pcbcraft schematic remove FILE REF…` takes parts away with what hangs off their pins, nothing further.

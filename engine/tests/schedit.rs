@@ -210,3 +210,33 @@ fn a_stub_does_not_end_on_a_wire_running_past() {
     assert_eq!(net(&file, "R2", "1"), "GND");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A name the sheet has as a hierarchical label is joined by one more of its kind, not a local
+/// label (KiCad would name the whole net after that); a name new to the sheet is said to be.
+#[test]
+fn a_hierarchical_name_stays_hierarchical() {
+    let text = r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
+  (symbol (lib_id "Device:R") (at 100.33 100.33 0) (unit 1) (property "Reference" "R1" (at 0 0 0)) (property "Value" "1k" (at 0 0 0)) (instances (project "t" (path "/root" (reference "R1") (unit 1)))))
+  (hierarchical_label "BME_V18" (shape input) (at 80.01 80.01 0) (effects (font (size 1.27 1.27))) (uuid "h1")))"#;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-hier-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into()], Some("BME_V18"), Some("labels"))).unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(out.matches("(hierarchical_label \"BME_V18\"").count(), 2, "{out}");
+    assert!(!out.contains("(label \"BME_V18\""));
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.connect(&["R1.1".into()], Some("V18"), Some("labels"))?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    assert!(said.iter().any(|s| s.contains("V18 is new on this sheet") && s.contains("BME_V18 (hierarchical)")), "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

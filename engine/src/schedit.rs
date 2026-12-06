@@ -1031,6 +1031,11 @@ impl Doc {
         }
         // The name: the one asked, else the one a pin has already.
         let had: Vec<String> = pins.iter().filter_map(|(p, q)| self.named_net(&p.reference, &q.number)).collect();
+        let resolved = match net {
+            Some(n) => Some(self.net_for(n)?),
+            None => None,
+        };
+        let net = resolved.as_deref();
         if let Some(n) = net {
             if let Some(o) = had.iter().find(|h| h.as_str() != n) {
                 return Err(format!("a pin is on {o} already: joining it to {n} would make one net of two. pcbcraft schematic disconnect it first"));
@@ -1228,6 +1233,57 @@ impl Doc {
         self.lib(&id).is_some() || library_symbol(&self.project_dir, &id).is_ok()
     }
 
+    fn hier_here(&self, name: &str) -> bool {
+        self.sch.sheets.iter().filter(|s| self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind == "hierarchical"))
+    }
+
+    /// The name to give pins for `--net NAME`. A name the sheet has (a label, a supply symbol) is
+    /// itself; the board's name of a net (`/TOP-MCU/VDD_1V8`) is what that net is called on this
+    /// sheet; a name new to the sheet makes a net of the pins alone, and the sheet's names that
+    /// look like it are said, for it may be one of them that was meant.
+    fn net_for(&mut self, n: &str) -> Result<String, String> {
+        let here: Vec<&crate::schematic::Sheet> = self.sch.sheets.iter().filter(|s| self.paths.contains(&s.path)).collect();
+        if here.iter().any(|s| s.labels.iter().any(|l| l.text == n) || s.symbols.iter().any(|y| y.power && y.value == n)) {
+            return Ok(n.to_string());
+        }
+        if n.contains('/') {
+            let full = if n.starts_with('/') { n.to_string() } else { format!("/{n}") };
+            let Some(id) = self.sch.nets.iter().position(|x| *x == full || *x == n) else {
+                return Err(format!("{n}: no net of that name in the schematic"));
+            };
+            let on_sheet = here.iter().flat_map(|s| s.labels.iter()).filter(|l| l.net == id).min_by_key(|l| (l.kind != "hierarchical", l.kind != "global", l.text.clone())).map(|l| l.text.clone()).or_else(|| {
+                here.iter().flat_map(|s| s.symbols.iter()).find(|y| y.power && y.pins.iter().any(|q| q.net == id)).map(|y| y.value.clone())
+            });
+            return match on_sheet {
+                Some(name) => {
+                    self.said.push(format!("note       {n} goes by {name} on this sheet"));
+                    Ok(name)
+                }
+                None => Err(format!("{n} does not come onto this sheet (no label or supply of it here): a hierarchical label and its sheet pin bring it")),
+            };
+        }
+        if !(self.is_power(n) && self.has_power_symbol(n)) && !self.on_other_sheets(n) {
+            let up = n.to_uppercase();
+            let mut like: Vec<String> = here
+                .iter()
+                .flat_map(|s| s.labels.iter())
+                .filter(|l| {
+                    let t = l.text.to_uppercase();
+                    t != up && (t.ends_with(&up) || up.ends_with(&t) || t.contains(&up))
+                })
+                .map(|l| format!("{} ({})", l.text, l.kind))
+                .collect();
+            like.sort();
+            like.dedup();
+            if !like.is_empty() {
+                self.said.push(format!("note       {n} is new on this sheet: a net of these pins alone. The sheet has {}: give that name, or the board's (/SHEET/NAME)", like.join(", ")));
+            } else {
+                self.said.push(format!("note       {n} is new on this sheet: a net of these pins alone"));
+            }
+        }
+        Ok(n.to_string())
+    }
+
     fn label_here(&self, name: &str) -> bool {
         self.sch.sheets.iter().filter(|s| self.paths.contains(&s.path)).any(|s| s.labels.iter().any(|l| l.text == name && l.kind != "global"))
     }
@@ -1251,6 +1307,18 @@ impl Doc {
     }
 
     fn label(&mut self, name: &str, e: (f64, f64), d: (f64, f64), global: bool) -> Sx {
+        // A name the sheet has as a hierarchical label is one too: a local label of it would
+        // be joined just the same, but KiCad would name the whole net after the local one.
+        if !global && self.hier_here(name) {
+            let (angle, just): (f64, &[&str]) = match way(d) {
+                "right" => (0.0, &["left"]),
+                "left" => (180.0, &["right"]),
+                "up" => (90.0, &["left"]),
+                _ => (270.0, &["right"]),
+            };
+            let u = self.uuid();
+            return Sx::list("hierarchical_label", vec![Sx::str(name), Sx::list("shape", vec![Sx::atom("passive")]), at(e.0, e.1, angle), Sx::list("fields_autoplaced", vec![Sx::atom("yes")]), effects(just, false), u]);
+        }
         let (angle, just): (f64, &[&str]) = match way(d) {
             "right" => (0.0, &["left", "bottom"]),
             "left" => (180.0, &["right", "bottom"]),
