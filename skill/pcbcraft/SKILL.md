@@ -131,7 +131,8 @@ it costs time. In zsh a variable holding several options is not split into words
 
 ## Where does a part fit
 
-`pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` lists the nearest places where C12 fits by the board's
+`pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` (or `--near U3` for a part's middle, `--near U3.7` for a
+pad) lists the nearest places where C12 fits by the board's
 rules (courtyards, clearance of its pads to other nets' copper, the edge, keep-outs), nearest first, each with the
 `move` that puts it there. Nothing moves. For a part not on the board yet: `--footprint
 Capacitor_SMD:C_0805_2012Metric` (or a `.kicad_mod` file). The `nearest` line says why the closest place did not fit
@@ -252,7 +253,9 @@ with the board before (`pcbcraft diff`): keep it or drop it.
 
 When the user wants one part elsewhere on a board that is routed, do not route the board again:
 `pcbcraft move board.kicad_pcb REF --by DX,DY` (or `--to X,Y`, `--rot DEG`) takes up that part's tracks and routes
-only its nets again. A refusal names what the part would lie on; tell the user, do not force it.
+only its nets again. A refusal names what the part would lie on; tell the user, do not force it. Two parts that
+are to change places: `pcbcraft move board.kicad_pcb TP60 --swap TP93` does it in one step (each keeps its own
+turn), where a move of either onto the other would be refused.
 
 ## Links missing on a routed board
 

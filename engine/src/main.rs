@@ -91,13 +91,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            inwards; --net names the nets by hand, in order; --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
-  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY) [--rot DEG] [--no-route] [-o OUT]
+  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [-o OUT]
                                            move one part on a routed board and give it its tracks back:
                                            the tracks that went to it are taken up and only its nets are
                                            routed again, around everything that stays. Refused when the
                                            part would lie on another part or too near other copper.
                                            With --no-route, or on a board without copper, its nets are
-                                           left open. Takes the options of route
+                                           left open. --swap REF2: the two parts change places in one
+                                           step, each keeping its own turn. Takes the options of route
   pcbcraft silk   BOARD [--min-height MM]  the silkscreen as it stands: how many reference texts show, and
                                            which of them cannot be read where they are (on a pad, on
                                            another text, off the board, smaller than MM, default 0.8)
@@ -2181,9 +2182,28 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     let p = route_params(&b, &a)?;
     // A board without copper has nothing to give back: the part is only moved.
     let unrouted = a.has("no-route") || (b.tracks.is_empty() && b.vias.is_empty());
-    let rep = if unrouted { pcbcraft::rework::move_part_unrouted(&mut b, index, to, rot)? } else { pcbcraft::rework::move_part(&mut b, index, to, rot, &p, &mut |_, _| true)? };
+    // --swap: the two parts change places in one step, each keeping its own turn.
+    let other = match a.get("swap") {
+        Some(o) => {
+            if a.get("to").is_some() || a.get("by").is_some() || a.get("rot").is_some() {
+                return Err("--swap takes no --to, --by or --rot: the two parts take each other's places as they are turned".into());
+            }
+            Some(b.parts.iter().position(|q| q.refdes == o).ok_or_else(|| format!("--swap {o}: no part by that name"))?)
+        }
+        None => None,
+    };
+    let (to, with) = match other {
+        Some(o) => (b.parts[o].pos, format!(" (and {} to where {name} stood)", b.parts[o].refdes)),
+        None => (to, String::new()),
+    };
+    let rep = match (other, unrouted) {
+        (Some(o), true) => pcbcraft::rework::swap_parts_unrouted(&mut b, index, o)?,
+        (Some(o), false) => pcbcraft::rework::swap_parts(&mut b, index, o, &p, &mut |_, _| true)?,
+        (None, true) => pcbcraft::rework::move_part_unrouted(&mut b, index, to, rot)?,
+        (None, false) => pcbcraft::rework::move_part(&mut b, index, to, rot, &p, &mut |_, _| true)?,
+    };
     println!(
-        "move       {name} from ({:.2}, {:.2}) to ({:.2}, {:.2}): {} net(s) {}, {} tracks and {} vias taken up, {} and {} laid, {:.1} s",
+        "move       {name} from ({:.2}, {:.2}) to ({:.2}, {:.2}){with}: {} net(s) {}, {} tracks and {} vias taken up, {} and {} laid, {:.1} s",
         from.x,
         from.y,
         to.x,
@@ -2220,7 +2240,11 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     let chk = drc::check(&b);
     print_check(&b, &chk);
     println!("wrote {}", out.display());
-    record(&a, &out, &b, &chk, "move", &format!("{name} moved"), Json::Null)?;
+    let note = match other {
+        Some(o) => format!("{name} and {} changed places", b.parts[o].refdes),
+        None => format!("{name} moved"),
+    };
+    record(&a, &out, &b, &chk, "move", &note, Json::Null)?;
     Ok(rep.open.is_empty())
 }
 

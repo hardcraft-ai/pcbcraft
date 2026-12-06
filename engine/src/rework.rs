@@ -41,15 +41,44 @@ fn key(p: Pt) -> (i64, i64) {
 /// making room there is a decision for a person. `to` is the new position of the footprint's
 /// origin, `rot` its new rotation.
 pub fn move_part(board: &mut Board, index: usize, to: Pt, rot: f64, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
+    move_parts(board, &[(index, to, rot)], params, cb)
+}
+
+/// Two parts change places: each takes the middle the other had and keeps its own turn, in one
+/// step, so that neither is in the other's way. Their nets are routed again as [`move_part`] does.
+pub fn swap_parts(board: &mut Board, a: usize, b: usize, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
+    move_parts(board, &swap_of(board, a, b)?, params, cb)
+}
+
+/// The same with the nets left open, as [`move_part_unrouted`] leaves them.
+pub fn swap_parts_unrouted(board: &mut Board, a: usize, b: usize) -> Result<MoveReport, String> {
+    move_parts_unrouted(board, &swap_of(board, a, b)?)
+}
+
+fn swap_of(board: &Board, a: usize, b: usize) -> Result<[(usize, Pt, f64); 2], String> {
+    if a >= board.parts.len() || b >= board.parts.len() {
+        return Err("no such part".into());
+    }
+    if a == b {
+        return Err("a part cannot change places with itself".into());
+    }
+    if board.parts[a].back != board.parts[b].back {
+        return Err(format!("{} and {} stand on different sides of the board: a part keeps its side when it moves", board.parts[a].refdes, board.parts[b].refdes));
+    }
+    Ok([(a, board.parts[b].pos, board.parts[a].rot), (b, board.parts[a].pos, board.parts[b].rot)])
+}
+
+/// Several parts moved in one step, each to its place and turn.
+fn move_parts(board: &mut Board, moves: &[(usize, Pt, f64)], params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
     let t0 = std::time::Instant::now();
-    if index >= board.parts.len() {
+    if moves.iter().any(|m| m.0 >= board.parts.len()) {
         return Err("no such part".into());
     }
     let before = board.clone();
     let mut best: Option<(Board, MoveReport)> = None;
     for around in [0.0, 2.0, 6.0] {
         let mut trial = before.clone();
-        let mut rep = attempt(&before, &mut trial, index, to, rot, around, Some((params, &mut *cb)))?;
+        let mut rep = attempt(&before, &mut trial, moves, around, Some((params, &mut *cb)))?;
         rep.ms = t0.elapsed().as_millis();
         let open: usize = rep.open.iter().map(|o| o.1).sum();
         let done = open == 0;
@@ -71,13 +100,17 @@ type Reroute<'a, 'b> = (&'a RouteParams, &'b mut dyn FnMut(&Router, &IterStat) -
 /// Move a part and leave its nets open: the tracks that went to it are taken up, nothing is laid.
 /// For a board that is to be routed later, or by other means. Refuses as [`move_part`] does.
 pub fn move_part_unrouted(board: &mut Board, index: usize, to: Pt, rot: f64) -> Result<MoveReport, String> {
+    move_parts_unrouted(board, &[(index, to, rot)])
+}
+
+fn move_parts_unrouted(board: &mut Board, moves: &[(usize, Pt, f64)]) -> Result<MoveReport, String> {
     let t0 = std::time::Instant::now();
-    if index >= board.parts.len() {
+    if moves.iter().any(|m| m.0 >= board.parts.len()) {
         return Err("no such part".into());
     }
     let before = board.clone();
     let mut trial = before.clone();
-    let mut rep = attempt(&before, &mut trial, index, to, rot, 0.0, None)?;
+    let mut rep = attempt(&before, &mut trial, moves, 0.0, None)?;
     rep.ms = t0.elapsed().as_millis();
     *board = trial;
     Ok(rep)
@@ -85,26 +118,29 @@ pub fn move_part_unrouted(board: &mut Board, index: usize, to: Pt, rot: f64) -> 
 
 /// One attempt: `around` mm of other nets' copper about the part is taken up besides what lies
 /// under it, and the nets are routed again when `route` gives the parameters for it.
-fn attempt(before: &Board, board: &mut Board, index: usize, to: Pt, rot: f64, around: f64, route: Option<Reroute>) -> Result<MoveReport, String> {
-    let name = board.parts[index].refdes.clone();
-    let old_pads: Vec<(usize, crate::geom::RBox, u32)> = before.abs_pads().into_iter().filter(|p| p.part == index).map(|p| (p.net, p.shape, p.layers)).collect();
+fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around: f64, route: Option<Reroute>) -> Result<MoveReport, String> {
+    let moved = |part: usize| moves.iter().any(|m| m.0 == part);
+    let name = moves.iter().map(|m| board.parts[m.0].refdes.as_str()).collect::<Vec<_>>().join(" and ");
+    let old_pads: Vec<(usize, crate::geom::RBox, u32)> = before.abs_pads().into_iter().filter(|p| moved(p.part)).map(|p| (p.net, p.shape, p.layers)).collect();
     let own: Vec<usize> = {
         let mut v: Vec<usize> = old_pads.iter().map(|p| p.0).filter(|&n| n != NO_NET).collect();
         v.sort();
         v.dedup();
         v
     };
-    board.parts[index].pos = to;
-    board.parts[index].rot = rot;
-    let new_pads: Vec<(usize, crate::geom::RBox, u32)> = board.abs_pads().into_iter().filter(|p| p.part == index).map(|p| (p.net, p.shape, p.layers)).collect();
-    let reach = board.parts[index].abs_body().grow(around);
+    for &(index, to, rot) in moves {
+        board.parts[index].pos = to;
+        board.parts[index].rot = rot;
+    }
+    let new_pads: Vec<(usize, crate::geom::RBox, u32)> = board.abs_pads().into_iter().filter(|p| moved(p.part)).map(|p| (p.net, p.shape, p.layers)).collect();
+    let reach: Vec<crate::geom::Aabb> = moves.iter().map(|m| board.parts[m.0].abs_body().grow(around)).collect();
 
     // Copper of other nets in the way: too near a pad of the part in its new place, or, when
     // the attempt is a wider one, anywhere within reach of the part.
     let near_pad = |p: Pt, q: Pt, half: f64, layers: u32, net: usize| {
         new_pads.iter().any(|(n, shape, pl)| *n != net && pl & layers != 0 && shape.dist_seg(p, q) - half < before.pair_clearance(*n, net) - 1e-9)
     };
-    let within = |p: Pt| around > 0.0 && p.x >= reach.lo.x && p.x <= reach.hi.x && p.y >= reach.lo.y && p.y <= reach.hi.y;
+    let within = |p: Pt| around > 0.0 && reach.iter().any(|r| r.contains(p));
     let mut hit_tracks: Vec<usize> = Vec::new();
     let mut hit_vias: Vec<usize> = Vec::new();
     for (i, t) in board.tracks.iter().enumerate() {

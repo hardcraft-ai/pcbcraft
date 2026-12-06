@@ -77,7 +77,11 @@ part of the board is worth knowing by itself.
   --value 2R2` puts one in (skill schematic, "Changing and taking away"), already of class `Shunt`; update the
   board from the schematic after it. Shunts drawn by hand: give them the component class `Shunt` (the field
   `Component Class` on the symbol, or `pcbcraft classes --apply`): `testpoints` puts a pad of its own by each end
-  of such a part, within 3 mm of it, and the pin map lists the shunt with its two points under `shunts`.
+  of such a part, within 3 mm of it, and the pin map lists the shunt with its two points under `shunts`. Where
+  no spot that near is free the point goes further off and a `note` says how far: it then measures the track's
+  drop with the shunt's. Turn or move the shunt so that both ends have room (`pcbcraft room BOARD RS6 --rot any`,
+  `move`), take the far point off and run `testpoints` again. `jig` prints a `shunt` line for each with the point
+  at each end, or "no point".
 - Nets that found no room are listed. Make room (move a part, a larger board) or leave the net out, with the user.
 
 ## 3. The fixture
