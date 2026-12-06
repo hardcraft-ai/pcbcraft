@@ -307,9 +307,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                            so loses its pieces and is routed again freely. After routing (also
                            with --link, --rest) an entry from the side, at a slant or off the middle
                            is laid again so where there is room
-      --blind              vias may be blind or buried: each joins only the layers between the two
-                           it connects, and the escape of a ball under a dense part goes only as
-                           deep as its ring needs (a board in several pressings, at a price)
+      --blind              vias may be blind or buried, as the maker makes them on the board's
+                           build-up (1+N+1: laser holes from each outer layer to the next one in,
+                           buried holes through the middle, stacked on one another where a via goes
+                           deeper): each joins only the layers it must, and the escape of a ball
+                           under a dense part goes only as deep as its ring needs. A board in
+                           several pressings, quoted by the maker after review
+      --hdi STRUCT         blind vias of this structure: 1+N+1, 2+N+2 or 3+N+3 (laser steps on each
+                           side), with the words no-buried (none through the middle), cores (buried
+                           through each core too), steps (buried after each pressing), staggered
+                           (no hole stacked on another); or holes one by one, L1-L2,L2-L5; or any
+                           (any hole, which no maker builds). A build-up the laser cannot go through
+                           is refused, with the maker's build-ups that it can
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
@@ -1221,7 +1230,8 @@ fn maker_of(a: &Args) -> Result<Option<pcbcraft::maker::Maker>, String> {
 
 fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
     if let Some(m) = maker_of(a)? {
-        for w in m.check(b) {
+        let stack = a.board().ok().and_then(|p| kicad::load(&p).ok()).and_then(|(_, doc)| pcbcraft::maker::stack_of(&doc)).filter(|st| st.copper_layers() == b.layers.len());
+        for w in m.check_with(b, stack.as_ref()) {
             println!("  maker      {w}");
         }
     }
@@ -1601,6 +1611,42 @@ fn habit_options(a: &Args, stage: &str) -> Vec<(String, Option<String>)> {
     asked.into_iter().flat_map(|x| x.1).filter(|(k, _)| !a.has(k)).collect()
 }
 
+/// The blind and buried holes a route may use: the structure `--hdi` names (default 1+N+1), as
+/// the maker makes it on the board's build-up. A build-up the laser cannot go through is refused,
+/// with the maker's build-ups that it can.
+fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
+    use pcbcraft::hdi::{stackups_for, Limits, Structure};
+    let nl = b.layers.len();
+    let spec = a.get("hdi").unwrap_or("");
+    let Some(m) = maker_of(a)? else {
+        return Ok(Structure::free(nl));
+    };
+    let Some(lim) = Limits::of(&m) else {
+        return Err(format!("{} has no blind or buried vias in its profile: --maker none for any hole (no maker builds most of them)", m.name));
+    };
+    let stack = a.board().ok().and_then(|p| kicad::load(&p).ok()).and_then(|(_, doc)| pcbcraft::maker::stack_of(&doc)).filter(|st| st.copper_layers() == nl);
+    let fits = || -> String {
+        // Only when the build-up is what stands in the way.
+        if Structure::parse(spec, nl, None, &lim).is_err() {
+            return String::new();
+        }
+        match stackups_for(&m, nl, spec).first() {
+            Some((st, _)) => format!(" - {}'s build-up {} {:.1} mm takes it: pcbcraft layers BOARD {nl} --stackup {}", m.name, st.name, st.nominal, st.name),
+            None => format!(" - none of {}'s build-ups for {nl} layers takes it: pcbcraft layers BOARD {nl} --hdi {} writes one for it, to agree with the maker", m.name, if spec.is_empty() { "1+N+1" } else { spec }),
+        }
+    };
+    let s = match &stack {
+        Some(st) => Structure::parse(spec, nl, Some(st), &lim).map_err(|e| format!("--blind: {e}{}", fits()))?,
+        None => {
+            let (st, s) = stackups_for(&m, nl, spec).into_iter().next().ok_or_else(|| format!("--blind: {}", Structure::parse(spec, nl, None, &lim).err().unwrap_or_default() + &fits()))?;
+            println!("vias       the board names no build-up: {}'s {} {:.1} mm taken (pcbcraft layers BOARD {nl} --stackup {} writes it in)", m.name, st.name, st.nominal, st.name);
+            s
+        }
+    };
+    println!("vias       {}", s.describe());
+    Ok(s)
+}
+
 fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     let mut p = RouteParams::default();
     if let Some(v) = a.num("grid")? {
@@ -1626,7 +1672,10 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     p.centre = !a.has("no-centre");
     p.axial = !a.has("no-axial");
-    p.blind = a.has("blind");
+    p.blind = a.has("blind") || a.has("hdi");
+    if p.blind {
+        p.vias = Some(hdi_of(b, a)?);
+    }
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
@@ -1757,7 +1806,14 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let blind = b.vias.iter().filter(|v| !v.through(b.layers.len())).count();
     if blind > 0 {
-        println!("  blind      {blind} of {} vias blind or buried", b.vias.len());
+        let nl = b.layers.len();
+        let laser = b.vias.iter().filter(|v| v.span.is_some_and(|(x, y)| y == x + 1 && v.drill <= 0.15 + 1e-9)).count();
+        let mut stacks: std::collections::HashMap<(i64, i64), usize> = std::collections::HashMap::new();
+        for v in b.vias.iter().filter(|v| !v.through(nl)) {
+            *stacks.entry(((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64)).or_default() += 1;
+        }
+        let stacked = stacks.values().filter(|&&n| n > 1).count();
+        println!("  blind      {blind} of {} holes blind or buried: {laser} laser, {} buried; {stacked} place(s) with holes stacked", b.vias.len(), blind - laser);
     }
     if r.centred.moved > 0 {
         println!("  centred    {} stretches of track slid to the middle between what they pass, the farthest by {:.2} mm", r.centred.moved, r.centred.farthest);
@@ -2642,6 +2698,7 @@ fn route_params_json(p: &RouteParams) -> Json {
         ("fanout_pitch", p.fanout_pitch.into()),
         ("shy", p.shy.into()),
         ("blind", p.blind.into()),
+        ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_default().as_str().into()),
         ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
     ])
 }
@@ -5931,6 +5988,12 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     print_fab(&rep);
+    // Blind and buried vias: a drill file for each pair of layers drilled, and the board is
+    // ordered as HDI.
+    if b.vias.iter().any(|v| !v.through(b.layers.len())) {
+        println!("  drills     a drill file for each pair of layers drilled or burned (…-front-in1.drl and so on), beside the through holes");
+        print_maker(&b, &a)?;
+    }
     Ok(rep.warnings.is_empty())
 }
 

@@ -99,6 +99,11 @@ impl Maker {
         Ok(Maker { name: data.get("name").and_then(|n| n.as_str()).unwrap_or(name).to_string(), data, catalogue })
     }
 
+    /// The profile as it is, for the parts of it other modules read (`hdi`).
+    pub fn data(&self) -> &Json {
+        &self.data
+    }
+
     /// Layer counts the maker has a build-up for.
     pub fn layer_counts(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.catalogue.iter().map(|s| s.copper_layers()).collect();
@@ -144,6 +149,11 @@ impl Maker {
 
     /// Where the board's design rules ask for more than the maker's standard service delivers.
     pub fn check(&self, board: &Board) -> Vec<String> {
+        self.check_with(board, None)
+    }
+
+    /// As `check`, with the board's build-up for its blind and buried vias.
+    pub fn check_with(&self, board: &Board, stack: Option<&Stackup>) -> Vec<String> {
         let Some(l) = self.limits(board.layers.len()) else { return Vec::new() };
         let mut out = Vec::new();
         let mut one = |what: &str, have: f64, min: f64| {
@@ -165,7 +175,12 @@ impl Maker {
         if in_pads > 0 {
             out.push(format!("{in_pads} via(s) stand in a pad: order them filled and capped (via in pad) from {}", self.name));
         }
-        // Blind and buried vias: each pair of layers drilled is a pressing of its own.
+        // Blind and buried vias: as the maker makes them, when its profile says.
+        if let Some(lim) = crate::hdi::Limits::of(self) {
+            out.extend(crate::hdi::check(board, stack, &lim));
+            return out;
+        }
+        // Else each pair of layers drilled is a pressing of its own.
         let nl = board.layers.len();
         let mut pairs: Vec<((usize, usize), usize)> = Vec::new();
         for v in board.vias.iter().filter(|v| !v.through(nl)) {

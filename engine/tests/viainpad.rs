@@ -118,3 +118,40 @@ fn blind_vias_go_only_as_deep_as_the_ring_needs() {
     };
     assert_eq!(spans(&back), spans(&b));
 }
+
+#[test]
+fn blind_vias_are_holes_the_maker_makes() {
+    use pcbcraft::hdi::{Kind, Limits, Structure};
+    let m = pcbcraft::maker::Maker::load("jlcpcb").unwrap();
+    let lim = Limits::of(&m).unwrap();
+    let st = m.stackup(6).unwrap();
+    for spec in ["1+N+1", "1+N+1 staggered", "1+N+1 no-buried", "2+N+2 cores"] {
+        let (mut b, _) = board_doc();
+        // The second order needs prepreg in its steps, which no catalogue build-up has: as made
+        // to order, with the maker's default laser hole.
+        let s = Structure::parse(spec, 6, if spec.starts_with('2') { None } else { Some(&st) }, &lim).unwrap();
+        let params = RouteParams { blind: true, vias: Some(s.clone()), ..RouteParams::default() };
+        route::route(&mut b, &params, &mut |_, _| true);
+        let check = drc::check(&b);
+        assert_eq!(check.missing_links(), 0, "{spec}: open {:?}", check.unconnected);
+        assert_eq!(check.count("clearance"), 0, "{spec}: {:?}", check.violations.iter().find(|v| v.kind == "clearance"));
+        let nl = b.layers.len();
+        for v in b.vias.iter().filter(|v| !v.through(nl)) {
+            let d = s.drill(v.span.unwrap()).unwrap_or_else(|| panic!("{spec}: {:?} is no hole of {}", v.span, s.describe()));
+            if d.kind == Kind::Laser {
+                assert!((v.drill - d.drill).abs() < 1e-9 && (v.dia - d.dia).abs() < 1e-9, "{spec}: laser {v:?}");
+            }
+        }
+        // Holes at one place are a stack: end to end, none through another.
+        let mut at: std::collections::HashMap<(i64, i64), Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for v in &b.vias {
+            at.entry(((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64)).or_default().push(v.span.unwrap_or((0, nl - 1)));
+        }
+        for (p, mut spans) in at {
+            spans.sort();
+            assert!(spans.len() == 1 || s.stacked, "{spec}: stacked at {p:?}: {spans:?}");
+            assert!(spans.windows(2).all(|w| w[0].1 == w[1].0), "{spec}: holes at {p:?} overlap: {spans:?}");
+        }
+        assert!(!pcbcraft::hdi::check(&b, None, &lim).iter().any(|w| w.contains("no hole the maker makes")), "{spec}");
+    }
+}

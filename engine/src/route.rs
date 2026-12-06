@@ -146,6 +146,12 @@ pub struct RouteParams {
     /// the escape of a ball goes only as deep as it must. The maker builds such a board in
     /// several pressings, at a price.
     pub blind: bool,
+    /// Which blind and buried holes the maker makes (`hdi`): the router uses those alone or
+    /// stacked. None with `blind`: the maker's 1+N+1 on its build-up for the layer count.
+    pub vias: Option<crate::hdi::Structure>,
+    /// The structure asked for by name (`1+N+1`, `2+N+2 cores` …), when `vias` is not given: made
+    /// on the maker's build-up for the layer count. Empty: `1+N+1`.
+    pub vias_spec: String,
 }
 
 impl Default for RouteParams {
@@ -174,6 +180,8 @@ impl Default for RouteParams {
             centre: true,
             axial: true,
             blind: false,
+            vias: None,
+            vias_spec: String::new(),
         }
     }
 }
@@ -304,6 +312,20 @@ pub struct Router {
     hard_v: Vec<Vec<u16>>,
     /// How many via maps a class has: one per layer where vias may be blind or buried, else one.
     vl: usize,
+    /// For each pair of layers (a × nl + b): the layers a via joining them takes up.
+    cov: Vec<(usize, usize)>,
+    /// The holes the maker makes, when vias may be blind.
+    hdi: Option<crate::hdi::Structure>,
+    /// For each pair of layers: the holes of the via joining them, first and last layer, and
+    /// whether it is a laser hole. Empty when every via goes through.
+    cov_holes: Vec<Vec<(usize, usize, bool)>>,
+    /// Per routing class and layer: where a laser hole's centre may not go. The obstacles of
+    /// `hard_v` less the difference in size: a laser hole is much smaller than a drilled one.
+    /// Empty when there are no laser holes.
+    hard_lv: Vec<Vec<u16>>,
+    /// The laser hole's pad, and the band of closed cells round the grid.
+    laser_dia: f64,
+    band: usize,
     /// Per routing class: how many nets' copper is too close for a centre line or via there.
     occ_t: Vec<Vec<u16>>,
     occ_v: Vec<Vec<u16>>,
@@ -643,12 +665,62 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
 }
 
 /// [`Router::span`] for borrowed maps.
-fn joined((vl, nl): (usize, usize), a: usize, b: usize) -> (usize, usize) {
-    if vl > 1 {
-        (a.min(b), a.max(b))
-    } else {
-        (0, nl - 1)
-    }
+fn joined(cov: &[(usize, usize)], nl: usize, a: usize, b: usize) -> (usize, usize) {
+    cov[a * nl + b]
+}
+
+/// The cover table: for each pair of layers, the layers a via joining them takes up. Through the
+/// board unless vias may be blind; then as the maker's holes allow, alone or stacked.
+/// The holes of each pair's via, as in [`Router::cov_holes`].
+fn cover_holes(nl: usize, cov: &[(usize, usize)], hdi: Option<&crate::hdi::Structure>) -> Vec<Vec<(usize, usize, bool)>> {
+    let Some(h) = hdi.filter(|h| !h.free) else { return Vec::new() };
+    cov.iter()
+        .map(|&(lo, hi)| match h.decompose(lo, hi) {
+            Some(c) => c.into_iter().map(|i| (h.drills[i].span.0, h.drills[i].span.1, h.drills[i].kind == crate::hdi::Kind::Laser)).collect(),
+            None => vec![(lo, hi, false)],
+        })
+        .take(nl * nl)
+        .collect()
+}
+
+/// The via maps for laser holes: a cell stays closed only when every cell within the
+/// difference of the radii is closed too, so the obstacles stand off by the laser hole's size.
+fn erode_laser(hard_v: &[Vec<u16>], sizes: &[Size], lvd: f64, (nx, ny, g, bw): (usize, usize, f64, usize)) -> Vec<Vec<u16>> {
+    let plane = nx * ny;
+    hard_v
+        .iter()
+        .zip(sizes)
+        .map(|(hv, sz)| {
+            let offs = disc(((sz.vd - lvd) / 2.0).max(0.0), g, nx);
+            let mut lv = hv.clone();
+            if offs.len() <= 1 {
+                return lv;
+            }
+            for vi in 0..hv.len() / plane {
+                for iy in bw..ny.saturating_sub(bw) {
+                    for ix in bw..nx.saturating_sub(bw) {
+                        let q = vi * plane + iy * nx + ix;
+                        if hv[q] != FREE && offs.iter().any(|&o| hv[(q as i64 + o) as usize] == FREE) {
+                            lv[q] = FREE;
+                        }
+                    }
+                }
+            }
+            lv
+        })
+        .collect()
+}
+
+fn cover_table(nl: usize, hdi: Option<&crate::hdi::Structure>) -> Vec<(usize, usize)> {
+    (0..nl * nl)
+        .map(|i| {
+            let (a, b) = (i / nl, i % nl);
+            match hdi {
+                Some(h) => h.cover(a, b).unwrap_or((0, nl - 1)),
+                None => (0, nl - 1),
+            }
+        })
+        .collect()
 }
 
 /// [`Router::via_range`] likewise.
@@ -949,6 +1021,31 @@ impl Router {
 
         // Via maps per class: per layer where vias may be blind or buried, else one for all.
         let vl = if params.blind { nl } else { 1 };
+        // The holes the maker makes: as asked, else its 1+N+1 on its build-up for the layer count.
+        let hdi: Option<crate::hdi::Structure> = if !params.blind {
+            None
+        } else if let Some(h) = params.vias.clone().filter(|h| h.nl == nl) {
+            Some(h)
+        } else {
+            // The maker's usual build-up if it takes laser holes, else the first that does.
+            let made = crate::maker::Maker::load("jlcpcb").ok().and_then(|m| {
+                let lim = crate::hdi::Limits::of(&m)?;
+                let spec = params.vias_spec.as_str();
+                let usual = crate::hdi::Structure::parse(spec, nl, m.stackup(nl).as_ref(), &lim);
+                Some(usual.or_else(|e| crate::hdi::stackups_for(&m, nl, spec).into_iter().next().map(|(_, s)| s).ok_or(e)))
+            });
+            match made {
+                Some(Ok(h)) => Some(h),
+                Some(Err(e)) => {
+                    warnings.push(format!("blind vias: {e}; any hole between any two layers is used, which no maker builds as it is"));
+                    Some(crate::hdi::Structure::free(nl))
+                }
+                None => Some(crate::hdi::Structure::free(nl)),
+            }
+        };
+        let cov = cover_table(nl, hdi.as_ref());
+        let cov_holes = cover_holes(nl, &cov, hdi.as_ref());
+        let laser_dia = hdi.as_ref().map(|h| h.drills.iter().filter(|d| d.kind == crate::hdi::Kind::Laser).map(|d| d.dia).fold(0.0, f64::max)).unwrap_or(0.0);
         let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
         let mut hard_v: Vec<Vec<u16>> = Vec::new();
@@ -1365,7 +1462,7 @@ impl Router {
                     }
                 })
                 .unwrap_or(*order.last().unwrap_or(&layer));
-            (layer.min(end), layer.max(end))
+            cov[layer * nl + end]
         };
         if params.fanout_pitch > 0.0 && roles.iter().filter(|r| **r != LayerRole::Plane).count() > 1 {
             let mut term_of: HashMap<usize, (usize, usize)> = HashMap::new();
@@ -1670,6 +1767,12 @@ impl Router {
             hard_v,
             occ_t: vec![vec![0; plane * nl]; nk],
             vl,
+            cov,
+            hdi,
+            cov_holes,
+            hard_lv: Vec::new(),
+            laser_dia,
+            band: bw,
             occ_v: vec![vec![0; plane * vl]; nk],
             wish_t,
             shy_now: 0.0,
@@ -1725,6 +1828,7 @@ impl Router {
             base: if fans > 0 { Some(base) } else { None },
             hole_to_hole: rules.hole_to_hole,
         };
+        r.laser_maps();
         r.set_costs(params.dir_penalty, params.via_cost);
         r
     }
@@ -1915,12 +2019,25 @@ impl Router {
                 let mut ov = 0;
                 let mut free = true;
                 for vi in self.via_range(span) {
-                    let hv = self.hard_v[k][vi * plane + c];
-                    if hv != FREE && hv != net {
-                        free = false;
-                        break;
-                    }
                     ov += self.occ_v[k][vi * plane + c];
+                }
+                if self.cov_holes.is_empty() {
+                    free = self.via_range(span).all(|vi| {
+                        let hv = self.hard_v[k][vi * plane + c];
+                        hv == FREE || hv == net
+                    });
+                } else {
+                    // Hole by hole: a laser hole on its own, smaller map.
+                    for &(lo, hi, laser) in &self.cov_holes[l * self.nl + l2] {
+                        let map = if laser && !self.hard_lv.is_empty() { &self.hard_lv[k] } else { &self.hard_v[k] };
+                        if !(lo..=hi).all(|vi| {
+                            let hv = map[vi * plane + c];
+                            hv == FREE || hv == net
+                        }) {
+                            free = false;
+                            break;
+                        }
+                    }
                 }
                 if !free || (hard && ov > 0) {
                     continue;
@@ -1969,7 +2086,14 @@ impl Router {
     /// The layers a via from layer `a` to layer `b` joins: those between them where vias may be
     /// blind or buried, all of them where every via goes through.
     fn span(&self, a: usize, b: usize) -> (usize, usize) {
-        joined((self.vl, self.nl), a, b)
+        joined(&self.cov, self.nl, a, b)
+    }
+
+    /// The maps for laser holes, from the via maps as they stand.
+    fn laser_maps(&mut self) {
+        if self.laser_dia > 0.0 && !self.cov_holes.is_empty() {
+            self.hard_lv = erode_laser(&self.hard_v, &self.sizes, self.laser_dia, (self.nx, self.ny, self.g, self.band));
+        }
     }
 
     /// The via maps of a via joining these layers.
@@ -2254,7 +2378,7 @@ impl Router {
                     }
                     if i > 0 && path.nodes[i - 1] as usize % plane == c {
                         // Via: copper on the layers it joins.
-                        let span = joined((self.vl, self.nl), path.nodes[i - 1] as usize / plane, l);
+                        let span = joined(&self.cov, self.nl, path.nodes[i - 1] as usize / plane, l);
                         for l2 in span.0..=span.1 {
                             for &o in &self.disc_vt[ka][kb] {
                                 let q = l2 * plane + (c as i64 + o) as usize;
@@ -2298,7 +2422,7 @@ impl Router {
                         let (l, c) = (n / plane, n % plane);
                         let via = i > 0 && path.nodes[i - 1] as usize % plane == c;
                         let (discs, layers) = if via {
-                            let span = joined((self.vl, self.nl), path.nodes[i - 1] as usize / plane, l);
+                            let span = joined(&self.cov, self.nl, path.nodes[i - 1] as usize / plane, l);
                             (&wv[ka][kb], span.0..span.1 + 1)
                         } else {
                             (&wt[ka][kb], l..l + 1)
@@ -2631,6 +2755,7 @@ impl Router {
         for (k, owner, fan) in &keep {
             stamp_fan(&grid, &mut self.hard_t, &mut self.hard_v, &self.sizes, self.plane, (*k, *owner, fan.layer), (fan.a, fan.v), fan.span, self.hole_to_hole);
         }
+        self.laser_maps();
         for &(ni, ti) in &drop {
             let term = &mut self.nets[ni].terms[ti];
             if let Some(fan) = term.fan.take() {
@@ -2819,13 +2944,27 @@ impl Router {
             match found {
                 Some(j) => {
                     let ((a, b), (c, d)) = (vias[i].span.unwrap_or((0, self.nl - 1)), vias[j].span.unwrap_or((0, self.nl - 1)));
-                    vias[i].span = self.via_span((a.min(c), b.max(d)));
+                    vias[i].span = self.via_span(self.span(a.min(c), b.max(d)));
                     vias.remove(j);
                     if j < i {
                         i -= 1;
                     }
                 }
                 None => i += 1,
+            }
+        }
+        // Each via as the holes the maker makes it of: a laser hole of its own size, stacked on
+        // a buried one, say.
+        if let Some(h) = self.hdi.as_ref().filter(|h| !h.free) {
+            let mine: Vec<Via> = vias.drain(first_via..).collect();
+            for v in mine {
+                let Some(span) = v.span else {
+                    vias.push(v);
+                    continue;
+                };
+                for (sp, dia, drill, _) in h.holes(span, (v.dia, v.drill)) {
+                    vias.push(Via { span: self.via_span(sp), dia, drill, ..v.clone() });
+                }
             }
         }
     }

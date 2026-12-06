@@ -7,14 +7,17 @@
     "https://jlcpcb.com/impedance",
     "https://cart.jlcpcb.com/quote",
     "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "https://jlcpcb.com/pcb-impedance-calculator"
+    "https://jlcpcb.com/pcb-impedance-calculator",
+    "https://jlcpcb.com/help/article/hdi-pcb-capabilities-faq",
+    "https://jlcpcb.com/pcb-fabrication/hdi-pcb"
   ],
   "notes": [
     "Via without surcharge: drill 0.3 mm or more. The pad is drill + 0.15 mm, the maker's preferred ring.",
     "Smaller vias exist (down to 0.15 mm drill) at extra cost and are not used as limits here.",
     "Limits for 4 layers hold for more layers too: the maker gives one value for all multilayer boards.",
     "Build-ups (jlcpcb-stackups.json): all published ones for 4 and 6 layers at 1.6 mm with 1 oz outer and 0.5 oz inner copper; one of eighteen for 8 layers; other thicknesses, copper weights and layer counts are not in the catalogue yet.",
-    "The 2-layer core thickness is not published: it is the finished 1.6 mm less the copper."
+    "The 2-layer core thickness is not published: it is the finished 1.6 mm less the copper.",
+    "HDI (blind and buried vias, checked 2026-12-06): 4 to 24 layers, up to the third order (three pressings with laser drilling after the first). Laser vias join an outer layer to the next one in, through a prepreg of 0.05 to 0.127 mm no deeper than the hole is wide; a via over two layers is two laser vias stacked. Laser vias are always filled with copper and planed, so they may stand in a pad. Buried vias are drilled through a pressed package (a core at least 0.30 mm thick), resin filled and capped. The price is quoted after an engineer's review, by pressings and drillings."
   ],
   "limits": {
     "2": {
@@ -32,6 +35,43 @@
       "via_dia": 0.45,
       "edge": 0.2,
       "hole_to_hole": 0.2
+    }
+  },
+  "hdi": {
+    "layers": [
+      4,
+      24
+    ],
+    "max_order": 3,
+    "stacked": true,
+    "staggered": true,
+    "laser": {
+      "drills": [
+        0.075,
+        0.1,
+        0.125
+      ],
+      "default": 0.1,
+      "ring": 0.075,
+      "dielectric": [
+        0.05,
+        0.127
+      ],
+      "aspect": 1.0,
+      "edge": 0.35,
+      "space_same_net": 0.13,
+      "space": 0.24,
+      "filled": true
+    },
+    "buried": {
+      "drill": [
+        0.15,
+        0.55
+      ],
+      "ring": 0.075,
+      "core_min": 0.3,
+      "aspect": 16.0,
+      "filled": "resin"
     }
   }
 }

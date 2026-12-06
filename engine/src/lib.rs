@@ -29,6 +29,7 @@ pub mod follow;
 pub mod fab;
 pub mod frame;
 pub mod geom;
+pub mod hdi;
 pub mod habits;
 pub mod import;
 pub mod jig;
