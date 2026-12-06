@@ -17,6 +17,15 @@ by hand. You watch the board come along as the work goes on, and can point at wh
   [SourceCraft](https://github.com/hardcraft-ai/sourcecraft) installed, each line is seen through your parts
   catalogue: your sellers' offers, the pieces on your shelf, preferred parts, the watch's warnings (end of life, a
   single source, too little stock) and the public facts of the part. Out as CSV, JLCPCB's assembly BOM or JSON.
+- **PCBCraft: Make a box for the board** (right click on a `.kicad_pcb`, or the button on the board's tab): a printed
+  box for the board, a tray and a lid held by its screws, in a `.pc_box` file beside it that opens in a tab of its
+  own. The tab shows the box round the board in 3D (open, closed, the tray alone, cut through, seen through), its
+  numbers and its openings by the parts they are for; it starts with an opening for each connector at an edge and a
+  hole over each light, button and display. What you change in the tab is written into the file, and what your AI
+  writes into the file is drawn at once: ask it in the chat ("make the USB opening 2 mm wider for the plug"). The
+  check (`pcbcraft enclosure`: the board goes in, every part that has to be reached is, the walls are what the
+  printer makes) is in the tab and in the **Problems** panel. **Export STL** writes the tray and the lid beside the
+  file. The solids are made by [Manifold](https://github.com/elalish/manifold), packed with the extension.
 - The same from git's own views, by right click: a commit in the **Source Control** graph (the boards it changed), a
   commit of the board in the **Timeline**, or a board among the changes not committed yet (also its button there).
 

@@ -5,9 +5,10 @@ description: Design a box (enclosure, case, housing) that fits a KiCad board and
 
 # A box for a board
 
-You design the box, with the user, in a solid modeller that is driven by a script. `pcbcraft` does not draw boxes.
-It gives you the board as a box has to know it, in one frame of coordinates, and it checks the box you drew
-against the board. The judgement is yours and the user's: nothing in the tool knows which connector is used from
+You design the box with the user. The common box, a tray and a lid held by the board's screws, is a `.pc_box`
+file that PCBCraft's VS Code tab makes into solids and shows round the board (step 4); anything else you draw in a
+solid modeller driven by a script (step 4b). The `pcbcraft` command gives you the board as a box has to know it,
+in one frame of coordinates, and it checks the box against the board. The judgement is yours and the user's: nothing in the tool knows which connector is used from
 outside, how large a plug's grip is, or that the display is a module standing on a pin header.
 
 Work in this order. Each step ends with something you show the user.
@@ -101,7 +102,57 @@ placed there by the user (their ordering interface is for trade partners). Your 
 what to choose: process, material, colour, finish, how many. Their engineers review every order and may come back
 with questions: tell the user to expect that. Never order anything yourself.
 
-## 4. Draw it, as a script
+## 4. Write it down, as a .pc_box
+
+When the user works in VS Code with PCBCraft's extension, the box is a file beside the board, `NAME.pc_box`:
+JSON that says what was decided. **PCBCraft: Make a box for the board** (right click on the `.kicad_pcb`) writes
+one with the openings the board asks for; outside VS Code,
+`node ~/.vscode/extensions/hardcraft.pcbcraft-*/pcbox.mjs --new BOARD.kicad_pcb` does the same, and
+`node …/pcbox.mjs NAME.pc_box` writes the two STL files. The file opens in a tab of its own: the tray and the lid round the board in 3D, the
+numbers and the openings beside, the check under them and in the **Problems** panel. The tab writes what the user
+changes there into the file; what you write into the file is drawn again at once. So you work on the box by
+editing the file, and read the Problems panel (or the tab's check) after each change. **Show Claude** in the tab
+sends you a picture and what the user pointed at.
+
+```json
+{
+  "board": "NAME.kicad_pcb",
+  "process": "fdm",
+  "wall": 2.8,
+  "over": 14,
+  "screw": "M3",
+  "openings": [
+    { "parts": ["J1", "J2"], "through": "left", "why": "two connectors side by side: one opening" },
+    { "part": "J9", "through": "right", "across": 12.0, "up": 11.0, "plug": 1.5 },
+    { "part": "SW1", "through": "top", "shape": "round", "size": 3 },
+    { "part": "U4", "through": "top", "size": [36, 20], "why": "the display module, larger than its header" },
+    { "name": "cable", "through": "back", "shape": "round", "at": [40, 6], "size": 5 }
+  ]
+}
+```
+
+Everything left out is the default; the file's schema (the extension gives it to VS Code) names each key and its
+default, and the frame is the one of step 1. What each key does:
+
+| Key | What |
+|---|---|
+| `gap`, `wall`, `floor`, `top` | between the board and the wall; the walls. The lap joint halves `wall`: each half must be a wall the process makes (step 3) |
+| `under`, `over` | room under the board's bottom face (the screw posts are this high) and over its top face; `over` left out: the tallest part and 1 mm |
+| `fit`, `lap` | the play of the lap joint and how far the tray's rim stands up into the lid |
+| `screw` | `M2`, `M2.5`, `M3` through every mounting hole from below into a post of the lid, or `none`: the board lies on a ledge (`rest`) and posts of the lid press it down where `press` says |
+| `process` | the way of printing the check holds the box to |
+| `openings` | each with `part` or `parts` (sized and placed from the listing), or `name` with `at` and `size` (free). `through`: `left`, `right`, `front`, `back`, `top`, `bottom`. `shape`: `rect` or `round` (`size` the diameter). Through a wall: `across` and `up` in place of the listing's body when that is a courtyard or a guess, `plug` for a grip larger than the connector. `why` is kept for the user |
+
+The tab tells, beside its check, what it could not do: an opening for a part that is not on the board, openings
+in one wall with less than a wall between them (make them one, with `parts`), crumbs of wall left between openings
+(left out of the file). **Export STL** writes `NAME-base.stl` and `NAME-lid.stl` beside the file, as they sit when
+the box is closed: the lid is turned over to print it.
+
+What the tab does not do: snap fits, mounting ears, bosses for anything but the board's screws, text, ribs, a
+shape other than the board's outline grown. For those, draw the box as a script (4b), starting from the `.pc_box`'s
+numbers.
+
+## 4b. Draw it, as a script
 
 Use a modeller that runs from a script, so that the box is a file in the project that can be run again when the
 board changes: build123d or CadQuery (Python; STEP and STL out, real roundings and chamfers), or OpenSCAD (STL

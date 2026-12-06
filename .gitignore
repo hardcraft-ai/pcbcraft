@@ -11,3 +11,5 @@ __pycache__/
 /vscode/media/
 /vscode/LICENSE
 /vscode/*.vsix
+/vscode/node_modules/
+/vscode/package-lock.json

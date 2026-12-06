@@ -467,6 +467,11 @@ connector, light, button and display whether the way out is open or how much mat
 place found, and what the way of printing would not take. The ways of printing are data, `engine/makers/printing.json`:
 a printer of your own, and JLC3DP's resin, nylon and FDM as their design guideline gives them.
 
+In VS Code the common box needs no modeller: **PCBCraft: Make a box for the board** writes `NAME.pc_box` beside the
+board (what was decided: walls, room, screws, openings by the parts they are for) and opens it in a tab that makes
+the tray and the lid, shows them round the board and checks them as above, into the Problems panel. The file is
+the box: you change it in the tab, your AI in the chat, and **Export STL** writes the two parts.
+
 What stands between the two is the skill [skill/enclosure](../skill/enclosure/SKILL.md): what to ask, what each way
 of printing wants of a design, rules for joints, screws and openings, and an example script for build123d that draws
 a tray and a lid around any board. Keep the script and its results in a folder `enclosure` at the top of the project.
