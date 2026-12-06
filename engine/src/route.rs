@@ -155,6 +155,9 @@ pub struct RouteParams {
     /// Pads (`REF.PAD`) of fine-pitch parts that get a via in the pad, filled and capped, as the
     /// balls boxed in by their neighbours do: those that `route --learn` found walled in.
     pub in_pad: Vec<String>,
+    /// How long the rescue of the nets left open may take, seconds; 0: as long as the routing
+    /// before it took, two minutes at the least.
+    pub rescue_seconds: f64,
 }
 
 impl Default for RouteParams {
@@ -186,6 +189,7 @@ impl Default for RouteParams {
             vias: None,
             vias_spec: String::new(),
             in_pad: Vec::new(),
+            rescue_seconds: 0.0,
         }
     }
 }
@@ -389,6 +393,9 @@ pub struct Router {
     pub warnings: Vec<String>,
     /// Pads of dense parts that got an escape via before routing.
     pub fans: usize,
+    /// When the router was made, for the rescue's budget.
+    born: Instant,
+    rescue_seconds: f64,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
     /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
@@ -1857,6 +1864,8 @@ impl Router {
             stats: Vec::new(),
             warnings,
             fans,
+            born: Instant::now(),
+            rescue_seconds: params.rescue_seconds,
             fans_used: fans,
             in_pad,
             centred: Default::default(),
@@ -2683,16 +2692,36 @@ impl Router {
         self.hist_w = 0.0;
         let mut won = 0;
         let mut tried = 0;
-        for _round in 0..3 {
+        // A budget: on a large board one net of many links, tried four ways with the nets in its
+        // way, takes minutes; the nets are tried cheapest first, and what the time leaves is told.
+        let budget = if self.rescue_seconds > 0.0 { self.rescue_seconds } else { self.born.elapsed().as_secs_f64().max(120.0) };
+        let mut told = Instant::now();
+        let mut left_out = 0;
+        'rounds: for round in 0..3 {
             let mut open: Vec<usize> = (0..self.nets.len()).filter(|&ni| self.nets[ni].missing > 0).collect();
             open.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
             let mut progress = false;
-            for &ni in &open {
+            for (i, &ni) in open.iter().enumerate() {
+                if t0.elapsed().as_secs_f64() > budget {
+                    left_out = open.len() - i;
+                    break 'rounds;
+                }
+                // A line now and then, so that a long rescue is seen to work.
+                if told.elapsed().as_secs() >= 30 {
+                    told = Instant::now();
+                    let st = self.stat("rescuing", round + 1, won, i, open.len(), t0);
+                    if !cb(self, &st) {
+                        break 'rounds;
+                    }
+                }
                 tried += 1;
                 // A few ways of asking: how dear crossing another net is decides which nets are
                 // crossed, and the order in which they come back decides who gets the room.
                 let mut gained = false;
                 for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
+                    if attempt > 0 && t0.elapsed().as_secs_f64() > budget {
+                        break;
+                    }
                     // The pads too: a try may give up a pad the old paths reach (#14).
                     let mine = (self.nets[ni].paths.clone(), self.nets[ni].missing, self.term_cells(ni));
                     self.ripup(ni);
@@ -2761,6 +2790,9 @@ impl Router {
         }
         self.pres = pres;
         self.hist_w = hist_w;
+        if left_out > 0 {
+            self.warnings.push(format!("rescue stopped after {:.0} s, its budget (--rescue-seconds): {left_out} net(s) with links open not tried again", t0.elapsed().as_secs_f64()));
+        }
         // Whatever happened above, nothing leaves here lying across another net.
         self.legalize(cb);
         if tried > 0 {

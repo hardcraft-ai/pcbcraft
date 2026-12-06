@@ -357,6 +357,10 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
             _ => "partly fixed copper, partly other nets in the way",
         };
         out.push(format!("  failed     {} ({} link(s)): {why}", b.net_name(n), k));
+        // A supply with many links open and no zone: tracks are the wrong tool for it.
+        if k >= 8 && crate::names::supply(b.net_name(n)) && b.zone_layers(n) == 0 {
+            out.push(format!("    a supply with {k} links open and no plane: a plane serves it better than tracks (pcbcraft planes BOARD --net {} -o …, then route again)", b.net_name(n)));
+        }
         // A class that keeps to some layers or takes no vias has less room than the others.
         let class = b.class_of(n).name;
         let mut kept: Vec<String> = Vec::new();

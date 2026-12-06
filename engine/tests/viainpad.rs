@@ -238,3 +238,19 @@ fn a_laser_hole_wider_than_the_via_keeps_its_room() {
     let core = pcbcraft::board::Via { pos: pcbcraft::geom::Pt::new(0.0, 0.0), dia: 0.25, drill: 0.15, net: 1, span: Some((2, 3)), locked: false };
     assert!(!core.laser(), "a drilled core hole is no micro via");
 }
+
+/// The rescue of the nets left open keeps to its time: with none left, it tries no net and says
+/// how many it left (a large board's rescue ran for hours without a word).
+#[test]
+fn the_rescue_keeps_to_its_budget_and_says_what_it_left() {
+    let mut b = board();
+    let gnd = b.net_id("GND").unwrap();
+    let seg = |a: (f64, f64), c: (f64, f64)| pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(a.0, a.1), b: pcbcraft::geom::Pt::new(c.0, c.1), width: 0.1, layer: 0, net: gnd, locked: true };
+    b.tracks.push(seg((9.75, 13.75), (12.65, 13.75)));
+    b.tracks.push(seg((9.75, 13.75), (9.75, 14.2)));
+    b.tracks.push(seg((12.65, 13.75), (12.65, 14.6)));
+    let p = RouteParams { rescue_seconds: 1e-9, ..RouteParams::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert!(drc::check(&b).missing_links() > 0);
+    assert!(r.warnings.iter().any(|w| w.starts_with("rescue stopped after") && w.contains("not tried again")), "{:?}", r.warnings);
+}

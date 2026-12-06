@@ -305,6 +305,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --via-cost MM --dir-penalty X --turn-cost MM
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
+      --rescue-seconds S   how long the rescue of the nets left open may take (default: as long as
+                           the routing before it, 2 minutes at the least); it tries the cheapest
+                           nets first, tells how far it is every 30 s, and names what it left
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped), as the balls boxed in by their neighbours do
       --learn N            route, give the balls of fine-pitch parts that the failure is walled
@@ -1737,6 +1740,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
     }
+    if let Some(v) = a.num("rescue-seconds")? {
+        p.rescue_seconds = v.max(0.0);
+    }
     // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
     for list in a.all("in-pad") {
         for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
@@ -1903,7 +1909,10 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     };
     let r = route::route(b, p, &mut |r, st| {
         rec.event(|| pcbcraft::scene::route_event(r, st));
-        if !quiet {
+        // The rescue tells how far it is every half minute, quiet or not: it can take long.
+        if st.stage == "rescuing" {
+            println!("  rescuing  {:>2}: {} of {} open net(s) tried, {} got through, open {}, {:.0} s", st.iter, st.conflict_nets, st.conflict_cells, st.rerouted, st.missing, st.ms as f64 / 1000.0);
+        } else if !quiet {
             println!(
                 "  {:<9} {:>2}: rerouted {:>4}, overlaps {:>5} in {:>3} nets, open {:>3}, {:>8.1} mm, {:>4} vias, {} ms",
                 st.stage, st.iter, st.rerouted, st.conflict_cells, st.conflict_nets, st.missing, st.length, st.vias, st.ms
