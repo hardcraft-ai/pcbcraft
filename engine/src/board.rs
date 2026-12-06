@@ -184,6 +184,12 @@ impl Via {
         (a..=b.min(nl.max(1) - 1)).fold(0, |m, l| m | (1 << l))
     }
 
+    /// A laser hole: one layer pair deep and smaller than any drill bit (KiCad's micro via). A
+    /// buried hole between two adjacent layers (a core) is drilled, at 0.15 mm or more.
+    pub fn laser(&self) -> bool {
+        self.span.is_some_and(|(a, b)| b == a + 1) && self.drill < 0.15 - 1e-6
+    }
+
     /// Does it go through the whole board?
     pub fn through(&self, nl: usize) -> bool {
         self.span.is_none_or(|(a, b)| a == 0 && b + 1 >= nl)

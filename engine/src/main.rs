@@ -1920,7 +1920,7 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     let blind = b.vias.iter().filter(|v| !v.through(b.layers.len())).count();
     if blind > 0 {
         let nl = b.layers.len();
-        let laser = b.vias.iter().filter(|v| v.span.is_some_and(|(x, y)| y == x + 1 && v.drill <= 0.15 + 1e-9)).count();
+        let laser = b.vias.iter().filter(|v| v.laser()).count();
         let mut stacks: std::collections::HashMap<(i64, i64), usize> = std::collections::HashMap::new();
         for v in b.vias.iter().filter(|v| !v.through(nl)) {
             *stacks.entry(((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64)).or_default() += 1;

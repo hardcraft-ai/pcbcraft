@@ -1335,7 +1335,7 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
         let (a, b) = match v.span {
             Some((a, b)) if !v.through(board.layers.len()) => {
                 // A laser hole, one layer deep and laser small, is KiCad's micro via.
-                body.push(Sx::atom(if b == a + 1 && v.drill <= 0.15 + 1e-9 { "micro" } else { "blind" }));
+                body.push(Sx::atom(if b == a + 1 && v.laser() { "micro" } else { "blind" }));
                 (board.layers[a].clone(), board.layers[b].clone())
             }
             _ => (first.clone(), last.clone()),

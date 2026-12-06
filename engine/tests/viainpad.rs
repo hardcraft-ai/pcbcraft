@@ -217,3 +217,24 @@ fn walled_balls_named_are_reached_through_their_pads() {
     assert!(chk2.airwires.len() < chk.airwires.len());
     assert_eq!(chk2.count("clearance"), 0);
 }
+
+/// A thin card's build-up whose outer prepreg wants a laser hole wider than the board's via
+/// (0.125 mm through 0.116 mm, a pad of 0.275 against a via of 0.25): the router keeps the room
+/// the laser hole needs, and a hole between two inner layers drilled at the via's size is no
+/// laser hole (GitHub #16).
+#[test]
+fn a_laser_hole_wider_than_the_via_keeps_its_room() {
+    let m = pcbcraft::maker::Maker::load("jlcpcb").unwrap();
+    let (_, s, _) = pcbcraft::hdi::build_up(&m, 6, "1+N+1", Some(0.8)).unwrap();
+    let laser = s.drills.iter().find(|d| d.kind == pcbcraft::hdi::Kind::Laser).unwrap();
+    assert!(laser.dia > 0.25 + 1e-9, "the case asked for: {:?}", laser);
+    let (mut b, _) = board_doc();
+    let params = RouteParams { blind: true, vias: Some(s.clone()), grid: 0.05, ..RouteParams::default() };
+    assert!(route::Router::new(&b, &params).via_room() >= laser.dia - 1e-9, "room kept for the laser hole's pad");
+    route::route(&mut b, &params, &mut |_, _| true);
+    let check = drc::check(&b);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().filter(|v| v.kind == "clearance").take(3).collect::<Vec<_>>());
+    assert!(b.vias.iter().any(|v| v.laser() && (v.dia - laser.dia).abs() < 1e-9), "laser holes laid at their size");
+    let core = pcbcraft::board::Via { pos: pcbcraft::geom::Pt::new(0.0, 0.0), dia: 0.25, drill: 0.15, net: 1, span: Some((2, 3)), locked: false };
+    assert!(!core.laser(), "a drilled core hole is no micro via");
+}

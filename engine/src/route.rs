@@ -1067,6 +1067,14 @@ impl Router {
             None => Vec::new(),
         };
         let laser_dia = hdi.as_ref().map(|h| h.drills.iter().filter(|d| d.kind == crate::hdi::Kind::Laser).map(|d| d.dia).fold(0.0, f64::max)).unwrap_or(0.0);
+        // A laser hole larger than the board's via (a deep prepreg wants a wide hole, GitHub #16):
+        // every via is planned at the laser hole's size, so that the room kept round one is the
+        // room the largest hole that may stand there needs. A smaller one gets its own map below.
+        if laser_dia > 0.0 && !cov_holes.is_empty() {
+            for sz in sizes.iter_mut() {
+                sz.vd = sz.vd.max(laser_dia);
+            }
+        }
         let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
         let mut hard_v: Vec<Vec<u16>> = Vec::new();
@@ -2116,6 +2124,12 @@ impl Router {
     /// blind or buried, all of them where every via goes through.
     fn span(&self, a: usize, b: usize) -> (usize, usize) {
         joined(&self.cov, self.nl, a, b)
+    }
+
+    /// The widest via the router keeps room for, of any class, mm: at least the widest hole it
+    /// lays, laser holes included.
+    pub fn via_room(&self) -> f64 {
+        self.sizes.iter().map(|s| s.vd).fold(0.0, f64::max)
     }
 
     /// The maps for laser holes, from the via maps as they stand.
