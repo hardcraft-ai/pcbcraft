@@ -1267,11 +1267,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         println!("{}", j.pretty());
     } else {
         print_check(&b, &rep);
-        for (nets, within, lens) in &skews {
-            let parts: Vec<String> = nets.iter().zip(lens).map(|(n, l)| format!("{n} {l:.2}")).collect();
-            let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
-            println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
-        }
+        print_skews(&skews);
         print_marks(&b, &a.board()?);
         for n in pcbcraft::testpoints::review(&b) {
             println!("  test point {n}");
@@ -1336,6 +1332,33 @@ fn kicad_check(path: &Path, json: bool) -> Result<bool, String> {
 
 /// A length match out of range: its nets, the millimetres allowed, and their lengths.
 type Skew = (Vec<String>, f64, Vec<f64>);
+
+fn print_skews(skews: &[Skew]) {
+    for (nets, within, lens) in skews {
+        let parts: Vec<String> = nets.iter().zip(lens).map(|(n, l)| format!("{n} {l:.2}")).collect();
+        let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
+        println!("  skew       {:.2} mm apart, {within} allowed: {} mm (tracks and the height through each via; pcbcraft tune matches them)", spread, parts.join(", "));
+    }
+}
+
+/// After nets were laid again beside copper that stays: what of their classes' wishes the new
+/// copper does not keep, and the matched lengths it has put out of range. Neither is a fault of
+/// the check; both are what the full routing would have looked after.
+fn print_wishes(b: &Board, doc: &kicad::Doc, a: &Args, nets: &[usize], out: &Path) -> Result<(), String> {
+    // Measured on the board as it was written, so that pcbcraft classes gives the same figures.
+    let written = kicad::load(out).map(|x| x.0);
+    let near: Vec<pcbcraft::classes::Near> = pcbcraft::classes::near(written.as_ref().unwrap_or(b)).into_iter().filter(|n| nets.contains(&n.a) || nets.contains(&n.b)).collect();
+    for n in near.iter().take(4) {
+        println!("  near       {} and {} on {}: {:.1} mm of track nearer than {} mm, {:.2} mm at the nearest (their classes wish apart; no fault)", b.net_name(n.a), b.net_name(n.b), b.layers[n.layer], n.length, n.by, n.least.max(0.0));
+    }
+    if near.len() > 4 {
+        println!("  near       … and {} more pairs of nets, {:.1} mm of track in all (pcbcraft classes lists them)", near.len() - 4, near.iter().map(|n| n.length).sum::<f64>());
+    }
+    let names: Vec<&str> = nets.iter().map(|&n| b.net_name(n)).collect();
+    let skews: Vec<Skew> = match_skews(b, doc, a)?.into_iter().filter(|s| s.0.iter().any(|n| names.contains(&n.as_str()))).collect();
+    print_skews(&skews);
+    Ok(())
+}
 
 fn match_skews(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<Skew>, String> {
     let dru = a.board()?.with_extension("kicad_dru");
@@ -1610,6 +1633,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
     }
     print_check(&b, &done.check);
+    print_wishes(&b, &doc, a, &ask.nets, &out)?;
     println!("wrote {}", out.display());
     let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
     record(a, &out, &b, &done.check, "route", &format!("link {}", names.join(" ")), route_params_json(&p))?;
@@ -1636,6 +1660,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
+    print_wishes(&b, &doc, a, &nets, &out)?;
     println!("wrote {}", out.display());
     record(a, &out, &b, &rep, "route", "the rest", route_params_json(&p))?;
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)

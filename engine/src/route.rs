@@ -1595,7 +1595,59 @@ impl Router {
         };
         let (disc_wt, disc_wv) = (wishes(&|a| a.w / 2.0, 1.0), wishes(&|a| a.vd / 2.0, 1.0));
         let (disc_wt_near, disc_wv_near) = (wishes(&|a| a.w / 2.0, 0.5), wishes(&|a| a.vd / 2.0, 0.5));
-        let wish_t: Vec<Vec<u16>> = (0..sizes.len()).map(|kb| if disc_wt.iter().any(|from| !from[kb].is_empty()) { vec![0; plane * nl] } else { Vec::new() }).collect();
+        let mut wish_t: Vec<Vec<u16>> = (0..sizes.len()).map(|kb| if disc_wt.iter().any(|from| !from[kb].is_empty()) { vec![0; plane * nl] } else { Vec::new() }).collect();
+        // Copper that stays counts in the wishes as the router's own does: a net laid beside it
+        // (route --rest, --link, a move) keeps as far from it as from one laid in the same run.
+        // A net counts once at a cell, and once more within half the distance, as there.
+        if wish_t.iter().any(|w| !w.is_empty()) {
+            let stays_t = |t: &&Track| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET && sizes[net_k[t.net]].grp != 0;
+            let stays_v = |v: &&Via| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET && sizes[net_k[v.net]].grp != 0;
+            let mut staying: Vec<usize> = b.tracks.iter().filter(stays_t).map(|t| t.net).chain(b.vias.iter().filter(stays_v).map(|v| v.net)).collect();
+            staying.sort_unstable();
+            staying.dedup();
+            let mut seen = vec![0u32; plane * nl];
+            let mut gen = 0u32;
+            for net in staying {
+                let a = sizes[net_k[net]];
+                for kb in 0..sizes.len() {
+                    let d = wish(&a, &sizes[kb]);
+                    if d <= 0.0 || wish_t[kb].is_empty() {
+                        continue;
+                    }
+                    for share in [1.0, 0.5] {
+                        gen += 1;
+                        let reach = sizes[kb].w / 2.0 + share * d;
+                        let mut mark = |p: Pt, q: Pt, half: f64, layers: std::ops::RangeInclusive<usize>| {
+                            let r = half + reach;
+                            let cell = |v: f64, o: f64, n: usize| (((v - o) / g).floor().max(0.0) as usize).min(n - 1);
+                            let (ix0, ix1) = (cell(p.x.min(q.x) - r, x0, nx), cell(p.x.max(q.x) + r + g, x0, nx));
+                            let (iy0, iy1) = (cell(p.y.min(q.y) - r, y0, ny), cell(p.y.max(q.y) + r + g, y0, ny));
+                            for iy in iy0..=iy1 {
+                                for ix in ix0..=ix1 {
+                                    if dist_pt_seg(Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g), p, q) > r {
+                                        continue;
+                                    }
+                                    for l in layers.clone() {
+                                        let c = l * plane + iy * nx + ix;
+                                        if seen[c] != gen {
+                                            seen[c] = gen;
+                                            wish_t[kb][c] = wish_t[kb][c].saturating_add(1);
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        for t in b.tracks.iter().filter(stays_t).filter(|t| t.net == net) {
+                            mark(t.a, t.b, t.width / 2.0, t.layer..=t.layer);
+                        }
+                        for v in b.vias.iter().filter(stays_v).filter(|v| v.net == net) {
+                            let span = v.span.unwrap_or((0, nl - 1));
+                            mark(v.pos, v.pos, v.dia / 2.0, span.0.min(nl - 1)..=span.1.min(nl - 1));
+                        }
+                    }
+                }
+            }
+        }
 
         let mut off = [0i64; 8];
         for d in 0..8 {

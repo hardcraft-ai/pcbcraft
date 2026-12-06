@@ -174,6 +174,13 @@ no library, a part on the back) is a `not done` line, the part and its copper st
 beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
 A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
+`route --rest` and `route --link` keep the wishes of the classes as the full routing does: a net laid again keeps
+apart from the copper that stays where there is room. Where it could not, a `near` line after the check names the
+two nets and how long they run nearer than wished (no fault; `--link NET --anew` may find a way further off, or the
+pins simply stand side by side). A `skew` line names a matched pair or bundle that the new copper has put out of
+its range: `pcbcraft tune BOARD` brings the lengths together again. Look for both after a `make-room
+--clear-copper`, which takes up every net's copper near the chips, the analog and the paired ones too.
+
 After a failed `route` the lines under a net tell what holds each open pad and what to do, in this order. A
 `via NET at (X, Y) joins nothing but its plane … copper BOARD --drop v.xxxxxx` line names a via of a plane's net
 that meets no track and no pad: what a pad left behind when a change of the schematic took it off that net (a shunt

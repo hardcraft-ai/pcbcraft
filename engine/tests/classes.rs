@@ -163,6 +163,34 @@ fn classes_keep_apart_where_they_can() {
     assert!(open1 <= open0 && errors1 <= errors0, "{open1} open and {errors1} errors with the wish, {open0} and {errors0} without");
 }
 
+/// The wish holds against copper that stays, too: quiet nets laid again beside the loud ones that
+/// are on the board already keep away from them as they do when all are laid together.
+#[test]
+fn a_net_laid_later_keeps_apart_from_the_copper_that_stays() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let like_default = |name: &str| NetClass { name: name.into(), clearance: board.rules.clearance, track_width: board.rules.track_width, via_dia: board.rules.via_dia, via_drill: board.rules.via_drill };
+    board.classes = vec![like_default("Quiet"), like_default("Loud")];
+    board.net_class = (0..board.nets.len()).map(|n| if n == 0 { 0 } else { [1, 2, 0][n % 3] }).collect();
+    board.apart = vec![("Quiet".into(), "Loud".into(), 0.8)];
+    // Laid without the wish, then the quiet nets taken up.
+    route::route(&mut board, &RouteParams { shy: 0.0, ..RouteParams::default() }, &mut |_, _| true);
+    let quiet: Vec<usize> = (1..board.nets.len()).filter(|&n| board.class_of(n).name == "Quiet").collect();
+    board.tracks.retain(|t| !quiet.contains(&t.net));
+    board.vias.retain(|v| !quiet.contains(&v.net));
+    let run = |shy: f64| {
+        let mut b = board.clone();
+        pcbcraft::rework::link(&mut b, &quiet, &[], &RouteParams { shy, ..RouteParams::default() }, &mut |_, _| true);
+        let near: f64 = classes::near(&b).iter().map(|n| n.length).sum();
+        let rep = drc::check(&b);
+        (near, rep.missing_links(), rep.violations.len())
+    };
+    let (plain, open0, errors0) = run(0.0);
+    let (shy, open1, errors1) = run(1.0);
+    assert!(plain > 5.0, "the two classes meet on this board: {plain:.1} mm");
+    assert!(shy < 0.8 * plain, "{shy:.1} mm side by side with the wish, {plain:.1} mm without");
+    assert!(open1 <= open0 && errors1 <= errors0, "{open1} open and {errors1} errors with the wish, {open0} and {errors0} without");
+}
+
 /// Parts sorted into component classes carry them through the board file, and classes that wish
 /// to stand apart are placed apart where the board has the room, at no cost in overlaps.
 #[test]
