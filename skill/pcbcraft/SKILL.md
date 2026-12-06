@@ -213,7 +213,11 @@ two chips away), `pcbcraft place BOARD --make-room IC4,IC7 --radius 6 [--clear-c
 small parts within the radius off, with what serves those chips wherever it stands and what waits beside the board,
 and puts them back one at a time by their pins: crystals, then capacitors (the big ones first), then the rest where
 they stood. Every other part stays and so does its copper; `--clear-copper` takes up every net's copper within the
-radius as well, so that the parts can come right up to the chips. Then `route TRY --link open`, `check`, and compare
+radius as well, so that the parts can come right up to the chips. Parts on nets of a class kept to its layers or
+without vias (RF lines and their matching) stay, with their copper, so that the line keeps its one way out;
+`--free-rf` frees them too. Locked parts never move; they are named when they stand in the area. `room` (and so
+`make-room`) keeps the lane in front of a chip's pad on such a net free of parts not on that net, as wide as the
+class's line with its clearance each side. `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
 with the board before (`pcbcraft diff`): keep it or drop it.
 
 ## A small change to a routed board

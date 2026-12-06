@@ -209,10 +209,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
                                            history keeps every one
-  pcbcraft lock   BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
-  pcbcraft unlock BOARD [PART]... [--class NAME]... [--net NAME]... [-o OUT]
+  pcbcraft lock   BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
+  pcbcraft unlock BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
-                                           with * and ? as in J*) or by component class. A locked part is
+                                           with * and ? as in J*), by component class, or with
+                                           --net-class the parts on the nets of a net class (RF). A locked part is
                                            left alone by the placer, so that what must stay (connectors
                                            at their edge, mounting holes) stays while the rest is tried
                                            in other ways. Tracks are kept. --net locks the tracks and
@@ -220,7 +221,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            steps that take copper up never touch them; a net its locked
                                            copper joins completely is not routed again
   pcbcraft place  BOARD -o OUT [options]   place the unlocked parts (existing tracks are removed)
-      --make-room IC4,IC7 [--radius 8] [--reach 15] [--clear-copper]
+      --make-room IC4,IC7 [--radius 8] [--reach 15] [--clear-copper] [--free-rf]
                            on a board placed (and routed) already: the small parts within
                            R mm of those chips, and those beside the board, are taken off and
                            put back one at a time on the nearest place that fits (as room finds
@@ -228,7 +229,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            then the rest by where they stood; what serves the chips is freed
                            wherever it stands. Every other part stays; only the copper at the
                            freed parts' pads is taken up, with --clear-copper all within R mm
-                           of the chips (route --link open lays it again)
+                           of the chips (route --link open lays it again). Locked parts stay;
+                           so do parts on nets of a class kept to its layers or without vias
+                           (RF), copper and all, unless --free-rf
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
       --size WxH           board size in mm, when you have decided it
@@ -1215,6 +1218,10 @@ fn check(argv: &[String]) -> Result<bool, String> {
     learn_from_schematic(&mut b, &a.board()?);
     if !a.has("json") {
         note_rules(&a.board()?);
+        let sch = a.board()?.with_extension("kicad_sch");
+        if !sch.exists() {
+            println!("schematic  none beside the board ({}): pin types and which chip a capacitor serves are guessed from net names", sch.file_name().unwrap_or_default().to_string_lossy());
+        }
     }
     let rep = drc::check(&b);
     // --kind dangling[,clearance…]: every fault of those kinds, none left out for the others.
@@ -2698,7 +2705,7 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf"])?;
     let source = a.board()?;
     let mut turned = None;
     let (mut b, doc) = match a.get("sides") {
@@ -2750,8 +2757,28 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
             let mut serving: Vec<usize> = ties.iter().filter(|t| chips.contains(&t.to)).map(|t| t.part).collect();
             serving.extend(ties.iter().filter(|t| serving.contains(&t.to)).map(|t| t.part).collect::<Vec<_>>());
             let boxes: Vec<pcbcraft::geom::Aabb> = chips.iter().map(|&c| b.parts[c].abs_body().grow(radius)).collect();
+            // A part on a net whose class keeps it to its layers or without vias (a radio line and
+            // its matching) stays, unless --free-rf: its line has one way out, and the parts
+            // moved round it would wall that in.
+            let restricted_net: Vec<bool> = (0..b.nets.len())
+                .map(|n| {
+                    let c = b.class_of(n).name;
+                    n != 0 && (b.class_layers.iter().any(|x| x.0 == c) || b.class_no_vias.contains(&c))
+                })
+                .collect();
+            let restricted = |n: usize| restricted_net.get(n).copied().unwrap_or(false);
+            let on_rf: Vec<bool> = b.parts.iter().map(|q| !a.has("free-rf") && q.pads.iter().any(|d| restricted(d.net))).collect();
+            let kept_rf: Vec<&str> = (0..b.parts.len()).filter(|&i| on_rf[i] && !chips.contains(&i) && small(&b.parts[i]) && boxes_hit(&b, &chips, radius, i)).map(|i| b.parts[i].refdes.as_str()).collect();
+            if !kept_rf.is_empty() {
+                println!("held       {} on nets of a class kept to its layers or without vias: they stay with their copper (--free-rf frees them)", kept_rf.join(" "));
+            }
+            // A locked part stays where it is: it is named when it stands in the area.
+            let locked_here: Vec<&str> = (0..b.parts.len()).filter(|&i| b.parts[i].locked && !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && (serving.contains(&i) || boxes_hit(&b, &chips, radius, i))).map(|i| b.parts[i].refdes.as_str()).collect();
+            if !locked_here.is_empty() {
+                println!("held       {} locked: they stay (unlock them to let them move)", locked_here.join(" "));
+            }
             let free: Vec<usize> = (0..b.parts.len())
-                .filter(|&i| !chips.contains(&i) && small(&b.parts[i]))
+                .filter(|&i| !chips.contains(&i) && small(&b.parts[i]) && !on_rf[i] && !b.parts[i].locked)
                 .filter(|&i| waiting[i] || serving.contains(&i) || boxes.iter().any(|bx| bx.contains(b.parts[i].pos)))
                 .collect();
             if free.is_empty() {
@@ -2765,13 +2792,14 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
             // can come right up to the chips; route --link open lays it again.
             if a.has("clear-copper") {
                 let inside = |p: pcbcraft::geom::Pt| boxes.iter().any(|bx| bx.contains(p));
-                let mut nets: Vec<usize> = b.tracks.iter().filter(|x| !x.locked && (inside(x.a) || inside(x.b))).map(|x| x.net).collect();
-                nets.extend(b.vias.iter().filter(|x| !x.locked && inside(x.pos)).map(|x| x.net));
+                let keep_net: Vec<bool> = (0..b.nets.len()).map(|n| !a.has("free-rf") && restricted(n)).collect();
+                let mut nets: Vec<usize> = b.tracks.iter().filter(|x| !x.locked && !keep_net[x.net] && (inside(x.a) || inside(x.b))).map(|x| x.net).collect();
+                nets.extend(b.vias.iter().filter(|x| !x.locked && !keep_net[x.net] && inside(x.pos)).map(|x| x.net));
                 nets.sort_unstable();
                 nets.dedup();
                 let (t0, v0) = (b.tracks.len(), b.vias.len());
-                b.tracks.retain(|x| x.locked || !(inside(x.a) || inside(x.b)));
-                b.vias.retain(|x| x.locked || !inside(x.pos));
+                b.tracks.retain(|x| x.locked || keep_net[x.net] || !(inside(x.a) || inside(x.b)));
+                b.vias.retain(|x| x.locked || keep_net[x.net] || !inside(x.pos));
                 loop {
                     if drc::drop_dangling(&mut b, &nets) + drc::drop_loose_vias(&mut b, &nets, 1) == 0 {
                         break;
@@ -2795,12 +2823,13 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(free) = &freed {
         // Not annealed: each freed part, one at a time, on the nearest place that fits by its pin.
         let t0 = std::time::Instant::now();
-        let got = pcbcraft::room::make_room(&mut b, free, a.num("reach")?.unwrap_or(15.0));
+        let chips: Vec<usize> = a.get("make-room").unwrap_or("").split(',').filter_map(|r| b.parts.iter().position(|q| q.refdes == r.trim())).collect();
+        let got = pcbcraft::room::make_room(&mut b, &chips, free, a.num("reach")?.unwrap_or(15.0));
         let tied = pcbcraft::support::ties(&b);
         let mut missed = Vec::new();
         for (i, d) in &got {
             let q = &b.parts[*i];
-            match (d, tied.iter().find(|t| t.part == *i)) {
+            match (d, tied.iter().find(|t| t.part == *i && (chips.contains(&t.to) || free.contains(&t.to)))) {
                 (Some(d), Some(t)) => println!("  placed   {} by {}.{}: {:.1} mm from where it was aimed", q.refdes, b.parts[t.to].refdes, b.parts[t.to].pads[t.to_pad].name, d),
                 (Some(d), None) => println!("  placed   {} {:.1} mm from where it was aimed (by its nets, or where it stood)", q.refdes, d),
                 (None, _) => missed.push(q.refdes.clone()),
@@ -3152,13 +3181,21 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
     let (patterns, classes, nets) = (&a.pos[1..], a.all("class"), a.all("net"));
-    if patterns.is_empty() && classes.is_empty() && nets.is_empty() {
-        return Err("say which parts: references (J1, J*) or --class NAME; or which copper: --net NAME".into());
+    let net_classes = a.all("net-class");
+    if patterns.is_empty() && classes.is_empty() && nets.is_empty() && net_classes.is_empty() {
+        return Err("say which parts: references (J1, J*), --class NAME (component class) or --net-class NAME (parts on its nets); or which copper: --net NAME".into());
+    }
+    // --net-class RF: the parts with a pad on a net of that class.
+    let on_class: Vec<bool> = b.parts.iter().map(|q| q.pads.iter().any(|d| d.net != 0 && net_classes.iter().any(|c| b.class_of(d.net).name == *c))).collect();
+    for c in &net_classes {
+        if !on_class.iter().any(|x| *x) && !b.classes.iter().any(|k| k.name == *c) {
+            return Err(format!("--net-class {c}: no net class of that name ({})", b.classes.iter().map(|k| k.name.as_str()).collect::<Vec<_>>().join(", ")));
+        }
     }
     let mut changed: Vec<String> = Vec::new();
     let held = b.held();
     for (i, q) in b.parts.iter_mut().enumerate() {
-        let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c));
+        let named = patterns.iter().any(|p| kicad::glob(p, &q.refdes)) || classes.iter().any(|c| q.classes.contains(c)) || on_class[i];
         if let (true, false, Some(n)) = (named, lock, held[i]) {
             println!("held       {} by the locked copper of {}: unlock --net first", q.refdes, b.nets[n]);
             continue;
@@ -4885,6 +4922,11 @@ fn joined_wrongly(before: &pcbcraft::schematic::Schematic, after: &pcbcraft::sch
         }
     }
     out
+}
+
+/// Whether part `i` stands within `radius` of one of the chips' courtyards.
+fn boxes_hit(b: &Board, chips: &[usize], radius: f64, i: usize) -> bool {
+    chips.iter().any(|&c| b.parts[c].abs_body().grow(radius).contains(b.parts[i].pos))
 }
 
 /// A resistor's value in ohms: 1R, 0R1, 4R7, 100m, 10, 1k.

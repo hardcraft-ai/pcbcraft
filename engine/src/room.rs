@@ -85,6 +85,10 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     let vias: Vec<_> = board.vias.iter().filter(|v| near(&Aabb { lo: v.pos, hi: v.pos }.grow(v.dia))).collect();
     let keepouts: Vec<_> = board.abs_keepouts().into_iter().filter(|k| k.no_parts).collect();
     let all = board.all_layers();
+    // A chip's pad on a net whose class keeps it to its layers or without vias (a radio line) has
+    // one way out: the lane in front of it, as wide as the line and its clearance each side, is
+    // kept free of parts that are not on that net.
+    let exits = rf_exits(board, skip, &area);
 
     // Every grid point within reach, nearest first.
     let n = (p.within / p.step).ceil() as i64;
@@ -110,6 +114,9 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
         let body = cand.abs_body();
         if let Some(i) = bodies.iter().position(|(b, back, thru)| (*back == cand.back || *thru || cand.is_through()) && body.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL)) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
+        }
+        if let Some((_, net, what)) = exits.iter().find(|(lane, net, _)| body.overlap(lane) > 1e-6 && !cand.pads.iter().any(|d| d.net == *net)) {
+            return Some(("courtyard", format!("the way out of {what} ({}), kept free for its line", names(*net))));
         }
         if let Some((_, r, d)) = clear.iter().find(|(b, _, d)| body.gap(b) < *d - 1e-6) {
             return Some(("courtyard", format!("within {d} mm of {r}, as --clear asks")));
@@ -350,13 +357,55 @@ pub fn exits_lines(board: &Board, ex: &[Exit]) -> Vec<String> {
     lines
 }
 
+/// The lanes out of the chips' pads on nets of a class kept to its layers or without vias: each
+/// pad's box, out from the chip's middle, 1 mm and the class's clearance long, as wide as the
+/// class's track and its clearance each side. With the net and the pad's name.
+fn rf_exits(board: &Board, skip: Option<usize>, area: &Aabb) -> Vec<(Aabb, usize, String)> {
+    let restricted = |n: usize| {
+        if n == NO_NET {
+            return false;
+        }
+        let c = board.class_of(n).name;
+        board.class_layers.iter().any(|x| x.0 == c) || board.class_no_vias.contains(&c)
+    };
+    let mut out = Vec::new();
+    for (i, q) in board.parts.iter().enumerate() {
+        let pre: String = q.refdes.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        if Some(i) == skip || !matches!(pre.as_str(), "U" | "IC") || q.pads.len() < 3 {
+            continue;
+        }
+        let mid = q.abs_body().center();
+        for d in q.pads.iter().filter(|d| restricted(d.net)) {
+            let c = board.class_of(d.net);
+            let at = q.to_abs(d.pos);
+            let shape = RBox { c: at, hx: d.hx, hy: d.hy, r: d.r, rot: q.rot + d.rot }.aabb();
+            let (dx, dy) = (at.x - mid.x, at.y - mid.y);
+            let (len, half) = (1.0 + c.clearance, c.track_width / 2.0 + c.clearance);
+            let lane = if dx.abs() >= dy.abs() {
+                let (x0, x1) = if dx >= 0.0 { (shape.hi.x, shape.hi.x + len) } else { (shape.lo.x - len, shape.lo.x) };
+                Aabb { lo: Pt::new(x0, at.y - half), hi: Pt::new(x1, at.y + half) }
+            } else {
+                let (y0, y1) = if dy >= 0.0 { (shape.hi.y, shape.hi.y + len) } else { (shape.lo.y - len, shape.lo.y) };
+                Aabb { lo: Pt::new(at.x - half, y0), hi: Pt::new(at.x + half, y1) }
+            };
+            if lane.overlap(area) > 0.0 || area.contains(lane.center()) {
+                out.push((lane, d.net, format!("pad {}.{}", q.refdes, d.name)));
+            }
+        }
+    }
+    out
+}
+
 /// Room by some chips on a board placed already: the `free` parts are taken off, then put back
-/// one at a time on the nearest place that fits, each by the pin it serves (crystals first, then
+/// one at a time on the nearest place that fits, each that serves one of `chips` by the pin it serves (crystals first, then
 /// the capacitors, the smallest limit first), the rest by where they stood. What fits nowhere
 /// within reach goes back where it was, and is named. Returns per part: its index and whether it
 /// found a place, with the distance from where it was aimed.
-pub fn make_room(board: &mut Board, free: &[usize], reach: f64) -> Vec<(usize, Option<f64>)> {
-    let ties = crate::support::ties(board);
+pub fn make_room(board: &mut Board, chips: &[usize], free: &[usize], reach: f64) -> Vec<(usize, Option<f64>)> {
+    // Only what serves the chips named, or a crystal freed with them, is brought to its pin; a part
+    // that serves a chip elsewhere is put back by where it stood.
+    let all = crate::support::ties(board);
+    let ties: Vec<crate::support::Tie> = all.iter().filter(|t| chips.contains(&t.to) || free.contains(&t.to) && all.iter().any(|u| u.part == t.to && chips.contains(&u.to))).cloned().collect();
     let was: Vec<(Pt, f64)> = free.iter().map(|&i| (board.parts[i].pos, board.parts[i].rot)).collect();
     let mids: Vec<Pt> = free.iter().map(|&i| board.parts[i].abs_body().center()).collect();
     let waiting = board.waiting();

@@ -122,7 +122,7 @@ fn make_room_brings_a_capacitor_to_its_pin() {
     let (mut b, _) = pcbcraft::kicad::parse(src).unwrap();
     let c1 = b.parts.iter().position(|q| q.refdes == "C1").unwrap();
     let r1 = b.parts.iter().position(|q| q.refdes == "R1").unwrap();
-    let got = pcbcraft::room::make_room(&mut b, &[c1, r1], 40.0);
+    let got = pcbcraft::room::make_room(&mut b, &[0], &[c1, r1], 40.0);
     assert!(got.iter().all(|g| g.1.is_some()), "{got:?}");
     let pin = b.parts[0].to_abs(b.parts[0].pads[0].pos);
     let cap = b.parts[c1].to_abs(b.parts[c1].pads[0].pos);
