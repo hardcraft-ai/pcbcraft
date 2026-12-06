@@ -122,7 +122,7 @@ fn a_net_whose_new_copper_brings_a_fault_is_taken_back() {
     // goes through 0.15 mm from each side, which a gap of 0.1 mm asked for this routing allows and
     // the project's 0.2 mm does not.
     let wall = "(segment (start 15 0.3) (end 15 4.6) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"w1\"))\n  (segment (start 15 5.4) (end 15 19.7) (width 0.25) (layer \"F.Cu\") (net 2) (uuid \"w2\"))\n  (segment (start 15 0.3) (end 15 4.6) (width 0.25) (layer \"B.Cu\") (net 2) (uuid \"w3\"))\n  (segment (start 15 5.4) (end 15 19.7) (width 0.25) (layer \"B.Cu\") (net 2) (uuid \"w4\"))\n  (segment (start 3 15)";
-    let (mut b, _) = kicad::parse(&BOARD.replace("(segment (start 3 5) (end 15 5) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"a1\"))", "").replace("(segment (start 3 15)", wall)).unwrap();
+    let (mut b, _) = kicad::parse(&BOARD.replace("(segment (start 3 5) (end 15 5)", "(segment (start 3 5) (end 10 5)").replace("(segment (start 3 15)", wall)).unwrap();
     let a = b.net_id("A").unwrap();
     assert!((b.class_of(a).clearance - 0.2).abs() < 1e-9, "the test counts on 0.2 mm");
     let before = b.clone();
@@ -137,9 +137,9 @@ fn a_net_whose_new_copper_brings_a_fault_is_taken_back() {
     assert!(lines.iter().any(|l| l.starts_with("  note       --gap 0.1 is less than")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("  taken back A: its new copper brought a fault, so it stays as it was")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("taken back, 1 open now")), "{lines:?}");
-    // A had no copper and has none; B's own track is where it was.
-    assert!(b.tracks.iter().all(|t| t.net != a) && b.vias.iter().all(|v| v.net != a));
-    assert!(b.tracks.iter().any(|t| t.net == nb && (t.a.dist(t.b) - 24.0).abs() < 1e-6));
+    // As it was to the last track: A's own half-laid run is still there, though it leads nowhere.
+    assert!(changes::between(&before, &b).is_empty(), "{:?}", changes::between(&before, &b).lines());
+    assert!(!lines.iter().any(|l| l.starts_with("  tidy")), "{lines:?}");
     // The class made for this routing is gone again.
     assert_eq!(b.classes.len(), before.classes.len());
 }

@@ -321,7 +321,9 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     for v in b.vias.iter_mut() {
         v.locked |= old_vias.contains(&vkey(v));
     }
-    let (tidy, tidy_vias) = drc::tidy(b, nets, 2);
+    // A net taken back is as it was, loose ends and all: the tidy is for what this routing laid.
+    let tidied: Vec<usize> = nets.iter().copied().filter(|n| !backed.contains(n)).collect();
+    let (tidy, tidy_vias) = drc::tidy(b, &tidied, 2);
     for v in b.vias.iter_mut() {
         if old_vias.contains(&vkey(v)) {
             v.locked = false;
