@@ -250,7 +250,10 @@ pub fn in_the_way(b: &Board, at: Pt, clear: f64, back: bool, skip: Option<usize>
     }
     // A mark is a footprint of copper: an area where no part may stand on its side, or no
     // copper is poured, is no place for it.
-    for k in b.abs_keepouts().iter().filter(|k| (k.no_parts || k.no_pour) && k.layers & (1 << layer) != 0 && k.poly.len() > 2) {
+    // A mark's own keep-out, the ring of bare board round it, is not in the way of a mark.
+    let marks: Vec<Pt> = b.parts.iter().filter(|q| is_fid(q)).map(|q| q.pos).collect();
+    let own = |k: &crate::board::Keepout| marks.iter().any(|m| k.poly.iter().all(|p| p.dist(*m) < clear.max(r * 2.0) + 0.1));
+    for k in b.abs_keepouts().iter().filter(|k| (k.no_parts || k.no_pour) && k.layers & (1 << layer) != 0 && k.poly.len() > 2 && !own(k)) {
         // The courtyard counts as its box, as the check sees it: the circle round that box.
         let reach = r * std::f64::consts::SQRT_2 + 0.05;
         if crate::geom::point_in_poly(at, &k.poly) || (0..k.poly.len()).any(|i| crate::geom::dist_pt_seg(at, k.poly[i], k.poly[(i + 1) % k.poly.len()]) < reach) {
