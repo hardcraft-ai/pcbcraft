@@ -268,3 +268,48 @@ fn behind_a_proxy_a_run_has_a_name_and_a_show_only_daemon_makes_none() {
     assert!(code >= 400 && text(&j, &["error"]).contains("only shows"), "{code} {j:?}");
     assert_eq!(v.client().jobs(100).unwrap().len(), 1);
 }
+
+/// Several placements of one design tried side by side: `queue add` leaves one run for every
+/// board with the daemon as a batch, the boards they write stay in the store, and `queue take`
+/// brings the one picked out of it.
+#[test]
+fn boards_queued_together_are_a_batch_and_one_is_taken() {
+    let d = Daemon::start("batch", 2);
+    std::fs::create_dir_all(d.dir.join("variants")).unwrap();
+    let boards = [d.board("variants/v1.kicad_pcb", 30), d.board("variants/v2.kicad_pcb", 40)];
+    let before: Vec<Vec<u8>> = boards.iter().map(|b| std::fs::read(b).unwrap()).collect();
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new(EXE).args(args).current_dir(&d.dir).env(service::STORE_ENV, d.dir.join("store")).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    // What cannot be: a file to write to, an option the command does not have, no command.
+    assert!(run(&["queue", "add", "variants", "--", "route", "-o", "x.kicad_pcb"]).1.contains("stay with the service"));
+    assert!(run(&["queue", "add", "variants", "--", "route", "--via-cots", "3"]).1.contains("did you mean --via-cost"));
+    assert!(!run(&["queue", "add", "variants"]).0);
+    assert!(d.client().jobs(100).unwrap().is_empty());
+
+    let (ok, said) = run(&["queue", "add", "variants", "--note", "two placements", "--", "route", "--quiet"]);
+    assert!(ok && said.contains("2 run(s), #1 to #2, as batch 1"), "{said}");
+    let (ok, said) = run(&["queue", "wait", "--batch", "1"]);
+    assert!(ok, "{said}");
+    let store = std::fs::canonicalize(d.dir.join("store")).unwrap();
+    for id in [1, 2] {
+        let j = d.client().job(id).unwrap();
+        assert_eq!(text(&j, &["state"]), "done");
+        assert_eq!(j.get("batch").and_then(|v| v.as_f64()), Some(1.0));
+        assert_eq!(text(&j, &["note"]), "two placements");
+        let wrote = text(&j.path(&["record", "outputs"]).unwrap().as_arr()[0], &["path"]);
+        assert!(Path::new(&wrote).starts_with(&store) && wrote.ends_with(&format!("v{id}.kicad_pcb")), "{wrote}");
+    }
+    // The boards that were queued are as they were.
+    for (b, was) in boards.iter().zip(&before) {
+        assert_eq!(&std::fs::read(b).unwrap(), was);
+    }
+    let (ok, said) = run(&["queue", "--rank", "--batch", "1", "--json"]);
+    assert!(ok && Json::parse(&said).unwrap().as_arr().len() == 2, "{said}");
+    // One of them out of the store.
+    let taken = d.dir.join("taken.kicad_pcb");
+    let (ok, said) = run(&["queue", "take", "2", "-o", &taken.to_string_lossy()]);
+    assert!(ok && std::fs::read_to_string(&taken).unwrap().contains("(segment"), "{said}");
+    assert!(!run(&["queue", "take", "2"]).0);
+}

@@ -394,19 +394,32 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            person with. A daemon whose pcbcraft was replaced on disk
                                            makes way for the new one when nothing runs
   pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
-  pcbcraft queue  [--all] [--board NAME] [--json]
+  pcbcraft queue  [--all] [--board NAME] [--batch N] [--json]
                                            the runs of the service, the newest last: number, state,
                                            command, board, open links, vias, copper, seconds
-  pcbcraft queue  --rank [--board NAME] [--top 10] [--json]
+  pcbcraft queue  --rank [--board NAME] [--batch N] [--top 10] [--json]
                                            the runs that left a board, the best first: fewest open
                                            links, then faults, vias and copper. With --board the
                                            trials of one board, whatever made them: other parameters,
                                            other placements, the page
+  pcbcraft queue  add BOARD|FOLDER... [--note TEXT] -- route|place [OPTIONS]
+                                           one run for every board named (a folder: the boards in
+                                           it), all with the command and options after --, left with
+                                           the daemon as a batch. For trying several placements of
+                                           one design side by side. The boards the runs write stay
+                                           in the store: none of yours is written over. Then
+                                           queue wait --batch N, queue --rank --batch N, queue take
+  pcbcraft queue  take N BOARD [-m NOTE] | take N -o FILE
+                                           the board run N wrote, out of the store: made the board
+                                           of the project BOARD (what was there is kept as a restore
+                                           point, the new one is a point with the run's parameters
+                                           and figures), or written to FILE
   pcbcraft queue  show N [--json]          one run: its command, what it read and wrote (kept by
                                            content, the first letters of each file's SHA-256), the
                                            parameters in full and the figures
   pcbcraft queue  log N                    what run N said
-  pcbcraft queue  wait [N]...              wait for these runs, or for every run not yet over
+  pcbcraft queue  wait [N]... | --batch N  wait for these runs, for the runs of a batch, or for
+                                           every run not yet over
   pcbcraft queue  cancel N                 end a run that waits or runs
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
@@ -953,6 +966,23 @@ fn usage_index() -> String {
 
 /// The options a command takes: those its help names, those of the commands whose options it
 /// takes too, and the few every command knows. None for a command that hands its words on.
+/// The first option among `words` that `cmd` does not know, as the complaint about it. The
+/// words after a bare `--` belong to another command (`queue add ... -- route ...`).
+fn unknown_option(cmd: &str, words: &[String]) -> Option<String> {
+    let known = known_options(cmd)?;
+    for w in words.iter().take_while(|w| *w != "--") {
+        let Some(name) = w.strip_prefix("--") else { continue };
+        if !name.is_empty() && !known.contains(name) {
+            let near = known.iter().min_by_key(|k| edit_distance(k, name)).filter(|k| {
+                let d = edit_distance(k, name);
+                d <= 2 && d * 3 <= name.len()
+            });
+            return Some(format!("{cmd} has no option --{name}{}; pcbcraft {cmd} --help lists them", near.map(|k| format!(" (did you mean --{k}?)")).unwrap_or_default()));
+        }
+    }
+    None
+}
+
 fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
     if matches!(cmd, "try" | "help" | "--help" | "-h" | "version" | "--version" | "-V") {
         return None;
@@ -1037,18 +1067,9 @@ fn main() -> ExitCode {
         };
     }
     // An option the command does not know is a mistake, not something to pass over in silence.
-    if let Some(known) = known_options(cmd) {
-        for w in &argv[1..] {
-            let Some(name) = w.strip_prefix("--") else { continue };
-            if !name.is_empty() && !known.contains(name) {
-                let near = known.iter().min_by_key(|k| edit_distance(k, name)).filter(|k| { let d = edit_distance(k, name); d <= 2 && d * 3 <= name.len() });
-                eprintln!(
-                    "pcbcraft: {cmd} has no option --{name}{}; pcbcraft {cmd} --help lists them",
-                    near.map(|k| format!(" (did you mean --{k}?)")).unwrap_or_default()
-                );
-                return ExitCode::from(2);
-            }
-        }
+    if let Some(wrong) = unknown_option(cmd, &argv[1..]) {
+        eprintln!("pcbcraft: {wrong}");
+        return ExitCode::from(2);
     }
     // The long runs go through the service of this machine, which queues them and keeps what
     // went in and what came out. Inside such a run the command works as it always did.
@@ -2963,14 +2984,114 @@ fn run_line(j: &Json) -> String {
     format!("#{:<5} {:<19} {:<8} {:<28} {:<34} {:>7}  {}  {}", j.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0), state, argv.first().copied().unwrap_or(""), board, figures, secs, s("queued"), s("who"))
 }
 
+/// `pcbcraft queue add BOARD|FOLDER... [--note TEXT] -- route|place [options]`: one run for
+/// every board, left with the daemon as a batch. The boards the runs write stay in the store.
+fn queue_add(argv: &[String]) -> Result<bool, String> {
+    const HOW: &str = "pcbcraft queue add BOARD|FOLDER... [--note TEXT] -- route [options]: the boards first, then -- and the command every one of them is run with (route or place)";
+    let cut = argv.iter().position(|w| w == "--").ok_or(HOW)?;
+    let (a, cmd) = (Args::parse(&argv[..cut], &[])?, &argv[cut + 1..]);
+    if !matches!(cmd.first().map(String::as_str), Some("route" | "place")) {
+        return Err(HOW.into());
+    }
+    if let Some(wrong) = unknown_option(&cmd[0], &cmd[1..]) {
+        return Err(wrong);
+    }
+    if cmd.iter().any(|w| w == "-o") {
+        return Err("no -o here: the boards these runs write stay with the service, and pcbcraft queue take N BOARD takes the one you pick".into());
+    }
+    let mut boards: Vec<String> = Vec::new();
+    for w in &a.pos {
+        let p = Path::new(w);
+        if p.is_dir() {
+            let mut inside: Vec<String> = std::fs::read_dir(p)
+                .map_err(|e| format!("{w}: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|f| f.is_file() && f.extension().is_some_and(|x| x == "kicad_pcb"))
+                .map(|f| f.to_string_lossy().to_string())
+                .collect();
+            if inside.is_empty() {
+                return Err(format!("{w}: no board (.kicad_pcb) in that folder"));
+            }
+            inside.sort();
+            boards.extend(inside);
+        } else if p.is_file() || workspace::find(w).is_some() {
+            boards.push(w.clone());
+        } else {
+            return Err(format!("{w}: no such board, folder of boards or project"));
+        }
+    }
+    if boards.is_empty() {
+        return Err(HOW.into());
+    }
+    let c = pcbcraft::service::Client::connect(true)?;
+    let (mut batch, mut last) = (0, 0);
+    for b in &boards {
+        let mut run = vec![cmd[0].clone(), b.clone()];
+        run.extend(cmd[1..].iter().cloned());
+        last = c.submit_kept(&run, batch, a.get("note").unwrap_or(""))?;
+        if batch == 0 {
+            batch = last;
+        }
+    }
+    println!("queued     {} run(s), #{batch} to #{last}, as batch {batch}", boards.len());
+    println!("           pcbcraft queue wait --batch {batch} waits for them, pcbcraft queue --rank --batch {batch} sets them in order,");
+    println!("           pcbcraft queue take N BOARD makes the board run N wrote the board BOARD");
+    Ok(true)
+}
+
+/// `pcbcraft queue take N BOARD` or `take N -o FILE`: the board run N wrote, out of the store.
+/// Over a board of the workspace it goes as any command's result does: what was there is kept
+/// as a restore point, and the new board is a point with the run's parameters and figures.
+fn queue_take(c: &pcbcraft::service::Client, id: u64, argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let j = c.job(id)?;
+    let rec = j.get("record");
+    let sha = rec
+        .and_then(|r| r.get("outputs"))
+        .and_then(|o| o.as_arr().iter().rev().find(|f| f.get("role").and_then(|r| r.as_str()) == Some("board")))
+        .and_then(|f| f.get("sha256"))
+        .and_then(|v| v.as_str())
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("run #{id} left no board (pcbcraft queue show {id})"))?;
+    let kept = pcbcraft::service::Store { dir: pcbcraft::service::store_dir() }.blob_path(sha);
+    let (b, doc) = kicad::load(&kept).map_err(|e| format!("run #{id}: the store no longer holds its board ({e})"))?;
+    let out = match (a.pos.first(), a.get("o")) {
+        (Some(_), _) => a.out(&a.board()?)?,
+        (None, Some(o)) => PathBuf::from(o),
+        (None, None) => return Err(format!("pcbcraft queue take {id} BOARD makes it the board BOARD (a project of the workspace), take {id} -o FILE writes it to a file")),
+    };
+    save_over(&b, &doc, &out, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {}", out.display());
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    if !a.has("o") {
+        let last = rec.and_then(|r| r.get("results")).and_then(|r| r.as_arr().last().cloned());
+        let part = |k: &str| last.as_ref().and_then(|r| r.get(k)).cloned().unwrap_or_else(|| Json::obj(vec![]));
+        let stage = last.as_ref().and_then(|r| r.get("stage")).and_then(|s| s.as_str()).unwrap_or("route").to_string();
+        save_point(&out, &stage, a.get("m").unwrap_or(&format!("run #{id} of the service")), part("params"), part("metrics"))?;
+    }
+    Ok(true)
+}
+
 fn queue_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::service::Client;
+    if argv.first().is_some_and(|w| w == "add") {
+        return queue_add(&argv[1..]);
+    }
+    let number = |w: Option<&String>| -> Result<u64, String> { w.and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| "which run? its number, as pcbcraft queue lists them".to_string()) };
+    if argv.first().is_some_and(|w| w == "take") {
+        return queue_take(&Client::connect(false)?, number(argv.get(1))?, &argv[2..]);
+    }
     let a = Args::parse(argv, &["json", "all", "rank"])?;
     let c = Client::connect(false)?;
-    let number = |w: Option<&String>| -> Result<u64, String> { w.and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| "which run? its number, as pcbcraft queue lists them".to_string()) };
+    let in_batch = |j: &Json, b: f64| j.get("batch").and_then(|v| v.as_f64()) == Some(b);
     match a.pos.first().map(String::as_str) {
         None | Some("list") => {
-            let mut jobs = c.jobs(if a.has("all") || a.has("rank") || a.has("board") { 1000 } else { 20 })?;
+            let mut jobs = c.jobs(if a.has("all") || a.has("rank") || a.has("board") || a.has("batch") { 1000 } else { 20 })?;
+            // --batch N: the runs queued together with queue add.
+            if let Some(b) = a.num("batch")? {
+                jobs.retain(|j| in_batch(j, b));
+            }
             // --board NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
             if let Some(b) = a.get("board") {
                 jobs.retain(|j| run_board(j) == b || run_board(j).strip_suffix(".kicad_pcb") == Some(b));
@@ -3036,7 +3157,9 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
         }
         Some("wait") => {
             // The runs named, or every run not yet over.
-            let ids: Vec<u64> = if a.pos.len() > 1 {
+            let ids: Vec<u64> = if let Some(b) = a.num("batch")? {
+                c.jobs(1000)?.iter().rev().filter(|j| in_batch(j, b)).filter_map(|j| j.get("id").and_then(|v| v.as_f64())).map(|n| n as u64).collect()
+            } else if a.pos.len() > 1 {
                 a.pos[1..].iter().map(|w| number(Some(w))).collect::<Result<_, _>>()?
             } else {
                 c.jobs(1000)?.iter().rev().filter(|j| matches!(j.get("state").and_then(|s| s.as_str()), Some("queued" | "running"))).filter_map(|j| j.get("id").and_then(|v| v.as_f64())).map(|n| n as u64).collect()
@@ -3058,7 +3181,7 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
                 Err(format!("run #{id} is not waiting or running"))
             }
         }
-        Some(w) => Err(format!("queue {w}: pcbcraft queue, queue show N, queue log N, queue wait [N]..., queue cancel N")),
+        Some(w) => Err(format!("queue {w}: pcbcraft queue, queue add BOARD... -- route, queue show N, queue log N, queue wait [N]..., queue take N BOARD, queue cancel N")),
     }
 }
 

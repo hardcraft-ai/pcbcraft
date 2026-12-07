@@ -364,6 +364,8 @@ pub struct Job {
     /// The run this one was made from on the daemon's page, with other parameters.
     pub from: Option<u64>,
     pub note: String,
+    /// The runs queued together with `pcbcraft queue add` share the number of their first.
+    pub batch: Option<u64>,
 }
 
 impl Job {
@@ -387,6 +389,7 @@ impl Job {
             ("version", self.version.as_str().into()),
             ("from", self.from.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
             ("note", self.note.as_str().into()),
+            ("batch", self.batch.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
         ])
     }
 
@@ -411,6 +414,7 @@ impl Job {
             version: s("version").unwrap_or_default(),
             from: n("from").map(|x| x as u64),
             note: s("note").unwrap_or_default(),
+            batch: n("batch").map(|x| x as u64),
         })
     }
 }
@@ -641,9 +645,26 @@ impl Shared {
         let exe = s("exe").or_else(|| self.exe.as_ref().map(|e| e.0.to_string_lossy().to_string())).ok_or("exe missing")?;
         let env: Vec<(String, String)> = body.get("env").map(|e| e.entries().filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
         let explore = argv.iter().any(|w| w == "explore");
+        // `pcbcraft queue add`: the board the run writes stays in the store, in the run's own
+        // folder, under the name of the board it read. Nothing of the caller's is written over.
+        let keep = body.get("keep").and_then(|v| v.as_bool()).unwrap_or(false);
+        if keep && (explore || argv.iter().any(|w| w == "-o" || w == "--o")) {
+            return Err("a run whose board stays in the store is a route or a place without -o".into());
+        }
+        let mut argv = argv;
         let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
         let id = g.next;
         g.next += 1;
+        if keep {
+            let work = self.store.job_dir(id).join("work");
+            std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            let stem: String = argv.get(1).and_then(|b| Path::new(b).file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default().chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+            let name = if stem.ends_with(".kicad_pcb") { stem } else { format!("{}.kicad_pcb", if stem.is_empty() { "board" } else { &stem }) };
+            argv.push("-o".into());
+            argv.push(work.join(name).to_string_lossy().to_string());
+        }
+        // The first run of a batch asks for 0 and gives the batch its own number.
+        let batch = body.get("batch").and_then(|v| v.as_f64()).map(|b| if b < 1.0 { id } else { b as u64 });
         let job = Job {
             id,
             argv,
@@ -662,7 +683,8 @@ impl Shared {
             cores: 1,
             version: s("version").unwrap_or_default(),
             from: None,
-            note: String::new(),
+            note: s("note").unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect(),
+            batch,
         };
         g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
         g.jobs.insert(id, job.clone());
@@ -745,6 +767,7 @@ impl Shared {
             version: VERSION.to_string(),
             from: Some(id),
             note: body.get("note").and_then(|n| n.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect(),
+            batch: None,
         };
         let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
         g.live.insert(new, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
@@ -1283,9 +1306,21 @@ impl Client {
 
     /// As `submit`, for a run of another pcbcraft binary from another folder.
     pub fn submit_as(&self, argv: &[String], cwd: &Path, exe: &Path, attached: bool) -> Result<u64, String> {
+        self.post(argv, cwd, exe, attached, Vec::new())
+    }
+
+    /// A run left with the daemon whose board stays in the store (`pcbcraft queue add`), one of
+    /// a batch: `batch` 0 starts one, the number of its first run joins it.
+    pub fn submit_kept(&self, argv: &[String], batch: u64, note: &str) -> Result<u64, String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into())])
+    }
+
+    fn post(&self, argv: &[String], cwd: &Path, exe: &Path, attached: bool, more: Vec<(&str, Json)>) -> Result<u64, String> {
         let env: Vec<(String, Json)> = std::env::vars().map(|(k, v)| (k, Json::Str(v))).collect();
         let who = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-        let body = Json::obj(vec![
+        let mut fields = vec![
             ("argv", Json::Arr(argv.iter().map(|s| s.as_str().into()).collect())),
             ("cwd", cwd.to_string_lossy().to_string().into()),
             ("exe", exe.to_string_lossy().to_string().into()),
@@ -1293,7 +1328,9 @@ impl Client {
             ("who", who.into()),
             ("attached", attached.into()),
             ("version", VERSION.into()),
-        ]);
+        ];
+        fields.extend(more);
+        let body = Json::obj(fields);
         let j = self.call("POST", "/api/jobs", Some(&body))?;
         j.get("id").and_then(|v| v.as_f64()).map(|n| n as u64).ok_or_else(|| "the daemon gave no number".to_string())
     }

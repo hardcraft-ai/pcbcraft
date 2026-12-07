@@ -145,6 +145,16 @@ The first command starts the daemon when none runs.
   (`queued  run #13`); queue the variants one after another, then `pcbcraft queue wait` waits for all and prints
   their lines. The daemon runs as many side by side as it has room for (`pcbcraft daemon --jobs N`, default half
   the cores) and gives each its share of the cores. Runs wait their turn in the order they came.
+- **Several placements of one design**: the router is the engine, the layout is yours to try. Make the
+  variants as boards of their own (`pcbcraft move widget J1 --rot 90 --no-route -o variants/a.kicad_pcb`: another
+  turn of a connector, another place for the regulator), then one command routes them all side by side with the same options:
+  `pcbcraft queue add variants -- route --via-cost 3` (a folder, or the boards one by one; `--note TEXT` says
+  what the batch tries). It answers with the batch's number. `pcbcraft queue wait --batch N`, then
+  `pcbcraft queue --rank --batch N` sets the placements in order, and `pcbcraft queue take RUN widget` makes
+  the board of the run you pick the project's board, as a restore point with the run's parameters and figures
+  (`take RUN -o FILE` writes it to a file). The boards the runs write stay in the store until taken: no variant
+  is written over. Read what the ranking says about why (open links where, vias, copper), change the placement
+  that came closest, and queue the next batch: a few rounds of this do more than any option of one run.
 - **Ending a run**: Ctrl-C on the command ends its run; `pcbcraft queue cancel N` ends one that was queued.
 - **Which was best**: `pcbcraft queue --rank --board widget` sets the runs that left a board in order, the best
   first: fewest open links, then faults, vias and copper, whatever made them (other parameters, other
