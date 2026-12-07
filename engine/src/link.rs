@@ -361,6 +361,14 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
         for m in &r.in_pad_missed {
             out.push(format!("  no via     {m}"));
         }
+        // A via given before routing is in the board only when a track came to it.
+        let back = r.in_pad_unused();
+        for (open, why) in [(true, "its net stayed open"), (false, "its net was joined without it")] {
+            let names: Vec<&str> = back.iter().filter(|b| b.1 == open).map(|b| b.0.as_str()).collect();
+            if !names.is_empty() {
+                out.push(format!("  taken back {}: the via given in the pad is not in the board, {why}", names.join(" ")));
+            }
+        }
     }
     out
 }

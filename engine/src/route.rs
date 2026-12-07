@@ -412,6 +412,9 @@ pub struct Router {
     pub in_pad: usize,
     /// Pads named for a via in the pad (`--in-pad`, `--learn`) that got none: "REF.PAD: why".
     pub in_pad_missed: Vec<String>,
+    /// Pads named for a via in the pad that were given one before routing: net, pad of the net,
+    /// "REF.PAD".
+    in_pad_named: Vec<(usize, usize, String)>,
     /// What the centring after stage two did.
     pub centred: crate::centre::CentreReport,
     /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
@@ -1540,6 +1543,7 @@ impl Router {
         // Why a pad named for a via in the pad got none; a name not in here at the end was never
         // looked at (its part is not fanned out).
         let mut named_fate: HashMap<String, Option<String>> = HashMap::new();
+        let mut in_pad_named: Vec<(usize, usize, String)> = Vec::new();
         let mut fdir = vec![0u8; plane * nl];
         let base = (hard_t.clone(), hard_v.clone());
         let plane_layer: Vec<usize> = (0..nl).filter(|l| plane_mask & (1 << l) != 0).collect();
@@ -1709,6 +1713,7 @@ impl Router {
                         }
                         if named {
                             named_fate.insert(pad_name(i), None);
+                            in_pad_named.push((ni, ti, pad_name(i)));
                         }
                         placed_in_pad.push((at, sizes[k].vd, sizes[k].drill, ap.net, mask));
                         stamp_fan(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (k, net as u16, layer), (at, at), span, rules.hole_to_hole);
@@ -2012,6 +2017,7 @@ impl Router {
             fans_used: fans,
             in_pad,
             in_pad_missed,
+            in_pad_named,
             centred: Default::default(),
             walled: Vec::new(),
             entries: entered.len(),
@@ -3026,6 +3032,28 @@ impl Router {
             self.stats.push(st.clone());
             cb(self, &st);
         }
+    }
+
+    /// Pads named for a via in the pad whose via was given before routing and is not in the
+    /// board: no track came to it. With each, whether its net stayed open (true), or was joined
+    /// without the via.
+    pub fn in_pad_unused(&self) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        for (ni, ti, name) in &self.in_pad_named {
+            let ns = &self.nets[*ni];
+            let used = match &ns.terms[*ti].fan {
+                None => false,
+                Some(fan) => {
+                    let cells: std::collections::HashSet<u32> = ns.paths.iter().flat_map(|p| p.nodes.iter().cloned()).collect();
+                    let (via, upto) = self.fan_use(ns, fan, &cells);
+                    via || upto > 0
+                }
+            };
+            if !used {
+                out.push((name.clone(), ns.missing > 0));
+            }
+        }
+        out
     }
 
     /// How far the escape of a pad is in use: the via, and the stub up to this cell.

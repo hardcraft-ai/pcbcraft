@@ -368,3 +368,36 @@ fn named_balls_get_their_vias_when_the_rest_is_routed() {
     assert!(open < open_plain, "{open} open with the names, {open_plain} without");
     assert_eq!(drc::check(&b).count("clearance"), 0);
 }
+
+/// A via named for a pad is given before routing, and is in the board only when a track came to
+/// it: of one whose net stayed open the run says that it was taken back (GitHub #20).
+#[test]
+fn a_named_via_no_track_came_to_is_said_to_be_taken_back() {
+    let mut b = board();
+    let net = b.parts[0].pads.iter().find(|d| d.name == "B2").unwrap().net;
+    let pads = b.abs_pads();
+    let ball = pads.iter().find(|ap| ap.part == 0 && b.parts[0].pads[ap.pad].name == "B2").unwrap().shape.c;
+    // The net's test pad is fenced in on its only layer by locked copper: the net stays open.
+    let tp = pads.iter().find(|ap| ap.part != 0 && ap.net == net).unwrap().shape.c;
+    let gnd = b.net_id("GND").unwrap();
+    let corner = |i: usize| {
+        let t = i as f64 * std::f64::consts::TAU / 16.0;
+        pcbcraft::geom::Pt::new(tp.x + 0.5 * t.cos(), tp.y + 0.5 * t.sin())
+    };
+    for i in 0..16 {
+        b.tracks.push(pcbcraft::board::Track { a: corner(i), b: corner(i + 1), width: 0.1, layer: 0, net: gnd, locked: true });
+    }
+    let p = RouteParams { in_pad: vec!["U1.B2".into()], ..RouteParams::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    assert!(r.failed().iter().any(|f| f.0 == net), "the fenced net stays open");
+    assert_eq!(r.in_pad_unused(), vec![("U1.B2".to_string(), true)]);
+    assert!(!b.vias.iter().any(|v| v.pos.dist(ball) < 0.06), "the via no track came to is not in the board");
+    let said = pcbcraft::link::escape_lines(&p, &r);
+    assert!(said.iter().any(|l| l.starts_with("  taken back U1.B2:") && l.contains("its net stayed open")), "{said:?}");
+    // Routed without the fence the via is used, and nothing is said of it.
+    let mut whole = board();
+    let rw = route::route(&mut whole, &p, &mut |_, _| true);
+    assert!(rw.in_pad_unused().is_empty(), "{:?}", rw.in_pad_unused());
+    assert!(!pcbcraft::link::escape_lines(&p, &rw).iter().any(|l| l.starts_with("  taken back")));
+}

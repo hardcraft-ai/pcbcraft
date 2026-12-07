@@ -587,6 +587,16 @@ decide the open questions this way, and say in the report what you decided:
   on the bare board) and then the rest (`route --rest --in-pad …`) is the order for a card where the radio
   must not be walled in: give `--in-pad` to the `--rest` run, where the balls' nets are routed. Given to a
   `--link` of other nets it says of each ball `its net … is not routed in this run`, and nothing is lost.
+  A via given in the pad is in the board only when a track came to it: `taken back U1.C4 …: … its net stayed
+  open` names the balls whose via is not there, so a ball the `failed` lines call walled in may have had its
+  via and lost it. In the middle of a dense array more vias are then the trouble, not the cure: with a through
+  via in every ball the gap left between two vias on each inner layer is the pitch less the via (0.4 mm pitch,
+  0.25 mm via: 0.15 mm), and a track with its clearance on both sides needs more (0.09 + 2 × 0.09 = 0.27 mm),
+  so the middle balls cannot leave on any layer. Free some via sites: neighbouring balls of one net (ground, a
+  supply) can share one via when they are joined on the outer layer, and `--in-pad` then names one ball of the
+  group instead of all. On a 6 × 6 array at 0.4 mm, four ground balls joined to one via opened a channel and
+  the three middle balls got out at once. pcbcraft has no command yet that joins named pads of a plane net:
+  the short joins are drawn in KiCad and locked (`pcbcraft lock`), then `route --rest --in-pad …`.
 - **Where the trouble gathers**: `pcbcraft check BOARD --hot` counts the ends of the open links on a 3 mm grid
   (`--cell`) and names the parts in the fullest cells. Many in one band says the placement is the matter, not the
   layers or vias: `pcbcraft place BOARD --area X0,Y0,X1,Y1 -o TRY.kicad_pcb` frees the small parts standing in
