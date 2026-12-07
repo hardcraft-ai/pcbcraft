@@ -1331,6 +1331,14 @@ fn print_check(b: &Board, rep: &drc::Report) {
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
         rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
     );
+    // Where the acute corners are; the right angles are many and are listed by --json.
+    let acute: Vec<&drc::Corner> = rep.corners.iter().filter(|c| c.acute).collect();
+    for c in acute.iter().take(12) {
+        println!("  acute      {} on {} at {:.2} {:.2}", b.net_name(c.net), b.layers.get(c.layer).map(|l| l.as_str()).unwrap_or("?"), c.at.x, c.at.y);
+    }
+    if acute.len() > 12 {
+        println!("  … {} more (check --json lists every corner, the right angles too)", acute.len() - 12);
+    }
     let entries = pcbcraft::entries::entries(b);
     if !entries.is_empty() {
         let mut seen: Vec<(usize, usize)> = Vec::new();

@@ -19,6 +19,15 @@ pub struct Violation {
     pub what: String,
 }
 
+/// A corner where two tracks of a net meet end to end, at a right angle or sharper.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corner {
+    pub at: Pt,
+    pub layer: usize,
+    pub net: usize,
+    pub acute: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub violations: Vec<Violation>,
@@ -32,6 +41,8 @@ pub struct Report {
     /// Corners sharper than a right angle within a net.
     pub acute_corners: usize,
     pub right_corners: usize,
+    /// Where those corners are, the acute ones first.
+    pub corners: Vec<Corner>,
     /// Parts beside the board, not placed yet, and the faults among them, which are left out of
     /// `violations`: they are no fault of the board.
     pub waiting: usize,
@@ -75,6 +86,24 @@ impl Report {
             ("vias", self.vias.into()),
             ("acute_corners", self.acute_corners.into()),
             ("right_corners", self.right_corners.into()),
+            (
+                "corners",
+                Json::Arr(
+                    self.corners
+                        .iter()
+                        .take(400)
+                        .map(|c| {
+                            Json::obj(vec![
+                                ("kind", if c.acute { "acute" } else { "right" }.into()),
+                                ("net", board.net_name(c.net).into()),
+                                ("layer", board.layers.get(c.layer).cloned().unwrap_or_default().into()),
+                                ("x", c.at.x.into()),
+                                ("y", c.at.y.into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             (
                 "violations",
                 Json::Arr(
@@ -642,12 +671,16 @@ fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
                 let cos = dirs[i].dot(dirs[j]) / (dirs[i].len() * dirs[j].len());
                 if cos > 0.01 {
                     rep.acute_corners += 1;
+                    rep.corners.push(Corner { at: p, layer: k.2, net: k.3, acute: true });
                 } else if cos > -0.01 {
                     rep.right_corners += 1;
+                    rep.corners.push(Corner { at: p, layer: k.2, net: k.3, acute: false });
                 }
             }
         }
     }
+    // In one order whatever the map's: the acute ones first, then by place.
+    rep.corners.sort_by(|a, c| c.acute.cmp(&a.acute).then(a.at.x.total_cmp(&c.at.x)).then(a.at.y.total_cmp(&c.at.y)).then(a.layer.cmp(&c.layer)));
 }
 
 /// Track ends that touch nothing of their net: no other track, via, pad or zone. KiCad's check

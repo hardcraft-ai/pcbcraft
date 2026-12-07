@@ -601,6 +601,10 @@ decide the open questions this way, and say in the report what you decided:
   (`--cell`) and names the parts in the fullest cells. Many in one band says the placement is the matter, not the
   layers or vias: `pcbcraft place BOARD --area X0,Y0,X1,Y1 -o TRY.kicad_pcb` frees the small parts standing in
   that cell and puts them back by the pins they serve, then `route TRY.kicad_pcb --link open`.
+- **Sharp corners**: `check` counts the corners where two tracks of a net meet at a right angle or sharper and
+  names where the acute ones are (`acute NET on LAYER at X Y`); `check --json` lists every one under `corners`
+  (kind, net, layer, x, y). A corner on a pad or a via is covered by it and is not counted. There is no command
+  yet that straightens them: `route --link NET --anew` lays that net again, or the piece is redrawn in KiCad.
 - **Not sure which parameters or which placement**: let the machine try several at once.
   `pcbcraft explore board.kicad_pcb --branches 8` varies the routing parameters, `--place` varies the placement seed;
   the best three become restore points and the best is the board on disk. Read the ranked table to the user.

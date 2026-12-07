@@ -85,3 +85,22 @@ fn copper_too_near_a_new_pad_is_taken_up() {
     assert_eq!((t, v), (2, 0));
     assert_eq!(b.tracks.iter().filter(|x| x.net == nb).count(), 1);
 }
+
+/// The corners of a net are counted and their places told, the acute ones first.
+#[test]
+fn the_places_of_the_corners_are_told() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "s1"))
+  (segment (start 10 0) (end 10 5) (width 0.25) (layer "F.Cu") (net 1) (uuid "s2"))
+  (segment (start 10 5) (end 14 1) (width 0.25) (layer "F.Cu") (net 1) (uuid "s3"))
+  (segment (start 14 1) (end 20 1) (width 0.25) (layer "F.Cu") (net 1) (uuid "s4")))"#;
+    let b = kicad::parse(text).unwrap().0;
+    let r = drc::check(&b);
+    assert_eq!((r.acute_corners, r.right_corners), (1, 1));
+    let at: Vec<(bool, f64, f64)> = r.corners.iter().map(|c| (c.acute, c.at.x, c.at.y)).collect();
+    assert_eq!(at, vec![(true, 10.0, 5.0), (false, 10.0, 0.0)]);
+    let json = r.to_json(&b).write();
+    assert!(json.contains(r#""kind":"acute""#) && json.contains(r#""layer":"F.Cu""#), "{json}");
+}
