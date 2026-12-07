@@ -100,10 +100,13 @@ impl Default for Options {
 }
 
 /// What was done while lending.
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone)]
 pub struct Tally {
     pub done: usize,
     pub failed: usize,
+    /// The build of the pcbcraft that was put in the place of this one (`follow`): the lending
+    /// ended there, for whoever started it to go on as that one.
+    pub followed: Option<String>,
 }
 
 /// Is this a trial of a kind known here, on the files it came with and no others? The words are
@@ -214,6 +217,10 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
     let mut up = false;
     let mut told = (0usize, 0usize);
     let mut refused = String::new();
+    // Trials the daemon said it has for a machine with room, and whether this one runs on its
+    // battery (asked now and then): the machine is not measured while there is nothing to do.
+    let mut waiting = 1usize;
+    let mut battery: Option<(Instant, bool)> = None;
     while !stop.load(Ordering::SeqCst) {
         // The trials that have ended.
         let mut i = 0;
@@ -275,19 +282,34 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
         }
         // The room here now: the share of the cores this hour gives, less what else keeps the
         // machine busy, and no more trials than there is memory free for.
-        let (load, hour) = match (o.gauge, &gauge) {
-            (Some(g), _) => g,
-            (None, Some((at, load, hour))) if at.elapsed() < Duration::from_secs(5) => (*load, *hour),
-            _ => {
-                let v = (crate::optimise::busy_cores().or_else(crate::share::load), crate::optimise::local_hour());
-                gauge = Some((Instant::now(), v.0, v.1));
-                v
-            }
-        };
-        let mut room = o.hours.room(hour, cores, 0, load, held.len()).saturating_sub(held.len());
-        if room > 0 && o.gauge.is_none() && o.min_free > 0 {
-            if let Some(free) = crate::optimise::free_memory_mb() {
-                room = room.min((free / o.min_free) as usize);
+        let mut room = 0;
+        if waiting > 0 || !held.is_empty() {
+            let (load, hour) = match (o.gauge, &gauge) {
+                (Some(g), _) => g,
+                (None, Some((at, load, hour))) if at.elapsed() < Duration::from_secs(5) => (*load, *hour),
+                _ => {
+                    let v = (crate::optimise::busy_cores().or_else(crate::share::load), crate::optimise::local_hour());
+                    gauge = Some((Instant::now(), v.0, v.1));
+                    v
+                }
+            };
+            room = o.hours.room(hour, cores, 0, load, held.len()).saturating_sub(held.len());
+            if room > 0 && o.gauge.is_none() {
+                if let Some(fits) = crate::optimise::free_memory_mb().and_then(|free| free.checked_div(o.min_free)) {
+                    room = room.min(fits as usize);
+                }
+                // A machine on its battery has nothing to spare.
+                let away = match battery {
+                    Some((at, b)) if at.elapsed() < Duration::from_secs(30) => b,
+                    _ => {
+                        let b = crate::optimise::on_battery();
+                        battery = Some((Instant::now(), b));
+                        b
+                    }
+                };
+                if away {
+                    room = 0;
+                }
             }
         }
         if let Some(most) = o.jobs {
@@ -324,6 +346,13 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                 up = true;
                 heard = Some(Instant::now());
                 refused.clear();
+                // A daemon that does not say takes it that there may be work.
+                let was = waiting;
+                waiting = j.get("waiting").and_then(|v| v.as_f64()).map(|n| n as usize).unwrap_or(1);
+                if was == 0 && waiting > 0 {
+                    // Work has come: asked again at once, now with the room there is.
+                    continue;
+                }
                 // What the daemon no longer counts as this machine's is dropped.
                 let theirs: Vec<u64> = j.get("held").map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as u64).collect()).unwrap_or_default();
                 let mut i = 0;
@@ -352,8 +381,8 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                         if std::env::var("PCBCRAFT_LEND_FOLLOWED").ok().as_deref() != Some(theirs.as_str()) {
                             match follow(&addr, &o.key, &exe, &target, n.get("sha256").and_then(|s| s.as_str()).unwrap_or("")) {
                                 Ok(()) => {
-                                    log(format!("lend       pcbcraft {theirs} taken from the daemon in place of {mine}: starting as that one"));
-                                    again(&exe, &theirs);
+                                    log(format!("lend       pcbcraft {theirs} taken from the daemon in place of {mine}: going on as that one"));
+                                    tally.followed = Some(theirs);
                                     return Ok(tally);
                                 }
                                 Err(e) => log(format!("lend       the daemon's pcbcraft {theirs} could not be taken: {e}")),
@@ -494,21 +523,6 @@ fn follow(addr: &str, key: &str, exe: &Path, target: &str, sha: &str) -> Result<
     std::fs::rename(&part, exe).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
-/// Go on as the pcbcraft now on disk, with the words this one was started with.
-fn again(exe: &Path, build: &str) {
-    let mut c = Command::new(exe);
-    c.args(std::env::args_os().skip(1)).env("PCBCRAFT_LEND_FOLLOWED", build);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let _ = c.exec();
-    }
-    // Where one process cannot become another, whoever keeps this running starts the new one.
-    #[cfg(not(unix))]
-    {
-        let _ = c.spawn();
-    }
-}
 
 #[cfg(test)]
 mod tests {

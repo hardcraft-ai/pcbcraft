@@ -164,6 +164,7 @@ fn a_machine_that_lends_does_the_trials_of_a_busy_daemon() {
     stop.store(true, Ordering::SeqCst);
     let tally = lender.join().unwrap().unwrap();
     assert_eq!(tally.done, done);
+    assert!(tally.followed.is_none());
     // Nothing of the trials is left where they were done.
     assert_eq!(std::fs::read_dir(dir.join("lend/work")).map(|d| d.count()).unwrap_or(0), 0);
 }
@@ -295,4 +296,49 @@ fn a_slow_machine_does_not_hold_up_the_work() {
     assert!(cost_of(&kept).better_than(&before));
     let helpers = d.client().flags().unwrap().get("helpers").map(|h| h.as_arr().to_vec()).unwrap_or_default();
     assert_eq!(helpers.first().and_then(|h| h.get("done")).and_then(|v| v.as_f64()), Some(0.0));
+}
+
+/// The daemon holds a pcbcraft of another build for machines of this kind. A machine that lends
+/// and follows takes it in the place of its own between trials, checked by its SHA-256 and by
+/// running it; one that does not follow keeps its own.
+#[test]
+fn a_machine_that_follows_takes_the_pcbcraft_the_daemon_holds() {
+    let dir = boards("follow", 30);
+    let d = Daemon::start(&dir, 64.0, 12, |_| {});
+    let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let held = dir.join("store/builds").join(&target);
+    std::fs::create_dir_all(&held).unwrap();
+    // The same pcbcraft with something after it: another file, and one that still runs.
+    let mut newer = std::fs::read(EXE).unwrap();
+    newer.extend_from_slice(b"\n# another build\n");
+    std::fs::write(held.join("pcbcraft"), &newer).unwrap();
+    std::fs::write(held.join("build"), "9.9.9+test\n").unwrap();
+    let own = dir.join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    let lend = |name: &str, follow: bool| {
+        let exe = own.join(name);
+        std::fs::copy(EXE, &exe).unwrap();
+        let o = lend::Options { to: d.addr(), key: KEY.into(), name: name.into(), follow, dir: dir.join(format!("lend-{name}")), exe: Some(exe.clone()), gauge: Some((Some(0.0), 23)), poll: Duration::from_millis(100), ..lend::Options::new() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let stop = stop.clone();
+            std::thread::spawn(move || lend::run(&o, &stop, &|_| {}))
+        };
+        (exe, stop, thread)
+    };
+    let (exe, _, thread) = lend("follows", true);
+    let tally = thread.join().unwrap().unwrap();
+    assert_eq!(tally.followed.as_deref(), Some("9.9.9+test"));
+    assert_eq!(std::fs::read(&exe).unwrap(), newer, "the daemon's pcbcraft is in the place of the machine's own");
+    let (exe, stop, thread) = lend("stays", false);
+    std::thread::sleep(Duration::from_millis(800));
+    stop.store(true, Ordering::SeqCst);
+    assert!(thread.join().unwrap().unwrap().followed.is_none());
+    assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(EXE).unwrap());
+    // A file that is not the one named is not taken.
+    std::fs::write(held.join("build"), "9.9.10+test\n").unwrap();
+    let (code, _) = d.ask("not-the-key-0123456789", "GET", &format!("/api/work/build/{target}"), &[]);
+    assert_eq!(code, 403);
+    assert_eq!(service::http_bytes(&d.addr(), "GET", &format!("/api/work/build/{target}"), KEY, &[], Duration::from_secs(20)).unwrap().1, newer);
+    assert_eq!(d.ask(KEY, "GET", "/api/work/build/..", &[]).0, 404);
 }

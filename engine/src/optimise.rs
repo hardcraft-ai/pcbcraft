@@ -333,6 +333,19 @@ pub fn free_memory_mb() -> Option<u64> {
     None
 }
 
+/// Does the machine run on its battery now? A machine with none, or one that cannot tell, does not.
+pub fn on_battery() -> bool {
+    if cfg!(target_os = "macos") {
+        return std::process::Command::new("pmset").args(["-g", "batt"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().next().is_some_and(|l| l.contains("Battery Power")));
+    }
+    // Linux: a battery that is discharging.
+    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
+    dir.filter_map(|e| e.ok()).any(|e| {
+        let read = |n: &str| std::fs::read_to_string(e.path().join(n)).unwrap_or_default().trim().to_string();
+        read("type") == "Battery" && read("status") == "Discharging"
+    })
+}
+
 /// The hour by the clock of the machine, where it can be asked; otherwise the hour in UTC.
 pub fn local_hour() -> u32 {
     let asked = if cfg!(windows) { std::process::Command::new("cmd").args(["/C", "echo %TIME%"]).output() } else { std::process::Command::new("date").arg("+%H").output() };

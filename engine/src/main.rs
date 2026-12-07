@@ -4070,7 +4070,20 @@ fn lend_cmd(argv: &[String]) -> Result<bool, String> {
         if o.follow { "; the daemon's pcbcraft is taken when it is another build" } else { "" }
     );
     let stop = std::sync::atomic::AtomicBool::new(false);
-    pcbcraft::lend::run(&o, &stop, &|msg| println!("{} {msg}", project::now_iso()))?;
+    let tally = pcbcraft::lend::run(&o, &stop, &|msg| println!("{} {msg}", project::now_iso()))?;
+    // The daemon's pcbcraft took the place of this one: go on as that, with the same words.
+    if let Some(build) = tally.followed {
+        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.args(std::env::args_os().skip(1)).env("PCBCRAFT_LEND_FOLLOWED", build);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(format!("the new pcbcraft could not be started: {}", c.exec()));
+        }
+        // Where one process cannot become another, the new one is started and this one ends.
+        #[cfg(not(unix))]
+        c.spawn().map_err(|e| format!("the new pcbcraft could not be started: {e}"))?;
+    }
     Ok(true)
 }
 

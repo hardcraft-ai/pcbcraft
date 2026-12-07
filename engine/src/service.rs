@@ -1404,6 +1404,8 @@ impl Shared {
         h.cores = body.get("cores").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
         h.seen = at;
         let (target, theirs) = (format!("{}-{}", h.os, h.arch), h.build.clone());
+        // What is left for a machine with room: one that has none need not look for any yet.
+        let waiting = if g.stop || stale { 0 } else { g.jobs.values().filter(|j| j.state == State::Queued && j.idle && j.light && j.gives.is_some()).count() };
         drop(g);
         for j in &saved {
             self.save(j);
@@ -1411,7 +1413,7 @@ impl Shared {
         if requeued {
             self.schedule();
         }
-        let mut out = Json::obj(vec![("ok", true.into()), ("build", build().into()), ("held", Json::Arr(held.iter().map(|i| Json::Num(*i as f64)).collect())), ("work", Json::Arr(work))]);
+        let mut out = Json::obj(vec![("ok", true.into()), ("build", build().into()), ("held", Json::Arr(held.iter().map(|i| Json::Num(*i as f64)).collect())), ("work", Json::Arr(work)), ("waiting", waiting.into())]);
         // The pcbcraft held here for machines like that one, when it is not the one it runs.
         if let Some((b, sha)) = self.held_build(&target).filter(|(b, _)| *b != theirs) {
             out.set("newer", Json::obj(vec![("build", b.into()), ("sha256", sha.into()), ("target", target.into())]));
