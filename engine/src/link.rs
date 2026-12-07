@@ -225,6 +225,12 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         }
         None => crate::rework::link(b, nets, fence, p, &mut |_, _| true),
     };
+    match &router {
+        Some(r) => escape_lines(p, r).into_iter().for_each(say),
+        // Nothing was routed (a pair laid side by side, or every net whole): the names were not looked at.
+        None if !p.in_pad.is_empty() => say(format!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing was routed in this run", p.in_pad.len())),
+        None => {}
+    }
     (b.apart, b.class_layers, b.class_no_vias) = apart_before;
     // The passes that tidy the ends lay only the new copper again: what the nets had before stays
     // as it was, held for the time of them.
@@ -336,6 +342,27 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     // A net said joined above that the tidy left open again.
     let reopened: Vec<usize> = rep.nets.iter().filter(|x| x.2 == 0 && x.1 > 0 && check.unconnected.iter().any(|u| u.0 == x.0)).map(|x| x.0).collect();
     Done { report: rep, backed, reopened, check }
+}
+
+/// What the router did for the pads of dense parts before routing: the escapes, the vias in
+/// pads, and of the pads named with `--in-pad` how many got their via and why the others did not.
+/// The same lines after a whole-board route, `--rest` and `--link`.
+pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
+    let mut out = Vec::new();
+    if r.fans > 0 {
+        out.push(format!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used));
+        if r.in_pad > 0 {
+            out.push(format!("  in pads    {} of them in the pad: balls boxed in by their neighbours or named (filled and capped vias)", r.in_pad));
+        }
+    }
+    if !p.in_pad.is_empty() {
+        let given = p.in_pad.len() - r.in_pad_missed.len();
+        out.push(format!("  named      {given} of {} pad(s) named with --in-pad got their via in the pad", p.in_pad.len()));
+        for m in &r.in_pad_missed {
+            out.push(format!("  no via     {m}"));
+        }
+    }
+    out
 }
 
 /// What the router warns of, the plane nets, and every net that did not get through with the

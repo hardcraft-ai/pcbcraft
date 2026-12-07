@@ -1636,7 +1636,13 @@ impl Router {
                             }
                         };
                         let Some(&(ni, ti)) = term_of.get(&i) else {
-                            why("its net has no other pad to join".into());
+                            // A run that keeps the board (--rest, --link) lays copper only for
+                            // the nets it routes: a ball of another net is left as it is.
+                            if params.keep && pads[i].net != NO_NET && !params.only_nets.contains(&pads[i].net) {
+                                why(format!("its net {} is not routed in this run (it is whole, or not among the nets named): the via is given by the run that routes it", b.net_name(pads[i].net)));
+                            } else {
+                                why("its net has no other pad to join".into());
+                            }
                             continue;
                         };
                         if nets[ni].terms[ti].on_plane {
@@ -1693,7 +1699,7 @@ impl Router {
                                 } else if !vias_clear {
                                     format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
                                 } else if !tracks_clear {
-                                    "a locked track of another net passes too near".to_string()
+                                    "a track of another net that stays (locked, or kept by this run) passes too near".to_string()
                                 } else {
                                     format!("the escape of another pad holds the room on the layers it goes through ({})", span_name(span, nl))
                                 };

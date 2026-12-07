@@ -326,7 +326,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the memory holds copies of the router; 1 = one after another)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped) before anything else, as the balls boxed in by their
-                           neighbours do; a named ball that cannot get one is told, with why
+                           neighbours do; a named ball that cannot get one is told, with why.
+                           With --rest and --link too: a ball gets its via in the run that
+                           routes its net
       --learn N            route, give the balls of fine-pitch parts that the failure is walled
                            in at, and the balls of a plane net its plane did not reach, a via in
                            the pad, and route again from the start, at most N more
@@ -1944,8 +1946,15 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     if p.axial {
         print_axial(pcbcraft::entries::straighten(&mut b, &nets));
     }
-    if let Some(r) = &router {
-        print_failed(&b, r);
+    match &router {
+        Some(r) => {
+            for l in pcbcraft::link::escape_lines(&p, r) {
+                println!("{l}");
+            }
+            print_failed(&b, r);
+        }
+        None if !p.in_pad.is_empty() => println!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing is open, so nothing was routed", p.in_pad.len()),
+        None => {}
     }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
@@ -2056,18 +2065,8 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
         }
         true
     });
-    if r.fans > 0 {
-        println!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used);
-        if r.in_pad > 0 {
-            println!("  in pads    {} of them in the pad: balls boxed in by their neighbours or named (filled and capped vias)", r.in_pad);
-        }
-    }
-    if !p.in_pad.is_empty() {
-        let given = p.in_pad.len() - r.in_pad_missed.len();
-        println!("  named      {given} of {} pad(s) named with --in-pad got their via in the pad", p.in_pad.len());
-        for m in &r.in_pad_missed {
-            println!("  no via     {m}");
-        }
+    for l in pcbcraft::link::escape_lines(p, &r) {
+        println!("{l}");
     }
     let blind = b.vias.iter().filter(|v| !v.through(b.layers.len())).count();
     if blind > 0 {

@@ -286,7 +286,7 @@ fn a_named_ball_left_without_a_via_says_why() {
     let p = RouteParams { in_pad: vec!["U1.A2".into(), "U1.B3".into()], ..Default::default() };
     let r = route::route(&mut b, &p, &mut |_, _| true);
     assert_eq!(r.in_pad_missed.len(), 1, "{:?}", r.in_pad_missed);
-    assert!(r.in_pad_missed[0].starts_with("U1.A2: a locked track"), "{:?}", r.in_pad_missed);
+    assert!(r.in_pad_missed[0].starts_with("U1.A2: a track of another net that stays"), "{:?}", r.in_pad_missed);
     let mut c = board();
     let p = RouteParams { in_pad: vec!["U1.A2".into()], fanout_pitch: 0.3, ..Default::default() };
     let r = route::route(&mut c, &p, &mut |_, _| true);
@@ -311,4 +311,60 @@ fn a_named_ball_beside_one_of_its_own_net_gets_its_via() {
     let chk = drc::check(&b);
     assert_eq!(chk.count("via_pad"), 0);
     assert_eq!(chk.count("clearance"), 0);
+}
+
+/// The radio's line first, then the rest: balls named for a via in the pad get it in the run that
+/// routes their net, `--rest` as well as a whole-board route, and a run that does not route their
+/// net (`--link` of another) says so (GitHub #20).
+#[test]
+fn named_balls_get_their_vias_when_the_rest_is_routed() {
+    let p = RouteParams::default();
+    // The balls a whole-board route leaves walled in, as route --learn names them.
+    let mut first = board();
+    wall(&mut first);
+    let r = route::route(&mut first, &p, &mut |_, _| true);
+    let chk = drc::check(&first);
+    let mut walled = Vec::new();
+    for (n, _) in r.failed() {
+        walled.extend(pcbcraft::link::walled_pads(&first, &chk, n));
+    }
+    let names: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(&first, q, d, p.fanout_pitch)).map(|&(q, d)| format!("{}.{}", first.parts[q].refdes, first.parts[q].pads[d].name)).collect();
+    assert!(!names.is_empty());
+    let named = RouteParams { in_pad: names.clone(), ..p.clone() };
+    // One line first, of a ball that is not named, then the rest: with the names and without.
+    let run = |q: &RouteParams| {
+        let mut b = board();
+        wall(&mut b);
+        let line = b.parts[0].pads.iter().find(|d| d.name == "F1").unwrap().net;
+        let (_, r1) = pcbcraft::rework::link(&mut b, &[line], &[], q, &mut |_, _| true);
+        let (_, r2) = pcbcraft::rework::complete(&mut b, q, &mut |_, _| true);
+        (b, r1.unwrap(), r2.unwrap())
+    };
+    // What a whole-board route with the same names gives, to hold the two runs against.
+    let mut whole = board();
+    wall(&mut whole);
+    let rw = route::route(&mut whole, &named, &mut |_, _| true);
+    let (plain, _, _) = run(&p);
+    let (b, r1, r2) = run(&named);
+    // The line's run routes none of their nets, and says so of each.
+    assert_eq!(r1.in_pad_missed.len(), names.len(), "{:?}", r1.in_pad_missed);
+    assert!(r1.in_pad_missed.iter().all(|m| m.contains("is not routed in this run")), "{:?}", r1.in_pad_missed);
+    let said = pcbcraft::link::escape_lines(&named, &r1);
+    assert!(said.iter().any(|l| l.starts_with("  named      0 of")) && said.iter().filter(|l| l.starts_with("  no via ")).count() == names.len(), "{said:?}");
+    // The rest gives the vias the whole-board route gives, and says the same of the others (here
+    // the wall on top stands too near the top row for a via through the board).
+    assert_eq!(r2.in_pad_missed, rw.in_pad_missed);
+    assert!(r2.in_pad_missed.len() < names.len() && r2.in_pad_missed.iter().all(|m| m.contains("a track of another net that stays")), "{:?}", r2.in_pad_missed);
+    let given = names.len() - r2.in_pad_missed.len();
+    assert!(pcbcraft::link::escape_lines(&named, &r2).iter().any(|l| l.starts_with(&format!("  named      {given} of {}", names.len()))));
+    let pads = b.abs_pads();
+    for w in names.iter().filter(|w| !r2.in_pad_missed.iter().any(|m| m.starts_with(&format!("{w}:")))) {
+        let (_, n) = w.split_once('.').unwrap();
+        let at = pads.iter().find(|ap| ap.part == 0 && b.parts[0].pads[ap.pad].name == n).unwrap().shape.c;
+        assert!(b.vias.iter().any(|v| v.pos.dist(at) < 0.06), "{w} has no via in its pad");
+    }
+    // And it gets further than the same two runs without the names.
+    let (open, open_plain) = (drc::check(&b).airwires.len(), drc::check(&plain).airwires.len());
+    assert!(open < open_plain, "{open} open with the names, {open_plain} without");
+    assert_eq!(drc::check(&b).count("clearance"), 0);
 }

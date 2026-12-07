@@ -580,8 +580,13 @@ decide the open questions this way, and say in the report what you decided:
   did not reach (`GND needs N more links`), a via in the pad (filled and capped), routes again from the start, and stops when a round no longer lowers the open links; it keeps the best
   round and prints its pads as `--in-pad U1.A3,…` to give on the next `route`. Named balls get their via before
   anything else; `named  N of M` counts them, and a `no via  U1.A3: …` line says why one could not have it (a
-  pad too near for the via, a locked track, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
+  pad too near for the via, a track that stays, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
   at the maker (filled and capped).
+  `--in-pad` goes with `route --rest` and `route --link` too, and they print the same `named` and `no via`
+  lines: a ball gets its via in the run that routes its net. Lines laid first (`route --link RF1 --link RF2`
+  on the bare board) and then the rest (`route --rest --in-pad …`) is the order for a card where the radio
+  must not be walled in: give `--in-pad` to the `--rest` run, where the balls' nets are routed. Given to a
+  `--link` of other nets it says of each ball `its net … is not routed in this run`, and nothing is lost.
 - **Where the trouble gathers**: `pcbcraft check BOARD --hot` counts the ends of the open links on a 3 mm grid
   (`--cell`) and names the parts in the fullest cells. Many in one band says the placement is the matter, not the
   layers or vias: `pcbcraft place BOARD --area X0,Y0,X1,Y1 -o TRY.kicad_pcb` frees the small parts standing in
