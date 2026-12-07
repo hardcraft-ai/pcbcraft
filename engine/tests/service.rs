@@ -34,7 +34,7 @@ impl Daemon {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut opts = Options { listen: String::new(), capacity, hosts: Vec::new(), store: dir.join("store"), exe: Some(PathBuf::from(EXE)), again: vec![("route".to_string(), vec!["via-cost".to_string(), "no-axial".to_string()])], view_only: false, user_header: None };
+        let mut opts = Options { listen: String::new(), capacity, hosts: Vec::new(), store: dir.join("store"), exe: Some(PathBuf::from(EXE)), again: vec![("route".to_string(), vec!["via-cost".to_string(), "no-axial".to_string()])], view_only: false, user_header: None, ..Options::new() };
         set(&mut opts);
         let thread = std::thread::spawn(move || service::run_on(listener, opts));
         let t0 = Instant::now();

@@ -87,6 +87,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Revisions and releases | `engine/src/release.rs`, tags in `engine/src/project.rs` (`release`, `working_rev`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
+| A flagged board made better in the machine's spare time | `engine/src/optimise.rs` (`cost`, `Weights`, `relay_order`, `take_net`, `nudges`, `Hours::room`), the work in `engine/src/main.rs` (`optimise_work`, `Bench`), the flags and the spare cores in `engine/src/service.rs` (`Flag`, `tend`, `idle_room`, `schedule`) |
 | What a box is told of the board, and how a drawn box is checked | `engine/src/enclosure.rs`; the method in `skill/enclosure/SKILL.md` |
 | What a way of 3D printing takes: walls, holes, sizes | `engine/makers/printing.json` |
 | Reading and writing KiCad files | `engine/src/kicad.rs`, `engine/src/sexpr.rs` |

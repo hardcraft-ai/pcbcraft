@@ -446,6 +446,38 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft queue  wait [N]... | --batch N  wait for these runs, for the runs of a batch, or for
                                            every run not yet over
   pcbcraft queue  cancel N                 end a run that waits or runs
+  pcbcraft optimise BOARD [--weights acute=10,right=1,via=3,power=2] [--off]
+                                           flag the board: from now on the service of this machine
+                                           works on it whenever it has cores to spare, and writes
+                                           nothing to it. A board routed in full has every net in
+                                           turn taken up and laid again with the rest as it is, all
+                                           of them side by side; the nets that came out better
+                                           (fewer sharp corners, shorter, fewer vias; supply nets
+                                           weigh more) go into the board, each checked there, and
+                                           rounds follow until one gains nothing. A board with
+                                           links open has them routed again with other parameters,
+                                           and with a part or two that is not locked pushed a
+                                           little aside near the trouble; the best board of a round
+                                           starts the next. What is found stays in the store; when
+                                           the board's file changes the work starts anew from it.
+                                           --off takes the flag off
+      --weights LIST       what a sharp corner, a right angle, a via and a millimetre of a supply
+                           net (a class with a wider track than the board's default) weigh, in
+                           millimetres of plain track
+  pcbcraft optimise [--json]               the flagged boards: which is worked on, which is settled,
+                                           what was found, and how much of the machine they have
+                                           now. The store's settings.json says when and how much:
+                                           \"optimise\": {\"night\": \"22-7\", \"night_share\": 0.8,
+                                           \"day_share\": 0.25}, a share of the cores by night and by
+                                           day, less what else keeps the machine busy; other runs
+                                           never wait for this work
+  pcbcraft optimise take BOARD [-m NOTE] | take BOARD -o FILE
+                                           what the service found, made the board (what was there
+                                           is kept as a restore point) or written to FILE. Refused
+                                           when the board was changed since the work read it
+  pcbcraft optimise BOARD --now [--rounds N] [--jobs J] [--weights LIST] [-o OUT]
+                                           the same work done here and now, on J cores, and the
+                                           board written when it is over
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
@@ -957,6 +989,7 @@ fn usage_of(cmd: &str) -> Option<String> {
         "fixture" => "jig",
         "habit" => "habits",
         "note" => "notes",
+        "optimize" => "optimise",
         c => c,
     };
     let mut out = String::new();
@@ -1042,6 +1075,12 @@ fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
     if cmd == "explore" {
         // How an explore names a branch to the run of the service that makes it: not for people.
         known.insert("run-branch".to_string());
+    }
+    if cmd == "optimise" {
+        // How the service names the work on a flagged board and each thing that work tries.
+        for k in ["run", "trial", "push", "o", "m"] {
+            known.insert(k.to_string());
+        }
     }
     let b = text.as_bytes();
     let mut i = 0;
@@ -1171,6 +1210,7 @@ fn main() -> ExitCode {
         "parts" => parts_cmd(&argv[1..]),
         "route" => route_cmd(&argv[1..]),
         "explore" => explore_cmd(&argv[1..]),
+        "optimise" | "optimize" => optimise_cmd(&argv[1..]),
         "probe" => probe_cmd(&argv[1..]),
         "planes" => planes_cmd(&argv[1..]),
         "silk" => silk_cmd(&argv[1..]),
@@ -2447,6 +2487,473 @@ impl Branches {
     }
 }
 
+/// One thing tried in a round of `optimise`: the command that makes it, what it is called, and
+/// where its board comes out.
+struct Trial {
+    argv: Vec<String>,
+    label: String,
+    out: PathBuf,
+    /// The net laid again, when the trial is that.
+    net: Option<String>,
+}
+
+/// Where the trials of a round are run: as branches of this run in the queue of the service
+/// (each a run of its own on one core, as many at once as the daemon has cores to spare), or
+/// here, as commands side by side.
+enum Bench {
+    Service { client: pcbcraft::service::Client, run: u64 },
+    Here { threads: usize },
+}
+
+impl Bench {
+    /// Run the trials; of each the board it wrote, as text.
+    fn run(&self, dir: &Path, trials: &[Trial]) -> Vec<Result<String, String>> {
+        let read = |t: &Trial, why: Option<String>| std::fs::read_to_string(&t.out).map_err(|_| why.unwrap_or_else(|| "it left no board".into()));
+        match self {
+            Bench::Here { threads } => {
+                let exe = match std::env::current_exe() {
+                    Ok(e) => e,
+                    Err(e) => return trials.iter().map(|_| Err(e.to_string())).collect(),
+                };
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let results: Vec<std::sync::Mutex<Option<Result<String, String>>>> = trials.iter().map(|_| std::sync::Mutex::new(None)).collect();
+                std::thread::scope(|s| {
+                    for _ in 0..(*threads).clamp(1, trials.len().max(1)) {
+                        s.spawn(|| loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let Some(t) = trials.get(i) else { break };
+                            let done = std::process::Command::new(&exe)
+                                .args(&t.argv)
+                                .current_dir(dir)
+                                .env(pcbcraft::service::NO_DAEMON_ENV, "1")
+                                .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+                                .env_remove(pcbcraft::service::JOB_DIR_ENV)
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::piped())
+                                .output();
+                            let why = done.ok().and_then(|o| String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim_start_matches("pcbcraft: ").to_string()));
+                            *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(read(t, why));
+                        });
+                    }
+                });
+                results.into_iter().map(|r| r.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Err("stopped".into()))).collect()
+            }
+            Bench::Service { client, run } => {
+                let ids: Vec<Result<u64, String>> = trials.iter().map(|t| client.submit_branch(&t.argv, dir, *run, &t.label)).collect();
+                let mut results: Vec<Option<Result<String, String>>> = ids.iter().map(|i| i.as_ref().err().map(|e| Err(e.clone()))).collect();
+                let mut silent = 0;
+                while results.iter().any(|r| r.is_none()) {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    for (i, t) in trials.iter().enumerate() {
+                        let (Ok(id), None) = (&ids[i], &results[i]) else { continue };
+                        match client.job(*id) {
+                            Ok(j) => {
+                                silent = 0;
+                                let state = j.get("state").and_then(|s| s.as_str()).unwrap_or("");
+                                if matches!(state, "queued" | "running") {
+                                    continue;
+                                }
+                                let why = (state != "done").then(|| {
+                                    let said = client.text(*id, "err").unwrap_or_default();
+                                    said.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim_start_matches("pcbcraft: ").to_string()).unwrap_or_else(|| format!("its run (#{id}) was {state}"))
+                                });
+                                results[i] = Some(match why {
+                                    Some(w) => Err(w),
+                                    None => read(t, None),
+                                });
+                            }
+                            Err(e) => {
+                                // A daemon that stays away took the trials with it.
+                                silent += 1;
+                                if silent > 150 {
+                                    results[i] = Some(Err(format!("the service went away: {e}")));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Looked at, and not worth keeping: hundreds a round would bury the runs people made.
+                let _ = client.forget(&ids.iter().filter_map(|i| i.as_ref().ok().copied()).collect::<Vec<_>>());
+                results.into_iter().map(|r| r.unwrap_or_else(|| Err("stopped".into()))).collect()
+            }
+        }
+    }
+}
+
+/// What `optimise` came to.
+struct Optimised {
+    board: Board,
+    doc: kicad::Doc,
+    first: pcbcraft::optimise::Cost,
+    last: pcbcraft::optimise::Cost,
+    rounds: usize,
+    gains: usize,
+    /// The board's file was changed while the work was on: what was found is for the old one.
+    changed: bool,
+}
+
+/// The work on one board: rounds of trials, each from the best board so far, until a round gains
+/// nothing. The board's own file is read, never written; `home` is where the rounds are laid out
+/// and, with `keep`, where the best board so far stays (`work/NAME`) for the service to show and
+/// for `optimise take`.
+fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) -> Result<Optimised, String> {
+    use pcbcraft::optimise::{self, Cost, Weights};
+    let w = match a.get("weights") {
+        Some(t) => Weights::parse(t)?,
+        None => Weights::default(),
+    };
+    let max_rounds = a.num("rounds")?.map(|v| v as usize).unwrap_or(200).max(1);
+    let name = path.file_name().ok_or("board file missing")?.to_string_lossy().to_string();
+    let beside = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+    let (pro, dru, classes) = (beside("kicad_pro"), beside("kicad_dru"), beside("classes.json"));
+    let load = |text: &str| kicad::from_texts(text, pro.as_deref(), dru.as_deref());
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sha0 = pcbcraft::service::sha256(&bytes);
+    let src = String::from_utf8_lossy(&bytes).to_string();
+    let (b0, _) = load(&src)?;
+    let first = optimise::cost(&b0, &drc::check(&b0), &w);
+    // Work a daemon before this one left off goes on from the board it had reached.
+    let work = home.join("work").join(&name);
+    let progress = home.join("progress.json");
+    let resumed = Json::parse(&std::fs::read_to_string(&progress).unwrap_or_default()).ok().filter(|j| j.get("board").and_then(|s| s.as_str()) == Some(sha0.as_str())).and_then(|j| Some((std::fs::read_to_string(&work).ok()?, j.get("rounds")?.as_f64()? as usize, j.get("gains")?.as_f64()? as usize)));
+    let (mut text, mut rounds, mut gains) = resumed.unwrap_or((src, 0, 0));
+    let (mut b, mut doc) = load(&text)?;
+    let mut rep = drc::check(&b);
+    let mut c = optimise::cost(&b, &rep, &w);
+    let figures = |c: &Cost, rep: &drc::Report| format!("{} open, {} fault(s), {} sharp and {} right corner(s), {} vias, {:.1} mm", c.open, c.faults, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length);
+    println!("optimise   {name}: {}", figures(&c, &rep));
+    if rounds > 0 {
+        println!("  resumed    after round {rounds}, from the board reached then");
+    }
+    let mut barren = 0;
+    let mut changed = false;
+    let params = |rounds: usize, gains: usize| Json::obj(vec![("weights", w.to_json()), ("rounds", rounds.into()), ("gains", gains.into())]);
+    while rounds < max_rounds {
+        if std::fs::read(path).map(|now| pcbcraft::service::sha256(&now) != sha0).unwrap_or(true) {
+            println!("  changed    the board's file is not the one this started from: what was found is for the old one");
+            changed = true;
+            break;
+        }
+        rounds += 1;
+        let dir = home.join(format!("r{rounds}"));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let base = dir.join(&name);
+        std::fs::write(&base, &text).map_err(|e| format!("{}: {e}", base.display()))?;
+        for (ext, t) in [("kicad_pro", &pro), ("kicad_dru", &dru), ("classes.json", &classes)] {
+            if let Some(t) = t {
+                std::fs::write(base.with_extension(ext), t).map_err(|e| format!("{}: {e}", base.display()))?;
+            }
+        }
+        let base_s = base.to_string_lossy().to_string();
+        let out_of = |k: usize| dir.join(format!("t{k}.kicad_pcb"));
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let full = c.open == 0;
+        let mut trials: Vec<Trial> = Vec::new();
+        if full {
+            // Routed in full: every net laid again on its own, the rest of the board as it is.
+            for (k, &n) in optimise::relay_order(&b, &rep).iter().enumerate() {
+                let net = b.net_name(n).to_string();
+                let out = out_of(k);
+                let mut argv = words(&["route", &base_s, "--link", &net, "--anew", "-o"]);
+                argv.push(out.to_string_lossy().to_string());
+                trials.push(Trial { argv, label: format!("{net} laid again"), out, net: Some(net) });
+            }
+        } else {
+            // Links open: what is open routed again with other parameters, and with a part or
+            // two near the trouble pushed a little aside first.
+            let knobs: [&[&str]; 10] = [&[], &["--via-cost", "1"], &["--via-cost", "3"], &["--via-cost", "4"], &["--dir-penalty", "0.5"], &["--dir-penalty", "2"], &["--turn-cost", "0.025"], &["--turn-cost", "0.1"], &["--no-axial"], &["--fanout-pitch", "0"]];
+            for knob in knobs.iter().skip(if rounds == 1 { 0 } else { 1 }) {
+                let out = out_of(trials.len());
+                let mut argv = words(&["route", &base_s, "--rest"]);
+                argv.extend(words(knob));
+                argv.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
+                trials.push(Trial { argv, label: if knob.is_empty() { "the rest routed".into() } else { format!("the rest routed, {}", knob.join(" ").trim_start_matches("--")) }, out, net: None });
+            }
+            for set in optimise::nudges(&b, &rep, rounds as u64, 12) {
+                let out = out_of(trials.len());
+                let mut argv = words(&["optimise", "--trial", &base_s]);
+                for n in &set {
+                    argv.extend(["--push".to_string(), format!("{}:{},{}", n.part, n.dx, n.dy)]);
+                }
+                argv.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
+                trials.push(Trial { argv, label: format!("pushed {}", optimise::Nudge::label(&set)), out, net: None });
+            }
+        }
+        if trials.is_empty() {
+            println!("  round {rounds:<4} nothing on this board that can be tried");
+            break;
+        }
+        let t0 = std::time::Instant::now();
+        let results = bench.run(&dir, &trials);
+        // Each board is measured here: the board is the evidence, not what the trial said of it.
+        let mut scored: Vec<(Cost, usize, Board, kicad::Doc)> = Vec::new();
+        let mut failed = 0;
+        for (i, r) in results.into_iter().enumerate() {
+            match r.and_then(|t| load(&t)) {
+                Ok((tb, td)) => {
+                    let tc = optimise::cost(&tb, &drc::check(&tb), &w);
+                    if tc.better_than(&c) {
+                        scored.push((tc, i, tb, td));
+                    }
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        scored.sort_by(|x, y| (x.0.open, x.0.faults).cmp(&(y.0.open, y.0.faults)).then(x.0.copper.total_cmp(&y.0.copper)).then(x.1.cmp(&y.1)));
+        // The trials of a round are not kept: the board they led to is.
+        let _ = std::fs::remove_dir_all(&dir);
+        let before = (c, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length);
+        let mut taken: Vec<String> = Vec::new();
+        if full {
+            // The nets that came out better go into the board one by one, the best first, each
+            // checked on the board as it then is: two of them may want the same room.
+            for (_, i, tb, _) in &scored {
+                let Some(net) = &trials[*i].net else { continue };
+                let mut nb = b.clone();
+                if !optimise::take_net(&mut nb, tb, net) {
+                    continue;
+                }
+                let nrep = drc::check(&nb);
+                let nc = optimise::cost(&nb, &nrep, &w);
+                if nc.better_than(&c) {
+                    (b, rep, c) = (nb, nrep, nc);
+                    taken.push(net.clone());
+                }
+            }
+        } else if let Some((tc, i, tb, td)) = scored.into_iter().next() {
+            taken.push(trials[i].label.clone());
+            rep = drc::check(&tb);
+            (b, doc, c) = (tb, td, tc);
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        if taken.is_empty() {
+            barren += 1;
+            println!("  round {rounds:<4} {} trial(s), none better{}, {secs:.0} s", trials.len(), if failed > 0 { format!(" ({failed} left no board)") } else { String::new() });
+            // A board routed in full has had every net tried; one with links open gets other
+            // pushes each round, a few rounds more.
+            if full || barren >= 3 {
+                break;
+            }
+            continue;
+        }
+        barren = 0;
+        gains += taken.len();
+        text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+        if full {
+            println!("  round {rounds:<4} {} net(s) laid again, {} taken into the board: {}, {secs:.0} s", trials.len(), taken.len(), short_list(&taken, 6));
+        } else {
+            println!("  round {rounds:<4} {} trial(s), the best taken: {}, {secs:.0} s", trials.len(), taken[0]);
+        }
+        println!(
+            "             open {} → {}, faults {} → {}, sharp corners {} → {}, right {} → {}, vias {} → {}, copper {:.1} → {:.1} mm",
+            before.0.open, c.open, before.0.faults, c.faults, before.1, rep.acute_corners, before.2, rep.right_corners, before.3, rep.vias, before.4, rep.track_length
+        );
+        if keep {
+            if let Some(d) = work.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::write(&work, &text).map_err(|e| format!("{}: {e}", work.display()))?;
+            let _ = std::fs::write(&progress, Json::obj(vec![("board", sha0.as_str().into()), ("rounds", rounds.into()), ("gains", gains.into())]).pretty());
+            pcbcraft::service::note_output(&work);
+            pcbcraft::service::note_result("optimise", &params(rounds, gains), &project::characterize(&b, &rep));
+        }
+    }
+    if c.open > 0 {
+        let mut nets: Vec<&str> = rep.unconnected.iter().map(|(n, _)| b.net_name(*n)).collect();
+        nets.sort();
+        println!("  open       {} link(s) in {}: a placement to change, or a route to lay by hand", c.open, short_list(&nets.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 8));
+    }
+    // The parts that stand elsewhere than on the board as it was read.
+    let moved: Vec<String> = b
+        .parts
+        .iter()
+        .filter_map(|p| {
+            let was = b0.parts.iter().find(|q| q.refdes == p.refdes)?;
+            let by = p.pos - was.pos;
+            (by.len() > 1e-6).then(|| format!("{} by {:+.1}, {:+.1} mm", p.refdes, by.x, by.y))
+        })
+        .collect();
+    if !moved.is_empty() {
+        println!("  moved      {}", short_list(&moved, 12));
+    }
+    println!("optimised  {}{}", figures(&c, &rep), if gains == 0 { ": nothing found that is better".to_string() } else { format!(", in {rounds} round(s)") });
+    Ok(Optimised { board: b, doc, first, last: c, rounds, gains, changed })
+}
+
+/// The first few of a list, and how many more.
+fn short_list(v: &[String], n: usize) -> String {
+    let mut s = v.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
+    if v.len() > n {
+        s.push_str(&format!(" and {} more", v.len() - n));
+    }
+    s
+}
+
+/// One trial of `optimise` on a board with links open (`optimise --trial BASE --push REF:DX,DY
+/// -o OUT`, not for people): the parts named are pushed aside, their nets taken up, and what is
+/// open routed around the copper that stayed.
+fn optimise_trial(a: &Args) -> Result<bool, String> {
+    let path = a.board()?;
+    let out = PathBuf::from(a.get("o").ok_or("optimise --trial: -o OUT")?);
+    let (mut b, doc) = kicad::load(&path)?;
+    apply_rules(&mut b, a)?;
+    let p = route_params(&b, a)?;
+    for push in a.all("push") {
+        let (name, by) = push.split_once(':').ok_or("--push REF:DX,DY")?;
+        let by = pair(by, "--push")?;
+        let index = b.parts.iter().position(|q| q.refdes == name).ok_or_else(|| format!("no part named {name}"))?;
+        let (to, rot) = (b.parts[index].pos + by, b.parts[index].rot);
+        pcbcraft::rework::move_part_unrouted(&mut b, index, to, rot)?;
+    }
+    let (nets, _) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
+    drc::drop_dangling(&mut b, &nets);
+    kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+    pcbcraft::service::note_output(&out);
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    pcbcraft::service::note_result("optimise", &route_params_json(&p), &project::characterize(&b, &rep));
+    println!("wrote {}", out.display());
+    Ok(true)
+}
+
+/// One line of a flagged board for the list: where it stands and what was gained.
+fn flag_line(f: &Json) -> String {
+    let s = |k: &str| f.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let job = f.get("job");
+    let state = job.and_then(|j| j.get("state")).and_then(|v| v.as_str()).unwrap_or("");
+    let id = job.and_then(|j| j.get("id")).and_then(|v| v.as_f64()).map(|n| format!("#{n:.0}")).unwrap_or_default();
+    let results = job.and_then(|j| j.get("record")).and_then(|r| r.get("results")).map(|r| r.as_arr().to_vec()).unwrap_or_default();
+    let working = f.get("run").and_then(|v| v.as_f64()).is_some();
+    let stands = match (working, state) {
+        (true, "queued") => format!("waits for spare cores (run {id})"),
+        (true, _) => format!("being worked on (run {id})"),
+        (false, "") => "not looked at yet".to_string(),
+        (false, "done") => format!("settled (run {id}): looked at again when the board changes"),
+        (false, st) => format!("its run {id} was {st}"),
+    };
+    let found = match results.last().and_then(|r| r.get("metrics")) {
+        Some(m) => format!(
+            "; a better board is kept: {} open, {} sharp corner(s), {} vias, {:.1} mm after {} round(s) (pcbcraft optimise take)",
+            metric(m, "unconnected_links"),
+            metric(m, "acute_corners"),
+            metric(m, "vias"),
+            metric(m, "track_mm"),
+            results.last().and_then(|r| r.get("params")).map(|p| metric(p, "rounds")).unwrap_or(0.0)
+        ),
+        None => String::new(),
+    };
+    format!("  {:<28} {stands}{found}", Path::new(s("board")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+}
+
+fn optimise_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::service::Client;
+    let a = Args::parse(argv, &["now", "off", "run", "trial", "json", "quiet"])?;
+    if a.has("trial") {
+        return optimise_trial(&a);
+    }
+    // The work itself, as a run of the service: what it tries are runs of the same queue.
+    if a.has("run") {
+        let path = a.board()?;
+        let home = pcbcraft::service::job_dir().ok_or("optimise --run is the work the service does on a flagged board: pcbcraft optimise BOARD flags one, --now does the work here")?;
+        let run = home.file_name().and_then(|n| n.to_string_lossy().parse::<u64>().ok()).ok_or("optimise --run: not in a run of the service")?;
+        // What is tried is looked at here and never becomes the user's file: KiCad is shown the
+        // board that is taken, not every trial.
+        std::env::set_var("PCBCRAFT_NO_KICAD_CHECK", "1");
+        let bench = Bench::Service { client: Client::connect(false)?, run };
+        optimise_work(&a, &path, &bench, &home, true)?;
+        return Ok(true);
+    }
+    // The flagged boards.
+    if a.pos.is_empty() {
+        let c = Client::connect(true)?;
+        let j = c.flags()?;
+        if a.has("json") {
+            println!("{}", j.pretty());
+            return Ok(true);
+        }
+        let flags = j.get("flags").map(|f| f.as_arr().to_vec()).unwrap_or_default();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        println!(
+            "optimise   {} board(s) flagged; it is {} now: {:.0} % of the {cores} cores for them, {} at work, room for {} more",
+            flags.len(),
+            if j.get("night").and_then(|v| v.as_bool()) == Some(true) { "night" } else { "day" },
+            100.0 * metric(&j, "share"),
+            metric(&j, "working"),
+            metric(&j, "room")
+        );
+        for f in &flags {
+            println!("{}", flag_line(f));
+        }
+        if flags.is_empty() {
+            println!("  none       pcbcraft optimise BOARD flags one");
+        }
+        return Ok(true);
+    }
+    // optimise take BOARD: what the service found becomes the board.
+    if a.pos[0] == "take" {
+        let c = Client::connect(false)?;
+        let rest: Vec<String> = argv.iter().skip_while(|w| *w != "take").skip(1).cloned().collect();
+        let ta = Args::parse(&rest, &[])?;
+        let path = std::fs::canonicalize(ta.board()?).map_err(|e| e.to_string())?;
+        let j = c.flags()?;
+        let flag = j.get("flags").and_then(|f| f.as_arr().iter().find(|f| f.get("board").and_then(|b| b.as_str()).is_some_and(|b| Path::new(b) == path)).cloned()).ok_or_else(|| format!("{} is not flagged: pcbcraft optimise BOARD flags it", path.display()))?;
+        let job = flag.get("job").ok_or("nothing has been found for this board yet")?;
+        let id = job.get("id").and_then(|v| v.as_f64()).ok_or("nothing has been found for this board yet")? as u64;
+        if job.get("record").and_then(|r| r.get("outputs")).is_none_or(|o| o.as_arr().is_empty()) {
+            return Err(format!("run #{id} has found nothing better than the board as it is{}", if flag.get("run").and_then(|v| v.as_f64()).is_some() { " yet" } else { "" }));
+        }
+        // What was found is for the board as the run read it.
+        let read = job.get("record").and_then(|r| r.get("inputs")).and_then(|i| i.as_arr().iter().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("board")).and_then(|b| b.get("sha256")).and_then(|v| v.as_str()).map(str::to_string));
+        let now = std::fs::read(&path).map(|b| pcbcraft::service::sha256(&b)).map_err(|e| format!("{}: {e}", path.display()))?;
+        if read.as_deref() != Some(now.as_str()) {
+            return Err(format!("the board was changed after run #{id} read it: what that run found would undo the change (pcbcraft queue take {id} BOARD takes it all the same)"));
+        }
+        let mut words = rest.clone();
+        if ta.get("m").is_none() && ta.get("o").is_none() {
+            words.extend(["-m".to_string(), format!("optimised by the service in its spare time (run #{id})")]);
+        }
+        return queue_take(&c, id, &words);
+    }
+    let path = a.board()?;
+    if a.has("off") {
+        let c = Client::connect(false)?;
+        let done = c.unflag(&path)?;
+        println!("optimise   {}", if done { format!("{}: the flag is off, what was found stays in the store (pcbcraft queue)", path.display()) } else { format!("{} was not flagged", path.display()) });
+        return Ok(true);
+    }
+    if a.has("now") {
+        // Here and now, the trials as commands side by side: the board is written at the end.
+        let out = a.out(&path)?;
+        let home = std::env::temp_dir().join(format!("pcbcraft-optimise-{}", std::process::id()));
+        let threads = a.num("jobs")?.map(|v| v as usize).or(pcbcraft::service::cores()).unwrap_or_else(explore::default_threads).max(1);
+        let done = optimise_work(&a, &path, &Bench::Here { threads }, &home, false);
+        let _ = std::fs::remove_dir_all(&home);
+        let o = done?;
+        if o.gains == 0 || o.changed {
+            return Ok(o.last.open == 0);
+        }
+        save_over(&o.board, &o.doc, &path, &out, &kicad::SaveOptions::default())?;
+        let rep = drc::check(&o.board);
+        print_check(&o.board, &rep);
+        println!("wrote {}", out.display());
+        let w = a.get("weights").map(pcbcraft::optimise::Weights::parse).transpose()?.unwrap_or_default();
+        record(&a, &out, &o.board, &rep, "optimise", &format!("optimised in {} round(s): copper as weighed {:.1} → {:.1}", o.rounds, o.first.copper, o.last.copper), Json::obj(vec![("weights", w.to_json()), ("rounds", o.rounds.into())]))?;
+        return Ok(o.last.open == 0);
+    }
+    // Flag it: from now on the service works on it whenever the machine has cores to spare.
+    let mut words: Vec<String> = Vec::new();
+    if let Some(w) = a.get("weights") {
+        pcbcraft::optimise::Weights::parse(w)?;
+        words.extend(["--weights".to_string(), w.to_string()]);
+    }
+    let c = Client::connect(true)?;
+    let board = c.flag(&path, &words)?;
+    println!("optimise   {board} is flagged: the service works on it when the machine has cores to spare, and writes nothing to it");
+    println!("           pcbcraft optimise lists the flagged boards and what was found, optimise take BOARD makes that the board, optimise BOARD --off ends it");
+    Ok(true)
+}
+
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
     if let Some(spec) = a.get("run-branch") {
@@ -3139,6 +3646,18 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
                 n("capacity")
             );
             println!("           store {}", service::store_dir().display());
+            if let Some(o) = h.get("optimise") {
+                let m = |k: &str| o.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                println!(
+                    "           flagged boards (pcbcraft optimise): {}, {} at work on the cores to spare, room for {} more ({}, {:.0} % of the cores, {:.1} busy in all)",
+                    o.get("flags").map(|f| f.as_arr().len()).unwrap_or(0),
+                    m("working"),
+                    m("room"),
+                    if o.get("night").and_then(|v| v.as_bool()) == Some(true) { "night" } else { "day" },
+                    100.0 * m("share"),
+                    m("load")
+                );
+            }
             return Ok(true);
         }
         Some(w) => return Err(format!("daemon {w}: pcbcraft daemon, daemon status or daemon stop")),
@@ -3280,13 +3799,24 @@ fn queue_take(c: &pcbcraft::service::Client, id: u64, argv: &[String]) -> Result
         .and_then(|v| v.as_str())
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(|| format!("run #{id} left no board (pcbcraft queue show {id})"))?;
-    let kept = pcbcraft::service::Store { dir: pcbcraft::service::store_dir() }.blob_path(sha);
-    let (b, doc) = kicad::load(&kept).map_err(|e| format!("run #{id}: the store no longer holds its board ({e})"))?;
+    let store = pcbcraft::service::Store { dir: pcbcraft::service::store_dir() };
+    let text = std::fs::read_to_string(store.blob_path(sha)).map_err(|e| format!("run #{id}: the store no longer holds its board ({e})"))?;
     let out = match (a.pos.first(), a.get("o")) {
         (Some(_), _) => a.out(&a.board()?)?,
         (None, Some(o)) => PathBuf::from(o),
         (None, None) => return Err(format!("pcbcraft queue take {id} BOARD makes it the board BOARD (a project of the workspace), take {id} -o FILE writes it to a file")),
     };
+    // The board is read by the rules it was made under: those beside the file it becomes, or,
+    // for a file that has none, those the run read.
+    let read = |role: &str| {
+        rec.and_then(|r| r.get("inputs"))
+            .and_then(|i| i.as_arr().iter().find(|f| f.get("role").and_then(|r| r.as_str()) == Some(role)))
+            .and_then(|f| f.get("sha256"))
+            .and_then(|v| v.as_str())
+            .and_then(|sha| std::fs::read_to_string(store.blob_path(sha)).ok())
+    };
+    let beside = |ext: &str, role: &str| std::fs::read_to_string(out.with_extension(ext)).ok().or_else(|| read(role));
+    let (b, doc) = kicad::from_texts(&text, beside("kicad_pro", "project").as_deref(), beside("kicad_dru", "rules").as_deref())?;
     save_over(&b, &doc, &out, &out, &kicad::SaveOptions::default())?;
     println!("wrote {}", out.display());
     let rep = drc::check(&b);

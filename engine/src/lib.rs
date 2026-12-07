@@ -42,6 +42,7 @@ pub mod mill;
 pub mod link;
 pub mod marks;
 pub mod names;
+pub mod optimise;
 pub mod package;
 pub mod parts;
 pub mod pair;

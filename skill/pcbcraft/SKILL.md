@@ -185,6 +185,44 @@ The first command starts the daemon when none runs.
 - `pcbcraft daemon status` says whether one runs and where its store is; `daemon stop` ends it and its runs.
   After pcbcraft is updated the daemon makes way for the new one by itself, when nothing runs.
 
+## A board made better while nobody needs the machine: optimise
+
+A board that is good enough to go on with is rarely as good as it could be, and the machine stands idle most of
+the day and all night. Flag the board, `pcbcraft optimise widget`, and the service works on it in the cores
+nobody else needs, at the lowest priority, without writing the board: what it finds stays in the store until
+someone takes it. No other run waits for this work. Flag a board when the person says "optimise it", "tidy the
+routing", "let it run overnight", or when a board is routed and the session moves on to something else.
+
+- **Routed in full**: every net in turn is taken up and laid again with the rest of the board as it is
+  (`route --link NET --anew`), all nets side by side. Those that came out better (fewer sharp corners, shorter,
+  fewer vias) go into the board, the best first, each checked on the board as it then is. Rounds follow until one
+  gains nothing. Supply nets (a class with a wider track than the default) weigh double, so their tracks are
+  shortened first: set the net classes before flagging (skill netclasses).
+- **Links open**: what is open is routed again with other parameters, and with a part or two near the trouble
+  pushed half a millimetre to two aside. Only parts that are not locked are pushed: lock what must stay
+  (`pcbcraft lock`) before flagging. The best board of a round starts the next; once nothing is open the work goes
+  on as above. After three rounds without a gain it stops and names the nets still open: those want another
+  placement or a route laid by hand, which is yours to do.
+- `pcbcraft optimise` lists the flagged boards: which is being worked on, which is settled, the figures of the
+  better board kept, and how much of the machine the work has now. `pcbcraft optimise take widget` makes what was
+  found the board (the board as it was is kept as a restore point, and the parts that were pushed are in the
+  run's log, `pcbcraft queue log N`); `take widget -o FILE` writes it to a file to look at first (`pcbcraft diff`).
+  Taking is refused when the board was changed after the work read it: what was found would undo the change.
+- A flag stays on. When the board's file changes (you routed something, the person moved a part, the better
+  board was taken) the work starts anew from it once the file has been left alone for a little while.
+  `pcbcraft optimise widget --off` takes the flag off.
+- **How much of the machine**: `"optimise": {"night": "22-7", "night_share": 0.8, "day_share": 0.25}` in the
+  store's `settings.json` (those are the defaults): a share of the cores by night and by day, less the cores other
+  runs of the service have and less what else keeps the machine busy. Changing it on the person's machine is
+  theirs to ask for.
+- **Here and now**, when the result is wanted in this session: `pcbcraft optimise widget --now` does the same work
+  on this machine's cores (`--jobs J`), waits, and writes the board with a restore point (`-o FILE` elsewhere).
+  A small board takes seconds to a minute; a large one many minutes a round, which is what the flag is for.
+- `--weights acute=10,right=1,via=3,power=2` says what a sharp corner, a right angle, a via and a millimetre of a
+  supply net weigh, in millimetres of plain track: `via=8` when vias are to go, `acute=0,right=0` when only length
+  counts. Open links and faults always come before copper: a board with a fault fewer is better however long.
+- Check what you take as you check any board: `pcbcraft check`, and KiCad's own check after the zones are filled.
+
 ## Routing again in a style: explore, not one run after another
 
 Asked to route a board again in some way ("keep to 90°", "fewer vias", "straighter"), do not try the routing

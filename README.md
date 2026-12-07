@@ -236,6 +236,13 @@ ones breed the next round, until as many finished boards as you asked for are th
 queue in a git repository, and any machine that runs `pcbcraft worker` on that repository takes its share: a team's
 idle machines add up without a server, an account or an open port. See [docs/workflow.md](docs/workflow.md).
 
+**Spare time** is put to use: `pcbcraft optimise BOARD` flags a board, and from then on the service of the machine
+works on it in the cores nobody else needs, four fifths of them by night and a quarter by day unless you say
+otherwise. A board routed in full has every net laid again in turn, and the ones that came out with fewer sharp
+corners, shorter or with fewer vias are kept; a board with links open has them tried with other parameters and with
+a part pushed a little aside. Your board's file is never written: `pcbcraft optimise take BOARD` makes what was
+found the board when you want it.
+
 **Net classes** are decided outside the program, by you or by your AI from the schematic, and PCBCraft does the
 rest: `pcbcraft classes --nets` lists what shows of every net (pairs by name, supplies, radio pins, fast and analog
 lines), `pcbcraft calc`
