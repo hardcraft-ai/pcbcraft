@@ -5,16 +5,29 @@
 
 use sourcecraft::json::Json;
 
-/// The public facts there are: SourceCraft's `SOURCECRAFT_FACTS`, else `~/SourceCraft/facts`.
-/// None there, none known.
+/// The public facts there are: SourceCraft's `SOURCECRAFT_FACTS`, else `~/SourceCraft/facts`, or the
+/// organisation's database when SourceCraft keeps its store in one. None there, none known.
 pub fn all() -> Vec<Json> {
-    sourcecraft::facts::load(&sourcecraft::facts::dir()).into_iter().filter_map(|(_, j)| j.ok()).collect()
+    let facts = sourcecraft::facts::load(&sourcecraft::facts::dir()).into_iter().filter_map(|(_, j)| j.ok()).collect();
+    unreached();
+    facts
+}
+
+/// Say once when SourceCraft's database could not be asked: the facts and the catalogue then look
+/// empty, and a footprint not checked is not a footprint that fits.
+fn unreached() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if let Some(e) = sourcecraft::store::fault() {
+        SAID.call_once(|| eprintln!("note       SourceCraft's store could not be read ({e}): parts are not checked against their datasheets"));
+    }
 }
 
 /// The parts of the organisation's SourceCraft catalogue, to find a maker's number from a seller's
 /// code (`C2687116`). None when there is no catalogue.
 pub fn catalogue() -> Vec<Json> {
-    sourcecraft::catalog::Catalog::open(None).map(|c| c.parts()).unwrap_or_default()
+    let parts = sourcecraft::catalog::Catalog::open(None).map(|c| c.parts()).unwrap_or_default();
+    unreached();
+    parts
 }
 
 /// The numbers a part may be known by in the facts: its own, the maker's number the catalogue
