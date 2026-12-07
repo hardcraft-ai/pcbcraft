@@ -4,12 +4,12 @@ version = 4
 
 [[package]]
 name = "pcbcraft"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "sourcecraft",
 ]
 
 [[package]]
 name = "sourcecraft"
-version = "0.0.10"
-source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=f16c3aae7e8d7090a4ff67c5a3c5957479010dfc#f16c3aae7e8d7090a4ff67c5a3c5957479010dfc"
+version = "0.0.11"
+source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=966c1294b931cf470cee664e85fa0fdab53b4b10#966c1294b931cf470cee664e85fa0fdab53b4b10"
