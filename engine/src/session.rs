@@ -181,6 +181,8 @@ fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
 fn view(s: &Session) -> Json {
     let mut j = scene::view(&s.board, &s.path, s.dirty);
     j.set("can_optimize", s.router.is_some().into());
+    // Routed in full: Optimise has copper to pull tight even without a routing of this session.
+    j.set("can_tighten", (!s.board.tracks.is_empty() && j.get("metrics").and_then(|m| m.get("unconnected_links")).and_then(|v| v.as_f64()) == Some(0.0)).into());
     j.set("undo", s.history.undo.len().into());
     j.set("redo", s.history.redo.len().into());
     j
@@ -1015,41 +1017,65 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
     })
 }
 
-/// Stage two on its own, continuing from the routing held in memory.
+/// Stage two on its own, continuing from the routing held in memory, and then the copper pulled
+/// tight where it lies: detours cut short, corners eased, entries laid along their pads. A board
+/// routed in full that was not routed in this session has the second part only.
 pub fn run_optimize(params: String, app: Events, state: &App) -> Result<(), String> {
     let j = Json::parse(&params)?;
     spawn_run(app, state, move |app, session, stop| {
-        let (mut r, mut board) = {
+        let (mut router, mut board) = {
             let mut g = session.lock().map_err(|e| e.to_string())?;
             let s = g.as_mut().ok_or("open a board first")?;
-            (s.router.take().ok_or("route the board first: optimising continues from a routing made in this session")?, s.board.clone())
+            (s.router.take(), s.board.clone())
         };
+        let before = drc::check(&board);
+        if router.is_none() && (before.missing_links() > 0 || board.tracks.is_empty()) {
+            return Err("route the board first: optimising works on a board routed in full, or continues from a routing made in this session".into());
+        }
         let mut p = route_params(&board, &j);
         habits::apply_route(&mut p, &mut board.clone(), &habits::options(&path_of(session)?, "route"))?;
-        r.set_optimize(p.optimize_passes.max(1), p.opt_dir_penalty, p.opt_via_cost);
         let t0 = Instant::now();
-        let (tap, flush) = live_tap(app);
-        if j.get("live").and_then(|v| v.as_bool()).unwrap_or(false) {
-            r.set_tap(Some(tap));
+        if let Some(r) = router.as_mut() {
+            r.set_optimize(p.optimize_passes.max(1), p.opt_dir_penalty, p.opt_via_cost);
+            let (tap, flush) = live_tap(app);
+            if j.get("live").and_then(|v| v.as_bool()).unwrap_or(false) {
+                r.set_tap(Some(tap));
+            }
+            r.optimize(&mut |r, st| {
+                flush();
+                app.emit("progress", scene::route_event(r, st).write());
+                !stop.load(Ordering::SeqCst)
+            });
+            r.set_tap(None);
+            let (tracks, vias) = r.emit();
+            // The routing held in memory started afresh: the locked copper stays beside it.
+            board.drop_copper();
+            let kept = board.tracks.len();
+            board.tracks.extend(tracks);
+            board.vias.extend(vias);
+            r.centred = crate::route::centred(&mut board, &p, kept);
         }
-        r.optimize(&mut |r, st| {
-            flush();
-            app.emit("progress", scene::route_event(r, st).write());
-            !stop.load(Ordering::SeqCst)
-        });
-        r.set_tap(None);
-        let (tracks, vias) = r.emit();
-        // The routing held in memory started afresh: the locked copper stays beside it.
-        board.drop_copper();
-        let kept = board.tracks.len();
-        board.tracks.extend(tracks);
-        board.vias.extend(vias);
-        r.centred = crate::route::centred(&mut board, &p, kept);
+        // Pulled tight, unless that would leave the board checking worse than it did.
+        let mut note = String::new();
+        let mut extra: Vec<(&str, Json)> = Vec::new();
+        if j.get("tighten").and_then(|v| v.as_bool()).unwrap_or(true) && !stop.load(Ordering::SeqCst) {
+            let was = drc::check(&board);
+            let mut tight = board.clone();
+            let rep = crate::tighten::tighten(&mut tight, &[]);
+            let now = drc::check(&tight);
+            let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+            if rep.nets > 0 && errs(&now) <= errs(&was) && now.missing_links() <= was.missing_links() {
+                board = tight;
+                note = format!("pulled tight: {} detour(s) cut, {} corner(s) eased, {} entr(ies) laid along their pads, {} piece(s) taken away", rep.cuts, rep.corners, rep.entries, rep.doubles + rep.twins);
+                extra.extend([("cuts", rep.cuts.into()), ("eased", rep.corners.into()), ("entries_laid", rep.entries.into()), ("taken_away", (rep.doubles + rep.twins).into())]);
+            }
+        }
+        extra.push(("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into()));
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
-        s.router = Some(r);
-        commit(s, "optimize", "", j.clone(), vec![("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into())])
+        s.router = router;
+        commit(s, "optimize", &note, j.clone(), extra)
     })
 }
 

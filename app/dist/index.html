@@ -209,7 +209,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Direction rule <input id="o_dir" type="number" step="0.1" min="0" value="0.1"></label>
     <label class="check"><input id="o_centre" type="checkbox" checked><span title="Last of all, every stretch of track that has copper or the board's edge on both sides is slid to the middle between them. The search works on a grid and takes the first shortest way: between two pads that is as often beside one as in the middle.">tracks to the middle of their gaps</span></label>
     <div class="row"><button id="optimize" class="go" disabled>Optimise</button></div>
-    <div class="hint">Re-routes net after net around the others: shorter tracks, fewer vias, no sharp corners.</div>
+    <div class="hint">Re-routes net after net around the others: shorter tracks, fewer vias. Then pulls the copper tight where it lies: detours cut short, corners of 90 degrees and sharper eased, tracks out of the middle of their pads along the pad's length. On a board routed elsewhere, the second part only.</div>
     <label title="How far a bump of a meander may stand out from its track." style="margin-top:8px">Meander up to mm <input id="t_amp" type="number" step="0.1" min="0.2" value="1"></label>
     <div class="row"><button id="tune" disabled title="Where a net class asks for lengths to agree (the two tracks of a pair, a bundle), the shorter tracks are folded into meanders until they do. Only where everything keeps its clearance.">Match lengths</button></div>
   </div></section>

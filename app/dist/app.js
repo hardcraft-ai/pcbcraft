@@ -261,7 +261,7 @@ function show(data, keepCamera = false) {
   metrics(m);
   points(data.points || []);
   branches(data.branches || []);
-  $('optimize').title = data.can_optimize ? '' : 'Runs both stages: there is no routing from this session to continue from';
+  $('optimize').title = data.can_optimize ? '' : data.can_tighten ? 'Pulls the copper tight where it lies: there is no routing from this session to re-route from' : 'Runs both stages: there is no routing from this session to continue from';
   select(-1);
   setBusy(false);
 }
@@ -1206,7 +1206,7 @@ $('route').addEventListener('click', routeSmart);
 $('route_anew').addEventListener('click', () => run('run_route', routeParams(0), 'route'));
 $('optimize').addEventListener('click', () => {
   const p = routeParams(+$('o_passes').value);
-  run(board.can_optimize ? 'run_optimize' : 'run_route', p, 'route');
+  run(board.can_optimize || board.can_tighten ? 'run_optimize' : 'run_route', p, 'route');
 });
 $('stop').addEventListener('click', () => backend.call('stop_run'));
 $('lock').addEventListener('click', toggleLock);
@@ -1705,7 +1705,7 @@ async function script(s) {
     }
     if (stage === 'place') await run('run_place', placeParams(), 'place');
     else if (stage === 'route') await run('run_route', routeParams(0), 'route');
-    else if (stage === 'optimize') await run(board.can_optimize ? 'run_optimize' : 'run_route', routeParams(+$('o_passes').value), 'route');
+    else if (stage === 'optimize') await run(board.can_optimize || board.can_tighten ? 'run_optimize' : 'run_route', routeParams(+$('o_passes').value), 'route');
     else continue;
     await wait;
     await shot(stage);

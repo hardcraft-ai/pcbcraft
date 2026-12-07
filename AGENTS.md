@@ -87,6 +87,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Revisions and releases | `engine/src/release.rs`, tags in `engine/src/project.rs` (`release`, `working_rev`) |
 | What counts as an error | `engine/src/drc.rs` |
 | Trying many variants, on one machine or several | `engine/src/explore.rs`, `engine/src/share.rs`, `engine/src/probe.rs` |
+| Copper pulled tight where it lies: detours, corners, entries to pads, copper laid twice | `engine/src/tighten.rs` (`chains`, `cut`, `ease`, `enter`, `twins`), the app's Optimise step in `engine/src/session.rs` (`run_optimize`); `engine/tests/tighten.rs`, `engine/tests/app_optimise.rs` |
 | A flagged board made better in the machine's spare time | `engine/src/optimise.rs` (`cost`, `Weights`, `relay_order`, `take_net`, `nudges`, `Hours::room`), the work in `engine/src/main.rs` (`optimise_work`, `Bench`), the flags and the spare cores in `engine/src/service.rs` (`Flag`, `tend`, `idle_room`, `schedule`) |
 | Other machines lending their cores to that work | `engine/src/lend.rs` (`run`, `check`: the words a trial may have), the daemon's side in `engine/src/service.rs` (`work_take`, `work_done`, `work_fail`, `leases`, the `/api/work` routes, `helpers.key`), the trials named by file names alone in `engine/src/main.rs` (`optimise_work`, `Client::submit_trial`); `engine/tests/lend.rs` |
 | What a box is told of the board, and how a drawn box is checked | `engine/src/enclosure.rs`; the method in `skill/enclosure/SKILL.md` |

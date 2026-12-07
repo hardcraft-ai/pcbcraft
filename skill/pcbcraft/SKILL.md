@@ -232,6 +232,7 @@ routing", "let it run overnight", or when a board is routed and the session move
   supply net weigh, in millimetres of plain track: `via=8` when vias are to go, `acute=0,right=0` when only length
   counts. Open links and faults always come before copper: a board with a fault fewer is better however long.
 - Check what you take as you check any board: `pcbcraft check`, and KiCad's own check after the zones are filled.
+  Pull it tight first (`pcbcraft tighten BOARD`): the nets laid again have their small detours and corners again.
 
 ## Routing again in a style: explore, not one run after another
 
@@ -269,11 +270,55 @@ is laid again where there is room. `--no-axial` (or the habit `no-axial`) turns 
 pieces cost more than they give, a dense board left with open links or much longer tracks. `check` names the pads a track
 still comes into from the side, at a slant or off the middle line (a wish, not a fault).
 `pcbcraft entries board.kicad_pcb [NET…]` lists them by kind with the track's name, and `--fix` lays each again
-where there is room, refusing the whole if anything would break. Round pads, pads as narrow as their track (a
+where there is room, refusing the whole if anything would break. Round pads, pads narrower than their track (a
 supply track or pour) and pads with a via in them are not asked of. A square pad, and one nearly so (the pads of
 0402 and 0603 parts, the shorter side at least 0.8 of the longer), may be left along either of its axes.
 `--fix` leaves an entry whose first piece carries a branch or a via part-way along, and one with no clear way
 for a short straight piece and one turn; those are moved in KiCad or the net is laid again (`route --link NET --anew`).
+
+## Pulling the copper tight: tighten
+
+A router leaves copper that is whole and legal and still not as a hand would lay it: a run that goes out of its
+way and comes back, a corner of 90 degrees or sharper, a track that leaves a pad at a slant or beside its middle,
+a piece laid twice, a track laid beside another of its own net. `pcbcraft tighten BOARD [NET…]` puts these right
+where the copper lies, in about a second on a board of a hundred parts. Run it when a board is routed in full,
+before `widen`, `fill` and the checks, and whenever the person says "tidy the tracks", "straighten the corners",
+"the tracks leave the pads badly" or points at such a place in a picture. It works stretch by stretch, a stretch
+being the copper of a net from one point that holds it (a pad, a via, a branch) to the next:
+
+- **Copper that joins nothing more** is taken away: a piece lying on another piece of its net, a stretch running
+  along other copper of its net between points that are joined without it, a loop that leaves a pad and comes
+  back into it. The dead end this leaves is cut back to where something holds the track.
+- **A detour is cut short**: from a corner, or a point along a piece, one straight piece goes on or 45 degrees
+  aside to where it meets the stretch again, when that is shorter and keeps clear. The corner of 90 degrees
+  between two pieces is cut the same way.
+- **A corner sharper than 90 degrees** is taken out of the run in turns of 45.
+- **An entry is laid along its pad**: a track that leaves a pad longer than it is wide at a slant, from its side
+  or beside its middle line is laid again from the pad's middle along its length, straight to at least 0.2 mm
+  past the pad's end, out of the part where there is room and into it otherwise, and joined to the stretch by
+  one piece. The two pads of a small part then have their copper the same way round, which is what keeps one
+  end from lifting in the oven (a part standing up, "tombstoning", comes of the two ends taking heat and solder
+  unevenly). A right angle into the pad is not always to be had: where there is no room the entry stays and
+  `check` names it.
+
+It routes nothing: every stretch stays between the same two points, on its layer, and the copper of other nets
+is not moved. New copper keeps the clearance, and the distance two classes wish to keep apart (an entry among
+the pads of other classes, where the pads themselves stand nearer than the wish, keeps the clearance only).
+Locked copper stays, and so does a piece that something of its net touches part-way along. A stretch that was
+widened (`widen`) and is laid again is widened again where it then lies. The whole is refused if the board would
+check worse.
+
+- Read its line to the user: `tighten N net(s): … detours cut short, … corners eased, … entries laid along their
+  pads, … pieces … taken away; copper A → B mm`, and `corners sharp A → B, right angles A → B`. `--json` has the
+  same figures and `entries_left`.
+- What it leaves has no room where it lies: an entry between two fine pins whose own tracks stand in the way, a
+  corner in a tight pass. That is a matter of placement or of laying the net again (`route --link NET --anew`,
+  then `tighten` once more), not of running it twice.
+- On a board with filled zones fill again afterwards (`pcbcraft fill BOARD`) and check with KiCad
+  (`pcbcraft check BOARD --kicad`).
+- After `optimise take` or `optimise --now` (below) run it too: laying nets again brings the same small faults
+  back.
+- In the app the Optimise step does this after its re-routing, and on a board routed elsewhere it does this only.
 
 ## Wide tracks and small pads
 
@@ -288,7 +333,8 @@ worse.
 
 - When: after routing, when `route` said "routed at the default width", or when `check` has the line `widths … mm
   narrower than the net class's width, in N stretch(es) (necks)` (`check --json`: `necks`, `narrow_mm`).
-- Lay the entries again first (`pcbcraft entries BOARD --fix`): a track as wide as its pad is no longer asked of.
+- Pull the copper tight first (`pcbcraft tighten BOARD`): a run is widened where it lies, so it should lie
+  well before it grows, and an entry is easier to lay along its pad while the track is narrow.
 - On a board with filled zones fill again afterwards (`pcbcraft fill BOARD`) and check (`pcbcraft check BOARD
   --kicad`): the wider tracks take room from the pour, and a pour cut in two shows as an open link only then.
 - Tell the user what stayed narrow and where it matters (a long run that is still thin because it passes between two
@@ -673,8 +719,9 @@ decide the open questions this way, and say in the report what you decided:
   that cell and puts them back by the pins they serve, then `route TRY.kicad_pcb --link open`.
 - **Sharp corners**: `check` counts the corners where two tracks of a net meet at a right angle or sharper and
   names where the acute ones are (`acute NET on LAYER at X Y`); `check --json` lists every one under `corners`
-  (kind, net, layer, x, y). A corner on a pad or a via is covered by it and is not counted. There is no command
-  yet that straightens them: `route --link NET --anew` lays that net again, or the piece is redrawn in KiCad.
+  (kind, net, layer, x, y). A corner on a pad or a via is covered by it and is not counted. `pcbcraft tighten
+  BOARD` eases them where there is room (section "Pulling the copper tight"); a corner where a branch leaves a
+  run at 45 degrees stays, and so does one in a pass too tight: `route --link NET --anew` lays that net again.
 - **Not sure which parameters or which placement**: let the machine try several at once.
   `pcbcraft explore board.kicad_pcb --branches 8` varies the routing parameters, `--place` varies the placement seed;
   the best three become restore points and the best is the board on disk. Read the ranked table to the user.

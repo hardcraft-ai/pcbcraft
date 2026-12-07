@@ -45,13 +45,13 @@ pub struct Entry {
 }
 
 /// The pad's long axis on the board, as a unit vector; for a square pad either axis.
-fn axis(a: &AbsPad) -> Pt {
+pub(crate) fn axis(a: &AbsPad) -> Pt {
     rot(if a.shape.hx >= a.shape.hy { Pt::new(1.0, 0.0) } else { Pt::new(0.0, 1.0) }, a.shape.rot)
 }
 
 /// A square pad, or one nearly so (the pad of a small chip part, a little wider than it is long):
 /// it may be left along either of its axes.
-fn square(a: &AbsPad) -> bool {
+pub(crate) fn square(a: &AbsPad) -> bool {
     a.shape.hx.min(a.shape.hy) >= a.shape.hx.max(a.shape.hy) * 0.8
 }
 
@@ -60,14 +60,14 @@ fn unit(d: Pt) -> Pt {
 }
 
 /// Whether the pad is asked of at all.
-fn asked(b: &Board, a: &AbsPad, width: f64) -> bool {
+pub(crate) fn asked(b: &Board, a: &AbsPad, width: f64) -> bool {
     let round = (a.shape.hx - a.shape.hy).abs() < 1e-3 && a.shape.r >= a.shape.hx * 0.9;
     let narrow = 2.0 * a.shape.hx.min(a.shape.hy);
-    a.kind == PadKind::Smd && a.net != crate::board::NO_NET && !round && width < narrow * 0.9 && !b.vias.iter().any(|v| v.net == a.net && a.shape.sdf(v.pos) <= 0.0)
+    a.kind == PadKind::Smd && a.net != crate::board::NO_NET && !round && width <= narrow + 1e-6 && !b.vias.iter().any(|v| v.net == a.net && a.shape.sdf(v.pos) <= 0.0)
 }
 
 /// How the track `t` comes into the pad, if it ends in it.
-fn kind_of(a: &AbsPad, t: &Track) -> Option<Kind> {
+pub(crate) fn kind_of(a: &AbsPad, t: &Track) -> Option<Kind> {
     let (e, o) = match (a.shape.sdf(t.a) <= 1e-6, a.shape.sdf(t.b) <= 1e-6) {
         (true, false) => (t.a, t.b),
         (false, true) => (t.b, t.a),
@@ -126,7 +126,7 @@ fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, (a, c): (Pt, Pt),
 
 /// Whether a piece of track of width `w` on `layer` reaches into a keep-out that forbids tracks
 /// there (of the board, or of a footprint: a card edge's fingers).
-fn in_keepout(b: &Board, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
+pub(crate) fn in_keepout(b: &Board, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
     if b.keepouts.is_empty() && b.parts.iter().all(|q| q.keepouts.is_empty()) {
         return false;
     }

@@ -792,6 +792,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a tight pass (a neck, no longer than --piece, 1 mm). For the
                                            nets named, all without. --to another width than the class's.
                                            Nothing is moved; refused if the board would check worse
+  pcbcraft tighten BOARD [NET]... [--json] [-o OUT]
+                                           pulls the copper tight where it lies, for the nets named (all
+                                           without): a piece laid on another of its net is taken away, a
+                                           run that goes out of its way is cut short, a corner of 90
+                                           degrees or sharper is eased into corners of 135, and a track
+                                           that comes into a pad at a slant, from its side or beside its
+                                           middle is laid again from the middle along the pad's length,
+                                           out of the part (so the two pads of a small part have their
+                                           copper the same way). Each where it keeps its clearance; what
+                                           has no room stays and check names it. Nothing is routed: every
+                                           stretch stays between the pads, vias and branches that hold
+                                           it. Locked copper stays. Refused if the board would check worse
   pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
                                            where pads are: part, pad, net, centre, size, turn, layers
                                            and kind, for the parts, pads and nets named (all without)
@@ -1262,6 +1274,7 @@ fn main() -> ExitCode {
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "widen" => widen_cmd(&argv[1..]),
+        "tighten" => tighten_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "packages" => packages_cmd(&argv[1..]),
         "quote" => quote_cmd(&argv[1..]),
@@ -6079,6 +6092,73 @@ fn widen_cmd(argv: &[String]) -> Result<bool, String> {
     }
     println!("wrote {}", out.display());
     record(&a, &out, &b, &chk, "widen", &format!("{:.0} mm widened to the class's width, {} neck(s)", rep.full_mm, after.stretches), Json::Null)?;
+    Ok(true)
+}
+
+/// What `tighten` did, in a line.
+fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
+    let mut said: Vec<String> = Vec::new();
+    for (n, one, many) in [(rep.cuts, "detour cut short", "detours cut short"), (rep.corners, "corner eased", "corners eased"), (rep.entries, "entry laid along its pad", "entries laid along their pads"), (rep.doubles + rep.twins, "piece that lay on another taken away", "pieces that lay on another taken away")] {
+        if n > 0 {
+            said.push(format!("{n} {}", if n == 1 { one } else { many }));
+        }
+    }
+    format!("{} net(s): {}; copper {:.1} → {:.1} mm", rep.nets, said.join(", "), rep.before_mm, rep.after_mm)
+}
+
+fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::tighten;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let nets: Vec<usize> = if a.pos.len() > 1 { net_list(&b, &a.pos[1..])? } else { Vec::new() };
+    let out = a.out(&path)?;
+    let chk0 = drc::check(&b);
+    let rep = tighten::tighten(&mut b, &nets);
+    let chk = drc::check(&b);
+    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+    if errs(&chk) > errs(&chk0) || chk.missing_links() > chk0.missing_links() {
+        return Err(format!("tightening brought {} fault(s) and {} open link(s) more: nothing written", errs(&chk).saturating_sub(errs(&chk0)), chk.missing_links().saturating_sub(chk0.missing_links())));
+    }
+    let wrong = |b: &Board| pcbcraft::entries::entries(b).len();
+    if a.has("json") {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("nets", rep.nets.into()),
+                ("cuts", rep.cuts.into()),
+                ("corners", rep.corners.into()),
+                ("entries", rep.entries.into()),
+                ("doubles", rep.doubles.into()),
+                ("twins", rep.twins.into()),
+                ("before_mm", ((rep.before_mm * 10.0).round() / 10.0).into()),
+                ("after_mm", ((rep.after_mm * 10.0).round() / 10.0).into()),
+                ("acute_before", chk0.acute_corners.into()),
+                ("acute", chk.acute_corners.into()),
+                ("right_before", chk0.right_corners.into()),
+                ("right", chk.right_corners.into()),
+                ("entries_left", wrong(&b).into()),
+            ])
+            .pretty()
+        );
+    } else if rep.nets == 0 {
+        println!("tighten    nothing to pull tighter on {}", if a.pos.len() > 1 { "the nets named" } else { "the board" });
+    } else {
+        println!("tighten    {}", tighten_line(&rep));
+        println!("  corners    sharp {} → {}, right angles {} → {}", chk0.acute_corners, chk.acute_corners, chk0.right_corners, chk.right_corners);
+    }
+    if rep.nets == 0 {
+        return Ok(true);
+    }
+    if b.zones.iter().any(|z| !z.fills.is_empty()) {
+        println!("  fill       the board has filled zones: fill them again (pcbcraft fill), the copper has moved in them");
+    }
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    if !a.has("json") {
+        print_check(&b, &chk);
+    }
+    println!("wrote {}", out.display());
+    record(&a, &out, &b, &chk, "tighten", &tighten_line(&rep), Json::Null)?;
     Ok(true)
 }
 

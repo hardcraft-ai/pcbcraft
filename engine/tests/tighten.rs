@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tracks pulled tight where they lie: detours cut short, corners eased, entries laid along
+//! their pads, copper that lies along other copper of its net taken away.
+
+use pcbcraft::board::Board;
+use pcbcraft::geom::Pt;
+use pcbcraft::{drc, entries, kicad, tighten};
+
+/// A board 30 by 30 mm with the footprints and tracks given. Nets A, B and C.
+fn board(rest: &str) -> Board {
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "C")
+  (gr_rect (start 0 0) (end 30 30) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+{rest})"#
+    );
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.2;
+    b.rules.track_width = 0.2;
+    b
+}
+
+/// A part of one pad.
+fn pad(name: &str, x: f64, y: f64, w: f64, h: f64, net: usize) -> String {
+    let nets = ["", "A", "B", "C"];
+    format!(
+        r#"  (footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "{name}" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size {w} {h}) (layers "F.Cu" "F.Mask") (net {net} "{}")))
+"#,
+        nets[net]
+    )
+}
+
+/// Tracks of a net through the points, 0.2 mm wide.
+fn run(net: usize, pts: &[(f64, f64)]) -> String {
+    pts.windows(2).map(|w| format!("  (segment (start {} {}) (end {} {}) (width 0.2) (layer \"F.Cu\") (net {net}))\n", w[0].0, w[0].1, w[1].0, w[1].1)).collect()
+}
+
+fn length(b: &Board, net: usize) -> f64 {
+    b.tracks.iter().filter(|t| t.net == net).map(|t| t.a.dist(t.b)).sum()
+}
+
+fn whole(b: &Board) -> drc::Report {
+    let r = drc::check(b);
+    assert!(r.violations.is_empty() && r.unconnected.is_empty(), "{:?} {:?}", r.violations, r.unconnected);
+    r
+}
+
+/// A run that goes up and comes back down between two pads on one line is laid straight, and one
+/// that has a pad of another net in its way goes round it by the shortest way that keeps clear.
+#[test]
+fn a_run_that_goes_out_of_its_way_is_cut_short() {
+    let detour = [(5.0, 10.0), (8.0, 10.0), (10.0, 8.0), (10.0, 6.0), (10.2, 6.0), (14.2, 10.0), (15.0, 10.0)];
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &run(1, &detour)));
+    whole(&b);
+    let rep = tighten::tighten(&mut b, &[]);
+    assert!(rep.cuts >= 1, "{rep:?}");
+    assert!((length(&b, 1) - 10.0).abs() < 1e-3, "{:?}", b.tracks);
+    assert_eq!(b.tracks.len(), 1, "{:?}", b.tracks);
+    let r = whole(&b);
+    assert_eq!((r.acute_corners, r.right_corners), (0, 0));
+    // A second time there is nothing more to do.
+    assert_eq!(tighten::tighten(&mut b, &[]).nets, 0);
+
+    // The same with a pad of another net on the straight line.
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &pad("X", 10.0, 10.0, 1.0, 1.0, 2) + &run(1, &detour)));
+    let was = length(&b, 1);
+    whole(&b);
+    tighten::tighten(&mut b, &[]);
+    let r = whole(&b);
+    assert!(length(&b, 1) < was - 3.0, "{} {:?}", length(&b, 1), b.tracks);
+    assert!(length(&b, 1) > 10.2, "it cannot be straight: {:?}", b.tracks);
+    assert_eq!((r.acute_corners, r.right_corners), (0, 0), "{:?}", b.tracks);
+}
+
+/// A corner of 90 degrees is cut by a piece at 45, and a corner of 45 degrees is taken out of
+/// the run, each leaving corners of 135 only.
+#[test]
+fn right_and_sharp_corners_are_eased() {
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 12.0, 17.0, 1.0, 1.0, 1) + &run(1, &[(5.0, 10.0), (12.0, 10.0), (12.0, 17.0)])));
+    assert_eq!(whole(&b).right_corners, 1);
+    tighten::tighten(&mut b, &[]);
+    let r = whole(&b);
+    assert_eq!((r.acute_corners, r.right_corners), (0, 0), "{:?}", b.tracks);
+    assert!(length(&b, 1) < 14.0 - 1.0);
+
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 7.0, 17.0, 1.0, 1.0, 1) + &run(1, &[(5.0, 10.0), (10.0, 10.0), (7.0, 13.0), (7.0, 17.0)])));
+    assert_eq!(whole(&b).acute_corners, 1);
+    tighten::tighten(&mut b, &[]);
+    let r = whole(&b);
+    assert_eq!((r.acute_corners, r.right_corners), (0, 0), "{:?}", b.tracks);
+}
+
+/// A track that leaves a long pad at a slant from beside its middle is laid again from the middle
+/// along the pad's length, and what led from the old way out to the middle goes.
+#[test]
+fn an_entry_is_laid_from_the_middle_along_the_pad() {
+    let rest = pad("P1", 5.0, 10.0, 2.0, 0.5, 1) + &pad("P2", 15.0, 14.0, 1.0, 1.0, 1) + &run(1, &[(5.0, 10.0), (5.3, 10.1), (9.2, 14.0), (15.0, 14.0)]);
+    let mut b = board(&rest);
+    whole(&b);
+    assert!(entries::entries(&b).iter().any(|e| b.parts[e.part].refdes == "P1"), "{:?}", entries::entries(&b));
+    let rep = tighten::tighten(&mut b, &[]);
+    assert!(rep.entries >= 1, "{rep:?}");
+    whole(&b);
+    assert!(entries::entries(&b).is_empty(), "{:?} {:?}", entries::entries(&b), b.tracks);
+    // One piece from the middle, along the pad, to past its end.
+    let from: Vec<_> = b.tracks.iter().filter(|t| t.a.dist(Pt::new(5.0, 10.0)) < 1e-6 || t.b.dist(Pt::new(5.0, 10.0)) < 1e-6).collect();
+    assert_eq!(from.len(), 1, "{:?}", b.tracks);
+    assert!((from[0].a.y - from[0].b.y).abs() < 1e-6 && (from[0].a.x - from[0].b.x).abs() > 1.0 + 0.19, "{:?}", from[0]);
+}
+
+/// A track that lies along a wider one of its net between the same two pads goes, and so does a
+/// loop that leaves a pad and comes back into it. A piece laid twice is laid once.
+#[test]
+fn copper_that_joins_nothing_more_is_taken_away() {
+    let rest = pad("P1", 5.0, 10.0, 2.0, 2.0, 1)
+        + &pad("P2", 15.0, 10.0, 2.0, 2.0, 1)
+        + &pad("P3", 5.0, 20.0, 2.0, 1.0, 2)
+        + "  (segment (start 5 10) (end 15 10) (width 0.4) (layer \"F.Cu\") (net 1))\n"
+        + &run(1, &[(5.5, 10.1), (14.5, 10.1)])
+        + &run(1, &[(5.0, 10.0), (15.0, 10.0)])
+        + &run(2, &[(5.0, 20.0), (7.0, 20.0), (7.0, 20.3), (5.5, 20.3)]);
+    let mut b = board(&rest);
+    whole(&b);
+    let rep = tighten::tighten(&mut b, &[]);
+    assert_eq!(rep.doubles, 1, "{rep:?}");
+    assert_eq!(rep.twins, 2, "{rep:?}");
+    whole(&b);
+    assert_eq!(b.tracks.len(), 1, "{:?}", b.tracks);
+    assert!((b.tracks[0].width - 0.4).abs() < 1e-9);
+}
+
+/// Locked copper stays as it is, and a branch stays on the run it leaves.
+#[test]
+fn locked_copper_and_a_branch_stay() {
+    let detour = [(5.0, 10.0), (7.0, 10.0), (8.0, 9.0), (9.0, 9.0), (10.0, 10.0)];
+    let locked: String = detour.windows(2).map(|w| format!("  (segment (start {} {}) (end {} {}) (width 0.2) (locked yes) (layer \"F.Cu\") (net 1))\n", w[0].0, w[0].1, w[1].0, w[1].1)).collect();
+    let others = pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &pad("P3", 10.0, 15.0, 1.0, 1.0, 1) + &run(1, &[(10.0, 10.0), (15.0, 10.0)]) + &run(1, &[(10.0, 10.0), (10.0, 15.0)]);
+    let mut b = board(&(others.clone() + &locked));
+    let was = b.tracks.clone();
+    assert_eq!(tighten::tighten(&mut b, &[]).nets, 0);
+    assert_eq!(b.tracks.len(), was.len());
+
+    let mut b = board(&(others + &run(1, &detour)));
+    whole(&b);
+    let rep = tighten::tighten(&mut b, &[]);
+    assert!(rep.cuts >= 1, "{rep:?}");
+    whole(&b);
+    // The branch still leaves the run at its place.
+    let at = Pt::new(10.0, 10.0);
+    assert_eq!(b.tracks.iter().filter(|t| t.a.dist(at) < 1e-6 || t.b.dist(at) < 1e-6).count(), 3, "{:?}", b.tracks);
+    assert!((length(&b, 1) - 15.0).abs() < 1e-3, "{}", length(&b, 1));
+}
