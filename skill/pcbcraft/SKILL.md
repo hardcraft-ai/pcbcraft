@@ -710,6 +710,8 @@ pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PROD
 
 `--boards` in that line is the number the maker quoted for, and `--options` the choices made on its form (the
 `sourcecraft` skill): a quote for 20 boards is kept with `--boards 20`.
+A quote asked at another thickness than the board file says is kept with `--thickness MM` in the same line
+(`pcbcraft quote BOARD --boards 5 --thickness 1.6 --prices --json | …`), so the figures say what was quoted.
 
 Kept quotes are what a later board is priced from before it is ordered. `pcbcraft quote` does not estimate a
 price itself: say so when asked what a board will cost, give the cost of the parts from `--prices`, and for the

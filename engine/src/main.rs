@@ -173,7 +173,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            its part (SourceCraft's). --catalogue: the JSON with each line
                                            as the SourceCraft catalogue sees it (part, offers, shelf,
                                            warnings, facts), as PCBCraft's view of the BOM shows it
-  pcbcraft quote  BOARD [--boards N] [--prices] [--json]
+  pcbcraft quote  BOARD [--boards N] [--thickness MM] [--prices] [--json]
                                            what a maker's price for the board depends on, as its order
                                            form asks: size, shape and what the mill cuts, layers,
                                            thickness, the narrowest track and smallest hole, vias; for
@@ -182,7 +182,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            extended library and the parts' cost for N boards (default
                                            5). --json is what a quote is kept with: with the price the
                                            maker gave, sourcecraft product quote records it, and later
-                                           boards are priced from the quotes kept. Nothing is written
+                                           boards are priced from the quotes kept. --thickness is for
+                                           a quote asked at another thickness than the board file
+                                           says. Nothing is written
   pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
@@ -4778,7 +4780,14 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let (b, doc) = kicad::load(&path)?;
     let boards = a.num("boards")?.unwrap_or(5.0).max(1.0) as usize;
-    let f = pcbcraft::quote::figures(&b, pcbcraft::enclosure::board_thickness(&doc));
+    // A maker's form lets the thickness be chosen: a quote asked for another one than the board
+    // file says is kept with the thickness it was asked for.
+    let thickness = match a.num("thickness")? {
+        Some(t) if t > 0.0 => t,
+        Some(_) => return Err("--thickness: a thickness in mm".into()),
+        None => pcbcraft::enclosure::board_thickness(&doc),
+    };
+    let f = pcbcraft::quote::figures(&b, thickness);
     let (lines, none) = pcbcraft::fab::bom_lines(&b);
     let mut j = Json::obj(vec![("board", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()), ("boards", boards.into()), ("figures", f.to_json())]);
     // The maker's own view of the parts: which kinds cost a set-up fee, and what the parts cost.
