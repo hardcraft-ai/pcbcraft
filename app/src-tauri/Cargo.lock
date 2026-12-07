@@ -2281,14 +2281,14 @@ dependencies = [
 
 [[package]]
 name = "pcbcraft"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "sourcecraft",
 ]
 
 [[package]]
 name = "pcbcraft-app"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "pcbcraft",
  "tauri",
@@ -3122,8 +3122,8 @@ dependencies = [
 
 [[package]]
 name = "sourcecraft"
-version = "0.0.8"
-source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=9f64875dfc26b13685675bae34b844806b7229ef#9f64875dfc26b13685675bae34b844806b7229ef"
+version = "0.0.9"
+source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=6af849c93a1c984dadc07acd8baad4397253d409#6af849c93a1c984dadc07acd8baad4397253d409"
 
 [[package]]
 name = "stable_deref_trait"

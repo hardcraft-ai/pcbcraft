@@ -1,6 +1,6 @@
 [package]
 name = "pcbcraft"
-version = "0.0.28"
+version = "0.0.29"
 edition = "2021"
 description = "Automatic placement and routing for printed circuit boards, with KiCad files in and out"
 license = "Apache-2.0"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The parts catalogue and the public facts about parts (package, marking, footprints).
-sourcecraft = { git = "https://github.com/hardcraft-ai/sourcecraft", rev = "9f64875dfc26b13685675bae34b844806b7229ef" }
+sourcecraft = { git = "https://github.com/hardcraft-ai/sourcecraft", rev = "6af849c93a1c984dadc07acd8baad4397253d409" }
 
 [profile.release]
 opt-level = 3
