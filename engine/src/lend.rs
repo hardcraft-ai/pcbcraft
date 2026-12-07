@@ -526,6 +526,22 @@ fn follow(addr: &str, key: &str, exe: &Path, target: &str, sha: &str) -> Result<
         let _ = std::fs::remove_file(&part);
         return Err("it does not run on this machine".into());
     }
+    // Windows does not let the file of a program that runs be written over, but lets it be
+    // moved aside: the old one stays beside the new, and is cleared away the next time.
+    #[cfg(windows)]
+    {
+        let old = exe.with_extension("old");
+        let _ = std::fs::remove_file(&old);
+        if exe.exists() {
+            std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
+        }
+        if let Err(e) = std::fs::rename(&part, exe) {
+            let _ = std::fs::rename(&old, exe);
+            return Err(format!("{}: {e}", exe.display()));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
     std::fs::rename(&part, exe).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
