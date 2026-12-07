@@ -330,6 +330,30 @@ fn a_machine_that_follows_takes_the_pcbcraft_the_daemon_holds() {
     let tally = thread.join().unwrap().unwrap();
     assert_eq!(tally.followed.as_deref(), Some("9.9.9+test"));
     assert_eq!(std::fs::read(&exe).unwrap(), newer, "the daemon's pcbcraft is in the place of the machine's own");
+    // The command goes on as the pcbcraft it took: the same process, started again from the same place.
+    let cmd = own.join("command");
+    std::fs::copy(EXE, &cmd).unwrap();
+    let out = dir.join("command.log");
+    let mut child = std::process::Command::new(&cmd)
+        .args(["lend", &d.addr(), "--key", KEY, "--name", "command", "--follow", "--store"])
+        .arg(dir.join("command-store"))
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::fs::File::create(dir.join("command.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let started = |text: &str| text.lines().filter(|l| l.starts_with("lend       command:")).count();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while started(&std::fs::read_to_string(&out).unwrap_or_default()) < 2 && std::time::Instant::now() < until {
+        assert!(child.try_wait().unwrap().is_none(), "the command ended: {}", std::fs::read_to_string(dir.join("command.err")).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let said = std::fs::read_to_string(&out).unwrap_or_default();
+    assert_eq!(started(&said), 2, "the command starts once more, as the pcbcraft it took: {said}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "and stays at work, taking nothing a second time");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(std::fs::read(&cmd).unwrap(), newer);
     let (exe, stop, thread) = lend("stays", false);
     std::thread::sleep(Duration::from_millis(800));
     stop.store(true, Ordering::SeqCst);

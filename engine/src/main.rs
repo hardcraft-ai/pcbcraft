@@ -479,6 +479,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the same work done here and now, on J cores, and the
                                            board written when it is over
   pcbcraft lend [HOST:PORT] [--key KEY] [--name NAME] [--jobs J] [--min-free MB] [--follow]
+                [--store DIR]
                                            lend this machine's spare cores to the daemon of another:
                                            it takes trials of the work on that daemon's flagged
                                            boards (pcbcraft optimise), does them at the lowest
@@ -504,6 +505,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --follow             when the daemon holds a pcbcraft of another build for machines like
                            this one (builds/OS-ARCH/ in its store), take it in the place of this
                            one and go on as that
+      --store DIR          where the settings.json is read and the boards at work are kept
+                           (the daemon's store on this machine otherwise)
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
@@ -4097,11 +4100,18 @@ fn lend_cmd(argv: &[String]) -> Result<bool, String> {
         o.jobs.map(|j| format!(", {j} trial(s) at once at the most")).unwrap_or_default(),
         if o.follow { "; the daemon's pcbcraft is taken when it is another build" } else { "" }
     );
+    // Where this pcbcraft is, asked now: once another file has taken its place, Linux no longer
+    // names the path it was started from.
+    let me = match &o.exe {
+        Some(e) => e.clone(),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    o.exe = Some(me.clone());
     let stop = std::sync::atomic::AtomicBool::new(false);
     let tally = pcbcraft::lend::run(&o, &stop, &|msg| println!("{} {msg}", project::now_iso()))?;
     // The daemon's pcbcraft took the place of this one: go on as that, with the same words.
     if let Some(build) = tally.followed {
-        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        let mut c = std::process::Command::new(&me);
         c.args(std::env::args_os().skip(1)).env("PCBCRAFT_LEND_FOLLOWED", build);
         #[cfg(unix)]
         {
