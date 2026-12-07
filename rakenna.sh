@@ -75,6 +75,9 @@ case "${1:-build}" in
     [ "$(uname -sm)" = "Darwin arm64" ] || { echo "this is for a Mac on Apple silicon"; exit 2; }
     w="$(mktemp -d)"
     git -C .. worktree add -q --detach "$w" "$tag"
+    # Built beside the usual output, not over it: the command in use here stays the one built from
+    # the working tree.
+    [ -z "${CARGO_TARGET_DIR:-}" ] || export CARGO_TARGET_DIR="$CARGO_TARGET_DIR-tag"
     (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" cargo build --release)
     exe="${CARGO_TARGET_DIR:-$w/engine/target}/release/pcbcraft"
     "$exe" version
