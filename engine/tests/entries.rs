@@ -67,3 +67,42 @@ fn no_stub_goes_into_a_keepout_that_forbids_tracks() {
     b.tracks.extend(st);
     assert_eq!(pcbcraft::drc::check(&b).count("keepout"), 0);
 }
+
+/// A chip capacitor's pads, a little wider than they are long, count as square: a track straight
+/// out of the middle across the part is as it should be. The other pad's track starts at a grid
+/// point beside the pad's middle and meets a branch a hair before its first corner: it is laid
+/// again all the same, and the slanted bit from the middle to the grid point goes with it.
+#[test]
+fn a_nearly_square_pad_and_a_branch_at_the_end_of_the_first_piece() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "C0603" (layer "F.Cu") (at 10 10) (property "Reference" "C1" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.775 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0.775 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (footprint "pad" (layer "F.Cu") (at 9.225 5) (property "Reference" "P1" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "pad" (layer "F.Cu") (at 17 10.1) (property "Reference" "P2" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (footprint "pad" (layer "F.Cu") (at 13.05 5) (property "Reference" "P3" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (segment (start 9.225 10) (end 9.225 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "a1"))
+  (segment (start 10.775 10) (end 11 10.1) (width 0.2) (layer "F.Cu") (net 2) (uuid "b0"))
+  (segment (start 11 10.1) (end 13 10.1) (width 0.2) (layer "F.Cu") (net 2) (uuid "b1"))
+  (segment (start 13 10.1) (end 17 10.1) (width 0.2) (layer "F.Cu") (net 2) (uuid "b2"))
+  (segment (start 13.05 10.1) (end 13.05 5) (width 0.2) (layer "F.Cu") (net 2) (uuid "b3"))
+)"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    let named = |b: &pcbcraft::board::Board| entries::entries(b).iter().map(|e| format!("{}.{} {:?}", b.parts[e.part].refdes, b.parts[e.part].pads[e.pad].name, e.kind)).collect::<Vec<_>>();
+    assert_eq!(named(&b), vec!["C1.2 OffCentre".to_string()]);
+    assert!(drc::check(&b).clean());
+    let all: Vec<usize> = (1..b.nets.len()).collect();
+    assert_eq!(entries::straighten(&mut b, &all), (1, 0));
+    assert!(named(&b).is_empty(), "{:?}", named(&b));
+    let after = drc::check(&b);
+    assert!(after.clean(), "{:?} {:?}", after.violations, after.unconnected);
+    // The bit from the middle to the grid point is gone, and the branch still starts where it did.
+    assert!(!b.tracks.iter().any(|t| (t.b.x - 11.0).abs() < 1e-6 && (t.b.y - 10.1).abs() < 1e-6 && t.a.dist(t.b) < 0.3), "{:?}", b.tracks);
+    assert!(b.tracks.iter().any(|t| (t.a.x - 13.05).abs() < 1e-6 && (t.b.y - 5.0).abs() < 1e-6));
+}

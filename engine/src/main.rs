@@ -1332,9 +1332,11 @@ fn print_check(b: &Board, rep: &drc::Report) {
         rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
     );
     // Where the acute corners are; the right angles are many and are listed by --json.
-    let acute: Vec<&drc::Corner> = rep.corners.iter().filter(|c| c.acute).collect();
-    for c in acute.iter().take(12) {
-        println!("  acute      {} on {} at {:.2} {:.2}", b.net_name(c.net), b.layers.get(c.layer).map(|l| l.as_str()).unwrap_or("?"), c.at.x, c.at.y);
+    // Three tracks meeting at a point make two corners there: the place is said once.
+    let mut acute: Vec<String> = rep.corners.iter().filter(|c| c.acute).map(|c| format!("  acute      {} on {} at {:.2} {:.2}", b.net_name(c.net), b.layers.get(c.layer).map(|l| l.as_str()).unwrap_or("?"), c.at.x, c.at.y)).collect();
+    acute.dedup();
+    for l in acute.iter().take(12) {
+        println!("{l}");
     }
     if acute.len() > 12 {
         println!("  … {} more (check --json lists every corner, the right angles too)", acute.len() - 12);

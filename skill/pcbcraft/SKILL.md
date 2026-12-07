@@ -222,7 +222,10 @@ pieces cost more than they give, a dense board left with open links or much long
 still comes into from the side, at a slant or off the middle line (a wish, not a fault).
 `pcbcraft entries board.kicad_pcb [NET…]` lists them by kind with the track's name, and `--fix` lays each again
 where there is room, refusing the whole if anything would break. Round pads, pads as narrow as their track (a
-supply track or pour) and pads with a via in them are not asked of.
+supply track or pour) and pads with a via in them are not asked of. A square pad, and one nearly so (the pads of
+0402 and 0603 parts, the shorter side at least 0.8 of the longer), may be left along either of its axes.
+`--fix` leaves an entry whose first piece carries a branch or a via part-way along, and one with no clear way
+for a short straight piece and one turn; those are moved in KiCad or the net is laid again (`route --link NET --anew`).
 
 ## Vias by pads, on boards routed before 0.0.3
 

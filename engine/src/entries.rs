@@ -49,6 +49,12 @@ fn axis(a: &AbsPad) -> Pt {
     rot(if a.shape.hx >= a.shape.hy { Pt::new(1.0, 0.0) } else { Pt::new(0.0, 1.0) }, a.shape.rot)
 }
 
+/// A square pad, or one nearly so (the pad of a small chip part, a little wider than it is long):
+/// it may be left along either of its axes.
+fn square(a: &AbsPad) -> bool {
+    a.shape.hx.min(a.shape.hy) >= a.shape.hx.max(a.shape.hy) * 0.8
+}
+
 fn unit(d: Pt) -> Pt {
     d * (1.0 / d.x.hypot(d.y).max(1e-12))
 }
@@ -68,12 +74,11 @@ fn kind_of(a: &AbsPad, t: &Track) -> Option<Kind> {
         _ => return None,
     };
     let d = unit(o - e);
-    let square = (a.shape.hx - a.shape.hy).abs() < 1e-3;
     let u = axis(a);
     let along = (d.x * u.x + d.y * u.y).abs();
     let across = (d.x * u.y - d.y * u.x).abs();
     // A square pad may be left along either of its axes.
-    let along = if square { along.max(across) } else { along };
+    let along = if square(a) { along.max(across) } else { along };
     let cos10 = 10f64.to_radians().cos();
     if along < 10f64.to_radians().sin() {
         return Some(Kind::Side);
@@ -145,23 +150,32 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
         let Some(j) = b.tracks.iter().position(|t| t.net == a.net && !t.locked && a.layers & (1 << t.layer) != 0 && kind_of(&a, t).is_some()) else { continue };
         let t = b.tracks[j].clone();
         let (e, o) = if a.shape.sdf(t.a) <= 1e-6 { (t.a, t.b) } else { (t.b, t.a) };
-        // The way out: along the length, towards where the track goes.
-        let mut u = axis(&a);
-        if (a.shape.hx - a.shape.hy).abs() < 1e-3 {
-            let v = Pt::new(-u.y, u.x);
-            if ((o - e).x * v.x + (o - e).y * v.y).abs() > ((o - e).x * u.x + (o - e).y * u.y).abs() {
-                u = v;
+        // The ways out: along the length; a square pad along the axis the track mostly follows,
+        // and then along its other one.
+        let mut axes = vec![axis(&a)];
+        if square(&a) {
+            let v = Pt::new(-axes[0].y, axes[0].x);
+            if ((o - e).x * v.x + (o - e).y * v.y).abs() > ((o - e).x * axes[0].x + (o - e).y * axes[0].y).abs() {
+                axes.insert(0, v);
+            } else {
+                axes.push(v);
             }
         }
         // Out of the part, away from its middle: the two pads of a small part then both lead
         // outwards, the same way round. A part of one pad leads towards where the track goes.
         let out = a.shape.c - b.parts[a.part].abs_body().center();
-        let lean = out.x * u.x + out.y * u.y;
-        let towards = (o - a.shape.c).x * u.x + (o - a.shape.c).y * u.y;
-        if (lean.abs() > 1e-3 && lean < 0.0) || (lean.abs() <= 1e-3 && towards < 0.0) {
-            u = u * -1.0;
-        }
-        let half = if (axis(&a).x * u.x + axis(&a).y * u.y).abs() > 0.5 { a.shape.hx.max(a.shape.hy) } else { a.shape.hx.min(a.shape.hy) };
+        let ways: Vec<(Pt, f64)> = axes
+            .into_iter()
+            .map(|mut u| {
+                let lean = out.x * u.x + out.y * u.y;
+                let towards = (o - a.shape.c).x * u.x + (o - a.shape.c).y * u.y;
+                if (lean.abs() > 1e-3 && lean < 0.0) || (lean.abs() <= 1e-3 && towards < 0.0) {
+                    u = u * -1.0;
+                }
+                let half = if (axis(&a).x * u.x + axis(&a).y * u.y).abs() > 0.5 { a.shape.hx.max(a.shape.hy) } else { a.shape.hx.min(a.shape.hy) };
+                (u, half)
+            })
+            .collect();
         // The chain the track belongs to, out from the pad: its points, as far as it runs on this
         // layer without a branch or a via.
         let mut chain = vec![e, o];
@@ -182,16 +196,48 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
         }
         // A piece that something else of the net joins along its length (a branch ending on it,
         // a via on it) holds that joint: the chain is not laid again past it.
-        let joined_along = |q: usize, ends: (Pt, Pt)| {
+        // What joins a piece within the reach of its far end's round cap still meets the piece
+        // laid in its place, which ends at the same point: that is a joint at the end, and the
+        // chain stops there.
+        let joints = |q: usize, ends: (Pt, Pt)| -> (bool, bool) {
             let x = &b.tracks[q];
-            b.tracks.iter().enumerate().any(|(i, o)| i != q && !pieces.contains(&i) && o.net == x.net && o.layer == x.layer && [o.a, o.b].iter().any(|&p| !near(p, ends.0) && !near(p, ends.1) && dist_pt_seg(p, x.a, x.b) <= (x.width + o.width) / 2.0 * 0.5))
-                || b.vias.iter().any(|v| v.net == x.net && !near(v.pos, ends.0) && !near(v.pos, ends.1) && dist_pt_seg(v.pos, x.a, x.b) <= (x.width + v.dia) / 2.0 * 0.5)
-                || pads.iter().any(|p| p.net == x.net && !(p.part == a.part && p.pad == a.pad) && p.layers & (1 << x.layer) != 0 && p.shape.dist_seg(x.a, x.b) <= x.width / 2.0 && p.shape.sdf(ends.0) > 1e-6 && p.shape.sdf(ends.1) > 1e-6)
+            let (mut along, mut at_end) = (false, false);
+            let mut say = |p: Pt, reach: f64| {
+                if near(p, ends.0) || near(p, ends.1) || dist_pt_seg(p, x.a, x.b) > reach {
+                    return;
+                }
+                if p.dist(ends.1) <= reach {
+                    at_end = true;
+                } else {
+                    along = true;
+                }
+            };
+            for (i, o) in b.tracks.iter().enumerate() {
+                if i != q && !pieces.contains(&i) && o.net == x.net && o.layer == x.layer {
+                    say(o.a, (x.width + o.width) / 2.0 * 0.5);
+                    say(o.b, (x.width + o.width) / 2.0 * 0.5);
+                }
+            }
+            for v in b.vias.iter().filter(|v| v.net == x.net) {
+                say(v.pos, (x.width + v.dia) / 2.0 * 0.5);
+            }
+            along |= pads.iter().any(|p| p.net == x.net && !(p.part == a.part && p.pad == a.pad) && p.layers & (1 << x.layer) != 0 && p.shape.dist_seg(x.a, x.b) <= x.width / 2.0 && p.shape.sdf(ends.0) > 1e-6 && p.shape.sdf(ends.1) > 1e-6);
+            (along, at_end)
         };
-        let free_upto = (0..pieces.len()).take_while(|&i| !joined_along(pieces[i], (chain[i], chain[i + 1]))).count();
+        let mut free_upto = 0;
+        for i in 0..pieces.len() {
+            let (along, at_end) = joints(pieces[i], (chain[i], chain[i + 1]));
+            if along {
+                break;
+            }
+            free_upto = i + 1;
+            if at_end {
+                break;
+            }
+        }
         chain.truncate(free_upto + 1);
         let mut laid = false;
-        for stub in [half + 0.4, half + 0.3, half + 0.5, half + 0.15] {
+        for (u, stub) in ways.iter().flat_map(|&(u, half)| [half + 0.4, half + 0.3, half + 0.5, half + 0.15].map(|st| (u, st))) {
             let s = a.shape.c + u * stub;
             // Join the straight piece to a point further along the chain, by a 45 degree turn and
             // a straight run, whichever way round keeps clear.
@@ -229,6 +275,11 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
                             idx += 1;
                             keep
                         });
+                        // What led from the pad's middle to where the old entry began, wholly on
+                        // the pad, leads nowhere now.
+                        if !b.tracks.iter().any(|x| x.net == t.net && x.layer == t.layer && (near(x.a, e) || near(x.b, e)) && (a.shape.sdf(x.a) > 1e-6 || a.shape.sdf(x.b) > 1e-6)) {
+                            b.tracks.retain(|x| !(x.net == t.net && x.layer == t.layer && !x.locked && (near(x.a, e) || near(x.b, e)) && a.shape.sdf(x.a) <= 1e-6 && a.shape.sdf(x.b) <= 1e-6));
+                        }
                         for w in pts.windows(2) {
                             b.tracks.push(Track { a: w[0], b: w[1], width: t.width, layer: t.layer, net: t.net, locked: false });
                         }
