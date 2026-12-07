@@ -375,6 +375,26 @@ fn draw(cv: &mut Canvas, board: &Board, kind: Kind, airwires: &[(Pt, Pt, usize)]
     }
 }
 
+/// A panel's title set to fit over a panel `room` mm wide: (text, height of a capital, width of a
+/// letter). As it is where it fits; smaller on a narrower board; on two lines, broken after its
+/// first comma, where one line would come out too small to read.
+pub fn title_lines(name: &str, room: f64) -> Vec<(String, f64, f64)> {
+    const CAP: f64 = 2.2;
+    const WIDE: f64 = 2.0;
+    let fit = |s: &str, cap: f64, wide: f64| {
+        let k = (room / (s.chars().count().max(1) as f64 * wide)).min(1.0);
+        (s.to_string(), cap * k, wide * k)
+    };
+    let one = fit(name, CAP, WIDE);
+    if one.1 >= 0.7 * CAP {
+        return vec![one];
+    }
+    match name.split_once(", ") {
+        Some((a, b)) => vec![fit(&format!("{a},"), 1.6, 1.45), fit(b, 1.6, 1.45)],
+        None => vec![one],
+    }
+}
+
 /// Lay the board out on paper at its true size. `title` goes at the top of every page: the
 /// board's name and revision. `airwires` are the links still missing, drawn where the parts are.
 pub fn proof(board: &Board, paper: Paper, title: &str, date: &str, airwires: &[(Pt, Pt, usize)]) -> Result<Proof, String> {
@@ -445,7 +465,11 @@ pub fn proof(board: &Board, paper: Paper, title: &str, date: &str, airwires: &[(
             let (col, row) = (i % cols, i / cols);
             let (ox, oy) = (MARGIN + col as f64 * (pw + GAP), MARGIN + HEAD + row as f64 * (ph + GAP));
             cv.rgb(BLACK);
-            cv.text(name, Pt::new(ox, oy + 3.4), 2.2, 2.0, 0.0, true, false);
+            let lines = title_lines(name, pw);
+            for (k, (line, cap, wide)) in lines.iter().enumerate() {
+                let base = if lines.len() == 1 { 3.4 } else { 1.9 + 2.3 * k as f64 };
+                cv.text(line, Pt::new(ox, oy + base), *cap, *wide, 0.0, true, false);
+            }
             let mirrored = matches!(kind, Kind::Parts(true) | Kind::Print(true));
             let map = |p: Pt| Pt::new(ox + AIR + if mirrored { bb.hi.x - p.x } else { p.x - bb.lo.x }, oy + TITLE + AIR + p.y - bb.lo.y);
             // A mirrored text would read backwards: texts are set upright at their mirrored
