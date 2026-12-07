@@ -99,6 +99,18 @@ fn the_report_tells_what_the_notes_say() {
         assert!(has(&made.pdf, words), "the report lacks: {}", String::from_utf8_lossy(words));
     }
     assert!(!has(&made.pdf, b"was open once"), "a settled note is not told again");
+    // The same words as plain text, arrows and all, for a reader without a PDF viewer.
+    assert!(made.text.starts_with("# lamp r2-x\nBoard report, 2026-12-08, a trial of r2, not released\n\nSize: 30.0 x 20.0 mm\n"), "{}", made.text);
+    for words in [
+        "\n## Why this board exists\n\nA lamp for the workbench, to see whether the driver stays cool.\n(N1, 2026-12-01 Ari)\n",
+        "- N2 [R1 /A] (2026-12-02 Ari): 0603 parts throughout \u{2013} they are in the drawer and can be placed by hand\n",
+        "- N4 (2026-12-03 claude): 26 \u{2192} 7 sharp corners\n",
+        "Check: every link is made; no faults\n",
+        "\n## Once it is made\n\nFive boards.\n- bring-up on the bench\n- one goes to the shed\n(N7, 2026-12-04 Ari)\n",
+        "\n## Manufacturing files\n\nNot made yet.\n",
+    ] {
+        assert!(made.text.contains(words), "the text lacks: {words}\n{}", made.text);
+    }
     assert!(!has(&made.pdf, b"Nobody has written this down yet."));
     let _ = std::fs::remove_dir_all(&dir);
 }

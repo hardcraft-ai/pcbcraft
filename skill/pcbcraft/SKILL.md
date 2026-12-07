@@ -613,7 +613,9 @@ the open questions, the list of the files. The telling it takes from the notes a
 nobody wrote down is printed as missing, and the command says which (`missing  why the board exists: ... --kind
 purpose`; `fab` says the same on its `report` lines).
 
-So the telling is your work with the person, done before `fab` and not after it:
+So the telling is your work with the person, done before `fab` and not after it. What the person has already said
+in the conversation is theirs: write it down in their words under their name, and ask only for what is still
+missing.
 
 - **Purpose.** If the conversation has not said it, ask: what is the board for, who is it for, what must it show
   or do, what came before it (an older revision, a bought device it replaces)? Write it the way the person would
@@ -631,7 +633,9 @@ So the telling is your work with the person, done before `fab` and not after it:
 - **One truth.** When the purpose or the plan changes, settle the old note (`--done N --say "..."`) and write a
   new one: settled notes are left out of the report, two that disagree are both printed.
 
-Then run `pcbcraft report BOARD`, read the line it prints, and look at the PDF once: it is what the reviewer gets.
+`fab` and `release` write the report themselves; run `pcbcraft report BOARD` on its own when only the notes have
+changed since. Read what the paper says with `pcbcraft report BOARD --text` (the same words as plain text, nothing
+written), and look at the PDF once when you can: it is what the reviewer gets.
 Write the notes in the language the person uses with you. The paper is set in a typewriter face with the letters
 of Western European languages; arrows and the like are written out (`->`, `>=`, `ohm`), and letters of other
 scripts print as `?`.

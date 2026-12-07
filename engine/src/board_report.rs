@@ -47,6 +47,9 @@ pub struct Subject<'a> {
 pub struct Made {
     pub pdf: Vec<u8>,
     pub pages: usize,
+    /// The words of the report as plain text, headings marked as in Markdown: for a reader that
+    /// would rather not open a PDF.
+    pub text: String,
     /// How many notes of each kind the report tells: purpose, decision, warn, measure, open, plan.
     pub told: Vec<(&'static str, usize)>,
     /// What a reader will look for in vain, each with the kind of note that would say it.
@@ -149,11 +152,13 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 struct Flow {
     pages: Vec<Canvas>,
     y: f64,
+    /// The same words as plain text.
+    text: String,
 }
 
 impl Flow {
     fn new() -> Flow {
-        Flow { pages: vec![Canvas::default()], y: TOP }
+        Flow { pages: vec![Canvas::default()], y: TOP, text: String::new() }
     }
 
     fn cv(&mut self) -> &mut Canvas {
@@ -177,8 +182,15 @@ impl Flow {
         ((PAGE.0 - 2.0 * EDGE - indent) / WIDE).floor() as usize
     }
 
-    /// One line of body text.
+    /// One line of body text, said in the plain text too.
     fn line(&mut self, s: &str, indent: f64, bold: bool, colour: proof::Rgb) {
+        self.text.push_str(s);
+        self.text.push('\n');
+        self.draw_line(s, indent, bold, colour);
+    }
+
+    /// One line of body text on the page.
+    fn draw_line(&mut self, s: &str, indent: f64, bold: bool, colour: proof::Rgb) {
         self.need(STEP);
         let at = Pt::new(EDGE + indent, self.y + CAP + 0.6);
         let cv = self.cv();
@@ -195,12 +207,13 @@ impl Flow {
         // Wrapped to the narrower measure when the lines hang, so that every line fits.
         let lines = wrap(&text, if hang > 0.0 { rest } else { first });
         for (i, l) in lines.iter().enumerate() {
-            self.line(l, indent + if i > 0 { hang } else { 0.0 }, false, colour);
+            self.draw_line(l, indent + if i > 0 { hang } else { 0.0 }, false, colour);
         }
     }
 
     /// The heading of a section, never left alone at the foot of a page.
     fn heading(&mut self, s: &str) {
+        self.text.push_str(&format!("\n## {s}\n\n"));
         self.gap(3.2);
         self.need(8.5 + 2.0 * STEP);
         let y = self.y;
@@ -215,6 +228,7 @@ impl Flow {
     /// A label and what it stands for, on one line or more.
     fn fact(&mut self, label: &str, value: &str) {
         const COL: f64 = 30.0;
+        self.text.push_str(&format!("{label}: {value}\n"));
         let lines = wrap(&plain(value), Flow::across(COL));
         for (i, l) in lines.iter().enumerate() {
             self.need(STEP);
@@ -224,7 +238,7 @@ impl Flow {
                 cv.rgb(DIM);
                 cv.text(label, at, CAP, WIDE, 0.0, false, false);
             }
-            self.line(l, COL, false, BLACK);
+            self.draw_line(l, COL, false, BLACK);
         }
     }
 
@@ -234,6 +248,7 @@ impl Flow {
         let who = [n.date.as_str(), n.by.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ");
         let head = plain(&format!("N{}{}", n.id, if about.is_empty() { String::new() } else { format!("  {}", about.join(" ")) }));
         let paras = paragraphs(&n.text);
+        self.text.push_str(&format!("- N{}{} ({who}): {}\n", n.id, if about.is_empty() { String::new() } else { format!(" [{}]", about.join(" ")) }, paras.join("\n  ")));
         // The head and the first line of the note stay on one page.
         self.need(2.0 * STEP);
         let y = self.y;
@@ -265,7 +280,9 @@ impl Flow {
                     self.gap(1.2);
                 }
             }
-            let who = plain(&format!("N{}  {}", n.id, [n.date.as_str(), n.by.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ")));
+            let who = format!("N{}  {}", n.id, [n.date.as_str(), n.by.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" "));
+            self.text.push_str(&format!("{}\n({})\n\n", paragraphs(&n.text).join("\n"), who.replace("  ", ", ")));
+            let who = plain(&who);
             self.need(3.6);
             let y = self.y;
             let cv = self.cv();
@@ -341,6 +358,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
         cv.line(Pt::new(EDGE, TOP + 12.2), Pt::new(PAGE.0 - EDGE, TOP + 12.2), 0.25);
     }
     f.y = TOP + 15.5;
+    f.text.push_str(&format!("# {} {}\nBoard report, {}, {standing}\n\n", sub.name, sub.rev, sub.date).replace("#  ", "# "));
 
     // Pictures of the board, and the board in figures beside them or under them. A board much
     // taller than wide lies on its side across the page.
@@ -388,6 +406,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
         let beside = right + 6.0 + 62.0 <= PAGE.0 - EDGE;
         let rows = if beside { facts.len() } else { facts.len().div_ceil(2) };
         let (x0, y0) = if beside { (PAGE.0 - EDGE - 62.0, band + 1.0) } else { (EDGE, low + 1.0) };
+        f.text.push_str(&facts.iter().map(|(label, value)| format!("{label}: {value}\n")).collect::<String>());
         let cv = f.cv();
         for (i, (label, value)) in facts.iter().enumerate() {
             let (x, y) = (x0 + (i / rows) as f64 * (across / 2.0), y0 + (i % rows) as f64 * STEP);
@@ -516,6 +535,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
 
     // The foot of every page, now that their number is known.
     let count = f.pages.len();
+    let text = std::mem::take(&mut f.text);
     let foot = |i: usize| plain(&format!("{title}   board report   {}   page {} of {count}   PCBCraft {}", sub.date, i + 1, env!("CARGO_PKG_VERSION")));
     let pages: Vec<Vec<u8>> = f
         .pages
@@ -541,6 +561,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
     Ok(Made {
         pdf: proof::pdf(pages, PAGE.0, PAGE.1, &format!("{title} board report")),
         pages: count,
+        text,
         told: vec![("purpose", purpose.len()), ("decision", decisions.len()), ("warn", warns.len()), ("measure", measures.len()), ("open", open.len()), ("plan", plan.len())],
         missing,
     })

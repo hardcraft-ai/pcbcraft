@@ -644,7 +644,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            A4, into the fab folder). For laying real parts on, and
                                            holding against a box. Print at 100 %; every page has a
                                            ruler to check that the printer did
-  pcbcraft report BOARD [--json] [-o FILE.pdf]
+  pcbcraft report BOARD [--text] [--json] [-o FILE.pdf]
                                            the report of the board as a PDF, for whoever reviews it
                                            (default: into the fab folder; fab and release write it
                                            too): why the board exists, the design decisions, what to
@@ -652,7 +652,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            check, history, open questions) and what is done with it
                                            once it is made, with a picture of the board and the list
                                            of the manufacturing files. The telling comes from the
-                                           project's notes; says which part of it nobody has written
+                                           project's notes; says which part of it nobody has written.
+                                           --text prints the words of the report and writes nothing
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -7935,7 +7936,7 @@ fn proof_cmd(argv: &[String]) -> Result<bool, String> {
 /// The report of the board for whoever reviews it, from the project's notes and the board itself.
 fn report_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::board_report::{self, Subject};
-    let a = Args::parse(argv, &["json"])?;
+    let a = Args::parse(argv, &["json", "text"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let name = pcbcraft::marks::name_of(&b, &path);
@@ -7943,6 +7944,11 @@ fn report_cmd(argv: &[String]) -> Result<bool, String> {
     let date = pcbcraft::release::today();
     let fab_dir = workspace::fab_dir(&path);
     let sub = Subject { name: &name, rev: &rev, released, date: &date, fab_dir: &fab_dir, fab: None };
+    // The words alone, to read: nothing is written.
+    if a.has("text") {
+        print!("{}", board_report::report(&b, &path, &sub)?.text);
+        return Ok(true);
+    }
     let (file, made) = match a.get("o") {
         // A file named outright: written there and nowhere else.
         Some(o) => {
