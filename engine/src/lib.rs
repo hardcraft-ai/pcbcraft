@@ -48,6 +48,7 @@ pub mod pair;
 pub mod place;
 pub mod planes;
 pub mod probe;
+pub mod quote;
 pub mod proof;
 pub mod release;
 pub mod report;

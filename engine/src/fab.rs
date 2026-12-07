@@ -82,6 +82,11 @@ pub fn part_number(p: &Part) -> Option<&str> {
     ["LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB", "JLC"].iter().find_map(|f| p.field(f))
 }
 
+/// Is the part fitted at assembly: one with pads that the bill of materials holds?
+pub fn fitted(p: &Part) -> bool {
+    in_bom(p)
+}
+
 fn in_bom(p: &Part) -> bool {
     !p.pads.is_empty() && !p.has_attr("exclude_from_bom") && !p.has_attr("dnp") && !p.has_attr("board_only")
 }

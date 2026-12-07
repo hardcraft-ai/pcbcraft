@@ -173,6 +173,16 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            its part (SourceCraft's). --catalogue: the JSON with each line
                                            as the SourceCraft catalogue sees it (part, offers, shelf,
                                            warnings, facts), as PCBCraft's view of the BOM shows it
+  pcbcraft quote  BOARD [--boards N] [--prices] [--json]
+                                           what a maker's price for the board depends on, as its order
+                                           form asks: size, shape and what the mill cuts, layers,
+                                           thickness, the narrowest track and smallest hole, vias; for
+                                           assembly the parts fitted on each side, their kinds and their
+                                           joints. --prices adds the kinds in the maker's basic and
+                                           extended library and the parts' cost for N boards (default
+                                           5). --json is what a quote is kept with: with the price the
+                                           maker gave, sourcecraft product quote records it, and later
+                                           boards are priced from the quotes kept. Nothing is written
   pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
@@ -1170,6 +1180,7 @@ fn main() -> ExitCode {
         "entries" => entries_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "packages" => packages_cmd(&argv[1..]),
+        "quote" => quote_cmd(&argv[1..]),
         "models" => models_cmd(&argv[1..]),
         "notes" | "note" => notes_cmd(&argv[1..]),
         "bom" => bom_cmd(&argv[1..]),
@@ -4674,6 +4685,72 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
         let chk = drc::check(&b);
         save_point(&out, "fields", "the symbols' fields onto the footprints", Json::Null, project::characterize(&b, &chk))?;
     }
+    Ok(true)
+}
+
+/// `pcbcraft quote BOARD`: the figures a maker's price depends on, for the order form and to keep
+/// a quote with.
+fn quote_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["prices", "json"])?;
+    let path = a.board()?;
+    let (b, doc) = kicad::load(&path)?;
+    let boards = a.num("boards")?.unwrap_or(5.0).max(1.0) as usize;
+    let f = pcbcraft::quote::figures(&b, pcbcraft::enclosure::board_thickness(&doc));
+    let (lines, none) = pcbcraft::fab::bom_lines(&b);
+    let mut j = Json::obj(vec![("board", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()), ("boards", boards.into()), ("figures", f.to_json())]);
+    // The maker's own view of the parts: which kinds cost a set-up fee, and what the parts cost.
+    let mut parts_line = String::new();
+    if a.has("prices") {
+        let p = pcbcraft::parts::PartsParams::default();
+        let todo = lines.iter().filter(|l| l.supplier == "JLCPCB" && !l.number.is_empty()).count();
+        eprintln!("prices     {todo} part number(s) to look up, at most one question every {} s (answers kept on disk)", p.interval);
+        let (mut basic, mut extended, mut unknown, mut cost) = (Vec::new(), Vec::new(), 0usize, 0.0);
+        for l in &lines {
+            if l.supplier != "JLCPCB" || l.number.is_empty() {
+                continue;
+            }
+            match pcbcraft::parts::by_code(&l.number, &p)?.0 {
+                Some(c) => {
+                    cost += c.price * l.refs.len() as f64;
+                    if c.basic { basic.push(l.number.clone()) } else { extended.push(l.number.clone()) }
+                }
+                None => unknown += 1,
+            }
+        }
+        // A number on several lines is one kind to the maker.
+        for v in [&mut basic, &mut extended] {
+            v.sort();
+            v.dedup();
+        }
+        let other = lines.iter().filter(|l| l.supplier != "JLCPCB" || l.number.is_empty()).count();
+        j.set("parts", Json::obj(vec![("maker", "jlcpcb".into()), ("basic_kinds", basic.len().into()), ("extended_kinds", extended.len().into()), ("unknown", unknown.into()), ("without_makers_number", other.into()), ("cost_a_board", ((cost * 10000.0).round() / 10000.0).into()), ("currency", "USD".into())]));
+        let unnamed = if none.is_empty() { String::new() } else { format!(" ({} part(s): {})", none.len(), none.join(" ")) };
+        parts_line = format!(
+            "parts      {} kind(s) in the maker's basic library, {} extended (a fee each), {} it does not know, {} kind(s) without its number{unnamed}\n           {:.2} USD a board, {:.2} USD for {boards}, at the maker's price for a few pieces (its own line is lower for many boards), without the kinds that have no number",
+            basic.len(),
+            extended.len(),
+            unknown,
+            other,
+            cost,
+            cost * boards as f64
+        );
+    }
+    if a.has("json") {
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    println!("quote      {}, {boards} board(s)", path.display());
+    println!("board      {:.1} x {:.1} mm ({:.1} cm2), {} layers, {:.1} mm thick", f.width, f.height, f.area(), f.layers, f.thickness);
+    println!("outline    {}, {} cut(s) inside it, {:.0} mm for the mill in all", if f.shaped { "shaped (not its own box)" } else { "a rectangle" }, f.cutouts, f.milled);
+    println!("copper     narrowest track {} mm, clearance {} mm by the rules, smallest hole {} mm; {} vias{}, {} drilled holes in all", f.track, f.clearance, f.hole, f.vias, if f.blind > 0 { format!(" ({} blind or buried)", f.blind) } else { String::new() }, f.holes);
+    println!("assembly   {} part(s) on the front, {} on the back ({} side(s)); {} kind(s); {} surface-mount joints, {} through-hole joints on {} part(s); {} not fitted", f.front, f.back, f.sides(), f.kinds, f.smd_joints, f.hole_joints, f.hole_parts, f.not_fitted);
+    if !parts_line.is_empty() {
+        println!("{parts_line}");
+    } else if !none.is_empty() {
+        println!("parts      {} part(s) without a supplier's number; --prices asks the maker about the rest", none.len());
+    }
+    println!("next       when the maker has quoted {boards} board(s), keep the quote with these figures (the lines and the choices as its page names them):");
+    println!("           pcbcraft quote {} --boards {boards} --prices --json | sourcecraft product quote PRODUCT - --maker NAME --total PRICE --lines board=PRICE,assembly=PRICE,parts=PRICE,shipping=PRICE --options finish=enig,colour=green", path.display());
     Ok(true)
 }
 

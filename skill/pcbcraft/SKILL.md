@@ -654,6 +654,46 @@ The numbers `bom` reads are the fields on the board's footprints. A field taken 
 ones away where the symbol has none. Do this after a part was changed for another (a size, a value), before the
 bill of materials is priced or handed on: the old part's number would otherwise price and order the wrong part.
 
+## What the maker will ask for it
+
+`pcbcraft quote BOARD` reads from the board what a maker's price depends on, in the words of an order form: the
+box the board is cut from and whether the outline is anything but that box, the cuts inside it and what the mill
+travels, layers, thickness, the narrowest track, the clearance, the smallest hole, the vias (blind ones apart) and
+all drilled holes; for assembly the parts fitted on the front and on the back, the kinds of part, the
+surface-mount joints, and the through-hole joints with the number of parts they are on. Nothing is written.
+
+```sh
+pcbcraft quote BOARD --boards 5            # the figures, to fill the order form from
+pcbcraft quote BOARD --boards 5 --prices   # and the maker's view of the parts: basic and extended kinds, their cost
+```
+
+Use it when the user is about to ask a maker for a price: the figures are what the form wants, and the lines to
+bring up before the price comes are the ones that cost extra: a second side with parts, parts with leads through
+the board (soldered by hand), extended kinds (a fee each), a track or hole below the maker's ordinary limit, blind
+vias, a thickness or layer count out of the ordinary, a board longer or wider than its ordinary size. `quote` gives
+the figures and does not know any maker's limits: where a figure looks out of the ordinary, say that it may cost
+extra and that the maker's page tells, not that it does. `--boards` is 5 when not given. The cost of the parts is
+at the maker's price for a few pieces, without the kinds that have no number (`pcbcraft bom BOARD --prices` shows
+each line): for many boards the maker's own parts line comes out lower. The user asks for the quote on the maker's
+page; you do not order, upload or sign in for them.
+
+When the quote has come, it is kept with the product in the SourceCraft catalogue, with the same figures beside
+it (the skill `sourcecraft` says how the price and its lines are given):
+
+```sh
+pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PRODUCT - --maker jlcpcb --total 231.40 \
+  --lines board=31.20,assembly=80.50,parts=96.22,shipping=23.48
+```
+
+`--boards` in that line is the number the maker quoted for, and `--options` the choices made on its form (the
+`sourcecraft` skill): a quote for 20 boards is kept with `--boards 20`.
+
+Kept quotes are what a later board is priced from before it is ordered. `pcbcraft quote` does not estimate a
+price itself: say so when asked what a board will cost, give the cost of the parts from `--prices`, and for the
+rest show the quotes kept for boards like it (`sourcecraft product quotes`): what the same board cost a piece at
+each number quoted. A number between two quotes of the same board lies between their prices a board; beyond them
+it is a guess, and the answer is a new quote. Do not make a price up.
+
 ## When pcbcraft itself fails
 
 A crash says `pcbcraft hit a fault of its own, not of the board` and writes a report without the board's names.
