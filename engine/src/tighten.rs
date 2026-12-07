@@ -64,7 +64,10 @@ fn snap(p: Pt) -> Pt {
     Pt::new((p.x * 1e4).round() / 1e4, (p.y * 1e4).round() / 1e4)
 }
 
-fn key(p: Pt, layer: usize) -> (i64, i64, usize) {
+/// A point of a layer, to a tenth of a micrometre.
+type Node = (i64, i64, usize);
+
+fn key(p: Pt, layer: usize) -> Node {
     ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64, layer)
 }
 
@@ -183,7 +186,7 @@ fn chains(b: &Board, pads: &[AbsPad], net: usize) -> Vec<Chain> {
             || own.iter().any(|&p| on_layer(&pads[p], t.layer) && pads[p].shape.sdf(t.a) > 1e-6 && pads[p].shape.sdf(t.b) > 1e-6 && pads[p].shape.dist_seg(t.a, t.b) <= 0.0)
     };
     let fixed: HashMap<usize, bool> = ts.iter().map(|&i| (i, b.tracks[i].locked || b.tracks[i].a.dist(b.tracks[i].b) < 1e-6 || touched(i))).collect();
-    let mut ends: HashMap<(i64, i64, usize), Vec<usize>> = HashMap::new();
+    let mut ends: HashMap<Node, Vec<usize>> = HashMap::new();
     for &i in &ts {
         let t = &b.tracks[i];
         ends.entry(key(t.a, t.layer)).or_default().push(i);
@@ -595,7 +598,7 @@ fn improve(b: &Board, pads: &[AbsPad], net: usize, c: &Chain) -> Option<Gain> {
 
 /// A dead end cut back to where something of the net holds the track, or taken away when
 /// nothing does. `was` are the dead ends the board had before: they stay.
-fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<(i64, i64, usize)>) {
+fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<Node>) {
     let nl = b.layers.len();
     for _ in 0..8 {
         let Some((i, e)) = crate::drc::dangling(b).into_iter().find(|&(i, e)| b.tracks[i].net == net && !b.tracks[i].locked && !was.contains(&key(e, b.tracks[i].layer))) else { return };
@@ -639,7 +642,7 @@ fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<(i64, i64, usi
 /// check says whether the net is still whole.
 fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
     let mut taken = 0;
-    let mut base: Option<(usize, HashSet<(i64, i64, usize)>)> = None;
+    let mut base: Option<(usize, HashSet<Node>)> = None;
     'again: loop {
         let mut cands: Vec<(f64, f64, Vec<usize>)> = Vec::new();
         for c in chains(b, pads, net) {
