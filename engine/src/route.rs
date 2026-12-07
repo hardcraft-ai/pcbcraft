@@ -705,6 +705,40 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     }
 }
 
+/// The way straight out of a fine pad, kept for its net in the maps of every routing class: a
+/// cell is taken only where it is free, so that the copper near it (a capacitor's pad right at
+/// the pin) keeps what it holds.
+fn stamp_lane(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, layer): (u16, usize), (a, e): (Pt, Pt)) {
+    // Only the cells on the lane's centre line: a track of another net cannot cross without
+    // stepping on one, and the room between two pins (where a small pad's entry lies) stays free.
+    let g = grid.g;
+    let radius = 0.75 * g;
+    let mut bb = Aabb::empty();
+    bb.add(a);
+    bb.add(e);
+    let b2 = bb.grow(radius);
+    let cl = |v: f64, n: usize| (v.max(0.0) as usize).min(n - 1);
+    let mut cells = Vec::new();
+    for iy in cl(((b2.lo.y - grid.y0) / g).floor(), grid.ny)..=cl(((b2.hi.y - grid.y0) / g).ceil(), grid.ny) {
+        for ix in cl(((b2.lo.x - grid.x0) / g).floor(), grid.nx)..=cl(((b2.hi.x - grid.x0) / g).ceil(), grid.nx) {
+            let p = Pt::new(grid.x0 + ix as f64 * g, grid.y0 + iy as f64 * g);
+            if dist_pt_seg(p, a, e) < radius {
+                cells.push(iy * grid.nx + ix);
+            }
+        }
+    }
+    for k2 in 0..sizes.len() {
+        let vi = via_map(&hard_v[k2], plane, layer);
+        for &c in &cells {
+            for map in [&mut hard_t[k2][layer * plane + c], &mut hard_v[k2][vi.start + c]] {
+                if *map == FREE {
+                    *map = owner;
+                }
+            }
+        }
+    }
+}
+
 /// [`Router::span`] for borrowed maps.
 fn joined(cov: &[(usize, usize)], nl: usize, a: usize, b: usize) -> (usize, usize) {
     cov[a * nl + b]
@@ -1662,29 +1696,33 @@ impl Router {
                     if nets[ni].terms[ti].on_plane {
                         continue; // connected already: it needs no way out
                     }
-                    if nets[ni].terms[ti].entry {
-                        // Where pads are small and close enough to need an entry stub, a via in
-                        // front of one closes the way out of the next: the search finds the way.
-                        continue;
-                    }
                     let ap = &pads[i];
                     let net = nets[ni].net;
                     let k = nets[ni].k;
                     let sz = sizes[k];
                     // Outward direction on the board, as a grid step.
                     let u = rot(Pt::new(sx as f64, sy as f64), part.rot);
+                    let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
+                    // The way straight out of a fine pad, one track and its clearance beyond the
+                    // pad, is kept for the pad's own net: a neighbour's track may not turn across
+                    // in front of it and wall it in. What other copper holds stays as it is.
+                    let ex = rot(Pt::new(1.0, 0.0), ap.shape.rot);
+                    let along = (u.x * ex.x + u.y * ex.y).abs();
+                    let reach = along * ap.shape.hx + (1.0 - along * along).max(0.0).sqrt() * ap.shape.hy;
+                    let lane_end = ap.shape.c + u * (reach + sz.w + sz.cl + g);
+                    stamp_lane(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (net as u16, layer), (ap.shape.c, lane_end));
+                    if nets[ni].terms[ti].entry {
+                        // Where pads are small and close enough to need an entry stub, a via in
+                        // front of one closes the way out of the next: the search finds the way.
+                        continue;
+                    }
                     let (dx, dy) = ((u.x * 1.4).round().clamp(-1.0, 1.0) as i64, (u.y * 1.4).round().clamp(-1.0, 1.0) as i64);
                     let step = Pt::new(dx as f64, dy as f64);
                     if (dx, dy) == (0, 0) || (u.x * step.x + u.y * step.y) / step.len() < 0.996 {
                         continue; // the part lies at an odd angle
                     }
-                    let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
                     let on_pad: Vec<u32> = nets[ni].terms[ti].cells.iter().cloned().filter(|&c| c as usize / plane == layer).collect();
                     let Some(&start) = on_pad.iter().min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else { continue };
-                    // How far the pad reaches along the way out.
-                    let ex = rot(Pt::new(1.0, 0.0), ap.shape.rot);
-                    let along = (u.x * ex.x + u.y * ex.y).abs();
-                    let reach = along * ap.shape.hx + (1.0 - along * along).max(0.0).sqrt() * ap.shape.hy;
                     let near = reach + sz.cl + sz.vd / 2.0 + 0.05;
                     let far = near + sz.vd + sz.cl + 0.05;
                     let tries: [(i64, f64); 4] = if rank % 2 == 0 { [(1, near), (-1, near), (1, far), (-1, far)] } else { [(1, far), (-1, far), (1, near), (-1, near)] };
