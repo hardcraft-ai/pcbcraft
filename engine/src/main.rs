@@ -478,6 +478,32 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft optimise BOARD --now [--rounds N] [--jobs J] [--weights LIST] [-o OUT]
                                            the same work done here and now, on J cores, and the
                                            board written when it is over
+  pcbcraft lend [HOST:PORT] [--key KEY] [--name NAME] [--jobs J] [--min-free MB] [--follow]
+                                           lend this machine's spare cores to the daemon of another:
+                                           it takes trials of the work on that daemon's flagged
+                                           boards (pcbcraft optimise), does them at the lowest
+                                           priority and gives the boards back. Runs until stopped.
+                                           The daemon must listen where this machine reaches it and
+                                           name a key in the settings.json of its store:
+                                           \"helpers\": {\"key\": \"16 characters or more\"}. Here
+                                           the same file may say it all, for a service that starts
+                                           with the machine: \"lend\": {\"to\": \"HOST:PORT\",
+                                           \"key\": \"...\"}, and \"optimise\" the hours and shares
+                                           of this machine's own cores as for a daemon. What comes
+                                           in is a board and a command of a known kind, checked
+                                           word by word; the daemon measures every board it gets
+                                           back itself. A machine that goes away or is slow costs
+                                           nothing: its trials are done elsewhere
+      --key KEY            the key the daemon's settings name (or PCBCRAFT_LEND_KEY)
+      --name NAME          what this machine is called at the daemon (its own name otherwise)
+      --jobs J             never more than J trials at once
+      --min-free MB        the memory that must be free for each trial started (500)
+      --night H-H, --night-share S, --day-share S
+                           the hours of the night here and the share of the cores by night and
+                           by day (22-7, 0.8, 0.25)
+      --follow             when the daemon holds a pcbcraft of another build for machines like
+                           this one (builds/OS-ARCH/ in its store), take it in the place of this
+                           one and go on as that
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
@@ -1217,6 +1243,7 @@ fn main() -> ExitCode {
         "move" => move_cmd(&argv[1..]),
         "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
+        "lend" => lend_cmd(&argv[1..]),
         "daemon" => daemon_cmd(&argv[1..]),
         "queue" => queue_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
@@ -2490,6 +2517,8 @@ impl Branches {
 /// One thing tried in a round of `optimise`: the command that makes it, what it is called, and
 /// where its board comes out.
 struct Trial {
+    /// The words of the command, the files in them by their names alone: the round's folder is
+    /// where it runs, on this machine or on one that lends its cores.
     argv: Vec<String>,
     label: String,
     out: PathBuf,
@@ -2507,7 +2536,7 @@ enum Bench {
 
 impl Bench {
     /// Run the trials; of each the board it wrote, as text.
-    fn run(&self, dir: &Path, trials: &[Trial]) -> Vec<Result<String, String>> {
+    fn run(&self, dir: &Path, needs: &[String], trials: &[Trial]) -> Vec<Result<String, String>> {
         let read = |t: &Trial, why: Option<String>| std::fs::read_to_string(&t.out).map_err(|_| why.unwrap_or_else(|| "it left no board".into()));
         match self {
             Bench::Here { threads } => {
@@ -2540,7 +2569,8 @@ impl Bench {
                 results.into_iter().map(|r| r.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Err("stopped".into()))).collect()
             }
             Bench::Service { client, run } => {
-                let ids: Vec<Result<u64, String>> = trials.iter().map(|t| client.submit_branch(&t.argv, dir, *run, &t.label)).collect();
+                let gives = |t: &Trial| t.out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let ids: Vec<Result<u64, String>> = trials.iter().map(|t| client.submit_trial(&t.argv, dir, *run, &t.label, needs, &gives(t))).collect();
                 let mut results: Vec<Option<Result<String, String>>> = ids.iter().map(|i| i.as_ref().err().map(|e| Err(e.clone()))).collect();
                 let mut silent = 0;
                 while results.iter().any(|r| r.is_none()) {
@@ -2645,8 +2675,11 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 std::fs::write(base.with_extension(ext), t).map_err(|e| format!("{}: {e}", base.display()))?;
             }
         }
-        let base_s = base.to_string_lossy().to_string();
-        let out_of = |k: usize| dir.join(format!("t{k}.kicad_pcb"));
+        // What a trial reads: the board and the files of its rules beside it, all in the round's folder.
+        let needs: Vec<String> = std::iter::once(name.clone()).chain(["kicad_pro", "kicad_dru", "classes.json"].iter().filter_map(|ext| base.with_extension(ext).file_name().filter(|_| base.with_extension(ext).is_file()).map(|n| n.to_string_lossy().to_string()))).collect();
+        let base_s = name.clone();
+        let out_name = |k: usize| format!("t{k}.kicad_pcb");
+        let out_of = |k: usize| dir.join(out_name(k));
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
         let full = c.open == 0;
         let mut trials: Vec<Trial> = Vec::new();
@@ -2656,7 +2689,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 let net = b.net_name(n).to_string();
                 let out = out_of(k);
                 let mut argv = words(&["route", &base_s, "--link", &net, "--anew", "-o"]);
-                argv.push(out.to_string_lossy().to_string());
+                argv.push(out_name(k));
                 trials.push(Trial { argv, label: format!("{net} laid again"), out, net: Some(net) });
             }
         } else {
@@ -2667,7 +2700,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 let out = out_of(trials.len());
                 let mut argv = words(&["route", &base_s, "--rest"]);
                 argv.extend(words(knob));
-                argv.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
+                argv.extend(["-o".to_string(), out_name(trials.len())]);
                 trials.push(Trial { argv, label: if knob.is_empty() { "the rest routed".into() } else { format!("the rest routed, {}", knob.join(" ").trim_start_matches("--")) }, out, net: None });
             }
             for set in optimise::nudges(&b, &rep, rounds as u64, 12) {
@@ -2676,7 +2709,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 for n in &set {
                     argv.extend(["--push".to_string(), format!("{}:{},{}", n.part, n.dx, n.dy)]);
                 }
-                argv.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
+                argv.extend(["-o".to_string(), out_name(trials.len())]);
                 trials.push(Trial { argv, label: format!("pushed {}", optimise::Nudge::label(&set)), out, net: None });
             }
         }
@@ -2685,7 +2718,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
             break;
         }
         let t0 = std::time::Instant::now();
-        let results = bench.run(&dir, &trials);
+        let results = bench.run(&dir, &needs, &trials);
         // Each board is measured here: the board is the evidence, not what the trial said of it.
         let mut scored: Vec<(Cost, usize, Board, kicad::Doc)> = Vec::new();
         let mut failed = 0;
@@ -2887,6 +2920,9 @@ fn optimise_cmd(argv: &[String]) -> Result<bool, String> {
         }
         if flags.is_empty() {
             println!("  none       pcbcraft optimise BOARD flags one");
+        }
+        for l in lender_lines(&j) {
+            println!("{l}");
         }
         return Ok(true);
     }
@@ -3657,6 +3693,9 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
                     100.0 * m("share"),
                     m("load")
                 );
+                for l in lender_lines(&o) {
+                    println!("{l}");
+                }
             }
             return Ok(true);
         }
@@ -3949,6 +3988,90 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
         }
         Some(w) => Err(format!("queue {w}: pcbcraft queue, queue add BOARD... -- route, queue show N, queue log N, queue wait [N]..., queue take N BOARD, queue cancel N")),
     }
+}
+
+/// The machines that lend their cores to the daemon, a line each, as the daemon tells them.
+fn lender_lines(j: &Json) -> Vec<String> {
+    let helpers = j.get("helpers").map(|h| h.as_arr().to_vec()).unwrap_or_default();
+    let mut out = Vec::new();
+    for h in &helpers {
+        let s = |k: &str| h.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let n = |k: &str| h.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let silent = n("silent");
+        out.push(format!(
+            "  lends      {:<14} {}-{}, {} cores, pcbcraft {}: {} trial(s) at work, {} done, {} given back undone{}{}",
+            s("name"),
+            s("os"),
+            s("arch"),
+            n("cores"),
+            s("build"),
+            n("working"),
+            n("done"),
+            n("failed"),
+            if s("said").is_empty() { String::new() } else { format!(" (the last: {})", s("said")) },
+            if silent > 60.0 { format!("; not heard of for {}", if silent > 7200.0 { format!("{:.0} h", silent / 3600.0) } else { format!("{:.0} min", silent / 60.0) }) } else { String::new() }
+        ));
+    }
+    if helpers.is_empty() && j.get("lending").and_then(|v| v.as_bool()) == Some(true) {
+        out.push("  lends      no other machine yet: pcbcraft lend ADDR --key KEY on one that has cores to spare".into());
+    }
+    out
+}
+
+/// `pcbcraft lend [ADDR]`: this machine's spare cores work for the daemon of another.
+fn lend_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::lend;
+    let a = Args::parse(argv, &["follow"])?;
+    let mut o = lend::Options::new();
+    let store = a.get("store").map(PathBuf::from).unwrap_or_else(pcbcraft::service::store_dir);
+    o.dir = store.join("lend");
+    o.take_settings(&store)?;
+    if let Some(to) = a.pos.first() {
+        o.to = to.clone();
+    }
+    if let Some(k) = a.get("key").map(str::to_string).or_else(|| std::env::var("PCBCRAFT_LEND_KEY").ok().filter(|k| !k.is_empty())) {
+        o.key = k;
+    }
+    if let Some(n) = a.get("name") {
+        o.name = n.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(40).collect();
+    }
+    if let Some(n) = a.num("jobs")? {
+        o.jobs = Some(n as usize);
+    }
+    if let Some(n) = a.num("min-free")? {
+        o.min_free = n.max(0.0) as u64;
+    }
+    if let Some(n) = a.get("night") {
+        o.hours = pcbcraft::optimise::Hours::from_json(&Json::obj(vec![("night", n.into()), ("night_share", o.hours.night_share.into()), ("day_share", o.hours.day_share.into())]))?;
+    }
+    if let Some(v) = a.num("night-share")? {
+        o.hours.night_share = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = a.num("day-share")? {
+        o.hours.day_share = v.clamp(0.0, 1.0);
+    }
+    o.follow |= a.has("follow");
+    if o.to.is_empty() {
+        return Err("lend: which daemon are the cores lent to? pcbcraft lend HOST:PORT --key KEY, or \"lend\": {\"to\": \"HOST:PORT\", \"key\": \"KEY\"} in the settings.json of the store here".into());
+    }
+    if o.name.is_empty() {
+        return Err("lend: --name is what this machine is called at the daemon: letters, digits, . - _".into());
+    }
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    println!(
+        "lend       {}: the cores to spare here work for the daemon at {}: {:.0} % of the {cores} from {} to {}, {:.0} % otherwise, less what else keeps the machine busy{}{}",
+        o.name,
+        o.to,
+        100.0 * o.hours.night_share,
+        o.hours.night.0,
+        o.hours.night.1,
+        100.0 * o.hours.day_share,
+        o.jobs.map(|j| format!(", {j} trial(s) at once at the most")).unwrap_or_default(),
+        if o.follow { "; the daemon's pcbcraft is taken when it is another build" } else { "" }
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    pcbcraft::lend::run(&o, &stop, &|msg| println!("{} {msg}", project::now_iso()))?;
+    Ok(true)
 }
 
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {

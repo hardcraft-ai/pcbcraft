@@ -54,6 +54,19 @@ pub const BRIEF_ENV: &str = "PCBCRAFT_JOB_BRIEF";
 const TOKEN_HEADER: &str = "x-pcbcraft-token";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A file named by its name alone: no folder, nothing hidden, nothing that reads as an option.
+pub fn bare(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 200 && !name.starts_with(['.', '-']) && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
+/// This pcbcraft: its version, and the commit it was built from when the build told it.
+pub fn build() -> String {
+    match option_env!("PCBCRAFT_COMMIT") {
+        Some(c) if !c.is_empty() => format!("{VERSION}+{}", &c[..c.len().min(7)]),
+        _ => VERSION.to_string(),
+    }
+}
+
 /// The commands that go through the daemon: the long ones, whose parameters are worth keeping.
 pub fn queued_command(argv: &[String]) -> bool {
     let long = |c: &str| matches!(c, "route" | "place" | "explore");
@@ -391,6 +404,12 @@ pub struct Job {
     /// Work on a flagged board (`pcbcraft optimise`): it has the cores nobody else needs, at
     /// the lowest priority, and no other run waits for it.
     pub idle: bool,
+    /// The files in its folder the run reads and the one it writes there, when the run that made
+    /// it named them: such a run another machine may do (`pcbcraft lend`).
+    pub needs: Vec<String>,
+    pub gives: Option<String>,
+    /// The machine that does it, when that is not this one.
+    pub by: Option<String>,
 }
 
 impl Job {
@@ -418,6 +437,9 @@ impl Job {
             ("parent", self.parent.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
             ("light", self.light.into()),
             ("idle", self.idle.into()),
+            ("needs", Json::Arr(self.needs.iter().map(|s| s.as_str().into()).collect())),
+            ("gives", opt(&self.gives)),
+            ("by", opt(&self.by)),
         ])
     }
 
@@ -446,6 +468,9 @@ impl Job {
             parent: n("parent").map(|x| x as u64),
             light: j.get("light").and_then(|v| v.as_bool()).unwrap_or(false),
             idle: j.get("idle").and_then(|v| v.as_bool()).unwrap_or(false),
+            needs: j.get("needs").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default(),
+            gives: s("gives"),
+            by: s("by"),
         })
     }
 }
@@ -474,18 +499,26 @@ pub struct Options {
     /// How long a flagged board's file must have been left alone before work on it starts:
     /// someone changing it step by step is not followed step by step.
     pub settle: Duration,
+    /// The key other machines show to take trials of the work on flagged boards from this
+    /// daemon (`pcbcraft lend`). Without one nothing is handed out.
+    pub helper_key: Option<String>,
+    /// How long a machine that took a trial may stay silent before the trial is queued again.
+    pub lease: Duration,
+    /// How long a trial may be away at the least before it is taken back to be done here.
+    pub patience: Duration,
 }
 
 impl Options {
     pub fn new() -> Options {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir(), exe: None, again: Vec::new(), view_only: false, user_header: None, hours: crate::optimise::Hours::default(), gauge: None, settle: Duration::from_secs(20) }
+        Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir(), exe: None, again: Vec::new(), view_only: false, user_header: None, hours: crate::optimise::Hours::default(), gauge: None, settle: Duration::from_secs(20), helper_key: None, lease: Duration::from_secs(30), patience: Duration::from_secs(15) }
     }
 
     /// Take what the store's `settings.json` says of how its daemon is set up: `listen`
     /// (address:port), `hosts` (the names a proxy in front uses), `jobs` (runs side by side),
     /// `view_only`, `user_header`, `optimise` (the hours and shares for flagged boards: `night`
-    /// as 22-7, `night_share`, `day_share`). A daemon then is the same whoever starts it: the person, the
+    /// as 22-7, `night_share`, `day_share`), `helpers` (`key`: what a machine that lends its
+    /// cores shows). A daemon then is the same whoever starts it: the person, the
     /// machine at login, or a command that found none running. What the command line says is
     /// set after this and wins.
     pub fn take_settings(&mut self) -> Result<(), String> {
@@ -509,6 +542,12 @@ impl Options {
         }
         if let Some(o) = j.get("optimise") {
             self.hours = crate::optimise::Hours::from_json(o).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        if let Some(k) = j.get("helpers").and_then(|h| h.get("key")).and_then(|v| v.as_str()).filter(|k| !k.is_empty()) {
+            if k.len() < 16 {
+                return Err(format!("{}: helpers.key is the only thing between this daemon and a stranger: 16 characters at the least", file.display()));
+            }
+            self.helper_key = Some(k.to_string());
         }
         Ok(())
     }
@@ -586,12 +625,31 @@ impl Flag {
     }
 }
 
+/// A file's size, its time and the SHA-256 it had then.
+type Stamped = (u64, Option<std::time::SystemTime>, String);
+
+/// A machine that lends its spare cores (`pcbcraft lend`), as it last told of itself.
+struct Helper {
+    os: String,
+    arch: String,
+    build: String,
+    cores: usize,
+    seen: Instant,
+    done: usize,
+    failed: usize,
+    /// Why the last trial it gave back undone was not done.
+    said: String,
+}
+
 struct Inner {
     jobs: BTreeMap<u64, Job>,
     live: HashMap<u64, Live>,
     next: u64,
     stop: bool,
     flags: BTreeMap<String, Flag>,
+    /// The trials other machines have: since when, and when the machine was last heard of.
+    lent: HashMap<u64, (Instant, Instant)>,
+    helpers: BTreeMap<String, Helper>,
 }
 
 struct Shared {
@@ -605,6 +663,8 @@ struct Shared {
     drawing: Mutex<()>,
     /// The load of the machine and the hour by its clock, asked every few seconds.
     gauge: Mutex<Option<(Instant, Option<f64>, u32)>>,
+    /// The SHA-256 of the files trials read, by the file's size and time.
+    shas: Mutex<HashMap<PathBuf, Stamped>>,
 }
 
 fn random_token() -> String {
@@ -670,7 +730,7 @@ impl Shared {
     fn idle_room(&self, g: &Inner, (load, hour): (Option<f64>, u32)) -> usize {
         let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         let service: usize = g.jobs.values().filter(|j| j.state == State::Running && !j.idle).map(|j| if j.light { 1 } else if j.weight == 0 { 0 } else { j.cores }).sum();
-        let mine = g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light).count();
+        let mine = g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count();
         self.opts.hours.room(hour, all, service, load, service + mine).saturating_sub(mine)
     }
 
@@ -810,6 +870,18 @@ impl Shared {
         let Ok(mut g) = self.inner.lock() else { return false };
         let Some(job) = g.jobs.get(&id).cloned() else { return false };
         match job.state {
+            // Another machine has it: that one is told to drop it when it next asks.
+            State::Running if job.by.is_some() => {
+                let j = g.jobs.get_mut(&id).unwrap();
+                j.state = State::Cancelled;
+                j.ended = Some(now());
+                let j = j.clone();
+                g.lent.remove(&id);
+                g.live.remove(&id);
+                drop(g);
+                self.save(&j);
+                true
+            }
             State::Running => {
                 if let Some(l) = g.live.get_mut(&id) {
                     l.cancel = true;
@@ -857,6 +929,12 @@ impl Shared {
         };
         // `pcbcraft queue add`: the board the run writes stays in the store, in the run's own
         // folder, under the name of the board it read. Nothing of the caller's is written over.
+        // A trial that named what it reads and writes in its folder: one another machine may do.
+        let needs: Vec<String> = body.get("needs").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
+        let gives = s("gives").filter(|_| parent.is_some());
+        if needs.iter().chain(gives.iter()).any(|n| !bare(n)) {
+            return Err("a trial names its files by their names alone".into());
+        }
         let keep = body.get("keep").and_then(|v| v.as_bool()).unwrap_or(false);
         if keep && (explore || argv.iter().any(|w| w == "-o" || w == "--o")) {
             return Err("a run whose board stays in the store is a route or a place without -o".into());
@@ -899,6 +977,9 @@ impl Shared {
             parent,
             light: parent.is_some(),
             idle,
+            needs,
+            gives,
+            by: None,
         };
         g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
         g.jobs.insert(id, job.clone());
@@ -986,6 +1067,9 @@ impl Shared {
             parent: None,
             light: false,
             idle: false,
+            needs: Vec::new(),
+            gives: None,
+            by: None,
         };
         let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
         g.live.insert(new, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
@@ -1173,9 +1257,29 @@ impl Shared {
     /// The flagged boards, each with the run that works on it or the last that did.
     fn flags_json(self: &Arc<Self>) -> Json {
         let gauge = self.gauge();
-        let (flags, room, working) = match self.inner.lock() {
-            Ok(g) => (g.flags.values().cloned().collect::<Vec<_>>(), self.idle_room(&g, gauge), g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light).count()),
-            Err(_) => (Vec::new(), 0, 0),
+        let (flags, room, working, lent, helpers) = match self.inner.lock() {
+            Ok(g) => {
+                let helpers: Vec<Json> = g
+                    .helpers
+                    .iter()
+                    .map(|(name, h)| {
+                        Json::obj(vec![
+                            ("name", name.as_str().into()),
+                            ("os", h.os.as_str().into()),
+                            ("arch", h.arch.as_str().into()),
+                            ("build", h.build.as_str().into()),
+                            ("cores", h.cores.into()),
+                            ("working", g.jobs.values().filter(|j| j.state == State::Running && j.by.as_deref() == Some(name.as_str())).count().into()),
+                            ("done", h.done.into()),
+                            ("failed", h.failed.into()),
+                            ("said", h.said.as_str().into()),
+                            ("silent", Json::Num(h.seen.elapsed().as_secs() as f64)),
+                        ])
+                    })
+                    .collect();
+                (g.flags.values().cloned().collect::<Vec<_>>(), self.idle_room(&g, gauge), g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count(), g.lent.len(), helpers)
+            }
+            Err(_) => (Vec::new(), 0, 0, 0, Vec::new()),
         };
         let list = flags
             .iter()
@@ -1196,7 +1300,224 @@ impl Shared {
             ("load", gauge.0.map(Json::Num).unwrap_or(Json::Null)),
             ("room", room.into()),
             ("working", working.into()),
+            ("lent", lent.into()),
+            ("helpers", Json::Arr(helpers)),
+            ("lending", self.opts.helper_key.is_some().into()),
         ])
+    }
+
+    /// The SHA-256 of a file trials read, read again only when the file changed: the trials of
+    /// a round all read the same board.
+    fn file_sha(&self, path: &Path) -> Option<String> {
+        let m = std::fs::metadata(path).ok()?;
+        let stamp = (m.len(), m.modified().ok());
+        let mut c = self.shas.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((l, t, sha)) = c.get(path) {
+            if (*l, *t) == stamp {
+                return Some(sha.clone());
+            }
+        }
+        let sha = sha256(&std::fs::read(path).ok()?);
+        if c.len() > 400 {
+            c.clear();
+        }
+        c.insert(path.to_path_buf(), (stamp.0, stamp.1, sha.clone()));
+        Some(sha)
+    }
+
+    /// A trial another machine had is queued again.
+    fn back(g: &mut Inner, id: u64) -> Option<Job> {
+        g.lent.remove(&id);
+        let j = g.jobs.get_mut(&id)?;
+        j.state = State::Queued;
+        j.by = None;
+        j.started = None;
+        Some(j.clone())
+    }
+
+    /// The pcbcraft this daemon holds for machines of one kind (`builds/OS-ARCH/pcbcraft` in
+    /// the store, with the build it is in `builds/OS-ARCH/build`): the build and its SHA-256.
+    fn held_build(&self, target: &str) -> Option<(String, String)> {
+        if target.is_empty() || !target.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return None;
+        }
+        let dir = self.store.dir.join("builds").join(target);
+        let build = std::fs::read_to_string(dir.join("build")).ok()?.trim().to_string();
+        Some((build, self.file_sha(&dir.join("pcbcraft"))?))
+    }
+
+    /// A machine that lends its cores asks for work: `room` trials at the most, and it names
+    /// those it still has. What it was given and no longer names is queued again; what it names
+    /// and is not its any more (ended, taken back) is left out of `held`, for it to drop.
+    fn work_take(self: &Arc<Self>, body: &Json) -> Result<Json, String> {
+        let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')).take(60).collect::<String>();
+        let name = s("helper");
+        if name.is_empty() {
+            return Err("helper missing".into());
+        }
+        let room = body.get("room").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+        let holding: Vec<u64> = body.get("holding").map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as u64).collect()).unwrap_or_default();
+        let stale = self.stale();
+        let mut saved: Vec<Job> = Vec::new();
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        let at = Instant::now();
+        let mut held = Vec::new();
+        for id in &holding {
+            if g.jobs.get(id).is_some_and(|j| j.state == State::Running && j.by.as_deref() == Some(name.as_str())) {
+                if let Some(l) = g.lent.get_mut(id) {
+                    l.1 = at;
+                }
+                held.push(*id);
+            }
+        }
+        let lost: Vec<u64> = g.jobs.values().filter(|j| j.state == State::Running && j.by.as_deref() == Some(name.as_str()) && !held.contains(&j.id)).map(|j| j.id).collect();
+        let requeued = !lost.is_empty();
+        for id in lost {
+            saved.extend(Self::back(&mut g, id));
+        }
+        let mut work = Vec::new();
+        // A daemon about to make way for a newer pcbcraft hands nothing out. The newest in the
+        // queue goes out: the oldest are the ones this machine starts next itself.
+        if !g.stop && !stale && room > 0 {
+            let ids: Vec<u64> = g.jobs.values().rev().filter(|j| j.state == State::Queued && j.idle && j.light && j.gives.is_some()).take(room).map(|j| j.id).collect();
+            for id in ids {
+                let job = &g.jobs[&id];
+                let files: Option<Vec<Json>> = job.needs.iter().map(|n| self.file_sha(&Path::new(&job.cwd).join(n)).map(|sha| Json::obj(vec![("name", n.as_str().into()), ("sha256", sha.into())]))).collect();
+                let Some(files) = files else { continue };
+                let job = g.jobs.get_mut(&id).unwrap();
+                job.state = State::Running;
+                job.started = Some(now());
+                job.by = Some(name.clone());
+                job.cores = 1;
+                work.push(Json::obj(vec![
+                    ("id", (id as usize).into()),
+                    ("argv", Json::Arr(job.argv.iter().map(|w| w.as_str().into()).collect())),
+                    ("files", Json::Arr(files)),
+                    ("gives", job.gives.clone().unwrap_or_default().into()),
+                ]));
+                saved.push(job.clone());
+                g.lent.insert(id, (at, at));
+            }
+        }
+        let h = g.helpers.entry(name.clone()).or_insert_with(|| Helper { os: String::new(), arch: String::new(), build: String::new(), cores: 0, seen: at, done: 0, failed: 0, said: String::new() });
+        (h.os, h.arch, h.build) = (s("os"), s("arch"), s("build"));
+        h.cores = body.get("cores").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+        h.seen = at;
+        let (target, theirs) = (format!("{}-{}", h.os, h.arch), h.build.clone());
+        drop(g);
+        for j in &saved {
+            self.save(j);
+        }
+        if requeued {
+            self.schedule();
+        }
+        let mut out = Json::obj(vec![("ok", true.into()), ("build", build().into()), ("held", Json::Arr(held.iter().map(|i| Json::Num(*i as f64)).collect())), ("work", Json::Arr(work))]);
+        // The pcbcraft held here for machines like that one, when it is not the one it runs.
+        if let Some((b, sha)) = self.held_build(&target).filter(|(b, _)| *b != theirs) {
+            out.set("newer", Json::obj(vec![("build", b.into()), ("sha256", sha.into()), ("target", target.into())]));
+        }
+        Ok(out)
+    }
+
+    /// One of the files a trial reads, by its place in the trial's list.
+    fn work_file(&self, id: u64, k: usize) -> Result<Vec<u8>, String> {
+        let job = self.job(id).filter(|j| j.idle && j.light).ok_or("no such trial")?;
+        let name = job.needs.get(k).ok_or("no such file")?;
+        std::fs::read(Path::new(&job.cwd).join(name)).map_err(|_| "no such file".to_string())
+    }
+
+    /// The board a trial made on another machine: laid where the trial would have written it.
+    fn work_done(self: &Arc<Self>, id: u64, helper: &str, board: &[u8], seconds: f64) -> Result<(), String> {
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        let Some(job) = g.jobs.get_mut(&id).filter(|j| j.state == State::Running && j.by.as_deref() == Some(helper)) else {
+            return Err("that trial is not with this machine any more".into());
+        };
+        let out = Path::new(&job.cwd).join(job.gives.clone().unwrap_or_default());
+        let tmp = out.with_extension("part");
+        let laid = std::fs::write(&tmp, board).and_then(|_| std::fs::rename(&tmp, &out));
+        job.state = if laid.is_ok() { State::Done } else { State::Failed };
+        job.exit = laid.is_ok().then_some(0);
+        job.ended = Some(now());
+        job.seconds = Some((seconds.clamp(0.0, 1e6) * 10.0).round() / 10.0);
+        let job = job.clone();
+        g.lent.remove(&id);
+        g.live.remove(&id);
+        if let Some(h) = g.helpers.get_mut(helper) {
+            h.done += 1;
+            h.seen = Instant::now();
+        }
+        drop(g);
+        self.save(&job);
+        laid.map_err(|e| format!("{}: {e}", out.display()))
+    }
+
+    /// A trial another machine could not do: it is done here instead, and not lent again. A
+    /// trial that fails here too has failed.
+    fn work_fail(self: &Arc<Self>, id: u64, helper: &str, why: &str) -> Result<(), String> {
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        if !g.jobs.get(&id).is_some_and(|j| j.state == State::Running && j.by.as_deref() == Some(helper)) {
+            return Err("that trial is not with this machine any more".into());
+        }
+        let job = Self::back(&mut g, id).map(|_| {
+            let j = g.jobs.get_mut(&id).unwrap();
+            j.gives = None;
+            j.clone()
+        });
+        if let Some(h) = g.helpers.get_mut(helper) {
+            h.failed += 1;
+            h.said = why.chars().filter(|c| !c.is_control()).take(200).collect();
+            h.seen = Instant::now();
+        }
+        drop(g);
+        if let Some(j) = job {
+            self.save(&j);
+        }
+        self.schedule();
+        Ok(())
+    }
+
+    /// The clock's look at the trials other machines have. One whose machine has gone silent is
+    /// queued again. One that has been away far longer than the trials of its round take is
+    /// taken back when there is a core for it here: a slow machine does not hold up a round.
+    fn leases(self: &Arc<Self>) {
+        let (any, queued) = match self.inner.lock() {
+            Ok(g) => (!g.lent.is_empty(), g.jobs.values().any(|j| j.state == State::Queued && j.idle && j.light)),
+            Err(_) => return,
+        };
+        if !any {
+            return;
+        }
+        let gauge = (!queued).then(|| self.gauge());
+        let mut back = Vec::new();
+        if let Ok(mut g) = self.inner.lock() {
+            let silent: Vec<u64> = g.lent.iter().filter(|(_, (_, seen))| seen.elapsed() > self.opts.lease).map(|(id, _)| *id).collect();
+            for id in silent {
+                back.extend(Self::back(&mut g, id));
+            }
+            if let Some(gauge) = gauge {
+                let mut room = self.idle_room(&g, gauge);
+                let mut away: Vec<(u64, Duration)> = g.lent.iter().map(|(id, (since, _))| (*id, since.elapsed())).collect();
+                away.sort_by_key(|a| std::cmp::Reverse(a.1));
+                for (id, time) in away {
+                    if room == 0 {
+                        break;
+                    }
+                    let parent = g.jobs.get(&id).and_then(|j| j.parent);
+                    let usual = g.jobs.values().filter(|j| j.parent == parent && j.state == State::Done).filter_map(|j| j.seconds).fold(0.0, f64::max);
+                    if time.as_secs_f64() > (3.0 * usual).max(self.opts.patience.as_secs_f64()) {
+                        if let Some(j) = Self::back(&mut g, id) {
+                            // Done here now, whatever the other machine still makes of it.
+                            g.jobs.get_mut(&id).unwrap().gives = None;
+                            back.push(Job { gives: None, ..j });
+                            room -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        for j in &back {
+            self.save(j);
+        }
     }
 
     fn stop(&self) {
@@ -1261,7 +1582,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
 
     // A number once given is not given again, also when the run it named was forgotten.
     let mark: u64 = std::fs::read_to_string(store.dir.join("next")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1);
-    let mut inner = Inner { jobs: BTreeMap::new(), live: HashMap::new(), next: store.ids().first().map(|n| n + 1).unwrap_or(1).max(mark), stop: false, flags: BTreeMap::new() };
+    let mut inner = Inner { jobs: BTreeMap::new(), live: HashMap::new(), next: store.ids().first().map(|n| n + 1).unwrap_or(1).max(mark), stop: false, flags: BTreeMap::new(), lent: HashMap::new(), helpers: BTreeMap::new() };
     // The boards flagged with a daemon before this one are flagged still.
     if let Ok(dir) = std::fs::read_dir(store.dir.join("optimise")) {
         for f in dir.filter_map(|e| e.ok()).filter_map(|e| store.read_json(&e.path())).filter_map(|j| Flag::from_json(&j)) {
@@ -1294,7 +1615,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
             inner.jobs.insert(id, job);
         }
     }
-    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner), drawing: Mutex::new(()), gauge: Mutex::new(None) });
+    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner), drawing: Mutex::new(()), gauge: Mutex::new(None), shas: Mutex::new(HashMap::new()) });
     sh.schedule();
     // The clock of the daemon: attached runs nobody came to follow are ended, and a daemon whose
     // binary was replaced makes way for the new one when nothing runs.
@@ -1316,6 +1637,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
             }
             // The flagged boards, and the cores the hour and the machine's load free for them.
             sh.tend();
+            sh.leases();
             sh.schedule();
             if sh.counts() == (0, 0) && sh.stale() {
                 sh.stop();
@@ -1415,6 +1737,9 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
         return fail(&mut stream, 403, "this daemon does not answer to that name: pcbcraft daemon --host NAME");
     }
     let trusted = req.headers.get(TOKEN_HEADER).is_some_and(|t| *t == sh.token);
+    // A machine that lends its cores shows the key the settings name: it takes trials and gives
+    // boards back, and may do nothing else here.
+    let lender = trusted || sh.opts.helper_key.as_ref().is_some_and(|k| req.headers.get(TOKEN_HEADER) == Some(k));
     let seg: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let id = |s: &str| s.parse::<u64>().ok();
     match (req.method.as_str(), seg.as_slice()) {
@@ -1544,6 +1869,49 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             let done = body.get("board").and_then(|b| b.as_str()).is_some_and(|b| sh.unflag(b));
             respond_json(&mut stream, 200, &Json::obj(vec![("ok", done.into())]))
         }
+        ("POST", ["api", "work", "take"]) => {
+            if !lender {
+                return fail(&mut stream, 403, "taking work from this daemon takes the key its settings name (helpers.key)");
+            }
+            let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
+            match sh.work_take(&body) {
+                Ok(j) => respond_json(&mut stream, 200, &j),
+                Err(e) => fail(&mut stream, 400, &e),
+            }
+        }
+        ("GET", ["api", "work", "build", target]) => {
+            if !lender {
+                return fail(&mut stream, 403, "taking work from this daemon takes the key its settings name (helpers.key)");
+            }
+            match sh.held_build(target).and_then(|_| std::fs::read(sh.store.dir.join("builds").join(target).join("pcbcraft")).ok()) {
+                Some(b) => respond(&mut stream, 200, "application/octet-stream", &b),
+                None => fail(&mut stream, 404, "no pcbcraft is held here for that kind of machine"),
+            }
+        }
+        ("GET", ["api", "work", n, "file", k]) => {
+            if !lender {
+                return fail(&mut stream, 403, "taking work from this daemon takes the key its settings name (helpers.key)");
+            }
+            match id(n).zip(k.parse::<usize>().ok()).ok_or("no such trial".to_string()).and_then(|(i, k)| sh.work_file(i, k)) {
+                Ok(b) => respond(&mut stream, 200, "application/octet-stream", &b),
+                Err(e) => fail(&mut stream, 404, &e),
+            }
+        }
+        ("POST", ["api", "work", n, what @ ("done" | "fail")]) => {
+            if !lender {
+                return fail(&mut stream, 403, "taking work from this daemon takes the key its settings name (helpers.key)");
+            }
+            let helper = req.query.get("helper").cloned().unwrap_or_default();
+            let done = match (id(n), *what) {
+                (Some(i), "done") => sh.work_done(i, &helper, &req.body, req.query.get("seconds").and_then(|v| v.parse().ok()).unwrap_or(0.0)),
+                (Some(i), _) => sh.work_fail(i, &helper, &String::from_utf8_lossy(&req.body)),
+                (None, _) => Err("no such trial".into()),
+            };
+            match done {
+                Ok(()) => respond_json(&mut stream, 200, &Json::obj(vec![("ok", true.into())])),
+                Err(e) => fail(&mut stream, 404, &e),
+            }
+        }
         ("POST", ["api", "stop"]) => {
             if !trusted {
                 return fail(&mut stream, 403, "stopping the daemon takes its token");
@@ -1658,11 +2026,17 @@ pub struct Client {
 }
 
 fn http(addr: &str, method: &str, path: &str, token: &str, body: Option<&str>, wait: Duration) -> Result<(u16, Vec<u8>), String> {
+    http_bytes(addr, method, path, token, body.unwrap_or("").as_bytes(), wait)
+}
+
+/// One request to a daemon at `addr` (address:port), the body as it is: the answer's code and body.
+pub fn http_bytes(addr: &str, method: &str, path: &str, token: &str, body: &[u8], wait: Duration) -> Result<(u16, Vec<u8>), String> {
     let sock = addr.parse::<std::net::SocketAddr>().map_err(|e| format!("{addr}: {e}"))?;
     let mut s = TcpStream::connect_timeout(&sock, Duration::from_millis(800)).map_err(|e| format!("{addr}: {e}"))?;
     s.set_read_timeout(Some(wait)).ok();
-    let body = body.unwrap_or("");
-    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{TOKEN_HEADER}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(wait)).ok();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{TOKEN_HEADER}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
+    s.write_all(body).map_err(|e| e.to_string())?;
     let mut all = Vec::new();
     s.read_to_end(&mut all).map_err(|e| e.to_string())?;
     let cut = all.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
@@ -1767,6 +2141,13 @@ impl Client {
     pub fn submit_branch(&self, argv: &[String], cwd: &Path, parent: u64, note: &str) -> Result<u64, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         self.post(argv, cwd, &exe, false, vec![("parent", Json::Num(parent as f64)), ("note", note.into())])
+    }
+
+    /// As `submit_branch`, for a trial that reads only `needs` in its folder and writes `gives`
+    /// there, all named in its words by their names alone: one another machine may do.
+    pub fn submit_trial(&self, argv: &[String], cwd: &Path, parent: u64, note: &str, needs: &[String], gives: &str) -> Result<u64, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        self.post(argv, cwd, &exe, false, vec![("parent", Json::Num(parent as f64)), ("note", note.into()), ("needs", Json::Arr(needs.iter().map(|n| n.as_str().into()).collect())), ("gives", gives.into())])
     }
 
     /// The runs of a batch, the newest first.

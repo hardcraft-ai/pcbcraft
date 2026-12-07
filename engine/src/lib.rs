@@ -35,6 +35,7 @@ pub mod import;
 pub mod jig;
 pub mod json;
 pub mod kicad;
+pub mod lend;
 pub mod lines;
 pub mod maker;
 pub mod memory;

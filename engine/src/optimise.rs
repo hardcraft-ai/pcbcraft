@@ -317,6 +317,22 @@ pub fn busy_cores() -> Option<f64> {
     None
 }
 
+/// The memory of the machine that something new could have, in megabytes, where it can be told:
+/// what is free and what the system gives up at once when asked.
+pub fn free_memory_mb() -> Option<u64> {
+    if let Ok(t) = std::fs::read_to_string("/proc/meminfo") {
+        return t.lines().find_map(|l| l.strip_prefix("MemAvailable:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map(|kb| kb / 1024);
+    }
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("vm_stat").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let page: u64 = text.lines().next()?.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+        let pages = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok()).unwrap_or(0);
+        return Some((pages("Pages free:") + pages("Pages inactive:") + pages("Pages speculative:") + pages("Pages purgeable:")) * page / (1024 * 1024));
+    }
+    None
+}
+
 /// The hour by the clock of the machine, where it can be asked; otherwise the hour in UTC.
 pub fn local_hour() -> u32 {
     let asked = if cfg!(windows) { std::process::Command::new("cmd").args(["/C", "echo %TIME%"]).output() } else { std::process::Command::new("date").arg("+%H").output() };
