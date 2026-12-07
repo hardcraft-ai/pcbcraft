@@ -1580,12 +1580,7 @@ impl Router {
                 }
             }
             let allowed = |h: u16, net: usize| h == FREE || h as usize == net;
-            // Parts with pads named for a via in the pad go first: their vias are what was asked
-            // for, and the escapes of the others make room round them.
-            let mut part_order: Vec<usize> = (0..b.parts.len()).collect();
-            part_order.sort_by_key(|&q| !params.in_pad.iter().any(|w| w.split_once('.').is_some_and(|(r, _)| r == b.parts[q].refdes)));
-            for part_i in part_order {
-                let part = &b.parts[part_i];
+            for (part_i, part) in b.parts.iter().enumerate() {
                 let mine: Vec<usize> = (0..pads.len()).filter(|&i| pads[i].part == part_i && pads[i].kind == PadKind::Smd && pads[i].net != NO_NET).collect();
                 if mine.len() < 8 {
                     continue;
@@ -1667,13 +1662,17 @@ impl Router {
                         // The map of vias is closed over every pad; this one is placed by hand, kept
                         // clear of the other balls and of the vias already standing.
                         let at = cell_pos(v);
-                        let pads_clear = pads.iter().enumerate().all(|(j, q)| {
-                            if j == i || q.shape.c.dist(at) > 3.0 || q.layers & mask == 0 {
-                                return true;
+                        // The via is filled and capped: a pad of its own net beside it has no paste
+                        // to lose into it, so only pads of other nets keep their clearance.
+                        let pad_short = |j: usize, q: &AbsPad| -> Option<(f64, f64)> {
+                            if j == i || q.net == ap.net || q.shape.c.dist(at) > 3.0 || q.layers & mask == 0 {
+                                return None;
                             }
-                            let need = if q.net == ap.net { crate::drc::via_pad_gap(b, q.layers) } else { sz_gap(k, q.net) };
-                            q.shape.sdf(at) >= sz_vd(k) / 2.0 + need - 1e-6
-                        });
+                            let need = sz_vd(k) / 2.0 + if q.net == NO_NET { sz_cl(k) } else { sz_gap(k, q.net) };
+                            let has = q.shape.sdf(at);
+                            (has < need - 1e-6).then_some((has - sz_vd(k) / 2.0, need - sz_vd(k) / 2.0))
+                        };
+                        let pads_clear = pads.iter().enumerate().all(|(j, q)| pad_short(j, q).is_none());
                         let vias_clear = b.vias.iter().map(|w| (w.pos, w.dia, w.drill, w.net, w.layer_mask(nl))).chain(placed_in_pad.iter().copied()).all(|(p, dia, drill, n2, m2)| {
                             m2 & mask == 0 || n2 == ap.net && p.dist(at) < 1e-6 || p.dist(at) >= (sz_vd(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole) - 1e-6
                         });
@@ -1685,9 +1684,12 @@ impl Router {
                         if !pads_clear || !vias_clear || !tracks_clear || !room_clear {
                             if named {
                                 let what = if !pads_clear {
-                                    let near = pads.iter().enumerate().filter(|&(j, q)| j != i && q.layers & mask != 0 && q.shape.c.dist(at) <= 3.0).min_by(|x, y| x.1.shape.sdf(at).total_cmp(&y.1.shape.sdf(at)));
-                                    let name = near.map(|(j, q)| format!(" {}.{}", b.parts[q.part].refdes, b.parts[q.part].pads[pads[j].pad].name)).unwrap_or_default();
-                                    format!("a via of {:.3} mm ({}) does not keep its clearance to the pad{name}", sz_vd(k), span_name(span, nl))
+                                    let (name, has, need) = pads
+                                        .iter()
+                                        .enumerate()
+                                        .find_map(|(j, q)| pad_short(j, q).map(|(h, n)| (format!("{}.{}", b.parts[q.part].refdes, b.parts[q.part].pads[pads[j].pad].name), h, n)))
+                                        .unwrap_or_default();
+                                    format!("a via of {:.3} mm ({}) stands {has:.3} mm from the pad {name} of another net, needs {need:.3}", sz_vd(k), span_name(span, nl))
                                 } else if !vias_clear {
                                     format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
                                 } else if !tracks_clear {

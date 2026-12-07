@@ -202,6 +202,12 @@ pub fn vias_in_pads(board: &Board) -> usize {
 }
 
 /// The gap a via keeps from a surface pad on these layers, as the board covers its vias.
+/// Whether a via stands in a surface pad (its centre in the pad): a via in the pad, filled and
+/// capped by the maker, whose neighbours' paste has nothing to run into.
+pub fn via_in_a_pad(pads: &[crate::board::AbsPad], v: &crate::board::Via, nl: usize) -> bool {
+    pads.iter().any(|p| p.kind == PadKind::Smd && p.layers & v.layer_mask(nl) != 0 && p.shape.sdf(v.pos) <= 1e-6)
+}
+
 pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
     let n = board.layers.len();
     let open = (pad_layers & 1 != 0 && board.open_vias[0]) || (n > 1 && pad_layers & (1 << (n - 1)) != 0 && board.open_vias[1]);
@@ -281,7 +287,7 @@ pub fn check(board: &Board) -> Report {
                     if let (Kind::Pad(p), Kind::Via(v)) | (Kind::Via(v), Kind::Pad(p)) = (a.kind, b.kind) {
                         let pad = &ctx.pads[p];
                         let need = via_pad_gap(board, pad.layers);
-                        if pad.kind == PadKind::Smd && pad.shape.sdf(board.vias[v].pos) > 0.0 && gap < need - 1e-6 {
+                        if pad.kind == PadKind::Smd && pad.shape.sdf(board.vias[v].pos) > 0.0 && gap < need - 1e-6 && !via_in_a_pad(&ctx.pads, &board.vias[v], board.layers.len()) {
                             rep.violations.push(Violation {
                                 kind: "via_pad",
                                 nets: (a.net, b.net),
@@ -911,7 +917,8 @@ pub fn take_up_near(board: &mut Board, parts: &[usize]) -> (usize, usize, Vec<us
     let new_pads: Vec<crate::board::AbsPad> = board.abs_pads().into_iter().filter(|ap| parts.contains(&ap.part)).collect();
     let (cl, nl) = (|a: usize, c: usize| board.pair_clearance(a, c), board.layers.len());
     let drop_t: Vec<bool> = board.tracks.iter().map(|t| !t.locked && new_pads.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < cl(ap.net, t.net) - 1e-6)).collect();
-    let by_pad = |ap: &crate::board::AbsPad, v: &crate::board::Via| ap.net == v.net && ap.kind == crate::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < via_pad_gap(board, ap.layers) - 1e-6;
+    let all_pads = board.abs_pads();
+    let by_pad = |ap: &crate::board::AbsPad, v: &crate::board::Via| ap.net == v.net && ap.kind == crate::board::PadKind::Smd && ap.shape.sdf(v.pos) > 0.0 && ap.shape.sdf(v.pos) - v.dia / 2.0 < via_pad_gap(board, ap.layers) - 1e-6 && !via_in_a_pad(&all_pads, v, nl);
     let drop_v: Vec<bool> = board.vias.iter().map(|v| !v.locked && new_pads.iter().any(|ap| ap.layers & v.layer_mask(nl) != 0 && ((ap.net != v.net && ap.shape.sdf(v.pos) - v.dia / 2.0 < cl(ap.net, v.net) - 1e-6) || by_pad(ap, v)))).collect();
     let (nt, nv) = (drop_t.iter().filter(|d| **d).count(), drop_v.iter().filter(|d| **d).count());
     let mut taken: Vec<usize> = board.tracks.iter().zip(&drop_t).filter(|x| *x.1).map(|x| x.0.net).chain(board.vias.iter().zip(&drop_v).filter(|x| *x.1).map(|x| x.0.net)).collect();

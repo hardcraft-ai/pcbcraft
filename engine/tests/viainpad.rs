@@ -292,3 +292,23 @@ fn a_named_ball_left_without_a_via_says_why() {
     let r = route::route(&mut c, &p, &mut |_, _| true);
     assert!(r.in_pad_missed.len() == 1 && r.in_pad_missed[0].contains("not one the router fans out"), "{:?}", r.in_pad_missed);
 }
+
+/// A named ground ball beside another ground ball gets its via in the pad: the via is filled and
+/// capped, so the neighbour's paste has nothing to run into, and `check` counts no via by pad
+/// (GitHub #17, the reasons 0.0.25 gave).
+#[test]
+fn a_named_ball_beside_one_of_its_own_net_gets_its_via() {
+    let mut b = board();
+    let gnd = b.net_id("GND").unwrap();
+    let a3 = b.parts[0].pads.iter().position(|d| d.name == "A3").unwrap();
+    b.parts[0].pads[a3].net = gnd;
+    b.open_vias = [true, true]; // vias not covered by mask: the wider gap a pad's paste needs
+    let p = RouteParams { in_pad: vec!["U1.A4".into()], ..Default::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    let at = pcbcraft::geom::Pt::new(11.0 + (3.0 - 2.5) * 0.4, 15.0 + (0.0 - 2.5) * 0.4);
+    assert!(b.vias.iter().any(|v| v.pos.dist(at) < 0.06 && v.net == gnd), "a via in A4");
+    let chk = drc::check(&b);
+    assert_eq!(chk.count("via_pad"), 0);
+    assert_eq!(chk.count("clearance"), 0);
+}

@@ -386,7 +386,8 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
             whole.contains(&part.refdes.as_str()) || plan.changes.iter().any(|c| matches!(c, Change::PadNet { part: p, pad: n, .. } if p == &part.refdes && n == pad))
         })
         .collect();
-    let near_pad: Vec<bool> = now.vias.iter().map(|v| !v.locked && changed.iter().any(|ap| {
+    let all_pads = now.abs_pads();
+    let near_pad: Vec<bool> = now.vias.iter().map(|v| !v.locked && !drc::via_in_a_pad(&all_pads, v, now.layers.len()) && changed.iter().any(|ap| {
         // As `check` counts it: beside a surface pad, not in it (a via in a pad is meant).
         let d = ap.shape.sdf(v.pos);
         ap.net == v.net && ap.kind == crate::board::PadKind::Smd && d > 0.0 && d - v.dia / 2.0 < drc::via_pad_gap(now, ap.layers)
