@@ -723,6 +723,13 @@ A crash says `pcbcraft hit a fault of its own, not of the board` and writes a re
 Tell the user, and report it with the skill `bug-report` (`skill/bug-report/SKILL.md`): it makes the fault
 happen again on a made-up board, so the user's board is never sent.
 
+A board a command writes is shown to KiCad before the command ends (when KiCad is on the machine; a third of a
+second). `the board this command wrote is one KiCad cannot load` means pcbcraft wrote a file with a fault in it:
+the board is left as it was before the command, nothing is lost, and the file that failed is kept where the
+message says, for the report. Do not try to mend the file by hand; tell the user, report it the same way, and
+go on without that step or another way round. A step with KiCad's own Python (`fill`, parts to the front) that
+does not come back is stopped after ten minutes and says so (`PCBCRAFT_KICAD_SECONDS` sets another limit).
+
 ## Things to know
 
 - KiCad and pcbcraft do not write over each other: while KiCad has the board open (its lock file beside the

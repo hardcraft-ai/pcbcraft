@@ -5,7 +5,8 @@
 use crate::board::*;
 use crate::kicad;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub struct FabReport {
@@ -34,11 +35,60 @@ const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbne
 /// knows how to pour them.
 pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: fill the zones in KiCad (press B) and save")?;
-    let o = Command::new(py).args(["-c", FILL]).arg(board_file).arg(out).output().map_err(|e| e.to_string())?;
-    if !o.status.success() || !out.exists() {
-        return Err(format!("zone fill failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    let o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    if !o.ok || !out.exists() {
+        return Err(format!("zone fill failed: {}", if o.err.is_empty() { "KiCad's Python stopped without saying why: does KiCad open the board?" } else { o.err.as_str() }));
     }
     Ok(())
+}
+
+/// What a run of KiCad's Python left: whether it ended well, what it printed, and the last
+/// thing it said on its way down.
+pub(crate) struct PythonRun {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+}
+
+/// How long KiCad's Python gets for one piece of work (`PCBCRAFT_KICAD_SECONDS`, 600 s).
+pub(crate) fn python_limit() -> Duration {
+    Duration::from_secs(std::env::var("PCBCRAFT_KICAD_SECONDS").ok().and_then(|v| v.parse().ok()).filter(|s| *s > 0).unwrap_or(600))
+}
+
+/// Run a script in KiCad's Python and come back, whatever becomes of it. KiCad's library can
+/// fall over while it loads a board, and the process may then stand for ever without ending:
+/// the run has a time limit, what it printed goes to files, and a process that neither ends
+/// nor dies is left behind with the reason told.
+pub(crate) fn run_python(py: &Path, script: &str, args: &[&Path], limit: Duration) -> Result<PythonRun, String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tag = format!("pcbcraft-py-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let (out_file, err_file) = (std::env::temp_dir().join(format!("{tag}.out")), std::env::temp_dir().join(format!("{tag}.err")));
+    let sink = |f: &Path| std::fs::File::create(f).map_err(|e| format!("{}: {e}", f.display()));
+    let mut child = Command::new(py).args(["-c", script]).args(args).stdin(Stdio::null()).stdout(sink(&out_file)?).stderr(sink(&err_file)?).spawn().map_err(|e| format!("{}: {e}", py.display()))?;
+    let started = Instant::now();
+    let mut killed: Option<Instant> = None;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            // Told to end and still there after a while: it is not waited for any longer.
+            Ok(None) if killed.is_some_and(|k| k.elapsed() > Duration::from_secs(3)) => break None,
+            Ok(None) if killed.is_none() && started.elapsed() > limit => {
+                let _ = child.kill();
+                killed = Some(Instant::now());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let out = std::fs::read_to_string(&out_file).unwrap_or_default();
+    // The last thing said on the way down, past the chatter of the window system.
+    let err = std::fs::read_to_string(&err_file).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty() && !["Debug:", "IMK"].iter().any(|n| l.contains(n))).unwrap_or("").trim().to_string();
+    let _ = (std::fs::remove_file(&out_file), std::fs::remove_file(&err_file));
+    if killed.is_some() {
+        let said = if err.is_empty() { String::new() } else { format!(" (it said: {err})") };
+        return Err(format!("KiCad's Python did not finish in {} s and was stopped{said}: it may have fallen over reading the board. Does KiCad open the file? pcbcraft check BOARD --kicad tells", limit.as_secs()));
+    }
+    Ok(PythonRun { ok: status.is_some_and(|s| s.success()), out, err })
 }
 
 const TO_FRONT: &str = "import pcbnew, sys
@@ -60,12 +110,11 @@ print('flipped', n)
 /// the board (test points, logos) stay where they are. Returns how many parts were turned.
 pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: flip the parts in KiCad")?;
-    let o = Command::new(py).args(["-c", TO_FRONT]).arg(board_file).arg(out).output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    let n = text.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
+    let o = run_python(&py, TO_FRONT, &[board_file, out], python_limit()).map_err(|e| format!("turning the parts to the front failed: {e}"))?;
+    let n = o.out.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
     match n {
         Some(n) if out.exists() => Ok(n),
-        _ => Err(format!("turning the parts to the front failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),
+        _ => Err(format!("turning the parts to the front failed: {}", o.err)),
     }
 }
 

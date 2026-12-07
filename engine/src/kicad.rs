@@ -104,6 +104,23 @@ impl Doc {
         }
     }
 
+    /// Where the footprints are in the tree as it stands now, in the order of the board's parts.
+    /// The parts are read in the order of their footprints and stay in it, so the footprints
+    /// found are the parts as long as there are as many of them.
+    fn footprints(&self) -> Vec<usize> {
+        self.root.items().iter().enumerate().filter(|(_, c)| matches!(c.head(), "footprint" | "module")).map(|(i, _)| i).collect()
+    }
+
+    /// Find the parts in the tree again, after things were put into or taken out of its top by
+    /// hand (`root.items_mut()`): what stands before a footprint moves it. Nothing is done while
+    /// the tree holds another number of footprints than there are parts (one just added).
+    pub fn reindex(&mut self) {
+        let found = self.footprints();
+        if found.len() == self.part_nodes.len() {
+            self.part_nodes = found;
+        }
+    }
+
     /// Take things out of the top of the tree. The parts keep their places in it.
     pub fn retain(&mut self, keep: impl Fn(&Sx) -> bool) {
         let Some(items) = self.root.items_mut() else { return };
@@ -1187,8 +1204,16 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     let items = root.items_mut().expect("board file is a list");
     let fills_hold = opts.outline.is_none() && copper_mark(board) == doc.copper;
 
-    for (part, &ni) in board.parts.iter().zip(&doc.part_nodes) {
+    // The footprints as they stand in the tree now: a command that took a drawing out of the top
+    // of the tree, or put one in, may have left the places it knows behind (a `locked` meant for a
+    // part then went into a line or a zone, and KiCad could not read the file).
+    let found = doc.footprints();
+    let nodes = if found.len() == board.parts.len() { &found } else { &doc.part_nodes };
+    for (part, &ni) in board.parts.iter().zip(nodes) {
         let node = &mut items[ni];
+        if !matches!(node.head(), "footprint" | "module") {
+            continue;
+        }
         let old_rot = node.child("at").and_then(|a| a.f64(3)).unwrap_or(0.0);
         let d = part.rot - old_rot;
         if let Some(at) = node.child_mut("at") {

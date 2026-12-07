@@ -103,6 +103,7 @@ pub fn apply(doc: &mut Doc, old: &Sx) -> Result<TemplateReport, String> {
         rep.zones.push(name);
     }
     root.retain(|n| !matches!(n.head(), "segment" | "via" | "arc"));
+    doc.reindex();
     Ok(rep)
 }
 

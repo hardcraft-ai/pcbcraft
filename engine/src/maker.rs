@@ -246,6 +246,7 @@ pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<(), String> {
         let multi = c.child("layers").map(|l| (1..l.items().len()).filter_map(|i| l.text(i)).all(on)).unwrap_or(true);
         single && multi
     });
+    doc.reindex();
     Ok(())
 }
 

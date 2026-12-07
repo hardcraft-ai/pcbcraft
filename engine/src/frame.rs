@@ -242,5 +242,7 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &FrameParams) -> Result<FrameRepor
     let mut members = vec![Sx::atom("members")];
     members.extend(made.into_iter().map(Sx::str));
     root.push(Sx::List(vec![Sx::atom("group"), Sx::str(format!("{GROUP} {m}")), Sx::list("uuid", vec![Sx::str(rng.uuid())]), Sx::List(members)]));
+    // Old lines went out of the top of the tree and new ones came in: the parts are found again.
+    doc.reindex();
     Ok(rep)
 }

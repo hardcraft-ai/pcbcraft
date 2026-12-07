@@ -684,13 +684,17 @@ pub fn apply(board: &Board, doc: &mut Doc, plan: &Plan) -> Result<(), String> {
     }
 
     // What was drawn the last time goes; then the lines and tables of this plan.
-    let root = doc.root.items_mut().ok_or("bad board file")?;
-    let old: Vec<String> = root
+    let old: Vec<String> = doc
+        .root
+        .items()
         .iter()
         .filter(|g| g.head() == "group" && g.text(1) == Some(GROUP))
         .flat_map(|g| g.child("members").map(|m| (1..m.items().len()).filter_map(|i| m.text(i).map(String::from)).collect::<Vec<_>>()).unwrap_or_default())
         .collect();
-    root.retain(|c| !(c.head() == "group" && c.text(1) == Some(GROUP)) && !c.child("uuid").and_then(|u| u.text(1)).is_some_and(|u| old.iter().any(|o| o == u)));
+    // Through the document, which keeps the parts' places in the tree: a footprint that stands
+    // after the old lines (a fiducial added since) moves up as they go.
+    doc.retain(|c| !(c.head() == "group" && c.text(1) == Some(GROUP)) && !c.child("uuid").and_then(|u| u.text(1)).is_some_and(|u| old.iter().any(|o| o == u)));
+    let root = doc.root.items_mut().ok_or("bad board file")?;
     let mut rng = Rng::new(0x5349_4C4B);
     let mut made: Vec<String> = Vec::new();
     let layer = |back: bool| Sx::list("layer", vec![Sx::str(if back { "B.SilkS" } else { "F.SilkS" })]);
@@ -768,5 +772,7 @@ pub fn strip(doc: &mut Doc) -> usize {
     }
     let before = root.len();
     root.retain(|c| !(drawing(c, "gr_") && on_silk(c)) && !(c.head() == "group" && c.text(1) == Some(GROUP)));
-    n + before - root.len()
+    let n = n + before - root.len();
+    doc.reindex();
+    n
 }

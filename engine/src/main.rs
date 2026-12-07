@@ -3680,6 +3680,8 @@ fn prepare_to_write(from: &Path, out: &Path) -> Result<(), String> {
 /// restore point first, unless a point holds it already.
 fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad::SaveOptions) -> Result<(), String> {
     prepare_to_write(from, out)?;
+    // What stands there now, to put back should KiCad not read what is written.
+    let before = std::fs::read(out).ok();
     // A board that was released is not that revision any more once it is changed: what it
     // says of itself moves on to a trial of the next.
     if let Some((nb, nd, rev)) = pcbcraft::release::moved_on(b, doc, out)? {
@@ -3688,8 +3690,64 @@ fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad:
     } else {
         kicad::save(b, doc, out, opts)?;
     }
+    kicad_reads_or_back(from, out, before)?;
     pcbcraft::service::note_output(out);
     Ok(())
+}
+
+/// Why KiCad cannot load the board file, if it cannot. None when it loads, and when it cannot be
+/// told: no KiCad on the machine, or `PCBCRAFT_NO_KICAD_CHECK` set.
+fn kicad_cannot_read(file: &Path) -> Option<String> {
+    static CLI: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    if std::env::var_os("PCBCRAFT_NO_KICAD_CHECK").is_some() {
+        return None;
+    }
+    let cli = CLI.get_or_init(|| kicad::cli().ok()).as_ref()?;
+    // Any export loads the board first; the placement list is the lightest of them.
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-reads-{}.csv", std::process::id()));
+    let o = std::process::Command::new(cli).args(["pcb", "export", "pos", "--format", "csv", "-o"]).arg(&tmp).arg(file).output().ok()?;
+    let _ = std::fs::remove_file(&tmp);
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    said.lines().find(|l| l.contains("Failed to load board")).map(|l| l.trim().to_string())
+}
+
+/// pcbcraft's own reader is forgiving, KiCad's is not: a board just written is shown to KiCad
+/// (a third of a second), and one it cannot load does not stay. What stood there is put back,
+/// the file that failed is kept beside the temporary files for the report, and the command ends
+/// with the fault. A board KiCad could not read before the command either is let through: that
+/// is not this command's doing.
+fn kicad_reads_or_back(from: &Path, out: &Path, before: Option<Vec<u8>>) -> Result<(), String> {
+    let Some(why) = kicad_cannot_read(out) else { return Ok(()) };
+    let tmp = std::env::temp_dir();
+    // What the command read: the file it came from, or what stood here before it was written over.
+    let came = match (&before, from == out) {
+        (Some(bytes), true) => {
+            let f = tmp.join(format!("pcbcraft-before-{}.kicad_pcb", std::process::id()));
+            std::fs::write(&f, bytes).ok().map(|_| f)
+        }
+        _ => from.exists().then(|| from.to_path_buf()),
+    };
+    let was_bad = came.as_ref().is_some_and(|f| kicad_cannot_read(f).is_some());
+    if let (Some(f), true) = (&came, from == out) {
+        let _ = std::fs::remove_file(f);
+    }
+    if was_bad {
+        println!("  warning: KiCad cannot load {} ({why}), and could not load the board this command read either", out.display());
+        return Ok(());
+    }
+    let kept = tmp.join(format!("pcbcraft-unreadable-{}.kicad_pcb", std::process::id()));
+    let _ = std::fs::copy(out, &kept);
+    match before {
+        Some(bytes) => std::fs::write(out, bytes).map_err(|e| format!("{}: {e}", out.display()))?,
+        None => {
+            let _ = std::fs::remove_file(out);
+        }
+    }
+    Err(format!(
+        "the board this command wrote is one KiCad cannot load ({why}). That is a fault of pcbcraft, not of the board: {} is left as it was, and what was written is kept as {} for a report (the skill bug-report)",
+        out.display(),
+        kept.display()
+    ))
 }
 
 /// What the board says about itself, and whether that is true.
@@ -7107,6 +7165,10 @@ fn fiducial_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("remove") {
         let gone = fiducial::remove(&mut b, &mut doc);
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+        if !gone.is_empty() {
+            let (nb, _) = kicad::load(&out)?;
+            record(&a, &out, &nb, &drc::check(&nb), "fiducial", &format!("{} mark(s) taken away", gone.len()), Json::Null)?;
+        }
         println!("fiducial   {} mark(s) made by pcbcraft taken away{}{}; wrote {}", gone.len(), if gone.is_empty() { "" } else { ": " }, gone.join(" "), out.display());
         return Ok(true);
     }
@@ -7141,6 +7203,10 @@ fn fiducial_cmd(argv: &[String]) -> Result<bool, String> {
     let rep = fiducial::add(&b, &mut doc, &p);
     if !rep.added.is_empty() {
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+        // A restore point of its own: the marks are not left for the next command to save as
+        // "edited by hand".
+        let (nb, _) = kicad::load(&out)?;
+        record(&a, &out, &nb, &drc::check(&nb), "fiducial", &format!("{} mark(s): {}", rep.added.len(), rep.added.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" ")), Json::Null)?;
     }
     if a.has("json") {
         let added = rep.added.iter().map(|(r, at, back)| Json::obj(vec![("ref", r.as_str().into()), ("x", at.x.into()), ("y", at.y.into()), ("side", fiducial::side_name(*back).into())])).collect();

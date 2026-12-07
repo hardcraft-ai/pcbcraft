@@ -134,3 +134,43 @@ fn vias_covered_or_open() {
     assert_eq!(pcbcraft::kicad::parse(&covered).unwrap().0.open_vias, [false, false]);
     assert_eq!(covered.matches("(tenting").count(), 1);
 }
+
+/// Parts added after the silkscreen was drawn stand after its lines in the file (fiducials, at
+/// the end). When the lines are drawn anew the old ones go and those parts move up in the file:
+/// what is written for a part must still go into its own footprint. It went into whatever stood
+/// where the part had been: `(locked yes)` of three locked fiducials into two lines and a
+/// keep-out, and KiCad could not read the board.
+#[test]
+fn parts_added_after_the_lines_keep_their_own_footprints() {
+    use pcbcraft::sexpr::Sx;
+    let (b, mut doc) = board();
+    // Tables: lines and texts of the board's own, in a group, at the end of the file.
+    let p = SilkParams { height: 2.0, min_height: 2.0, leader: 0.0, ..SilkParams::default() };
+    silk::apply(&b, &mut doc, &silk::plan(&b, &p)).unwrap();
+    let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    assert!(text.contains("gr_line"), "the tables are drawn");
+    // Fiducials after them, each with its keep-out, locked where they stand.
+    let (b, mut doc) = kicad::parse(&text).unwrap();
+    let rep = pcbcraft::fiducial::add(&b, &mut doc, &pcbcraft::fiducial::Params::default());
+    assert!(!rep.added.is_empty());
+    let (mut b, doc) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    for part in b.parts.iter_mut().filter(|q| q.refdes.starts_with("FID")) {
+        part.locked = true;
+    }
+    let (b, mut doc) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    assert!(b.parts.iter().filter(|q| q.locked).count() >= 3, "the fiducials are locked");
+    // The names anew: the old lines go, new ones come at the end.
+    silk::apply(&b, &mut doc, &silk::plan(&b, &p)).unwrap();
+    let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    let root = Sx::parse(&text).unwrap();
+    for n in root.items() {
+        if !matches!(n.head(), "footprint" | "module") {
+            assert!(n.child("locked").is_none(), "a {} of the board says locked: {}", n.head(), n.write().chars().take(120).collect::<String>());
+        }
+    }
+    let (after, _) = kicad::parse(&text).unwrap();
+    assert_eq!(after.parts.len(), b.parts.len());
+    for (x, y) in b.parts.iter().zip(&after.parts) {
+        assert!(x.refdes == y.refdes && x.locked == y.locked && x.pos.dist(y.pos) < 1e-6, "{} became {}", x.refdes, y.refdes);
+    }
+}
