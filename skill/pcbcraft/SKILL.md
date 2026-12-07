@@ -155,7 +155,12 @@ The first command starts the daemon when none runs.
   (`take RUN -o FILE` writes it to a file). The boards the runs write stay in the store until taken: no variant
   is written over. Read what the ranking says about why (open links where, vias, copper), change the placement
   that came closest, and queue the next batch: a few rounds of this do more than any option of one run.
-- **Ending a run**: Ctrl-C on the command ends its run; `pcbcraft queue cancel N` ends one that was queued.
+- **An explore's branches are runs too**: `pcbcraft explore` leaves each branch in the same queue, so a route
+  queued meanwhile gets its turn between them and every branch has its own record, picture and log.
+  The explore prints its number as the batch: `pcbcraft queue --rank --batch N` ranks the branches,
+  `pcbcraft queue take RUN widget` takes any of them, also one explore itself did not keep. The plain
+  `pcbcraft queue` lists the explore and leaves its branches out (`--batch N` or `--all` shows them).
+- **Ending a run**: Ctrl-C on the command ends its run (an explore's branches end with it); `pcbcraft queue cancel N` ends one that was queued.
 - **Which was best**: `pcbcraft queue --rank --board widget` sets the runs that left a board in order, the best
   first: fewest open links, then faults, vias and copper, whatever made them (other parameters, other
   placements). `queue show N` gives the parameters of the one to go on from; its board is in the store

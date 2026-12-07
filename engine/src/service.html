@@ -90,11 +90,12 @@ async function list() {
   // The runs queued together (pcbcraft queue add) are a batch: several placements of one design.
   const batches = [...new Set(jobs.map(j => j.batch).filter(Boolean))].sort((a, b) => b - a);
   const inBatch = filter.startsWith("batch:") ? +filter.slice(6) : 0;
-  const shown = jobs.filter(j => !filter || (inBatch ? j.batch === inBatch : boardOf(j) === filter)).sort(order === "best" ? rank : (a, b) => b.id - a.id);
+  // The branches of an explore are shown with their batch, or when the best are asked for.
+  const shown = jobs.filter(j => inBatch ? j.batch === inBatch : (order === "best" || !j.parent) && (!filter || boardOf(j) === filter)).sort(order === "best" ? rank : (a, b) => b.id - a.id);
   $("#main").innerHTML = `
   <div class="bar">
     <span class="seg"><button data-o="newest" class="${order === "newest" ? "on" : ""}">Newest first</button><button data-o="best" class="${order === "best" ? "on" : ""}">Best first</button></span>
-    <select id="board"><option value="">every board</option>${batches.map(b => `<option value="batch:${b}" ${b === inBatch ? "selected" : ""}>batch ${b} (${jobs.filter(j => j.batch === b).length} boards)</option>`).join("")}${boards.map(b => `<option ${b === filter ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>
+    <select id="board"><option value="">every board</option>${batches.map(b => `<option value="batch:${b}" ${b === inBatch ? "selected" : ""}>batch ${b} (${jobs.filter(j => j.batch === b).length} ${jobs.some(j => j.parent === b) ? "branches" : "boards"})</option>`).join("")}${boards.map(b => `<option ${b === filter ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>
     <button id="cmp" ${picked.size < 2 ? "disabled" : ""}>Compare ${picked.size || ""}</button>
     ${inBatch ? `<button id="cmpbest">Compare the best of the batch</button>` : ""}
     <span class="dim">${shown.length} run(s)</span>
@@ -102,13 +103,14 @@ async function list() {
   <div class="card"><table><thead><tr><th></th><th class="n">#</th><th>State</th><th>Command</th><th>Board</th><th class="n">Open</th><th class="n">Faults</th><th class="n">Vias</th><th class="n">Copper mm</th><th class="n">Time s</th><th>Queued</th><th>By</th><th>Note</th></tr></thead>
   <tbody>${shown.map(j => { const m = metrics(j); return `<tr class="row" data-id="${j.id}">
     <td><input type="checkbox" data-pick="${j.id}" ${picked.has(j.id) ? "checked" : ""}></td>
-    <td class="n">${j.id}</td><td>${state(j)}</td><td>${esc(command(j))}${j.from ? ` <span class="dim">from #${j.from}</span>` : ""}${j.batch ? ` <span class="dim">batch ${j.batch}</span>` : ""}</td><td>${esc(boardOf(j))}</td>
+    <td class="n">${j.id}</td><td>${state(j)}</td><td>${esc(command(j))}${j.from ? ` <span class="dim">from #${j.from}</span>` : ""}${j.batch ? ` <span class="dim">batch ${j.batch}</span>` : ""}${batches.includes(j.id) && j.batch !== j.id ? ` <a href="#/" data-batch="${j.id}">${jobs.filter(x => x.parent === j.id).length} branches</a>` : ""}</td><td>${esc(boardOf(j))}</td>
     <td class="n">${num(m?.unconnected_links)}</td><td class="n">${num(errors(m))}</td><td class="n">${num(m?.vias)}</td><td class="n">${num(m?.track_mm)}</td><td class="n">${num(j.seconds, 1)}</td>
     <td>${esc(when(j.queued))}</td><td>${esc(j.who)}</td><td class="wrap dim">${esc(j.note || results(j).at(-1)?.params?.label || "")}</td></tr>`; }).join("")}</tbody></table>
   ${shown.length ? "" : `<p class="dim">No runs yet: <span class="mono">pcbcraft route BOARD</span> makes the first.</p>`}</div>`;
   $("#main").onclick = e => {
-    const o = e.target.dataset.o, p = e.target.dataset.pick;
-    if (o) { order = o; list(); }
+    const o = e.target.dataset.o, p = e.target.dataset.pick, t = e.target.dataset.batch;
+    if (t) { e.preventDefault(); filter = "batch:" + t; list(); }
+    else if (o) { order = o; list(); }
     else if (p) { e.target.checked ? picked.add(+p) : picked.delete(+p); $("#cmp").disabled = picked.size < 2; $("#cmp").textContent = "Compare " + (picked.size || ""); }
     else if (e.target.id === "cmpbest") location.hash = "#/compare/" + shown.filter(metrics).sort(rank).slice(0, 6).map(j => j.id).join(",");
     else if (e.target.id === "cmp") location.hash = "#/compare/" + [...picked].sort((a, b) => a - b).join(",");

@@ -365,7 +365,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            branches are their placements shaken a little (with --place) or their
                            routing parameters with a knob or two turned. Stops early when all K
                            have nothing left to settle. K is how many boards you want in the end.
-      --jobs J             branches run side by side here (default: all cores but two)
+      --jobs J             branches run side by side here (default: all cores but two). Through
+                           the service every branch is a run of its own in the same queue
+                           (pcbcraft queue --rank --batch N, N the explore's own number): the
+                           daemon decides how many go at once, two branches in the room of one
+                           other run, and --jobs only holds this explore back to J at a time
       --share REMOTE       put the branches in a queue at a git remote (a name such as origin, a URL
                            or a path) so that other machines can take some: see worker
       --effort NAME        look, normal, thorough or relentless: the branches and generations that
@@ -378,7 +382,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                   [--user-header NAME]
                                            the service of this machine: every route, place and explore
                                            goes through it. It queues the runs (N side by side,
-                                           default half the cores), gives each its share of the cores,
+                                           default half the cores; the branches of an explore are
+                                           runs of their own, two in the room of one other run),
+                                           gives each its share of the cores,
                                            and keeps of every run the board, schematic and rules that
                                            went in, the parameters in full, and the board, log and
                                            figures that came out. A command starts one when none
@@ -964,8 +970,6 @@ fn usage_index() -> String {
     out
 }
 
-/// The options a command takes: those its help names, those of the commands whose options it
-/// takes too, and the few every command knows. None for a command that hands its words on.
 /// The first option among `words` that `cmd` does not know, as the complaint about it. The
 /// words after a bare `--` belong to another command (`queue add ... -- route ...`).
 fn unknown_option(cmd: &str, words: &[String]) -> Option<String> {
@@ -983,6 +987,8 @@ fn unknown_option(cmd: &str, words: &[String]) -> Option<String> {
     None
 }
 
+/// The options a command takes: those its help names, those of the commands whose options it
+/// takes too, and the few every command knows. None for a command that hands its words on.
 fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
     if matches!(cmd, "try" | "help" | "--help" | "-h" | "version" | "--version" | "-V") {
         return None;
@@ -999,6 +1005,10 @@ fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
         text.push_str(&usage_of(c).unwrap_or_default());
     }
     let mut known: std::collections::BTreeSet<String> = ["maker", "quiet", "help"].iter().map(|s| s.to_string()).collect();
+    if cmd == "explore" {
+        // How an explore names a branch to the run of the service that makes it: not for people.
+        known.insert("run-branch".to_string());
+    }
     let b = text.as_bytes();
     let mut i = 0;
     while let Some(k) = text[i..].find("--") {
@@ -2228,7 +2238,8 @@ fn metric(m: &Json, k: &str) -> f64 {
 
 fn branch_line(job: &explore::Job, m: &Json) {
     let n = |k: &str| metric(m, k);
-    let who = m.get("worker").and_then(|w| w.as_str()).map(|w| format!(" [{w}]")).unwrap_or_default();
+    // Where it was made: another machine by its name, a run of the service by its number.
+    let who = m.get("worker").and_then(|w| w.as_str()).map(|w| format!(" [{w}]")).or_else(|| m.get("run").and_then(|r| r.as_f64()).map(|r| format!(" [run #{r:.0}]"))).unwrap_or_default();
     match m.get("error").and_then(|e| e.as_str()) {
         Some(e) => println!("  branch {:>3}: failed: {e}{who}  ({})", job.n, job.label),
         None => println!(
@@ -2245,8 +2256,152 @@ fn branch_line(job: &explore::Job, m: &Json) {
     }
 }
 
+/// One branch of an explore as a run of the service of its own (`explore --run-branch SPEC`,
+/// left with the daemon by the explore): the board and the job are read from where the explore
+/// laid them, the board that comes out stays in the run's folder in the store.
+fn explore_branch(spec: &str) -> Result<bool, String> {
+    let j = Json::parse(&std::fs::read_to_string(spec).map_err(|e| format!("{spec}: {e}"))?).map_err(|e| format!("{spec}: {e}"))?;
+    let board = PathBuf::from(j.get("board").and_then(|b| b.as_str()).ok_or("branch: no board")?);
+    pcbcraft::service::note_input(&board);
+    let src = std::fs::read_to_string(&board).map_err(|e| format!("{}: {e}", board.display()))?;
+    let project = std::fs::read_to_string(board.with_extension("kicad_pro")).ok();
+    let job = explore::Job::from_json(j.get("job").ok_or("branch: no job")?)?;
+    let o = explore::run_guarded(&src, project.as_deref(), &job, &std::sync::atomic::AtomicBool::new(false))?;
+    let dir = pcbcraft::service::job_dir().map(|d| d.join("work")).unwrap_or_else(|| board.with_extension("out"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let out = dir.join(board.file_name().unwrap_or_default());
+    std::fs::write(&out, &o.board).map_err(|e| format!("{}: {e}", out.display()))?;
+    if let Some(p) = &project {
+        let _ = std::fs::write(out.with_extension("kicad_pro"), p);
+    }
+    pcbcraft::service::note_output(&out);
+    pcbcraft::service::note_result("explore", &job.to_json(), &o.metrics);
+    branch_line(&job, &o.metrics);
+    Ok(true)
+}
+
+/// Where an explore that is a run of the service leaves its branches: the daemon, the run's own
+/// folder and number, the name of the board's file, and how many branches at once (--jobs).
+struct Branches {
+    client: pcbcraft::service::Client,
+    home: PathBuf,
+    run: u64,
+    name: String,
+    at_once: Option<usize>,
+}
+
+impl Branches {
+    /// The branches of one generation as runs of the service, side by side with whatever else
+    /// is queued there. `each` hears of every branch as it ends; the results in the jobs' order.
+    fn run(&self, generation: usize, boards: &[String], project: Option<&str>, jobs: &[explore::Job], each: &mut dyn FnMut(&explore::Job, &Result<explore::Outcome, String>)) -> Vec<Result<explore::Outcome, String>> {
+        let dir = self.home.join("branches").join(format!("g{generation}"));
+        let lay = || -> Result<Vec<PathBuf>, String> {
+            let mut paths = Vec::new();
+            for (k, text) in boards.iter().enumerate() {
+                let d = dir.join(format!("b{k}"));
+                std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                let f = d.join(&self.name);
+                std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
+                if let Some(p) = project {
+                    std::fs::write(f.with_extension("kicad_pro"), p).map_err(|e| format!("{}: {e}", f.display()))?;
+                }
+                paths.push(f);
+            }
+            Ok(paths)
+        };
+        let paths = match lay() {
+            Ok(p) => p,
+            Err(e) => return jobs.iter().map(|_| Err(e.clone())).collect(),
+        };
+        let mut results: Vec<Option<Result<explore::Outcome, String>>> = jobs.iter().map(|_| None).collect();
+        let mut ids: Vec<Option<u64>> = vec![None; jobs.len()];
+        let (mut next, mut silent) = (0, 0);
+        loop {
+            // Leave with the daemon what is not there yet, as many at once as was asked.
+            while next < jobs.len() && self.at_once.is_none_or(|n| ids.iter().zip(&results).filter(|(i, r)| i.is_some() && r.is_none()).count() < n.max(1)) {
+                let job = &jobs[next];
+                let left = (|| {
+                    let board = paths.get(job.board).ok_or("job: no such board")?;
+                    let spec = dir.join(format!("n{}.json", job.n));
+                    std::fs::write(&spec, Json::obj(vec![("board", board.to_string_lossy().to_string().into()), ("job", job.to_json())]).pretty()).map_err(|e| format!("{}: {e}", spec.display()))?;
+                    self.client.submit_branch(&["explore".to_string(), "--run-branch".to_string(), spec.to_string_lossy().to_string()], &dir, self.run, &job.label)
+                })();
+                match left {
+                    Ok(id) => ids[next] = Some(id),
+                    Err(e) => {
+                        let r = Err(e);
+                        each(job, &r);
+                        results[next] = Some(r);
+                    }
+                }
+                next += 1;
+            }
+            if next >= jobs.len() && results.iter().all(|r| r.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let list = match self.client.batch(self.run) {
+                Ok(l) => {
+                    silent = 0;
+                    l
+                }
+                Err(e) => {
+                    // A daemon that stays away took the branches with it.
+                    silent += 1;
+                    if silent > 40 {
+                        for (i, job) in jobs.iter().enumerate() {
+                            if results[i].is_some() {
+                                continue;
+                            }
+                            let r = Err(format!("the service went away: {e}"));
+                            each(job, &r);
+                            results[i] = Some(r);
+                        }
+                        break;
+                    }
+                    continue;
+                }
+            };
+            for (i, job) in jobs.iter().enumerate() {
+                let (Some(id), None) = (ids[i], &results[i]) else { continue };
+                let Some(j) = list.iter().find(|j| j.get("id").and_then(|v| v.as_f64()) == Some(id as f64)) else { continue };
+                let state = j.get("state").and_then(|s| s.as_str()).unwrap_or("");
+                if matches!(state, "queued" | "running") {
+                    continue;
+                }
+                let rec = j.get("record");
+                let board = rec
+                    .and_then(|r| r.get("outputs"))
+                    .and_then(|o| o.as_arr().iter().rev().find(|f| f.get("role").and_then(|r| r.as_str()) == Some("board")))
+                    .and_then(|f| f.get("path"))
+                    .and_then(|p| p.as_str())
+                    .and_then(|p| std::fs::read_to_string(p).ok());
+                let metrics = rec.and_then(|r| r.get("results")).and_then(|r| r.as_arr().last()).and_then(|r| r.get("metrics")).cloned();
+                let r = match (state, board, metrics) {
+                    ("done", Some(board), Some(mut metrics)) => {
+                        metrics.set("run", (id as usize).into());
+                        Ok(explore::Outcome { board, metrics })
+                    }
+                    _ => {
+                        // What the branch said last is why it has no board.
+                        let said = self.client.text(id, "err").unwrap_or_default();
+                        let why = said.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim_start_matches("pcbcraft: ").to_string());
+                        Err(why.unwrap_or_else(|| format!("the run of the branch (#{id}) was {state}")))
+                    }
+                };
+                each(job, &r);
+                results[i] = Some(r);
+            }
+        }
+        results.into_iter().map(|r| r.unwrap_or_else(|| Err("stopped".into()))).collect()
+    }
+}
+
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
+    if let Some(spec) = a.get("run-branch") {
+        return explore_branch(spec);
+    }
     let path = a.board()?;
     note_rules(&path);
     if !a.has("o") {
@@ -2296,6 +2451,17 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     );
     let t0 = std::time::Instant::now();
     let stop = std::sync::atomic::AtomicBool::new(false);
+    let service = match (pcbcraft::service::job_dir(), a.get("share")) {
+        (Some(home), None) => pcbcraft::service::Client::connect(false).ok().and_then(|client| {
+            let run = home.file_name()?.to_string_lossy().parse::<u64>().ok()?;
+            let name = path.file_name()?.to_string_lossy().to_string();
+            Some(Branches { client, home, run, name, at_once: a.num("jobs").ok().flatten().map(|n| n as usize) })
+        }),
+        _ => None,
+    };
+    if let Some(s) = &service {
+        println!("service    the branches are runs of the service, batch {0}: pcbcraft queue --rank --batch {0} sets them in order", s.run);
+    }
 
     let queue = match a.get("share") {
         None => None,
@@ -2345,10 +2511,16 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
         let mut run_name = None;
         match &queue {
             None => {
-                let results = explore::run_local(&boards, branch_src.as_deref(), &jobs, threads.max(1), &stop, &mut |job, r| match r {
+                let said = &mut |job: &explore::Job, r: &Result<explore::Outcome, String>| match r {
                     Ok(o) => branch_line(job, &o.metrics),
                     Err(e) => branch_line(job, &Json::obj(vec![("error", e.as_str().into())])),
-                });
+                };
+                // As a run of the service the explore leaves its branches in the same queue: each
+                // is a run with its own record, and the daemon decides how many go side by side.
+                let results = match &service {
+                    Some(s) => s.run(generation, &boards, branch_src.as_deref(), &jobs, said),
+                    None => explore::run_local(&boards, branch_src.as_deref(), &jobs, threads.max(1), &stop, said),
+                };
                 for (job, r) in jobs.iter().zip(results) {
                     fresh.push(match r {
                         Ok(o) => Branch { job: job.clone(), generation, metrics: o.metrics, board: Some(o.board), shared: None },
@@ -2981,7 +3153,8 @@ fn run_line(j: &Json) -> String {
         (st, _) => st.to_string(),
     };
     let secs = j.get("seconds").and_then(|v| v.as_f64()).map(|x| format!("{x:.0} s")).unwrap_or_default();
-    format!("#{:<5} {:<19} {:<8} {:<28} {:<34} {:>7}  {}  {}", j.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0), state, argv.first().copied().unwrap_or(""), board, figures, secs, s("queued"), s("who"))
+    let line = format!("#{:<5} {:<19} {:<8} {:<28} {:<34} {:>7}  {}  {}", j.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0), state, argv.first().copied().unwrap_or(""), board, figures, secs, s("queued"), s("who"));
+    if s("note").is_empty() { line } else { format!("{line}  ({})", s("note")) }
 }
 
 /// `pcbcraft queue add BOARD|FOLDER... [--note TEXT] -- route|place [options]`: one run for
@@ -3087,10 +3260,19 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
     let in_batch = |j: &Json, b: f64| j.get("batch").and_then(|v| v.as_f64()) == Some(b);
     match a.pos.first().map(String::as_str) {
         None | Some("list") => {
-            let mut jobs = c.jobs(if a.has("all") || a.has("rank") || a.has("board") || a.has("batch") { 1000 } else { 20 })?;
+            let wide = a.has("all") || a.has("rank") || a.has("board") || a.has("batch");
+            let mut jobs = c.jobs(if wide { 1000 } else { 300 })?;
             // --batch N: the runs queued together with queue add.
             if let Some(b) = a.num("batch")? {
                 jobs.retain(|j| in_batch(j, b));
+            } else if !a.has("all") && !a.has("rank") {
+                // The branches of an explore are listed with their batch, not among the runs
+                // a person made.
+                jobs.retain(|j| j.get("parent").and_then(|p| p.as_f64()).is_none());
+            }
+            if !wide {
+                // The newest twenty.
+                jobs.truncate(20);
             }
             // --board NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
             if let Some(b) = a.get("board") {

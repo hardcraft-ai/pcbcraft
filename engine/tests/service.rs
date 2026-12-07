@@ -313,3 +313,58 @@ fn boards_queued_together_are_a_batch_and_one_is_taken() {
     assert!(ok && std::fs::read_to_string(&taken).unwrap().contains("(segment"), "{said}");
     assert!(!run(&["queue", "take", "2"]).0);
 }
+
+/// An explore that is a run of the service leaves its branches in the same queue: each is a
+/// run of its own with its board in the store, in the batch of the explore, and the explore
+/// reads its results from them. Branches still on when the explore ends are ended with it.
+#[test]
+fn the_branches_of_an_explore_are_runs_of_their_own() {
+    let d = Daemon::start("branches", 2);
+    let board = d.board("b.kicad_pcb", 30);
+    let explore = |out: &str, branches: &str| {
+        let argv: Vec<String> = ["explore", &board.to_string_lossy(), "--branches", branches, "--keep", "2", "-o", &d.dir.join(out).to_string_lossy()].iter().map(|s| s.to_string()).collect();
+        d.client().submit_as(&argv, &d.dir, Path::new(EXE), false).unwrap()
+    };
+    let first = explore("out", "4");
+    assert_eq!(d.client().follow(first, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+    // The explore took no room of its own, its four branches one core each.
+    let j = d.client().job(first).unwrap();
+    assert_eq!(j.get("weight").and_then(|v| v.as_f64()), Some(0.0), "{j:?}");
+    let branches = d.client().batch(first).unwrap();
+    assert_eq!(branches.len(), 4);
+    let store = std::fs::canonicalize(d.dir.join("store")).unwrap();
+    for b in &branches {
+        assert_eq!(text(b, &["state"]), "done");
+        assert_eq!(b.get("parent").and_then(|v| v.as_f64()), Some(first as f64));
+        assert_eq!(b.get("light").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(b.get("cores").and_then(|v| v.as_f64()), Some(1.0));
+        let wrote = text(&b.path(&["record", "outputs"]).unwrap().as_arr()[0], &["path"]);
+        assert!(Path::new(&wrote).starts_with(&store), "{wrote}");
+        assert!(b.path(&["record", "results"]).unwrap().as_arr()[0].path(&["params", "route", "via_cost"]).is_some());
+    }
+    // What the explore kept is what two of its branches wrote.
+    let said = d.client().text(first, "out").unwrap();
+    assert!(said.contains("the branches are runs of the service, batch") && said.contains("4 of 4 branches finished"), "{said}");
+    let kept: Vec<Vec<u8>> = std::fs::read_dir(d.dir.join("out")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kicad_pcb")).map(|p| std::fs::read(p).unwrap()).collect();
+    assert_eq!(kept.len(), 2);
+    let made: Vec<Vec<u8>> = branches.iter().map(|b| std::fs::read(text(&b.path(&["record", "outputs"]).unwrap().as_arr()[0], &["path"])).unwrap()).collect();
+    assert!(kept.iter().all(|k| made.contains(k)));
+
+    // An explore ended while its branches are on or waiting takes them with it.
+    let big = d.board("big.kicad_pcb", 150);
+    let argv: Vec<String> = ["explore", &big.to_string_lossy(), "--place", "--branches", "12", "-o", &d.dir.join("out2").to_string_lossy()].iter().map(|s| s.to_string()).collect();
+    let second = d.client().submit_as(&argv, &d.dir, Path::new(EXE), false).unwrap();
+    let t0 = Instant::now();
+    while d.client().batch(second).unwrap().len() < 12 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "the explore left no branches");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(d.client().cancel(second).unwrap());
+    d.wait_for(second, "cancelled", 10);
+    let t0 = Instant::now();
+    while d.client().batch(second).unwrap().iter().any(|b| matches!(text(b, &["state"]).as_str(), "queued" | "running")) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "branches went on after their explore was ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(d.client().batch(second).unwrap().iter().any(|b| text(b, &["state"]) == "cancelled"));
+}

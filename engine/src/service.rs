@@ -364,8 +364,13 @@ pub struct Job {
     /// The run this one was made from on the daemon's page, with other parameters.
     pub from: Option<u64>,
     pub note: String,
-    /// The runs queued together with `pcbcraft queue add` share the number of their first.
+    /// The runs queued together with `pcbcraft queue add` share the number of their first; the
+    /// branches of an explore share the number of the explore.
     pub batch: Option<u64>,
+    /// The run that made this one (a branch of an explore): when that run ends, so does this.
+    pub parent: Option<u64>,
+    /// A run on one core (a branch): two of them take the room of one other run.
+    pub light: bool,
 }
 
 impl Job {
@@ -390,6 +395,8 @@ impl Job {
             ("from", self.from.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
             ("note", self.note.as_str().into()),
             ("batch", self.batch.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
+            ("parent", self.parent.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
+            ("light", self.light.into()),
         ])
     }
 
@@ -415,6 +422,8 @@ impl Job {
             from: n("from").map(|x| x as u64),
             note: s("note").unwrap_or_default(),
             batch: n("batch").map(|x| x as u64),
+            parent: n("parent").map(|x| x as u64),
+            light: j.get("light").and_then(|v| v.as_bool()).unwrap_or(false),
         })
     }
 }
@@ -526,16 +535,21 @@ impl Shared {
             if g.stop {
                 return;
             }
-            let running: Vec<usize> = g.jobs.values().filter(|j| j.state == State::Running).map(|j| j.weight).collect();
+            // Room is counted in halves of a run: a run on one core (a branch of an explore) takes
+            // one, any other run two for each of its weight, an explore that only hands out its
+            // branches none.
+            let load = |j: &Job| if j.light { 1 } else { 2 * j.weight.min(self.opts.capacity) };
+            let busy: usize = g.jobs.values().filter(|j| j.state == State::Running).map(load).sum();
             let Some(id) = g.jobs.values().find(|j| j.state == State::Queued).map(|j| j.id) else { return };
-            let weight = g.jobs[&id].weight.min(self.opts.capacity);
-            if !running.is_empty() && running.iter().sum::<usize>() + weight > self.opts.capacity {
+            let mine = load(&g.jobs[&id]);
+            if busy > 0 && busy + mine > 2 * self.opts.capacity {
                 return;
             }
             let dir = self.store.job_dir(id);
-            // The cores of the machine, shared by the runs on now: a run alone has them all.
+            // The cores of the machine, shared by the runs on now by what they take of the room:
+            // a run alone has them all, a branch has one.
             let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-            let share = (all / (running.len() + 1)).max(1);
+            let share = if g.jobs[&id].light { 1 } else { (all * mine.max(1) / (busy + mine).max(1)).max(1) };
             let env = g.live.get(&id).map(|l| l.env.clone()).unwrap_or_default();
             let job = g.jobs.get_mut(&id).unwrap();
             job.cores = share;
@@ -546,7 +560,8 @@ impl Shared {
                 if !env.is_empty() {
                     c.env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 }
-                c.env(JOB_DIR_ENV, &dir).env(CORES_ENV, share.to_string()).env_remove(NO_DAEMON_ENV);
+                // The run finds this daemon, not another, when it has runs of its own to leave.
+                c.env(JOB_DIR_ENV, &dir).env(CORES_ENV, share.to_string()).env(STORE_ENV, &self.store.dir).env(ADDR_ENV, &self.addr).env_remove(NO_DAEMON_ENV);
                 c.spawn().map_err(|e| format!("{}: {e}", job.exe))
             })();
             match spawned {
@@ -600,8 +615,13 @@ impl Shared {
                 job.ended = Some(now());
                 job.seconds = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
                 let job = job.clone();
+                // The runs it made go with it: branches nobody will read are not worth the cores.
+                let made: Vec<u64> = g.jobs.values().filter(|j| j.parent == Some(id) && !j.state.over()).map(|j| j.id).collect();
                 drop(g);
                 self.save(&job);
+                for m in made {
+                    self.cancel(m);
+                }
                 break;
             }
         }
@@ -645,6 +665,15 @@ impl Shared {
         let exe = s("exe").or_else(|| self.exe.as_ref().map(|e| e.0.to_string_lossy().to_string())).ok_or("exe missing")?;
         let env: Vec<(String, String)> = body.get("env").map(|e| e.entries().filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
         let explore = argv.iter().any(|w| w == "explore");
+        // A branch of an explore, left here by the explore itself: one core, and over with it.
+        let parent = body.get("parent").and_then(|v| v.as_f64()).map(|n| n as u64);
+        // An explore hands its branches to this queue and takes no room itself, unless it
+        // shares them with other machines and works on them in its own process.
+        let weight = match (explore, parent) {
+            (true, None) if argv.iter().any(|w| w == "--share") => self.opts.capacity,
+            (true, None) => 0,
+            _ => 1,
+        };
         // `pcbcraft queue add`: the board the run writes stays in the store, in the run's own
         // folder, under the name of the board it read. Nothing of the caller's is written over.
         let keep = body.get("keep").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -664,7 +693,7 @@ impl Shared {
             argv.push(work.join(name).to_string_lossy().to_string());
         }
         // The first run of a batch asks for 0 and gives the batch its own number.
-        let batch = body.get("batch").and_then(|v| v.as_f64()).map(|b| if b < 1.0 { id } else { b as u64 });
+        let batch = body.get("batch").and_then(|v| v.as_f64()).map(|b| if b < 1.0 { id } else { b as u64 }).or(parent);
         let job = Job {
             id,
             argv,
@@ -678,13 +707,14 @@ impl Shared {
             started: None,
             ended: None,
             seconds: None,
-            // A run that fills the cores itself takes the daemon's whole room.
-            weight: if explore { self.opts.capacity } else { 1 },
+            weight,
             cores: 1,
             version: s("version").unwrap_or_default(),
             from: None,
             note: s("note").unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect(),
             batch,
+            parent,
+            light: parent.is_some(),
         };
         g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
         g.jobs.insert(id, job.clone());
@@ -768,6 +798,8 @@ impl Shared {
             from: Some(id),
             note: body.get("note").and_then(|n| n.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect(),
             batch: None,
+            parent: None,
+            light: false,
         };
         let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
         g.live.insert(new, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
@@ -875,7 +907,8 @@ pub fn run_on(listener: TcpListener, opts: Options) -> Result<(), String> {
         if job.state.over() {
             continue;
         }
-        if job.attached {
+        // A branch whose explore is gone or starts anew is not worth running.
+        if job.attached || job.parent.is_some() {
             job.state = State::Lost;
             job.ended = Some(now());
             let _ = write_atomic(&store.job_dir(id).join("job.json"), &job.to_json().pretty());
@@ -1033,7 +1066,9 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 }
             }
             ids.sort_unstable_by(|a, b| b.cmp(a));
-            let jobs: Vec<Json> = ids.into_iter().take(limit).filter_map(|i| job_json(sh, i)).collect();
+            // ?batch=N: the runs of one batch only.
+            let batch = req.query.get("batch").and_then(|v| v.parse::<f64>().ok());
+            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b))).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
         ("POST", ["api", "jobs"]) => {
@@ -1315,6 +1350,17 @@ impl Client {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into())])
+    }
+
+    /// A branch of the explore that is run `parent`, left with the daemon by that explore.
+    pub fn submit_branch(&self, argv: &[String], cwd: &Path, parent: u64, note: &str) -> Result<u64, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        self.post(argv, cwd, &exe, false, vec![("parent", Json::Num(parent as f64)), ("note", note.into())])
+    }
+
+    /// The runs of a batch, the newest first.
+    pub fn batch(&self, batch: u64) -> Result<Vec<Json>, String> {
+        Ok(self.call("GET", &format!("/api/jobs?limit=1000&batch={batch}"), None)?.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default())
     }
 
     fn post(&self, argv: &[String], cwd: &Path, exe: &Path, attached: bool, more: Vec<(&str, Json)>) -> Result<u64, String> {
