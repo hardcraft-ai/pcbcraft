@@ -2125,10 +2125,17 @@ impl Doc {
 
     /// Take parts away, with what hangs off their pins.
     pub fn remove(&mut self, refs: &[String]) -> Result<(), String> {
+        // Every name is looked up before anything is taken: a supply symbol goes with the wire
+        // of the part it hangs off, and is then not missed when its own turn comes.
+        let there: Vec<String> = self.placed().into_iter().map(|p| p.reference).collect();
+        if let Some(r) = refs.iter().find(|r| !there.contains(r)) {
+            return Err(format!("{r}: no such part on this sheet"));
+        }
         for r in refs {
             let placed: Vec<Placed> = self.placed().into_iter().filter(|p| &p.reference == r).collect();
             if placed.is_empty() {
-                return Err(format!("{r}: no such part on this sheet"));
+                self.said.push(format!("removed    {r}: it went with what was taken before it"));
+                continue;
             }
             let mut n = 0;
             for p in &placed {

@@ -315,3 +315,46 @@ fn a_private_property_of_the_library_stays_there() {
     let y = s.sheets.iter().flat_map(|sh| &sh.symbols).find(|y| y.reference.starts_with('U')).unwrap();
     assert!(!y.fields.iter().any(|f| f.0 == "private" || f.0.starts_with("KLC_")), "{:?}", y.fields);
 }
+
+/// Two supply symbols on one wire, both named to be taken away: the second goes with the first
+/// one's wire, and that is said, not refused. A name that was never on the sheet is refused
+/// before anything is taken.
+#[test]
+fn a_part_that_went_with_another_is_not_missed() {
+    if schedit::search(Path::new("."), &["power".into(), "GND".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schedit-two-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    let mut names = Vec::new();
+    edit(&file, |d| {
+        d.add("Device:R", &AddOptions { at: Some((100.0, 60.0)), ..Default::default() })?;
+        names.push(d.add("power:GND", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() })?);
+        names.push(d.add("power:GND", &AddOptions { at: Some((120.0, 80.0)), ..Default::default() })?);
+        Ok(())
+    })
+    .unwrap();
+    edit(&file, |d| d.connect(&[format!("{}.1", names[0]), format!("{}.1", names[1])], None, Some("wires"))).unwrap();
+    let has = |r: &str| schematic::load(&file, false).unwrap().sheets.iter().flat_map(|sh| &sh.symbols).any(|y| y.reference == r);
+    assert!(has(&names[0]) && has(&names[1]), "{names:?}");
+
+    // One name is wrong: nothing is taken.
+    let before = std::fs::read_to_string(&file).unwrap();
+    assert!(edit(&file, |d| d.remove(&[names[0].clone(), "#PWR99".into()])).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.remove(&names)?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!has(&names[0]) && !has(&names[1]) && has("R1"), "{said:?}");
+    assert_eq!(said.iter().filter(|l| l.starts_with("removed")).count(), 2, "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
