@@ -233,6 +233,7 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
             rep.missing.push((refdes, fp_id));
             continue;
         };
+        zones_onto_board(&mut fp, 148.5, 105.0, 0.0);
         let v = fp.items_mut().ok_or("bad footprint file")?;
         if v.len() < 2 {
             return Err(format!("{fp_id}: bad footprint file"));
@@ -327,12 +328,42 @@ pub fn import(schematic: &Path, out: &Path, copper_layers: usize) -> Result<Impo
     Ok(rep)
 }
 
+/// The zones a library's footprint holds (a keepout under a part) are drawn in the footprint's
+/// own frame; on a board a footprint's zones are written in the board's. Bring them there for a
+/// footprint put at (`x`, `y`) and turned `rot` degrees. Fills are dropped: they are made anew.
+pub(crate) fn zones_onto_board(fp: &mut Sx, x: f64, y: f64, rot: f64) {
+    fn points(node: &mut Sx, x: f64, y: f64, rot: f64) {
+        let Some(v) = node.items_mut() else { return };
+        for c in v.iter_mut() {
+            if matches!(c.head(), "xy" | "start" | "mid" | "end") {
+                let p = crate::geom::Pt::new(x, y) + crate::geom::rot(crate::geom::Pt::new(c.f64(1).unwrap_or(0.0), c.f64(2).unwrap_or(0.0)), rot);
+                let head = c.head().to_string();
+                *c = Sx::list(&head, vec![Sx::num(p.x), Sx::num(p.y)]);
+            } else {
+                points(c, x, y, rot);
+            }
+        }
+    }
+    let Some(v) = fp.items_mut() else { return };
+    for z in v.iter_mut().filter(|c| c.head() == "zone") {
+        if let Some(list) = z.items_mut() {
+            list.retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
+            for pg in list.iter_mut().filter(|c| c.head() == "polygon") {
+                points(pg, x, y, rot);
+            }
+        }
+    }
+}
+
 /// A part's footprint exchanged for `new`, a footprint of the library, named `id`: place, turn
 /// (carried onto pads and texts, as the file holds them), reference, value, its own fields and
 /// the link to the schematic come along from `old`, and each pad keeps the net of the old pad of
 /// the same number.
 pub fn exchange_footprint(old: &Sx, mut new: Sx, id: &str) -> Sx {
     let rot = old.child("at").and_then(|a| a.f64(3)).unwrap_or(0.0);
+    // Its zones go where the part is, before anything else is touched.
+    let place = |i: usize| old.child("at").and_then(|a| a.f64(i)).unwrap_or(0.0);
+    zones_onto_board(&mut new, place(1), place(2), rot);
     let net_of = |pad: &str| old.children("pad").find(|p| p.text(1) == Some(pad)).and_then(|p| p.child("net")).cloned();
     let text_of = |name: &str| old.children("property").find(|p| p.text(1) == Some(name)).and_then(|p| p.text(2)).unwrap_or("").to_string();
     if let Some(v) = new.items_mut() {
@@ -493,4 +524,28 @@ pub fn sync_fields(root: &mut Sx, schematic: &Path, remove: &[String]) -> Result
     rep.no_part = fields.keys().filter(|r| !seen.contains(r) && !r.starts_with('#')).cloned().collect();
     rep.no_part.sort();
     Ok(rep)
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    /// A keepout drawn in a library footprint is written on the board where the part is, turned
+    /// with it: KiCad keeps a footprint's zones in the board's coordinates.
+    #[test]
+    fn a_footprints_zone_goes_where_the_part_is() {
+        let lib = r#"(footprint "KEEP" (layer "F.Cu") (pad "1" smd rect (at -1 0) (size 0.5 0.5) (layers "F.Cu"))
+            (zone (net 0) (net_name "") (layers "F.Cu") (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+              (polygon (pts (xy -0.5 -1) (xy 0.5 -1) (xy 0.5 1) (xy -0.5 1)))
+              (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))))"#;
+        let old = Sx::parse(r#"(footprint "OLD" (layer "F.Cu") (uuid "u") (at 30 20 90) (property "Reference" "U5" (at 0 0 90)) (pad "1" smd rect (at -1 0 90) (size 0.5 0.5) (layers "F.Cu") (net 3 "A")))"#).unwrap();
+        let new = exchange_footprint(&old, Sx::parse(lib).unwrap(), "Lib:KEEP");
+        let zone = new.child("zone").unwrap();
+        assert!(zone.child("filled_polygon").is_none());
+        let pts: Vec<(f64, f64)> = zone.child("polygon").unwrap().child("pts").unwrap().children("xy").map(|p| (p.f64(1).unwrap(), p.f64(2).unwrap())).collect();
+        // As the board's own reading turns a part's points: the same frame the pads are in.
+        let want: Vec<(f64, f64)> = [(-0.5, -1.0), (0.5, -1.0), (0.5, 1.0), (-0.5, 1.0)].iter().map(|&(x, y)| { let p = crate::geom::Pt::new(30.0, 20.0) + crate::geom::rot(crate::geom::Pt::new(x, y), 90.0); (p.x, p.y) }).collect();
+        assert_eq!(pts, want);
+        assert!(pts.iter().all(|p| (p.0 - 30.0).abs() <= 1.0 && (p.1 - 20.0).abs() <= 0.5), "{pts:?}");
+    }
 }

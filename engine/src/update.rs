@@ -277,6 +277,7 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
                 // Beside the board on the right, in a column, for the placer or the person.
                 let (x, y) = (bb.hi.x + 8.0 + 8.0 * (beside / 12) as f64, bb.lo.y + 6.0 * (beside % 12) as f64);
                 beside += 1;
+                import::zones_onto_board(&mut fp, x, y, 0.0);
                 let pad_nets: Vec<(String, Option<f64>)> = fp
                     .children("pad")
                     .map(|pd| {
