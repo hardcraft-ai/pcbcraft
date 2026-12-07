@@ -479,7 +479,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// A repository needs a name to commit under. On a machine where git has none set, the project
 /// gets one of its own, so that restore points can be saved at all.
-fn ensure_identity(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_identity(dir: &Path) -> Result<(), String> {
     for (key, value) in [("user.name", "PCBCraft"), ("user.email", "pcbcraft@localhost")] {
         if git(dir, &["config", key]).map(|v| v.is_empty()).unwrap_or(true) {
             git(dir, &["config", key, value])?;

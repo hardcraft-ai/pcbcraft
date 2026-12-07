@@ -126,6 +126,11 @@ impl Project {
     pub fn ensure_repo(&self) -> Result<(), String> {
         crate::workspace::guard(&self.dir)?;
         if self.is_repo() {
+            // A project that came here some other way than by being taken in (cloned, or made
+            // on another machine) still needs somebody to commit as.
+            if crate::workspace::holds(&self.dir) {
+                crate::workspace::ensure_identity(&self.dir)?;
+            }
             return Ok(());
         }
         // A folder of the person's own is not made a repository behind their back.
@@ -133,6 +138,7 @@ impl Project {
             return Err(format!("{} is in no git repository: the restore points are kept in one (git init there)", self.dir.display()));
         }
         self.git(&["init", "-q", "-b", "main"])?;
+        crate::workspace::ensure_identity(&self.dir)?;
         let ignore = self.dir.join(".gitignore");
         if !ignore.exists() {
             let _ = std::fs::write(&ignore, crate::workspace::IGNORE);

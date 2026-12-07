@@ -14,6 +14,15 @@ fn optimise_pulls_a_board_routed_elsewhere_tight() {
     std::fs::create_dir_all(dir.join("detour")).unwrap();
     // The folder is the workspace of this test: the app changes nothing outside one.
     std::env::set_var("PCBCRAFT_HOME", &dir);
+    // A machine where git has not been told who its user is: the restore point is saved all the
+    // same, under a name the project gets of its own.
+    let nobody = dir.join("gitconfig");
+    std::fs::write(&nobody, "[user]\n\tuseConfigOnly = true\n").unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &nobody);
+    std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    for k in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"] {
+        std::env::remove_var(k);
+    }
     let path = dir.join("detour").join("detour.kicad_pcb");
     // Two pads on one line, and a track between them that goes up and comes back down.
     let pts = [(5.0, 10.0), (8.0, 10.0), (10.0, 8.0), (10.0, 6.0), (10.2, 6.0), (14.2, 10.0), (15.0, 10.0)];
