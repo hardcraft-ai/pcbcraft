@@ -66,6 +66,9 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("rest", p.keep.into()),
         ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
         ("rescue_seconds", p.rescue_seconds.into()),
+        ("rescue_jobs", p.rescue_jobs.into()),
+        ("centre", p.centre.into()),
+        ("axial", p.axial.into()),
     ])
 }
 
@@ -99,6 +102,9 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     p.blind = flag("blind");
     p.vias_spec = j.get("hdi").and_then(|v| v.as_str()).unwrap_or("").to_string();
     p.keep = flag("rest");
+    // A job written before these were kept has neither: both are on unless said otherwise.
+    p.centre = j.get("centre").and_then(|v| v.as_bool()).unwrap_or(true);
+    p.axial = j.get("axial").and_then(|v| v.as_bool()).unwrap_or(true);
     p.in_pad = j.get("in_pad").map(|v| v.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
     if let Some(l) = j.get("layers") {
         p.roles = l

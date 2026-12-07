@@ -374,7 +374,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a quick look before work is spent: one round of routing, an
                                            estimate of how hard the board is and why, how long a run takes
                                            here, and what each amount of effort would run and cost in time
-  pcbcraft daemon [--listen ADDR] [--jobs N] [--host NAME]... [--store DIR]
+  pcbcraft daemon [--listen ADDR] [--jobs N] [--host NAME]... [--store DIR] [--view-only]
+                  [--user-header NAME]
                                            the service of this machine: every route, place and explore
                                            goes through it. It queues the runs (N side by side,
                                            default half the cores), gives each its share of the cores,
@@ -384,11 +385,23 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            runs; run it yourself to keep it up or to set it up. It
                                            listens on this machine only (default 127.0.0.1:7262) and
                                            shows its runs to a browser there; --host NAME lets a
-                                           proxy in front use that name. A daemon whose pcbcraft was
-                                           replaced on disk makes way for the new one when nothing runs
+                                           proxy in front use that name. The page lists the runs
+                                           (newest or best first), shows one with its files, picture
+                                           and log, sets runs side by side, and makes a run again
+                                           with other parameters, on the files the store kept and in
+                                           the store alone; --view-only takes that away, and
+                                           --user-header NAME is the header the proxy names the
+                                           person with. A daemon whose pcbcraft was replaced on disk
+                                           makes way for the new one when nothing runs
   pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
-  pcbcraft queue  [--all] [--json]         the runs of the service, the newest last: number, state,
+  pcbcraft queue  [--all] [--board NAME] [--json]
+                                           the runs of the service, the newest last: number, state,
                                            command, board, open links, vias, copper, seconds
+  pcbcraft queue  --rank [--board NAME] [--top 10] [--json]
+                                           the runs that left a board, the best first: fewest open
+                                           links, then faults, vias and copper. With --board the
+                                           trials of one board, whatever made them: other parameters,
+                                           other placements, the page
   pcbcraft queue  show N [--json]          one run: its command, what it read and wrote (kept by
                                            content, the first letters of each file's SHA-256), the
                                            parameters in full and the figures
@@ -2862,7 +2875,7 @@ fn through_daemon(argv: &[String], detach: bool) -> Option<ExitCode> {
 
 fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::service;
-    let a = Args::parse(argv, &[])?;
+    let a = Args::parse(argv, &["view-only"])?;
     match a.pos.first().map(String::as_str) {
         Some("stop") => {
             service::Client::connect(false)?.stop()?;
@@ -2899,27 +2912,45 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(d) = a.get("store") {
         o.store = PathBuf::from(d);
     }
+    o.view_only = a.has("view-only");
+    o.user_header = a.get("user-header").map(str::to_string);
+    // What the page may set when it makes a run again: the command's options, less those that
+    // name a file or belong to the command line.
+    for cmd in ["route", "place"] {
+        let not = ["svg", "record", "o", "m", "help", "quiet", "json", "queue", "no-daemon", "share"];
+        let opts: Vec<String> = known_options(cmd).unwrap_or_default().into_iter().filter(|k| !not.contains(&k.as_str())).collect();
+        o.again.push((cmd.to_string(), opts));
+    }
     println!("daemon     pcbcraft {} listening on http://{}, {} run(s) side by side, store {}", env!("CARGO_PKG_VERSION"), o.listen, o.capacity, o.store.display());
     service::run(o)?;
     println!("daemon     stopped");
     Ok(true)
 }
 
-/// One line of a run for the list: what it is, how it stands, how its board measures.
-fn run_line(j: &Json) -> String {
-    let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("");
+/// The board a run was about: the file it read, by its name.
+fn run_board(j: &Json) -> String {
     let argv: Vec<&str> = j.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-    let rec = j.get("record");
-    let board = rec
+    j.get("record")
         .and_then(|r| r.get("inputs"))
         .and_then(|i| i.as_arr().iter().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("board")))
         .and_then(|b| b.get("path"))
         .and_then(|p| p.as_str())
         .or_else(|| argv.iter().skip(1).find(|w| !w.starts_with('-')).copied())
         .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()))
-        .unwrap_or_default();
-    let m = rec.and_then(|r| r.get("results")).and_then(|r| r.as_arr().last()).and_then(|r| r.get("metrics"));
-    let n = |k: &str| m.and_then(|m| m.get(k)).and_then(|v| v.as_f64());
+        .unwrap_or_default()
+}
+
+/// A figure of the board a run left, by its name in the record.
+fn run_figure(j: &Json, key: &str) -> Option<f64> {
+    j.get("record")?.get("results")?.as_arr().last()?.get("metrics")?.get(key)?.as_f64()
+}
+
+/// One line of a run for the list: what it is, how it stands, how its board measures.
+fn run_line(j: &Json) -> String {
+    let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let argv: Vec<&str> = j.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let board = run_board(j);
+    let n = |k: &str| run_figure(j, k);
     let figures = match (n("unconnected_links"), n("vias"), n("track_mm")) {
         (Some(o), Some(v), Some(t)) => format!("open {o:.0}, vias {v:.0}, {t:.0} mm"),
         _ => String::new(),
@@ -2934,13 +2965,32 @@ fn run_line(j: &Json) -> String {
 
 fn queue_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::service::Client;
-    let a = Args::parse(argv, &["json", "all"])?;
+    let a = Args::parse(argv, &["json", "all", "rank"])?;
     let c = Client::connect(false)?;
     let number = |w: Option<&String>| -> Result<u64, String> { w.and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| "which run? its number, as pcbcraft queue lists them".to_string()) };
     match a.pos.first().map(String::as_str) {
         None | Some("list") => {
-            let jobs = c.jobs(if a.has("all") { 1000 } else { 20 })?;
+            let mut jobs = c.jobs(if a.has("all") || a.has("rank") || a.has("board") { 1000 } else { 20 })?;
+            // --board NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
+            if let Some(b) = a.get("board") {
+                jobs.retain(|j| run_board(j) == b || run_board(j).strip_suffix(".kicad_pcb") == Some(b));
+            }
+            // --rank: the runs that left a board, the best first: open links, faults, vias, copper.
+            if a.has("rank") {
+                jobs.retain(|j| run_figure(j, "unconnected_links").is_some());
+                let key = |j: &Json| {
+                    let n = |k: &str| run_figure(j, k).unwrap_or(0.0);
+                    (n("unconnected_links"), n("clearance") + n("edge") + n("keepout") + n("via_pad"), n("vias"), n("track_mm"))
+                };
+                jobs.sort_by(|x, y| key(x).partial_cmp(&key(y)).unwrap_or(std::cmp::Ordering::Equal));
+                jobs.truncate(a.num("top")?.map(|n| n as usize).unwrap_or(10).max(1));
+                // Printed in this order: the list below turns its own around.
+                jobs.reverse();
+            }
             if a.has("json") {
+                if a.has("rank") {
+                    jobs.reverse();
+                }
                 println!("{}", Json::Arr(jobs).pretty());
                 return Ok(true);
             }
@@ -3255,21 +3305,7 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
 }
 
 fn route_params_json(p: &RouteParams) -> Json {
-    Json::obj(vec![
-        ("grid", p.grid.into()),
-        ("max_iter", p.max_iter.into()),
-        ("via_cost", p.via_cost.into()),
-        ("turn_cost", p.turn_cost.into()),
-        ("dir_penalty", p.dir_penalty.into()),
-        ("passes", p.optimize_passes.into()),
-        ("fanout_pitch", p.fanout_pitch.into()),
-        ("shy", p.shy.into()),
-        ("blind", p.blind.into()),
-        ("hdi", p.vias.as_ref().map(|h| h.name.clone()).unwrap_or_default().as_str().into()),
-        ("layers", Json::Arr(p.roles.iter().map(|r| r.name().into()).collect())),
-        ("in_pad", Json::Arr(p.in_pad.iter().map(|s| s.as_str().into()).collect())),
-        ("rescue_seconds", p.rescue_seconds.into()),
-    ])
+    explore::route_to_json(p)
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {

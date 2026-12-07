@@ -361,6 +361,9 @@ pub struct Job {
     pub weight: usize,
     pub cores: usize,
     pub version: String,
+    /// The run this one was made from on the daemon's page, with other parameters.
+    pub from: Option<u64>,
+    pub note: String,
 }
 
 impl Job {
@@ -382,6 +385,8 @@ impl Job {
             ("weight", self.weight.into()),
             ("cores", self.cores.into()),
             ("version", self.version.as_str().into()),
+            ("from", self.from.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
+            ("note", self.note.as_str().into()),
         ])
     }
 
@@ -404,6 +409,8 @@ impl Job {
             weight: n("weight").unwrap_or(1.0) as usize,
             cores: n("cores").unwrap_or(1.0) as usize,
             version: s("version").unwrap_or_default(),
+            from: n("from").map(|x| x as u64),
+            note: s("note").unwrap_or_default(),
         })
     }
 }
@@ -415,12 +422,22 @@ pub struct Options {
     /// Names the daemon answers to besides this machine's own, when a proxy stands in front.
     pub hosts: Vec<String>,
     pub store: PathBuf,
+    /// The pcbcraft the daemon runs for its own needs (pictures, runs asked from the page):
+    /// itself, unless a test says otherwise.
+    pub exe: Option<PathBuf>,
+    /// The commands a run may be made again with from the page, each with the options the page
+    /// may set: none that names a file.
+    pub again: Vec<(String, Vec<String>)>,
+    /// The page shows, and starts nothing.
+    pub view_only: bool,
+    /// The header a proxy in front names the person with.
+    pub user_header: Option<String>,
 }
 
 impl Options {
     pub fn new() -> Options {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir() }
+        Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir(), exe: None, again: Vec::new(), view_only: false, user_header: None }
     }
 }
 
@@ -453,6 +470,8 @@ struct Shared {
     token: String,
     exe: Option<(PathBuf, u64, Option<std::time::SystemTime>)>,
     inner: Mutex<Inner>,
+    /// One picture is drawn at a time.
+    drawing: Mutex<()>,
 }
 
 fn random_token() -> String {
@@ -642,6 +661,8 @@ impl Shared {
             weight: if explore { self.opts.capacity } else { 1 },
             cores: 1,
             version: s("version").unwrap_or_default(),
+            from: None,
+            note: String::new(),
         };
         g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
         g.jobs.insert(id, job.clone());
@@ -649,6 +670,123 @@ impl Shared {
         self.save(&job);
         self.schedule();
         Ok(id)
+    }
+
+    /// The pcbcraft the daemon runs for itself.
+    fn own_exe(&self) -> Option<PathBuf> {
+        self.opts.exe.clone().or_else(|| self.exe.as_ref().map(|e| e.0.clone()))
+    }
+
+    /// A run made again from the page with other parameters: the files that went into run `id`
+    /// are laid out in the new run's own folder, and the command is run there on them. Nothing
+    /// outside the store is read or written, and only options that name no file are taken.
+    fn again(self: &Arc<Self>, id: u64, body: &Json, who: String) -> Result<u64, String> {
+        if self.opts.view_only {
+            return Err("this daemon only shows its runs".into());
+        }
+        let src = self.job(id).ok_or("no such run")?;
+        let cmd = match src.argv.first().map(String::as_str) {
+            Some("try") => src.argv[1..].iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default(),
+            Some(c) => c.to_string(),
+            None => String::new(),
+        };
+        let allowed = self.opts.again.iter().find(|(c, _)| *c == cmd).map(|(_, o)| o).ok_or_else(|| format!("a run of {cmd} cannot be made again from here"))?;
+        let record = self.store.read_json(&self.store.job_dir(id).join("record.json")).ok_or("that run kept no record of what it read")?;
+        let inputs = record.get("inputs").map(|i| i.as_arr().to_vec()).unwrap_or_default();
+        let mut words: Vec<String> = Vec::new();
+        for o in body.get("options").map(|o| o.as_arr()).unwrap_or_default() {
+            let name = o.as_arr().first().and_then(|n| n.as_str()).unwrap_or("").trim_start_matches('-').to_string();
+            if !allowed.contains(&name) {
+                return Err(format!("--{name} is not an option of {cmd} that can be set here"));
+            }
+            words.push(format!("--{name}"));
+            if let Some(v) = o.as_arr().get(1).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+                if v.len() > 400 || v.starts_with("--") || v.chars().any(|c| c.is_control()) {
+                    return Err(format!("--{name}: that value cannot be taken"));
+                }
+                words.push(v.to_string());
+            }
+        }
+        let exe = self.own_exe().ok_or("the daemon does not know its own pcbcraft")?;
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        let new = g.next;
+        g.next += 1;
+        drop(g);
+        let work = self.store.job_dir(new).join("work");
+        std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+        let mut board = None;
+        for f in &inputs {
+            let t = |k: &str| f.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let Some(name) = Path::new(t("path")).file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+            let bytes = std::fs::read(self.store.blob_path(t("sha256"))).map_err(|_| format!("{name}: the store no longer holds it"))?;
+            std::fs::write(work.join(&name), bytes).map_err(|e| format!("{name}: {e}"))?;
+            if t("role") == "board" && board.is_none() {
+                board = Some(work.join(&name));
+            }
+        }
+        let board = board.ok_or("that run kept no board")?;
+        let mut argv = vec![cmd, board.to_string_lossy().to_string(), "-o".to_string(), work.join("result.kicad_pcb").to_string_lossy().to_string()];
+        argv.extend(words);
+        let job = Job {
+            id: new,
+            argv,
+            cwd: work.to_string_lossy().to_string(),
+            exe: exe.to_string_lossy().to_string(),
+            who,
+            attached: false,
+            state: State::Queued,
+            exit: None,
+            queued: now(),
+            started: None,
+            ended: None,
+            seconds: None,
+            weight: 1,
+            cores: 1,
+            version: VERSION.to_string(),
+            from: Some(id),
+            note: body.get("note").and_then(|n| n.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect(),
+        };
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        g.live.insert(new, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
+        g.jobs.insert(new, job.clone());
+        drop(g);
+        self.save(&job);
+        self.schedule();
+        Ok(new)
+    }
+
+    /// A picture of a board the run read (`out` false) or wrote, drawn once and kept.
+    fn picture(&self, id: u64, out: bool) -> Result<Vec<u8>, String> {
+        let record = self.store.read_json(&self.store.job_dir(id).join("record.json")).ok_or("no record")?;
+        let list = record.get(if out { "outputs" } else { "inputs" }).map(|l| l.as_arr().to_vec()).unwrap_or_default();
+        let boards: Vec<&Json> = list.iter().filter(|f| f.get("role").and_then(|r| r.as_str()) == Some("board")).collect();
+        // Of the boards written, the last: explore tells its best last.
+        let sha = (if out { boards.last() } else { boards.first() }).and_then(|b| b.get("sha256")).and_then(|v| v.as_str()).ok_or("no board")?.to_string();
+        if sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("no board".into());
+        }
+        let dir = self.store.dir.join("pictures");
+        let svg = dir.join(format!("{sha}.svg"));
+        if let Ok(b) = std::fs::read(&svg) {
+            return Ok(b);
+        }
+        let _one = self.drawing.lock().map_err(|_| "the daemon is broken")?;
+        if let Ok(b) = std::fs::read(&svg) {
+            return Ok(b);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let (board, tmp) = (dir.join(format!("{sha}.kicad_pcb")), dir.join(format!("{sha}.tmp.svg")));
+        std::fs::copy(self.store.blob_path(&sha), &board).map_err(|e| e.to_string())?;
+        // Drawn by a pcbcraft of its own: a board that upsets the drawing does not upset the daemon.
+        let exe = self.own_exe().ok_or("no pcbcraft")?;
+        let done = Command::new(exe).arg("render").arg(&board).arg("-o").arg(&tmp).env_remove(JOB_DIR_ENV).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = std::fs::remove_file(&board);
+        if !done.is_ok_and(|s| s.success()) || !tmp.exists() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("the board could not be drawn".into());
+        }
+        std::fs::rename(&tmp, &svg).map_err(|e| e.to_string())?;
+        std::fs::read(&svg).map_err(|e| e.to_string())
     }
 
     /// How many runs wait before this one.
@@ -725,7 +863,7 @@ pub fn run_on(listener: TcpListener, opts: Options) -> Result<(), String> {
             inner.jobs.insert(id, job);
         }
     }
-    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner) });
+    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner), drawing: Mutex::new(()) });
     sh.schedule();
     // The clock of the daemon: attached runs nobody came to follow are ended, and a daemon whose
     // binary was replaced makes way for the new one when nothing runs.
@@ -844,7 +982,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
     let seg: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let id = |s: &str| s.parse::<u64>().ok();
     match (req.method.as_str(), seg.as_slice()) {
-        ("GET", []) => respond(&mut stream, 200, "text/html; charset=utf-8", PAGE.as_bytes()),
+        ("GET", []) => respond(&mut stream, 200, "text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'", PAGE.as_bytes()),
         ("GET", ["api", "health"]) => {
             let (running, queued) = sh.counts();
             respond_json(
@@ -890,9 +1028,42 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             None => fail(&mut stream, 404, "no such run"),
         },
         ("GET", ["api", "jobs", n, which @ ("out" | "err")]) => match id(n) {
-            Some(i) => respond(&mut stream, 200, "text/plain; charset=utf-8", &std::fs::read(sh.store.job_dir(i).join(format!("{which}.txt"))).unwrap_or_default()),
+            // ?from=N: what was said after the first N bytes (a page that follows the run).
+            Some(i) => {
+                let all = std::fs::read(sh.store.job_dir(i).join(format!("{which}.txt"))).unwrap_or_default();
+                let from = req.query.get("from").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(all.len());
+                respond(&mut stream, 200, "text/plain; charset=utf-8", &all[from..])
+            }
             None => fail(&mut stream, 404, "no such run"),
         },
+        ("GET", ["api", "jobs", n, which @ ("in.svg" | "out.svg")]) => match id(n).map(|i| sh.picture(i, *which == "out.svg")) {
+            Some(Ok(svg)) => respond(&mut stream, 200, "image/svg+xml", &svg),
+            Some(Err(e)) => fail(&mut stream, 404, &e),
+            None => fail(&mut stream, 404, "no such run"),
+        },
+        ("GET", ["api", "options"]) => respond_json(
+            &mut stream,
+            200,
+            &Json::obj(vec![
+                ("view_only", sh.opts.view_only.into()),
+                ("again", Json::Obj(sh.opts.again.iter().map(|(c, o)| (c.clone(), Json::Arr(o.iter().map(|x| x.as_str().into()).collect()))).collect())),
+            ]),
+        ),
+        ("POST", ["api", "jobs", n, "again"]) => {
+            // Asked by the page, not by a page elsewhere: a request a foreign page cannot make
+            // without asking first (JSON), and from where the daemon itself is.
+            let json = req.headers.get("content-type").is_some_and(|t| t.starts_with("application/json"));
+            let same = req.headers.get("origin").is_none_or(|o| o.split_once("://").map(|x| x.1) == req.headers.get("host").map(String::as_str));
+            if !json || !same {
+                return fail(&mut stream, 403, "asked from elsewhere");
+            }
+            let who = sh.opts.user_header.as_ref().and_then(|h| req.headers.get(&h.to_ascii_lowercase())).cloned().unwrap_or_else(|| "page".into());
+            let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
+            match id(n).ok_or("no such run".to_string()).and_then(|i| sh.again(i, &body, who)) {
+                Ok(new) => respond_json(&mut stream, 200, &Json::obj(vec![("ok", true.into()), ("id", (new as usize).into())])),
+                Err(e) => fail(&mut stream, 400, &e),
+            }
+        }
         ("GET", ["api", "jobs", n, "follow"]) => match id(n).filter(|i| sh.job(*i).is_some()) {
             Some(i) => follow(sh, &mut stream, i),
             None => fail(&mut stream, 404, "no such run"),
@@ -913,7 +1084,12 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             Ok(())
         }
         ("GET", ["api", "blobs", sha]) if sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit()) => match std::fs::read(sh.store.blob_path(&sha.to_ascii_lowercase())) {
-            Ok(b) => respond(&mut stream, 200, "application/octet-stream", &b),
+            Ok(b) => {
+                // ?name=FILE: the name the file is saved under.
+                let name: String = req.query.get("name").map(|n| n.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(120).collect()).unwrap_or_default();
+                let kind = if name.is_empty() { "application/octet-stream".to_string() } else { format!("application/octet-stream\r\nContent-Disposition: attachment; filename=\"{name}\"") };
+                respond(&mut stream, 200, &kind, &b)
+            }
             Err(_) => fail(&mut stream, 404, "no such file"),
         },
         _ => fail(&mut stream, 404, "nothing here"),
@@ -999,18 +1175,9 @@ fn follow(sh: &Arc<Shared>, stream: &mut TcpStream, id: u64) -> std::io::Result<
     r
 }
 
-/// The page of a daemon, until it has one worth the name: the runs, the newest first.
-const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>pcbcraft runs</title>
-<style>body{font:14px system-ui,sans-serif;margin:1.5rem;color:#222;background:#fafafa}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.3rem .6rem;border-bottom:1px solid #ddd;white-space:nowrap}td.c{white-space:normal;font-family:ui-monospace,monospace;font-size:12px}
-.running{color:#06c}.failed,.lost{color:#c00}.cancelled{color:#888}@media(prefers-color-scheme:dark){body{background:#181818;color:#ddd}th,td{border-color:#333}}</style>
-<h1>pcbcraft runs</h1><p id="h"></p><table><thead><tr><th>#<th>state<th>command<th>open<th>vias<th>s<th>queued<th>who</thead><tbody id="t"></tbody></table>
-<script>
-const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-async function load(){const h=await (await fetch('api/health')).json();document.getElementById('h').textContent=`version ${h.version}: ${h.running} running, ${h.queued} queued, room for ${h.capacity}`;
-const j=await (await fetch('api/jobs?limit=200')).json();document.getElementById('t').innerHTML=j.jobs.map(x=>{const r=(x.record?.results||[]).at(-1)?.metrics||{};
-return `<tr><td><a href="api/jobs/${x.id}">${x.id}</a><td class="${x.state}">${x.state}<td class="c">${esc(x.argv.join(' '))}<td>${r.unconnected_links??''}<td>${r.vias??''}<td>${x.seconds??''}<td>${esc(x.queued)}<td>${esc(x.who)}</tr>`}).join('')}
-load();setInterval(load,3000);
-</script>"#;
+/// The page of a daemon: its runs, each run with what it read and wrote, runs side by side, and
+/// a run made again with other parameters.
+const PAGE: &str = include_str!("service.html");
 
 // ---------------------------------------------------------------------------------------------
 // The command's side

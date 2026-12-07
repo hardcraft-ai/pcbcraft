@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PCBCraft runs</title>
+<style>
+:root{--bg:#f6f7f8;--card:#fff;--ink:#1c2024;--dim:#667078;--line:#dfe3e7;--accent:#0b6bcb;--good:#16794a;--bad:#c0392b;--warn:#a05a00;--hl:#fff3c4;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1c2024;--ink:#e6e9ec;--dim:#98a2ab;--line:#30363c;--accent:#5aa9f0;--good:#4cc38a;--bad:#f0776a;--warn:#e0a040;--hl:#4a3f10}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:1rem;align-items:baseline;flex-wrap:wrap;padding:.7rem 1.2rem;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header h1{font-size:1.05rem;margin:0}
+header a{color:var(--ink);text-decoration:none}
+#health{color:var(--dim);font-size:.85rem;margin-left:auto}
+main{padding:1rem 1.2rem;max-width:1500px;margin:0 auto}
+a{color:var(--accent)}
+.bar{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-bottom:.8rem}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.35rem .6rem}
+button{cursor:pointer}
+button.go{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:6px 0 0 6px;margin-left:0}.seg button:last-child{border-radius:0 6px 6px 0}
+.seg button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.9rem 1rem;margin-bottom:1rem;overflow-x:auto}
+.card h2{font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);margin:0 0 .6rem}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:.32rem .6rem;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
+th{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:var(--dim);font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.row{cursor:pointer}tr.row:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+td.wrap{white-space:normal;word-break:break-word}
+.mono{font-family:var(--mono);font-size:12px}
+.st{display:inline-block;padding:.05rem .5rem;border-radius:99px;font-size:.78rem;border:1px solid currentColor}
+.st.done{color:var(--good)}.st.running{color:var(--accent)}.st.queued{color:var(--warn)}.st.failed,.st.lost{color:var(--bad)}.st.cancelled{color:var(--dim)}
+.figs{display:flex;gap:1.6rem;flex-wrap:wrap}
+.fig b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums;line-height:1.2}
+.fig span{color:var(--dim);font-size:.78rem}
+.fig.bad b{color:var(--bad)}.fig.good b{color:var(--good)}
+pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:28rem;overflow:auto}
+.pic{max-width:100%;max-height:70vh;background:#fff;border:1px solid var(--line);border-radius:6px}
+.diff{background:var(--hl)}
+.dim{color:var(--dim)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem}
+.opt{display:flex;gap:.4rem;margin-bottom:.35rem;align-items:center}
+.opt input{flex:1;min-width:6rem;font-family:var(--mono);font-size:12px}
+.opt code{min-width:11rem;font-family:var(--mono);font-size:12px}
+.err{color:var(--bad)}
+</style>
+<header>
+  <h1><a href="#/">PCBCraft runs</a></h1>
+  <span id="crumb" class="dim"></span>
+  <span id="health"></span>
+</header>
+<main id="main"></main>
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const get = async p => { const r = await fetch(p, { cache: "no-store" }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r; };
+const json = async p => (await get(p)).json();
+
+// What a run is about, read from the job and its record.
+const results = j => j.record?.results || [];
+const metrics = j => results(j).at(-1)?.metrics || null;
+const params = j => { const p = results(j).at(-1)?.params || {}; return p.route && typeof p.route === "object" ? { ...p.route, ...(p.place || {}), label: p.label } : p; };
+const files = (j, list, role) => (j.record?.[list] || []).filter(f => !role || f.role === role);
+const base = p => String(p || "").split(/[\\/]/).pop();
+const boardOf = j => base(files(j, "inputs", "board")[0]?.path) || base(j.argv.slice(1).find(w => !w.startsWith("-")));
+const command = j => j.argv[0] === "try" ? "try " + (j.argv.slice(1).find(w => !w.startsWith("-")) || "") : j.argv[0];
+const errors = m => m ? (m.clearance || 0) + (m.edge || 0) + (m.keepout || 0) + (m.via_pad || 0) : null;
+const num = (v, d = 0) => v == null ? "" : Number(v).toLocaleString("en", { maximumFractionDigits: d });
+const when = t => t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+const state = j => `<span class="st ${esc(j.state)}">${esc(j.state)}${j.state === "queued" && j.ahead ? " · " + j.ahead + " before" : ""}</span>`;
+// The best first: fewest open links, then faults, vias, copper. Runs without figures last.
+const rank = (a, b) => { const x = metrics(a), y = metrics(b); if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1) || b.id - a.id;
+  return (x.unconnected_links - y.unconnected_links) || (errors(x) - errors(y)) || (x.vias - y.vias) || (x.track_mm - y.track_mm) || b.id - a.id; };
+
+let options = { view_only: true, again: {} }, timer = null, picked = new Set(), order = "newest", filter = "";
+
+async function health() {
+  try { const h = await json("api/health");
+    $("#health").textContent = `pcbcraft ${h.version}${h.stale ? " (a newer one is on disk)" : ""} · ${h.running} running · ${h.queued} queued · room for ${h.capacity}`;
+  } catch { $("#health").textContent = "the daemon does not answer"; }
+}
+
+async function list() {
+  $("#crumb").textContent = "";
+  const { jobs } = await json("api/jobs?limit=500");
+  const boards = [...new Set(jobs.map(boardOf).filter(Boolean))].sort();
+  const shown = jobs.filter(j => !filter || boardOf(j) === filter).sort(order === "best" ? rank : (a, b) => b.id - a.id);
+  $("#main").innerHTML = `
+  <div class="bar">
+    <span class="seg"><button data-o="newest" class="${order === "newest" ? "on" : ""}">Newest first</button><button data-o="best" class="${order === "best" ? "on" : ""}">Best first</button></span>
+    <select id="board"><option value="">every board</option>${boards.map(b => `<option ${b === filter ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>
+    <button id="cmp" ${picked.size < 2 ? "disabled" : ""}>Compare ${picked.size || ""}</button>
+    <span class="dim">${shown.length} run(s)</span>
+  </div>
+  <div class="card"><table><thead><tr><th></th><th class="n">#</th><th>State</th><th>Command</th><th>Board</th><th class="n">Open</th><th class="n">Faults</th><th class="n">Vias</th><th class="n">Copper mm</th><th class="n">Time s</th><th>Queued</th><th>By</th><th>Note</th></tr></thead>
+  <tbody>${shown.map(j => { const m = metrics(j); return `<tr class="row" data-id="${j.id}">
+    <td><input type="checkbox" data-pick="${j.id}" ${picked.has(j.id) ? "checked" : ""}></td>
+    <td class="n">${j.id}</td><td>${state(j)}</td><td>${esc(command(j))}${j.from ? ` <span class="dim">from #${j.from}</span>` : ""}</td><td>${esc(boardOf(j))}</td>
+    <td class="n">${num(m?.unconnected_links)}</td><td class="n">${num(errors(m))}</td><td class="n">${num(m?.vias)}</td><td class="n">${num(m?.track_mm)}</td><td class="n">${num(j.seconds, 1)}</td>
+    <td>${esc(when(j.queued))}</td><td>${esc(j.who)}</td><td class="wrap dim">${esc(j.note || results(j).at(-1)?.params?.label || "")}</td></tr>`; }).join("")}</tbody></table>
+  ${shown.length ? "" : `<p class="dim">No runs yet: <span class="mono">pcbcraft route BOARD</span> makes the first.</p>`}</div>`;
+  $("#main").onclick = e => {
+    const o = e.target.dataset.o, p = e.target.dataset.pick;
+    if (o) { order = o; list(); }
+    else if (p) { e.target.checked ? picked.add(+p) : picked.delete(+p); $("#cmp").disabled = picked.size < 2; $("#cmp").textContent = "Compare " + (picked.size || ""); }
+    else if (e.target.id === "cmp") location.hash = "#/compare/" + [...picked].sort((a, b) => a - b).join(",");
+    else { const r = e.target.closest("tr.row"); if (r) location.hash = "#/run/" + r.dataset.id; }
+  };
+  $("#board").onchange = e => { filter = e.target.value; list(); };
+  timer = setTimeout(() => route(true), 4000);
+}
+
+// The command's own words as rows of option and value, for making it again.
+function optionRows(j) {
+  const words = j.argv[0] === "try" ? j.argv.slice(j.argv.findIndex((w, i) => i > 0 && !w.startsWith("-"))) : j.argv, rows = [];
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i];
+    if (w === "-o" || w === "-m") { i++; continue; }
+    if (!w.startsWith("--")) continue;
+    const v = words[i + 1] !== undefined && !words[i + 1].startsWith("--") ? words[++i] : "";
+    rows.push([w.slice(2), v]);
+  }
+  return rows;
+}
+
+async function run(id, quiet) {
+  const j = await json("api/jobs/" + id), m = metrics(j), p = params(j), cmd = j.argv[0] === "try" ? j.argv.slice(1).find(w => !w.startsWith("-")) : j.argv[0];
+  $("#crumb").textContent = `run #${j.id}`;
+  const live = j.state === "running" || j.state === "queued";
+  const can = !options.view_only && options.again[cmd] && files(j, "inputs", "board").length;
+  if (quiet && $("#log")) {
+    // Still on the same run: only what changes is drawn again, so that what is typed stays.
+    $("#state").innerHTML = state(j);
+    if (!live) return run(id, false);
+    return follow(id);
+  }
+  const fig = (v, l, cls = "") => v === "" ? "" : `<div class="fig ${cls}"><b>${v}</b><span>${l}</span></div>`;
+  const link = f => `<a href="api/blobs/${esc(f.sha256)}?name=${encodeURIComponent(base(f.path))}">${esc(base(f.path))}</a>`;
+  const fileRows = (list, word) => files(j, list).map(f => `<tr><td>${word}</td><td>${esc(f.role)}</td><td>${link(f)}</td><td class="n">${num(f.bytes / 1024, 0)} kB</td><td class="mono dim">${esc(f.sha256.slice(0, 12))}</td><td class="wrap dim mono">${esc(f.path)}</td></tr>`).join("");
+  const rows = optionRows(j);
+  $("#main").innerHTML = `
+  <div class="bar"><b>#${j.id}</b> <span id="state">${state(j)}</span> <span>${esc(command(j))} · ${esc(boardOf(j))}</span>
+    ${j.from ? `<a href="#/run/${j.from}">made from #${j.from}</a> <a href="#/compare/${j.from},${j.id}">compare the two</a>` : ""}
+    <span class="dim">${esc(j.who)} · ${esc(when(j.queued))}${j.note ? " · " + esc(j.note) : ""}</span></div>
+  ${m ? `<div class="card"><div class="figs">
+    ${fig(num(m.unconnected_links), "open links", m.unconnected_links ? "bad" : "good")}${fig(num(errors(m)), "faults", errors(m) ? "bad" : "good")}
+    ${fig(num(m.vias), "vias")}${fig(num(m.track_mm), "mm of copper")}${fig(num(m.in_pad), "vias in pads")}${fig(num(m.walled_links), "walled links")}
+    ${fig(num(j.seconds, 1), "seconds")}${fig(num(j.cores), "cores")}</div></div>` : ""}
+  <div class="card"><h2>Command</h2><pre>pcbcraft ${esc(j.argv.join(" "))}</pre><p class="dim mono" style="margin:.4rem 0 0">in ${esc(j.cwd)} · pcbcraft ${esc(j.version)}</p></div>
+  <div class="two">
+    <div class="card"><h2>Board <span class="seg" style="margin-left:.6rem;text-transform:none;letter-spacing:0"><button data-pic="out" class="on">written</button><button data-pic="in">read</button></span></h2>
+      <img id="pic" class="pic" alt="the board" src="api/jobs/${j.id}/out.svg"><p id="nopic" class="dim" hidden>No picture: the run has written no board${live ? " yet" : ""}.</p></div>
+    <div class="card"><h2>What it said</h2><pre id="log"></pre><pre id="errlog" class="err"></pre></div>
+  </div>
+  <div class="card"><h2>Files kept</h2>${files(j, "inputs").length + files(j, "outputs").length ? `<table><tbody>${fileRows("inputs", "read")}${fileRows("outputs", "wrote")}</tbody></table>` : `<p class="dim">Nothing kept${live ? " yet" : ""}.</p>`}</div>
+  ${Object.keys(p).length ? `<div class="card"><h2>Parameters in full</h2><table><tbody>${Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="mono wrap">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+  ${can ? `<div class="card"><h2>Make it again with other parameters</h2>
+    <p class="dim" style="margin-top:0">Runs <span class="mono">${esc(cmd)}</span> on the files this run read, in the daemon's own store. The board the run was made from is not touched.</p>
+    <div id="opts">${rows.map(([k, v]) => optRow(k, v)).join("")}</div>
+    <div class="opt"><select id="add"><option value="">add an option…</option>${options.again[cmd].map(o => `<option>${esc(o)}</option>`).join("")}</select>
+      <input id="note" placeholder="a note on this try" style="font-family:inherit;font-size:inherit"></div>
+    <button class="go" id="again">Run again</button> <span id="againmsg" class="err"></span></div>` : ""}
+  `;
+  $("#pic").onerror = () => { $("#pic").hidden = true; $("#nopic").hidden = false; };
+  $("#main").onclick = async e => {
+    const pic = e.target.dataset.pic;
+    if (pic) { e.target.parentElement.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === e.target)); $("#pic").hidden = false; $("#nopic").hidden = true; $("#pic").src = `api/jobs/${j.id}/${pic}.svg`; }
+    if (e.target.dataset.del !== undefined) e.target.parentElement.remove();
+    if (e.target.id === "again") {
+      const opts = [...document.querySelectorAll("#opts .opt")].map(r => [r.dataset.name, $("input", r).value.trim() || null]);
+      e.target.disabled = true; $("#againmsg").textContent = "";
+      try { const r = await fetch(`api/jobs/${j.id}/again`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ options: opts, note: $("#note").value }) });
+        const a = await r.json(); if (!r.ok) throw new Error(a.error); location.hash = "#/run/" + a.id; }
+      catch (x) { $("#againmsg").textContent = x.message; e.target.disabled = false; }
+    }
+  };
+  if ($("#add")) $("#add").onchange = e => { if (e.target.value) { $("#opts").insertAdjacentHTML("beforeend", optRow(e.target.value, "")); e.target.value = ""; } };
+  at = { out: 0, err: 0 };
+  follow(id, live);
+}
+const optRow = (k, v) => `<div class="opt" data-name="${esc(k)}"><code>--${esc(k)}</code><input value="${esc(v)}" placeholder="no value: a switch"><button data-del title="leave it out">×</button></div>`;
+
+let at = { out: 0, err: 0 };
+async function follow(id, live = true) {
+  for (const [which, el] of [["out", "#log"], ["err", "#errlog"]]) {
+    const t = await (await get(`api/jobs/${id}/${which}?from=${at[which]}`)).text();
+    if (t && $(el)) { at[which] += new TextEncoder().encode(t).length; const near = $(el).scrollHeight - $(el).scrollTop - $(el).clientHeight < 40; $(el).append(t); if (near) $(el).scrollTop = $(el).scrollHeight; }
+  }
+  if (live) timer = setTimeout(() => route(true), 1500);
+}
+
+async function compare(ids) {
+  $("#crumb").textContent = "compare " + ids.map(i => "#" + i).join(", ");
+  const runs = await Promise.all(ids.map(i => json("api/jobs/" + i)));
+  const ms = runs.map(metrics), ps = runs.map(params);
+  const row = (label, vals, show = v => esc(v ?? "")) => { const s = vals.map(v => JSON.stringify(v ?? null));
+    return `<tr><td>${esc(label)}</td>${vals.map((v, i) => `<td class="mono ${s[i] !== s[0] ? "diff" : ""}">${show(v)}</td>`).join("")}</tr>`; };
+  const figures = [["open links", m => m?.unconnected_links], ["open nets", m => m?.unconnected_nets], ["faults", errors], ["vias", m => m?.vias], ["copper mm", m => m?.track_mm],
+    ["vias in pads", m => m?.in_pad], ["walled links", m => m?.walled_links], ["acute corners", m => m?.acute_corners], ["rounds", m => m?.rounds]];
+  const keys = [...new Set(ps.flatMap(p => Object.keys(p)))];
+  const differ = k => new Set(ps.map(p => JSON.stringify(p[k] ?? null))).size > 1;
+  const show = v => esc(v == null ? "" : typeof v === "object" ? JSON.stringify(v) : v);
+  $("#main").innerHTML = `
+  <div class="card"><table><thead><tr><th></th>${runs.map(j => `<th><a href="#/run/${j.id}">#${j.id}</a> ${esc(command(j))}</th>`).join("")}</tr></thead><tbody>
+    ${row("board", runs.map(boardOf))}${row("state", runs.map(j => j.state))}
+    ${figures.map(([l, f]) => row(l, ms.map(f), v => v == null ? "" : num(v, 1))).join("")}
+    ${row("seconds", runs.map(j => j.seconds), v => num(v, 1))}
+    ${row("board read", runs.map(j => files(j, "inputs", "board")[0]?.sha256.slice(0, 12)))}
+    ${row("note", runs.map(j => j.note || results(j).at(-1)?.params?.label))}
+  </tbody></table></div>
+  <div class="card"><h2>Parameters that differ</h2><table><tbody>${keys.filter(differ).map(k => row(k, ps.map(p => p[k]), show)).join("") || `<tr><td class="dim">None: the runs had the same parameters.</td></tr>`}</tbody></table></div>
+  <div class="two">${runs.map(j => `<div class="card"><h2>#${j.id}</h2><img class="pic" alt="" src="api/jobs/${j.id}/out.svg" onerror="this.replaceWith(Object.assign(document.createElement('p'),{className:'dim',textContent:'No board written.'}))"></div>`).join("")}</div>
+  <div class="card"><h2>Parameters that are the same</h2><table><tbody>${keys.filter(k => !differ(k)).map(k => `<tr><td>${esc(k)}</td><td class="mono wrap">${show(ps[0][k])}</td></tr>`).join("")}</tbody></table></div>`;
+  $("#main").onclick = null;
+  if (runs.some(j => j.state === "running" || j.state === "queued")) timer = setTimeout(() => route(true), 4000);
+}
+
+let shown = "";
+async function route(again = false) {
+  clearTimeout(timer);
+  const h = location.hash.replace(/^#\/?/, "").split("/");
+  const same = again === true && shown === location.hash;
+  shown = location.hash;
+  try {
+    if (h[0] === "run" && +h[1]) await run(+h[1], same);
+    else if (h[0] === "compare") await compare(h[1].split(",").map(Number).filter(Boolean).slice(0, 8));
+    else await list();
+  } catch (e) { $("#main").innerHTML = `<div class="card err">${esc(e.message)}</div>`; timer = setTimeout(() => route(true), 5000); }
+  health();
+}
+addEventListener("hashchange", () => route());
+json("api/options").then(o => options = o).catch(() => {}).finally(() => route());
+</script>
+</html>

@@ -27,11 +27,15 @@ struct Daemon {
 
 impl Daemon {
     fn start(name: &str, capacity: usize) -> Daemon {
+        Daemon::start_as(name, capacity, |_| {})
+    }
+    fn start_as(name: &str, capacity: usize, set: impl FnOnce(&mut Options)) -> Daemon {
         let dir = std::env::temp_dir().join(format!("pcbcraft-service-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let opts = Options { listen: String::new(), capacity, hosts: Vec::new(), store: dir.join("store") };
+        let mut opts = Options { listen: String::new(), capacity, hosts: Vec::new(), store: dir.join("store"), exe: Some(PathBuf::from(EXE)), again: vec![("route".to_string(), vec!["via-cost".to_string(), "no-axial".to_string()])], view_only: false, user_header: None };
+        set(&mut opts);
         let thread = std::thread::spawn(move || service::run_on(listener, opts));
         let t0 = Instant::now();
         while service::client_at(&dir.join("store"), None).is_none_or(|c| c.health().is_err()) {
@@ -175,4 +179,92 @@ fn runs_wait_their_turn_and_end_with_their_command() {
     let _ = s.read(&mut some).unwrap();
     drop(s);
     d.wait_for(third, "cancelled", 15);
+}
+
+/// From the daemon's page a run is made again with other parameters: on the files the first
+/// run read, in the store alone. Options that name a file are not taken, nor a request that
+/// comes from a page elsewhere; and the board the run wrote can be had as a picture.
+#[test]
+fn a_run_is_made_again_from_the_page() {
+    let d = Daemon::start("again", 2);
+    let board = d.board("b.kicad_pcb", 40);
+    let first = d.route(&board, "r.kicad_pcb", &[], false);
+    assert_eq!(d.client().follow(first, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+    let post = |body: &str, origin: &str| -> (u16, Json) {
+        let addr = d.client().addr;
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        write!(s, "POST /api/jobs/{first}/again HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{origin}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        let code = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (code, Json::parse(answer.split_once("\r\n\r\n").unwrap().1).unwrap())
+    };
+    // An option that would write a file somewhere, and a request from another site.
+    let (code, j) = post(r#"{"options":[["svg","/tmp/x.svg"]]}"#, "");
+    assert!(code == 400 && text(&j, &["error"]).contains("--svg"), "{code} {j:?}");
+    assert_eq!(post(r#"{"options":[]}"#, "Origin: http://elsewhere.example\r\n").0, 403);
+    // The same board with dearer vias.
+    let (code, j) = post(r#"{"options":[["via-cost","6"],["no-axial",null]],"note":"dearer vias"}"#, &format!("Origin: http://{}\r\n", d.client().addr));
+    assert_eq!(code, 200, "{j:?}");
+    let again = j.get("id").and_then(|v| v.as_f64()).unwrap() as u64;
+    assert_eq!(d.client().follow(again, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+    let j = d.client().job(again).unwrap();
+    assert_eq!(j.get("from").and_then(|v| v.as_f64()), Some(first as f64));
+    assert_eq!(text(&j, &["note"]), "dearer vias");
+    let result = &j.path(&["record", "results"]).unwrap().as_arr()[0];
+    assert_eq!(result.path(&["params", "via_cost"]).and_then(|v| v.as_f64()), Some(6.0));
+    assert_eq!(result.path(&["params", "axial"]).and_then(|v| v.as_bool()), Some(false));
+    // It read the same board as the first, and wrote inside the store.
+    let read = |j: &Json| text(&j.path(&["record", "inputs"]).unwrap().as_arr()[0], &["sha256"]);
+    assert_eq!(read(&j), read(&d.client().job(first).unwrap()));
+    let wrote = text(&j.path(&["record", "outputs"]).unwrap().as_arr()[0], &["path"]);
+    let store = std::fs::canonicalize(d.dir.join("store")).unwrap();
+    assert!(Path::new(&wrote).starts_with(&store), "{wrote}");
+    assert_eq!(std::fs::read(&board).unwrap().len(), std::fs::metadata(&board).unwrap().len() as usize);
+    // The picture of what it wrote.
+    let mut s = std::net::TcpStream::connect(&d.client().addr).unwrap();
+    write!(s, "GET /api/jobs/{again}/out.svg HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = Vec::new();
+    s.read_to_end(&mut answer).unwrap();
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("image/svg+xml") && answer.contains("<svg"), "{}", &answer[..answer.len().min(300)]);
+}
+
+/// One request to the daemon as a page would make it: the status and the body.
+fn ask(d: &Daemon, method: &str, path: &str, headers: &str, body: &str) -> (u16, Json) {
+    let addr = d.client().addr;
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    let code = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (code, Json::parse(answer.split_once("\r\n\r\n").unwrap().1).unwrap_or(Json::Null))
+}
+
+/// Behind a proxy the daemon takes the person's name from the header it was told of, and a
+/// daemon set to show only makes no run from its page.
+#[test]
+fn behind_a_proxy_a_run_has_a_name_and_a_show_only_daemon_makes_none() {
+    let d = Daemon::start_as("proxy", 2, |o| o.user_header = Some("X-Remote-User".into()));
+    let board = d.board("b.kicad_pcb", 30);
+    let first = d.route(&board, "r.kicad_pcb", &[], false);
+    assert_eq!(d.client().follow(first, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+    let (code, j) = ask(&d, "GET", "/api/options", "", "");
+    assert!(code == 200 && j.get("view_only").and_then(|v| v.as_bool()) == Some(false), "{j:?}");
+    assert!(j.path(&["again", "route"]).is_some_and(|o| o.as_arr().iter().any(|x| x.as_str() == Some("via-cost"))), "{j:?}");
+    let (code, j) = ask(&d, "POST", &format!("/api/jobs/{first}/again"), "X-Remote-User: ada\r\n", r#"{"options":[["via-cost","5"]]}"#);
+    assert_eq!(code, 200, "{j:?}");
+    let again = j.get("id").and_then(|v| v.as_f64()).unwrap() as u64;
+    assert_eq!(text(&d.client().job(again).unwrap(), &["who"]), "ada");
+    assert_eq!(d.client().follow(again, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+
+    let v = Daemon::start_as("showonly", 2, |o| o.view_only = true);
+    let board = v.board("b.kicad_pcb", 30);
+    let first = v.route(&board, "r.kicad_pcb", &[], false);
+    assert_eq!(v.client().follow(first, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {}).unwrap(), 0);
+    let (_, j) = ask(&v, "GET", "/api/options", "", "");
+    assert_eq!(j.get("view_only").and_then(|v| v.as_bool()), Some(true));
+    let (code, j) = ask(&v, "POST", &format!("/api/jobs/{first}/again"), "", r#"{"options":[]}"#);
+    assert!(code >= 400 && text(&j, &["error"]).contains("only shows"), "{code} {j:?}");
+    assert_eq!(v.client().jobs(100).unwrap().len(), 1);
 }

@@ -146,8 +146,20 @@ The first command starts the daemon when none runs.
   their lines. The daemon runs as many side by side as it has room for (`pcbcraft daemon --jobs N`, default half
   the cores) and gives each its share of the cores. Runs wait their turn in the order they came.
 - **Ending a run**: Ctrl-C on the command ends its run; `pcbcraft queue cancel N` ends one that was queued.
-- **A page**: the daemon shows its runs at http://127.0.0.1:7262 on the machine itself. Behind a proxy of the
-  person's own: `pcbcraft daemon --host NAME`. Starting runs takes a token only this user's commands can read.
+- **Which was best**: `pcbcraft queue --rank --board widget` sets the runs that left a board in order, the best
+  first: fewest open links, then faults, vias and copper, whatever made them (other parameters, other
+  placements). `queue show N` gives the parameters of the one to go on from; its board is in the store
+  (`queue show N --json`, the outputs), and the files it read are there too.
+- **A page**: the daemon shows its runs at http://127.0.0.1:7262 on the machine itself: the list (newest or best
+  first, one board at a time), a run with its picture, log, files and parameters, several runs side by side with
+  what differs marked, and a form that makes a run again with other parameters. A run made from the page works
+  on the files the store kept and writes into the store alone: it never touches the person's board. Take the
+  board from the store when the person picks one. Point the person to the page when they want to look at the
+  trials themselves; do the comparing with `queue --rank` yourself.
+- **Behind a proxy** of the person's own: `pcbcraft daemon --host NAME` lets the proxy use that name,
+  `--user-header NAME` is the header the proxy names the person with (kept with each run made from the page),
+  `--view-only` leaves the page for looking only. Starting runs from a command takes a token only this user's
+  commands can read.
 - `--no-daemon` (or `PCBCRAFT_NO_DAEMON=1`) makes a run in the command itself and keeps nothing: for scripts
   that must not leave a daemon behind, and for comparing timings.
 - `pcbcraft daemon status` says whether one runs and where its store is; `daemon stop` ends it and its runs.
