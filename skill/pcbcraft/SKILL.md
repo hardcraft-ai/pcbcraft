@@ -177,6 +177,11 @@ The first command starts the daemon when none runs.
   commands can read.
 - `--no-daemon` (or `PCBCRAFT_NO_DAEMON=1`) makes a run in the command itself and keeps nothing: for scripts
   that must not leave a daemon behind, and for comparing timings.
+- **Always there, at an address of the local network**: a file `settings.json` in the store (`{"listen":
+  "ADDRESS:7262", "hosts": ["NAME"], "jobs": N, "view_only": true}`, each line as needed) sets every daemon of the
+  store up the same, whoever starts it: the person, the machine at login (a service that runs `pcbcraft daemon`
+  and starts it again when it ends), or a command that found none running. A store has one daemon: a second is
+  refused while the first answers. Setting this up on the person's machine is theirs to ask for.
 - `pcbcraft daemon status` says whether one runs and where its store is; `daemon stop` ends it and its runs.
   After pcbcraft is updated the daemon makes way for the new one by itself, when nothing runs.
 

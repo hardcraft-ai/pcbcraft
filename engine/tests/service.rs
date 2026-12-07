@@ -148,6 +148,39 @@ fn a_stranger_may_look_but_not_start() {
     let mut answer = String::new();
     s.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    // The address it listens on is a name of its own.
+    let addr = d.client().addr.clone();
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    write!(s, "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    // A second daemon for the same store is not started, whatever address it would listen on.
+    let mut o = Options::new();
+    o.store = d.dir.join("store");
+    o.listen = "127.0.0.1:0".into();
+    let e = service::run(o).unwrap_err();
+    assert!(e.contains("already"), "{e}");
+}
+
+/// The store's settings file sets a daemon up the same whoever starts it; a line it does not
+/// have leaves what was there.
+#[test]
+fn the_stores_settings_set_its_daemon_up() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-service-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = Options::new();
+    o.store = dir.clone();
+    let was = o.capacity;
+    o.take_settings().unwrap();
+    assert_eq!((o.listen.as_str(), o.hosts.len(), o.view_only), (service::DEFAULT_ADDR, 0, false));
+    std::fs::write(dir.join(service::SETTINGS), r#"{"listen":"192.0.2.9:7262","hosts":["routes.example"],"view_only":true,"user_header":"X-User"}"#).unwrap();
+    o.take_settings().unwrap();
+    assert_eq!((o.listen.as_str(), o.hosts.clone(), o.view_only, o.user_header.as_deref(), o.capacity), ("192.0.2.9:7262", vec!["routes.example".to_string()], true, Some("X-User"), was));
+    std::fs::write(dir.join(service::SETTINGS), "{ not json").unwrap();
+    assert!(o.take_settings().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// With room for one, the second run waits for the first; a run that waits or runs can be ended;

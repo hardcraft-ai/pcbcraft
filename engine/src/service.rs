@@ -44,6 +44,8 @@ pub const CORES_ENV: &str = "PCBCRAFT_CORES";
 pub const NO_DAEMON_ENV: &str = "PCBCRAFT_NO_DAEMON";
 /// The folder of the store, when not the user's data folder.
 pub const STORE_ENV: &str = "PCBCRAFT_SERVICE";
+/// The file in the store that says how its daemon is set up (`Options::take_settings`).
+pub const SETTINGS: &str = "settings.json";
 /// The address of the daemon, when not the one its store names.
 pub const ADDR_ENV: &str = "PCBCRAFT_DAEMON";
 const TOKEN_HEADER: &str = "x-pcbcraft-token";
@@ -451,6 +453,33 @@ impl Options {
     pub fn new() -> Options {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir(), exe: None, again: Vec::new(), view_only: false, user_header: None }
+    }
+
+    /// Take what the store's `settings.json` says of how its daemon is set up: `listen`
+    /// (address:port), `hosts` (the names a proxy in front uses), `jobs` (runs side by side),
+    /// `view_only`, `user_header`. A daemon then is the same whoever starts it: the person, the
+    /// machine at login, or a command that found none running. What the command line says is
+    /// set after this and wins.
+    pub fn take_settings(&mut self) -> Result<(), String> {
+        let file = self.store.join(SETTINGS);
+        let Ok(text) = std::fs::read_to_string(&file) else { return Ok(()) };
+        let j = Json::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        if let Some(l) = j.get("listen").and_then(|v| v.as_str()).filter(|l| !l.is_empty()) {
+            self.listen = l.to_string();
+        }
+        if let Some(h) = j.get("hosts") {
+            self.hosts = h.as_arr().iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        }
+        if let Some(n) = j.get("jobs").and_then(|v| v.as_f64()) {
+            self.capacity = (n as usize).max(1);
+        }
+        if let Some(v) = j.get("view_only").and_then(|v| v.as_bool()) {
+            self.view_only = v;
+        }
+        if let Some(u) = j.get("user_header").and_then(|v| v.as_str()).filter(|u| !u.is_empty()) {
+            self.user_header = Some(u.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -869,6 +898,13 @@ impl Shared {
 
 /// Run a daemon until it is told to stop, or until its own binary was replaced and nothing runs.
 pub fn run(opts: Options) -> Result<(), String> {
+    // One daemon to a store: another that answers keeps it, also when it listens elsewhere
+    // (started before the store's settings named another address).
+    if let Some((addr, _)) = daemon_info(&opts.store) {
+        if let Some(h) = health_of(&addr) {
+            return Err(format!("a pcbcraft daemon is running at {addr} already (version {})", h.get("version").and_then(|v| v.as_str()).unwrap_or("?")));
+        }
+    }
     let listener = match TcpListener::bind(&opts.listen) {
         Ok(l) => l,
         Err(e) => {
@@ -1030,7 +1066,9 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
     // A page elsewhere that names this machine by a name of its own is not let in: the daemon
     // answers to this machine's names, and to those it was told a proxy uses.
     let host = req.headers.get("host").map(|h| h.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(n, _)| n).unwrap_or(h.as_str()).trim_matches(['[', ']']).to_ascii_lowercase()).unwrap_or_default();
-    let ours = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") || sh.opts.hosts.iter().any(|h| h == "*" || h.eq_ignore_ascii_case(&host));
+    // The address it listens on is its own too (a daemon set to listen on the machine's address in its network).
+    let own = sh.addr.rsplit_once(':').map(|(a, _)| a.trim_matches(['[', ']']).to_ascii_lowercase()).is_some_and(|a| a == host);
+    let ours = own || matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") || sh.opts.hosts.iter().any(|h| h == "*" || h.eq_ignore_ascii_case(&host));
     if !ours {
         return fail(&mut stream, 403, "this daemon does not answer to that name: pcbcraft daemon --host NAME");
     }

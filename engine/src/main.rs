@@ -398,7 +398,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the store alone; --view-only takes that away, and
                                            --user-header NAME is the header the proxy names the
                                            person with. A daemon whose pcbcraft was replaced on disk
-                                           makes way for the new one when nothing runs
+                                           makes way for the new one when nothing runs. settings.json
+                                           in the store ({\"listen\": \"ADDR:PORT\", \"hosts\": [NAME..],
+                                           \"jobs\": N, \"view_only\": true, \"user_header\": NAME}) sets
+                                           the same for every daemon of the store, whoever starts it:
+                                           the way to give the page an address in the local network
   pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
   pcbcraft queue  [--all] [--board NAME] [--batch N] [--json]
                                            the runs of the service, the newest last: number, state,
@@ -3099,18 +3103,22 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
         None => {}
     }
     let mut o = service::Options::new();
+    if let Some(d) = a.get("store") {
+        o.store = PathBuf::from(d);
+    }
+    // The store's settings first, then what this command line says.
+    o.take_settings()?;
     if let Some(l) = a.get("listen") {
         o.listen = l.to_string();
     }
     if let Some(n) = a.num("jobs")? {
         o.capacity = (n as usize).max(1);
     }
-    o.hosts = a.all("host").iter().map(|s| s.to_string()).collect();
-    if let Some(d) = a.get("store") {
-        o.store = PathBuf::from(d);
+    o.hosts.extend(a.all("host").iter().map(|s| s.to_string()));
+    o.view_only |= a.has("view-only");
+    if let Some(u) = a.get("user-header") {
+        o.user_header = Some(u.to_string());
     }
-    o.view_only = a.has("view-only");
-    o.user_header = a.get("user-header").map(str::to_string);
     // What the page may set when it makes a run again: the command's options, less those that
     // name a file or belong to the command line.
     for cmd in ["route", "place"] {
