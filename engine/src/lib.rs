@@ -80,4 +80,5 @@ pub mod notes;
 pub mod crash;
 pub mod snippet;
 pub mod watch;
+pub mod widen;
 pub mod workspace;

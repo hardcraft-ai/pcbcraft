@@ -227,6 +227,25 @@ supply track or pour) and pads with a via in them are not asked of. A square pad
 `--fix` leaves an entry whose first piece carries a branch or a via part-way along, and one with no clear way
 for a short straight piece and one turn; those are moved in KiCad or the net is laid again (`route --link NET --anew`).
 
+## Wide tracks and small pads
+
+A net whose class is wider than one of its pads (a supply at 0.6 mm into a QFN pin 0.25 mm across) is routed at the
+default width as a whole. `pcbcraft widen BOARD [NET…]` then widens its tracks where they lie: each track is cut
+into pieces of 1 mm (`--piece`), and every piece grows towards its class's width (`--to MM` for another) as far as it
+keeps its clearance to the other nets' copper, the edge and the keep-outs, and the distance two classes wish to keep
+apart. The run comes to the class's width; what stays narrow is the piece on a pad smaller than the width (it grows
+to the pad's width, no wider) and a pass too tight for more: the necks. Two runs side by side grow together and
+share the room. Nothing is moved, locked tracks stay as they are, and the whole is refused if the board would check
+worse.
+
+- When: after routing, when `route` said "routed at the default width", or when `check` has the line `widths … mm
+  narrower than the net class's width, in N stretch(es) (necks)` (`check --json`: `necks`, `narrow_mm`).
+- Lay the entries again first (`pcbcraft entries BOARD --fix`): a track as wide as its pad is no longer asked of.
+- On a board with filled zones fill again afterwards (`pcbcraft fill BOARD`) and check (`pcbcraft check BOARD
+  --kicad`): the wider tracks take room from the pour, and a pour cut in two shows as an open link only then.
+- Tell the user what stayed narrow and where it matters (a long run that is still thin because it passes between two
+  others): more room there is a matter of placement or of another layer, not of `widen`.
+
 ## Vias by pads, on boards routed before 0.0.3
 
 `check` counts "via by pad": a via of a pad's own net so near the surface pad that its paste runs into the hole
@@ -574,8 +593,8 @@ decide the open questions this way, and say in the report what you decided:
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
   `--utilization`, or a larger `--size WxH`. Then route again.
 - **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.
-- **"routed at the default width"**: a wide net class did not fit a small pad. Tell the user; narrowing a track at the
-  pad is not there yet.
+- **"routed at the default width"**: a wide net class did not fit a small pad, and the whole net was laid at the
+  default width. `pcbcraft widen BOARD` widens it afterwards where it lies (see Wide tracks and small pads).
 - **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
   before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
   turns it off; compare the open connections of both. Balls of the outer rings that the failure lines name as walled

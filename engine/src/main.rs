@@ -727,6 +727,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            without). --fix lays each again where there is room, from the
                                            pad's middle along its length and a turn after a short straight
                                            piece, and names those that stay (a wish, not a fault)
+  pcbcraft widen  BOARD [NET]... [--to MM] [--piece MM] [--json] [-o OUT]
+                                           widens the tracks narrower than their net class's width, where
+                                           they lie, as far as they keep their clearance: the run at the
+                                           class's width, narrow only by a pad smaller than it or through
+                                           a tight pass (a neck, no longer than --piece, 1 mm). For the
+                                           nets named, all without. --to another width than the class's.
+                                           Nothing is moved; refused if the board would check worse
   pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
                                            where pads are: part, pad, net, centre, size, turn, layers
                                            and kind, for the parts, pads and nets named (all without)
@@ -1187,6 +1194,7 @@ fn main() -> ExitCode {
         "follow" => follow_cmd(&argv[1..]),
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
+        "widen" => widen_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "packages" => packages_cmd(&argv[1..]),
         "quote" => quote_cmd(&argv[1..]),
@@ -1340,6 +1348,13 @@ fn print_check(b: &Board, rep: &drc::Report) {
     }
     if acute.len() > 12 {
         println!("  … {} more (check --json lists every corner, the right angles too)", acute.len() - 12);
+    }
+    let necks = pcbcraft::widen::necks(b);
+    if necks.stretches > 0 {
+        println!(
+            "widths     {:.1} of {:.1} mm on {} net(s) narrower than the net class's width, in {} stretch(es) (necks; pcbcraft widen BOARD widens those with room)",
+            necks.narrow_mm, necks.of_mm, necks.nets, necks.stretches
+        );
     }
     let entries = pcbcraft::entries::entries(b);
     if !entries.is_empty() {
@@ -5331,6 +5346,74 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  … {} more (--json for all)", now.len() - 30);
     }
     Ok(now.is_empty())
+}
+
+/// Tracks narrower than their class widened where they lie.
+fn widen_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::widen;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let nets: Vec<usize> = if a.pos.len() > 1 { net_list(&b, &a.pos[1..])? } else { (1..b.nets.len()).collect() };
+    let mut p = widen::Params { to: a.num("to")?, ..Default::default() };
+    if let Some(l) = a.num("piece")? {
+        if l < 0.2 {
+            return Err("--piece is the longest neck, at least 0.2 mm".into());
+        }
+        p.piece = l;
+    }
+    if p.to.is_some_and(|w| w <= 0.0) {
+        return Err("--to is a width in mm".into());
+    }
+    let out = a.out(&path)?;
+    let chk0 = drc::check(&b);
+    let before = widen::necks(&b);
+    let rep = widen::widen(&mut b, &nets, &p);
+    let chk = drc::check(&b);
+    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+    if errs(&chk) > errs(&chk0) || chk.missing_links() > chk0.missing_links() {
+        return Err(format!("widening brought {} fault(s) and {} open link(s) more: nothing written", errs(&chk).saturating_sub(errs(&chk0)), chk.missing_links().saturating_sub(chk0.missing_links())));
+    }
+    let after = widen::necks(&b);
+    if a.has("json") {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("nets", rep.nets.into()),
+                ("full_mm", ((rep.full_mm * 10.0).round() / 10.0).into()),
+                ("wider_mm", ((rep.wider_mm * 10.0).round() / 10.0).into()),
+                ("kept_mm", ((rep.kept_mm * 10.0).round() / 10.0).into()),
+                ("necks", after.stretches.into()),
+                ("narrow_mm", ((after.narrow_mm * 10.0).round() / 10.0).into()),
+                ("narrow_before_mm", ((before.narrow_mm * 10.0).round() / 10.0).into()),
+            ])
+            .pretty()
+        );
+    } else if rep.full_mm + rep.wider_mm + rep.kept_mm < 1e-6 {
+        println!("widen      nothing to widen: no track of {} is narrower than its width asks", if a.pos.len() > 1 { "the nets named" } else { "the board" });
+    } else {
+        println!(
+            "widen      {} net(s): {:.1} mm now at {}, {:.1} mm wider but not that wide, {:.1} mm as it was, for want of room or by a pad smaller than the width",
+            rep.nets,
+            rep.full_mm,
+            if p.to.is_some() { "the width asked" } else { "the class's width" },
+            rep.wider_mm,
+            rep.kept_mm
+        );
+    }
+    if rep.nets == 0 {
+        return Ok(true);
+    }
+    if b.zones.iter().any(|z| !z.fills.is_empty()) {
+        println!("  fill       the board has filled zones: fill them again (pcbcraft fill), the wider tracks take more room in them");
+    }
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    if !a.has("json") {
+        print_check(&b, &chk);
+    }
+    println!("wrote {}", out.display());
+    record(&a, &out, &b, &chk, "widen", &format!("{:.0} mm widened to the class's width, {} neck(s)", rep.full_mm, after.stretches), Json::Null)?;
+    Ok(true)
 }
 
 /// Where pads are, as lines or as data.

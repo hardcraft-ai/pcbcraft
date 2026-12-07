@@ -1402,7 +1402,7 @@ impl Router {
                 let narrow = term_cells(narrow_of[k]);
                 if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
                     warnings.push(format!(
-                        "net {} routed at the default width {} mm: its class width {} mm does not fit every pad",
+                        "net {} routed at the default width {} mm: its class width {} mm does not fit every pad (pcbcraft widen BOARD widens it afterwards where it keeps clear)",
                         b.net_name(net),
                         sizes[0].w,
                         sizes[k].w

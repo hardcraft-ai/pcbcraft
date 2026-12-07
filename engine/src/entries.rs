@@ -187,7 +187,9 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
                 break;
             }
             let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| !pieces.contains(k) && x.net == t.net && x.layer == t.layer && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
-            if next.len() != 1 || b.tracks[next[0]].locked {
+            // Where the track changes its width (a neck ends) the chain ends too: what is laid
+            // again is laid at one width.
+            if next.len() != 1 || b.tracks[next[0]].locked || (b.tracks[next[0]].width - t.width).abs() > 1e-6 {
                 break;
             }
             let x = &b.tracks[next[0]];

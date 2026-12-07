@@ -118,7 +118,8 @@ enclosure or a rail where millivolts matter wants less, and the command prints t
   the user it must be short. That too is placement.
 - A net on a plane is carried by the plane. Its class then sets only the stubs and the via.
 - `--apply` warns when a class's track is wider than pads on its nets. The router then lays such a net at the
-  default width. Decide per net: a class no wider than the pad, or accept it and say so. A fine-pitch regulator
+  default width, and `pcbcraft widen BOARD` widens it afterwards where it keeps clear, with a neck by the small
+  pad. Decide per net: a class no wider than the pad, or the neck, and say so. A fine-pitch regulator
   pin cannot take a 1 mm track, and does not need to over two millimetres.
 
 ### Voltages
@@ -296,7 +297,9 @@ maker's where they differ. Say which you used.
   a short pair that is of no account. Where it matters, the user routes that pair with KiCad's pair router: the
   width and gap are already in the project.
 - A radio line is not held to one layer or kept free of vias.
-- A track wider than a pad on its net falls back to the default width for the whole net.
+- A track wider than a pad on its net falls back to the default width for the whole net when it is routed;
+  `pcbcraft widen BOARD` then widens it where it lies, narrow only by the small pad (the pcbcraft skill, Wide tracks
+  and small pads).
 - A net on a plane gets one via per pad, whatever its current.
 - Parts are kept apart by kind, and that is all the placer knows of analog design: no separate grounds, no guard
   rings, no thought for what lies on the layer above.

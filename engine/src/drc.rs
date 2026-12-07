@@ -86,6 +86,8 @@ impl Report {
             ("vias", self.vias.into()),
             ("acute_corners", self.acute_corners.into()),
             ("right_corners", self.right_corners.into()),
+            ("necks", crate::widen::necks(board).stretches.into()),
+            ("narrow_mm", ((crate::widen::necks(board).narrow_mm * 10.0).round() / 10.0).into()),
             (
                 "corners",
                 Json::Arr(

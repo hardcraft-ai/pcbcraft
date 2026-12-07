@@ -240,7 +240,7 @@ pub fn default_by(board: &Path) -> String {
 }
 
 /// Commands that change the board: a warning that names nothing in particular is told to them.
-const CHANGERS: &[&str] = &["place", "route", "move", "parts", "update", "layers", "planes", "copper", "silk", "tune", "entries", "classes", "fence", "line", "fanout", "teardrops", "fill", "outline", "marks", "testpoints", "jig"];
+const CHANGERS: &[&str] = &["place", "route", "move", "parts", "update", "layers", "planes", "copper", "silk", "tune", "entries", "widen", "classes", "fence", "line", "fanout", "teardrops", "fill", "outline", "marks", "testpoints", "jig"];
 
 /// The notes a command ought to hear before it runs: decisions, warnings and open questions about
 /// what it names; to a command that changes the board, warnings about nothing in particular too.
