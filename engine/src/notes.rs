@@ -14,6 +14,9 @@
 //! the first word in back-quotes being its kind and the others what it is about: a part (`U8`),
 //! a net (`/GND`), a point (`12.5,30`) or a rectangle (`10,10,20,25`). The file may be edited by
 //! hand; a line that is not a note is kept as it is.
+//!
+//! Two kinds are about the board as a whole and are what its report (`board_report`) opens and
+//! closes with: `purpose`, why the board exists, and `plan`, what is done with it once it is made.
 
 use crate::watch::About;
 use std::path::{Path, PathBuf};
@@ -22,10 +25,12 @@ pub const FILE: &str = "pcbcraft-notes.md";
 
 /// What a note is.
 pub const KINDS: &[(&str, &str)] = &[
+    ("purpose", "why the board exists: what it is for and for whom"),
     ("decision", "decided, and why: not to be undone without asking"),
     ("warn", "something to look out for when changing the board"),
     ("open", "a question or a thing still to do"),
     ("measure", "a figure measured or worked out, with where it came from"),
+    ("plan", "what is done with the board once it is made: bring-up, tests, where it goes"),
     ("note", "anything else worth keeping"),
     ("done", "an open one that was settled"),
 ];

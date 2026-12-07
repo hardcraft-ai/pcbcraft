@@ -94,17 +94,17 @@ pub fn fab(path: &Path, dir: &Path) -> Result<(String, bool, FabReport, MarkRepo
     let name = marks::name_of(&b, path);
     if !workspace::holds(path) {
         let mut made = crate::fab::fab(path, dir)?;
-        papers(&b, path, &name, &b.rev, dir, &mut made);
+        papers(&b, path, &name, &b.rev, false, dir, &mut made);
         return Ok((b.rev.clone(), false, made, MarkReport::default()));
     }
     let (rev, released) = standing(&b, path);
     let (mut made, marked) = fab_as(&b, &doc, path, dir, &name, &rev)?;
-    papers(&b, path, &name, &rev, dir, &mut made);
+    papers(&b, path, &name, &rev, released, dir, &mut made);
     Ok((rev, released, made, marked))
 }
 
 /// A file name's beginning for a board's name and revision.
-fn stem_of(name: &str, rev: &str) -> String {
+pub(crate) fn stem_of(name: &str, rev: &str) -> String {
     let s: String = format!("{name}-{rev}").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
     s.trim_matches('-').to_string()
 }
@@ -127,9 +127,10 @@ pub fn write_schematic(path: &Path, name: &str, rev: &str, dir: &Path) -> Result
 }
 
 /// The papers that go with the manufacturing files, for whoever reviews the design before it is
-/// ordered: the schematic, and the board at its true size on the smallest sheet that holds it.
-/// A paper that cannot be made is a warning, not the end of the run.
-pub fn papers(board: &Board, path: &Path, name: &str, rev: &str, dir: &Path, rep: &mut FabReport) {
+/// ordered: the schematic, the board at its true size on the smallest sheet that holds it, and
+/// the report of the board: why it exists, what was decided, how it stands and what is done
+/// with it once it is made. A paper that cannot be made is a warning, not the end of the run.
+pub fn papers(board: &Board, path: &Path, name: &str, rev: &str, released: bool, dir: &Path, rep: &mut FabReport) {
     match write_schematic(path, name, rev, dir) {
         Ok(Some(f)) => rep.files.push(f),
         Ok(None) => {}
@@ -139,6 +140,16 @@ pub fn papers(board: &Board, path: &Path, name: &str, rev: &str, dir: &Path, rep
     match proof {
         Ok((f, _)) => rep.files.push(f),
         Err(e) => rep.warnings.push(format!("no proof of the board on paper: {e}")),
+    }
+    // The report last: it lists the files that are there.
+    let date = today();
+    let made = crate::board_report::write(board, path, &crate::board_report::Subject { name, rev, released, date: &date, fab_dir: dir, fab: Some(rep) });
+    match made {
+        Ok((f, made)) => {
+            rep.files.push(f);
+            rep.untold = made.missing.iter().map(|(what, kind)| (what.to_string(), kind.to_string())).collect();
+        }
+        Err(e) => rep.warnings.push(format!("no report of the board: {e}")),
     }
 }
 
@@ -206,7 +217,7 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     }
     // And the papers of what was released: the schematic and the board at its true size.
     let (shown, _) = kicad::load(path)?;
-    papers(&shown, path, &name, &rev, &dir, &mut made);
+    papers(&shown, path, &name, &rev, true, &dir, &mut made);
     proj.release(&rev, note, &dir)?;
     Ok(Released { name, rev, dir, marks: rep, fab: made, point: point.id })
 }

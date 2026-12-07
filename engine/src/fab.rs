@@ -16,6 +16,9 @@ pub struct FabReport {
     /// Parts in the bill of materials without a supplier part number.
     pub no_part_number: Vec<String>,
     pub warnings: Vec<String>,
+    /// What the report of the board could not tell, since nobody had written it down: what is
+    /// missing, and the kind of note that would say it.
+    pub untold: Vec<(String, String)>,
 }
 
 /// KiCad's own Python, which carries the board editor's library.

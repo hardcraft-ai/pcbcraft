@@ -427,7 +427,7 @@ keeps room for a sticker and adds a logo if you have one. [marks.md](marks.md) h
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
 committed: it is made again from the board whenever it is wanted. These are files for a trial run, and the boards
 made from them say so: `myboard r4-x`. With them come the papers for whoever reviews the design: the schematic as
-a PDF, every sheet, and the proof below. Where the board is not what the schematic beside it says (a part marked
+a PDF, every sheet, the proof and the report below. Where the board is not what the schematic beside it says (a part marked
 "do not populate" after the board was made), `fab` lists the differences, and a release is refused until
 `pcbcraft update --apply` has brought them over or `--accept` says the board is right as it is.
 
@@ -437,6 +437,16 @@ is printed on each face, pads, holes and silkscreen, the back as seen from the b
 own. Lay the real parts on it, hold it against the box. Print at 100 %, not fitted to the page: every page carries a
 ruler of 100 mm, and a second one upright, to measure that the printer did. A release keeps such a proof with its
 other files.
+
+`pcbcraft report` writes the report of the board, a PDF on A4 for whoever reviews the design or picks the project
+up later: why the board exists, the design decisions with their reasons, what to look out for, what was measured,
+how the board stands (its revision, what the check finds, the restore points, the questions still open), what is
+done with it once it is made, and the list of the manufacturing files, under a picture of the board with its size
+and make-up. The telling comes from the project's notes (`pcbcraft notes`): notes of the kind `purpose` open the
+report, `decision`, `warn` and `measure` notes are its middle, `open` ones its unfinished business and `plan` notes
+its end. Nothing is made up: a part of the story that nobody wrote down is printed as missing, and the command
+names the kind of note that would tell it. `fab` and `release` write the report with their other files, so a
+release keeps the story of its revision with the files it was made from.
 
 The app shows the board as the maker cuts it out. The outline is milled with a 2 mm bit: a band that wide is drawn
 on the side it takes away, and the corners that point into the board come out with the bit's 1 mm radius, in the 3D

@@ -51,6 +51,7 @@ pub mod place;
 pub mod planes;
 pub mod probe;
 pub mod quote;
+pub mod board_report;
 pub mod proof;
 pub mod release;
 pub mod report;

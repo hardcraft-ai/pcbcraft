@@ -596,7 +596,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
                                            bill of materials, placement list (default DIR: fab), and
                                            the papers for whoever reviews the design: the schematic as
-                                           a PDF and the board on paper at its true size. Says where
+                                           a PDF, the board on paper at its true size and the report
+                                           of the board (pcbcraft report). Says where
                                            the board is not what the schematic beside it says. The
                                            files are named after the board and its revision. A board
                                            that is not a release is made as a trial of the next
@@ -643,6 +644,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            A4, into the fab folder). For laying real parts on, and
                                            holding against a box. Print at 100 %; every page has a
                                            ruler to check that the printer did
+  pcbcraft report BOARD [--json] [-o FILE.pdf]
+                                           the report of the board as a PDF, for whoever reviews it
+                                           (default: into the fab folder; fab and release write it
+                                           too): why the board exists, the design decisions, what to
+                                           look out for, what was measured, how it stands (revision,
+                                           check, history, open questions) and what is done with it
+                                           once it is made, with a picture of the board and the list
+                                           of the manufacturing files. The telling comes from the
+                                           project's notes; says which part of it nobody has written
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -743,7 +753,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and open questions about what it names, before it runs
   pcbcraft notes BOARD --add TEXT [--about A,B...] [--kind K] [--by WHO]
                                            write a note: K is decision, warn, open, measure or note
-                                           (default note); WHO defaults to PCBCRAFT_BY, else git's name
+                                           (default note), or about the board as a whole: purpose (why
+                                           it exists, what for and for whom) or plan (what is done
+                                           with it once it is made); those two open and close the
+                                           board's report. WHO defaults to PCBCRAFT_BY, else git's name
   pcbcraft notes BOARD --done N [--say HOW]
                                            settle note N, saying how
   pcbcraft models BOARD [--json] [--set REF:FILE]... [--offset X,Y,Z] [--rotate X,Y,Z]
@@ -1233,6 +1246,7 @@ fn main() -> ExitCode {
         "fill" => fill_cmd(&argv[1..]),
         "code" => code_cmd(&argv[1..]),
         "proof" => proof_cmd(&argv[1..]),
+        "report" => report_cmd(&argv[1..]),
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -4609,6 +4623,9 @@ fn print_fab(rep: &pcbcraft::fab::FabReport) {
     for w in &rep.warnings {
         println!("  warning: {w}");
     }
+    for (what, kind) in &rep.untold {
+        println!("  report     does not say {what}: pcbcraft notes BOARD --add TEXT --kind {kind}, then pcbcraft report BOARD");
+    }
     for f in &rep.files {
         println!("wrote {}", f.display());
     }
@@ -7911,6 +7928,53 @@ fn proof_cmd(argv: &[String]) -> Result<bool, String> {
     println!("proof      {name} {rev} at 1:1: {} panels on {} page(s) of {}, {}", made.panels.len(), made.pages, paper.name().to_uppercase(), if made.landscape { "lying" } else { "standing" });
     println!("  panels     {}", made.panels.join("; "));
     println!("  print      at 100 %, not fitted to the page, and measure the ruler at the top");
+    println!("wrote {}", file.display());
+    Ok(true)
+}
+
+/// The report of the board for whoever reviews it, from the project's notes and the board itself.
+fn report_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::board_report::{self, Subject};
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (b, _) = kicad::load(&path)?;
+    let name = pcbcraft::marks::name_of(&b, &path);
+    let (rev, released) = pcbcraft::release::standing(&b, &path);
+    let date = pcbcraft::release::today();
+    let fab_dir = workspace::fab_dir(&path);
+    let sub = Subject { name: &name, rev: &rev, released, date: &date, fab_dir: &fab_dir, fab: None };
+    let (file, made) = match a.get("o") {
+        // A file named outright: written there and nowhere else.
+        Some(o) => {
+            let made = board_report::report(&b, &path, &sub)?;
+            std::fs::write(o, &made.pdf).map_err(|e| format!("{o}: {e}"))?;
+            (PathBuf::from(o), made)
+        }
+        None => {
+            workspace::guard(&path)?;
+            board_report::write(&b, &path, &sub)?
+        }
+    };
+    if a.has("json") {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("file", file.to_string_lossy().to_string().into()),
+                ("name", name.as_str().into()),
+                ("rev", rev.as_str().into()),
+                ("released", released.into()),
+                ("pages", made.pages.into()),
+                ("told", Json::obj(made.told.iter().map(|(k, n)| (*k, (*n).into())).collect())),
+                ("missing", Json::Arr(made.missing.iter().map(|(what, kind)| Json::obj(vec![("what", (*what).into()), ("kind", (*kind).into())])).collect())),
+            ])
+            .pretty()
+        );
+        return Ok(true);
+    }
+    println!("report     {name} {rev}: {}", made.line());
+    for (what, kind) in &made.missing {
+        println!("  missing    {what}: pcbcraft notes BOARD --add TEXT --kind {kind}");
+    }
     println!("wrote {}", file.display());
     Ok(true)
 }

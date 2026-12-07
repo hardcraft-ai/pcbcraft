@@ -64,6 +64,10 @@ decides something, when a figure is measured or looked up (a datasheet's height,
 something unfinished, and when a choice would surprise the next one to read the board. One fact a note, in a
 line or two, tied to what it is about.
 
+Two kinds are about the board as a whole: `purpose` (why it exists, what for and for whom) and `plan` (what is
+done with it once it is made). With the decisions they are what the board's report is told from: see "The report
+of the board" below, and write them before the manufacturing files are made.
+
 A command on the board tells the decisions, warnings and open questions about the parts, nets and places it
 names before it runs (`note  N1 decision K1 K2: ...`): heed them, and ask before going against a decision. In
 the workspace each note is committed at once; a restore point brings back the board, never the notes. The VS
@@ -599,6 +603,39 @@ is refused while links are missing, copper is too near or the board is not what 
 `--accept` only after showing the user the list and hearing that it is as it should be. `pcbcraft check` tells
 where a board stands: released, or a trial of which revision. Details: `docs/marks.md`.
 
+## The report of the board: why it exists, and what comes after
+
+`pcbcraft report BOARD` writes one paper, `…-report.pdf` in the fab folder, and `fab` and `release` write it with
+their other files. It tells a reviewer, or the person themselves a year on, **why the board exists, what was
+decided on the way and why, how it stands, and what is done with it once it is made**. What the tool knows it adds
+by itself: a picture of the board, its size and make-up, what the check finds, the revisions and restore points,
+the open questions, the list of the files. The telling it takes from the notes and it makes nothing up: a part
+nobody wrote down is printed as missing, and the command says which (`missing  why the board exists: ... --kind
+purpose`; `fab` says the same on its `report` lines).
+
+So the telling is your work with the person, done before `fab` and not after it:
+
+- **Purpose.** If the conversation has not said it, ask: what is the board for, who is it for, what must it show
+  or do, what came before it (an older revision, a bought device it replaces)? Write it the way the person would
+  tell a colleague, in two to five sentences: `pcbcraft notes BOARD --add "..." --kind purpose --by NAME`. One note
+  is one paragraph; a second note is a second paragraph.
+- **Decisions.** The `decision` notes written along the way are the middle of the report. Before `fab`, read the
+  list as a stranger would: is every choice that shaped the board there (the number of layers and the build-up,
+  the main parts and why those, the supply, what was left out on purpose, what was given up for what)? Write the
+  ones that are not. A decision the person made carries their name (`--by`), one you made carries yours.
+- **Plan.** What happens when the boards arrive: how many are ordered, the steps of bringing one up, what is
+  measured first, which open questions the first boards answer, where the boards go after that. `--kind plan`; a
+  list is written as lines that start with `- `.
+- **Not from guesses.** The purpose and the plan are the person's to say. With no one to ask, leave them out, and
+  say in your own report that the paper lacks them.
+- **One truth.** When the purpose or the plan changes, settle the old note (`--done N --say "..."`) and write a
+  new one: settled notes are left out of the report, two that disagree are both printed.
+
+Then run `pcbcraft report BOARD`, read the line it prints, and look at the PDF once: it is what the reviewer gets.
+Write the notes in the language the person uses with you. The paper is set in a typewriter face with the letters
+of Western European languages; arrows and the like are written out (`->`, `>=`, `ohm`), and letters of other
+scripts print as `?`.
+
 **The files for the maker and for a design review** are one folder, made by one command: `fab/` from
 `pcbcraft fab` (a trial, to look through and to ask a price with), `releases/rN/` from `pcbcraft release` (what is
 ordered, kept under the git tag). In it, all named after the board and its revision:
@@ -606,9 +643,10 @@ ordered, kept under the git tag). In it, all named after the board and its revis
 - `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the maker takes them;
 - `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
 - `…-schematic.pdf`: every sheet of the schematic;
-- `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer.
+- `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer;
+- `…-report.pdf`: the report of the board, told from the notes (above).
 
-Before either, in this order: `pcbcraft update BOARD` (nothing to bring over from the schematic; `fab` lists what
+Before either, in this order: the purpose, the decisions and the plan in the notes (above), `pcbcraft update BOARD` (nothing to bring over from the schematic; `fab` lists what
 there is, a part marked "do not populate" in the schematic after the board was made is the usual one), `pcbcraft
 check BOARD` (no links missing, nothing too near), `pcbcraft bom BOARD --prices` (no line without a number, no
 misfit, nothing short), and for a review `pcbcraft quote BOARD --prices` beside the folder (the figures of the

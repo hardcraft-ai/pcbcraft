@@ -59,13 +59,13 @@ pub struct Proof {
     pub landscape: bool,
 }
 
-type Rgb = (f64, f64, f64);
-const BLACK: Rgb = (0.0, 0.0, 0.0);
+pub(crate) type Rgb = (f64, f64, f64);
+pub(crate) const BLACK: Rgb = (0.0, 0.0, 0.0);
 const WHITE: Rgb = (1.0, 1.0, 1.0);
 const PAD_GREY: Rgb = (0.62, 0.62, 0.62);
 const BODY: Rgb = (0.92, 0.92, 0.90);
-const DIM: Rgb = (0.45, 0.45, 0.45);
-const RED: Rgb = (0.85, 0.1, 0.1);
+pub(crate) const DIM: Rgb = (0.45, 0.45, 0.45);
+pub(crate) const RED: Rgb = (0.85, 0.1, 0.1);
 /// Copper layers, front first and the back last, as in the app but dark enough for paper.
 const COPPER: [Rgb; 6] = [(0.80, 0.45, 0.0), (0.45, 0.30, 0.80), (0.10, 0.55, 0.35), (0.80, 0.30, 0.50), (0.20, 0.40, 0.85), (0.0, 0.45, 0.60)];
 
@@ -83,25 +83,25 @@ fn tint(c: Rgb, t: f64) -> Rgb {
 
 /// One page being drawn, in millimetres from its top left corner.
 #[derive(Default)]
-struct Canvas {
-    out: Vec<u8>,
+pub(crate) struct Canvas {
+    pub(crate) out: Vec<u8>,
 }
 
 impl Canvas {
-    fn put(&mut self, s: String) {
+    pub(crate) fn put(&mut self, s: String) {
         self.out.extend(s.into_bytes());
     }
 
-    fn rgb(&mut self, c: Rgb) {
+    pub(crate) fn rgb(&mut self, c: Rgb) {
         self.put(format!("{:.3} {:.3} {:.3} RG {:.3} {:.3} {:.3} rg\n", c.0, c.1, c.2, c.0, c.1, c.2));
     }
 
-    fn line(&mut self, a: Pt, b: Pt, w: f64) {
+    pub(crate) fn line(&mut self, a: Pt, b: Pt, w: f64) {
         self.put(format!("{w:.3} w {:.3} {:.3} m {:.3} {:.3} l S\n", a.x, a.y, b.x, b.y));
     }
 
     /// A closed shape: `how` is f to fill it, S to draw its edge, B for both.
-    fn poly(&mut self, pts: &[Pt], w: f64, how: &str) {
+    pub(crate) fn poly(&mut self, pts: &[Pt], w: f64, how: &str) {
         if pts.len() < 2 {
             return;
         }
@@ -113,7 +113,7 @@ impl Canvas {
         self.put(s);
     }
 
-    fn circle(&mut self, c: Pt, r: f64, w: f64, how: &str) {
+    pub(crate) fn circle(&mut self, c: Pt, r: f64, w: f64, how: &str) {
         let k = 0.5523 * r;
         self.put(format!(
             "{w:.3} w {:.3} {:.3} m {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c h {how}\n",
@@ -126,22 +126,22 @@ impl Canvas {
     }
 
     /// Keep what is drawn from here to `unclip` inside a rectangle.
-    fn clip(&mut self, lo: Pt, hi: Pt) {
+    pub(crate) fn clip(&mut self, lo: Pt, hi: Pt) {
         self.put(format!("q {:.3} {:.3} {:.3} {:.3} re W n\n", lo.x, lo.y, hi.x - lo.x, hi.y - lo.y));
     }
 
-    fn unclip(&mut self) {
+    pub(crate) fn unclip(&mut self) {
         self.put("Q\n".into());
     }
 
-    fn dash(&mut self, on: bool) {
+    pub(crate) fn dash(&mut self, on: bool) {
         self.put(if on { "[0.8 0.8] 0 d\n".into() } else { "[] 0 d\n".into() });
     }
 
     /// A line of text in a typewriter face, every letter as wide as the next. `cap` is the
     /// height of a capital in mm, `wide` the width of a letter's cell in mm, `deg` the angle
     /// counter-clockwise. Centred on `at`, or starting there on its baseline.
-    fn text(&mut self, s: &str, at: Pt, cap: f64, wide: f64, deg: f64, bold: bool, centred: bool) {
+    pub(crate) fn text(&mut self, s: &str, at: Pt, cap: f64, wide: f64, deg: f64, bold: bool, centred: bool) {
         let size = cap / 0.562;
         let squeeze = wide / (0.6 * size);
         let (sin, cos) = deg.to_radians().sin_cos();
@@ -154,15 +154,42 @@ impl Canvas {
                 '(' | ')' | '\\' => self.out.extend([b'\\', c as u8]),
                 ' '..='~' => self.out.push(c as u8),
                 '\u{a0}'..='\u{ff}' => self.out.push(c as u32 as u8),
-                _ => self.out.push(b'?'),
+                _ => self.out.push(win_ansi(c).unwrap_or(b'?')),
             }
         }
         self.put(") Tj ET\n".into());
     }
 }
 
+/// The letters outside Latin-1 that the typewriter face has, by their place in its encoding.
+pub(crate) fn win_ansi(c: char) -> Option<u8> {
+    const HIGH: &[(char, u8)] = &[
+        ('\u{20ac}', 0x80),
+        ('\u{201a}', 0x82),
+        ('\u{201e}', 0x84),
+        ('\u{2026}', 0x85),
+        ('\u{2030}', 0x89),
+        ('\u{160}', 0x8a),
+        ('\u{152}', 0x8c),
+        ('\u{17d}', 0x8e),
+        ('\u{2018}', 0x91),
+        ('\u{2019}', 0x92),
+        ('\u{201c}', 0x93),
+        ('\u{201d}', 0x94),
+        ('\u{2022}', 0x95),
+        ('\u{2013}', 0x96),
+        ('\u{2014}', 0x97),
+        ('\u{2122}', 0x99),
+        ('\u{161}', 0x9a),
+        ('\u{153}', 0x9c),
+        ('\u{17e}', 0x9e),
+        ('\u{178}', 0x9f),
+    ];
+    HIGH.iter().find(|h| h.0 == c).map(|h| h.1)
+}
+
 /// The pages as one PDF file.
-fn pdf(pages: Vec<Vec<u8>>, w: f64, h: f64, title: &str) -> Vec<u8> {
+pub(crate) fn pdf(pages: Vec<Vec<u8>>, w: f64, h: f64, title: &str) -> Vec<u8> {
     let mut objs: Vec<Vec<u8>> = Vec::new();
     let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
     objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
@@ -393,6 +420,31 @@ pub fn title_lines(name: &str, room: f64) -> Vec<(String, f64, f64)> {
         Some((a, b)) => vec![fit(&format!("{a},"), 1.6, 1.45), fit(b, 1.6, 1.45)],
         None => vec![one],
     }
+}
+
+/// A small picture of where the parts stand on a face, fitted into `room` (width and height, mm)
+/// with its top left corner at `at`, never larger than twice the true size. `turned` lays the
+/// board on its side, its top to the left: for a board much taller than wide. Returns the scale
+/// and the room it took; None for a board with no size.
+pub(crate) fn picture(cv: &mut Canvas, board: &Board, back: bool, turned: bool, at: Pt, room: (f64, f64)) -> Option<(f64, f64, f64)> {
+    let bb = board.bbox();
+    if bb.is_empty() || bb.w() < 0.5 || bb.h() < 0.5 {
+        return None;
+    }
+    let (w, h) = (bb.w() + 2.0 * AIR, bb.h() + 2.0 * AIR);
+    let (across, down) = if turned { (h, w) } else { (w, h) };
+    let s = (room.0 / across).min(room.1 / down).min(2.0);
+    if turned {
+        cv.put(format!("q 0 {:.5} {s:.5} 0 {:.3} {:.3} cm\n", -s, at.x, at.y + s * w));
+    } else {
+        cv.put(format!("q {s:.5} 0 0 {s:.5} {:.3} {:.3} cm\n", at.x, at.y));
+    }
+    let map = |p: Pt| Pt::new(AIR + if back { bb.hi.x - p.x } else { p.x - bb.lo.x }, AIR + p.y - bb.lo.y);
+    cv.clip(Pt::new(0.0, 0.0), Pt::new(w, h));
+    draw(cv, board, Kind::Parts(back), &[], &map);
+    cv.unclip();
+    cv.put("Q\n".into());
+    Some((s, across * s, down * s))
 }
 
 /// Lay the board out on paper at its true size. `title` goes at the top of every page: the
