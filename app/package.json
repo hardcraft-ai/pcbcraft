@@ -1,7 +1,7 @@
 {
   "name": "pcbcraft-app",
   "private": true,
-  "version": "0.0.25",
+  "version": "0.0.26",
   "license": "Apache-2.0",
   "scripts": {
     "tauri": "tauri",
