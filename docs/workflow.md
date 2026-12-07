@@ -426,7 +426,10 @@ keeps room for a sticker and adds a logo if you have one. [marks.md](marks.md) h
 `pcbcraft fab` writes Gerbers and drill files (plotted by KiCad, zones filled first), a bill of materials and a
 placement list in the form JLCPCB takes them, into the `fab` folder at the top of the project. That folder is not
 committed: it is made again from the board whenever it is wanted. These are files for a trial run, and the boards
-made from them say so: `myboard r4-x`.
+made from them say so: `myboard r4-x`. With them come the papers for whoever reviews the design: the schematic as
+a PDF, every sheet, and the proof below. Where the board is not what the schematic beside it says (a part marked
+"do not populate" after the board was made), `fab` lists the differences, and a release is refused until
+`pcbcraft update --apply` has brought them over or `--accept` says the board is right as it is.
 
 `pcbcraft proof` puts the board on paper before any of that is ordered: a PDF for A4 or A3 (`--paper`) with the
 board at its true size in panels side by side, as in the flat view of the app: where the parts stand, by name; what

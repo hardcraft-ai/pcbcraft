@@ -134,3 +134,43 @@ fn the_via_to_the_plane_goes_with_the_pad_that_left_it() {
     assert_eq!(now.vias.len(), 1);
     assert!((now.vias[0].pos.x - 16.0).abs() < 1e-9, "the stitching via stays");
 }
+
+/// R1's symbol says "do not populate" and R2's "exclude from bill of materials"; R3 is not fitted
+/// on the board and its symbol no longer says so.
+#[test]
+fn what_the_symbol_says_of_fitting_comes_to_the_board() {
+    let board = BOARD.replacen(r#"(at 30 10) (property"#, r#"(at 30 10) (attr smd dnp) (property"#, 1);
+    let netlist = r#"(export (version "E")
+  (components
+    (comp (ref "R1") (value "10k") (footprint "R_0603") (property (name "dnp")))
+    (comp (ref "R2") (value "1k") (footprint "R_0603") (property (name "exclude_from_bom")))
+    (comp (ref "R3") (value "1k") (footprint "R_0603")))
+  (nets
+    (net (code "1") (name "A") (node (ref "R1") (pin "1")) (node (ref "R3") (pin "2")))
+    (net (code "2") (name "Net-(R1-Pad2)") (node (ref "R1") (pin "2")) (node (ref "R2") (pin "1")))
+    (net (code "3") (name "B") (node (ref "R2") (pin "2")) (node (ref "R3") (pin "1")))))"#;
+    let (b, mut doc) = kicad::parse(&board).unwrap();
+    assert!(b.parts.iter().find(|p| p.refdes == "R3").unwrap().has_attr("dnp"));
+    let net = Sx::parse(netlist).unwrap();
+    let mut p = plan(&b, &net);
+    assert_eq!(
+        p.changes,
+        vec![
+            Change::Attr { part: "R1".into(), attr: "dnp", on: true },
+            Change::Attr { part: "R2".into(), attr: "exclude_from_bom", on: true },
+            Change::Attr { part: "R3".into(), attr: "dnp", on: false },
+        ]
+    );
+    assert!(p.changes[0].line().starts_with("not fitted R1"), "{}", p.changes[0].line());
+    pcbcraft::update::write(&mut doc, &b, &mut p, &net, std::path::Path::new("board.kicad_pcb")).unwrap();
+    let (now, ndoc) = kicad::reparse(&doc, std::path::Path::new("board.kicad_pcb")).unwrap();
+    let part = |r: &str| now.parts.iter().find(|q| q.refdes == r).unwrap();
+    assert!(part("R1").has_attr("dnp") && part("R2").has_attr("exclude_from_bom") && !part("R3").has_attr("dnp"));
+    // R3 keeps what else it was, and nothing more is left to do.
+    assert!(part("R3").has_attr("smd"));
+    assert!(plan(&now, &net).changes.is_empty());
+    // The bill of materials follows: only R3 is bought.
+    let (lines, _) = pcbcraft::fab::bom_lines(&now);
+    assert_eq!(lines.iter().flat_map(|l| l.refs.iter().cloned()).collect::<Vec<_>>(), vec!["R3".to_string()]);
+    let _ = ndoc;
+}

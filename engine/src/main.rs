@@ -187,7 +187,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
                                            place), pads onto other nets, nets renamed (their copper stays),
-                                           parts new (beside the board) or gone. Without --apply only the
+                                           parts new (beside the board) or gone, parts the symbol says are
+                                           not populated or kept out of the BOM. Without --apply only the
                                            list. With it the copper that ends in a changed pad is taken up
                                            and its nets are left open for route --link; the rest stays
   pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
@@ -531,7 +532,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            layer connects pads no track goes to. A pour is dropped again
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
-                                           bill of materials, placement list (default DIR: fab). The
+                                           bill of materials, placement list (default DIR: fab), and
+                                           the papers for whoever reviews the design: the schematic as
+                                           a PDF and the board on paper at its true size. Says where
+                                           the board is not what the schematic beside it says. The
                                            files are named after the board and its revision. A board
                                            that is not a release is made as a trial of the next
                                            revision, and the boards say so in print: r4-x
@@ -564,7 +568,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            from exactly that into releases/rN of the project, and all
                                            of it is committed under a git tag of the same name. A
                                            board that says r3 is from then on what the tag r3 holds.
-                                           Refused while links are missing or copper is too near,
+                                           Refused while links are missing, copper is too near or the
+                                           board is not what its schematic says (pcbcraft update),
                                            unless --accept says they are as they should be. The next
                                            change to the board makes it a trial of the revision
                                            after: r4-x, in print too
@@ -3846,11 +3851,32 @@ fn print_fab(rep: &pcbcraft::fab::FabReport) {
     }
 }
 
+/// What the schematic beside the board says and the board does not, in the lines of `pcbcraft
+/// update`. Nothing when there is no schematic there, or KiCad cannot read it.
+fn behind_schematic(path: &Path, b: &Board) -> Vec<String> {
+    let sch = path.with_extension("kicad_sch");
+    if !sch.exists() {
+        return Vec::new();
+    }
+    pcbcraft::import::netlist(&sch).map(|n| pcbcraft::update::plan(b, &n).changes.iter().map(|c| c.line()).collect()).unwrap_or_default()
+}
+
 fn release_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["accept", "again", "dark-ink", "light-ink"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     print_check(&b, &drc::check(&b));
+    // A release is of the design, not of the board alone: what the schematic says must be on it.
+    let behind = behind_schematic(&path, &b);
+    if !behind.is_empty() {
+        println!("schematic  {} difference(s) between the schematic and the board:", behind.len());
+        for l in &behind {
+            println!("  {l}");
+        }
+        if !a.has("accept") {
+            return Err(format!("the board is not what the schematic says: pcbcraft update {} --apply brings it over (--accept releases it as it is)", path.display()));
+        }
+    }
     let marked = mark_params(&a, &b, String::new(), String::new())?;
     let r = pcbcraft::release::release(&path, a.get("rev"), a.get("name"), marked, a.get("m").unwrap_or(""), a.has("accept"))?;
     println!("mark       '{}', and '{}' as a code", r.marks.text, r.marks.code_text);
@@ -7043,7 +7069,14 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
     let (b, _) = kicad::load(&path)?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
+    let behind = behind_schematic(&path, &b);
     let (rev, released, rep, marked) = pcbcraft::release::fab(&path, &dir)?;
+    if !behind.is_empty() {
+        println!("schematic  {} difference(s) between the schematic and the board, so these files are not what the schematic says (pcbcraft update {} shows them, --apply brings them over):", behind.len(), path.display());
+        for l in &behind {
+            println!("  {l}");
+        }
+    }
     if workspace::holds(&path) {
         if released {
             println!("revision   {rev}, as released");

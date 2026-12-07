@@ -25,6 +25,10 @@ pub enum Change {
     Rename { from: String, to: String },
     Added { part: String, footprint: String },
     Removed { part: String },
+    /// What the symbol says of fitting the part: `dnp` (not fitted) comes and goes with the
+    /// symbol, `exclude_from_bom` only comes (a footprint may keep itself out of the bill of
+    /// materials on its own: a test point, a hole).
+    Attr { part: String, attr: &'static str, on: bool },
 }
 
 impl Change {
@@ -37,6 +41,9 @@ impl Change {
             Change::Rename { from, to } => format!("net name   {from} → {to} (its copper stays)"),
             Change::Added { part, footprint } => format!("new part   {part} ({footprint}): beside the board, to be placed"),
             Change::Removed { part } => format!("gone       {part}: no symbol has it any more"),
+            Change::Attr { part, attr: "dnp", on: true } => format!("not fitted {part}: the symbol says it is not populated (out of the BOM and the placement list)"),
+            Change::Attr { part, attr: "dnp", .. } => format!("fitted     {part}: the symbol no longer says it is not populated"),
+            Change::Attr { part, attr, .. } => format!("off BOM    {part}: the symbol is kept out of the bill of materials ({attr})"),
         }
     }
 }
@@ -114,6 +121,13 @@ pub fn plan(board: &Board, netlist: &Sx) -> Plan {
         };
         if s.value != part.value {
             p.changes.push(Change::Value { part: r.clone(), from: part.value.clone(), to: s.value.clone() });
+        }
+        let says = |n: &str| s.comp.children("property").any(|x| x.child("name").and_then(|v| v.text(1)) == Some(n));
+        if says("dnp") != part.has_attr("dnp") {
+            p.changes.push(Change::Attr { part: r.clone(), attr: "dnp", on: says("dnp") });
+        }
+        if says("exclude_from_bom") && !part.has_attr("exclude_from_bom") {
+            p.changes.push(Change::Attr { part: r.clone(), attr: "exclude_from_bom", on: true });
         }
         if !s.footprint.is_empty() && s.footprint != part.footprint {
             p.changes.push(Change::Footprint { part: r.clone(), from: part.footprint.clone(), to: s.footprint.clone() });
@@ -333,7 +347,27 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
                 let at = items.iter().rposition(|c| c.head() == "footprint").map_or(items.len(), |i| i + 1);
                 items.insert(at, fp);
             }
-            Change::Value { .. } | Change::Rename { .. } => {}
+            Change::Value { .. } | Change::Rename { .. } | Change::Attr { .. } => {}
+        }
+    }
+    // What the symbols say of fitting, last: a footprint exchanged above gets it too.
+    for c in &changes {
+        let Change::Attr { part, attr, on } = c else { continue };
+        let items = doc.root.items_mut().ok_or("bad board file")?;
+        let Some(v) = items.iter_mut().find(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())).and_then(|f| f.items_mut()) else { continue };
+        match v.iter_mut().find(|x| x.head() == "attr").and_then(|x| x.items_mut()) {
+            Some(list) => {
+                list.retain(|x| !matches!(x, Sx::Atom(a) if a == attr));
+                if *on {
+                    list.push(Sx::atom(*attr));
+                }
+            }
+            None if *on => {
+                // Where KiCad writes it: before the first pad or drawing of the footprint.
+                let at = v.iter().position(|x| matches!(x.head(), "pad" | "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_text" | "zone" | "model")).unwrap_or(v.len());
+                v.insert(at, Sx::list("attr", vec![Sx::atom(*attr)]));
+            }
+            None => {}
         }
     }
     plan.notes.extend(notes);

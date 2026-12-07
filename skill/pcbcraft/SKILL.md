@@ -240,6 +240,8 @@ junction (the run beyond, shaped by hand perhaps, stays) and names the nets it o
 `pcbcraft route BOARD --link NET …` with exactly those, then `fill`, `check`. A change it could not make (a footprint in
 no library, a part on the back) is a `not done` line, the part and its copper stay, and the exit code is not 0. A new part waits
 beside the board: `room` finds it a place, `move` puts it there. Show the result with `pcbcraft diff`.
+A part the symbol marks "do not populate" (or back to populated) is a line too (`not fitted`, `fitted`), as is one
+the symbol keeps out of the bill of materials: no copper changes, but the BOM and the placement list do.
 A via of a particular size: `copper --via NET:X,Y:0.45/0.3`, or `NET:X,Y:like` for the size most of the net's vias not of the class's size have (the router's pad-to-plane vias).
 
 `route --rest` and `route --link` keep the wishes of the classes as the full routing does: a net laid again keeps
@@ -477,9 +479,25 @@ footprints against real parts before ordering; tell the user to print at 100 % a
 
 `pcbcraft fab` is for trial runs and says so on the boards (`r4-x`). `pcbcraft release board.kicad_pcb` gives the
 next revision for good: it cannot be taken back, so **never release without being asked to in so many words**. It
-is refused while links are missing or copper is too near; pass `--accept` only after showing the user the list and
-hearing that it is as it should be. `pcbcraft check` tells where a board stands: released, or a trial of which
-revision. Details: `docs/marks.md`.
+is refused while links are missing, copper is too near or the board is not what its schematic says; pass
+`--accept` only after showing the user the list and hearing that it is as it should be. `pcbcraft check` tells
+where a board stands: released, or a trial of which revision. Details: `docs/marks.md`.
+
+**The files for the maker and for a design review** are one folder, made by one command: `fab/` from
+`pcbcraft fab` (a trial, to look through and to ask a price with), `releases/rN/` from `pcbcraft release` (what is
+ordered, kept under the git tag). In it, all named after the board and its revision:
+
+- `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the maker takes them;
+- `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
+- `…-schematic.pdf`: every sheet of the schematic;
+- `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer.
+
+Before either, in this order: `pcbcraft update BOARD` (nothing to bring over from the schematic; `fab` lists what
+there is, a part marked "do not populate" in the schematic after the board was made is the usual one), `pcbcraft
+check BOARD` (no links missing, nothing too near), `pcbcraft bom BOARD --prices` (no line without a number, no
+misfit, nothing short), and for a review `pcbcraft quote BOARD --prices` beside the folder (the figures of the
+board on one page). Tell the user what each said, and give them the folder; uploading the files and ordering is
+theirs.
 
 ## When the person changed the board by hand
 

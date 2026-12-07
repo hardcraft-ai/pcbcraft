@@ -91,12 +91,55 @@ pub fn fab_as(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev
 /// so in print. Returns the revision they carry and whether it is a release.
 pub fn fab(path: &Path, dir: &Path) -> Result<(String, bool, FabReport, MarkReport), String> {
     let (b, doc) = kicad::load(path)?;
+    let name = marks::name_of(&b, path);
     if !workspace::holds(path) {
-        return Ok((b.rev.clone(), false, crate::fab::fab(path, dir)?, MarkReport::default()));
+        let mut made = crate::fab::fab(path, dir)?;
+        papers(&b, path, &name, &b.rev, dir, &mut made);
+        return Ok((b.rev.clone(), false, made, MarkReport::default()));
     }
     let (rev, released) = standing(&b, path);
-    let (made, marked) = fab_as(&b, &doc, path, dir, &marks::name_of(&b, path), &rev)?;
+    let (mut made, marked) = fab_as(&b, &doc, path, dir, &name, &rev)?;
+    papers(&b, path, &name, &rev, dir, &mut made);
     Ok((rev, released, made, marked))
+}
+
+/// A file name's beginning for a board's name and revision.
+fn stem_of(name: &str, rev: &str) -> String {
+    let s: String = format!("{name}-{rev}").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    s.trim_matches('-').to_string()
+}
+
+/// The schematic of the board's project as a PDF, every sheet in one file, written into `dir`
+/// under the board's name and revision. None when there is no schematic beside the board.
+pub fn write_schematic(path: &Path, name: &str, rev: &str, dir: &Path) -> Result<Option<PathBuf>, String> {
+    let root = path.with_extension("kicad_sch");
+    if !root.exists() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dir.join(format!("{}-schematic.pdf", stem_of(name, rev)));
+    let _ = std::fs::remove_file(&file);
+    kicad::run_cli(&["sch", "export", "pdf", "--no-background-color", "-o", &file.to_string_lossy(), &root.to_string_lossy()])?;
+    if !file.exists() {
+        return Err(format!("KiCad wrote no PDF of {}", root.display()));
+    }
+    Ok(Some(file))
+}
+
+/// The papers that go with the manufacturing files, for whoever reviews the design before it is
+/// ordered: the schematic, and the board at its true size on the smallest sheet that holds it.
+/// A paper that cannot be made is a warning, not the end of the run.
+pub fn papers(board: &Board, path: &Path, name: &str, rev: &str, dir: &Path, rep: &mut FabReport) {
+    match write_schematic(path, name, rev, dir) {
+        Ok(Some(f)) => rep.files.push(f),
+        Ok(None) => {}
+        Err(e) => rep.warnings.push(format!("no PDF of the schematic: {e}")),
+    }
+    let proof = write_proof(board, name, rev, crate::proof::Paper::A4, dir).or_else(|_| write_proof(board, name, rev, crate::proof::Paper::A3, dir));
+    match proof {
+        Ok((f, _)) => rep.files.push(f),
+        Err(e) => rep.warnings.push(format!("no proof of the board on paper: {e}")),
+    }
 }
 
 /// A proof of the board on paper, written into `dir` under the board's name and revision.
@@ -104,8 +147,7 @@ pub fn write_proof(board: &Board, name: &str, rev: &str, paper: crate::proof::Pa
     let airwires = drc::check(board).airwires;
     let made = crate::proof::proof(board, paper, format!("{name} {rev}").trim(), &today(), &airwires)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let stem: String = format!("{name}-{rev}").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
-    let file = dir.join(format!("{stem}-proof-{}.pdf", paper.name()));
+    let file = dir.join(format!("{}-proof-{}.pdf", stem_of(name, rev), paper.name()));
     std::fs::write(&file, &made.pdf).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok((file, made))
 }
@@ -157,16 +199,14 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     let point = proj.save_point("release", &format!("{rev}{}", if note.is_empty() { String::new() } else { format!(": {note}") }), crate::json::Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
     // The files the board house gets are kept with the release: they are what was ordered.
     let dir = workspace::project_root(path).unwrap_or_else(|| proj.dir.clone()).join("releases").join(&rev);
-    let (made, _) = fab_as(&nb, &nd, path, &dir, &name, &rev).map_err(|e| format!("{e}\nThe board says {rev} now but is not released: release it again when this is put right"))?;
+    let (mut made, _) = fab_as(&nb, &nd, path, &dir, &name, &rev).map_err(|e| format!("{e}\nThe board says {rev} now but is not released: release it again when this is put right"))?;
     // The zip holds the plots; the loose copies of them are not kept twice.
     if made.files.iter().any(|f| f.extension().is_some_and(|e| e == "zip")) {
         let _ = std::fs::remove_dir_all(dir.join("gerber"));
     }
-    // And the board on paper as it was released, on the smallest sheet that holds it.
+    // And the papers of what was released: the schematic and the board at its true size.
     let (shown, _) = kicad::load(path)?;
-    if write_proof(&shown, &name, &rev, crate::proof::Paper::A4, &dir).is_err() {
-        let _ = write_proof(&shown, &name, &rev, crate::proof::Paper::A3, &dir);
-    }
+    papers(&shown, path, &name, &rev, &dir, &mut made);
     proj.release(&rev, note, &dir)?;
     Ok(Released { name, rev, dir, marks: rep, fab: made, point: point.id })
 }
