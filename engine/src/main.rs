@@ -681,12 +681,16 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            LCSC number (or the one given) from LCSC's library into
                                            3dmodels, seated; --make draws a plain box of the
                                            courtyard, HEIGHT mm high, into 3dmodels
-  pcbcraft fields BOARD [--schematic SCH] [-o OUT]
+  pcbcraft fields BOARD [--schematic SCH] [--remove NAME,..] [-o OUT]
                                            every field of the schematic's symbols onto their footprints,
                                            as KiCad's update from the schematic does for fields (its check
                                            holds a footprint to its symbol's fields): missing ones added
                                            hidden, differing values taken from the symbol; nothing else
-                                           changes. The schematic is the board's own .kicad_sch by default
+                                           changes. The schematic is the board's own .kicad_sch by default.
+                                           Fields the footprints have and their symbols do not are listed
+                                           (extra) and stay: one may have been set on the board. --remove
+                                           takes the named ones away where the symbol has none: a field
+                                           taken out of the schematic is taken off the board with it
   pcbcraft packages FILE [--json]        each part's package as its footprint's name says it (0603,
                                            SOT-23-5, LQFP-64 …; chip sizes in inches, metric beside),
                                            with its datasheet and part number: what the datasheet says
@@ -4404,7 +4408,7 @@ fn bom_cmd(argv: &[String]) -> Result<bool, String> {
         .filter_map(|i| {
             let size = pcbcraft::parts::chip_size(&lines[i].footprint)?;
             let c = info[i].as_ref()?;
-            (!c.package.contains(&size)).then(|| (i, size, c.package.clone()))
+            pcbcraft::parts::other_chip_size(&c.package, &size).then(|| (i, size, c.package.clone()))
         })
         .collect();
     let row = |i: usize| -> Vec<String> {
@@ -4638,16 +4642,21 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let out = a.out(&path)?;
     let (b, mut doc) = kicad::load(&path)?;
-    let rep = pcbcraft::import::sync_fields(&mut doc.root, &sch)?;
+    let remove: Vec<String> = a.get("remove").map(|r| r.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default();
+    let rep = pcbcraft::import::sync_fields(&mut doc.root, &sch, &remove)?;
     let list = |v: &[(String, usize)]| if v.is_empty() { "none".to_string() } else { v.iter().map(|(n, k)| format!("{n} {k}")).collect::<Vec<_>>().join(", ") };
-    println!("fields     from {}: added {}; changed {}", sch.display(), list(&rep.added), list(&rep.changed));
+    println!("fields     from {}: added {}; changed {}{}", sch.display(), list(&rep.added), list(&rep.changed), if remove.is_empty() { String::new() } else { format!("; removed {}", list(&rep.removed)) });
+    if !rep.extra.is_empty() {
+        println!("  extra      {} on footprints, not on their symbols: set on the board, or left from a field the schematic no longer has.", list(&rep.extra));
+        println!("             They stay; --remove {} takes the named ones away where the symbol has none", rep.extra.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(","));
+    }
     if !rep.no_symbol.is_empty() {
         println!("  no symbol  {} part(s) on the board: {}", rep.no_symbol.len(), rep.no_symbol.iter().take(10).cloned().collect::<Vec<_>>().join(" "));
     }
     if !rep.no_part.is_empty() {
         println!("  no part    {} symbol(s) not on the board: {}", rep.no_part.len(), rep.no_part.iter().take(10).cloned().collect::<Vec<_>>().join(" "));
     }
-    if rep.added.is_empty() && rep.changed.is_empty() {
+    if rep.added.is_empty() && rep.changed.is_empty() && rep.removed.is_empty() {
         println!("nothing to write: the footprints have their symbols' fields");
         return Ok(true);
     }

@@ -643,6 +643,11 @@ asked), `unknown` (the maker does not know the number), `no number`. `extended` 
 maker's basic library, each a set-up fee at assembly: a basic part of the same value and package is often a
 cheaper choice (`pcbcraft parts BOARD --only REF`). The cost is the parts at small-quantity prices; boards, assembly
 and fees come on top. The file the assembly house reads is still the one `pcbcraft fab` writes.
+The numbers `bom` reads are the fields on the board's footprints. A field taken out of the schematic
+(`pcbcraft schematic set FILE R2 --field LCSC=`) stays on the footprint until it is taken off there too:
+`pcbcraft fields BOARD` lists such fields as `extra`, and `pcbcraft fields BOARD --remove LCSC` takes the named
+ones away where the symbol has none. Do this after a part was changed for another (a size, a value), before the
+bill of materials is priced or handed on: the old part's number would otherwise price and order the wrong part.
 
 ## When pcbcraft itself fails
 

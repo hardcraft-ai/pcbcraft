@@ -422,7 +422,7 @@ pub fn update(path: &Path, schematic: &Path, apply: bool) -> Result<(Board, Doc,
     }
     write(&mut doc, &board, &mut p, &netlist, path)?;
     // The fields of the symbols too (values among them), as KiCad's update brings them.
-    import::sync_fields(&mut doc.root, schematic)?;
+    import::sync_fields(&mut doc.root, schematic, &[])?;
     let (mut now, ndoc) = kicad::reparse(&doc, path)?;
     let done = take_up(&board, &mut now, &p);
     Ok((now, ndoc, p, done))

@@ -239,13 +239,49 @@ pub fn chip_size(footprint: &str) -> Option<String> {
     name.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 4 && matches!(*s, "0201" | "0402" | "0603" | "0805" | "1206" | "1210" | "1812" | "2010" | "2512")).map(String::from)
 }
 
+/// Does a seller's package name tell another chip size than `size` (imperial, as `chip_size`
+/// gives it)? A package may name the size as the footprint does (`0603`, `LED-0603`), by its
+/// metric code (`1608`) or by its body (`SMD,1.6x0.8mm`); one that tells no size at all (`SMD`)
+/// is not a misfit.
+pub fn other_chip_size(package: &str, size: &str) -> bool {
+    // imperial, metric, body length and width in mm
+    const SIZES: [(&str, &str, f64, f64); 9] = [("0201", "0603", 0.6, 0.3), ("0402", "1005", 1.0, 0.5), ("0603", "1608", 1.6, 0.8), ("0805", "2012", 2.0, 1.25), ("1206", "3216", 3.2, 1.6), ("1210", "3225", 3.2, 2.5), ("1812", "4532", 4.5, 3.2), ("2010", "5025", 5.0, 2.5), ("2512", "6332", 6.3, 3.2)];
+    let Some(&(_, metric, len, wid)) = SIZES.iter().find(|s| s.0 == size) else { return false };
+    let codes: Vec<&str> = package.split(|c: char| !c.is_ascii_digit()).filter(|s| s.len() == 4).collect();
+    if codes.contains(&size) || (size != "0201" && codes.contains(&metric)) {
+        return false;
+    }
+    // A body written out: 1.6x0.8mm, 2.0*1.25.
+    let lower = package.to_lowercase().replace(['*', '×'], "x");
+    let number = |s: &str, from_end: bool| -> Option<f64> {
+        let ok = |c: &char| c.is_ascii_digit() || *c == '.';
+        let t: String = if from_end { s.chars().rev().take_while(ok).collect::<Vec<_>>().into_iter().rev().collect() } else { s.chars().take_while(ok).collect() };
+        t.parse().ok()
+    };
+    if let Some((a, b)) = lower.split_once('x').and_then(|(l, r)| Some((number(l.trim_end(), true)?, number(r.trim_start(), false)?))) {
+        let near = |x: f64, y: f64| (x - y).abs() <= 0.26;
+        return !((near(a, len) && near(b, wid)) || (near(a, wid) && near(b, len)));
+    }
+    // Another size by its code; nothing said is no misfit.
+    codes.iter().any(|c| SIZES.iter().any(|s| s.0 == *c))
+}
+
+/// The names a schematic gives the maker's part number, as letters and digits.
+const NUMBER_NAMES: [&str; 16] = [
+    "mfgpn", "mpn", "mfrpn", "mfpn", "manufacturerpartnumber", "manufacturerpn", "mfgpartnumber", "mfrpartnumber", "mfgpartno", "mfrpartno",
+    "manufacturerpartno", "partnumber", "partno", "manfpn", "mfgno", "mfrno",
+];
+
+/// Is a field one a part is bought by: the maker's number, a seller's number, the seller?
+pub fn buying_field(name: &str) -> bool {
+    let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    NUMBER_NAMES.contains(&key.as_str()) || matches!(key.as_str(), "lcsc" | "lcscpart" | "jlcpcbpart" | "jlcpcb" | "jlc" | "supplier" | "dkpn" | "digikey" | "digikeypartnumber" | "mouser" | "mouserpartnumber")
+}
+
 /// The manufacturer's part number among a part's fields, whatever the schematic calls it:
 /// MFG_PN, MPN, Manufacturer_Part_Number, "Mfr. Part No" and the like.
 pub fn manufacturer_number(part: &Part) -> Option<&str> {
-    const NAMES: [&str; 16] = [
-        "mfgpn", "mpn", "mfrpn", "mfpn", "manufacturerpartnumber", "manufacturerpn", "mfgpartnumber", "mfrpartnumber", "mfgpartno", "mfrpartno",
-        "manufacturerpartno", "partnumber", "partno", "manfpn", "mfgno", "mfrno",
-    ];
+    const NAMES: [&str; 16] = NUMBER_NAMES;
     part.fields
         .iter()
         .find(|(name, value)| {
@@ -981,6 +1017,14 @@ mod tests {
     fn sizes_and_text() {
         assert_eq!(chip_size("Resistor_SMD:R_0603_1608Metric").as_deref(), Some("0603"));
         assert_eq!(chip_size("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"), None);
+        // A seller's package tells the size in its own way, or not at all.
+        for fits in ["0603", "LED-0603", "0603(1608 Metric)", "1608", "SMD,1.6x0.8mm", "SMD,0.8x1.6mm", "SMD", ""] {
+            assert!(!other_chip_size(fits, "0603"), "{fits}");
+        }
+        for other in ["0402", "R0402", "SMD,1.0x0.5mm", "SMD,2x1.2mm", "1206"] {
+            assert!(other_chip_size(other, "0603"), "{other}");
+        }
+        assert!(other_chip_size("0603", "0201") && !other_chip_size("SMD,2x1.2mm", "0805"));
         assert_eq!(number_before("100mW 10kΩ 75V Thick Film Resistor ±1% ±100ppm/℃", "Ω", "mkMG"), Some((10.0, 'k')));
         assert_eq!(number_before("±1% ±100ppm/℃", "%", ""), Some((1.0, ' ')));
         assert_eq!(number_before("±1% ±100ppm/℃", "ppm", ""), Some((100.0, ' ')));

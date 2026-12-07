@@ -399,12 +399,19 @@ pub struct FieldsReport {
     /// Parts on the board that no symbol has, and symbols with no part on the board.
     pub no_symbol: Vec<String>,
     pub no_part: Vec<String>,
+    /// Fields footprints have and their symbols do not, by name, and how many: put there on the
+    /// board (a supplier's number chosen there), or left from a field the schematic no longer has.
+    pub extra: Vec<(String, usize)>,
+    /// Of those, the ones taken away because they were named, and how many.
+    pub removed: Vec<(String, usize)>,
 }
 
 /// Bring every field of the schematic's symbols onto their footprints on the board, as KiCad's
 /// update from the schematic does for fields: a missing field is added hidden, a field whose
-/// value differs takes the symbol's. Nothing else on the board changes.
-pub fn sync_fields(root: &mut Sx, schematic: &Path) -> Result<FieldsReport, String> {
+/// value differs takes the symbol's. A field a footprint has and its symbol does not stays (it
+/// may have been set on the board) and is counted, unless its name is in `remove`: then it is
+/// taken away from every footprint whose symbol does not have it. Nothing else on the board changes.
+pub fn sync_fields(root: &mut Sx, schematic: &Path, remove: &[String]) -> Result<FieldsReport, String> {
     let tmp = std::env::temp_dir().join(format!("pcbcraft-fields-{}.net", std::process::id()));
     kicad::run_cli(&["sch", "export", "netlist", "--format", "kicadsexpr", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
     let net_txt = std::fs::read_to_string(&tmp).map_err(|e| format!("netlist: {e}"))?;
@@ -424,6 +431,7 @@ pub fn sync_fields(root: &mut Sx, schematic: &Path) -> Result<FieldsReport, Stri
         }
         fields.insert(r, f);
     }
+    let in_schematic: std::collections::HashSet<String> = fields.values().flatten().map(|(n, _)| n.to_lowercase()).collect();
     let mut rep = FieldsReport::default();
     let mut seen: Vec<String> = Vec::new();
     let count = |list: &mut Vec<(String, usize)>, name: &str| match list.iter_mut().find(|x| x.0 == name) {
@@ -462,6 +470,23 @@ pub fn sync_fields(root: &mut Sx, schematic: &Path) -> Result<FieldsReport, Stri
                     list.insert(at, text_property(name, val));
                     count(&mut rep.added, name);
                 }
+            }
+        }
+        // What the footprint has and the symbol does not. The fields every footprint has stay.
+        let extra: Vec<String> = list
+            .iter()
+            .filter(|c| c.head() == "property")
+            .filter_map(|c| c.text(1).map(String::from))
+            .filter(|n| !matches!(n.as_str(), "Reference" | "Value" | "Footprint" | "Datasheet" | "Description") && !want.iter().any(|(w, _)| w == n))
+            .collect();
+        for name in extra {
+            if remove.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+                list.retain(|c| !(c.head() == "property" && c.text(1) == Some(name.as_str())));
+                count(&mut rep.removed, &name);
+            } else if in_schematic.contains(&name.to_lowercase()) || crate::parts::buying_field(&name) {
+                // Worth saying: a field the schematic knows, or one a part is bought by. What a
+                // footprint brought from its library is not.
+                count(&mut rep.extra, &name);
             }
         }
     }
