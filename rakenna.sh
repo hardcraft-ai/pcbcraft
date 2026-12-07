@@ -18,16 +18,26 @@ if [ -d "$H/cargo/bin" ]; then
   export RUSTUP_HOME=$H/rustup CARGO_HOME=$H/cargo CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$H/target/pcbcraft}
   export PATH=$H/cargo/bin:$PATH
 fi
+# A Mac takes every fresh build for a new program, as the linker signs it by its content, and asks
+# again for the permissions the last one had: a daemon started by launchd then waits for an answer
+# on the screen. A command named here (PCBCRAFT_SIGN, or sign.sh beside the toolchain) is run on the
+# built binary to sign it with an identity that stays.
+signed() {
+  s="${PCBCRAFT_SIGN:-$H/sign.sh}"
+  if [ -x "$s" ]; then "$s" "${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft" || echo "the build was not signed: $s failed"; fi
+}
 case "${1:-build}" in
-  test) cargo test --release ;;
+  test) cargo test --release; signed ;;
   clippy) cargo clippy --release -- -D warnings ;;
-  run) shift; cargo run --release --quiet -- "$@" ;;
+  run) shift; cargo build --release --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
     # The runs are made here, each alone, so that the figures can be compared; the service is
     # tried on its own below.
     export PCBCRAFT_NO_DAEMON=1
     cargo build --release
+    signed
     cargo test --release
+    signed
     cargo clippy --release -- -D warnings
     exe="${CARGO_TARGET_DIR:-target}/release/pcbcraft"
     out="$(mktemp -d)"
@@ -83,5 +93,5 @@ case "${1:-build}" in
     npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
     rm -rf media LICENSE
     ;;
-  *) cargo build --release ;;
+  *) cargo build --release; signed ;;
 esac
