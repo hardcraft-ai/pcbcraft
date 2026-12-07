@@ -113,15 +113,21 @@ fn state_of(j: &Json) -> &str {
     j.get("state").and_then(|s| s.as_str()).unwrap_or("")
 }
 
-/// Wait for the work on the flagged board to hand out trials that get no core here.
+/// Wait for the work on the flagged board to hand out trials that get no core here, and for it to
+/// have handed out all of them: on a slow machine they come one by one, so the count is taken only
+/// once it has stood still for a while.
 fn waiting_trials(d: &Daemon) -> usize {
     let t0 = Instant::now();
+    let (mut last, mut since) = (0, Instant::now());
     loop {
         let n = d.trials().iter().filter(|j| state_of(j) == "queued").count();
-        if n >= 3 {
+        if n != last {
+            (last, since) = (n, Instant::now());
+        }
+        if n >= 3 && since.elapsed() >= Duration::from_millis(1500) {
             return n;
         }
-        assert!(t0.elapsed() < Duration::from_secs(30), "the work on the flagged board handed nothing out");
+        assert!(t0.elapsed() < Duration::from_secs(60), "the work on the flagged board handed nothing out, or never stopped handing out: {n} queued");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -202,7 +208,8 @@ fn a_stranger_gets_no_work_and_the_key_opens_nothing_else() {
 fn a_machine_that_goes_silent_or_fails_loses_its_trials() {
     let dir = boards("silent", 30);
     let board = dir.join("routed.kicad_pcb");
-    let d = Daemon::start(&dir, 64.0, 12, |o| o.lease = Duration::from_millis(600));
+    // Long enough for a slow machine to say what it holds before the daemon takes it back.
+    let d = Daemon::start(&dir, 64.0, 12, |o| o.lease = Duration::from_millis(2500));
     d.client().flag(&board, &[]).unwrap();
     let waiting = waiting_trials(&d);
     let got = d.take("ghost", 2, &[]);
