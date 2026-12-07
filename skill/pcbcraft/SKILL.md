@@ -215,6 +215,16 @@ routing", "let it run overnight", or when a board is routed and the session move
   store's `settings.json` (those are the defaults): a share of the cores by night and by day, less the cores other
   runs of the service have and less what else keeps the machine busy. Changing it on the person's machine is
   theirs to ask for.
+- **Other machines of the person lend their cores** when they are set up to: `pcbcraft lend HOST:PORT --key KEY`
+  on a machine with cores to spare takes trials from the daemon at that address, does them at the lowest priority
+  by its own hours and shares, as far as its free memory goes, and gives the boards back. The daemon must listen
+  where the other machine reaches it (`"listen"` in its `settings.json`) and name the key there:
+  `"helpers": {"key": "16 characters or more"}`. On the lending machine the same file may hold it all for a
+  service that starts with the machine: `"lend": {"to": "HOST:PORT", "key": "..."}`. `pcbcraft optimise` and
+  `pcbcraft daemon status` list the machines that lend, what each has done, and when one has gone quiet. Nothing
+  depends on a lender: what a silent or slow one holds is done elsewhere, and the daemon measures every board it
+  gets back itself. Setting this up between a person's machines is theirs to ask for; the key is a secret of
+  theirs and goes in no file that is shared.
 - **Here and now**, when the result is wanted in this session: `pcbcraft optimise widget --now` does the same work
   on this machine's cores (`--jobs J`), waits, and writes the board with a restore point (`-o FILE` elsewhere).
   A small board takes seconds to a minute; a large one many minutes a round, which is what the flag is for.

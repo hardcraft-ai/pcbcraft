@@ -241,7 +241,10 @@ works on it in the cores nobody else needs, four fifths of them by night and a q
 otherwise. A board routed in full has every net laid again in turn, and the ones that came out with fewer sharp
 corners, shorter or with fewer vias are kept; a board with links open has them tried with other parameters and with
 a part pushed a little aside. Your board's file is never written: `pcbcraft optimise take BOARD` makes what was
-found the board when you want it.
+found the board when you want it. Your other machines can lend their spare cores to the same work:
+`pcbcraft lend HOST:PORT --key KEY` on a laptop or a server takes trials from the daemon of the machine where the
+boards are, at the lowest priority and by its own hours, and gives the boards back. What goes over is a board and a
+command of a known kind, checked word by word; a lender that is carried away or turns out slow costs nothing.
 
 **Net classes** are decided outside the program, by you or by your AI from the schematic, and PCBCraft does the
 rest: `pcbcraft classes --nets` lists what shows of every net (pairs by name, supplies, radio pins, fast and analog
