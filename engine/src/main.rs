@@ -226,7 +226,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
-                                           with * and ? as in J*), by component class, or with
+                                           with * and ? as in J*; as words or a comma list J1,J2; a
+                                           name that matches no part is an error), by component class, or with
                                            --net-class the parts on the nets of a net class (RF). A locked part is
                                            left alone by the placer, so that what must stay (connectors
                                            at their edge, mounting holes) stays while the rest is tried
@@ -313,9 +314,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            good only what gained there (default: the cores but one, as many as
                            the memory holds copies of the router; 1 = one after another)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
-                           capped), as the balls boxed in by their neighbours do
+                           capped) before anything else, as the balls boxed in by their
+                           neighbours do; a named ball that cannot get one is told, with why
       --learn N            route, give the balls of fine-pitch parts that the failure is walled
-                           in at a via in the pad, and route again from the start, at most N more
+                           in at, and the balls of a plane net its plane did not reach, a via in
+                           the pad, and route again from the start, at most N more
                            rounds, until a round no longer lowers the open links; the best round
                            is kept and its pads are told as --in-pad for the next route
       --shy N              how much dearer a step is inside the distance two classes wish to keep
@@ -1940,7 +1943,14 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     if r.fans > 0 {
         println!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used);
         if r.in_pad > 0 {
-            println!("  in pads    {} of them in the pad: balls boxed in by their neighbours (filled and capped vias)", r.in_pad);
+            println!("  in pads    {} of them in the pad: balls boxed in by their neighbours or named (filled and capped vias)", r.in_pad);
+        }
+    }
+    if !p.in_pad.is_empty() {
+        let given = p.in_pad.len() - r.in_pad_missed.len();
+        println!("  named      {given} of {} pad(s) named with --in-pad got their via in the pad", p.in_pad.len());
+        for m in &r.in_pad_missed {
+            println!("  no via     {m}");
         }
     }
     let blind = b.vias.iter().filter(|v| !v.through(b.layers.len())).count();
@@ -2017,15 +2027,30 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
                 }
             }
         }
+        // Balls of a plane net the plane did not reach (GitHub #17): a via in the pad takes them
+        // straight down to it, walled or not.
+        let pads = b.abs_pads();
+        let mut unreached: Vec<(usize, usize)> = Vec::new();
+        for (n, _) in r.failed().into_iter().filter(|&(n, _)| b.zones.iter().any(|z| z.net == n)) {
+            for &(e1, e2, _) in chk.airwires.iter().filter(|w| w.2 == n) {
+                for end in [e1, e2] {
+                    let Some(ap) = pads.iter().find(|ap| ap.net == n && ap.shape.sdf(end) <= 1e-6) else { continue };
+                    let w = (ap.part, ap.pad);
+                    if !walled.contains(&w) && !unreached.contains(&w) && !b.vias.iter().any(|v| v.net == n && ap.shape.sdf(v.pos) <= 1e-6) {
+                        unreached.push(w);
+                    }
+                }
+            }
+        }
         let name = |&(q, d): &(usize, usize)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name);
-        let new: Vec<String> = walled.iter().filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
+        let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
         (chk.airwires.len(), walled.len(), new)
     };
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let mut b = start.clone();
     let r = route_whole(&mut b, p, rec, true);
     let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
-    println!("learn      round 1: {open} open link(s), {walled} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads", new.len(), r.in_pad);
+    println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
     let mut best = Round { n: 1, open, board: b, router: r, pads: p.in_pad.clone() };
     for round in 2..=rounds + 1 {
         if new.is_empty() {
@@ -2080,7 +2105,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
             let (open, walled, new) = measure(&b, &r, &q.in_pad, q.fanout_pitch);
             let way = if ways.len() > 1 { format!(".{}", k + 1) } else { String::new() };
             println!(
-                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s) ({} of them balls not yet given a via in the pad), {} via(s) in pads",
+                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads",
                 new.len(),
                 r.in_pad
             );
@@ -3261,8 +3286,15 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     let path = a.board()?;
     let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
-    let (patterns, classes, nets) = (&a.pos[1..], a.all("class"), a.all("net"));
+    // Names as separate words or as a comma list (as --in-pad and --around take them).
+    let patterns: Vec<String> = a.pos[1..].iter().flat_map(|w| w.split(',')).map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    let (classes, nets) = (a.all("class"), a.all("net"));
     let net_classes = a.all("net-class");
+    // A name that matches no part is a mistake, not a part locked already.
+    let unknown: Vec<&str> = patterns.iter().filter(|p| !b.parts.iter().any(|q| kicad::glob(p, &q.refdes))).map(String::as_str).collect();
+    if !unknown.is_empty() {
+        return Err(format!("no part on the board is called {}: nothing {}", unknown.join(", "), if lock { "locked" } else { "unlocked" }));
+    }
     if patterns.is_empty() && classes.is_empty() && nets.is_empty() && net_classes.is_empty() {
         return Err("say which parts: references (J1, J*), --class NAME (component class) or --net-class NAME (parts on its nets); or which copper: --net NAME".into());
     }

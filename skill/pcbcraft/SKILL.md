@@ -261,7 +261,7 @@ without vias (RF lines and their matching) stay, with their copper, so that the 
 for a pad on such a net 1 mm of lane, and for every edge pad of a chip of fine pitch (0.65 mm or less) room for a
 via right outside the pad, for two rows of vias where the pins are closer than a via and its clearance (0.4 and
 0.5 mm pitch with the usual via: every other via stands a row further out). A refused spot says "the way out of
-pad IC7.28". A part placed before this rule may stand there still: a failed `route` names it. `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
+pad IC7.28". A part placed before this rule may stand there still: a failed `route` names it. `pcbcraft lock BOARD J1 J2` or `lock BOARD J1,J2` locks parts by name (a name that matches no part is an error, nothing is locked); `pcbcraft lock BOARD --net-class RF` locks the parts on a net class's nets. Then `route TRY --link open`, `check`, and compare
 with the board before (`pcbcraft diff`): keep it or drop it.
 
 A dense board (a small card that is nearly all courtyard) is seldom placed from nothing: annealing heaps the small
@@ -504,9 +504,11 @@ decide the open questions this way, and say in the report what you decided:
 - **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
   before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
   turns it off; compare the open connections of both. Balls of the outer rings that the failure lines name as walled
-  in: `route BOARD --learn 3` routes, gives each walled-in ball of a fine-pitch part a via in the pad (filled and
-  capped), routes again from the start, and stops when a round no longer lowers the open links; it keeps the best
-  round and prints its pads as `--in-pad U1.A3,…` to give on the next `route`. Tell the user the via in the pad costs
+  in: `route BOARD --learn 3` routes, gives each walled-in ball of a fine-pitch part, and each ball of a plane net its plane
+  did not reach (`GND needs N more links`), a via in the pad (filled and capped), routes again from the start, and stops when a round no longer lowers the open links; it keeps the best
+  round and prints its pads as `--in-pad U1.A3,…` to give on the next `route`. Named balls get their via before
+  anything else; `named  N of M` counts them, and a `no via  U1.A3: …` line says why one could not have it (a
+  pad too near for the via, a locked track, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
   at the maker (filled and capped).
 - **Where the trouble gathers**: `pcbcraft check BOARD --hot` counts the ends of the open links on a 3 mm grid
   (`--cell`) and names the parts in the fullest cells. Many in one band says the placement is the matter, not the

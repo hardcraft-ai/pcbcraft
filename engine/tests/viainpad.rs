@@ -273,3 +273,22 @@ fn wall(b: &mut pcbcraft::board::Board) {
     b.tracks.push(seg((9.75, 13.75), (9.75, 14.2)));
     b.tracks.push(seg((12.65, 13.75), (12.65, 14.6)));
 }
+
+/// A ball named for a via in the pad that cannot have one says so, and why: here a locked track
+/// of another net runs under it on the bottom; and a name on a part not fanned out is told too
+/// (GitHub #17).
+#[test]
+fn a_named_ball_left_without_a_via_says_why() {
+    let at = pcbcraft::geom::Pt::new(11.0 + (1.0 - 2.5) * 0.4, 15.0 + (0.0 - 2.5) * 0.4);
+    let mut b = board();
+    let other = b.net_id("S2").unwrap();
+    b.tracks.push(pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(at.x - 1.0, at.y), b: pcbcraft::geom::Pt::new(at.x + 1.0, at.y), width: 0.1, layer: 5, net: other, locked: true });
+    let p = RouteParams { in_pad: vec!["U1.A2".into(), "U1.B3".into()], ..Default::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert_eq!(r.in_pad_missed.len(), 1, "{:?}", r.in_pad_missed);
+    assert!(r.in_pad_missed[0].starts_with("U1.A2: a locked track"), "{:?}", r.in_pad_missed);
+    let mut c = board();
+    let p = RouteParams { in_pad: vec!["U1.A2".into()], fanout_pitch: 0.3, ..Default::default() };
+    let r = route::route(&mut c, &p, &mut |_, _| true);
+    assert!(r.in_pad_missed.len() == 1 && r.in_pad_missed[0].contains("not one the router fans out"), "{:?}", r.in_pad_missed);
+}

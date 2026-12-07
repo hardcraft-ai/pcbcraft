@@ -410,6 +410,8 @@ pub struct Router {
     pub fans_used: usize,
     /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
     pub in_pad: usize,
+    /// Pads named for a via in the pad (`--in-pad`, `--learn`) that got none: "REF.PAD: why".
+    pub in_pad_missed: Vec<String>,
     /// What the centring after stage two did.
     pub centred: crate::centre::CentreReport,
     /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
@@ -708,6 +710,11 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
 /// The way straight out of a fine pad, kept for its net in the maps of every routing class: a
 /// cell is taken only where it is free, so that the copper near it (a capacitor's pad right at
 /// the pin) keeps what it holds.
+/// A via's layers in words: "through" or "layers 1 to 2".
+fn span_name(span: (usize, usize), nl: usize) -> String {
+    if span == (0, nl - 1) { "through".into() } else { format!("layers {} to {}", span.0 + 1, span.1 + 1) }
+}
+
 fn stamp_lane(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (owner, layer): (u16, usize), (a, e): (Pt, Pt)) {
     // Only the cells on the lane's centre line: a track of another net cannot cross without
     // stepping on one, and the room between two pins (where a small pad's entry lies) stays free.
@@ -1530,6 +1537,9 @@ impl Router {
         let mut fans = 0;
         let mut in_pad = 0;
         let mut placed_in_pad: Vec<(Pt, f64, f64, usize, u32)> = Vec::new();
+        // Why a pad named for a via in the pad got none; a name not in here at the end was never
+        // looked at (its part is not fanned out).
+        let mut named_fate: HashMap<String, Option<String>> = HashMap::new();
         let mut fdir = vec![0u8; plane * nl];
         let base = (hard_t.clone(), hard_v.clone());
         let plane_layer: Vec<usize> = (0..nl).filter(|l| plane_mask & (1 << l) != 0).collect();
@@ -1570,7 +1580,12 @@ impl Router {
                 }
             }
             let allowed = |h: u16, net: usize| h == FREE || h as usize == net;
-            for (part_i, part) in b.parts.iter().enumerate() {
+            // Parts with pads named for a via in the pad go first: their vias are what was asked
+            // for, and the escapes of the others make room round them.
+            let mut part_order: Vec<usize> = (0..b.parts.len()).collect();
+            part_order.sort_by_key(|&q| !params.in_pad.iter().any(|w| w.split_once('.').is_some_and(|(r, _)| r == b.parts[q].refdes)));
+            for part_i in part_order {
+                let part = &b.parts[part_i];
                 let mine: Vec<usize> = (0..pads.len()).filter(|&i| pads[i].part == part_i && pads[i].kind == PadKind::Smd && pads[i].net != NO_NET).collect();
                 if mine.len() < 8 {
                     continue;
@@ -1584,6 +1599,7 @@ impl Router {
                 if pitch > params.fanout_pitch {
                     continue;
                 }
+                let pad_name = |i: usize| format!("{}.{}", part.refdes, part.pads[pads[i].pad].name);
                 // Which side of the part each pad is on, in the part's own frame.
                 let mut ext = Aabb::empty();
                 for &i in &mine {
@@ -1611,15 +1627,37 @@ impl Router {
                     let sz_vd = |k: usize| sizes[k].vd;
                     let sz_cl = |k: usize| sizes[k].cl;
                     let sz_gap = |k: usize, net: usize| sizes[k].gap(&size_of(net));
-                    for &i in mine.iter().filter(|&&i| vip(i)) {
-                        let Some(&(ni, ti)) = term_of.get(&i) else { continue };
-                        if nets[ni].terms[ti].on_plane || nets[ni].terms[ti].fan.is_some() {
+                    for &i in mine.iter().filter(|&&i| wished(i) && !ball(i)) {
+                        named_fate.insert(pad_name(i), Some(format!("as large as the pitch ({pitch:.2} mm): no ball, it escapes as a pad")));
+                    }
+                    // The named ones first, then the boxed-in ones.
+                    let mut order: Vec<usize> = mine.iter().copied().filter(|&i| vip(i)).collect();
+                    order.sort_by_key(|&i| !wished(i));
+                    for i in order {
+                        let named = wished(i);
+                        let mut why = |w: String| {
+                            if named {
+                                named_fate.insert(pad_name(i), Some(w));
+                            }
+                        };
+                        let Some(&(ni, ti)) = term_of.get(&i) else {
+                            why("its net has no other pad to join".into());
+                            continue;
+                        };
+                        if nets[ni].terms[ti].on_plane {
+                            why("it stands on its plane already".into());
+                            continue;
+                        }
+                        if nets[ni].terms[ti].fan.is_some() {
                             continue;
                         }
                         let (net, k) = (nets[ni].net, nets[ni].k);
                         let ap = &pads[i];
                         let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
-                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else { continue };
+                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else {
+                            why("no grid point in the pad: a finer --grid gives it one".into());
+                            continue;
+                        };
                         let v = start as usize % plane;
                         // Rings counted from the outside: the outer one is 0.
                         let lp = part.pads[ap.pad].pos - mid;
@@ -1643,8 +1681,26 @@ impl Router {
                         let tracks_clear = b.tracks.iter().all(|t| {
                             t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vd(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
                         });
-                        if !pads_clear || !vias_clear || !tracks_clear || !(span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net)) {
+                        let room_clear = (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net));
+                        if !pads_clear || !vias_clear || !tracks_clear || !room_clear {
+                            if named {
+                                let what = if !pads_clear {
+                                    let near = pads.iter().enumerate().filter(|&(j, q)| j != i && q.layers & mask != 0 && q.shape.c.dist(at) <= 3.0).min_by(|x, y| x.1.shape.sdf(at).total_cmp(&y.1.shape.sdf(at)));
+                                    let name = near.map(|(j, q)| format!(" {}.{}", b.parts[q.part].refdes, b.parts[q.part].pads[pads[j].pad].name)).unwrap_or_default();
+                                    format!("a via of {:.3} mm ({}) does not keep its clearance to the pad{name}", sz_vd(k), span_name(span, nl))
+                                } else if !vias_clear {
+                                    format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
+                                } else if !tracks_clear {
+                                    "a locked track of another net passes too near".to_string()
+                                } else {
+                                    format!("the escape of another pad holds the room on the layers it goes through ({})", span_name(span, nl))
+                                };
+                                why(what);
+                            }
                             continue;
+                        }
+                        if named {
+                            named_fate.insert(pad_name(i), None);
                         }
                         placed_in_pad.push((at, sizes[k].vd, sizes[k].drill, ap.net, mask));
                         stamp_fan(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (k, net as u16, layer), (at, at), span, rules.hole_to_hole);
@@ -1861,6 +1917,17 @@ impl Router {
         for d in 0..8 {
             off[d] = MOVES[d].1 as i64 * nx as i64 + MOVES[d].0 as i64;
         }
+        let signal_layers = roles.iter().filter(|r| **r != LayerRole::Plane).count();
+        let in_pad_missed: Vec<String> = params
+            .in_pad
+            .iter()
+            .filter_map(|w| match named_fate.get(w) {
+                Some(None) => None,
+                Some(Some(why)) => Some(format!("{w}: {why}")),
+                None if params.fanout_pitch <= 0.0 || signal_layers < 2 => Some(format!("{w}: no escapes are made on this board (one signal layer, or --fanout-pitch 0)")),
+                None => Some(format!("{w}: its part is not one the router fans out (8 or more surface pads with nets at a pitch of --fanout-pitch {} mm or less)", params.fanout_pitch)),
+            })
+            .collect();
         let mut r = Router {
             nx,
             ny,
@@ -1936,6 +2003,7 @@ impl Router {
             rescue_side: (0, 0, 0),
             fans_used: fans,
             in_pad,
+            in_pad_missed,
             centred: Default::default(),
             walled: Vec::new(),
             entries: entered.len(),
