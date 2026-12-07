@@ -102,8 +102,9 @@ jobs:
           path: app/src-tauri/target/release/bundle/dmg/*.dmg
 
   # A tag v* makes a release: the command for each system, the skills and recipes, the app.
-  # The Mac runners are sometimes not to be had: the release then goes out without the Mac files,
-  # and `sh rakenna.sh mac-release vX.Y.Z` on a Mac adds the command for it.
+  # The Mac runners are sometimes not to be had: the release then goes out without the Mac files.
+  # Running the failed jobs of the run again when the runners are back adds them; or
+  # `sh rakenna.sh mac-release vX.Y.Z` on a Mac adds the command for it.
   release:
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.engine.result == 'success' }}
     needs: [engine, app]
@@ -145,4 +146,10 @@ jobs:
             echo
             echo "Windows: unpack pcbcraft-windows-x86_64.zip onto your PATH. The app for macOS is the disk image; it is not signed yet, so open it the first time with a right click and Open."
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" --notes-file notes.md
+          # Run again after the Mac job was run again (its runner came late): the release is there
+          # already, and gets the files it lacks.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" rel/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" --notes-file notes.md
+          fi
