@@ -3646,7 +3646,7 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
                 n("capacity")
             );
             println!("           store {}", service::store_dir().display());
-            if let Some(o) = h.get("optimise") {
+            if let Ok(o) = c.flags() {
                 let m = |k: &str| o.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
                 println!(
                     "           flagged boards (pcbcraft optimise): {}, {} at work on the cores to spare, room for {} more ({}, {:.0} % of the cores, {:.1} busy in all)",

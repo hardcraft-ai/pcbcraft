@@ -678,7 +678,9 @@ impl Shared {
     /// on flagged boards comes last and is waited for by nobody: it has the cores left over.
     fn schedule(self: &Arc<Self>) {
         loop {
-            let gauge = self.gauge();
+            // The machine is asked how busy it is only when something waits for its spare cores.
+            let wanted = self.inner.lock().map(|g| g.jobs.values().any(|j| j.state == State::Queued && j.idle && j.light)).unwrap_or(false);
+            let gauge = if wanted { self.gauge() } else { (None, 0) };
             let Ok(mut g) = self.inner.lock() else { return };
             if g.stop {
                 return;
@@ -698,7 +700,7 @@ impl Shared {
                 }
                 None => {
                     // The run that hands the work on a flagged board out takes no room itself.
-                    let room = self.idle_room(&g, gauge);
+                    let room = if wanted { self.idle_room(&g, gauge) } else { 0 };
                     let Some(id) = g.jobs.values().find(|j| j.state == State::Queued && j.idle && (!j.light || room > 0)).map(|j| j.id) else { return };
                     (id, 1)
                 }
@@ -1430,7 +1432,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                     ("queued", queued.into()),
                     ("capacity", sh.opts.capacity.into()),
                     ("stale", sh.stale().into()),
-                    ("optimise", sh.flags_json()),
+                    ("flagged", sh.inner.lock().map(|g| g.flags.len()).unwrap_or(0).into()),
                 ]),
             )
         }
