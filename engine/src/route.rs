@@ -1247,8 +1247,20 @@ impl Router {
         // Nets and the cells where a track may end on each pad.
         let allowed = |h: u16, net: usize| h == FREE || h as usize == net;
         let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); b.nets.len()];
+        // Copper a footprint draws onto a pad of its own (the rounded halves of a solder jumper)
+        // is that pad: it is no end of its own to take a track to.
+        let drawn_on_pad = |ap: &AbsPad| {
+            b.parts[ap.part].pads[ap.pad].name.is_empty()
+                && pads.iter().any(|q| {
+                    q.part == ap.part
+                        && q.net == ap.net
+                        && q.layers & ap.layers != 0
+                        && !b.parts[q.part].pads[q.pad].name.is_empty()
+                        && (crate::silk::corners(&q.shape).iter().any(|c| ap.shape.sdf(*c) <= 1e-6) || crate::silk::corners(&ap.shape).iter().any(|c| q.shape.sdf(*c) <= 1e-6) || ap.shape.sdf(q.shape.c) <= 1e-6)
+                })
+        };
         for (i, ap) in pads.iter().enumerate() {
-            if ap.net != NO_NET && ap.net < ALL as usize && ap.kind != PadKind::NpThru {
+            if ap.net != NO_NET && ap.net < ALL as usize && ap.kind != PadKind::NpThru && !drawn_on_pad(ap) {
                 by_net[ap.net].push(i);
             }
         }

@@ -826,6 +826,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     }
 
     let mut pads = Vec::new();
+    // Copper drawn onto pads of custom shape, added after the pads themselves.
+    let mut drawn: Vec<Pad> = Vec::new();
     for p in fp.children("pad") {
         let kind = match p.text(2) {
             Some("thru_hole") => PadKind::Thru,
@@ -857,6 +859,43 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
                 v.iter().cloned().fold(0.0, f64::max)
             })
             .unwrap_or(0.0);
+        // A pad of custom shape is its anchor and what is drawn onto it (a solder jumper's rounded
+        // halves): the drawn copper is kept as a piece of the pad's net, as large as the box of
+        // what is drawn, so that no track or part is laid across it.
+        if p.text(3) == Some("custom") {
+            let mut bx = Aabb::empty();
+            for g in p.child("primitives").map(|c| c.items()).unwrap_or(&[]) {
+                if !g.head().starts_with("gr_") {
+                    continue;
+                }
+                let mut segs = Vec::new();
+                outline(g, &mut segs);
+                let half = num(g, "width", 0.0).max(g.child("stroke").map(|st| num(st, "width", 0.0)).unwrap_or(0.0)) / 2.0;
+                for (a, b) in segs {
+                    for q in [a, b] {
+                        bx.add(Pt::new(q.x - half, q.y - half));
+                        bx.add(Pt::new(q.x + half, q.y + half));
+                    }
+                }
+            }
+            if !bx.is_empty() && layers != 0 {
+                drawn.push(Pad {
+                    name: String::new(),
+                    net: num(p, "net", 0.0) as usize,
+                    pos: ppos + crate::geom::rot(bx.center(), pad_rot),
+                    rot: norm_angle(pad_rot),
+                    hx: (bx.w() / 2.0).max(0.01),
+                    hy: (bx.h() / 2.0).max(0.01),
+                    r: 0.0,
+                    kind: PadKind::Smd,
+                    layers,
+                    drill: 0.0,
+                    power: false,
+                    func: String::new(),
+                    pin_type: String::new(),
+                });
+            }
+        }
         pads.push(Pad {
             name: p.text(1).unwrap_or("").to_string(),
             net: num(p, "net", 0.0) as usize,
@@ -920,6 +959,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             pin_type: String::new(),
         });
     }
+
+    pads.append(&mut drawn);
 
     // Zones inside the footprint are stored in board coordinates: here they are kept in the
     // part's own frame, so that they follow it.
