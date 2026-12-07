@@ -23,6 +23,9 @@ case "${1:-build}" in
   clippy) cargo clippy --release -- -D warnings ;;
   run) shift; cargo run --release --quiet -- "$@" ;;
   ci)
+    # The runs are made here, each alone, so that the figures can be compared; the service is
+    # tried on its own below.
+    export PCBCRAFT_NO_DAEMON=1
     cargo build --release
     cargo test --release
     cargo clippy --release -- -D warnings
@@ -32,6 +35,15 @@ case "${1:-build}" in
     "$exe" place "$out/demo.kicad_pcb" -o "$out/placed.kicad_pcb" --quiet >/dev/null
     "$exe" route "$out/placed.kicad_pcb" -o "$out/routed.kicad_pcb" --quiet >/dev/null
     "$exe" check "$out/routed.kicad_pcb"
+    # The same route through a daemon of its own: started by the command, the run kept, stopped.
+    (
+      unset PCBCRAFT_NO_DAEMON
+      export PCBCRAFT_SERVICE="$out/service" PCBCRAFT_DAEMON=127.0.0.1:7391
+      "$exe" route "$out/placed.kicad_pcb" -o "$out/routed2.kicad_pcb" --quiet >/dev/null 2>&1
+      "$exe" queue show 1 | grep -E "^  (read|wrote) +board" >/dev/null || { echo "the service kept no record of the run"; "$exe" queue show 1; exit 1; }
+      "$exe" queue
+      "$exe" daemon stop
+    )
     # The box tab's solids (vscode/pcbox.mjs), where node is: a box for the made-up board, checked.
     if command -v node >/dev/null; then
       (cd ../vscode && npm install --silent --no-save manifold-3d@3.5.5)

@@ -131,6 +131,28 @@ Every command that saves a restore point records its command line. `pcbcraft ses
 writes them out as a script; after a change of the schematic, or for a branch, `BOARD=widget sh redo.sh` runs the
 same steps again. Points made in the app or by hand in KiCad have no command: the script says where they were.
 
+## The service: every long run is queued and kept
+
+`route`, `place` and `explore` (also under `try`) run through a daemon on the machine. Nothing changes in how
+the commands are called or in what they print; the last line names the run (`run  #12 kept by the service`).
+The first command starts the daemon when none runs.
+
+- **What is kept of a run**: the board, schematic sheets, project file, rules and classes as they were read, the
+  parameters in full (defaults too), and the board, log and figures that came out. `pcbcraft queue` lists the
+  runs, `queue show N` one of them, `queue log N` what it said. So "what did the run with 2 open links use?" is
+  answered from the service, not from memory.
+- **Several at once**: add `--queue` to leave a run with the daemon and get the prompt back
+  (`queued  run #13`); queue the variants one after another, then `pcbcraft queue wait` waits for all and prints
+  their lines. The daemon runs as many side by side as it has room for (`pcbcraft daemon --jobs N`, default half
+  the cores) and gives each its share of the cores. Runs wait their turn in the order they came.
+- **Ending a run**: Ctrl-C on the command ends its run; `pcbcraft queue cancel N` ends one that was queued.
+- **A page**: the daemon shows its runs at http://127.0.0.1:7262 on the machine itself. Behind a proxy of the
+  person's own: `pcbcraft daemon --host NAME`. Starting runs takes a token only this user's commands can read.
+- `--no-daemon` (or `PCBCRAFT_NO_DAEMON=1`) makes a run in the command itself and keeps nothing: for scripts
+  that must not leave a daemon behind, and for comparing timings.
+- `pcbcraft daemon status` says whether one runs and where its store is; `daemon stop` ends it and its runs.
+  After pcbcraft is updated the daemon makes way for the new one by itself, when nothing runs.
+
 ## Routing again in a style: explore, not one run after another
 
 Asked to route a board again in some way ("keep to 90°", "fewer vias", "straighter"), do not try the routing

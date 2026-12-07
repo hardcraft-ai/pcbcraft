@@ -374,6 +374,27 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a quick look before work is spent: one round of routing, an
                                            estimate of how hard the board is and why, how long a run takes
                                            here, and what each amount of effort would run and cost in time
+  pcbcraft daemon [--listen ADDR] [--jobs N] [--host NAME]... [--store DIR]
+                                           the service of this machine: every route, place and explore
+                                           goes through it. It queues the runs (N side by side,
+                                           default half the cores), gives each its share of the cores,
+                                           and keeps of every run the board, schematic and rules that
+                                           went in, the parameters in full, and the board, log and
+                                           figures that came out. A command starts one when none
+                                           runs; run it yourself to keep it up or to set it up. It
+                                           listens on this machine only (default 127.0.0.1:7262) and
+                                           shows its runs to a browser there; --host NAME lets a
+                                           proxy in front use that name. A daemon whose pcbcraft was
+                                           replaced on disk makes way for the new one when nothing runs
+  pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
+  pcbcraft queue  [--all] [--json]         the runs of the service, the newest last: number, state,
+                                           command, board, open links, vias, copper, seconds
+  pcbcraft queue  show N [--json]          one run: its command, what it read and wrote (kept by
+                                           content, the first letters of each file's SHA-256), the
+                                           parameters in full and the figures
+  pcbcraft queue  log N                    what run N said
+  pcbcraft queue  wait [N]...              wait for these runs, or for every run not yet over
+  pcbcraft queue  cancel N                 end a run that waits or runs
   pcbcraft worker REMOTE [--jobs J] [--idle LOAD] [--poll S] [--stale S] [--once]
                                            lend this machine to the runs queued at a git remote you may
                                            push to. Runs until stopped. A worker runs nothing it
@@ -790,6 +811,9 @@ BOARD is a .kicad_pcb file, or the name of a project of the workspace. Design ru
 classes come from the .kicad_pro next to it.
 --maker NAME picks the board manufacturer whose limits and layer build-ups are used (default and
 for now the only one: jlcpcb; none turns the checks off).
+route, place and explore run through the service of this machine (pcbcraft daemon), which keeps
+every run: --queue leaves the run with it and returns at once (pcbcraft queue), --no-daemon (or
+PCBCRAFT_NO_DAEMON=1) makes the run here and keeps nothing.
 Without -o a command writes the board file itself and saves a restore point, a commit in the
 project's git repository. That happens only in the workspace: a board anywhere else is read, and
 written to nothing but a file named with -o. Take such a project in with adopt.
@@ -840,12 +864,14 @@ impl Args {
     /// The board: a file, or a project of the workspace by its name.
     fn board(&self) -> Result<PathBuf, String> {
         let arg = self.pos.first().ok_or_else(|| "board file missing".to_string())?;
-        if !Path::new(arg).is_file() {
-            if let Some(p) = workspace::find(arg) {
-                return p.board.ok_or_else(|| format!("the project {arg} has no board yet: pcbcraft new {arg}"));
-            }
-        }
-        Ok(PathBuf::from(arg))
+        let board = if !Path::new(arg).is_file() && workspace::find(arg).is_some() {
+            workspace::find(arg).and_then(|p| p.board).ok_or_else(|| format!("the project {arg} has no board yet: pcbcraft new {arg}"))?
+        } else {
+            PathBuf::from(arg)
+        };
+        // Inside a run of the service: the board as it is read is kept, once.
+        pcbcraft::service::note_input(&board);
+        Ok(board)
     }
     /// Where a command writes its board: the file named with -o, or the board it read when that
     /// one is in the workspace. Boards elsewhere are not written over.
@@ -970,6 +996,11 @@ fn main() -> ExitCode {
         unsafe { signal(13, 0) };
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Words for the service, taken out before the command reads its own: --queue leaves the run
+    // with the daemon and returns, --no-daemon makes the run here.
+    let queue_only = argv.iter().any(|w| w == "--queue");
+    let no_daemon = argv.iter().any(|w| w == "--no-daemon") || std::env::var_os(pcbcraft::service::NO_DAEMON_ENV).is_some_and(|v| !v.is_empty());
+    let argv: Vec<String> = argv.into_iter().filter(|w| w != "--queue" && w != "--no-daemon").collect();
     // A fault of pcbcraft writes a report that holds nothing of the board.
     pcbcraft::crash::install();
     if std::env::var_os("PCBCRAFT_TEST_CRASH").is_some() {
@@ -1004,6 +1035,18 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::from(2);
             }
+        }
+    }
+    // The long runs go through the service of this machine, which queues them and keeps what
+    // went in and what came out. Inside such a run the command works as it always did.
+    let queued = pcbcraft::service::queued_command(&argv) && pcbcraft::service::job_dir().is_none();
+    if queue_only && (!queued || no_daemon) {
+        eprintln!("pcbcraft: --queue leaves a run of route, place or explore with the daemon{}", if no_daemon { ": not with --no-daemon" } else { "" });
+        return ExitCode::from(2);
+    }
+    if queued && !no_daemon {
+        if let Some(code) = through_daemon(&argv, queue_only) {
+            return code;
         }
     }
     // An editor showing the board is told where the command works, and when it is done.
@@ -1056,6 +1099,8 @@ fn main() -> ExitCode {
         "move" => move_cmd(&argv[1..]),
         "erc" => erc_cmd(&argv[1..]),
         "worker" => worker_cmd(&argv[1..]),
+        "daemon" => daemon_cmd(&argv[1..]),
+        "queue" => queue_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
@@ -1899,13 +1944,16 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        let mut m = project::characterize(&b, &rep);
-        m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
-        m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
-        m.set("escapes", r.fans_used.into());
-        m.set("in_pad", r.in_pad.into());
-        m.set("walled_links", r.walled.iter().map(|w| w.1).sum::<usize>().into());
+    let mut m = project::characterize(&b, &rep);
+    m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
+    m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
+    m.set("escapes", r.fans_used.into());
+    m.set("in_pad", r.in_pad.into());
+    m.set("walled_links", r.walled.iter().map(|w| w.1).sum::<usize>().into());
+    if a.has("o") {
+        // No restore point for a board written elsewhere, but the service keeps the figures.
+        pcbcraft::service::note_result("route", &route_params_json(&p), &m);
+    } else {
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
@@ -2046,7 +2094,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
         let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
         (chk.airwires.len(), walled.len(), new)
     };
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
     let mut b = start.clone();
     let r = route_whole(&mut b, p, rec, true);
     let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
@@ -2384,6 +2432,11 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
             if let Some(p) = &project_src {
                 let _ = std::fs::write(f.with_extension("kicad_pro"), p);
             }
+            // The service keeps each board with the branch's parameters and figures, the best last.
+            pcbcraft::service::note_output(&f);
+        }
+        for r in kept.iter().rev() {
+            pcbcraft::service::note_result("explore", &r.job.to_json(), &r.metrics);
         }
         println!("wrote {} boards to {}", kept.len(), dir.display());
     } else {
@@ -2395,6 +2448,7 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
             let note = format!("branch {} of {total}{}: {}", r.job.n, if generations > 1 { format!(", generation {}", r.generation) } else { String::new() }, r.job.label);
             save_point(&path, "explore", &note, r.job.to_json(), r.metrics.clone())?;
         }
+        pcbcraft::service::note_output(&path);
     }
     let done = kept.iter().filter(|r| finished(&r.metrics)).count();
     println!("explore    {done} of the {} boards kept have nothing left to settle", kept.len());
@@ -2762,6 +2816,202 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Hand a long run to the service of this machine and follow it: what the run says comes out
+/// here as it comes, and its exit code is this command's. With `detach` the run is left with the
+/// daemon. None when the service cannot be reached: the run is then made here, and not kept.
+fn through_daemon(argv: &[String], detach: bool) -> Option<ExitCode> {
+    use pcbcraft::service::Client;
+    let reach = || -> Result<(Client, u64), String> {
+        let c = Client::connect(true)?;
+        let id = c.submit(argv, !detach)?;
+        Ok((c, id))
+    };
+    let (c, id) = match reach() {
+        Ok(x) => x,
+        Err(e) if detach => {
+            eprintln!("pcbcraft: {e}");
+            return Some(ExitCode::from(2));
+        }
+        Err(e) => {
+            eprintln!("pcbcraft: the service of this machine could not be reached ({e}): the run is made here and not kept");
+            return None;
+        }
+    };
+    if detach {
+        println!("queued     run #{id}: pcbcraft queue shows the runs, pcbcraft queue wait {id} waits for this one");
+        return Some(ExitCode::SUCCESS);
+    }
+    let mut told = false;
+    let mut waiting = |n: usize| {
+        if n > 0 && !told {
+            told = true;
+            eprintln!("queued     run #{id} waits behind {n} other run(s) (pcbcraft queue)");
+        }
+    };
+    match c.follow(id, &mut std::io::stdout(), &mut std::io::stderr(), &mut waiting) {
+        Ok(code) => {
+            eprintln!("run        #{id} kept by the service (pcbcraft queue show {id})");
+            Some(ExitCode::from(code.clamp(0, 255) as u8))
+        }
+        Err(e) => {
+            eprintln!("pcbcraft: {e}");
+            Some(ExitCode::from(1))
+        }
+    }
+}
+
+fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::service;
+    let a = Args::parse(argv, &[])?;
+    match a.pos.first().map(String::as_str) {
+        Some("stop") => {
+            service::Client::connect(false)?.stop()?;
+            println!("daemon     stopped");
+            return Ok(true);
+        }
+        Some("status") => {
+            let c = service::Client::connect(false)?;
+            let h = c.health()?;
+            let n = |k: &str| h.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            println!(
+                "daemon     at {}, version {}{}: {} running, {} queued, room for {} side by side",
+                c.addr,
+                h.get("version").and_then(|v| v.as_str()).unwrap_or("?"),
+                if h.get("stale").and_then(|v| v.as_bool()) == Some(true) { " (a newer pcbcraft is on disk: it makes way when nothing runs)" } else { "" },
+                n("running"),
+                n("queued"),
+                n("capacity")
+            );
+            println!("           store {}", service::store_dir().display());
+            return Ok(true);
+        }
+        Some(w) => return Err(format!("daemon {w}: pcbcraft daemon, daemon status or daemon stop")),
+        None => {}
+    }
+    let mut o = service::Options::new();
+    if let Some(l) = a.get("listen") {
+        o.listen = l.to_string();
+    }
+    if let Some(n) = a.num("jobs")? {
+        o.capacity = (n as usize).max(1);
+    }
+    o.hosts = a.all("host").iter().map(|s| s.to_string()).collect();
+    if let Some(d) = a.get("store") {
+        o.store = PathBuf::from(d);
+    }
+    println!("daemon     pcbcraft {} listening on http://{}, {} run(s) side by side, store {}", env!("CARGO_PKG_VERSION"), o.listen, o.capacity, o.store.display());
+    service::run(o)?;
+    println!("daemon     stopped");
+    Ok(true)
+}
+
+/// One line of a run for the list: what it is, how it stands, how its board measures.
+fn run_line(j: &Json) -> String {
+    let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let argv: Vec<&str> = j.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let rec = j.get("record");
+    let board = rec
+        .and_then(|r| r.get("inputs"))
+        .and_then(|i| i.as_arr().iter().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("board")))
+        .and_then(|b| b.get("path"))
+        .and_then(|p| p.as_str())
+        .or_else(|| argv.iter().skip(1).find(|w| !w.starts_with('-')).copied())
+        .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()))
+        .unwrap_or_default();
+    let m = rec.and_then(|r| r.get("results")).and_then(|r| r.as_arr().last()).and_then(|r| r.get("metrics"));
+    let n = |k: &str| m.and_then(|m| m.get(k)).and_then(|v| v.as_f64());
+    let figures = match (n("unconnected_links"), n("vias"), n("track_mm")) {
+        (Some(o), Some(v), Some(t)) => format!("open {o:.0}, vias {v:.0}, {t:.0} mm"),
+        _ => String::new(),
+    };
+    let state = match (s("state"), j.get("ahead").and_then(|v| v.as_f64())) {
+        ("queued", Some(a)) if a > 0.0 => format!("queued ({a:.0} before)"),
+        (st, _) => st.to_string(),
+    };
+    let secs = j.get("seconds").and_then(|v| v.as_f64()).map(|x| format!("{x:.0} s")).unwrap_or_default();
+    format!("#{:<5} {:<19} {:<8} {:<28} {:<34} {:>7}  {}  {}", j.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0), state, argv.first().copied().unwrap_or(""), board, figures, secs, s("queued"), s("who"))
+}
+
+fn queue_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::service::Client;
+    let a = Args::parse(argv, &["json", "all"])?;
+    let c = Client::connect(false)?;
+    let number = |w: Option<&String>| -> Result<u64, String> { w.and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| "which run? its number, as pcbcraft queue lists them".to_string()) };
+    match a.pos.first().map(String::as_str) {
+        None | Some("list") => {
+            let jobs = c.jobs(if a.has("all") { 1000 } else { 20 })?;
+            if a.has("json") {
+                println!("{}", Json::Arr(jobs).pretty());
+                return Ok(true);
+            }
+            if jobs.is_empty() {
+                println!("queue      no runs yet");
+            }
+            for j in jobs.iter().rev() {
+                println!("{}", run_line(j));
+            }
+            Ok(true)
+        }
+        Some("show") => {
+            let j = c.job(number(a.pos.get(1))?)?;
+            if a.has("json") {
+                println!("{}", j.pretty());
+                return Ok(true);
+            }
+            println!("{}", run_line(&j));
+            let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let argv: Vec<&str> = j.get("argv").map(|x| x.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            println!("  command    pcbcraft {}", argv.join(" "));
+            println!("  in         {}", s("cwd"));
+            println!("  times      queued {}, started {}, ended {}", s("queued"), s("started"), s("ended"));
+            if let Some(rec) = j.get("record") {
+                for (list, word) in [("inputs", "read"), ("outputs", "wrote")] {
+                    for f in rec.get(list).map(|x| x.as_arr()).unwrap_or_default() {
+                        let g = |k: &str| f.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                        println!("  {word:<10} {:<10} {}  ({})", g("role"), g("path"), &g("sha256")[..12.min(g("sha256").len())]);
+                    }
+                }
+                for r in rec.get("results").map(|x| x.as_arr()).unwrap_or_default() {
+                    println!("  {:<10} parameters {}", r.get("stage").and_then(|v| v.as_str()).unwrap_or(""), r.get("params").map(|p| p.write()).unwrap_or_default());
+                    println!("  {:<10} figures    {}", "", r.get("metrics").map(|p| p.write()).unwrap_or_default());
+                }
+            }
+            Ok(true)
+        }
+        Some("log") => {
+            let id = number(a.pos.get(1))?;
+            print!("{}", c.text(id, "out")?);
+            eprint!("{}", c.text(id, "err")?);
+            Ok(true)
+        }
+        Some("wait") => {
+            // The runs named, or every run not yet over.
+            let ids: Vec<u64> = if a.pos.len() > 1 {
+                a.pos[1..].iter().map(|w| number(Some(w))).collect::<Result<_, _>>()?
+            } else {
+                c.jobs(1000)?.iter().rev().filter(|j| matches!(j.get("state").and_then(|s| s.as_str()), Some("queued" | "running"))).filter_map(|j| j.get("id").and_then(|v| v.as_f64())).map(|n| n as u64).collect()
+            };
+            let mut good = true;
+            for id in ids {
+                let code = c.follow(id, &mut std::io::sink(), &mut std::io::sink(), &mut |_| {})?;
+                println!("{}", run_line(&c.job(id)?));
+                good &= code == 0;
+            }
+            Ok(good)
+        }
+        Some("cancel") => {
+            let id = number(a.pos.get(1))?;
+            if c.cancel(id)? {
+                println!("queue      run #{id} is being ended");
+                Ok(true)
+            } else {
+                Err(format!("run #{id} is not waiting or running"))
+            }
+        }
+        Some(w) => Err(format!("queue {w}: pcbcraft queue, queue show N, queue log N, queue wait [N]..., queue cancel N")),
+    }
+}
+
 fn worker_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["once", "clean"])?;
     let remote = a.pos.first().ok_or("worker: which git remote holds the queue?")?;
@@ -2968,9 +3218,11 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_memory(None);
     println!("wrote {}", out.display());
-    if !a.has("o") {
-        let mut m = project::characterize(&b, &chk);
-        m.set("seconds", ((rep.ms as f64 / 100.0).round() / 10.0).into());
+    let mut m = project::characterize(&b, &chk);
+    m.set("seconds", ((rep.ms as f64 / 100.0).round() / 10.0).into());
+    if a.has("o") {
+        pcbcraft::service::note_result("place", &place_params_json(&p), &m);
+    } else {
         save_point(&out, "place", a.get("m").unwrap_or(""), place_params_json(&p), m)?;
     }
     Ok(rep.overlap < 1e-6)
@@ -3064,9 +3316,12 @@ fn save_over(b: &Board, doc: &kicad::Doc, from: &Path, out: &Path, opts: &kicad:
     // says of itself moves on to a trial of the next.
     if let Some((nb, nd, rev)) = pcbcraft::release::moved_on(b, doc, out)? {
         println!("revision   {} was released and is being changed: the board says {rev} from now on, until it is released", b.rev);
-        return kicad::save(&nb, &nd, out, opts);
+        kicad::save(&nb, &nd, out, opts)?;
+    } else {
+        kicad::save(b, doc, out, opts)?;
     }
-    kicad::save(b, doc, out, opts)
+    pcbcraft::service::note_output(out);
+    Ok(())
 }
 
 /// What the board says about itself, and whether that is true.
@@ -3276,6 +3531,7 @@ fn record(a: &Args, out: &Path, b: &Board, chk: &drc::Report, stage: &str, note:
 }
 
 fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
+    pcbcraft::service::note_result(stage, &params, &metrics);
     let pt = Project::of(board).save_point(stage, note, params, metrics)?;
     println!("point      #{} saved ({})", pt.id, pt.stage);
     Ok(())

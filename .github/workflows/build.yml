@@ -13,6 +13,9 @@ permissions:
 
 env:
   PCBCRAFT_COMMIT: ${{ github.sha }}
+  # The runs of the checks are made by the commands themselves, not through a daemon left
+  # behind on a hosted machine; the tests try the daemon on their own.
+  PCBCRAFT_NO_DAEMON: 1
 
 jobs:
   engine:

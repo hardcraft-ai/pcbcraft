@@ -189,7 +189,7 @@ pub fn run(exe: &Path, r: &Recipe, t: &Target) -> Result<(Score, Vec<String>), S
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
     let home = tmp.join("home");
     let pc = |args: &[String]| -> Result<i32, String> {
-        let o = Command::new(exe).args(args).env("PCBCRAFT_HOME", &home).output().map_err(|e| e.to_string())?;
+        let o = Command::new(exe).args(args).env("PCBCRAFT_HOME", &home).env(crate::service::NO_DAEMON_ENV, "1").output().map_err(|e| e.to_string())?;
         Ok(o.status.code().unwrap_or(3))
     };
     let mut synth = vec!["synth".to_string(), "-o".into(), src.join("board.kicad_pcb").to_string_lossy().to_string()];
@@ -213,7 +213,7 @@ pub fn run(exe: &Path, r: &Recipe, t: &Target) -> Result<(Score, Vec<String>), S
     let errors_before = rb.count("clearance") + rb.count("edge") + rb.count("courtyard") + rb.count("keepout");
     let path = format!("{}:{}", exe.parent().unwrap_or(Path::new(".")).display(), std::env::var("PATH").unwrap_or_default());
     let t0 = Instant::now();
-    let o = Command::new("sh").arg(r.dir.join("recipe.sh")).env("BOARD", "bench").env("PCBCRAFT_HOME", &home).env("PATH", path).output().map_err(|e| format!("sh: {e}"))?;
+    let o = Command::new("sh").arg(r.dir.join("recipe.sh")).env("BOARD", "bench").env("PCBCRAFT_HOME", &home).env("PATH", path).env(crate::service::NO_DAEMON_ENV, "1").output().map_err(|e| format!("sh: {e}"))?;
     let seconds = t0.elapsed().as_secs_f64();
     let (after, _) = kicad::load(&board)?;
     let rep = drc::check(&after);

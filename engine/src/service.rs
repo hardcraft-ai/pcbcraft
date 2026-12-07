@@ -1,0 +1,1210 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The service every long run goes through: a daemon on this machine that queues the runs,
+//! gives each its share of the cores, and keeps of every run what went in (the board, the
+//! schematic, the project's rules), with what parameters, and what came out (the board, the log,
+//! the figures).
+//!
+//! A run is the pcbcraft command itself, started by the daemon where the person stands, with the
+//! same words: the command line behaves as before, and a fault of the engine ends the run, not
+//! the daemon. The command, finding itself inside a run (`PCBCRAFT_JOB_DIR`), tells the store
+//! what it read, what it wrote and how the result measures.
+//!
+//! The daemon listens on this machine only. Looking is free to whoever reaches it (a proxy in
+//! front decides who that is); starting a run where the person's files are takes the token that
+//! only this user's commands can read.
+//!
+//! The store, `PCBCRAFT_SERVICE` or the data folder of the user:
+//!
+//! ```text
+//! daemon.json            where the daemon listens, its token
+//! daemon.log             what a daemon started by a command says
+//! blobs/ab/abcdef…       files by the SHA-256 of their content: a thousand runs of one
+//!                        schematic keep it once
+//! jobs/000123/job.json   the run: command, where, state, times
+//! jobs/000123/record.json  what the command told: inputs, outputs, parameters, figures
+//! jobs/000123/out.txt, err.txt
+//! ```
+
+use crate::json::Json;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where a daemon listens unless told otherwise.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:7262";
+/// Set for a command the daemon runs: the folder of its run.
+pub const JOB_DIR_ENV: &str = "PCBCRAFT_JOB_DIR";
+/// Set for a command the daemon runs: the cores that are its share.
+pub const CORES_ENV: &str = "PCBCRAFT_CORES";
+/// Set by a person or a test: commands run where they are called, not through the daemon.
+pub const NO_DAEMON_ENV: &str = "PCBCRAFT_NO_DAEMON";
+/// The folder of the store, when not the user's data folder.
+pub const STORE_ENV: &str = "PCBCRAFT_SERVICE";
+/// The address of the daemon, when not the one its store names.
+pub const ADDR_ENV: &str = "PCBCRAFT_DAEMON";
+const TOKEN_HEADER: &str = "x-pcbcraft-token";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The commands that go through the daemon: the long ones, whose parameters are worth keeping.
+pub fn queued_command(argv: &[String]) -> bool {
+    let long = |c: &str| matches!(c, "route" | "place" | "explore");
+    match argv.first().map(String::as_str) {
+        Some("try") => argv[1..].iter().find(|w| !w.starts_with('-')).is_some_and(|c| long(c)),
+        Some(c) => long(c),
+        None => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The store
+// ---------------------------------------------------------------------------------------------
+
+/// The folder of the store.
+pub fn store_dir() -> PathBuf {
+    if let Ok(d) = std::env::var(STORE_ENV) {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home: PathBuf = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into()).into();
+    if cfg!(target_os = "macos") {
+        return home.join("Library/Application Support/pcbcraft/service");
+    }
+    if cfg!(windows) {
+        if let Ok(d) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(d).join("pcbcraft").join("service");
+        }
+    }
+    match std::env::var("XDG_DATA_HOME") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d).join("pcbcraft/service"),
+        _ => home.join(".local/share/pcbcraft/service"),
+    }
+}
+
+#[derive(Clone)]
+pub struct Store {
+    pub dir: PathBuf,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Store, String> {
+        for d in [dir.to_path_buf(), dir.join("blobs"), dir.join("jobs")] {
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        Ok(Store { dir: dir.to_path_buf() })
+    }
+
+    pub fn job_dir(&self, id: u64) -> PathBuf {
+        self.dir.join("jobs").join(format!("{id:06}"))
+    }
+
+    pub fn blob_path(&self, sha: &str) -> PathBuf {
+        self.dir.join("blobs").join(&sha[..2.min(sha.len())]).join(sha)
+    }
+
+    /// Keep these bytes; their name in the store.
+    pub fn put(&self, bytes: &[u8]) -> Result<String, String> {
+        let sha = sha256(bytes);
+        let to = self.blob_path(&sha);
+        if !to.exists() {
+            let dir = to.parent().unwrap_or(&self.dir).to_path_buf();
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let tmp = dir.join(format!("{sha}.{}.tmp", std::process::id()));
+            std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        Ok(sha)
+    }
+
+    /// The numbers of the runs kept, the newest first.
+    pub fn ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = std::fs::read_dir(self.dir.join("jobs"))
+            .map(|r| r.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_string_lossy().parse().ok()).collect())
+            .unwrap_or_default();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        ids
+    }
+
+    fn read_json(&self, path: &Path) -> Option<Json> {
+        Json::parse(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    /// A run as it is kept: the job with what its command told under `record`.
+    pub fn job_json(&self, id: u64) -> Option<Json> {
+        let dir = self.job_dir(id);
+        let mut j = self.read_json(&dir.join("job.json"))?;
+        if let Some(r) = self.read_json(&dir.join("record.json")) {
+            j.set("record", r);
+        }
+        Some(j)
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// SHA-256 of the bytes, in hex (FIPS 180-4).
+pub fn sha256(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let block = |h: &mut [u32; 8], b: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for (i, c) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*c);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = *h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(v[i]);
+        }
+    };
+    let (blocks, rest) = data.as_chunks::<64>();
+    for b in blocks {
+        block(&mut h, b);
+    }
+    let mut tail = rest.to_vec();
+    tail.push(0x80);
+    while tail.len() % 64 != 56 {
+        tail.push(0);
+    }
+    tail.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for b in tail.as_chunks::<64>().0 {
+        block(&mut h, b);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a command inside a run tells the store
+// ---------------------------------------------------------------------------------------------
+
+static RECORD: Mutex<()> = Mutex::new(());
+
+/// The folder of the run this command is, when the daemon started it.
+pub fn job_dir() -> Option<PathBuf> {
+    std::env::var_os(JOB_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Change the record of this run. Nothing is done outside a run, and nothing here fails the
+/// command: the record is beside the work, not part of it. The record is read anew each time:
+/// a command that runs another (try) shares the run with it.
+fn with_record(change: impl FnOnce(&Store, &mut Json)) {
+    let Some(dir) = job_dir() else { return };
+    let Some(store) = dir.parent().and_then(|p| p.parent()).map(|d| Store { dir: d.to_path_buf() }) else { return };
+    let Ok(_one) = RECORD.lock() else { return };
+    let file = dir.join("record.json");
+    let mut j = store.read_json(&file).unwrap_or_else(|| Json::obj(vec![("inputs", Json::Arr(Vec::new())), ("outputs", Json::Arr(Vec::new())), ("results", Json::Arr(Vec::new()))]));
+    change(&store, &mut j);
+    let _ = write_atomic(&file, &j.pretty());
+}
+
+fn kept(store: &Store, role: &str, path: &Path) -> Option<Json> {
+    let bytes = std::fs::read(path).ok()?;
+    let sha = store.put(&bytes).ok()?;
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Some(Json::obj(vec![("role", role.into()), ("path", abs.to_string_lossy().to_string().into()), ("sha256", sha.into()), ("bytes", bytes.len().into())]))
+}
+
+fn push(j: &mut Json, list: &str, item: Json) {
+    if let Json::Obj(v) = j {
+        if let Some((_, Json::Arr(a))) = v.iter_mut().find(|(k, _)| k == list) {
+            // The same file told again (a board written twice) takes the place of the first.
+            let path = item.get("path").and_then(|p| p.as_str()).map(str::to_string);
+            if let Some(old) = a.iter_mut().find(|x| path.is_some() && x.get("path").and_then(|p| p.as_str()) == path.as_deref() && x.get("role") == item.get("role")) {
+                *old = item;
+            } else {
+                a.push(item);
+            }
+        }
+    }
+}
+
+/// The board a command works on: it is kept as it was read, with the project's rules, classes
+/// and schematic sheets beside it. Told once a run.
+pub fn note_input(board: &Path) {
+    with_record(|store, j| {
+        if !j.get("inputs").is_some_and(|i| i.as_arr().is_empty()) {
+            return;
+        }
+        if let Some(k) = kept(store, "board", board) {
+            push(j, "inputs", k);
+        }
+        for (role, ext) in [("project", "kicad_pro"), ("rules", "kicad_dru"), ("classes", "classes.json"), ("schematic", "kicad_sch")] {
+            let f = board.with_extension(ext);
+            if f.is_file() {
+                if let Some(k) = kept(store, role, &f) {
+                    push(j, "inputs", k);
+                }
+            }
+        }
+        // The other sheets of the schematic lie beside the first.
+        let root = board.with_extension("kicad_sch");
+        let dir = board.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut sheets: Vec<PathBuf> = std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kicad_sch") && *p != root).collect()).unwrap_or_default();
+        sheets.sort();
+        for s in sheets.iter().take(200) {
+            if let Some(k) = kept(store, "sheet", s) {
+                push(j, "inputs", k);
+            }
+        }
+    });
+}
+
+/// A board the command wrote.
+pub fn note_output(board: &Path) {
+    with_record(|store, j| {
+        if let Some(k) = kept(store, "board", board) {
+            push(j, "outputs", k);
+        }
+    });
+}
+
+/// How a stage ended: its parameters in full and the figures of the board it left.
+pub fn note_result(stage: &str, params: &Json, metrics: &Json) {
+    with_record(|_, j| {
+        if let Json::Obj(v) = j {
+            if let Some((_, Json::Arr(a))) = v.iter_mut().find(|(k, _)| k == "results") {
+                a.push(Json::obj(vec![("stage", stage.into()), ("params", params.clone()), ("metrics", metrics.clone())]));
+            }
+        }
+    });
+}
+
+/// The cores that are this run's share, when the daemon gave one.
+pub fn cores() -> Option<usize> {
+    std::env::var(CORES_ENV).ok()?.parse::<usize>().ok().filter(|n| *n > 0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The daemon
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    /// The daemon went away while the run was on.
+    Lost,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Queued => "queued",
+            State::Running => "running",
+            State::Done => "done",
+            State::Failed => "failed",
+            State::Cancelled => "cancelled",
+            State::Lost => "lost",
+        }
+    }
+    fn of(s: &str) -> State {
+        match s {
+            "queued" => State::Queued,
+            "running" => State::Running,
+            "done" => State::Done,
+            "failed" => State::Failed,
+            "cancelled" => State::Cancelled,
+            _ => State::Lost,
+        }
+    }
+    pub fn over(self) -> bool {
+        !matches!(self, State::Queued | State::Running)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: u64,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub exe: String,
+    pub who: String,
+    /// The command that asked waits for it: when that one goes away, the run is ended.
+    pub attached: bool,
+    pub state: State,
+    pub exit: Option<i32>,
+    pub queued: String,
+    pub started: Option<String>,
+    pub ended: Option<String>,
+    pub seconds: Option<f64>,
+    /// How much of the daemon's room the run takes, and the cores that became its share.
+    pub weight: usize,
+    pub cores: usize,
+    pub version: String,
+}
+
+impl Job {
+    pub fn to_json(&self) -> Json {
+        let opt = |s: &Option<String>| s.clone().map(Json::Str).unwrap_or(Json::Null);
+        Json::obj(vec![
+            ("id", (self.id as usize).into()),
+            ("argv", Json::Arr(self.argv.iter().map(|s| s.as_str().into()).collect())),
+            ("cwd", self.cwd.as_str().into()),
+            ("exe", self.exe.as_str().into()),
+            ("who", self.who.as_str().into()),
+            ("attached", self.attached.into()),
+            ("state", self.state.name().into()),
+            ("exit", self.exit.map(|c| Json::Num(c as f64)).unwrap_or(Json::Null)),
+            ("queued", self.queued.as_str().into()),
+            ("started", opt(&self.started)),
+            ("ended", opt(&self.ended)),
+            ("seconds", self.seconds.map(Json::Num).unwrap_or(Json::Null)),
+            ("weight", self.weight.into()),
+            ("cores", self.cores.into()),
+            ("version", self.version.as_str().into()),
+        ])
+    }
+
+    pub fn from_json(j: &Json) -> Option<Job> {
+        let s = |k: &str| j.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let n = |k: &str| j.get(k).and_then(|v| v.as_f64());
+        Some(Job {
+            id: n("id")? as u64,
+            argv: j.get("argv")?.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect(),
+            cwd: s("cwd")?,
+            exe: s("exe")?,
+            who: s("who").unwrap_or_default(),
+            attached: j.get("attached").and_then(|v| v.as_bool()).unwrap_or(false),
+            state: State::of(&s("state")?),
+            exit: n("exit").map(|c| c as i32),
+            queued: s("queued").unwrap_or_default(),
+            started: s("started"),
+            ended: s("ended"),
+            seconds: n("seconds"),
+            weight: n("weight").unwrap_or(1.0) as usize,
+            cores: n("cores").unwrap_or(1.0) as usize,
+            version: s("version").unwrap_or_default(),
+        })
+    }
+}
+
+pub struct Options {
+    pub listen: String,
+    /// How many runs side by side: the room the weights of the running ones may fill.
+    pub capacity: usize,
+    /// Names the daemon answers to besides this machine's own, when a proxy stands in front.
+    pub hosts: Vec<String>,
+    pub store: PathBuf,
+}
+
+impl Options {
+    pub fn new() -> Options {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        Options { listen: DEFAULT_ADDR.into(), capacity: cores.div_ceil(2).max(1), hosts: Vec::new(), store: store_dir() }
+    }
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options::new()
+    }
+}
+
+struct Live {
+    child: Option<Child>,
+    env: Vec<(String, String)>,
+    /// Someone is, or was, following an attached run.
+    followed: bool,
+    since: Instant,
+    cancel: bool,
+}
+
+struct Inner {
+    jobs: BTreeMap<u64, Job>,
+    live: HashMap<u64, Live>,
+    next: u64,
+    stop: bool,
+}
+
+struct Shared {
+    store: Store,
+    opts: Options,
+    addr: String,
+    token: String,
+    exe: Option<(PathBuf, u64, Option<std::time::SystemTime>)>,
+    inner: Mutex<Inner>,
+}
+
+fn random_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // Each RandomState is keyed from the system's randomness.
+    (0..4)
+        .map(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(i ^ std::process::id() as u64);
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+fn exe_stamp() -> Option<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let p = std::env::current_exe().ok()?;
+    let m = std::fs::metadata(&p).ok()?;
+    Some((p, m.len(), m.modified().ok()))
+}
+
+fn now() -> String {
+    crate::project::now_iso()
+}
+
+impl Shared {
+    fn save(&self, job: &Job) {
+        let dir = self.store.job_dir(job.id);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = write_atomic(&dir.join("job.json"), &job.to_json().pretty());
+    }
+
+    /// The daemon's own binary was replaced on disk since it started.
+    fn stale(&self) -> bool {
+        self.exe.as_ref().is_some_and(|(p, len, time)| std::fs::metadata(p).map(|m| m.len() != *len || m.modified().ok() != *time).unwrap_or(false))
+    }
+
+    fn job(&self, id: u64) -> Option<Job> {
+        if let Some(j) = self.inner.lock().ok()?.jobs.get(&id) {
+            return Some(j.clone());
+        }
+        Job::from_json(&self.store.read_json(&self.store.job_dir(id).join("job.json"))?)
+    }
+
+    /// Start what there is room for, the oldest first: a run waits for the ones before it.
+    fn schedule(self: &Arc<Self>) {
+        loop {
+            let Ok(mut g) = self.inner.lock() else { return };
+            if g.stop {
+                return;
+            }
+            let running: Vec<usize> = g.jobs.values().filter(|j| j.state == State::Running).map(|j| j.weight).collect();
+            let Some(id) = g.jobs.values().find(|j| j.state == State::Queued).map(|j| j.id) else { return };
+            let weight = g.jobs[&id].weight.min(self.opts.capacity);
+            if !running.is_empty() && running.iter().sum::<usize>() + weight > self.opts.capacity {
+                return;
+            }
+            let dir = self.store.job_dir(id);
+            // The cores of the machine, shared by the runs on now: a run alone has them all.
+            let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            let share = (all / (running.len() + 1)).max(1);
+            let env = g.live.get(&id).map(|l| l.env.clone()).unwrap_or_default();
+            let job = g.jobs.get_mut(&id).unwrap();
+            job.cores = share;
+            let spawned = (|| -> Result<Child, String> {
+                let file = |n: &str| std::fs::File::create(dir.join(n)).map_err(|e| format!("{}: {e}", dir.join(n).display()));
+                let mut c = Command::new(&job.exe);
+                c.args(&job.argv).current_dir(&job.cwd).stdin(Stdio::null()).stdout(file("out.txt")?).stderr(file("err.txt")?);
+                if !env.is_empty() {
+                    c.env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                }
+                c.env(JOB_DIR_ENV, &dir).env(CORES_ENV, share.to_string()).env_remove(NO_DAEMON_ENV);
+                c.spawn().map_err(|e| format!("{}: {e}", job.exe))
+            })();
+            match spawned {
+                Ok(child) => {
+                    job.state = State::Running;
+                    job.started = Some(now());
+                    let job = job.clone();
+                    let live = g.live.entry(id).or_insert_with(|| Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
+                    live.child = Some(child);
+                    live.since = Instant::now();
+                    drop(g);
+                    self.save(&job);
+                    let me = self.clone();
+                    std::thread::spawn(move || me.wait(id));
+                }
+                Err(e) => {
+                    job.state = State::Failed;
+                    job.ended = Some(now());
+                    let job = job.clone();
+                    g.live.remove(&id);
+                    drop(g);
+                    let _ = std::fs::write(dir.join("err.txt"), format!("pcbcraft: the run could not be started: {e}\n"));
+                    self.save(&job);
+                }
+            }
+        }
+    }
+
+    /// Wait for a run to end, then let the next ones in.
+    fn wait(self: &Arc<Self>, id: u64) {
+        let t0 = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(40));
+            let Ok(mut g) = self.inner.lock() else { return };
+            let Some(live) = g.live.get_mut(&id) else { return };
+            let cancel = live.cancel;
+            let Some(child) = live.child.as_mut() else { return };
+            if cancel {
+                let _ = child.kill();
+            }
+            let status = match child.try_wait() {
+                Ok(Some(s)) => Some(s.code()),
+                Ok(None) => None,
+                Err(_) => Some(None),
+            };
+            if let Some(code) = status {
+                g.live.remove(&id);
+                let job = g.jobs.get_mut(&id).unwrap();
+                job.exit = code;
+                job.state = if cancel { State::Cancelled } else if code == Some(0) || code == Some(1) { State::Done } else { State::Failed };
+                job.ended = Some(now());
+                job.seconds = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+                let job = job.clone();
+                drop(g);
+                self.save(&job);
+                break;
+            }
+        }
+        self.schedule();
+    }
+
+    fn cancel(self: &Arc<Self>, id: u64) -> bool {
+        let Ok(mut g) = self.inner.lock() else { return false };
+        let Some(job) = g.jobs.get(&id).cloned() else { return false };
+        match job.state {
+            State::Running => {
+                if let Some(l) = g.live.get_mut(&id) {
+                    l.cancel = true;
+                }
+                true
+            }
+            State::Queued => {
+                let j = g.jobs.get_mut(&id).unwrap();
+                j.state = State::Cancelled;
+                j.ended = Some(now());
+                let j = j.clone();
+                g.live.remove(&id);
+                drop(g);
+                self.save(&j);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn submit(self: &Arc<Self>, body: &Json) -> Result<u64, String> {
+        let s = |k: &str| body.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let argv: Vec<String> = body.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
+        if !queued_command(&argv) {
+            return Err("the daemon runs route, place and explore".into());
+        }
+        let cwd = s("cwd").ok_or("cwd missing")?;
+        if !Path::new(&cwd).is_dir() {
+            return Err(format!("{cwd}: no such folder"));
+        }
+        let exe = s("exe").or_else(|| self.exe.as_ref().map(|e| e.0.to_string_lossy().to_string())).ok_or("exe missing")?;
+        let env: Vec<(String, String)> = body.get("env").map(|e| e.entries().filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+        let explore = argv.iter().any(|w| w == "explore");
+        let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
+        let id = g.next;
+        g.next += 1;
+        let job = Job {
+            id,
+            argv,
+            cwd,
+            exe,
+            who: s("who").unwrap_or_default(),
+            attached: body.get("attached").and_then(|v| v.as_bool()).unwrap_or(false),
+            state: State::Queued,
+            exit: None,
+            queued: now(),
+            started: None,
+            ended: None,
+            seconds: None,
+            // A run that fills the cores itself takes the daemon's whole room.
+            weight: if explore { self.opts.capacity } else { 1 },
+            cores: 1,
+            version: s("version").unwrap_or_default(),
+        };
+        g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
+        g.jobs.insert(id, job.clone());
+        drop(g);
+        self.save(&job);
+        self.schedule();
+        Ok(id)
+    }
+
+    /// How many runs wait before this one.
+    fn ahead(&self, id: u64) -> usize {
+        self.inner.lock().map(|g| g.jobs.values().filter(|j| j.id < id && !j.state.over()).count()).unwrap_or(0)
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        self.inner.lock().map(|g| (g.jobs.values().filter(|j| j.state == State::Running).count(), g.jobs.values().filter(|j| j.state == State::Queued).count())).unwrap_or((0, 0))
+    }
+
+    fn stop(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.stop = true;
+            for l in g.live.values_mut() {
+                if let Some(c) = l.child.as_mut() {
+                    let _ = c.kill();
+                }
+            }
+        }
+        // The listener wakes to see it.
+        let _ = TcpStream::connect(&self.addr);
+    }
+}
+
+/// Run a daemon until it is told to stop, or until its own binary was replaced and nothing runs.
+pub fn run(opts: Options) -> Result<(), String> {
+    let listener = match TcpListener::bind(&opts.listen) {
+        Ok(l) => l,
+        Err(e) => {
+            return Err(match health_of(&opts.listen) {
+                Some(h) => format!("a pcbcraft daemon is running at {} already (version {})", opts.listen, h.get("version").and_then(|v| v.as_str()).unwrap_or("?")),
+                None => format!("{}: {e}", opts.listen),
+            })
+        }
+    };
+    run_on(listener, opts)
+}
+
+/// As `run`, on a listener already bound (a test binds port 0).
+pub fn run_on(listener: TcpListener, opts: Options) -> Result<(), String> {
+    let store = Store::open(&opts.store)?;
+    let addr = listener.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string())?;
+    let token = random_token();
+    let info = Json::obj(vec![("addr", addr.as_str().into()), ("pid", (std::process::id() as usize).into()), ("token", token.as_str().into()), ("version", VERSION.into()), ("started", now().into())]);
+    let info_path = store.dir.join("daemon.json");
+    // Only this user reads the token.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::remove_file(&info_path);
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&info_path).map_err(|e| format!("{}: {e}", info_path.display()))?;
+        f.write_all(info.pretty().as_bytes()).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    write_atomic(&info_path, &info.pretty())?;
+
+    let mut inner = Inner { jobs: BTreeMap::new(), live: HashMap::new(), next: store.ids().first().map(|n| n + 1).unwrap_or(1), stop: false };
+    // Runs a daemon before this one left unfinished: those nobody waits for are queued again,
+    // the others are lost with the command that asked.
+    for id in store.ids().into_iter().take(500) {
+        let Some(mut job) = store.read_json(&store.job_dir(id).join("job.json")).and_then(|j| Job::from_json(&j)) else { continue };
+        if job.state.over() {
+            continue;
+        }
+        if job.attached {
+            job.state = State::Lost;
+            job.ended = Some(now());
+            let _ = write_atomic(&store.job_dir(id).join("job.json"), &job.to_json().pretty());
+        } else {
+            job.state = State::Queued;
+            job.started = None;
+            inner.live.insert(id, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
+            inner.jobs.insert(id, job);
+        }
+    }
+    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner) });
+    sh.schedule();
+    // The clock of the daemon: attached runs nobody came to follow are ended, and a daemon whose
+    // binary was replaced makes way for the new one when nothing runs.
+    {
+        let sh = sh.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let orphans: Vec<u64> = match sh.inner.lock() {
+                Ok(g) => {
+                    if g.stop {
+                        return;
+                    }
+                    g.jobs.values().filter(|j| j.attached && !j.state.over()).filter(|j| g.live.get(&j.id).is_some_and(|l| !l.followed && l.since.elapsed() > Duration::from_secs(20))).map(|j| j.id).collect()
+                }
+                Err(_) => return,
+            };
+            for id in orphans {
+                sh.cancel(id);
+            }
+            if sh.counts() == (0, 0) && sh.stale() {
+                sh.stop();
+                return;
+            }
+        });
+    }
+    for stream in listener.incoming() {
+        if sh.inner.lock().map(|g| g.stop).unwrap_or(true) {
+            break;
+        }
+        let Ok(stream) = stream else { continue };
+        let sh = sh.clone();
+        std::thread::spawn(move || {
+            let _ = handle(&sh, stream);
+        });
+    }
+    let _ = std::fs::remove_file(sh.store.dir.join("daemon.json"));
+    Ok(())
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
+    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    let mut r = BufReader::new(stream);
+    let mut line = String::new();
+    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next().ok_or("empty request")?.to_string(), parts.next().ok_or("no path")?.to_string());
+    let mut headers = HashMap::new();
+    let mut total = line.len();
+    loop {
+        let mut h = String::new();
+        let n = r.read_line(&mut h).map_err(|e| e.to_string())?;
+        total += n;
+        if n == 0 || h.trim().is_empty() {
+            break;
+        }
+        if total > 64 * 1024 {
+            return Err("headers too long".into());
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if len > 16 * 1024 * 1024 {
+        return Err("body too long".into());
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).map_err(|e| e.to_string())?;
+    let (path, q) = target.split_once('?').unwrap_or((&target, ""));
+    let query = q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    Ok(Request { method, path: path.to_string(), query, headers, body })
+}
+
+fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8]) -> std::io::Result<()> {
+    let what = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    write!(stream, "HTTP/1.1 {code} {what}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", body.len())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn respond_json(stream: &mut TcpStream, code: u16, j: &Json) -> std::io::Result<()> {
+    respond(stream, code, "application/json; charset=utf-8", j.write().as_bytes())
+}
+
+fn fail(stream: &mut TcpStream, code: u16, why: &str) -> std::io::Result<()> {
+    respond_json(stream, code, &Json::obj(vec![("ok", false.into()), ("error", why.into())]))
+}
+
+fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
+    let req = match read_request(&mut stream) {
+        Ok(r) => r,
+        Err(_) => return Ok(()),
+    };
+    // A page elsewhere that names this machine by a name of its own is not let in: the daemon
+    // answers to this machine's names, and to those it was told a proxy uses.
+    let host = req.headers.get("host").map(|h| h.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(n, _)| n).unwrap_or(h.as_str()).trim_matches(['[', ']']).to_ascii_lowercase()).unwrap_or_default();
+    let ours = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") || sh.opts.hosts.iter().any(|h| h == "*" || h.eq_ignore_ascii_case(&host));
+    if !ours {
+        return fail(&mut stream, 403, "this daemon does not answer to that name: pcbcraft daemon --host NAME");
+    }
+    let trusted = req.headers.get(TOKEN_HEADER).is_some_and(|t| *t == sh.token);
+    let seg: Vec<&str> = req.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let id = |s: &str| s.parse::<u64>().ok();
+    match (req.method.as_str(), seg.as_slice()) {
+        ("GET", []) => respond(&mut stream, 200, "text/html; charset=utf-8", PAGE.as_bytes()),
+        ("GET", ["api", "health"]) => {
+            let (running, queued) = sh.counts();
+            respond_json(
+                &mut stream,
+                200,
+                &Json::obj(vec![
+                    ("ok", true.into()),
+                    ("version", VERSION.into()),
+                    ("pid", (std::process::id() as usize).into()),
+                    ("running", running.into()),
+                    ("queued", queued.into()),
+                    ("capacity", sh.opts.capacity.into()),
+                    ("stale", sh.stale().into()),
+                ]),
+            )
+        }
+        ("GET", ["api", "jobs"]) => {
+            let limit: usize = req.query.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).min(1000);
+            let mut ids = sh.store.ids();
+            if let Ok(g) = sh.inner.lock() {
+                for k in g.jobs.keys() {
+                    if !ids.contains(k) {
+                        ids.push(*k);
+                    }
+                }
+            }
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+            let jobs: Vec<Json> = ids.into_iter().take(limit).filter_map(|i| job_json(sh, i)).collect();
+            respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
+        }
+        ("POST", ["api", "jobs"]) => {
+            if !trusted {
+                return fail(&mut stream, 403, "starting a run takes the token of this user's daemon");
+            }
+            let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
+            match sh.submit(&body) {
+                Ok(id) => respond_json(&mut stream, 200, &Json::obj(vec![("ok", true.into()), ("id", (id as usize).into())])),
+                Err(e) => fail(&mut stream, 400, &e),
+            }
+        }
+        ("GET", ["api", "jobs", n]) => match id(n).and_then(|i| job_json(sh, i)) {
+            Some(j) => respond_json(&mut stream, 200, &j),
+            None => fail(&mut stream, 404, "no such run"),
+        },
+        ("GET", ["api", "jobs", n, which @ ("out" | "err")]) => match id(n) {
+            Some(i) => respond(&mut stream, 200, "text/plain; charset=utf-8", &std::fs::read(sh.store.job_dir(i).join(format!("{which}.txt"))).unwrap_or_default()),
+            None => fail(&mut stream, 404, "no such run"),
+        },
+        ("GET", ["api", "jobs", n, "follow"]) => match id(n).filter(|i| sh.job(*i).is_some()) {
+            Some(i) => follow(sh, &mut stream, i),
+            None => fail(&mut stream, 404, "no such run"),
+        },
+        ("POST", ["api", "jobs", n, "cancel"]) => {
+            if !trusted {
+                return fail(&mut stream, 403, "ending a run takes the token of this user's daemon");
+            }
+            let done = id(n).is_some_and(|i| sh.cancel(i));
+            respond_json(&mut stream, 200, &Json::obj(vec![("ok", done.into())]))
+        }
+        ("POST", ["api", "stop"]) => {
+            if !trusted {
+                return fail(&mut stream, 403, "stopping the daemon takes its token");
+            }
+            respond_json(&mut stream, 200, &Json::obj(vec![("ok", true.into())]))?;
+            sh.stop();
+            Ok(())
+        }
+        ("GET", ["api", "blobs", sha]) if sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit()) => match std::fs::read(sh.store.blob_path(&sha.to_ascii_lowercase())) {
+            Ok(b) => respond(&mut stream, 200, "application/octet-stream", &b),
+            Err(_) => fail(&mut stream, 404, "no such file"),
+        },
+        _ => fail(&mut stream, 404, "nothing here"),
+    }
+}
+
+fn job_json(sh: &Arc<Shared>, id: u64) -> Option<Json> {
+    let mut j = sh.job(id)?.to_json();
+    if let Some(r) = sh.store.read_json(&sh.store.job_dir(id).join("record.json")) {
+        j.set("record", r);
+    }
+    if sh.job(id).is_some_and(|x| x.state == State::Queued) {
+        j.set("ahead", sh.ahead(id).into());
+    }
+    Some(j)
+}
+
+/// What a run says, as it says it: frames `o N` and `e N` (N bytes of its output and of its
+/// errors follow), `q N` (it waits behind N runs), `h` (still here) and at the end `x CODE`.
+/// When the one following an attached run goes away, the run is ended.
+fn follow(sh: &Arc<Shared>, stream: &mut TcpStream, id: u64) -> std::io::Result<()> {
+    if let Ok(mut g) = sh.inner.lock() {
+        if let Some(l) = g.live.get_mut(&id) {
+            l.followed = true;
+        }
+    }
+    let dir = sh.store.job_dir(id);
+    let r = (|| -> std::io::Result<()> {
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/x-pcbcraft-follow\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+        let (mut at_out, mut at_err) = (0u64, 0u64);
+        let mut ahead = usize::MAX;
+        let mut beat = Instant::now();
+        loop {
+            let job = sh.job(id);
+            let over = job.as_ref().is_none_or(|j| j.state.over());
+            if let Some(j) = &job {
+                if j.state == State::Queued {
+                    let n = sh.ahead(id);
+                    if n != ahead {
+                        ahead = n;
+                        writeln!(stream, "q {n}")?;
+                    }
+                }
+            }
+            let mut sent = false;
+            for (tag, name, at) in [('o', "out.txt", &mut at_out), ('e', "err.txt", &mut at_err)] {
+                let Ok(mut f) = std::fs::File::open(dir.join(name)) else { continue };
+                use std::io::Seek;
+                if f.seek(std::io::SeekFrom::Start(*at)).is_err() {
+                    continue;
+                }
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)?;
+                if !buf.is_empty() {
+                    writeln!(stream, "{tag} {}", buf.len())?;
+                    stream.write_all(&buf)?;
+                    *at += buf.len() as u64;
+                    sent = true;
+                }
+            }
+            if over && !sent {
+                let code = job.map(|j| match j.state {
+                    State::Cancelled => 130,
+                    State::Lost => 1,
+                    _ => j.exit.unwrap_or(1),
+                });
+                writeln!(stream, "x {}", code.unwrap_or(1))?;
+                return stream.flush();
+            }
+            if sent || beat.elapsed() > Duration::from_millis(500) {
+                if !sent {
+                    writeln!(stream, "h")?;
+                }
+                stream.flush()?;
+                beat = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(if sent { 20 } else { 80 }));
+        }
+    })();
+    if r.is_err() && sh.job(id).is_some_and(|j| j.attached && !j.state.over()) {
+        sh.cancel(id);
+    }
+    r
+}
+
+/// The page of a daemon, until it has one worth the name: the runs, the newest first.
+const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>pcbcraft runs</title>
+<style>body{font:14px system-ui,sans-serif;margin:1.5rem;color:#222;background:#fafafa}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.3rem .6rem;border-bottom:1px solid #ddd;white-space:nowrap}td.c{white-space:normal;font-family:ui-monospace,monospace;font-size:12px}
+.running{color:#06c}.failed,.lost{color:#c00}.cancelled{color:#888}@media(prefers-color-scheme:dark){body{background:#181818;color:#ddd}th,td{border-color:#333}}</style>
+<h1>pcbcraft runs</h1><p id="h"></p><table><thead><tr><th>#<th>state<th>command<th>open<th>vias<th>s<th>queued<th>who</thead><tbody id="t"></tbody></table>
+<script>
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function load(){const h=await (await fetch('api/health')).json();document.getElementById('h').textContent=`version ${h.version}: ${h.running} running, ${h.queued} queued, room for ${h.capacity}`;
+const j=await (await fetch('api/jobs?limit=200')).json();document.getElementById('t').innerHTML=j.jobs.map(x=>{const r=(x.record?.results||[]).at(-1)?.metrics||{};
+return `<tr><td><a href="api/jobs/${x.id}">${x.id}</a><td class="${x.state}">${x.state}<td class="c">${esc(x.argv.join(' '))}<td>${r.unconnected_links??''}<td>${r.vias??''}<td>${x.seconds??''}<td>${esc(x.queued)}<td>${esc(x.who)}</tr>`}).join('')}
+load();setInterval(load,3000);
+</script>"#;
+
+// ---------------------------------------------------------------------------------------------
+// The command's side
+// ---------------------------------------------------------------------------------------------
+
+pub struct Client {
+    pub addr: String,
+    token: String,
+}
+
+fn http(addr: &str, method: &str, path: &str, token: &str, body: Option<&str>, wait: Duration) -> Result<(u16, Vec<u8>), String> {
+    let sock = addr.parse::<std::net::SocketAddr>().map_err(|e| format!("{addr}: {e}"))?;
+    let mut s = TcpStream::connect_timeout(&sock, Duration::from_millis(800)).map_err(|e| format!("{addr}: {e}"))?;
+    s.set_read_timeout(Some(wait)).ok();
+    let body = body.unwrap_or("");
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{TOKEN_HEADER}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
+    let mut all = Vec::new();
+    s.read_to_end(&mut all).map_err(|e| e.to_string())?;
+    let cut = all.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
+    let head = String::from_utf8_lossy(&all[..cut]).to_string();
+    let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("no answer")?;
+    Ok((code, all[cut + 4..].to_vec()))
+}
+
+fn health_of(addr: &str) -> Option<Json> {
+    let (code, body) = http(addr, "GET", "/api/health", "", None, Duration::from_secs(2)).ok()?;
+    let j = Json::parse(&String::from_utf8_lossy(&body)).ok()?;
+    (code == 200 && j.get("ok").and_then(|v| v.as_bool()) == Some(true)).then_some(j)
+}
+
+fn daemon_info(store: &Path) -> Option<(String, String)> {
+    let j = Json::parse(&std::fs::read_to_string(store.join("daemon.json")).ok()?).ok()?;
+    Some((j.get("addr")?.as_str()?.to_string(), j.get("token")?.as_str()?.to_string()))
+}
+
+impl Client {
+    /// The daemon of this user. With `start`, one is started when none answers.
+    pub fn connect(start: bool) -> Result<Client, String> {
+        let store = store_dir();
+        let find = || -> Option<Client> {
+            let (addr, token) = daemon_info(&store)?;
+            let addr = std::env::var(ADDR_ENV).ok().filter(|a| !a.is_empty()).unwrap_or(addr);
+            health_of(&addr).map(|_| Client { addr, token })
+        };
+        if let Some(c) = find() {
+            return Ok(c);
+        }
+        if !start {
+            return Err("no pcbcraft daemon is running here".into());
+        }
+        Store::open(&store)?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(store.join("daemon.log")).map_err(|e| format!("{}: {e}", store.join("daemon.log").display()))?;
+        let mut c = Command::new(exe);
+        c.arg("daemon").stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+        if let Ok(a) = std::env::var(ADDR_ENV) {
+            if !a.is_empty() {
+                c.args(["--listen", &a]);
+            }
+        }
+        // Its own group: what ends the command (Ctrl-C) does not end the daemon.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        }
+        c.spawn().map_err(|e| format!("the daemon could not be started: {e}"))?;
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(60));
+            if let Some(c) = find() {
+                return Ok(c);
+            }
+        }
+        Err(format!("the daemon did not come up: see {}", store.join("daemon.log").display()))
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Json>) -> Result<Json, String> {
+        let (code, bytes) = http(&self.addr, method, path, &self.token, body.map(|b| b.write()).as_deref(), Duration::from_secs(20))?;
+        let j = Json::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("the daemon answered what cannot be read: {e}"))?;
+        if code != 200 {
+            return Err(j.get("error").and_then(|e| e.as_str()).unwrap_or("the daemon refused").to_string());
+        }
+        Ok(j)
+    }
+
+    pub fn health(&self) -> Result<Json, String> {
+        self.call("GET", "/api/health", None)
+    }
+
+    /// Ask for a run of this command line, from the folder and with the environment the
+    /// command was called in. The number of the run.
+    pub fn submit(&self, argv: &[String], attached: bool) -> Result<u64, String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        self.submit_as(argv, &cwd, &exe, attached)
+    }
+
+    /// As `submit`, for a run of another pcbcraft binary from another folder.
+    pub fn submit_as(&self, argv: &[String], cwd: &Path, exe: &Path, attached: bool) -> Result<u64, String> {
+        let env: Vec<(String, Json)> = std::env::vars().map(|(k, v)| (k, Json::Str(v))).collect();
+        let who = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+        let body = Json::obj(vec![
+            ("argv", Json::Arr(argv.iter().map(|s| s.as_str().into()).collect())),
+            ("cwd", cwd.to_string_lossy().to_string().into()),
+            ("exe", exe.to_string_lossy().to_string().into()),
+            ("env", Json::Obj(env)),
+            ("who", who.into()),
+            ("attached", attached.into()),
+            ("version", VERSION.into()),
+        ]);
+        let j = self.call("POST", "/api/jobs", Some(&body))?;
+        j.get("id").and_then(|v| v.as_f64()).map(|n| n as u64).ok_or_else(|| "the daemon gave no number".to_string())
+    }
+
+    /// Follow a run to its end: what it says goes to `out` and `err` as it comes, `waiting` is
+    /// told how many runs are before it while it waits. The exit code of the run.
+    pub fn follow(&self, id: u64, out: &mut dyn Write, err: &mut dyn Write, waiting: &mut dyn FnMut(usize)) -> Result<i32, String> {
+        let sock = self.addr.parse::<std::net::SocketAddr>().map_err(|e| e.to_string())?;
+        let mut s = TcpStream::connect_timeout(&sock, Duration::from_secs(2)).map_err(|e| format!("{}: {e}", self.addr))?;
+        s.set_read_timeout(Some(Duration::from_secs(30))).ok();
+        write!(s, "GET /api/jobs/{id}/follow HTTP/1.1\r\nHost: {}\r\n{TOKEN_HEADER}: {}\r\nConnection: close\r\n\r\n", self.addr, self.token).map_err(|e| e.to_string())?;
+        let mut r = BufReader::new(s);
+        let gone = || "the daemon went away while the run was on".to_string();
+        let mut line = String::new();
+        r.read_line(&mut line).map_err(|_| gone())?;
+        if line.split_whitespace().nth(1) != Some("200") {
+            return Err(format!("run {id}: the daemon does not know it"));
+        }
+        loop {
+            line.clear();
+            if r.read_line(&mut line).map_err(|_| gone())? == 0 {
+                return Err(gone());
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        loop {
+            line.clear();
+            if r.read_line(&mut line).map_err(|_| gone())? == 0 {
+                return Err(gone());
+            }
+            let (tag, n) = line.trim_end().split_once(' ').unwrap_or((line.trim_end(), ""));
+            match tag {
+                "o" | "e" => {
+                    let mut buf = vec![0u8; n.parse().map_err(|_| gone())?];
+                    r.read_exact(&mut buf).map_err(|_| gone())?;
+                    let to: &mut dyn Write = if tag == "o" { &mut *out } else { &mut *err };
+                    // A reader that has seen enough (| head) ends the following, and with it the run.
+                    if to.write_all(&buf).and_then(|_| to.flush()).is_err() {
+                        return Ok(141);
+                    }
+                }
+                "q" => waiting(n.parse().unwrap_or(0)),
+                "x" => return Ok(n.parse().unwrap_or(1)),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn jobs(&self, limit: usize) -> Result<Vec<Json>, String> {
+        Ok(self.call("GET", &format!("/api/jobs?limit={limit}"), None)?.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default())
+    }
+
+    pub fn job(&self, id: u64) -> Result<Json, String> {
+        self.call("GET", &format!("/api/jobs/{id}"), None)
+    }
+
+    pub fn text(&self, id: u64, which: &str) -> Result<String, String> {
+        let (code, bytes) = http(&self.addr, "GET", &format!("/api/jobs/{id}/{which}"), &self.token, None, Duration::from_secs(20))?;
+        if code != 200 {
+            return Err(format!("run {id}: the daemon does not know it"));
+        }
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    pub fn cancel(&self, id: u64) -> Result<bool, String> {
+        Ok(self.call("POST", &format!("/api/jobs/{id}/cancel"), None)?.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        self.call("POST", "/api/stop", None).map(|_| ())
+    }
+}
+
+/// The daemon whose store this is, as its `daemon.json` names it; `token` in place of its own
+/// (a test of what a stranger may do).
+pub fn client_at(store: &Path, token: Option<&str>) -> Option<Client> {
+    let (addr, own) = daemon_info(store)?;
+    Some(Client { addr, token: token.map(str::to_string).unwrap_or(own) })
+}

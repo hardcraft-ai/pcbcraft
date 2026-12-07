@@ -2825,7 +2825,8 @@ impl Router {
         if self.rescue_jobs > 0 {
             return self.rescue_jobs.min(RESCUE_BATCH);
         }
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).saturating_sub(1).max(1);
+        // Inside a run of the service: the cores that are this run's share.
+        let cores = crate::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).saturating_sub(1).max(1));
         // Copies of the router in 60 % of the memory, less what the process holds already.
         let one = self.bytes().max(1);
         let copies = crate::memory::installed().map(|m| ((m as usize * 6 / 10).saturating_sub(crate::memory::peak().unwrap_or(0) as usize)) / one).unwrap_or(1).max(1);
