@@ -221,6 +221,9 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
     // battery (asked now and then): the machine is not measured while there is nothing to do.
     let mut waiting = 1usize;
     let mut battery: Option<(Instant, bool)> = None;
+    // How many times in a row the daemon did not answer: a machine carried elsewhere asks ever
+    // more seldom.
+    let mut away = 0u32;
     while !stop.load(Ordering::SeqCst) {
         // The trials that have ended.
         let mut i = 0;
@@ -299,7 +302,7 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                     room = room.min(fits as usize);
                 }
                 // A machine on its battery has nothing to spare.
-                let away = match battery {
+                let unplugged = match battery {
                     Some((at, b)) if at.elapsed() < Duration::from_secs(30) => b,
                     _ => {
                         let b = crate::optimise::on_battery();
@@ -307,7 +310,7 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                         b
                     }
                 };
-                if away {
+                if unplugged {
                     room = 0;
                 }
             }
@@ -344,6 +347,7 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                     log(format!("lend       the daemon at {addr} (pcbcraft {}) answers", j.get("build").and_then(|b| b.as_str()).unwrap_or("?")));
                 }
                 up = true;
+                away = 0;
                 heard = Some(Instant::now());
                 refused.clear();
                 // A daemon that does not say takes it that there may be work.
@@ -398,6 +402,7 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
                     refused = e;
                 }
                 up = false;
+                away = away.saturating_add(1);
                 // A daemon that stays away is not waiting for these any more.
                 if heard.is_none_or(|h| h.elapsed() > Duration::from_secs(60)) {
                     for h in held.iter_mut() {
@@ -421,7 +426,8 @@ pub fn run(o: &Options, stop: &AtomicBool, log: &(dyn Fn(String) + Sync)) -> Res
         }
         // Asked again soon while there is work, at leisure when there is none.
         let nap = if !up {
-            Duration::from_secs(10).max(o.poll)
+            // Ten seconds at first, twice that each time, five minutes at the most.
+            (Duration::from_secs(10) * 2u32.pow(away.saturating_sub(1).min(5))).min(Duration::from_secs(300)).max(o.poll)
         } else if took > 0 || !held.is_empty() || !ready.is_empty() {
             Duration::from_millis(500).min(o.poll)
         } else {
