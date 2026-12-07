@@ -174,3 +174,48 @@ fn what_the_symbol_says_of_fitting_comes_to_the_board() {
     assert_eq!(lines.iter().flat_map(|l| l.refs.iter().cloned()).collect::<Vec<_>>(), vec!["R3".to_string()]);
     let _ = ndoc;
 }
+
+/// A new part whose symbol says it is not fitted comes to the board not fitted, at once: the
+/// bill of materials made right after the update does not count it, and a second update finds
+/// nothing left to say.
+#[test]
+fn a_new_part_not_fitted_comes_not_fitted() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-update-dnp-{}", std::process::id()));
+    let lib = dir.join("lib/mylib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(dir.join("fp-lib-table"), "(fp_lib_table (version 7)\n  (lib (name \"mylib\") (type \"KiCad\") (uri \"${KIPRJMOD}/lib/mylib.pretty\") (options \"\") (descr \"\")))\n").unwrap();
+    std::fs::write(
+        lib.join("R_0805.kicad_mod"),
+        "(footprint \"R_0805\" (layer \"F.Cu\")\n  (property \"Reference\" \"REF**\" (at 0 -1.5) (layer \"F.SilkS\"))\n  (property \"Value\" \"R_0805\" (at 0 1.5) (layer \"F.Fab\"))\n  (attr smd)\n  (pad \"1\" smd rect (at -1 0) (size 1 1.2) (layers \"F.Cu\" \"F.Mask\"))\n  (pad \"2\" smd rect (at 1 0) (size 1 1.2) (layers \"F.Cu\" \"F.Mask\")))\n",
+    )
+    .unwrap();
+    let file = dir.join("board.kicad_pcb");
+    let netlist = r#"(export (version "E")
+  (components
+    (comp (ref "R1") (value "10k") (footprint "R_0603"))
+    (comp (ref "R2") (value "1k") (footprint "R_0603"))
+    (comp (ref "R3") (value "1k") (footprint "R_0603"))
+    (comp (ref "R27") (value "0R") (footprint "mylib:R_0805") (property (name "dnp")))
+    (comp (ref "R28") (value "0R") (footprint "nolib:R_0805") (property (name "dnp"))))
+  (nets
+    (net (code "1") (name "A") (node (ref "R1") (pin "1")) (node (ref "R3") (pin "2")) (node (ref "R27") (pin "1")))
+    (net (code "2") (name "Net-(R1-Pad2)") (node (ref "R1") (pin "2")) (node (ref "R2") (pin "1")))
+    (net (code "3") (name "B") (node (ref "R2") (pin "2")) (node (ref "R3") (pin "1")) (node (ref "R27") (pin "2")))))"#;
+    let (b, mut doc) = kicad::parse(BOARD).unwrap();
+    let net = Sx::parse(netlist).unwrap();
+    let mut p = plan(&b, &net);
+    let lines: Vec<String> = p.changes.iter().map(|c| c.line()).collect();
+    assert!(lines.iter().any(|l| l.starts_with("new part   R27")) && lines.iter().any(|l| l.starts_with("not fitted R27")), "{lines:?}");
+    pcbcraft::update::write(&mut doc, &b, &mut p, &net, &file).unwrap();
+    // R28's footprint is in no library: neither the part nor what its symbol says was written.
+    assert_eq!(p.skipped.len(), 2, "{:?}", p.skipped);
+    assert!(p.changes.iter().all(|c| !c.line().contains("R28")), "{:?}", p.changes);
+    let (now, _) = kicad::reparse(&doc, &file).unwrap();
+    let r27 = now.parts.iter().find(|q| q.refdes == "R27").expect("R27 is on the board");
+    assert!(r27.has_attr("dnp") && r27.has_attr("smd"));
+    let (bom, _) = pcbcraft::fab::bom_lines(&now);
+    assert!(!bom.iter().any(|l| l.refs.iter().any(|r| r == "R27")), "R27 is not bought");
+    // Nothing is left to say of R27.
+    assert!(plan(&now, &net).changes.iter().all(|c| !c.line().contains("R27")), "{:?}", plan(&now, &net).changes);
+    let _ = std::fs::remove_dir_all(&dir);
+}

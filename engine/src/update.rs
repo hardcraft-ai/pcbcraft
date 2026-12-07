@@ -170,6 +170,12 @@ pub fn plan(board: &Board, netlist: &Sx) -> Plan {
             p.notes.push(format!("{r}: the symbol has no footprint, left out"));
         } else {
             p.changes.push(Change::Added { part: r.clone(), footprint: s.footprint.clone() });
+            // What its symbol says of fitting comes with it, not at the next update.
+            for attr in ["dnp", "exclude_from_bom"] {
+                if s.comp.children("property").any(|x| x.child("name").and_then(|v| v.text(1)) == Some(attr)) {
+                    p.changes.push(Change::Attr { part: r.clone(), attr, on: true });
+                }
+            }
         }
     }
     p
@@ -354,7 +360,11 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
     for c in &changes {
         let Change::Attr { part, attr, on } = c else { continue };
         let items = doc.root.items_mut().ok_or("bad board file")?;
-        let Some(v) = items.iter_mut().find(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())).and_then(|f| f.items_mut()) else { continue };
+        let Some(v) = items.iter_mut().find(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())).and_then(|f| f.items_mut()) else {
+            // A new part that could not be added: what its symbol says waits with it.
+            skipped.push(c.clone());
+            continue;
+        };
         match v.iter_mut().find(|x| x.head() == "attr").and_then(|x| x.items_mut()) {
             Some(list) => {
                 list.retain(|x| !matches!(x, Sx::Atom(a) if a == attr));
