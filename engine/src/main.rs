@@ -308,6 +308,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            into the two pads at each end. Their copper is laid anew; the
                                            rest of the board stays. Refused, with the reason, where the pair
                                            would cross, branch or has no room; tune then evens their lengths
+  pcbcraft route  BOARD --sense FROM:TO[,FROM:TO…] [--width MM] [--avoid …]… [--on LAYER,…] [-o OUT]
+                                           a sense (Kelvin) line from pad FROM to pad TO of the same net,
+                                           as from a header pin to a shunt's pad: it touches no other
+                                           copper of the net on its way, keeps the net's clearance from it,
+                                           and comes into TO from the side away from where the net's own
+                                           copper comes in, by a short stub. What joined FROM to the net
+                                           before is taken up. The line is locked, so later routing and
+                                           tighten leave it; a zone of the net on its layer would pour up
+                                           to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
@@ -2099,6 +2108,37 @@ fn route_link(a: &Args) -> Result<bool, String> {
     Ok(done.good())
 }
 
+/// `route --sense FROM:TO`: Kelvin lines, each from a pad to a pad of its net that touches no
+/// other copper of the net on the way (GitHub #21).
+fn route_sense(a: &Args) -> Result<bool, String> {
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (mut b, doc) = kicad::load(&path)?;
+    apply_rules(&mut b, a)?;
+    let mut p = route_params(&b, a)?;
+    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+    let asks = pcbcraft::sense::parse(&a.all("sense"))?;
+    let fence = pcbcraft::link::fence(&b, &a.all("avoid"), a.get("on"))?;
+    let t0 = std::time::Instant::now();
+    let mut laid = 0;
+    let mut names = Vec::new();
+    for ask in &asks {
+        let l = pcbcraft::sense::lay(&mut b, ask, &fence, a.num("width")?, &p);
+        laid += l.why.is_none() as usize;
+        names.push(format!("{}:{}", ask.from, ask.to));
+        for line in pcbcraft::sense::lines(&l) {
+            println!("{line}");
+        }
+    }
+    println!("sense      {laid} of {} line(s) laid, {:.1} s; the copper of every other net kept as it was", asks.len(), t0.elapsed().as_secs_f64());
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let rep = drc::check(&b);
+    print_check(&b, &rep);
+    println!("wrote {}", out.display());
+    record(a, &out, &b, &rep, "route", &format!("sense {}", names.join(" ")), route_params_json(&p))?;
+    Ok(laid == asks.len())
+}
+
 /// `route --rest`: route what is open, keep everything else.
 fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
@@ -2137,6 +2177,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten"])?;
     note_rules(&a.board()?);
+    if a.has("sense") {
+        return route_sense(&a);
+    }
     if a.has("link") || a.has("pair") {
         return route_link(&a);
     }

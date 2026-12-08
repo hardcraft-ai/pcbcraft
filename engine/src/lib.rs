@@ -66,6 +66,7 @@ pub mod schematic;
 pub mod schedit;
 pub mod schstyle;
 pub mod service;
+pub mod sense;
 pub mod session;
 pub mod share;
 pub mod shunt;

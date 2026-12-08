@@ -564,6 +564,23 @@ The steps, in this order, before the rest of the board is routed:
 Say plainly what the tool did not do: a ground pour beside the line on its own layer is drawn in KiCad for now;
 the placement of a matching network is the person's.
 
+## Sense lines (Kelvin)
+
+A line that reads a voltage where the current does not flow: from a header pin, an ADC input or a current-sense
+amplifier to the pads of a shunt, a supply's remote sense to the load. `pcbcraft route BOARD --sense J1.1:R1.1,J1.2:R1.2`
+lays each from the first pad to the second, a pad of the same net, touching no other copper of the net on its
+way: it keeps the net's clearance from it as if it were another net's, and comes into the second pad by a short
+stub from the side away from where the net's own copper comes in. What joined the first pad to the net elsewhere
+(a `route --link` to the nearest supply track) is taken up. The line is locked: later `route`, `tighten` and
+`optimise` leave it, and laying it again needs it taken up first (`copper --drop`). `--width` sets its width
+(the net's class otherwise), `--on` and `--avoid` keep it to layers and out of places as with `--link`.
+
+- Lay sense lines after the supply copper, before `route --link open` and the rest, so they find room.
+- A zone of the net on the line's layer pours up to the line and joins it: the line says so (`zone …`); keep the
+  zone off the line with a keep-out, or lay the line on another layer.
+- "no side free": the pad is boxed in by copper; move the supply track off one end of the pad, or lay it wider
+  somewhere else first.
+
 ## Net classes
 
 
