@@ -99,3 +99,31 @@ fn the_line_holds_its_parts() {
     let c1 = b.parts.iter().position(|p| p.refdes == "C1").unwrap();
     assert_eq!(b.held()[c1], None);
 }
+
+/// A locked line on an inner layer, and a test loop with a pin through the board whose net pulls
+/// it onto the line: the loop stands off it, though the line is on neither side.
+#[test]
+fn a_part_through_the_board_keeps_off_a_locked_inner_line() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "LINE") (net 2 "SIG")
+  (footprint "pad" (layer "F.Cu") (locked yes) (at 5 10) (property "Reference" "J1" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 1 "LINE")))
+  (footprint "pad" (layer "F.Cu") (locked yes) (at 25 10) (property "Reference" "J2" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 1 "LINE")))
+  (footprint "pad" (layer "F.Cu") (locked yes) (at 15 9) (property "Reference" "TP1" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "SIG")))
+  (footprint "pad" (layer "F.Cu") (locked yes) (at 15 11) (property "Reference" "TP2" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "SIG")))
+  (footprint "loop" (layer "F.Cu") (at 3 3) (property "Reference" "TP3" (at 0 -2) (layer "F.SilkS"))
+    (fp_circle (center 0 0) (end 1.2 0) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask") (net 2 "SIG")))
+  (segment (start 5 10) (end 25 10) (width 0.4) (locked yes) (layer "In1.Cu") (net 1))
+  (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts") (stroke (width 0.1))))"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    place::place(&mut b, &PlaceParams::default(), &mut |_, _| true);
+    let chk = drc::check(&b);
+    assert_eq!(chk.count("clearance"), 0, "{:?}", chk.violations);
+    let tp3 = b.parts.iter().find(|p| p.refdes == "TP3").unwrap();
+    assert!((tp3.pos.y - 10.0).abs() > 1.0 + 0.2 + 0.15 - 1e-6, "TP3 at {:?} on the inner line", tp3.pos);
+}

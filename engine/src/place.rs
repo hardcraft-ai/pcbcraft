@@ -475,14 +475,18 @@ pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
     ((w / p.grid).ceil() * p.grid, (h / p.grid).ceil() * p.grid)
 }
 
-/// Locked copper on the outer layers as areas closed to parts on that side: a track in pieces of
-/// a millimetre or so, so that a slanting one does not close the square around it.
+/// Locked copper as areas closed to parts: on the outer layers to parts on that side, on the
+/// inner layers to parts with pins through the board. A track in pieces of a millimetre or so,
+/// so that a slanting one does not close the square around it.
+/// The side bit of the inner layers: a part with pins through the board stands on them too.
+const INNER: u8 = 4;
+
 fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
     let nl = board.layers.len();
     let room = board.rules.clearance;
-    let side = |l: usize| if l == 0 { 1 } else if l + 1 == nl { 2 } else { 0 };
+    let side = |l: usize| if l == 0 { 1 } else if l + 1 == nl { 2 } else { INNER };
     let mut out = Vec::new();
-    for t in board.tracks.iter().filter(|t| t.locked && side(t.layer) != 0) {
+    for t in board.tracks.iter().filter(|t| t.locked) {
         let n = (t.a.dist(t.b) / 1.0).ceil().max(1.0) as usize;
         for k in 0..n {
             let (a, b) = (t.a + (t.b - t.a) * (k as f64 / n as f64), t.a + (t.b - t.a) * ((k + 1) as f64 / n as f64));
@@ -494,7 +498,7 @@ fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
     }
     for v in board.vias.iter().filter(|v| v.locked) {
         let m = v.layer_mask(nl);
-        let s = (m & 1 != 0) as u8 | (((m >> (nl - 1)) & 1 != 0) as u8) << 1;
+        let s = (m & 1 != 0) as u8 | (((m >> (nl - 1)) & 1 != 0) as u8) << 1 | if m & !(1 | 1 << (nl - 1)) != 0 { INNER } else { 0 };
         let mut bb = Aabb::empty();
         bb.add(v.pos);
         out.push((bb.grow(v.dia / 2.0 + room), s));
@@ -520,7 +524,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 movable,
                 pos: part.pos,
                 rot: part.rot,
-                side: if part.is_through() { 3 } else if part.back { 2 } else { 1 },
+                side: if part.is_through() { 3 | INNER } else if part.back { 2 } else { 1 },
                 body: part.body,
                 halo: p.spacing / 2.0 + p.pin_space * (part.pads.len() as f64).sqrt(),
                 bb: Aabb::empty(),
@@ -558,7 +562,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 movable: false,
                 pos: c,
                 rot: 0.0,
-                side: if pad.kind == PadKind::Smd { if part.back { 2 } else { 1 } } else { 3 },
+                side: if pad.kind == PadKind::Smd { if part.back { 2 } else { 1 } } else { 3 | INNER },
                 body: Aabb { lo: Pt::new(-e, -e), hi: Pt::new(e, e) },
                 halo: 0.0,
                 bb: Aabb { lo: Pt::new(c.x - e, c.y - e), hi: Pt::new(c.x + e, c.y + e) },
