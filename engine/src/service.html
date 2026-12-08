@@ -75,17 +75,41 @@ const state = j => `<span class="st ${esc(j.state)}">${esc(j.state)}${j.state ==
 const rank = (a, b) => { const x = metrics(a), y = metrics(b); if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1) || b.id - a.id;
   return (x.unconnected_links - y.unconnected_links) || (errors(x) - errors(y)) || (x.vias - y.vias) || (x.track_mm - y.track_mm) || b.id - a.id; };
 
-let options = { view_only: true, again: {} }, timer = null, picked = new Set(), order = "newest", filter = "";
+let options = { view_only: true, again: {} }, timer = null, picked = new Set(), order = "newest", filter = "", me = {};
+
+// The machine that did a run: this one, another that lends its cores, or, for the work on a
+// flagged board, each machine that did trials of it with how many.
+const shares = j => (j.shares || []).slice().sort((a, b) => b.trials - a.trials);
+const machine = j => shares(j).length ? shares(j).map(s => `${esc(s.machine)} <span class="dim">${num(s.trials)}</span>`).join(" · ") : j.started ? esc(j.by || me.host || "") : "";
+const ago = s => s > 7200 ? Math.round(s / 3600) + " h" : Math.round(s / 60) + " min";
+
+// The machines at work on the flagged boards, and the boards.
+function spare(o) {
+  if (!o || !(o.flags.length || o.helpers.length)) return "";
+  const stands = f => { const j = f.job; return f.run ? (j?.state === "queued" ? "waits for spare cores" : "being worked on") : !j ? "not looked at yet" : j.state === "done" ? "settled: looked at again when the board changes" : "its run was " + j.state; };
+  const found = j => { const m = j && metrics(j); return m ? `${num(m.unconnected_links)} open, ${num(m.acute_corners)} sharp corner(s), ${num(m.vias)} vias, ${num(m.track_mm, 1)} mm` : `<span class="dim">nothing better yet</span>`; };
+  return `
+  <div class="card"><h2>Machines</h2><table><thead><tr><th>Machine</th><th class="n">Cores</th><th class="n">Trials now</th><th class="n">Done</th><th class="n">Given back</th><th>pcbcraft</th><th></th></tr></thead><tbody>
+    <tr><td><b>${esc(o.host)}</b> <span class="dim">the daemon's own</span></td><td class="n">${num(o.cores)}</td><td class="n">${num(o.working)}</td><td class="n">${num(o.done)}</td><td class="n"></td><td class="mono dim">${esc(me.version || "")}</td>
+      <td class="wrap dim">${o.night ? "night" : "day"}: ${num(o.share * 100)} % of the cores for flagged boards${o.load == null ? "" : `, ${num(o.load, 1)} busy`}, room for ${num(o.room)} more</td></tr>
+    ${o.helpers.map(h => `<tr><td><b>${esc(h.name)}</b> <span class="dim">${esc(h.os)}-${esc(h.arch)}</span></td><td class="n">${num(h.cores)}</td><td class="n">${num(h.working)}</td><td class="n">${num(h.done)}</td><td class="n">${num(h.failed)}</td><td class="mono dim">${esc(h.build)}</td>
+      <td class="wrap dim">${h.silent > 60 ? "not heard of for " + ago(h.silent) : "lends its spare cores"}${h.said ? " · given back: " + esc(h.said) : ""}</td></tr>`).join("")}
+  </tbody></table>${o.lending ? "" : `<p class="dim" style="margin:.5rem 0 0">Other machines cannot lend their cores: the settings name no key for them.</p>`}</div>
+  ${o.flags.length ? `<div class="card"><h2>Boards being improved in the spare cores</h2><table><thead><tr><th>Board</th><th>Where it stands</th><th>Trials by machine</th><th>The better board kept</th><th>Flagged</th><th>By</th></tr></thead><tbody>
+    ${o.flags.map(f => `<tr class="row" data-id="${f.job?.id || ""}"><td>${esc(base(f.board))}</td><td>${esc(stands(f))}${f.job ? ` <span class="dim">run #${f.job.id}</span>` : ""}</td><td>${f.job ? machine(f.job) : ""}</td><td class="wrap">${found(f.job)}</td><td>${esc(when(f.since))}</td><td>${esc(f.who)}</td></tr>`).join("")}
+  </tbody></table></div>` : ""}`;
+}
 
 async function health() {
-  try { const h = await json("api/health");
-    $("#health").textContent = `pcbcraft ${h.version}${h.stale ? " (a newer one is on disk)" : ""} · ${h.running} running · ${h.queued} queued · room for ${h.capacity}`;
+  try { const h = me = await json("api/health");
+    $("#health").textContent = `${h.host ? h.host + " · " : ""}pcbcraft ${h.version}${h.stale ? " (a newer one is on disk)" : ""} · ${h.running} running · ${h.queued} queued · room for ${h.capacity}`;
   } catch { $("#health").textContent = "the daemon does not answer"; }
 }
 
 async function list() {
   $("#crumb").textContent = "";
-  const { jobs } = await json("api/jobs?limit=500");
+  // The trials of the work on flagged boards are many and soon forgotten: the run that made them tells who did them.
+  const [{ jobs }, opt] = await Promise.all([json("api/jobs?limit=500&trials=0"), json("api/optimise").catch(() => null), me.host ? null : health()]);
   const boards = [...new Set(jobs.map(boardOf).filter(Boolean))].sort();
   // The runs queued together (pcbcraft queue add) are a batch: several placements of one design.
   const batches = [...new Set(jobs.map(j => j.batch).filter(Boolean))].sort((a, b) => b - a);
@@ -100,12 +124,13 @@ async function list() {
     ${inBatch ? `<button id="cmpbest">Compare the best of the batch</button>` : ""}
     <span class="dim">${shown.length} run(s)</span>
   </div>
-  <div class="card"><table><thead><tr><th></th><th class="n">#</th><th>State</th><th>Command</th><th>Board</th><th class="n">Open</th><th class="n">Faults</th><th class="n">Vias</th><th class="n">Copper mm</th><th class="n">Time s</th><th>Queued</th><th>By</th><th>Note</th></tr></thead>
+  ${spare(opt)}
+  <div class="card"><table><thead><tr><th></th><th class="n">#</th><th>State</th><th>Command</th><th>Board</th><th class="n">Open</th><th class="n">Faults</th><th class="n">Vias</th><th class="n">Copper mm</th><th class="n">Time s</th><th>Machine</th><th>Queued</th><th>By</th><th>Note</th></tr></thead>
   <tbody>${shown.map(j => { const m = metrics(j); return `<tr class="row" data-id="${j.id}">
     <td><input type="checkbox" data-pick="${j.id}" ${picked.has(j.id) ? "checked" : ""}></td>
     <td class="n">${j.id}</td><td>${state(j)}</td><td>${esc(command(j))}${j.from ? ` <span class="dim">from #${j.from}</span>` : ""}${j.batch ? ` <span class="dim">batch ${j.batch}</span>` : ""}${batches.includes(j.id) && j.batch !== j.id ? ` <a href="#/" data-batch="${j.id}">${jobs.filter(x => x.parent === j.id).length} branches</a>` : ""}</td><td>${esc(boardOf(j))}</td>
     <td class="n">${num(m?.unconnected_links)}</td><td class="n">${num(errors(m))}</td><td class="n">${num(m?.vias)}</td><td class="n">${num(m?.track_mm)}</td><td class="n">${num(j.seconds, 1)}</td>
-    <td>${esc(when(j.queued))}</td><td>${esc(j.who)}</td><td class="wrap dim">${esc(j.note || results(j).at(-1)?.params?.label || "")}</td></tr>`; }).join("")}</tbody></table>
+    <td>${machine(j)}</td><td>${esc(when(j.queued))}</td><td>${esc(j.who)}</td><td class="wrap dim">${esc(j.note || results(j).at(-1)?.params?.label || "")}</td></tr>`; }).join("")}</tbody></table>
   ${shown.length ? "" : `<p class="dim">No runs yet: <span class="mono">pcbcraft route BOARD</span> makes the first.</p>`}</div>`;
   $("#main").onclick = e => {
     const o = e.target.dataset.o, p = e.target.dataset.pick, t = e.target.dataset.batch;
@@ -114,7 +139,7 @@ async function list() {
     else if (p) { e.target.checked ? picked.add(+p) : picked.delete(+p); $("#cmp").disabled = picked.size < 2; $("#cmp").textContent = "Compare " + (picked.size || ""); }
     else if (e.target.id === "cmpbest") location.hash = "#/compare/" + shown.filter(metrics).sort(rank).slice(0, 6).map(j => j.id).join(",");
     else if (e.target.id === "cmp") location.hash = "#/compare/" + [...picked].sort((a, b) => a - b).join(",");
-    else { const r = e.target.closest("tr.row"); if (r) location.hash = "#/run/" + r.dataset.id; }
+    else { const r = e.target.closest("tr.row"); if (r && r.dataset.id) location.hash = "#/run/" + r.dataset.id; }
   };
   $("#board").onchange = e => { filter = e.target.value; list(); };
   timer = setTimeout(() => route(true), 4000);
@@ -134,6 +159,7 @@ function optionRows(j) {
 }
 
 async function run(id, quiet) {
+  if (!me.host) await health();
   const j = await json("api/jobs/" + id), m = metrics(j), p = params(j), cmd = j.argv[0] === "try" ? j.argv.slice(1).find(w => !w.startsWith("-")) : j.argv[0];
   $("#crumb").textContent = `run #${j.id}`;
   const live = j.state === "running" || j.state === "queued";
@@ -142,6 +168,7 @@ async function run(id, quiet) {
     // Still on the same run: only what changes is drawn again, so that what is typed stays.
     $("#state").innerHTML = state(j);
     if (!live) return run(id, false);
+    trials(j);
     return follow(id);
   }
   const fig = (v, l, cls = "") => v === "" ? "" : `<div class="fig ${cls}"><b>${v}</b><span>${l}</span></div>`;
@@ -151,11 +178,12 @@ async function run(id, quiet) {
   $("#main").innerHTML = `
   <div class="bar"><b>#${j.id}</b> <span id="state">${state(j)}</span> <span>${esc(command(j))} · ${esc(boardOf(j))}</span>
     ${j.from ? `<a href="#/run/${j.from}">made from #${j.from}</a> <a href="#/compare/${j.from},${j.id}">compare the two</a>` : ""}
-    <span class="dim">${esc(j.who)} · ${esc(when(j.queued))}${j.note ? " · " + esc(j.note) : ""}</span></div>
+    <span class="dim">${j.started ? "on " + esc(j.by || me.host || "this machine") + " · " : ""}${esc(j.who)} · ${esc(when(j.queued))}${j.note ? " · " + esc(j.note) : ""}</span></div>
   ${m ? `<div class="card"><div class="figs">
     ${fig(num(m.unconnected_links), "open links", m.unconnected_links ? "bad" : "good")}${fig(num(errors(m)), "faults", errors(m) ? "bad" : "good")}
     ${fig(num(m.vias), "vias")}${fig(num(m.track_mm), "mm of copper")}${fig(num(m.in_pad), "vias in pads")}${fig(num(m.walled_links), "walled links")}
     ${fig(num(j.seconds, 1), "seconds")}${fig(num(j.cores), "cores")}</div></div>` : ""}
+  <div id="trials"></div>
   <div class="card"><h2>Command</h2><pre>pcbcraft ${esc(j.argv.join(" "))}</pre><p class="dim mono" style="margin:.4rem 0 0">in ${esc(j.cwd)} · pcbcraft ${esc(j.version)}</p></div>
   <div class="two">
     <div class="card"><h2>Board <span class="seg" style="margin-left:.6rem;text-transform:none;letter-spacing:0"><button data-pic="out" class="on">written</button><button data-pic="in">read</button></span></h2>
@@ -186,7 +214,23 @@ async function run(id, quiet) {
   };
   if ($("#add")) $("#add").onchange = e => { if (e.target.value) { $("#opts").insertAdjacentHTML("beforeend", optRow(e.target.value, "")); e.target.value = ""; } };
   at = { out: 0, err: 0 };
+  trials(j);
   follow(id, live);
+}
+
+// The work on a flagged board: which machine did how many of its trials, and the trials of the
+// round at work, each with the machine that has it.
+async function trials(j) {
+  if (!j.idle || j.parent || !$("#trials")) return;
+  const now = (await json(`api/jobs?parent=${j.id}&limit=400`).catch(() => ({ jobs: [] }))).jobs.sort((a, b) => a.id - b.id);
+  const all = shares(j).reduce((n, s) => n + s.trials, 0);
+  const what = t => t.argv.slice(2).filter((w, i, a) => w !== "-o" && a[i - 1] !== "-o").join(" ");
+  if (!$("#trials")) return;
+  $("#trials").innerHTML = (all ? `<div class="card"><h2>Machines that did the trials</h2><table><thead><tr><th>Machine</th><th class="n">Trials</th><th class="n">Share</th><th class="n">Seconds of work</th><th class="n">Seconds a trial</th></tr></thead><tbody>
+    ${shares(j).map(s => `<tr><td>${esc(s.machine)}</td><td class="n">${num(s.trials)}</td><td class="n">${num(100 * s.trials / all)} %</td><td class="n">${num(s.seconds, 1)}</td><td class="n">${num(s.seconds / s.trials, 1)}</td></tr>`).join("")}
+  </tbody></table></div>` : "") + (now.length ? `<div class="card"><h2>Trials of the round at work</h2><table><thead><tr><th class="n">#</th><th>State</th><th>Machine</th><th>What is tried</th><th class="n">Time s</th></tr></thead><tbody>
+    ${now.map(t => `<tr><td class="n">${t.id}</td><td>${state(t)}</td><td>${machine(t)}</td><td class="mono wrap">${esc(what(t))}</td><td class="n">${num(t.seconds, 1)}</td></tr>`).join("")}
+  </tbody></table></div>` : "");
 }
 const optRow = (k, v) => `<div class="opt" data-name="${esc(k)}"><code>--${esc(k)}</code><input value="${esc(v)}" placeholder="no value: a switch"><button data-del title="leave it out">×</button></div>`;
 

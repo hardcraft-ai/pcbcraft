@@ -195,7 +195,10 @@ fn a_flagged_board_is_worked_on_and_what_is_found_is_kept() {
     let (before, _) = cost_of(&board);
     // Night, and a machine with nothing else to do.
     let d = Daemon::start(&dir, 0.0, 23);
-    let named = d.client().flag(&board, &[]).unwrap();
+    // Named as the person standing by it names it: the daemon stands elsewhere.
+    let o = std::process::Command::new(EXE).args(["optimise", "routed.kicad_pcb"]).current_dir(&dir).env(service::STORE_ENV, dir.join("store")).env("PCBCRAFT_NO_KICAD_CHECK", "1").output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let named = d.flag().get("board").and_then(|b| b.as_str()).unwrap_or_default().to_string();
     assert!(named.ends_with("routed.kicad_pcb"));
     let all = d.client().flags().unwrap();
     assert_eq!(all.get("night").and_then(|v| v.as_bool()), Some(true));
@@ -205,6 +208,11 @@ fn a_flagged_board_is_worked_on_and_what_is_found_is_kept() {
     assert_eq!(job.get("state").and_then(|s| s.as_str()), Some("done"), "{}", job.pretty());
     assert_eq!(job.get("idle").and_then(|v| v.as_bool()), Some(true));
     let run = job.get("id").and_then(|v| v.as_f64()).unwrap() as u64;
+    // The trials were done here, and the run says so.
+    let made = job.get("shares").map(|s| s.as_arr().to_vec()).unwrap_or_default();
+    assert_eq!(made.len(), 1, "{}", job.pretty());
+    assert_eq!(made[0].get("machine").and_then(|v| v.as_str()), Some(service::host()));
+    assert_eq!(made[0].get("trials").and_then(|v| v.as_f64()), d.client().flags().unwrap().get("done").and_then(|v| v.as_f64()));
     // The better board is the run's last output, with the figures of each round that gained.
     let out = job.path(&["record", "outputs"]).map(|o| o.as_arr().to_vec()).unwrap_or_default();
     let sha = out.last().and_then(|o| o.get("sha256")).and_then(|v| v.as_str()).expect("a better board kept").to_string();

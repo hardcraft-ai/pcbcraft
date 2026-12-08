@@ -167,6 +167,20 @@ fn a_machine_that_lends_does_the_trials_of_a_busy_daemon() {
     let done = helpers[0].get("done").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
     assert!(done > 0, "{}", all.pretty());
     assert_eq!(helpers[0].get("failed").and_then(|v| v.as_f64()), Some(0.0), "{}", all.pretty());
+    // The run keeps which machine did its trials, though the trials themselves are forgotten:
+    // here the lender did them all. The list a page shows may leave the trials out.
+    let made = job.get("shares").map(|s| s.as_arr().to_vec()).unwrap_or_default();
+    assert_eq!(made.len(), 1, "{}", job.pretty());
+    assert_eq!(made[0].get("machine").and_then(|v| v.as_str()), Some("lender"));
+    assert_eq!(made[0].get("trials").and_then(|v| v.as_f64()), Some(done as f64));
+    assert_eq!(all.get("done").and_then(|v| v.as_f64()), Some(0.0), "the daemon's own machine did none");
+    assert!(all.get("host").and_then(|v| v.as_str()).is_some_and(|h| !h.is_empty()));
+    let (code, top) = d.ask("", "GET", "/api/jobs?limit=100&trials=0", &[]);
+    assert_eq!(code, 200);
+    assert!(top.get("jobs").is_some_and(|j| !j.as_arr().is_empty() && j.as_arr().iter().all(|j| j.get("parent").and_then(|p| p.as_f64()).is_none())));
+    let run = job.get("id").and_then(|v| v.as_f64()).unwrap();
+    let (_, of) = d.ask("", "GET", &format!("/api/jobs?parent={run}"), &[]);
+    assert!(of.get("jobs").is_some_and(|j| j.as_arr().is_empty()), "the trials of a round that is over are forgotten");
     stop.store(true, Ordering::SeqCst);
     let tally = lender.join().unwrap().unwrap();
     assert_eq!(tally.done, done);

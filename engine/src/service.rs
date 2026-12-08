@@ -410,6 +410,10 @@ pub struct Job {
     pub gives: Option<String>,
     /// The machine that does it, when that is not this one.
     pub by: Option<String>,
+    /// The machines that did the runs this one made (the trials of the work on a flagged
+    /// board): how many each did and the seconds they took. The trials themselves are forgotten
+    /// when their round is over; this stays.
+    pub shares: Vec<(String, usize, f64)>,
 }
 
 impl Job {
@@ -440,6 +444,10 @@ impl Job {
             ("needs", Json::Arr(self.needs.iter().map(|s| s.as_str().into()).collect())),
             ("gives", opt(&self.gives)),
             ("by", opt(&self.by)),
+            (
+                "shares",
+                Json::Arr(self.shares.iter().map(|(m, n, s)| Json::obj(vec![("machine", m.as_str().into()), ("trials", (*n).into()), ("seconds", Json::Num((s * 10.0).round() / 10.0))])).collect()),
+            ),
         ])
     }
 
@@ -471,6 +479,10 @@ impl Job {
             needs: j.get("needs").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default(),
             gives: s("gives"),
             by: s("by"),
+            shares: j
+                .get("shares")
+                .map(|a| a.as_arr().iter().filter_map(|x| Some((x.get("machine")?.as_str()?.to_string(), x.get("trials")?.as_f64()? as usize, x.get("seconds").and_then(|v| v.as_f64()).unwrap_or(0.0)))).collect())
+                .unwrap_or_default(),
         })
     }
 }
@@ -641,6 +653,18 @@ struct Helper {
     said: String,
 }
 
+/// A board's file as the daemon is to find it: the daemon does not stand where the command does.
+fn here(board: &Path) -> String {
+    let whole = if board.is_absolute() { board.to_path_buf() } else { std::env::current_dir().map(|d| d.join(board)).unwrap_or_else(|_| board.to_path_buf()) };
+    whole.to_string_lossy().to_string()
+}
+
+/// What this machine is called, among the machines that lend to it.
+pub fn host() -> &'static str {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(crate::lend::host)
+}
+
 struct Inner {
     jobs: BTreeMap<u64, Job>,
     live: HashMap<u64, Live>,
@@ -650,6 +674,8 @@ struct Inner {
     /// The trials other machines have: since when, and when the machine was last heard of.
     lent: HashMap<u64, (Instant, Instant)>,
     helpers: BTreeMap<String, Helper>,
+    /// The trials this machine did itself, since the daemon started.
+    own: usize,
 }
 
 struct Shared {
@@ -853,10 +879,14 @@ impl Shared {
                 job.ended = Some(now());
                 job.seconds = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
                 let job = job.clone();
+                let credited = Self::credit(&mut g, &job, host());
                 // The runs it made go with it: branches nobody will read are not worth the cores.
                 let made: Vec<u64> = g.jobs.values().filter(|j| j.parent == Some(id) && !j.state.over()).map(|j| j.id).collect();
                 drop(g);
                 self.save(&job);
+                if let Some(c) = credited {
+                    self.save(&c);
+                }
                 for m in made {
                     self.cancel(m);
                 }
@@ -980,6 +1010,7 @@ impl Shared {
             needs,
             gives,
             by: None,
+            shares: Vec::new(),
         };
         g.live.insert(id, Live { child: None, env, followed: false, since: Instant::now(), cancel: false });
         g.jobs.insert(id, job.clone());
@@ -1070,6 +1101,7 @@ impl Shared {
             needs: Vec::new(),
             gives: None,
             by: None,
+            shares: Vec::new(),
         };
         let mut g = self.inner.lock().map_err(|_| "the daemon is broken")?;
         g.live.insert(new, Live { child: None, env: Vec::new(), followed: false, since: Instant::now(), cancel: false });
@@ -1257,7 +1289,7 @@ impl Shared {
     /// The flagged boards, each with the run that works on it or the last that did.
     fn flags_json(self: &Arc<Self>) -> Json {
         let gauge = self.gauge();
-        let (flags, room, working, lent, helpers) = match self.inner.lock() {
+        let (flags, room, working, lent, helpers, own) = match self.inner.lock() {
             Ok(g) => {
                 let helpers: Vec<Json> = g
                     .helpers
@@ -1277,9 +1309,9 @@ impl Shared {
                         ])
                     })
                     .collect();
-                (g.flags.values().cloned().collect::<Vec<_>>(), self.idle_room(&g, gauge), g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count(), g.lent.len(), helpers)
+                (g.flags.values().cloned().collect::<Vec<_>>(), self.idle_room(&g, gauge), g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count(), g.lent.len(), helpers, g.own)
             }
-            Err(_) => (Vec::new(), 0, 0, 0, Vec::new()),
+            Err(_) => (Vec::new(), 0, 0, 0, Vec::new(), 0),
         };
         let list = flags
             .iter()
@@ -1300,6 +1332,9 @@ impl Shared {
             ("load", gauge.0.map(Json::Num).unwrap_or(Json::Null)),
             ("room", room.into()),
             ("working", working.into()),
+            ("host", host().into()),
+            ("cores", std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).into()),
+            ("done", own.into()),
             ("lent", lent.into()),
             ("helpers", Json::Arr(helpers)),
             ("lending", self.opts.helper_key.is_some().into()),
@@ -1326,6 +1361,24 @@ impl Shared {
     }
 
     /// A trial another machine had is queued again.
+    /// A trial is over: the run that made it keeps who did it. That run, to be saved.
+    fn credit(g: &mut Inner, trial: &Job, machine: &str) -> Option<Job> {
+        if !trial.idle || trial.state == State::Cancelled {
+            return None;
+        }
+        let parent = trial.parent?;
+        if trial.by.is_none() {
+            g.own += 1;
+        }
+        let made = g.jobs.get_mut(&parent)?;
+        let seconds = trial.seconds.unwrap_or(0.0);
+        match made.shares.iter_mut().find(|(m, _, _)| m == machine) {
+            Some(s) => (s.1, s.2) = (s.1 + 1, s.2 + seconds),
+            None => made.shares.push((machine.to_string(), 1, seconds)),
+        }
+        Some(made.clone())
+    }
+
     fn back(g: &mut Inner, id: u64) -> Option<Job> {
         g.lent.remove(&id);
         let j = g.jobs.get_mut(&id)?;
@@ -1448,8 +1501,12 @@ impl Shared {
             h.done += 1;
             h.seen = Instant::now();
         }
+        let credited = Self::credit(&mut g, &job, helper);
         drop(g);
         self.save(&job);
+        if let Some(c) = credited {
+            self.save(&c);
+        }
         laid.map_err(|e| format!("{}: {e}", out.display()))
     }
 
@@ -1584,7 +1641,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
 
     // A number once given is not given again, also when the run it named was forgotten.
     let mark: u64 = std::fs::read_to_string(store.dir.join("next")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1);
-    let mut inner = Inner { jobs: BTreeMap::new(), live: HashMap::new(), next: store.ids().first().map(|n| n + 1).unwrap_or(1).max(mark), stop: false, flags: BTreeMap::new(), lent: HashMap::new(), helpers: BTreeMap::new() };
+    let mut inner = Inner { jobs: BTreeMap::new(), live: HashMap::new(), next: store.ids().first().map(|n| n + 1).unwrap_or(1).max(mark), stop: false, flags: BTreeMap::new(), own: 0, lent: HashMap::new(), helpers: BTreeMap::new() };
     // The boards flagged with a daemon before this one are flagged still.
     if let Ok(dir) = std::fs::read_dir(store.dir.join("optimise")) {
         for f in dir.filter_map(|e| e.ok()).filter_map(|e| store.read_json(&e.path())).filter_map(|j| Flag::from_json(&j)) {
@@ -1754,6 +1811,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 &Json::obj(vec![
                     ("ok", true.into()),
                     ("version", VERSION.into()),
+                    ("host", self::host().into()),
                     ("pid", (std::process::id() as usize).into()),
                     ("running", running.into()),
                     ("queued", queued.into()),
@@ -1774,8 +1832,14 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 }
             }
             ids.sort_unstable_by(|a, b| b.cmp(a));
-            // ?batch=N: the runs of one batch only.
+            // ?batch=N: the runs of one batch only. ?parent=N: the runs that one made. ?trials=0:
+            // without the trials of the work on flagged boards, which are many and soon forgotten.
             let batch = req.query.get("batch").and_then(|v| v.parse::<f64>().ok());
+            let parent = req.query.get("parent").and_then(|v| v.parse::<u64>().ok());
+            let trials = req.query.get("trials").map(String::as_str) != Some("0");
+            if parent.is_some() || !trials {
+                ids.retain(|i| sh.job(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
+            }
             let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b))).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
@@ -2256,13 +2320,13 @@ impl Client {
     /// The board as the daemon names it.
     pub fn flag(&self, board: &Path, words: &[String]) -> Result<String, String> {
         let who = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-        let body = Json::obj(vec![("board", board.to_string_lossy().to_string().into()), ("who", who.into()), ("words", Json::Arr(words.iter().map(|w| w.as_str().into()).collect()))]);
+        let body = Json::obj(vec![("board", here(board).into()), ("who", who.into()), ("words", Json::Arr(words.iter().map(|w| w.as_str().into()).collect()))]);
         let j = self.call("POST", "/api/optimise", Some(&body))?;
         Ok(j.get("board").and_then(|b| b.as_str()).unwrap_or_default().to_string())
     }
 
     pub fn unflag(&self, board: &Path) -> Result<bool, String> {
-        let body = Json::obj(vec![("board", board.to_string_lossy().to_string().into())]);
+        let body = Json::obj(vec![("board", here(board).into())]);
         Ok(self.call("POST", "/api/optimise/off", Some(&body))?.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
     }
 
