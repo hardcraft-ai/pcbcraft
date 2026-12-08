@@ -178,8 +178,10 @@ pub struct Released {
 /// Release the board in the file as the revision `rev`, or as the next one. `marks` says what
 /// the board is to carry in print; its name and revision are filled in here. A board with
 /// missing links, or copper too near other copper or the edge, is released only when
-/// `accept` says they are as they should be.
-pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: MarkParams, note: &str, accept: bool) -> Result<Released, String> {
+/// `accept` says they are as they should be. A board with no way in for a probe (no logic header,
+/// no test points: `access`) is released only with a reason why (`no_probe`), which is kept in the
+/// board's notes and the release's own.
+pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: MarkParams, note: &str, accept: bool, no_probe: Option<&str>) -> Result<Released, String> {
     workspace::guard(path)?;
     let proj = Project::of(path);
     let rev = rev.map(|r| r.trim().to_string()).unwrap_or_else(|| proj.next_rev());
@@ -194,6 +196,11 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     let near = chk.count("clearance") + chk.count("edge");
     if (chk.missing_links() > 0 || near > 0) && !accept {
         return Err(format!("not released: {} missing links and {near} places where copper is too near. Put them right, or accept them when they are as they should be", chk.missing_links()));
+    }
+    let way = crate::access::review(&b, &crate::access::Settings::of_workspace());
+    let why = no_probe.map(str::trim).filter(|w| !w.is_empty()).filter(|_| !way.way_in());
+    if !way.way_in() && why.is_none() {
+        return Err(format!("not released: {}. Give it a logic header (the logic-header skill) or test points for a fixture (pcbcraft jig), or say why it goes without: --no-probe \"why\"", way.summary()));
     }
     let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| marks::name_of(&b, path));
     marked.name = name.clone();
@@ -218,6 +225,15 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     // And the papers of what was released: the schematic and the board at its true size.
     let (shown, _) = kicad::load(path)?;
     papers(&shown, path, &name, &rev, true, &dir, &mut made);
-    proj.release(&rev, note, &dir)?;
+    let note = match why {
+        Some(w) => {
+            let mut n = crate::notes::Notes::read(path)?;
+            n.add("decision", Vec::new(), &crate::notes::default_by(path), &format!("{rev} released with no way in for a probe (no logic header, no test points): {w}"), path);
+            n.save()?;
+            format!("{note}{}no way in for a probe: {w}", if note.is_empty() { "" } else { "; " })
+        }
+        None => note.to_string(),
+    };
+    proj.release(&rev, &note, &dir)?;
     Ok(Released { name, rev, dir, marks: rep, fab: made, point: point.id })
 }

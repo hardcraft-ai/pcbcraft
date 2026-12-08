@@ -83,6 +83,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
 | What a text of a footprint shows: `${REFERENCE}`, a field, the net or pin name of a pad put in | `engine/src/kicad.rs` (`shown_text`, and what is known in `parse_footprint`) |
+| The ways in for a probe (logic header or test points) that `release` asks for, ground points near the corners, the colours of loops (`probe` in the workspace's settings.json) | `engine/src/access.rs` |
 | Test points, guide pin holes, the fixture: probe sizes and their holes, headers, what goes into the pin map | `engine/src/testpoints.rs`, `engine/src/jig.rs` (`PROBES`, `JigParams`; `Modules` for the grid of fixture sizes); the method in `skill/jig/SKILL.md` |
 | What a board says about itself: name, code, sticker frame, logo, and where they go | `engine/src/marks.rs` (`MarkParams`, `apply`), the codes in `engine/src/code2d.rs`, logos in `engine/src/svgin.rs` |
 | Proofs on paper: the panels, their colours, the PDF itself | `engine/src/proof.rs` |

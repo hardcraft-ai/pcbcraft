@@ -162,10 +162,14 @@ saleae.json` and a commit (pcbcraft's restore points hold the board, not this fi
 
 ## Then
 
+- `pcbcraft check BOARD` says on its `probe` lines that the header is there, and `pcbcraft release` takes the
+  board only with one (or test points for a fixture, or a reason given with `--no-probe`).
 - A note of the decision, with who made it: `pcbcraft notes BOARD --add "…" --kind decision --about J3,J4 --by WHO`.
 - Ground to clip onto: a ground test point beside the headers and near each corner of the board, and a loop on
   each supply, so that a scope's ground lead is never long (KiCad's `TestPoint` library has loops and pads; the
-  `jig` skill and `pcbcraft testpoints` are about the same points seen from a fixture).
+  `jig` skill and `pcbcraft testpoints` are about the same points seen from a fixture). The loops are not
+  fitted either, and their colour says what they are on: `check` names a corner without ground and a loop of
+  the wrong colour (the colours: `probe` in the pcbcraft skill).
 - Tell the person what to buy once: a 2x4 pin header per port for the boards that are debugged, and the cable.
 - The headers are not fitted, so nothing changes for the maker but the holes and the print.
 

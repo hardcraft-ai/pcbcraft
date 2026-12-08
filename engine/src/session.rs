@@ -682,7 +682,7 @@ pub fn release_board(note: String, accept: bool, state: &App) -> Result<String, 
         if s.dirty {
             write_file(s, "saved", "saved for the release")?;
         }
-        let r = crate::release::release(&s.path, None, None, crate::release::usual(&s.board), note.trim(), accept)?;
+        let r = crate::release::release(&s.path, None, None, crate::release::usual(&s.board), note.trim(), accept, None)?;
         let new = load(s.path.clone())?;
         swap(s, new);
         s.dirty = false;
