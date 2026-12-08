@@ -387,7 +387,10 @@ check worse.
 
 A net whose class is wider than one of its pads (a supply at 0.6 mm into a QFN pin 0.25 mm across) leaves that pad
 through a neck as wide as the pad (never narrower than the default track), long enough that the class's track fits
-at its end; the rest of the net is routed at the class's width. Narrow is acceptable there and nowhere else. When a
+at its end; the rest of the net is routed at the class's width. This holds for every class, the default one too: a
+default track of 0.4 mm into a pad 0.35 mm across gets a 0.35 mm neck, and no track wider than a pad ends on it.
+The neck leaves a long pad along its length, past its end, and only there turns aside to the routing grid, so that a
+pad between grid lines is left as cleanly as one on them. Narrow is acceptable there and nowhere else. When a
 fine-pitch part has many such pins, the wide tracks have no room to spread and links stay open round it: make room
 (move its neighbours out) or, often easier, pick a package with a coarser pitch, or one with spare pins so that the
 used ones can stand apart. Where a board has track narrower than its class for other reasons (routed with an older
