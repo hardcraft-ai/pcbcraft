@@ -116,3 +116,13 @@ fn a_corner_a_decision_note_lets_be_needs_no_ground() {
     assert_eq!(corners.len(), 3, "{corners:?}");
     assert!(!corners.iter().any(|n| n.contains("bottom right")));
 }
+
+#[test]
+fn a_loop_wants_a_model_and_a_pad_does_not() {
+    let b = board(&[
+        one_pad("TP1", "TestPoint:TestPoint_Keystone_5000-5004_Miniature", "5001", 3.0, 3.0, (2, "GND"), "through_hole dnp"),
+        one_pad("TP2", "TestPoint:TestPoint_Pad_D1.0mm", "TP", 30.0, 20.0, (3, "SCL"), "smd"),
+    ]);
+    let wants: Vec<bool> = b.parts.iter().map(pcbcraft::models::wanted).collect();
+    assert_eq!(wants, [true, false]);
+}
