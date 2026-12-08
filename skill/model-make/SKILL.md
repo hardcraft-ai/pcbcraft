@@ -33,7 +33,8 @@ a digest (`sourcecraft digest PART`, the `part-lookup` skill), the measures belo
 the same part starts from them.
 
 Only what the drawing says. Where it gives no figure, leave the detail out rather than guess it; the height
-over the board and the outline must be right, the rest is a likeness.
+over the board and the outline must be right, the rest is a likeness. When the user gives the measures
+themselves, `source` says so ("measures from the user, 8.12.2026") and the note in 5. asks for the drawing.
 
 ## 3. The file
 
@@ -60,7 +61,12 @@ board, z up from the board's face, 0,0 the footprint's origin (pin 1 or the midd
 - `cylinder` and `cone`: `at` the middle of the end they stand on, `h` along `axis` (x, y or z; z when not
   said), `r` or `r1` (that end) and `r2` (the other; 0 for a point).
 - `ring`: a torus, `at` its middle, `r` to the middle of the wire, `t` the wire's radius, `axis` the line it
-  turns round (`y` stands it up across the board's y).
+  turns round (`y` stands it up across the board's y, `x` along it). From a drawing's outside diameter D and
+  wire diameter d: `r` = (D - d) / 2, `t` = d / 2, and its top stands at `at` z + `r` + `t`.
+- A flat lead or pin is a thin `box`; a round one a `cylinder`.
+- Shapes that touch in the part must touch in the model: a ring on a body has its bottom (z - r - t) at the
+  body's top, or a short `cylinder` between them where the drawing shows a stem. `pcbcraft models` checks the
+  whole model on its pads, not the gaps inside it: look at the picture (4.).
 - A colour is a name (black, white, red, orange, yellow, green, blue, brown, grey, violet; silver, gold, copper
   and tin shine as metal) or `[r, g, b]` from 0 to 1.
 - `variants` writes one file a colour, `NAME-VARIANT.wrl`, each with its materials over the others. The colours
@@ -84,8 +90,11 @@ Each part gets the file of its own colour (parts on one footprint may differ in 
 
 ```sh
 pcbcraft models BOARD --set TP3:3dmodels/loop-mini-black.wrl --set TP6:3dmodels/loop-mini-red.wrl
-pcbcraft models BOARD     # the height over the board, and a line where it sits wrong
 ```
+
+A path is found from where the command runs, then from the board's folder. The command ends with a line for
+each part given a model: `4.6 mm high, sits right`, or `sits wrong:` and why (`pcbcraft models BOARD --json`
+has the height of every part).
 
 `sits wrong` says what to put right: off the pads' middle (the origin in the JSON is another than the
 footprint's), turned (x and y the other way), floating or sunk (the z of the shapes). Put the JSON right and make
@@ -100,7 +109,8 @@ A footprint of one's own that always takes the same model names it itself (a `(m
 ## 5. Keep a note
 
 `pcbcraft notes BOARD --add "TP3–TP9: models made of plain shapes, measures from <document>" --about TP3,TP9
---kind measure --by WHO`, so nobody later takes the likeness for the maker's model.
+--kind measure --by WHO`, so nobody later takes the likeness for the maker's model. Notes are kept for a board
+in the workspace; for one outside it, put the same line in the JSON's `source` and tell the user.
 
 ## Do not
 
