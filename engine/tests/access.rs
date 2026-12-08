@@ -83,3 +83,36 @@ fn loops_are_the_colour_of_what_they_are_on_and_soldered_by_hand() {
     assert!(a.notes.iter().any(|n| n.contains("bottom left")) && !a.notes.iter().any(|n| n.contains("top right")), "{:?}", a.notes);
     assert!(a.notes.iter().any(|n| n.contains("guide pins")), "{:?}", a.notes);
 }
+
+#[test]
+fn rails_of_one_voltage_side_by_side_may_be_told_apart_by_colour() {
+    let s = Settings::default();
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "+3V3") (net 2 "+3V3A") (net 3 "VIN_3V3") (net 4 "GND")
+  PARTS
+  (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts") (stroke (width 0.1))))"#;
+    let tp = |r: &str, v: &str, x: f64, net: (usize, &str)| {
+        format!(
+            r#"(footprint "TestPoint:TestPoint_Loop" (layer "F.Cu") (at {x} 5) (property "Reference" "{r}" (at 0 -2) (layer "F.SilkS")) (property "Value" "{v}" (at 0 2) (layer "F.Fab")) (attr through_hole dnp)
+      (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask") (net {} "{}")))"#,
+            net.0, net.1
+        )
+    };
+    let parts = [tp("TP1", "orange", 3.0, (1, "+3V3")), tp("TP2", "yellow", 8.0, (2, "+3V3A")), tp("TP3", "red", 13.0, (3, "VIN_3V3")), tp("TP4", "black", 17.0, (4, "GND"))].join("\n");
+    let b = kicad::parse(&text.replace("PARTS", &parts)).unwrap().0;
+    let a = review(&b, &s);
+    assert!(!a.notes.iter().any(|n| n.contains(" loop: ")), "{:?}", a.notes);
+    // A red loop is for the input only.
+    let wrong = kicad::parse(&text.replace("PARTS", &tp("TP1", "red", 3.0, (1, "+3V3")))).unwrap().0;
+    assert!(review(&wrong, &s).notes.iter().any(|n| n.starts_with("TP1 on +3V3 is a red loop")), "{:?}", review(&wrong, &s).notes);
+}
+
+#[test]
+fn a_corner_a_decision_note_lets_be_needs_no_ground() {
+    let b = board(&[]);
+    let a = pcbcraft::access::review_excusing(&b, &Settings::default(), &[[30.0, 20.0, 60.0, 40.0]]);
+    let corners: Vec<&String> = a.notes.iter().filter(|n| n.contains("corner")).collect();
+    assert_eq!(corners.len(), 3, "{corners:?}");
+    assert!(!corners.iter().any(|n| n.contains("bottom right")));
+}

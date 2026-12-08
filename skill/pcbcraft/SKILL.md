@@ -618,7 +618,11 @@ input (VIN, VBAT, VBUS …), orange 5 V, yellow 3.3 V, white any other supply, g
 ```
 
 `part` is the number the loop of that colour is bought by, as the part's value or a field of it says; a loop is
-also known by its footprint (`Loop`, `Keystone` in the name) or by a colour's name in its value.
+also known by its footprint (`Loop`, `Keystone` in the name) or by a colour's name in its value. Red is for the
+input by the net's name (VIN, or VIN_3V3 with its voltage after it). Where a board has several rails of one
+voltage (+3V3, +3V3A, +3V3T), any rail colour will do for each, so that the colours tell them apart. A corner
+where no ground is wanted (the far end of a sensor stick) is let be by a decision note about that area that
+says so: `pcbcraft notes BOARD --add "no probe ground here: the electrodes" --kind decision --about X1,Y1,X2,Y2`.
 
 ## The report of the board: why it exists, and what comes after
 
