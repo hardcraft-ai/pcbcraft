@@ -77,7 +77,9 @@ impl Settings {
             return "ground".into();
         }
         let short: String = crate::names::short(net).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        if self.input.contains(&short) {
+        // VIN, or VIN_3V3: the input with its voltage after it (VBAT_SENSE is a signal).
+        let fed = self.input.iter().any(|i| short == *i || short.strip_prefix(i.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| crate::parts::net_volts(r).is_some()));
+        if fed {
             return "input".into();
         }
         match crate::parts::net_volts(net) {
@@ -91,6 +93,26 @@ impl Settings {
             _ if crate::names::supply(net) => "supply".into(),
             _ => "signal".into(),
         }
+    }
+
+    /// A role that is a voltage of its own (3V3, 5V) or any other supply: one where a board may
+    /// have rails side by side.
+    fn is_rail(&self, role: &str) -> bool {
+        role == "supply" || crate::parts::net_volts(role).is_some()
+    }
+
+    /// The colours a net's loop may be. Where the board has several rails of the same voltage
+    /// (`parallel`), a colour tells them apart: any colour of a rail will do for each.
+    pub fn colours_for_on(&self, net: &str, parallel: bool) -> Vec<&Colour> {
+        let mut v = self.colours_for(net);
+        if parallel && self.is_rail(&self.role(net)) {
+            for c in &self.colours {
+                if self.is_rail(&c.nets) && !v.iter().any(|x| x.colour == c.colour) {
+                    v.push(c);
+                }
+            }
+        }
+        v
     }
 
     /// The colours a net's loop may be.
@@ -186,7 +208,31 @@ const SMALL: f64 = 30.0;
 
 /// Look at a board's ways in, with the colours of the workspace.
 pub fn review(board: &Board, s: &Settings) -> Access {
+    review_excusing(board, s, &[])
+}
+
+/// The areas whose corners need no ground point: those of `decision` notes about an area that
+/// mention a probe (the far end of a long sensor stick, which goes into the ground).
+pub fn excused(board_file: &std::path::Path) -> Vec<[f64; 4]> {
+    let Ok(n) = crate::notes::Notes::read(board_file) else { return Vec::new() };
+    n.notes
+        .iter()
+        .filter(|x| x.kind == "decision" && x.text.to_lowercase().contains("probe"))
+        .flat_map(|x| x.about.iter().filter_map(|a| if let crate::notes::Anchor::Area(r) = a { Some(*r) } else { None }))
+        .collect()
+}
+
+/// As `review`, with corners in `excused` areas left alone.
+pub fn review_excusing(board: &Board, s: &Settings, excused: &[[f64; 4]]) -> Access {
     let mut a = Access::default();
+    // Rails of the same voltage side by side, told apart by colour.
+    let mut rails: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for n in board.nets.iter().skip(1) {
+        let r = s.role(n);
+        if s.is_rail(&r) {
+            *rails.entry(r).or_default() += 1;
+        }
+    }
     for q in &board.parts {
         if is_logic_header(q) {
             a.headers.push(q.refdes.clone());
@@ -197,11 +243,12 @@ pub fn review(board: &Board, s: &Settings) -> Access {
             a.points += 1;
             if s.is_loop(q) {
                 let net = board.net_name(q.pads[0].net).to_string();
-                let may = s.colours_for(&net);
+                let parallel = rails.get(&s.role(&net)).is_some_and(|n| *n > 1);
+                let may = s.colours_for_on(&net, parallel);
                 if let Some(c) = s.colour_of(q) {
                     if !may.is_empty() && !may.iter().any(|m| m.colour == c.colour) {
                         let names: Vec<&str> = may.iter().map(|m| m.colour.as_str()).collect();
-                        a.notes.push(format!("{} on {net} is a {} loop: {} is for {} (the colours are in probe of the workspace's settings.json)", q.refdes, c.colour, names.join(" or "), may[0].nets));
+                        a.notes.push(format!("{} on {net} is {} {} loop: {} is for {} (the colours are in probe of the workspace's settings.json)", q.refdes, if c.colour.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }, c.colour, names.join(" or "), may[0].nets));
                     }
                 }
                 if crate::fab::fitted(q) {
@@ -215,7 +262,7 @@ pub fn review(board: &Board, s: &Settings) -> Access {
     if a.points > 0 && a.headers.is_empty() && a.guides == 0 {
         a.notes.push("test points but no holes for a fixture's guide pins: pcbcraft jig adds them".into());
     }
-    a.notes.extend(corners(board));
+    a.notes.extend(corners(board, excused));
     a
 }
 
@@ -236,7 +283,7 @@ fn ground_points(board: &Board) -> Vec<crate::geom::Pt> {
 
 /// Corners of the board without a ground point near them: within a third of the board's width
 /// and height from the corner. A small board needs one anywhere.
-fn corners(board: &Board) -> Vec<String> {
+fn corners(board: &Board, excused: &[[f64; 4]]) -> Vec<String> {
     if board.edges.is_empty() {
         return Vec::new();
     }
@@ -254,8 +301,9 @@ fn corners(board: &Board) -> Vec<String> {
     }
     let mut out = Vec::new();
     for (name, cx, cy) in [("top left", lo.x, lo.y), ("top right", hi.x, lo.y), ("bottom left", lo.x, hi.y), ("bottom right", hi.x, hi.y)] {
-        if !g.iter().any(|p| (p.x - cx).abs() <= w / 3.0 && (p.y - cy).abs() <= h / 3.0) {
-            out.push(format!("no ground point near the {name} corner (within a third of the board from it) for a probe's clip"));
+        let let_be = excused.iter().any(|r| cx >= r[0] - 0.5 && cx <= r[2] + 0.5 && cy >= r[1] - 0.5 && cy <= r[3] + 0.5);
+        if !let_be && !g.iter().any(|p| (p.x - cx).abs() <= w / 3.0 && (p.y - cy).abs() <= h / 3.0) {
+            out.push(format!("no ground point near the {name} corner (within a third of the board from it) for a probe's clip; where none is wanted, a decision note about that area says so: pcbcraft notes BOARD --add \"no probe ground here: …\" --kind decision --about X1,Y1,X2,Y2"));
         }
     }
     out
@@ -274,6 +322,8 @@ mod tests {
         assert_eq!(s.role("+5V"), "5V");
         assert_eq!(s.role("VBUS"), "input");
         assert_eq!(s.role("+VIN"), "input");
+        assert_eq!(s.role("/VIN_3V3"), "input");
+        assert_ne!(s.role("VIN_SENSE"), "input");
         assert_eq!(s.role("+1V8"), "supply");
         assert_eq!(s.role("/I2C_SCL"), "signal");
         let names = |n: &str| s.colours_for(n).iter().map(|c| c.colour.clone()).collect::<Vec<_>>();

@@ -1621,7 +1621,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         );
         j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
         j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
-        j.set("probe", pcbcraft::access::review(&b, &pcbcraft::access::Settings::of_workspace()).to_json());
+        j.set("probe", pcbcraft::access::review_excusing(&b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(&a.board()?)).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         println!("{}", j.pretty());
     } else {
@@ -1635,7 +1635,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         for n in pcbcraft::support::review(&b) {
             println!("  support    {n}");
         }
-        print_access(&b);
+        print_access(&b, &a.board()?);
         print_fiducials(&b, &doc);
         print_maker(&b, &a)?;
     }
@@ -8085,7 +8085,7 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     print_fab(&rep);
-    print_access(&b);
+    print_access(&b, &path);
     // Blind and buried vias: a drill file for each pair of layers drilled, and the board is
     // ordered as HDI.
     if b.vias.iter().any(|v| !v.through(b.layers.len())) {
@@ -8096,8 +8096,8 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The ways into the made board for a probe, and the advice about them (`access`).
-fn print_access(b: &Board) {
-    let way = pcbcraft::access::review(b, &pcbcraft::access::Settings::of_workspace());
+fn print_access(b: &Board, path: &Path) {
+    let way = pcbcraft::access::review_excusing(b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(path));
     println!("probe      {}{}", way.summary(), if way.way_in() { "" } else { "; pcbcraft release refuses it without --no-probe \"why\"" });
     for n in &way.notes {
         println!("  probe    {n}");
