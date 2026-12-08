@@ -39,6 +39,9 @@ pub struct Report {
     pub corners: usize,
     /// Tracks laid again to leave their pad from its middle along its length.
     pub entries: usize,
+    /// Pieces of the nets worked on that ended in nothing, taken up (a stub whose copy was what
+    /// seemed to join it, say).
+    pub dead: usize,
     /// Track length before and after, mm, of the nets asked.
     pub before_mm: f64,
     pub after_mm: f64,
@@ -799,6 +802,12 @@ pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
             crate::widen::widen(b, &[net], &crate::widen::Params::default());
         }
         rep.nets += changed as usize;
+        // What ends in nothing now goes: a piece that was laid twice and lost its copy above
+        // ends where it ended before, in nothing (GitHub #22).
+        if changed {
+            let dead = crate::drc::drop_dangling(b, &[net]);
+            rep.dead += dead;
+        }
     }
     rep.after_mm = length(b);
     rep

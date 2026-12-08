@@ -692,12 +692,15 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
     let pads = board.abs_pads();
     let near = 1e-3;
     let mut out = Vec::new();
+    // A track laid twice, end on end: the copy joins nothing to it. Of the two the first is
+    // looked at, as if the other were not there; the other is not looked at.
+    let twin = |t: &Track, u: &Track| u.net == t.net && u.layer == t.layer && ((u.a.dist(t.a) < 1e-4 && u.b.dist(t.b) < 1e-4) || (u.a.dist(t.b) < 1e-4 && u.b.dist(t.a) < 1e-4));
     for (i, t) in board.tracks.iter().enumerate() {
-        if t.net == NO_NET {
+        if t.net == NO_NET || board.tracks[..i].iter().any(|u| twin(t, u)) {
             continue;
         }
         let bit = 1u32 << t.layer;
-        let touches = |u: &Track, p: Pt| dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + near;
+        let touches = |u: &Track, p: Pt| !twin(t, u) && dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + near;
         // What else meets each end: other tracks by their index, and whether a via, pad or zone does.
         let meets = |e: Pt| -> (Vec<usize>, bool) {
             let tracks = board.tracks.iter().enumerate().filter(|(j, u)| *j != i && u.net == t.net && u.layer == t.layer && touches(u, e)).map(|(j, _)| j).collect();

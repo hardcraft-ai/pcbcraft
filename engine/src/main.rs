@@ -290,10 +290,6 @@ pcbcraft: automatic placement and routing for KiCad boards
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
-      --no-tighten         leave the copper as routed: route, route --link, --rest and a move that
-                           routes pull what they laid tight (tighten) when the board checks no worse
-                           for it; the copper the board had before, pairs, nets held to a length and
-                           lines laid with --width or --gap stay as they are
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
                  [--width MM] [--gap MM] [--anew] [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
@@ -373,6 +369,10 @@ pcbcraft: automatic placement and routing for KiCad boards
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
+      --no-tighten         leave the copper as routed: route, route --link, --rest and a move that
+                           routes pull what they laid tight (tighten) when the board checks no worse
+                           for it; the copper the board had before, pairs, nets held to a length and
+                           lines laid with --width or --gap stay as they are
 
   pcbcraft explore BOARD [--branches N] [--place] [--generations G] [--keep K] [--jobs J] [--stale S] [-o DIR]
                                            many branches at once, each on its own processor core, and
@@ -2253,7 +2253,21 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
                 println!("  stubs      {tidy} track(s) that led to a piece taken up");
             }
         }
+    }
+    if p.axial {
+        let all: Vec<usize> = (1..b.nets.len()).collect();
+        print_axial(pcbcraft::entries::straighten(b, &all));
+    }
+    // A piece laid twice is laid once: straightening an entry may lay it again where the piece
+    // out of the pad already lies (GitHub #22).
+    let twins = drop_twins(b);
+    if twins > 0 {
+        println!("  twins      {twins} piece(s) laid twice, laid once");
+    }
+    if axial_first {
+        let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
         // A piece that the routing did not meet ends in nothing: it goes, on any net (GitHub #15).
+        // Looked at after the entries are straightened, which may leave a piece unmet (#22).
         let ends: Vec<pcbcraft::geom::Pt> = drc::check(b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
         let near = |p: pcbcraft::geom::Pt| ends.iter().any(|e| e.dist(p) < 0.05);
         let before = b.tracks.len();
@@ -2262,11 +2276,30 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             println!("  stubs      {} piece(s) the routing did not meet taken up", before - b.tracks.len());
         }
     }
-    if p.axial {
-        let all: Vec<usize> = (1..b.nets.len()).collect();
-        print_axial(pcbcraft::entries::straighten(b, &all));
-    }
     r
+}
+
+/// Take away the second of two tracks laid end on end on one layer of one net, unless it is
+/// locked. How many went.
+fn drop_twins(b: &mut Board) -> usize {
+    let key = |t: &pcbcraft::board::Track| {
+        let (p, q) = ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64);
+        let (r, s) = ((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64);
+        let (x, y) = if (p, q) <= (r, s) { ((p, q), (r, s)) } else { ((r, s), (p, q)) };
+        (t.net, t.layer, x, y)
+    };
+    let mut seen = std::collections::HashSet::new();
+    let before = b.tracks.len();
+    // The locked come first, so that the copy that goes is not one.
+    let mut order: Vec<usize> = (0..b.tracks.len()).collect();
+    order.sort_by_key(|&i| !b.tracks[i].locked);
+    let mut keep = vec![false; b.tracks.len()];
+    for i in order {
+        keep[i] = seen.insert(key(&b.tracks[i])) || b.tracks[i].locked;
+    }
+    let mut k = keep.into_iter();
+    b.tracks.retain(|_| k.next().unwrap());
+    before - b.tracks.len()
 }
 
 /// `route --learn N` (GitHub #13): route, give the walled-in balls of fine-pitch parts a via in the
@@ -6267,7 +6300,7 @@ fn widen_cmd(argv: &[String]) -> Result<bool, String> {
 /// What `tighten` did, in a line.
 fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
     let mut said: Vec<String> = Vec::new();
-    for (n, one, many) in [(rep.cuts, "detour cut short", "detours cut short"), (rep.corners, "corner eased", "corners eased"), (rep.entries, "entry laid along its pad", "entries laid along their pads"), (rep.doubles + rep.twins, "piece that lay on another taken away", "pieces that lay on another taken away")] {
+    for (n, one, many) in [(rep.cuts, "detour cut short", "detours cut short"), (rep.corners, "corner eased", "corners eased"), (rep.entries, "entry laid along its pad", "entries laid along their pads"), (rep.doubles + rep.twins, "piece that lay on another taken away", "pieces that lay on another taken away"), (rep.dead, "piece that ended in nothing taken up", "pieces that ended in nothing taken up")] {
         if n > 0 {
             said.push(format!("{n} {}", if n == 1 { one } else { many }));
         }
@@ -6348,6 +6381,7 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
                 ("entries", rep.entries.into()),
                 ("doubles", rep.doubles.into()),
                 ("twins", rep.twins.into()),
+                ("dead", rep.dead.into()),
                 ("before_mm", ((rep.before_mm * 10.0).round() / 10.0).into()),
                 ("after_mm", ((rep.after_mm * 10.0).round() / 10.0).into()),
                 ("acute_before", chk0.acute_corners.into()),

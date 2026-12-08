@@ -164,3 +164,47 @@ fn pieces_that_lie_wholly_on_a_pad_of_their_net_are_taken_away() {
     assert_eq!(whole(&b).missing_links(), before);
     assert!(drc::dangling(&b).is_empty());
 }
+
+/// A stub laid twice out of a pad, ending in nothing (GitHub #22): the check finds its loose end
+/// though the copy touches it, and tighten takes the copy and the stub away and says so.
+#[test]
+fn a_stub_laid_twice_is_loose_and_goes() {
+    // Pads 1 and 2 of net A joined; a stub out of pad 1 the other way, laid twice.
+    let text = format!("{}{}{}{}{}", pad("P1", 10.0, 10.0, 1.6, 0.6, 1), pad("P2", 20.0, 10.0, 1.6, 0.6, 1), run(1, &[(10.0, 10.0), (20.0, 10.0)]), run(1, &[(10.0, 10.0), (8.5, 10.0)]), run(1, &[(8.5, 10.0), (10.0, 10.0)]));
+    let mut b = board(&text);
+    let loose = drc::dangling(&b);
+    assert_eq!(loose.len(), 1, "one loose end, the copy is no join: {loose:?}");
+    assert!(loose[0].1.dist(Pt::new(8.5, 10.0)) < 1e-6);
+    let rep = tighten::tighten(&mut b, &[]);
+    assert!(rep.dead >= 1 && rep.doubles + rep.twins + rep.dead >= 2, "{rep:?}");
+    assert!(drc::dangling(&b).is_empty());
+    assert_eq!(drc::check(&b).missing_links(), 0);
+    assert!(b.tracks.iter().all(|t| t.a.x >= 10.0 - 1e-6 && t.b.x >= 10.0 - 1e-6), "the stub is gone");
+}
+
+/// The router lays no piece twice and leaves no stub that ends in nothing (GitHub #22): on this
+/// made-up board straightening an entry laid a copy of the piece out of a pad.
+#[test]
+fn a_routed_board_has_no_piece_twice_and_no_loose_stub() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-twins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    run(&["synth", "-o", "demo.kicad_pcb", "--parts", "60", "--seed", "2", "--layers", "4", "--placed"]);
+    let said = run(&["route", "demo.kicad_pcb", "-o", "routed.kicad_pcb", "--jobs", "2"]);
+    let (b, _) = kicad::load(&dir.join("routed.kicad_pcb")).unwrap_or_else(|e| panic!("{e}\n{said}"));
+    let key = |t: &pcbcraft::board::Track| {
+        let r = |p: Pt| ((p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64);
+        let (x, y) = (r(t.a).min(r(t.b)), r(t.a).max(r(t.b)));
+        (t.net, t.layer, x, y)
+    };
+    let mut seen = std::collections::HashSet::new();
+    assert!(b.tracks.iter().all(|t| seen.insert(key(t))), "a piece laid twice\n{said}");
+    let chk = drc::check(&b);
+    assert_eq!((chk.missing_links(), chk.count("dangling")), (0, 0), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
