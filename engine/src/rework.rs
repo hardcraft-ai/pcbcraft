@@ -480,7 +480,7 @@ pub fn straighten_ends(board: &mut Board, nets: &[usize], grid: f64) -> usize {
         let clear = |a: Pt, b: Pt, width: f64| {
             pads.iter().all(|p| p.net == ap.net || p.layers & (1 << jog.layer) == 0 || p.shape.dist_seg(a, b) - width / 2.0 >= board.pair_clearance(ap.net, p.net) - 1e-6)
                 && board.tracks.iter().all(|t| t.net == ap.net || t.layer != jog.layer || dist_seg_seg(a, b, t.a, t.b) - (width + t.width) / 2.0 >= board.pair_clearance(ap.net, t.net) - 1e-6)
-                && board.vias.iter().all(|v| v.net == ap.net || v.layer_mask(nl) & (1 << jog.layer) == 0 || dist_pt_seg(v.pos, a, b) - (width + v.dia) / 2.0 >= board.pair_clearance(ap.net, v.net) - 1e-6)
+                && board.vias.iter().all(|v| v.net == ap.net || v.layer_mask(nl) & (1 << jog.layer) == 0 || dist_pt_seg(v.pos, a, b) - (width + v.dia) / 2.0 >= board.via_gap(ap.net, v) - 1e-6)
         };
         if !clear(c1, d1, run.width) || then.is_some_and(|(_, e, wd)| !clear(d1, e, wd)) {
             continue;

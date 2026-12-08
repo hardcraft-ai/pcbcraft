@@ -586,6 +586,19 @@ impl Board {
 
     /// Clearance between copper of two nets: the larger of the two classes' values, or, for two
     /// nets of one class that sets a clearance among its own, that.
+    /// What a via's hole asks of the copper of other nets beyond its clearance: the board's hole
+    /// clearance (KiCad's `hole_clearance`, copper to the hole's edge) less the ring round the
+    /// hole, as a gap from the via's copper. 0 where the ring is wide enough.
+    pub fn hole_room(&self, v: &Via) -> f64 {
+        (self.rules.hole_clearance - (v.dia - v.drill) / 2.0).max(0.0)
+    }
+
+    /// The gap the copper of `net` keeps from via `v` of another net: the clearance of the two,
+    /// or what its hole asks, whichever is more.
+    pub fn via_gap(&self, net: usize, v: &Via) -> f64 {
+        self.pair_clearance(net, v.net).max(self.hole_room(v))
+    }
+
     pub fn pair_clearance(&self, a: usize, b: usize) -> f64 {
         if self.classes.is_empty() {
             return self.rules.clearance;

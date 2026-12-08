@@ -128,3 +128,52 @@ fn a_via_that_joins_nothing_is_told_and_taken_up() {
     assert_eq!(b.tracks.len(), 1, "the stub to the via goes, the run between the pads stays");
     assert_eq!(drc::check(&b).count("dangling"), 0);
 }
+
+/// A small via (0.2 mm on a 0.15 mm hole) keeps the clearance of 0.1 mm to a track of another
+/// net, but its hole is then 0.125 mm from the track: under a hole clearance of 0.15 mm that is a
+/// fault, as KiCad has it, and the router keeps the room.
+#[test]
+fn a_small_via_keeps_the_hole_clearance_from_other_copper() {
+    let at = |gap: f64| {
+        let y = 10.0 + 0.1 + 0.05 + gap;
+        let text = format!(
+            r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (segment (start 5 10) (end 15 10) (width 0.1) (layer "F.Cu") (net 1))
+  (via (at 10 {y}) (size 0.2) (drill 0.15) (layers "F.Cu" "B.Cu") (net 2)))"#
+        );
+        let mut b = kicad::parse(&text).unwrap().0;
+        b.rules.clearance = 0.1;
+        b.rules.hole_clearance = 0.15;
+        b
+    };
+    let near = drc::check(&at(0.1));
+    assert_eq!(near.count("clearance"), 1, "{:?}", near.violations);
+    assert!((near.violations[0].required - 0.125).abs() < 1e-6, "{:?}", near.violations[0]);
+    assert_eq!(drc::check(&at(0.13)).count("clearance"), 0);
+    let b = at(0.1);
+    assert!((b.via_gap(1, &b.vias[0]) - 0.125).abs() < 1e-9);
+}
+
+/// A board routed with small vias under a hole clearance larger than their ring and the
+/// clearance: none of its holes is nearer to other copper than that.
+#[test]
+fn the_router_keeps_the_hole_clearance_of_small_vias() {
+    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 40, seed: 5, layers: 2, placed: true });
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.1;
+    b.rules.track_width = 0.1;
+    b.rules.via_dia = 0.2;
+    b.rules.via_drill = 0.15;
+    b.rules.hole_clearance = 0.15;
+    for c in b.classes.iter_mut() {
+        (c.clearance, c.track_width, c.via_dia, c.via_drill) = (0.1, 0.1, 0.2, 0.15);
+    }
+    b.drop_copper();
+    let p = pcbcraft::route::RouteParams::default();
+    let _ = pcbcraft::route::route(&mut b, &p, &mut |_, _| true);
+    assert!(!b.vias.is_empty(), "the board needs vias for the test to mean anything");
+    let rep = drc::check(&b);
+    assert_eq!(rep.count("clearance"), 0, "{:?}", rep.violations.iter().filter(|v| v.kind == "clearance").take(3).collect::<Vec<_>>());
+}

@@ -112,7 +112,7 @@ fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, a: Pt, c: Pt, w: 
         }
     }
     for v in b.vias.iter().filter(|v| v.net != net && near(v.pos) && v.layer_mask(nl) & (1 << layer) != 0) {
-        if dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 < room(v.net) - 1e-6 {
+        if dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 < room(v.net).max(b.hole_room(v)) - 1e-6 {
             return false;
         }
     }

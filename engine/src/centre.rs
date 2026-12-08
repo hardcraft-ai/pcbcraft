@@ -148,7 +148,7 @@ fn pass(board: &Board, pads: &[AbsPad], p: &CentreParams, moved: &mut HashSet<us
             v.push(Thing::Shape(pad.shape, board.pair_clearance(t.net, pad.net)));
         }
         for via in board.vias.iter().filter(|via| via.net != t.net && around.gap(&span(via.pos, via.pos, via.dia / 2.0)) <= 0.0) {
-            v.push(Thing::Shape(RBox::circle(via.pos, via.dia / 2.0), board.pair_clearance(t.net, via.net)));
+            v.push(Thing::Shape(RBox::circle(via.pos, via.dia / 2.0), board.via_gap(t.net, via)));
         }
         for o in current.iter().filter(|o| o.net != t.net && o.layer == t.layer && around.gap(&span(o.a, o.b, o.width / 2.0)) <= 0.0) {
             v.push(Thing::Line(o.a, o.b, o.width / 2.0, board.pair_clearance(t.net, o.net)));

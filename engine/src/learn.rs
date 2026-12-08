@@ -120,6 +120,8 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     let nl = b.layers.len();
     let track = Track { a: ap.shape.c, b: spot.via, width: w, layer: spot.layer, net: n, locked: false };
     let via = Via { pos: spot.via, dia: c.via_dia, drill: c.via_drill, net: n, span: None, locked: false };
+    // What the new via's hole asks of other nets' copper beyond the clearance.
+    let own_hole = b.hole_room(&via);
     // The board's edge.
     if b.edges.iter().any(|(a, e)| dist_pt_seg(spot.via, *a, *e) < b.rules.edge_clearance + vr) {
         return None;
@@ -130,7 +132,7 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     for q in &pads {
         let d_via = q.shape.sdf(spot.via) - vr;
         if q.net != n {
-            if d_via < clr(q.net) {
+            if d_via < clr(q.net).max(own_hole) {
                 return None;
             }
             if q.layers & (1 << spot.layer) != 0 {
@@ -151,7 +153,7 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     let mut moved: Vec<usize> = Vec::new();
     let mut keep_t = vec![true; s.tracks.len()];
     for (i, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.net != n) {
-        let near_via = dist_pt_seg(spot.via, t.a, t.b) - t.width / 2.0 - vr < clr(t.net);
+        let near_via = dist_pt_seg(spot.via, t.a, t.b) - t.width / 2.0 - vr < clr(t.net).max(own_hole);
         let near_track = t.layer == spot.layer && crate::geom::dist_seg_seg(track.a, track.b, t.a, t.b) - (t.width + w) / 2.0 < clr(t.net);
         if near_via || near_track {
             if t.locked {
@@ -163,8 +165,8 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     }
     let mut keep_v = vec![true; s.vias.len()];
     for (i, v) in s.vias.iter().enumerate().filter(|(_, v)| v.net != n) {
-        let near_via = v.pos.dist(spot.via) - v.dia / 2.0 - vr < clr(v.net).max(b.rules.hole_to_hole);
-        let near_track = v.layer_mask(nl) & (1 << spot.layer) != 0 && dist_pt_seg(v.pos, track.a, track.b) - v.dia / 2.0 - w / 2.0 < clr(v.net);
+        let near_via = v.pos.dist(spot.via) - v.dia / 2.0 - vr < clr(v.net).max(own_hole).max(b.hole_room(v)) || v.pos.dist(spot.via) - (v.drill + via.drill) / 2.0 < b.rules.hole_to_hole;
+        let near_track = v.layer_mask(nl) & (1 << spot.layer) != 0 && dist_pt_seg(v.pos, track.a, track.b) - v.dia / 2.0 - w / 2.0 < clr(v.net).max(b.hole_room(v));
         if near_via || near_track {
             if v.locked {
                 return None;

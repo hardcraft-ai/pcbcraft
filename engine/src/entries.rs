@@ -119,7 +119,7 @@ fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, (a, c): (Pt, Pt),
     let near = |p: Pt| p.x >= bx.0 && p.x <= bx.1 && p.y >= bx.2 && p.y <= bx.3;
     pads.iter().filter(|p| near(p.shape.c)).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pair_clearance(net, p.net) - 1e-6)
         && b.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
-        && b.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.pair_clearance(net, v.net) - 1e-6)
+        && b.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.via_gap(net, v) - 1e-6)
         && b.edges.iter().all(|e| dist_seg_seg(a, c, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
         && !in_keepout(b, layer, (a, c), w)
 }

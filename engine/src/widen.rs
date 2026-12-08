@@ -116,7 +116,7 @@ pub fn widen(b: &mut Board, nets: &[usize], p: &Params) -> Report {
         let reach = w / 2.0 + 3.0;
         pieces.iter().enumerate().all(|(j, q)| j == i || q.net == x.net || q.layer != x.layer || apart(&x.bb, &q.bb, reach) || dist_seg_seg(x.a, x.b, q.a, q.b) - (w + q.w) / 2.0 >= room(x.net, q.net) - 1e-6)
             && pads.iter().zip(&pad_bb).all(|(ap, bx)| ap.net == x.net || !on_layer(ap, x.layer) || apart(&x.bb, bx, reach) || ap.shape.dist_seg(x.a, x.b) - w / 2.0 >= room(x.net, ap.net) - 1e-6)
-            && b.vias.iter().all(|v| v.net == x.net || v.layer_mask(nl) & (1 << x.layer) == 0 || dist_pt_seg(v.pos, x.a, x.b) - (w + v.dia) / 2.0 >= room(x.net, v.net) - 1e-6)
+            && b.vias.iter().all(|v| v.net == x.net || v.layer_mask(nl) & (1 << x.layer) == 0 || dist_pt_seg(v.pos, x.a, x.b) - (w + v.dia) / 2.0 >= room(x.net, v.net).max(b.hole_room(v)) - 1e-6)
             && b.edges.iter().all(|e| dist_seg_seg(x.a, x.b, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
             && !keepouts.iter().filter(|k| k.layers & (1 << x.layer) != 0).any(|k| {
                 crate::geom::point_in_poly(x.a, &k.poly) || crate::geom::point_in_poly(x.b, &k.poly) || (0..k.poly.len()).any(|n| dist_seg_seg(x.a, x.b, k.poly[n], k.poly[(n + 1) % k.poly.len()]) < w / 2.0 - 1e-9)

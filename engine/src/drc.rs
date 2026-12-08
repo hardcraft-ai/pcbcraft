@@ -332,7 +332,15 @@ pub fn check(board: &Board) -> Report {
                     continue;
                 }
                 let hole = |it: &Item| matches!(it.kind, Kind::Pad(p) if ctx.pads[p].kind == PadKind::NpThru);
-                let need = if hole(a) || hole(b) { rules.hole_clearance } else { board.pair_clearance(a.net, b.net) };
+                // A drilled hole wants the board's hole clearance from any copper of another net
+                // to its edge, as KiCad checks it: past the ring round it, what is left of that.
+                let ring = |it: &Item| match it.kind {
+                    Kind::Via(v) => Some((board.vias[v].dia - board.vias[v].drill) / 2.0),
+                    Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru && ctx.pads[p].drill > 0.0 => Some(ctx.pads[p].shape.hx.min(ctx.pads[p].shape.hy) - ctx.pads[p].drill / 2.0),
+                    _ => None,
+                };
+                let by_hole = [ring(a), ring(b)].into_iter().flatten().map(|r| rules.hole_clearance - r).fold(0.0, f64::max);
+                let need = if hole(a) || hole(b) { rules.hole_clearance } else { board.pair_clearance(a.net, b.net).max(by_hole) };
                 if gap < need - 1e-6 {
                     rep.violations.push(Violation {
                         kind: "clearance",

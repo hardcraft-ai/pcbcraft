@@ -90,9 +90,11 @@ pub fn fence(board: &mut Board, nets: &[usize], p: &FenceParams) -> FenceReport 
                     continue;
                 }
                 let r = p.dia / 2.0;
-                let near = pads.iter().any(|a| a.net != p.ground && a.shape.sdf(at) - r < board.pair_clearance(p.ground, a.net) - 1e-6)
-                    || board.tracks.iter().any(|o| o.net != p.ground && dist_pt_seg(at, o.a, o.b) - o.width / 2.0 - r < board.pair_clearance(p.ground, o.net) - 1e-6)
-                    || board.vias.iter().any(|o| o.net != p.ground && o.pos.dist(at) - o.dia / 2.0 - r < board.pair_clearance(p.ground, o.net) - 1e-6);
+                // Its hole wants the board's hole clearance from other nets' copper too.
+                let own = board.hole_room(&v);
+                let near = pads.iter().any(|a| a.net != p.ground && a.shape.sdf(at) - r < board.pair_clearance(p.ground, a.net).max(own) - 1e-6)
+                    || board.tracks.iter().any(|o| o.net != p.ground && dist_pt_seg(at, o.a, o.b) - o.width / 2.0 - r < board.pair_clearance(p.ground, o.net).max(own) - 1e-6)
+                    || board.vias.iter().any(|o| o.net != p.ground && o.pos.dist(at) - o.dia / 2.0 - r < board.via_gap(p.ground, o).max(own) - 1e-6);
                 if near {
                     rep.near_copper += 1;
                     continue;

@@ -283,6 +283,12 @@ struct Size {
     cl: f64,
     vd: f64,
     drill: f64,
+    /// The via as other nets' copper must keep from it: as wide as it is, or wider where its
+    /// hole wants more room than its ring and the clearance give (the board's hole clearance,
+    /// KiCad's `hole_clearance`, from any copper of another net to the hole's edge).
+    vk: f64,
+    /// The board's hole clearance.
+    hc: f64,
     /// The net class, for classes that wish to keep apart from others: 1 + its number. 0 for
     /// every class that has no such wish, so that they share their maps as before.
     grp: usize,
@@ -293,6 +299,12 @@ struct Size {
     /// The layers its tracks may use, and whether it may take vias, by its class's rules.
     layers: u32,
     no_via: bool,
+}
+
+/// How wide a via of `dia` with a hole of `drill` is to the copper of other nets kept `cl` from
+/// it, when the hole wants `hc` to any copper of another net.
+fn via_keep(dia: f64, drill: f64, hc: f64, cl: f64) -> f64 {
+    dia.max(drill + 2.0 * (hc - cl).max(0.0))
 }
 
 impl Size {
@@ -481,7 +493,7 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
         let c2 = sz.gap(s2);
         grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         let vi = via_map(&hard_v[k2], plane, layer);
-        grid.stamp(&mut hard_v[k2][vi], bb, m(w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_v[k2][vi], bb, m(w / 2.0 + s2.vk / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
     }
 }
 
@@ -662,7 +674,7 @@ fn stamp_kept_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>
         let c2 = of.gap(s2);
         grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         let vi = via_map(&hard_v[k2], plane, layer);
-        grid.stamp(&mut hard_v[k2][vi], bb, m(w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_v[k2][vi], bb, m(w / 2.0 + s2.vk / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
     }
 }
 
@@ -675,10 +687,11 @@ fn stamp_kept_via(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>],
     vb.add(at);
     for (k2, s2) in sizes.iter().enumerate() {
         let c2 = of.gap(s2);
+        let dk = via_keep(dia, drill, of.hc, c2);
         for l in lo..=hi {
-            grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(dia / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(at));
+            grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(dk / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(at));
         }
-        let apart = (dia / 2.0 + s2.vd / 2.0 + c2).max(drill / 2.0 + s2.drill / 2.0 + hole_to_hole);
+        let apart = (dk / 2.0 + s2.vk / 2.0 + c2).max(drill / 2.0 + s2.drill / 2.0 + hole_to_hole);
         // A hole next to this one is too near whatever its net.
         for vi in hole_maps(&hard_v[k2], plane, (lo, hi)) {
             grid.stamp(&mut hard_v[k2][vi], vb, m(drill / 2.0 + s2.drill / 2.0 + hole_to_hole), ALL, |p| p.dist(at));
@@ -701,9 +714,9 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     for (k2, s2) in sizes.iter().enumerate() {
         let c2 = sz.gap(s2);
         for l in lo..=hi {
-            grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(sz.vd / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(v));
+            grid.stamp(&mut hard_t[k2][l * plane..(l + 1) * plane], vb, m(sz.vk / 2.0 + s2.w / 2.0 + c2), owner, |p| p.dist(v));
         }
-        let apart = (sz.vd / 2.0 + s2.vd / 2.0 + c2).max(sz.drill / 2.0 + s2.drill / 2.0 + hole_to_hole);
+        let apart = (sz.vk / 2.0 + s2.vk / 2.0 + c2).max(sz.drill / 2.0 + s2.drill / 2.0 + hole_to_hole);
         for vi in via_maps(&hard_v[k2], plane, (lo, hi)) {
             grid.stamp(&mut hard_v[k2][vi], vb, m(apart), owner, |p| p.dist(v));
         }
@@ -981,7 +994,8 @@ impl Router {
                 Some(own) => (1 + group_names.iter().position(|n| *n == c.name).unwrap_or(0), own),
                 None => (0, c.clearance),
             };
-            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, grp, fam, own, layers: b.layers_of(net), no_via: b.no_vias(net) }
+            let hc = b.rules.hole_clearance;
+            Size { w: c.track_width, cl: c.clearance, vd: c.via_dia, drill: c.via_drill, vk: via_keep(c.via_dia, c.via_drill, hc, c.clearance), hc, grp, fam, own, layers: b.layers_of(net), no_via: b.no_vias(net) }
         };
         let wish = |a: &Size, c: &Size| -> f64 {
             if a.grp == 0 || c.grp == 0 || a.grp == c.grp {
@@ -1005,7 +1019,7 @@ impl Router {
         // the spacing its class asks for through the twin.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
-            let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, layers: sizes[k].layers, no_via: sizes[k].no_via, ..sizes[0] };
+            let twin = Size { cl: sizes[k].cl, vk: via_keep(sizes[0].vd, sizes[0].drill, sizes[0].hc, sizes[k].cl), grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, layers: sizes[k].layers, no_via: sizes[k].no_via, ..sizes[0] };
             narrow_of[k] = if sizes[k].w <= sizes[0].w {
                 k
             } else {
@@ -1020,14 +1034,14 @@ impl Router {
         let mut rmax: f64 = 0.0;
         for a in &sizes {
             for c in &sizes {
-                rmax = rmax.max(m(a.vd / 2.0 + c.vd / 2.0 + pair(a, c))).max(m(a.w / 2.0 + c.w / 2.0 + pair(a, c)));
+                rmax = rmax.max(m(a.vk / 2.0 + c.vk / 2.0 + pair(a, c))).max(m(a.w / 2.0 + c.w / 2.0 + pair(a, c)));
             }
             rmax = rmax.max(m(a.drill + rules.hole_to_hole));
         }
         for a in &sizes {
             for c in &sizes {
                 if wish(a, c) > 0.0 {
-                    rmax = rmax.max(a.vd.max(a.w) / 2.0 + c.w / 2.0 + wish(a, c));
+                    rmax = rmax.max(a.vk.max(a.w) / 2.0 + c.w / 2.0 + wish(a, c));
                 }
             }
         }
@@ -1156,13 +1170,14 @@ impl Router {
         if laser_dia > 0.0 && !cov_holes.is_empty() {
             for sz in sizes.iter_mut() {
                 sz.vd = sz.vd.max(laser_dia);
+                sz.vk = sz.vk.max(sz.vd);
             }
         }
         let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
         let mut hard_v: Vec<Vec<u16>> = Vec::new();
         for sz in &sizes {
-            let (w, vd) = (sz.w, sz.vd);
+            let (w, vd, vk) = (sz.w, sz.vd, sz.vk);
             let mut ht = vec![FREE; plane * nl];
             let mut hv = vec![FREE; plane * vl];
             for ap in &pads {
@@ -1181,7 +1196,7 @@ impl Router {
                 let near = if ap.kind == PadKind::Smd { crate::drc::via_pad_gap(b, ap.layers) } else { 0.0 };
                 for vi in (0..vl).filter(|&vi| vl == 1 || ap.kind != PadKind::Smd || ap.layers & (1 << vi) != 0) {
                     let map = &mut hv[vi * plane..(vi + 1) * plane];
-                    grid.stamp(map, bbx, m(cl + vd / 2.0), owner, |p| sh.sdf(p));
+                    grid.stamp(map, bbx, m(cl + vk / 2.0), owner, |p| sh.sdf(p));
                     grid.stamp(map, bbx, m(vd / 2.0 + near), ALL, |p| sh.sdf(p));
                 }
             }
@@ -1656,6 +1671,8 @@ impl Router {
                 let vip = |i: usize| (boxed && inner(i)) || (ball(i) && wished(i));
                 if boxed || mine.iter().any(|&i| wished(i)) {
                     let sz_vd = |k: usize| sizes[k].vd;
+                    // As wide as other nets' copper keeps from it (its hole's clearance).
+                    let sz_vk = |k: usize| sizes[k].vk;
                     let sz_cl = |k: usize| sizes[k].cl;
                     let sz_gap = |k: usize, net: usize| sizes[k].gap(&size_of(net));
                     for &i in mine.iter().filter(|&&i| wished(i) && !ball(i)) {
@@ -1710,17 +1727,17 @@ impl Router {
                             if j == i || q.net == ap.net || q.shape.c.dist(at) > 3.0 || q.layers & mask == 0 {
                                 return None;
                             }
-                            let need = sz_vd(k) / 2.0 + if q.net == NO_NET { sz_cl(k) } else { sz_gap(k, q.net) };
+                            let need = sz_vk(k) / 2.0 + if q.net == NO_NET { sz_cl(k) } else { sz_gap(k, q.net) };
                             let has = q.shape.sdf(at);
-                            (has < need - 1e-6).then_some((has - sz_vd(k) / 2.0, need - sz_vd(k) / 2.0))
+                            (has < need - 1e-6).then_some((has - sz_vk(k) / 2.0, need - sz_vk(k) / 2.0))
                         };
                         let pads_clear = pads.iter().enumerate().all(|(j, q)| pad_short(j, q).is_none());
                         let vias_clear = b.vias.iter().map(|w| (w.pos, w.dia, w.drill, w.net, w.layer_mask(nl))).chain(placed_in_pad.iter().copied()).all(|(p, dia, drill, n2, m2)| {
-                            m2 & mask == 0 || n2 == ap.net && p.dist(at) < 1e-6 || p.dist(at) >= (sz_vd(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole) - 1e-6
+                            m2 & mask == 0 || n2 == ap.net && p.dist(at) < 1e-6 || p.dist(at) >= (sz_vk(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole) - 1e-6
                         });
                         // Fixed copper of other nets (locked tracks kept through the routing).
                         let tracks_clear = b.tracks.iter().all(|t| {
-                            t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vd(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
+                            t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vk(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
                         });
                         let room_clear = (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net));
                         if !pads_clear || !vias_clear || !tracks_clear || !room_clear {
@@ -1731,7 +1748,7 @@ impl Router {
                                         .enumerate()
                                         .find_map(|(j, q)| pad_short(j, q).map(|(h, n)| (format!("{}.{}", b.parts[q.part].refdes, b.parts[q.part].pads[pads[j].pad].name), h, n)))
                                         .unwrap_or_default();
-                                    format!("a via of {:.3} mm ({}) stands {has:.3} mm from the pad {name} of another net, needs {need:.3}", sz_vd(k), span_name(span, nl))
+                                    format!("a via of {:.3} mm ({}) stands {has:.3} mm from the pad {name} of another net, needs {need:.3}{}", sz_vd(k), span_name(span, nl), if sz_vk(k) > sz_vd(k) + 1e-9 { format!(" (its hole wants the board's hole clearance, {:.2} mm, to other copper; a fine-pitch board sets it lower in the project's rules)", sizes[k].hc) } else { String::new() })
                                 } else if !vias_clear {
                                     format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
                                 } else if !tracks_clear {
@@ -1843,7 +1860,7 @@ impl Router {
                         }
                         let v = *cells.last().unwrap();
                         let vp = cell_pos(v);
-                        let clear = lanes.iter().all(|&(a, e, n2, k2)| n2 == net || dist_pt_seg(vp, a, e) >= m(sz.vd / 2.0 + sizes[k2].w / 2.0 + pair(&sz, &sizes[k2])));
+                        let clear = lanes.iter().all(|&(a, e, n2, k2)| n2 == net || dist_pt_seg(vp, a, e) >= m(sz.vk / 2.0 + sizes[k2].w / 2.0 + pair(&sz, &sizes[k2])));
                         let span = fan_span(layer, net, 1, v);
                         if ok && clear && via_maps(&hard_v[k], plane, span).all(|r| allowed(hard_v[k][r.start + v], net)) && (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || allowed(hard_t[k][l * plane + v], net)) {
                             found = Some((cells, span));
@@ -1893,9 +1910,9 @@ impl Router {
             sizes.iter().map(|a| sizes.iter().map(|c| disc_exact(f(a, c), g, nx)).collect()).collect()
         };
         let disc_tt = discs(&|a, c| a.w / 2.0 + c.w / 2.0 + pair(a, c));
-        let disc_tv = discs(&|a, c| a.w / 2.0 + c.vd / 2.0 + pair(a, c));
-        let disc_vt = discs(&|a, c| a.vd / 2.0 + c.w / 2.0 + pair(a, c));
-        let disc_vv = discs(&|a, c| (a.vd / 2.0 + c.vd / 2.0 + pair(a, c)).max(a.drill / 2.0 + c.drill / 2.0 + rules.hole_to_hole));
+        let disc_tv = discs(&|a, c| a.w / 2.0 + c.vk / 2.0 + pair(a, c));
+        let disc_vt = discs(&|a, c| a.vk / 2.0 + c.w / 2.0 + pair(a, c));
+        let disc_vv = discs(&|a, c| (a.vk / 2.0 + c.vk / 2.0 + pair(a, c)).max(a.drill / 2.0 + c.drill / 2.0 + rules.hole_to_hole));
         let disc_own: Vec<Vec<i64>> = sizes.iter().map(|a| disc(m(a.drill + rules.hole_to_hole), g, nx)).collect();
         let wishes = |half: &dyn Fn(&Size) -> f64, share: f64| -> Vec<Vec<Vec<i64>>> {
             sizes.iter().map(|a| sizes.iter().map(|c| if wish(a, c) > 0.0 { disc(half(a) + c.w / 2.0 + share * wish(a, c), g, nx) } else { Vec::new() }).collect()).collect()

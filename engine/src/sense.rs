@@ -130,7 +130,7 @@ fn entries(b: &Board, from: &AbsPad, to: &AbsPad, w: f64, clr: f64, grid: f64) -
                 let room = clr + w / 2.0;
                 // Clear of every other net's copper on the layer, and of the board's edge.
                 let tracks_clear = b.tracks.iter().filter(|x| x.layer == layer && x.net != own).all(|x| seg_seg(outside, inside, x.a, x.b) - x.width / 2.0 >= room - 1e-6);
-                let vias_clear = b.vias.iter().filter(|v| v.net != own && v.layer_mask(nl) & (1 << layer) != 0).all(|v| dist_pt_seg(v.pos, outside, inside) - v.dia / 2.0 >= room - 1e-6);
+                let vias_clear = b.vias.iter().filter(|v| v.net != own && v.layer_mask(nl) & (1 << layer) != 0).all(|v| dist_pt_seg(v.pos, outside, inside) - v.dia / 2.0 >= room.max(b.hole_room(v) + w / 2.0) - 1e-6);
                 let pads_clear = pads.iter().filter(|p| p.net != own && p.layers & (1 << layer) != 0).all(|p| p.shape.sdf(outside) >= room - 1e-6);
                 let edge_clear = b.edges.iter().all(|(a, e)| dist_pt_seg(outside, *a, *e) >= b.rules.edge_clearance + w / 2.0);
                 if !(tracks_clear && vias_clear && pads_clear && edge_clear) {

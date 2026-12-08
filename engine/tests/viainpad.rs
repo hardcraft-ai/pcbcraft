@@ -60,6 +60,9 @@ fn board_doc() -> (pcbcraft::board::Board, kicad::Doc) {
     b.rules.via_dia = 0.25;
     b.rules.via_drill = 0.15;
     b.rules.hole_to_hole = 0.2;
+    // A fine-pitch board's hole clearance: KiCad's default of 0.25 mm leaves no via in a 0.4 mm
+    // ball (its hole stands 0.2 mm from the next ball).
+    b.rules.hole_clearance = 0.15;
     b.rules.edge_clearance = 0.3;
     (b, doc)
 }
