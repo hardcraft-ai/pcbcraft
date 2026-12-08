@@ -32,7 +32,10 @@ needed to start.
    that gets no fixture: the lines chosen with the person, each pin's net and channel printed from the board's own
    data, the map of channels and nets as JSON. `skill/logic-header/logic_header.py` makes the footprint and the
    map, with Python only.
-9. `pcbcraft help`: every command and option, always up to date with the code.
+9. [skill/model-make/SKILL.md](skill/model-make/SKILL.md): a 3D model of a part made of plain shapes measured from
+   the maker's drawing, in as many colours as the part comes in. `skill/model-make/model_wrl.py` writes the VRML,
+   with Python only.
+10. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 

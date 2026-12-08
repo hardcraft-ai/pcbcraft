@@ -106,7 +106,10 @@ One line of counts, then only the parts that need something, with what you propo
    Models downloaded from makers stay in the user's project. They are not copied into pcbcraft or any other
    repository of ours.
 
-4. **A plain box.** Where nothing else is to be had, or the user only needs the height right (an enclosure, a
+4. **A model of one's own.** Where nothing is to be had but the maker's drawing, or the part comes in colours
+   one model cannot show (test loops, LEDs): plain shapes measured from the drawing, the `model-make` skill.
+
+5. **A plain box.** Where nothing else is to be had, or the user only needs the height right (an enclosure, a
    check that a part does not hit a lid), a box over the courtyard is honest and quick. The height is the
    datasheet's maximum package height, not a guess:
 

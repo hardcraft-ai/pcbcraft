@@ -5857,6 +5857,13 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
         let (r, f) = s.split_once(':').ok_or(format!("--set {s}: give REF:FILE"))?;
         let i = part_of(r)?;
         let mut file = PathBuf::from(f);
+        // A path as the project names it: from the board's folder, or the one written to.
+        let board_dir = path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
+        for d in [&board_dir, &project] {
+            if !file.is_file() && d.join(f).is_file() {
+                file = d.join(f);
+            }
+        }
         if !file.is_file() {
             if let Some(lib) = pcbcraft::enclosure::model_dir() {
                 if lib.join(f).is_file() {
@@ -5865,7 +5872,7 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
             }
         }
         if !file.is_file() {
-            return Err(format!("--set {s}: no file {f}, here or in KiCad's model libraries"));
+            return Err(format!("--set {s}: no file {f}, here, beside the board or in KiCad's model libraries"));
         }
         let (name, copy) = models::name_for(&file, &b, &project)?;
         models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &name, triple("offset")?, triple("rotate")?);
@@ -6017,6 +6024,12 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
     for r in rows.iter().filter(|r| r.fit.is_some()) {
         let p = &b.parts[r.part];
         println!("  {:<6} {:<40} sits wrong: {}", p.refdes, p.footprint, r.fit.as_deref().unwrap_or(""));
+    }
+    // The parts given a model now: how high it stands, and that it sits right.
+    let given: Vec<String> = wrote.iter().filter_map(|w| w.split_whitespace().next().map(String::from)).collect();
+    for r in rows.iter().filter(|r| r.fit.is_none() && given.contains(&b.parts[r.part].refdes)) {
+        let p = &b.parts[r.part];
+        println!("  {:<6} {:<40} {}sits right", p.refdes, p.footprint, r.height.map(|h| format!("{h:.1} mm high, ")).unwrap_or_default());
     }
     let skipped = rows.len() - wanted;
     if skipped > 0 {
