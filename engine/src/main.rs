@@ -453,15 +453,18 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft queue  wait [N]... | --batch N  wait for these runs, for the runs of a batch, or for
                                            every run not yet over
   pcbcraft queue  cancel N                 end a run that waits or runs
-  pcbcraft optimise BOARD [--weights acute=10,right=1,via=3,power=2] [--off]
+  pcbcraft optimise BOARD [--weights acute=10,right=1,via=3,power=2,neck=1] [--off]
                                            flag the board: from now on the service of this machine
                                            works on it whenever it has cores to spare, and writes
                                            nothing to it. A board routed in full has every net in
                                            turn taken up and laid again with the rest as it is, all
                                            of them side by side; the nets that came out better
                                            (fewer sharp corners, shorter, fewer vias; supply nets
-                                           weigh more) go into the board, each checked there, and
-                                           rounds follow until one gains nothing. A board with
+                                           weigh more, and so does a track narrower than its class
+                                           asks) go into the board, each widened where it has room
+                                           and checked there, and rounds follow until one gains
+                                           nothing. Before that, what is narrower than its class
+                                           is widened where it lies and has room. A board with
                                            links open has them routed again with other parameters,
                                            and with a part or two that is not locked pushed a
                                            little aside near the trouble; the best board of a round
@@ -470,7 +473,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --off takes the flag off
       --weights LIST       what a sharp corner, a right angle, a via and a millimetre of a supply
                            net (a class with a wider track than the board's default) weigh, in
-                           millimetres of plain track
+                           millimetres of plain track; neck is how much a track narrower than its
+                           class asks counts for it: at 1 as its resistance does (at half the
+                           width a millimetre counts as two), at 0 as any other
   pcbcraft optimise [--json]               the flagged boards: which is worked on, which is settled,
                                            what was found, and how much of the machine they have
                                            now. The store's settings.json says when and how much:
@@ -1146,7 +1151,7 @@ fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
     }
     if cmd == "optimise" {
         // How the service names the work on a flagged board and each thing that work tries.
-        for k in ["run", "trial", "push", "o", "m"] {
+        for k in ["run", "trial", "push", "neck", "stub", "o", "m"] {
             known.insert(k.to_string());
         }
     }
@@ -2703,8 +2708,21 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
     let (mut b, mut doc) = load(&text)?;
     let mut rep = drc::check(&b);
     let mut c = optimise::cost(&b, &rep, &w);
-    let figures = |c: &Cost, rep: &drc::Report| format!("{} open, {} fault(s), {} sharp and {} right corner(s), {} vias, {:.1} mm", c.open, c.faults, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length);
-    println!("optimise   {name}: {}", figures(&c, &rep));
+    let thin = |b: &Board| optimise::narrow(b).iter().sum::<f64>();
+    let figures = |c: &Cost, rep: &drc::Report, b: &Board| {
+        let narrow = thin(b);
+        format!(
+            "{} open, {} fault(s), {} sharp and {} right corner(s), {} vias, {:.1} mm{}",
+            c.open,
+            c.faults,
+            rep.acute_corners,
+            rep.right_corners,
+            rep.vias,
+            rep.track_length,
+            if narrow > 0.05 { format!(", {narrow:.1} mm of it narrower than its class asks") } else { String::new() }
+        )
+    };
+    println!("optimise   {name}: {}", figures(&c, &rep, &b));
     if rounds > 0 {
         println!("  resumed    after round {rounds}, from the board reached then");
     }
@@ -2734,6 +2752,22 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         let out_of = |k: usize| dir.join(out_name(k));
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
         let full = c.open == 0;
+        // Routed in full: first what is narrower than its class is widened where it lies and has
+        // room. Nothing moves, so this is done here; what stays narrow is laid again below.
+        let mut widened = None;
+        if full {
+            let (mut nb, was) = (b.clone(), thin(&b));
+            let all: Vec<usize> = (1..nb.nets.len()).collect();
+            pcbcraft::widen::widen(&mut nb, &all, &pcbcraft::widen::Params::default());
+            let nrep = drc::check(&nb);
+            let nc = optimise::cost(&nb, &nrep, &w);
+            if nc.better_than(&c) {
+                widened = Some((was, thin(&nb)));
+                (b, rep, c) = (nb, nrep, nc);
+                text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+                std::fs::write(&base, &text).map_err(|e| format!("{}: {e}", base.display()))?;
+            }
+        }
         let mut trials: Vec<Trial> = Vec::new();
         if full {
             // Routed in full: every net laid again on its own, the rest of the board as it is.
@@ -2743,6 +2777,17 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 let mut argv = words(&["route", &base_s, "--link", &net, "--anew", "-o"]);
                 argv.push(out_name(k));
                 trials.push(Trial { argv, label: format!("{net} laid again"), out, net: Some(net) });
+            }
+            // A net with track narrower than its class asks: laid again from stubs at its pads,
+            // which lets the router lay the rest at the class's width.
+            let narrow = optimise::narrow(&b);
+            for &n in optimise::relay_order(&b, &rep).iter().filter(|&&n| narrow[n] >= 1.0) {
+                for stub in optimise::STUBS {
+                    let (net, k) = (b.net_name(n).to_string(), trials.len());
+                    let mut argv = words(&["optimise", "--trial", &base_s, "--neck", &net, "--stub", &stub.to_string(), "-o"]);
+                    argv.push(out_name(k));
+                    trials.push(Trial { argv, label: format!("{net} laid again wide from its pads"), out: out_of(k), net: Some(net) });
+                }
             }
         } else {
             // Links open: what is open routed again with other parameters, and with a part or
@@ -2777,7 +2822,13 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         for (i, r) in results.into_iter().enumerate() {
             match r.and_then(|t| load(&t)) {
                 Ok((tb, td)) => {
-                    let tc = optimise::cost(&tb, &drc::check(&tb), &w);
+                    // A net laid again is counted as it would lie widened: it is laid narrow when
+                    // a pad of it is smaller than its class's track.
+                    let mut wide = tb.clone();
+                    if let Some(n) = trials[i].net.as_ref().and_then(|net| wide.nets.iter().position(|x| x == net)) {
+                        optimise::widen_net(&mut wide, n);
+                    }
+                    let tc = optimise::cost(&wide, &drc::check(&wide), &w);
                     if tc.better_than(&c) {
                         scored.push((tc, i, tb, td));
                     }
@@ -2788,7 +2839,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         scored.sort_by(|x, y| (x.0.open, x.0.faults).cmp(&(y.0.open, y.0.faults)).then(x.0.copper.total_cmp(&y.0.copper)).then(x.1.cmp(&y.1)));
         // The trials of a round are not kept: the board they led to is.
         let _ = std::fs::remove_dir_all(&dir);
-        let before = (c, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length);
+        let before = (c, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length, widened.map(|(was, _)| was).unwrap_or_else(|| thin(&b)));
         let mut taken: Vec<String> = Vec::new();
         if full {
             // The nets that came out better go into the board one by one, the best first, each
@@ -2798,6 +2849,10 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 let mut nb = b.clone();
                 if !optimise::take_net(&mut nb, tb, net) {
                     continue;
+                }
+                // Widened on the board as it now is: another net taken before may have its room.
+                if let Some(n) = nb.nets.iter().position(|x| x == net) {
+                    optimise::widen_net(&mut nb, n);
                 }
                 let nrep = drc::check(&nb);
                 let nc = optimise::cost(&nb, &nrep, &w);
@@ -2812,6 +2867,21 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
             (b, doc, c) = (tb, td, tc);
         }
         let secs = t0.elapsed().as_secs_f64();
+        if let Some((was, now)) = widened.filter(|_| taken.is_empty()) {
+            // Nothing laid again came out better, but the widening did: that is the round's gain.
+            gains += 1;
+            println!("  round {rounds:<4} widened where it lay: {was:.1} → {now:.1} mm narrower than its class asks; {} trial(s) of a net laid again, none better, {secs:.0} s", trials.len());
+            if keep {
+                if let Some(d) = work.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                }
+                std::fs::write(&work, &text).map_err(|e| format!("{}: {e}", work.display()))?;
+                let _ = std::fs::write(&progress, Json::obj(vec![("board", sha0.as_str().into()), ("rounds", rounds.into()), ("gains", gains.into())]).pretty());
+                pcbcraft::service::note_output(&work);
+                pcbcraft::service::note_result("optimise", &params(rounds, gains), &project::characterize(&b, &rep));
+            }
+            break;
+        }
         if taken.is_empty() {
             barren += 1;
             println!("  round {rounds:<4} {} trial(s), none better{}, {secs:.0} s", trials.len(), if failed > 0 { format!(" ({failed} left no board)") } else { String::new() });
@@ -2826,13 +2896,26 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         gains += taken.len();
         text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
         if full {
-            println!("  round {rounds:<4} {} net(s) laid again, {} taken into the board: {}, {secs:.0} s", trials.len(), taken.len(), short_list(&taken, 6));
+            println!("  round {rounds:<4} {} trial(s) of a net laid again, {} taken into the board: {}, {secs:.0} s", trials.len(), taken.len(), short_list(&taken, 6));
         } else {
             println!("  round {rounds:<4} {} trial(s), the best taken: {}, {secs:.0} s", trials.len(), taken[0]);
         }
         println!(
-            "             open {} → {}, faults {} → {}, sharp corners {} → {}, right {} → {}, vias {} → {}, copper {:.1} → {:.1} mm",
-            before.0.open, c.open, before.0.faults, c.faults, before.1, rep.acute_corners, before.2, rep.right_corners, before.3, rep.vias, before.4, rep.track_length
+            "             open {} → {}, faults {} → {}, sharp corners {} → {}, right {} → {}, vias {} → {}, copper {:.1} → {:.1} mm, narrower than its class {:.1} → {:.1} mm",
+            before.0.open,
+            c.open,
+            before.0.faults,
+            c.faults,
+            before.1,
+            rep.acute_corners,
+            before.2,
+            rep.right_corners,
+            before.3,
+            rep.vias,
+            before.4,
+            rep.track_length,
+            before.5,
+            thin(&b)
         );
         if keep {
             if let Some(d) = work.parent() {
@@ -2862,7 +2945,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
     if !moved.is_empty() {
         println!("  moved      {}", short_list(&moved, 12));
     }
-    println!("optimised  {}{}", figures(&c, &rep), if gains == 0 { ": nothing found that is better".to_string() } else { format!(", in {rounds} round(s)") });
+    println!("optimised  {}{}", figures(&c, &rep, &b), if gains == 0 { ": nothing found that is better".to_string() } else { format!(", in {rounds} round(s)") });
     Ok(Optimised { board: b, doc, first, last: c, rounds, gains, changed })
 }
 
@@ -2875,15 +2958,33 @@ fn short_list(v: &[String], n: usize) -> String {
     s
 }
 
-/// One trial of `optimise` on a board with links open (`optimise --trial BASE --push REF:DX,DY
-/// -o OUT`, not for people): the parts named are pushed aside, their nets taken up, and what is
-/// open routed around the copper that stayed.
+/// One trial of `optimise` (not for people). On a board with links open (`optimise --trial BASE
+/// --push REF:DX,DY -o OUT`): the parts named are pushed aside, their nets taken up, and what is
+/// open routed around the copper that stayed. On a board routed in full (`optimise --trial BASE
+/// --neck NET --stub MM -o OUT`): the net is taken up but for a stub out of each of its pads, and
+/// laid again from those, at its class's width where the stubs let it.
 fn optimise_trial(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
     let out = PathBuf::from(a.get("o").ok_or("optimise --trial: -o OUT")?);
     let (mut b, doc) = kicad::load(&path)?;
     apply_rules(&mut b, a)?;
     let p = route_params(&b, a)?;
+    if let Some(name) = a.get("neck") {
+        let net = b.net_id(name).ok_or_else(|| format!("no net named {name}"))?;
+        let stubs = pcbcraft::optimise::to_stubs(&mut b, net, a.num("stub")?.filter(|l| *l >= 0.0).unwrap_or(pcbcraft::optimise::STUBS[0]));
+        let mut done = pcbcraft::link::run(&mut b, &pcbcraft::link::Ask { nets: vec![net], ..Default::default() }, &p, &|_| {});
+        // What the wide track could not join is joined at the board's default width: a neck
+        // where the room ends, and the rest of the net wide.
+        if done.check.unconnected.iter().any(|u| u.0 == net) {
+            let narrow = b.rules.track_width;
+            done = pcbcraft::link::run(&mut b, &pcbcraft::link::Ask { nets: vec![net], width: Some(narrow), ..Default::default() }, &p, &|_| {});
+        }
+        kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+        pcbcraft::service::note_output(&out);
+        print_check(&b, &done.check);
+        println!("wrote {} ({name} laid again from {stubs} stub(s) at its pads)", out.display());
+        return Ok(true);
+    }
     for push in a.all("push") {
         let (name, by) = push.split_once(':').ok_or("--push REF:DX,DY")?;
         let by = pair(by, "--push")?;

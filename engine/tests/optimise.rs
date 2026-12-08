@@ -114,6 +114,60 @@ fn a_routed_board_comes_out_better_here_and_now() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A track narrower than its class asks counts for more than its length, as its resistance
+/// does; the work on a board routed in full widens what lies narrow with room about it; and a
+/// net is taken up but for the stubs at its pads, to be laid again wide from them.
+#[test]
+fn narrow_track_counts_for_more_and_is_widened() {
+    let dir = boards("neck", 30);
+    let (mut b, doc) = kicad::load(&dir.join("routed.kicad_pcb")).unwrap();
+    let rep = drc::check(&b);
+    assert!(optimise::narrow(&b).iter().sum::<f64>() < 1e-6, "the made-up board is routed at its classes' widths");
+    let whole = optimise::cost(&b, &rep, &Weights::default());
+    // The longest nets without a corner at half their width.
+    let len = optimise::lengths(&b);
+    let cornered: Vec<usize> = rep.corners.iter().map(|c| c.net).collect();
+    let mut nets: Vec<usize> = (1..b.nets.len()).filter(|&n| len[n] > 0.0 && !cornered.contains(&n)).collect();
+    nets.sort_by(|&x, &y| len[y].total_cmp(&len[x]));
+    nets.truncate(4);
+    let thinned: f64 = nets.iter().map(|&n| len[n]).sum();
+    for t in b.tracks.iter_mut().filter(|t| nets.contains(&t.net)) {
+        t.width /= 2.0;
+    }
+    assert!((optimise::narrow(&b).iter().sum::<f64>() - thinned).abs() < 1e-6);
+    let rep = drc::check(&b);
+    let thin = optimise::cost(&b, &rep, &Weights::default());
+    assert!(thin.copper > whole.copper + 0.9 * thinned, "a millimetre at half the width counts as two: {whole:?} {thin:?}");
+    let alike = optimise::cost(&b, &rep, &Weights { neck: 0.0, ..Weights::default() });
+    assert!((alike.copper - whole.copper).abs() < 1e-6, "neck=0 counts every millimetre alike");
+    // Among the nets without a corner to mend, those with narrow track are laid again first.
+    let plain: Vec<usize> = optimise::relay_order(&b, &rep).into_iter().filter(|n| !cornered.contains(n)).collect();
+    assert!(plain.iter().take(nets.len()).all(|n| nets.contains(n)), "{plain:?} {nets:?}");
+    kicad::save(&b, &doc, &dir.join("thin.kicad_pcb"), &kicad::SaveOptions::default()).unwrap();
+    // The work widens it where it lies.
+    let (ok, said) = run(&dir, &["optimise", "thin.kicad_pcb", "--now", "--jobs", "2", "--rounds", "2", "-o", "wide.kicad_pcb"]);
+    assert!(ok, "{said}");
+    let (wide, _) = kicad::load(&dir.join("wide.kicad_pcb")).unwrap();
+    let left = optimise::narrow(&wide).iter().sum::<f64>();
+    assert!(left < 0.5 * thinned, "{thinned:.1} mm narrow, {left:.1} mm after\n{said}");
+    assert!(said.contains("narrower than its class"), "{said}");
+    let after = drc::check(&wide);
+    assert_eq!((after.missing_links(), after.violations.len() <= rep.violations.len()), (0, true), "{said}");
+    // A net down to the stubs at its pads: copper is left at pads only, and no other net is touched.
+    let net = nets[0];
+    let others = b.tracks.iter().filter(|t| t.net != net).count();
+    let mut cut = b.clone();
+    let stubs = optimise::to_stubs(&mut cut, net, 1.0);
+    assert!(stubs >= 2, "a net leaves two pads at the least");
+    assert_eq!(cut.tracks.iter().filter(|t| t.net != net).count(), others);
+    assert!(optimise::lengths(&cut)[net] < len[net], "the middle of the net is taken up");
+    let pads: Vec<_> = cut.abs_pads().into_iter().filter(|p| p.net == net).collect();
+    let near = |p: pcbcraft::geom::Pt| pads.iter().any(|a| a.shape.sdf(p) <= 4.0);
+    assert!(cut.tracks.iter().filter(|t| t.net == net).all(|t| near(t.a) && near(t.b)), "what is left is by the pads");
+    assert!(drc::check(&cut).missing_links() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A board with links open: what is open is routed, with other parameters or a part pushed
 /// aside, and the board with the fewest open links is the one kept.
 #[test]

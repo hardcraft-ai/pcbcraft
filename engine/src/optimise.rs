@@ -9,9 +9,9 @@
 //!
 //! - **Routed in full**: every net in turn is taken up and laid again with the rest of the board
 //!   as it is (`route --link NET --anew`), all of them side by side. A net that came out better
-//!   (fewer sharp corners, shorter, fewer vias; supply nets weigh more) is taken into the board,
-//!   the best first, each checked on the board as it then is. Rounds follow until one gains
-//!   nothing.
+//!   (fewer sharp corners, shorter, fewer vias; supply nets weigh more, and so does a track
+//!   narrower than its class asks) is taken into the board, the best first, each widened where it
+//!   then has room and checked on the board as it then is. Rounds follow until one gains nothing.
 //! - **Links open**: the open ones are routed again with other parameters, and with a part or
 //!   two near the trouble pushed a little aside first. The best board of a round is the start of
 //!   the next.
@@ -33,20 +33,23 @@ pub struct Weights {
     pub via: f64,
     /// A millimetre of a net whose class asks for a wider track than the board's default.
     pub power: f64,
+    /// How much a track narrower than its class asks counts for it: at 1 a millimetre counts as
+    /// its resistance does (at half the width, as two), at 0 as any other.
+    pub neck: f64,
 }
 
 impl Default for Weights {
     fn default() -> Weights {
-        Weights { acute: 10.0, right: 1.0, via: 3.0, power: 2.0 }
+        Weights { acute: 10.0, right: 1.0, via: 3.0, power: 2.0, neck: 1.0 }
     }
 }
 
 impl Weights {
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![("acute", self.acute.into()), ("right", self.right.into()), ("via", self.via.into()), ("power", self.power.into())])
+        Json::obj(vec![("acute", self.acute.into()), ("right", self.right.into()), ("via", self.via.into()), ("power", self.power.into()), ("neck", self.neck.into())])
     }
 
-    /// `acute=10,right=1,via=3,power=2`, any of them.
+    /// `acute=10,right=1,via=3,power=2,neck=1`, any of them.
     pub fn parse(text: &str) -> Result<Weights, String> {
         let mut w = Weights::default();
         for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -57,7 +60,8 @@ impl Weights {
                 "right" => w.right = v,
                 "via" => w.via = v,
                 "power" => w.power = v,
-                other => return Err(format!("--weights: acute, right, via or power, not '{other}'")),
+                "neck" => w.neck = v,
+                other => return Err(format!("--weights: acute, right, via, power or neck, not '{other}'")),
             }
         }
         Ok(w)
@@ -98,13 +102,123 @@ pub fn lengths(board: &Board) -> Vec<f64> {
     len
 }
 
+/// How many times narrower than its net's class asks a track is: 1 at that width or wider.
+fn thin(board: &Board, t: &crate::board::Track) -> f64 {
+    let want = board.class_of(t.net).track_width;
+    if t.width > 1e-6 && t.width < want - 1e-6 {
+        want / t.width
+    } else {
+        1.0
+    }
+}
+
+/// Track narrower than its net's class asks, per net, mm.
+pub fn narrow(board: &Board) -> Vec<f64> {
+    let mut len = vec![0.0; board.nets.len().max(1)];
+    for t in board.tracks.iter().filter(|t| thin(board, t) > 1.0) {
+        if let Some(l) = len.get_mut(t.net) {
+            *l += t.a.dist(t.b);
+        }
+    }
+    len
+}
+
+/// Widen what the board has for the net towards its class's width, where it lies and has room.
+/// The net's tracks narrower than the class before, mm: nothing was asked of a net with none.
+pub fn widen_net(board: &mut Board, net: usize) -> f64 {
+    let was = narrow(board).get(net).copied().unwrap_or(0.0);
+    if was > 1e-6 {
+        crate::widen::widen(board, &[net], &crate::widen::Params::default());
+    }
+    was
+}
+
+/// How far past a pad's edge the copper that leaves it is kept when its net is laid again wide,
+/// mm: each is tried. A short stub leaves more of the net to be laid wide; a long one keeps
+/// more of a way out that the router may not find again.
+pub const STUBS: [f64; 2] = [3.0, 6.0];
+
+/// Take up the net's copper but for a stub out of each of its pads: the track that leaves a pad,
+/// followed from the pad to `beyond` mm past its edge, round its corners, as far as a via, a
+/// fork or its end. A track at the class's width has no place to stand on a pad smaller than
+/// itself, and the router then lays the whole net at the default width; from a stub it lays the
+/// net wide, and the way out from among the pads, the tightest of it, stays as it was laid.
+/// Locked copper stays. How many stubs were left.
+pub fn to_stubs(board: &mut Board, net: usize, beyond: f64) -> usize {
+    use crate::board::{AbsPad, PadKind, Track};
+    let pads: Vec<AbsPad> = board.abs_pads().into_iter().filter(|p| p.net == net).collect();
+    let on = |p: &AbsPad, layer: usize| p.kind != PadKind::Smd || p.layers & (1 << layer) != 0;
+    let own: Vec<Track> = board.tracks.iter().filter(|t| t.net == net && !t.locked).cloned().collect();
+    let at_via = |p: Pt| board.vias.iter().any(|v| v.net == net && v.pos.dist(p) < 1e-4);
+    // Of each track, how much is kept from its end a and from its end b, mm.
+    let mut kept: Vec<(f64, f64)> = vec![(0.0, 0.0); own.len()];
+    let mut stubs = 0;
+    for (i, t) in own.iter().enumerate() {
+        for from_a in [true, false] {
+            let (inside, outside) = if from_a { (t.a, t.b) } else { (t.b, t.a) };
+            let Some(pad) = pads.iter().find(|p| on(p, t.layer) && p.shape.sdf(inside) <= 1e-6) else { continue };
+            let len = inside.dist(outside);
+            if len < 1e-6 || pad.shape.sdf(outside) <= 1e-6 {
+                continue;
+            }
+            // Where it leaves the pad, found by halving.
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..30 {
+                let mid = (lo + hi) / 2.0;
+                if pad.shape.sdf(inside + (outside - inside) * mid) <= 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            stubs += 1;
+            let (mut k, mut forward, mut left) = (i, from_a, hi * len + beyond);
+            for _ in 0..own.len() {
+                let l = own[k].a.dist(own[k].b);
+                let part = if forward { &mut kept[k].0 } else { &mut kept[k].1 };
+                *part = part.max(left.min(l));
+                if left <= l {
+                    break;
+                }
+                left -= l;
+                // Round the corner, where the track goes on alone.
+                let end = if forward { own[k].b } else { own[k].a };
+                let next: Vec<(usize, bool)> = own.iter().enumerate().filter(|(j, o)| *j != k && o.layer == own[k].layer && (o.a.dist(end) < 1e-4 || o.b.dist(end) < 1e-4)).map(|(j, o)| (j, o.a.dist(end) < 1e-4)).collect();
+                if next.len() != 1 || at_via(end) || pads.iter().any(|p| on(p, own[k].layer) && p.shape.sdf(end) <= 1e-6) {
+                    break;
+                }
+                (k, forward) = next[0];
+            }
+        }
+    }
+    board.tracks.retain(|t| t.net != net || t.locked);
+    for (t, (a, b)) in own.iter().zip(&kept) {
+        let len = t.a.dist(t.b);
+        if a + b >= len - 1e-6 && a + b > 0.0 {
+            board.tracks.push(t.clone());
+            continue;
+        }
+        if *a > 1e-6 {
+            board.tracks.push(Track { b: t.a + (t.b - t.a) * (a / len), ..t.clone() });
+        }
+        if *b > 1e-6 {
+            board.tracks.push(Track { a: t.b + (t.a - t.b) * (b / len), ..t.clone() });
+        }
+    }
+    // A via stays where kept copper still ends in it.
+    let ends: Vec<Pt> = board.tracks.iter().filter(|t| t.net == net).flat_map(|t| [t.a, t.b]).collect();
+    board.vias.retain(|v| v.net != net || v.locked || ends.iter().any(|e| e.dist(v.pos) < 1e-4));
+    stubs
+}
+
 pub fn cost(board: &Board, rep: &Report, w: &Weights) -> Cost {
-    let copper: f64 = lengths(board).iter().enumerate().map(|(n, l)| l * if is_power(board, n) { w.power } else { 1.0 }).sum();
+    let copper: f64 = board.tracks.iter().map(|t| t.a.dist(t.b) * (1.0 + w.neck * (thin(board, t) - 1.0)) * if is_power(board, t.net) { w.power } else { 1.0 }).sum();
     Cost { open: rep.missing_links(), faults: rep.violations.len(), copper: copper + w.acute * rep.acute_corners as f64 + w.right * rep.right_corners as f64 + w.via * rep.vias as f64 }
 }
 
 /// The nets worth laying again on a board routed in full, the most promising first: those with
-/// sharp corners, then the supply nets, then the longest. A net without copper of its own that
+/// sharp corners, then those with the most track narrower than their class asks, then the
+/// supply nets, then the longest. A net without copper of its own that
 /// may be taken up (none, or all of it locked) is left out.
 pub fn relay_order(board: &Board, rep: &Report) -> Vec<usize> {
     let len = lengths(board);
@@ -120,8 +234,9 @@ pub fn relay_order(board: &Board, rep: &Report) -> Vec<usize> {
             *s += if c.acute { 4 } else { 1 };
         }
     }
+    let thin = narrow(board);
     let mut nets: Vec<usize> = (1..board.nets.len()).filter(|&n| free[n]).collect();
-    nets.sort_by(|&a, &b| sharp[b].cmp(&sharp[a]).then(is_power(board, b).cmp(&is_power(board, a))).then(len[b].total_cmp(&len[a])).then(a.cmp(&b)));
+    nets.sort_by(|&a, &b| sharp[b].cmp(&sharp[a]).then(thin[b].total_cmp(&thin[a])).then(is_power(board, b).cmp(&is_power(board, a))).then(len[b].total_cmp(&len[a])).then(a.cmp(&b)));
     nets
 }
 

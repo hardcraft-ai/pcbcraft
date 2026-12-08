@@ -111,7 +111,8 @@ pub struct Tally {
 
 /// Is this a trial of a kind known here, on the files it came with and no others? The words are
 /// those `optimise` makes: `route BOARD --link NET --anew -o OUT`, `route BOARD --rest` with a
-/// few numbers, `optimise --trial BOARD --push REF:DX,DY ... -o OUT`.
+/// few numbers, `optimise --trial BOARD --push REF:DX,DY ... -o OUT`, `optimise --trial BOARD
+/// --neck NET --stub MM -o OUT`.
 pub fn check(argv: &[String], files: &[String], gives: &str) -> Result<(), String> {
     let word = |i: usize| argv.get(i).map(String::as_str);
     if !bare(gives) || !gives.ends_with(".kicad_pcb") || files.iter().any(|f| !bare(f)) || files.iter().any(|f| f == gives) {
@@ -119,7 +120,7 @@ pub fn check(argv: &[String], files: &[String], gives: &str) -> Result<(), Strin
     }
     let (board, rest, known): (Option<&str>, usize, &[(&str, usize)]) = match (word(0), word(1)) {
         (Some("route"), _) => (word(1), 2, &[("--link", 1), ("--anew", 0), ("--rest", 0), ("--via-cost", 1), ("--dir-penalty", 1), ("--turn-cost", 1), ("--no-axial", 0), ("--fanout-pitch", 1), ("-o", 1)]),
-        (Some("optimise"), Some("--trial")) => (word(2), 3, &[("--push", 1), ("-o", 1)]),
+        (Some("optimise"), Some("--trial")) => (word(2), 3, &[("--push", 1), ("--neck", 1), ("--stub", 1), ("-o", 1)]),
         _ => return Err("not a trial of a kind known to this pcbcraft".into()),
     };
     if !board.is_some_and(|b| b.ends_with(".kicad_pcb") && files.iter().any(|f| f == b)) {
@@ -137,7 +138,7 @@ pub fn check(argv: &[String], files: &[String], gives: &str) -> Result<(), Strin
                 v == gives
             }
             // A net by its name: any text that is one line and not an option.
-            ("--link", Some(v)) => !v.is_empty() && v.len() <= 300 && !v.starts_with("--") && !v.chars().any(|c| c.is_control()),
+            ("--link" | "--neck", Some(v)) => !v.is_empty() && v.len() <= 300 && !v.starts_with("--") && !v.chars().any(|c| c.is_control()),
             ("--push", Some(v)) => v.split_once(':').is_some_and(|(part, by)| !part.is_empty() && part.len() <= 60 && !part.chars().any(|c| c.is_control() || c == '/') && by.split_once(',').is_some_and(|(x, y)| number(x) && number(y))),
             (_, Some(v)) => number(v),
             (_, None) => true,
@@ -560,6 +561,8 @@ mod tests {
         assert!(check(&words(&["route", "b.kicad_pcb", "--link", "/SDA", "--anew", "-o", "t3.kicad_pcb"]), &files, "t3.kicad_pcb").is_ok());
         assert!(check(&words(&["route", "b.kicad_pcb", "--rest", "--via-cost", "3", "--no-axial", "-o", "t0.kicad_pcb"]), &files, "t0.kicad_pcb").is_ok());
         assert!(check(&words(&["optimise", "--trial", "b.kicad_pcb", "--push", "C3:1.5,-2", "--push", "R1:0,0.5", "-o", "t9.kicad_pcb"]), &files, "t9.kicad_pcb").is_ok());
+        assert!(check(&words(&["optimise", "--trial", "b.kicad_pcb", "--neck", "/SDA", "--stub", "3", "-o", "t4.kicad_pcb"]), &files, "t4.kicad_pcb").is_ok());
+        assert!(check(&words(&["optimise", "--trial", "b.kicad_pcb", "--neck", "/SDA", "--stub", "far", "-o", "t4.kicad_pcb"]), &files, "t4.kicad_pcb").is_err());
     }
 
     #[test]

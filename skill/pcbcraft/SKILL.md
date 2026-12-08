@@ -233,9 +233,13 @@ routing", "let it run overnight", or when a board is routed and the session move
 - **Here and now**, when the result is wanted in this session: `pcbcraft optimise widget --now` does the same work
   on this machine's cores (`--jobs J`), waits, and writes the board with a restore point (`-o FILE` elsewhere).
   A small board takes seconds to a minute; a large one many minutes a round, which is what the flag is for.
-- `--weights acute=10,right=1,via=3,power=2` says what a sharp corner, a right angle, a via and a millimetre of a
-  supply net weigh, in millimetres of plain track: `via=8` when vias are to go, `acute=0,right=0` when only length
-  counts. Open links and faults always come before copper: a board with a fault fewer is better however long.
+- `--weights acute=10,right=1,via=3,power=2,neck=1` says what a sharp corner, a right angle, a via and a millimetre
+  of a supply net weigh, in millimetres of plain track: `via=8` when vias are to go, `acute=0,right=0` when only
+  length counts. `neck` is how much a track narrower than its class asks counts for it: at 1 as its resistance does
+  (at half the width a millimetre counts as two), so that a net laid again where it has room to be wide wins over
+  a shorter one that stays narrow; `neck=0` counts every millimetre alike. A board routed in full is first widened
+  where its tracks lie (as `pcbcraft widen` does); then the nets with the most narrow track are laid again first,
+  and each of them also from stubs kept at its pads, from which the router lays the rest at the class's width. Open links and faults always come before copper: a board with a fault fewer is better however long.
 - Check what you take as you check any board: `pcbcraft check`, and KiCad's own check after the zones are filled.
   Pull it tight first (`pcbcraft tighten BOARD`): the nets laid again have their small detours and corners again.
 
