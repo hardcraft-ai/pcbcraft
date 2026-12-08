@@ -1022,6 +1022,10 @@ does not come back is stopped after ten minutes and says so (`PCBCRAFT_KICAD_SEC
   board), pcbcraft does not write the board and says so. Do not tell the person to reload or revert in KiCad
   before saving; when a command says KiCad has the board open, ask them to close it there, nothing more.
 - Parts locked in KiCad stay where they are. Ask the user to place and lock connectors and mounting holes first.
+- A rule area whose name has a part's reference as a word of its own (`island-U2`, `saareke-U2`, `U2_keep`) holds
+  that part: `place` moves it only inside the area, and says `areas … stand in the rule area named for them`, with a
+  warning for a part that found no room there. Locked copper keeps parts off it on every layer it is on: parts with
+  pins through the board keep off locked tracks of the inner layers too.
 - Nets with a zone on an inner layer are planes: their pads get a via, no tracks. Zones are poured by KiCad:
   `pcbcraft fill board.kicad_pcb` does it (and `fab` before plotting; in KiCad the user presses B). A pour on an
   outer layer counts in `check` only when it is in the file; after routing or moving parts it is dropped and must be

@@ -143,6 +143,24 @@ pub struct PlaceReport {
     /// Pairs of parts that wish to stand apart, and how many of them stand nearer than wished.
     pub wished: usize,
     pub close: usize,
+    /// Parts held in a rule area named for them (its name has the part's reference as a word of
+    /// its own, as saareke-U2 has U2), and those of them left standing outside it: (part, area).
+    pub homed: usize,
+    pub astray: Vec<(String, String)>,
+}
+
+/// The rule area named for a part, if any: an area whose name has the part's reference as a word
+/// of its own (saareke-U2, U2_island, "keep U2"), and that its classes do not keep it out of.
+pub fn home_of(board: &Board, part: usize) -> Option<usize> {
+    let p = &board.parts[part];
+    if p.refdes.is_empty() {
+        return None;
+    }
+    board.areas.iter().position(|(name, poly)| {
+        poly.len() >= 3
+            && name.split(|c: char| !c.is_alphanumeric()).any(|w| w == p.refdes)
+            && !board.part_out_of.iter().any(|w| p.classes.contains(&w.0) && w.1 == *name)
+    })
 }
 
 /// What a millimetre between a part and the edge its class wishes for costs, in mm of wiring.
@@ -165,6 +183,8 @@ struct Item {
     small: bool,
     /// Areas this part keeps out of, as boxes, and the edge it wishes to stand at.
     shut: Vec<Aabb>,
+    /// The rule area named for the part, as a box: it is held inside.
+    home: Option<Aabb>,
     edge: Option<u8>,
     /// The part has a front that was turned to its edge: it is moved but not turned any more.
     faces: bool,
@@ -364,6 +384,9 @@ impl State {
         // A part that may be moved keeps out of the areas closed to parts; what is locked there stays.
         if a.movable {
             p += self.keep_off.iter().filter(|k| k.1 & a.side != 0).map(|k| &k.0).chain(a.shut.iter()).map(|k| body.overlap(k)).sum::<f64>();
+            if let Some(h) = &a.home {
+                p += (body.area() - body.overlap(h)).max(0.0);
+            }
         }
         if let Some(m) = &self.mask {
             p += m.share(&body) * body.area().max(1.0);
@@ -534,6 +557,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 nets,
                 small: is_small(part),
                 shut: Vec::new(),
+                home: None,
                 edge: None,
                 faces: false,
                 mid_local: part.center_local(),
@@ -572,6 +596,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 nets: Vec::new(),
                 small: false,
                 shut: Vec::new(),
+                home: None,
                 edge: None,
                 faces: false,
                 mid_local: Pt::default(),
@@ -699,6 +724,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             .collect();
         let edge = board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8);
         items[i].shut = shut;
+        items[i].home = home_of(board, i).map(|h| board.areas[h].1.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }));
         items[i].edge = edge;
         // A part at an edge looks outwards. Its front is where its body reaches past its pins:
         // a connector's opening, a lamp's lens. Turn that way once, and keep it so.
@@ -745,10 +771,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         // A variation starts from the placement as it is.
         for &i in movable.iter().filter(|_| !refining) {
             let it = &mut st.items[i];
-            it.set_mid(Pt::new(
-                (rng.range(st.inner.lo.x, st.inner.hi.x) / p.grid).round() * p.grid,
-                (rng.range(st.inner.lo.y, st.inner.hi.y) / p.grid).round() * p.grid,
-            ));
+            // A part with an area of its own starts in it.
+            let r = it.home.unwrap_or(st.inner);
+            it.set_mid(Pt::new((rng.range(r.lo.x, r.hi.x) / p.grid).round() * p.grid, (rng.range(r.lo.y, r.hi.y) / p.grid).round() * p.grid));
             it.update();
         }
         for n in 0..st.nets.len() {
@@ -785,7 +810,8 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 let (old_i, mut old_j) = ((st.items[i].pos, st.items[i].rot), (Pt::default(), 0.0));
                 if kind < 0.2 && movable.len() > 1 {
                     j = movable[rng.below(movable.len())];
-                    if j == i || st.items[i].side != st.items[j].side {
+                    // A part held in its area does not trade places out of it.
+                    if j == i || st.items[i].side != st.items[j].side || st.items[i].home.is_some() || st.items[j].home.is_some() {
                         continue;
                     }
                     old_j = (st.items[j].pos, st.items[j].rot);
@@ -851,8 +877,13 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                     let it = &st.items[i];
                     let half = Pt::new(it.bb.w() / 2.0 - it.halo, it.bb.h() / 2.0 - it.halo);
                     let c = it.bb.center() - it.pos;
-                    let nx = (it.pos.x + rng.range(-range, range)).clamp(st.inner.lo.x + half.x - c.x, (st.inner.hi.x - half.x - c.x).max(st.inner.lo.x + half.x - c.x));
-                    let ny = (it.pos.y + rng.range(-range, range)).clamp(st.inner.lo.y + half.y - c.y, (st.inner.hi.y - half.y - c.y).max(st.inner.lo.y + half.y - c.y));
+                    // A part with an area of its own moves only within it.
+                    let (inner, range) = match it.home {
+                        Some(h) => (h, range.min(h.w().max(h.h()))),
+                        None => (st.inner, range),
+                    };
+                    let nx = (it.pos.x + rng.range(-range, range)).clamp(inner.lo.x + half.x - c.x, (inner.hi.x - half.x - c.x).max(inner.lo.x + half.x - c.x));
+                    let ny = (it.pos.y + rng.range(-range, range)).clamp(inner.lo.y + half.y - c.y, (inner.hi.y - half.y - c.y).max(inner.lo.y + half.y - c.y));
                     // The middle goes on the grid, so that parts with different origins still line up.
                     let off = st.items[i].mid - st.items[i].pos;
                     let (sx, sy) = (st.snap(nx + off.x, p.grid), st.snap(ny + off.y, p.grid));
@@ -946,7 +977,15 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
     let snapped = if p.snap > 0.0 { snap_to_grid(board, p.snap) } else { Snapped::default() };
     let (small, in_line) = st.lined_up();
     let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
+    let homes: Vec<(usize, usize)> = (0..board.parts.len()).filter(|&i| st.items[i].movable).filter_map(|i| home_of(board, i).map(|h| (i, h))).collect();
+    let astray = homes
+        .iter()
+        .filter(|&&(i, h)| !crate::geom::point_in_poly(board.parts[i].pos, &board.areas[h].1))
+        .map(|&(i, h)| (board.parts[i].refdes.clone(), board.areas[h].0.clone()))
+        .collect();
     PlaceReport {
+        homed: homes.len(),
+        astray,
         small,
         in_line,
         wished,
@@ -1139,7 +1178,9 @@ fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
         if bad.is_empty() {
             break;
         }
-        bad.sort_by(|&a, &b| st.items[b].area.total_cmp(&st.items[a].area).then(a.cmp(&b)));
+        // Parts held in an area of their own first: they have the fewest places to go, and push the
+        // loose ones out of it.
+        bad.sort_by(|&a, &b| st.items[b].home.is_some().cmp(&st.items[a].home.is_some()).then(st.items[b].area.total_cmp(&st.items[a].area)).then(a.cmp(&b)));
         for &i in &bad {
             if st.penalty(i) <= 1e-9 {
                 continue;
@@ -1150,6 +1191,8 @@ fn legalize(st: &mut State, movable: &[usize], p: &PlaceParams) {
             // are in the way, the least of them; those find room of their own on the next round.
             let mut push: Option<(f64, f64, Pt)> = None;
             let mut push_ring: Option<i64> = None;
+            // A part held in its area looks only within it.
+            let max_r = st.items[i].home.map_or(max_r, |h| ((h.w().max(h.h())) / p.grid).ceil() as i64);
             'rings: for r in 1..=max_r {
                 for k in -r..=r {
                     for (dx, dy) in [(k, -r), (k, r), (-r, k), (r, k)] {

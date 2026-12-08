@@ -4629,6 +4629,12 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if rep.wished > 0 {
         println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
     }
+    if rep.homed > 0 {
+        println!("areas      {} of {} part(s) stand in the rule area named for them", rep.homed - rep.astray.len(), rep.homed);
+        for (r, a) in &rep.astray {
+            println!("  warning  {r} stands outside {a}, the area named for it: give it room there, or move it by hand and lock it");
+        }
+    }
     if rep.snapped.pads > 0 {
         let sn = rep.snapped;
         println!("snapped    {} part(s) moved by less than half a step onto the {} mm routing grid: {} of {} small pads stand on a grid point with their middles (were {})", sn.moved, p.snap, sn.on_after, sn.pads, sn.on_before);
