@@ -340,6 +340,16 @@ fn boards_queued_together_are_a_batch_and_one_is_taken() {
     }
     let (ok, said) = run(&["queue", "--rank", "--batch", "1", "--json"]);
     assert!(ok && Json::parse(&said).unwrap().as_arr().len() == 2, "{said}");
+    // A batch or a board is looked for in the whole store, not among the newest runs only: the
+    // daemon picks them out before it counts (#23).
+    let older = d.client().jobs_of(1, None, Some("v1")).unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].get("id").and_then(|v| v.as_f64()), Some(1.0), "the run of v1, though #2 is newer");
+    assert_eq!(d.client().jobs_of(1, None, Some("v2.kicad_pcb")).unwrap()[0].get("id").and_then(|v| v.as_f64()), Some(2.0));
+    let (ok, said) = run(&["queue", "--rank", "--board", "v1", "--json"]);
+    assert!(ok && Json::parse(&said).unwrap().as_arr().len() == 1, "{said}");
+    let (ok, said) = run(&["queue", "--rank", "--batch", "7"]);
+    assert!(ok && said.contains("no run of batch 7"), "{said}");
     // One of them out of the store.
     let taken = d.dir.join("taken.kicad_pcb");
     let (ok, said) = run(&["queue", "take", "2", "-o", &taken.to_string_lossy()]);

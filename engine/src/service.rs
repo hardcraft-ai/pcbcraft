@@ -653,6 +653,20 @@ struct Helper {
     said: String,
 }
 
+/// The name of the board file a run read: from its record, else the first word of its command
+/// that is not an option.
+pub fn board_of(j: &Json) -> String {
+    let argv: Vec<&str> = j.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    j.get("record")
+        .and_then(|r| r.get("inputs"))
+        .and_then(|i| i.as_arr().iter().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("board")))
+        .and_then(|b| b.get("path"))
+        .and_then(|p| p.as_str())
+        .or_else(|| argv.iter().skip(1).find(|w| !w.starts_with('-')).copied())
+        .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()))
+        .unwrap_or_default()
+}
+
 /// A board's file as the daemon is to find it: the daemon does not stand where the command does.
 fn here(board: &Path) -> String {
     let whole = if board.is_absolute() { board.to_path_buf() } else { std::env::current_dir().map(|d| d.join(board)).unwrap_or_else(|_| board.to_path_buf()) };
@@ -1840,7 +1854,14 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             if parent.is_some() || !trials {
                 ids.retain(|i| sh.job(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
             }
-            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b))).take(limit).collect();
+            // ?board=NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
+            // Each is looked for in the whole store, not among the newest only.
+            let board = req.query.get("board").filter(|b| !b.is_empty());
+            let of_board = |j: &Json| board.is_none_or(|b| {
+                let n = board_of(j);
+                n == *b || n.strip_suffix(".kicad_pcb") == Some(b.as_str())
+            });
+            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b)) && of_board(j)).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
         ("POST", ["api", "jobs"]) => {
@@ -2283,6 +2304,18 @@ impl Client {
                 _ => {}
             }
         }
+    }
+
+    /// The newest runs of a batch or of a board, looked for in the whole store.
+    pub fn jobs_of(&self, limit: usize, batch: Option<u64>, board: Option<&str>) -> Result<Vec<Json>, String> {
+        let mut q = format!("/api/jobs?limit={limit}");
+        if let Some(b) = batch {
+            q.push_str(&format!("&batch={b}"));
+        }
+        if let Some(b) = board {
+            q.push_str(&format!("&board={}", b.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-._~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect::<String>()));
+        }
+        Ok(self.call("GET", &q, None)?.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default())
     }
 
     pub fn jobs(&self, limit: usize) -> Result<Vec<Json>, String> {

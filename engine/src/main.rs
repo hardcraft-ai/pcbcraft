@@ -3891,15 +3891,7 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
 
 /// The board a run was about: the file it read, by its name.
 fn run_board(j: &Json) -> String {
-    let argv: Vec<&str> = j.get("argv").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-    j.get("record")
-        .and_then(|r| r.get("inputs"))
-        .and_then(|i| i.as_arr().iter().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("board")))
-        .and_then(|b| b.get("path"))
-        .and_then(|p| p.as_str())
-        .or_else(|| argv.iter().skip(1).find(|w| !w.starts_with('-')).copied())
-        .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()))
-        .unwrap_or_default()
+    pcbcraft::service::board_of(j)
 }
 
 /// A figure of the board a run left, by its name in the record.
@@ -4041,7 +4033,11 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
     match a.pos.first().map(String::as_str) {
         None | Some("list") => {
             let wide = a.has("all") || a.has("rank") || a.has("board") || a.has("batch");
-            let mut jobs = c.jobs(if wide { 1000 } else { 300 })?;
+            // A batch or a board is looked for in the whole store: a night of short runs may
+            // have put thousands of runs after it.
+            let (batch, board) = (a.num("batch")?.map(|b| b as u64), a.get("board"));
+            let mut jobs = if batch.is_some() || board.is_some() { c.jobs_of(1000, batch, board)? } else { c.jobs(if wide { 1000 } else { 300 })? };
+            let capped = jobs.len() >= 1000;
             // --batch N: the runs queued together with queue add.
             if let Some(b) = a.num("batch")? {
                 jobs.retain(|j| in_batch(j, b));
@@ -4078,7 +4074,13 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
                 return Ok(true);
             }
             if jobs.is_empty() {
-                println!("queue      no runs yet");
+                match (batch, board) {
+                    (Some(b), _) => println!("queue      no run of batch {b}{} that left a board{}", board.map(|n| format!(" on {n}")).unwrap_or_default(), if a.has("rank") { "" } else { " or is queued" }),
+                    (None, Some(n)) => println!("queue      no run of {n}{}", if a.has("rank") { " that left a board" } else { "" }),
+                    (None, None) => println!("queue      no runs yet"),
+                }
+            } else if capped && !a.has("rank") {
+                println!("queue      the newest 1000; --batch N or --board NAME reach older ones");
             }
             for j in jobs.iter().rev() {
                 println!("{}", run_line(j));
