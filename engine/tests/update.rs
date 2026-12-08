@@ -93,9 +93,10 @@ fn the_project_library_by_a_bare_name_and_a_change_not_made() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A run is taken up from the changed pad only as far as the nearest via: what lies beyond stays.
+/// A pad leaves a net of two pads: the one pad left joins nothing, so the whole run of the net goes,
+/// its vias included, not only the piece from the changed pad to the first via.
 #[test]
-fn a_run_is_taken_up_as_far_as_its_first_via() {
+fn a_net_left_with_one_pad_loses_its_whole_run() {
     let board = BOARD.replace(
         r#"  (segment (start 10.8 10) (end 19.2 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))"#,
         r#"  (segment (start 10.8 10) (end 13 10) (width 0.25) (layer "F.Cu") (net "Net-(R1-Pad2)") (uuid "s1"))
@@ -108,8 +109,9 @@ fn a_run_is_taken_up_as_far_as_its_first_via() {
     let p = Plan { changes: vec![Change::PadNet { part: "R1".into(), pad: "2".into(), from: "Net-(R1-Pad2)".into(), to: "A".into() }], ..Default::default() };
     let mut now = b.clone();
     let done = take_up(&b, &mut now, &p);
-    assert_eq!((done.tracks, done.vias), (1, 0), "only the piece from the pad to the first via");
-    assert_eq!(now.tracks.iter().filter(|t| now.net_name(t.net) == "Net-(R1-Pad2)").count(), 2);
+    assert_eq!((done.tracks, done.vias), (3, 2), "the whole run, both vias with it");
+    assert_eq!(now.tracks.iter().filter(|t| now.net_name(t.net) == "Net-(R1-Pad2)").count(), 0);
+    assert_eq!(now.vias.iter().filter(|v| now.net_name(v.net) == "Net-(R1-Pad2)").count(), 0);
 }
 
 /// A pad leaves a plane net: its stub to the plane and the via at its end go, so that the way out

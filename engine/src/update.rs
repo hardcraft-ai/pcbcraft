@@ -2,7 +2,8 @@
 //! A changed schematic taken into a board that is placed and routed already, as KiCad's "Update
 //! PCB from Schematic" does, but as a command: what differs is listed in the board's terms (a
 //! value, a footprint, a pad's net, a net renamed, a part new or gone), then written, and only the
-//! copper that ended in a changed pad is taken up. Those nets are left open for `route --link`.
+//! copper that ended in a changed pad is taken up, with what is left of its way and leads nowhere,
+//! and the copper of a net that no longer joins two pads. Those nets are left open for `route --link`.
 
 use crate::board::{Board, NO_NET};
 use crate::drc;
@@ -439,12 +440,25 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     })).collect();
     let mut k = near_pad.iter();
     now.vias.retain(|_| !*k.next().unwrap());
-    // The copper of any net that ends in the hit pads, and the vias in them, taken up only as far
-    // as the nearest via or junction: a run a person may have shaped stays, and `route --link`
-    // builds on it. A via at the end of a run that went, left joining nothing but its net's zone,
-    // goes too: it was the changed pad's way down to the plane, and would stand in its new track's way.
+    // The copper of any net that ends in the hit pads, and the vias in them, taken up as far as
+    // the nearest via or junction. A via at the end of a run that went, left joining nothing but
+    // its net's zone, goes too: it was the changed pad's way down to the plane, and would stand in
+    // its new track's way. What is left of that way and leads nowhere goes below.
     let hit: Vec<crate::board::AbsPad> = hit.into_iter().cloned().collect();
     drc::take_up_runs(now, &drc::TakeUp { pads: &hit, any_net: true, nets: &ids, orphan_vias: true, ..Default::default() });
+    // A net that no longer has two pads joins nothing: its copper goes, unless a zone of it is
+    // there (GitHub #21). And what is left of the nets touched and leads nowhere goes too, the
+    // whole way back, not only the piece at the pad.
+    let mut pads_of = vec![0usize; now.nets.len().max(1)];
+    for ap in now.abs_pads() {
+        if let Some(c) = pads_of.get_mut(ap.net) {
+            *c += 1;
+        }
+    }
+    let gone: Vec<usize> = ids.iter().copied().filter(|&n| pads_of.get(n).copied().unwrap_or(0) < 2 && !now.zones.iter().any(|z| z.net == n)).collect();
+    now.tracks.retain(|t| t.locked || !gone.contains(&t.net));
+    now.vias.retain(|v| v.locked || !gone.contains(&v.net));
+    drc::drop_dangling(now, &ids);
     done.tracks = before_tracks - now.tracks.len();
     done.vias = before_vias - now.vias.len();
     // The nets this change opened, not every net open on the board (a plane net counted open

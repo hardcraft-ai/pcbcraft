@@ -2060,6 +2060,17 @@ fn route_link(a: &Args) -> Result<bool, String> {
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
     let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, ..Default::default() };
+    // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
+    // poured (GitHub #21). Named by their names they are routed.
+    if a.all("link").iter().any(|w| w.split(',').any(|w| w.trim() == "open")) {
+        let named: Vec<usize> = link::nets_named(&b, &a.all("link").iter().flat_map(|w| w.split(',')).map(|w| w.trim().to_string()).filter(|w| w != "open" && !w.is_empty()).collect::<Vec<_>>())?;
+        let unpoured: Vec<usize> = ask.nets.iter().copied().filter(|n| !named.contains(n) && b.zones.iter().any(|z| z.net == *n && z.fills.is_empty())).collect();
+        if !unpoured.is_empty() {
+            ask.nets.retain(|n| !unpoured.contains(n));
+            let names: Vec<String> = unpoured.iter().map(|&n| b.net_name(n).to_string()).collect();
+            println!("link       {} left alone: a zone of theirs is not poured and may join them (pcbcraft fill first, or name them to have them routed)", short_list(&names, 6));
+        }
+    }
     // A pair: its two nets, laid together anew.
     if let Some(v) = a.get("pair") {
         let (x, y) = link::pair_named(&b, v)?;
@@ -2982,6 +2993,16 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
     Ok(Optimised { board: b, doc, first, last: c, rounds, gains, changed })
 }
 
+/// The zones whose fill is not written, since copper near them changed: taken off the board too,
+/// so that the check said agrees with the file (GitHub #21), and told.
+fn stale_fills(b: &mut Board, doc: &kicad::Doc, out: &Path) {
+    let nets = kicad::drop_stale_fills(b, doc);
+    if !nets.is_empty() {
+        let names: Vec<String> = nets.iter().map(|&n| b.net_name(n).to_string()).collect();
+        println!("zones      the fill of the zones of {} is not written, as copper near them changed: pcbcraft fill {} pours them again", short_list(&names, 6), out.display());
+    }
+}
+
 /// The first few of a list, and how many more.
 fn short_list(v: &[String], n: usize) -> String {
     let mut s = v.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
@@ -3659,6 +3680,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     if !unrouted {
         tighten_after(&mut b, &before, &a);
     }
+    stale_fills(&mut b, &doc, &out);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
     print_check(&b, &chk);

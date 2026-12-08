@@ -104,3 +104,27 @@ fn the_places_of_the_corners_are_told() {
     let json = r.to_json(&b).write();
     assert!(json.contains(r#""kind":"acute""#) && json.contains(r#""layer":"F.Cu""#), "{json}");
 }
+
+/// A via at the end of a track that leads nowhere else, and a via that joins nothing at all, are
+/// told by the check, and the tidy takes them up with the track.
+#[test]
+fn a_via_that_joins_nothing_is_told_and_taken_up() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (footprint "tp" (layer "F.Cu") (at 0 0) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "tp" (layer "F.Cu") (at 10 0) (property "Reference" "TP2" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "s1"))
+  (segment (start 5 0) (end 5 4) (width 0.25) (layer "F.Cu") (net 1) (uuid "s2"))
+  (via (at 5 4) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1"))
+  (via (at 2 6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v2")))"#;
+    let mut b = kicad::parse(text).unwrap().0;
+    let r = drc::check(&b);
+    assert_eq!(r.count("dangling"), 2, "{:?}", r.violations);
+    drc::drop_dangling(&mut b, &[1]);
+    assert!(b.vias.is_empty(), "{:?}", b.vias);
+    assert_eq!(b.tracks.len(), 1, "the stub to the via goes, the run between the pads stays");
+    assert_eq!(drc::check(&b).count("dangling"), 0);
+}

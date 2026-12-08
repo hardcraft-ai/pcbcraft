@@ -49,6 +49,121 @@ fn copper_mark(board: &Board) -> u64 {
     h.finish()
 }
 
+/// How far from what changed a zone's fill may still be true, mm: past the clearance and the
+/// thermal spokes of what is near.
+const FILL_REACH: f64 = 1.0;
+
+/// Where the copper of the board differs from the file it was read from: boxes about the parts
+/// that moved (where they stood and where they stand), the copper taken up and the copper laid.
+/// Empty when nothing differs.
+fn changed_boxes(board: &Board, doc: &Doc) -> Vec<Aabb> {
+    let mut out = Vec::new();
+    if copper_mark(board) == doc.copper {
+        return out;
+    }
+    let items = doc.root.items();
+    let found = doc.footprints();
+    let nodes = if found.len() == board.parts.len() { found } else { doc.part_nodes.clone() };
+    let pads = board.abs_pads();
+    for (i, (part, &ni)) in board.parts.iter().zip(&nodes).enumerate() {
+        let Some(at) = items.get(ni).and_then(|n| n.child("at")) else { continue };
+        let (was, rot) = (Pt::new(at.f64(1).unwrap_or(0.0), at.f64(2).unwrap_or(0.0)), at.f64(3).unwrap_or(0.0));
+        if was.dist(part.pos) < 1e-6 && (rot - part.rot).abs() < 1e-6 {
+            continue;
+        }
+        let mut b = part.abs_body();
+        for a in pads.iter().filter(|a| a.part == i) {
+            let x = a.shape.aabb();
+            b.add(x.lo);
+            b.add(x.hi);
+        }
+        // Turned, it may reach anywhere within its half diagonal of where it stood.
+        let r = (b.w().max(b.h()) / 2.0).max(0.0);
+        out.push(b.grow(r));
+        let d = was - part.pos;
+        out.push(Aabb { lo: b.lo + d, hi: b.hi + d }.grow(r));
+    }
+    let mut left: std::collections::HashMap<Piece, usize> = std::collections::HashMap::new();
+    for p in board.tracks.iter().map(piece_of_track).chain(board.vias.iter().map(piece_of_via)) {
+        *left.entry(p).or_default() += 1;
+    }
+    let track_box = |t: &Track| {
+        let mut b = Aabb::empty();
+        b.add(t.a);
+        b.add(t.b);
+        b.grow(t.width / 2.0)
+    };
+    let via_box = |v: &Via| Aabb { lo: v.pos, hi: v.pos }.grow(v.dia / 2.0);
+    for n in items.iter().filter(|n| matches!(n.head(), "segment" | "via" | "arc")) {
+        let (tracks, via) = copper_of_node(n, &board.layers);
+        let pieces: Vec<Piece> = tracks.iter().map(piece_of_track).chain(via.iter().map(piece_of_via)).collect();
+        let mut need: std::collections::HashMap<Piece, usize> = std::collections::HashMap::new();
+        for p in &pieces {
+            *need.entry(*p).or_default() += 1;
+        }
+        if !pieces.is_empty() && need.iter().all(|(p, c)| left.get(p).copied().unwrap_or(0) >= *c) {
+            for (p, c) in need {
+                *left.get_mut(&p).unwrap() -= c;
+            }
+        } else {
+            out.extend(tracks.iter().map(track_box));
+            out.extend(via.iter().map(via_box));
+        }
+    }
+    for t in &board.tracks {
+        if let Some(c) = left.get_mut(&piece_of_track(t)).filter(|c| **c > 0) {
+            *c -= 1;
+            out.push(track_box(t));
+        }
+    }
+    for v in &board.vias {
+        if let Some(c) = left.get_mut(&piece_of_via(v)).filter(|c| **c > 0) {
+            *c -= 1;
+            out.push(via_box(v));
+        }
+    }
+    out
+}
+
+/// Is the fill of a zone drawn within `outline` still true where the board `changed`?
+fn fill_holds(changed: &[Aabb], outline: &Aabb) -> bool {
+    changed.iter().all(|c| c.grow(FILL_REACH).gap(outline) > 0.0)
+}
+
+/// The box of a zone node's outlines.
+fn zone_node_box(n: &Sx) -> Aabb {
+    let mut b = Aabb::empty();
+    for pg in n.items().iter().filter(|c| c.head() == "polygon") {
+        for xy in pg.child("pts").map(|p| p.items()).unwrap_or_default().iter().filter(|c| c.head() == "xy") {
+            b.add(Pt::new(xy.f64(1).unwrap_or(0.0), xy.f64(2).unwrap_or(0.0)));
+        }
+    }
+    b
+}
+
+/// Take the fills off the board's zones that the file is written without, as `save` writes it:
+/// those near copper or parts that changed since the file was read. The nets of those zones.
+pub fn drop_stale_fills(board: &mut Board, doc: &Doc) -> Vec<usize> {
+    let changed = changed_boxes(board, doc);
+    let mut nets = Vec::new();
+    if changed.is_empty() {
+        return nets;
+    }
+    for z in board.zones.iter_mut().filter(|z| !z.fills.is_empty()) {
+        let mut b = Aabb::empty();
+        for p in z.polys.iter().flatten() {
+            b.add(*p);
+        }
+        if !fill_holds(&changed, &b) {
+            z.fills.clear();
+            if !nets.contains(&z.net) {
+                nets.push(z.net);
+            }
+        }
+    }
+    nets
+}
+
 impl Doc {
     /// Say whether the vias are covered by solder mask (tented) or left open in it, on both
     /// faces. That is a property of the whole board, kept in its setup.
@@ -1288,8 +1403,8 @@ pub struct SaveOptions {
 }
 
 /// Write the board back: part positions, tracks and vias from the model, everything else from the
-/// loaded file. Zone fills are dropped when the copper has changed, because they no longer match
-/// it (fill again with KiCad); a board whose copper is as it was read keeps them.
+/// loaded file. A zone's fill is dropped where the copper near it has changed, because it no longer
+/// matches it (fill again); a zone away from every change keeps it.
 pub fn save(board: &Board, doc: &Doc, path: &Path, opts: &SaveOptions) -> Result<(), String> {
     crate::changes::not_open(path)?;
     std::fs::write(path, to_string(board, doc, opts)).map_err(|e| format!("{}: {e}", path.display()))
@@ -1299,6 +1414,10 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     let mut root = doc.root.clone();
     let items = root.items_mut().expect("board file is a list");
     let fills_hold = opts.outline.is_none() && copper_mark(board) == doc.copper;
+    // A zone away from all that changed keeps its fill (GitHub #21): what moved or was laid
+    // elsewhere does not change it.
+    let changed = if fills_hold || opts.outline.is_some() { Vec::new() } else { changed_boxes(board, doc) };
+    let zone_holds = |n: &Sx| fills_hold || (opts.outline.is_none() && fill_holds(&changed, &zone_node_box(n)));
 
     // The footprints as they stand in the tree now: a command that took a drawing out of the top
     // of the tree, or put one in, may have left the places it knows behind (a `locked` meant for a
@@ -1396,7 +1515,7 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
     // A teardrop goes with the copper of its net: it stays where that copper is as it was.
     items.retain(|n| !(n.head() == "zone" && is_teardrop(n) && touched.contains(&(num(n, "net", 0.0) as usize))));
     for n in items.iter_mut() {
-        if n.head() == "zone" && !fills_hold {
+        if n.head() == "zone" && !zone_holds(n) {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
         }
     }

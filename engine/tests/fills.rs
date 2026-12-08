@@ -42,3 +42,35 @@ fn a_filled_pour_joins_its_net() {
     let moved = kicad::to_string(&poured, &doc, &kicad::SaveOptions::default());
     assert!(!moved.contains("filled_polygon"));
 }
+
+/// Two pads and a pour of their net: the pour ends on one pad (its corner inside the pad) and
+/// covers the other. The two are joined; and a part moved far from the pour leaves it in the file.
+#[test]
+fn a_pour_that_ends_on_a_pad_joins_it_and_a_far_move_keeps_it() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND") (net 2 "S")
+  (footprint "tp" (layer "F.Cu") (at 0 0) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu" "F.Mask") (net 1 "GND")))
+  (footprint "tp" (layer "F.Cu") (at 10 0) (property "Reference" "TP2" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu" "F.Mask") (net 1 "GND")))
+  (footprint "tp" (layer "F.Cu") (at 40 30) (property "Reference" "TP3" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "S")))
+  (footprint "tp" (layer "F.Cu") (at 45 30) (property "Reference" "TP4" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "S")))
+  (zone (net 1) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-0000-0000-00000000f222") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes)
+    (polygon (pts (xy 0.5 -3) (xy 13 -3) (xy 13 3) (xy 0.5 3)))
+    (filled_polygon (layer "F.Cu") (pts (xy 0.5 -0.5) (xy 12 -3) (xy 12 3) (xy 0.5 0.5)))))"#;
+    let (mut b, doc) = kicad::parse(text).unwrap();
+    let gnd = b.net_id("GND").unwrap();
+    let open = drc::check(&b).unconnected.iter().filter(|(n, _)| *n == gnd).map(|(_, k)| *k).sum::<usize>();
+    assert_eq!(open, 0, "the pour's end lies in TP1's pad");
+    let tp4 = b.parts.iter().position(|p| p.refdes == "TP4").unwrap();
+    b.parts[tp4].pos.x += 2.0;
+    let moved = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    assert!(moved.contains("filled_polygon"), "a part moved far from the pour leaves its fill");
+    let tp2 = b.parts.iter().position(|p| p.refdes == "TP2").unwrap();
+    b.parts[tp2].pos.y += 1.0;
+    let moved = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    assert!(!moved.contains("filled_polygon"), "a part moved in the pour takes its fill away");
+}

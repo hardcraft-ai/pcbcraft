@@ -412,12 +412,20 @@ pub fn check(board: &Board) -> Report {
                 }
                 // The pour stops at a drilled hole and may reach a pad by narrow spokes only, so
                 // a pad or via is looked at all over its copper, not at its middle alone.
+                // A pour that overlaps the pad anywhere joins it, as KiCad's connectivity has it:
+                // a long pad reached only at its very end too (GitHub #21). The pad is looked at
+                // every 0.05 mm, and a corner of the pour standing in the pad counts.
                 let touches = |shape: &RBox| {
                     let bb = shape.aabb();
-                    (0..=6).any(|i| (0..=6).any(|j| {
-                        let q = Pt::new(bb.lo.x + bb.w() * i as f64 / 6.0, bb.lo.y + bb.h() * j as f64 / 6.0);
-                        shape.sdf(q) < -0.01 && within(q)
-                    }))
+                    if hi.x < bb.lo.x || lo.x > bb.hi.x || hi.y < bb.lo.y || lo.y > bb.hi.y {
+                        return false;
+                    }
+                    let (nx, ny) = (((bb.w() / 0.05).ceil() as usize).clamp(6, 64), ((bb.h() / 0.05).ceil() as usize).clamp(6, 64));
+                    poly.iter().any(|&v| shape.sdf(v) < -0.01)
+                        || (0..=nx).any(|i| (0..=ny).any(|j| {
+                            let q = Pt::new(bb.lo.x + bb.w() * i as f64 / nx as f64, bb.lo.y + bb.h() * j as f64 / ny as f64);
+                            shape.sdf(q) < -0.01 && within(q)
+                        }))
                 };
                 let hit = match it.kind {
                     Kind::Via(v) => it.layers & bit != 0 && touches(&RBox::circle(board.vias[v].pos, board.vias[v].dia / 2.0)),
@@ -637,6 +645,12 @@ pub fn check(board: &Board) -> Report {
         let t = &board.tracks[i];
         rep.violations.push(Violation { kind: "dangling", nets: (t.net, t.net), at: e, actual: 0.0, required: 0.0, what: format!("track of {} on {} ends in nothing", board.net_name(t.net), board.layers[t.layer]) });
     }
+    // A via that joins copper on one layer or none, as KiCad warns of it (GitHub #21).
+    for (i, items, _) in dangling_vias(board) {
+        let v = &board.vias[i];
+        let what = if items == 0 { "joins nothing" } else { "ends a track and joins it to nothing" };
+        rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} {what}", board.net_name(v.net)) });
+    }
     let waiting = board.waiting();
     rep.waiting = waiting.iter().filter(|w| **w).count();
     if rep.waiting > 0 {
@@ -726,6 +740,57 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
     out
 }
 
+/// The vias that lead nowhere: by index, with how many pieces of copper meet them (tracks, pads,
+/// zones, vias stacked on them) and on how many layers. A via that nothing meets, or that one
+/// track meets and nothing else, is the end of a way that goes on nowhere. A via that only a zone
+/// or a pad meets is left out: it stitches a plane, or stands in a pad, by intent.
+pub fn dangling_vias(board: &Board) -> Vec<(usize, usize, usize)> {
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let near = 1e-3;
+    let mut out = Vec::new();
+    for (i, v) in board.vias.iter().enumerate() {
+        if v.net == NO_NET {
+            continue;
+        }
+        let mask = v.layer_mask(nl);
+        let r = v.dia / 2.0 + near;
+        let (mut items, mut layers, mut tracks) = (0usize, 0u32, 0usize);
+        for t in board.tracks.iter().filter(|t| t.net == v.net && mask & (1 << t.layer) != 0) {
+            if dist_pt_seg(v.pos, t.a, t.b) <= r + t.width / 2.0 {
+                items += 1;
+                tracks += 1;
+                layers |= 1 << t.layer;
+            }
+        }
+        for p in pads.iter().filter(|p| p.net == v.net && p.shape.sdf(v.pos) <= v.dia / 2.0) {
+            items += 1;
+            layers |= p.layers & mask;
+        }
+        // Another via of the net at the same place (holes stacked) joins it on the layers it has.
+        for (j, u) in board.vias.iter().enumerate() {
+            if j != i && u.net == v.net && u.pos.dist(v.pos) < near {
+                items += 1;
+                layers |= u.layer_mask(nl) & mask;
+            }
+        }
+        for z in board.zones.iter().filter(|z| z.net == v.net) {
+            for l in (0..nl).filter(|l| mask & z.layers & (1 << l) != 0) {
+                let poured = if z.fills.is_empty() { z.polys.iter().any(|poly| point_in_poly(v.pos, poly)) } else { z.fills.iter().any(|(fl, poly)| *fl == l && point_in_poly(v.pos, poly)) };
+                if poured {
+                    items += 1;
+                    layers |= 1 << l;
+                }
+            }
+        }
+        let n = layers.count_ones() as usize;
+        if items == 0 || (items == 1 && tracks == 1) {
+            out.push((i, items, n));
+        }
+    }
+    out
+}
+
 /// Take up the tracks that lead nowhere: a track with an end that touches nothing, and then the
 /// one that led to it, until every end left touches something. A track that another track or a
 /// via meets part-way along is cut there instead, and only the piece beyond goes. Tracks laid by
@@ -734,11 +799,20 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
 pub fn drop_dangling(board: &mut Board, nets: &[usize]) -> usize {
     let mut taken = 0;
     loop {
+        // A via that one piece of copper meets, or none, is the end of a run that leads nowhere.
+        let dead: Vec<usize> = dangling_vias(board).into_iter().filter(|&(i, items, _)| items <= 1 && !board.vias[i].locked && nets.contains(&board.vias[i].net)).map(|(i, _, _)| i).collect();
+        taken += dead.len();
+        for &i in dead.iter().rev() {
+            board.vias.remove(i);
+        }
         let mut loose: Vec<(usize, Pt)> = dangling(board).into_iter().filter(|&(i, _)| !board.tracks[i].locked && nets.contains(&board.tracks[i].net)).collect();
         loose.sort_by_key(|d| d.0);
         loose.dedup_by_key(|d| d.0);
         if loose.is_empty() {
-            return taken;
+            if dead.is_empty() {
+                return taken;
+            }
+            continue;
         }
         taken += loose.len();
         let mut gone = Vec::new();
