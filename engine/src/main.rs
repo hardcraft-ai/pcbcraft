@@ -279,6 +279,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --utilization X      share of a chosen board covered by parts, default 0.3
       --aspect X           width to height ratio of a chosen board, default 1.4
       --spacing MM         free space between courtyards, default 0.5
+      --snap MM            the routing grid the parts are snapped to at the end, default 0.1: each
+                           part not locked moves by less than half a step so that the middles of its
+                           small pads stand on grid points (route --grid MM for another grid; 0 = off)
       --sides front        bring the unlocked parts on the back to the front first (needs KiCad);
                            without it every part stays on the side it is on
       --style NAME         balanced (default), compact, roomy, grouped, grid
@@ -4415,6 +4418,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
     if let Some(v) = a.num("spacing")? {
         p.spacing = v;
     }
+    if let Some(v) = a.num("snap")? {
+        p.snap = v.max(0.0);
+    }
     if let Some(v) = a.num("utilization")? {
         p.utilization = v;
     }
@@ -4542,6 +4548,10 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     if rep.wished > 0 {
         println!("apart      {} of {} pairs of parts that wish to stand apart do", rep.wished - rep.close, rep.wished);
     }
+    if rep.snapped.pads > 0 {
+        let sn = rep.snapped;
+        println!("snapped    {} part(s) moved by less than half a step onto the {} mm routing grid: {} of {} small pads stand on a grid point with their middles (were {})", sn.moved, p.snap, sn.on_after, sn.pads, sn.on_before);
+    }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
     if let Some(r) = &opts.outline {
         if had_outline {
@@ -4611,6 +4621,7 @@ fn place_params_json(p: &PlaceParams) -> Json {
         ("seed", (p.seed as usize).into()),
         ("effort", p.effort.into()),
         ("spacing", p.spacing.into()),
+        ("snap", p.snap.into()),
         ("pin_space", p.pin_space.into()),
         ("utilization", p.utilization.into()),
         ("aspect", p.aspect.into()),
