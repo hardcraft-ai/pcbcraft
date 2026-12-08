@@ -556,6 +556,27 @@ fn open_vias(root: &Sx) -> [bool; 2] {
 
 /// A text on a silkscreen layer. `turn` is the rotation of the footprint it belongs to: the file
 /// gives a footprint's text its angle on the board, we keep the angle on top of the part's.
+/// A text as KiCad shows it: every `${NAME}` the footprint knows replaced with what it stands for
+/// (the reference, the value, a field by its name, `${NET_NAME(1)}`, `${SHORT_NET_NAME(1)}` and
+/// `${PIN_NAME(1)}` of a pad). A name that is not known stays as written, as it does in KiCad.
+/// The text is what is drawn and measured; the file keeps what was written.
+fn shown_text(raw: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(j) = rest.find('}') else { break };
+        match known(&rest[2..j]) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[..=j]),
+        }
+        rest = &rest[j + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkText> {
     let back = silk_side(node)?;
     let at = node.child("at")?;
@@ -802,15 +823,40 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     // Silkscreen: the footprint's drawing, its reference and any other text printed there.
     let mut silk: Vec<SilkLine> = Vec::new();
     let mut texts: Vec<SilkText> = Vec::new();
+    // What a text may name in `${…}`: the footprint's own name parts, its fields, and what each
+    // pad is joined to. Nets are numbered with their names beside them by the time this is read.
+    let (lib, name) = fp.text(1).unwrap_or("").rsplit_once(':').unwrap_or(("", fp.text(1).unwrap_or("")));
+    let of_pad = |pad: &str, what: &str| -> Option<String> {
+        let p = fp.children("pad").find(|p| p.text(1) == Some(pad))?;
+        Some(match what {
+            "PIN_NAME" => p.child("pinfunction").and_then(|t| t.text(1)).unwrap_or("").to_string(),
+            _ => {
+                let net = p.child("net").and_then(|n| n.text(2).or(n.text(1))).unwrap_or("");
+                if what == "SHORT_NET_NAME" { net.rsplit('/').next().unwrap_or("").to_string() } else { net.to_string() }
+            }
+        })
+    };
+    let known = |var: &str| -> Option<String> {
+        if let Some((what, pad)) = var.strip_suffix(')').and_then(|v| v.split_once('(')) {
+            return matches!(what, "NET_NAME" | "SHORT_NET_NAME" | "PIN_NAME").then(|| of_pad(pad.trim(), what)).flatten();
+        }
+        match var {
+            "REFERENCE" => Some(refdes.clone()),
+            "VALUE" => Some(value.clone()),
+            "FOOTPRINT_NAME" => Some(name.to_string()),
+            "FOOTPRINT_LIBRARY" => Some(lib.to_string()),
+            _ => fields.iter().find(|f| f.0 == var).or_else(|| fields.iter().find(|f| f.0.eq_ignore_ascii_case(var))).map(|f| f.1.clone()),
+        }
+    };
     for c in fp.items() {
         match c.head() {
             "property" => {
                 let reference = c.text(1) == Some("Reference");
-                texts.extend(silk_text(c, c.text(2).unwrap_or(""), prot, reference));
+                texts.extend(silk_text(c, &shown_text(c.text(2).unwrap_or(""), &known), prot, reference));
             }
             "fp_text" => {
                 let reference = c.text(1) == Some("reference");
-                let shown = c.text(2).unwrap_or("").replace("${REFERENCE}", &refdes);
+                let shown = shown_text(c.text(2).unwrap_or(""), &known);
                 texts.extend(silk_text(c, &shown, prot, reference || c.text(2) == Some("${REFERENCE}")));
             }
             h if h.starts_with("fp_") => silk.extend(silk_lines(c)),

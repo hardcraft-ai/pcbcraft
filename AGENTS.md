@@ -28,7 +28,11 @@ needed to start.
 7. [skill/print/SKILL.md](skill/print/SKILL.md): printing a part on the person's own Prusa printer: material from
    what the part is for, laid on its face, sliced with the maker's profiles by name, checked for what prints in
    the air, sent over PrusaLink, logged. `skill/print/printjob.py` does it, with Python and PrusaSlicer only.
-8. `pcbcraft help`: every command and option, always up to date with the code.
+8. [skill/logic-header/SKILL.md](skill/logic-header/SKILL.md): headers a logic analyser plugs onto, for a board
+   that gets no fixture: the lines chosen with the person, each pin's net and channel printed from the board's own
+   data, the map of channels and nets as JSON. `skill/logic-header/logic_header.py` makes the footprint and the
+   map, with Python only.
+9. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 
@@ -78,6 +82,7 @@ or writes manufacturing files; the engine calls `kicad-cli` and KiCad's Python a
 | Track widths for an impedance or a current | `engine/src/calc.rs` |
 | Meanders for lengths that must agree | `engine/src/tune.rs` (`TuneParams`) |
 | Names on the silkscreen: sizes, gaps, where a name may go | `engine/src/silk.rs` (`SilkParams`, `plan`) |
+| What a text of a footprint shows: `${REFERENCE}`, a field, the net or pin name of a pad put in | `engine/src/kicad.rs` (`shown_text`, and what is known in `parse_footprint`) |
 | Test points, guide pin holes, the fixture: probe sizes and their holes, headers, what goes into the pin map | `engine/src/testpoints.rs`, `engine/src/jig.rs` (`PROBES`, `JigParams`; `Modules` for the grid of fixture sizes); the method in `skill/jig/SKILL.md` |
 | What a board says about itself: name, code, sticker frame, logo, and where they go | `engine/src/marks.rs` (`MarkParams`, `apply`), the codes in `engine/src/code2d.rs`, logos in `engine/src/svgin.rs` |
 | Proofs on paper: the panels, their colours, the PDF itself | `engine/src/proof.rs` |

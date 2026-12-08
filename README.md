@@ -101,7 +101,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft board-setup netclasses part-models enclosure print jig bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft board-setup netclasses part-models enclosure print jig logic-header bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
@@ -336,7 +336,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board, headers for a logic analyser | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 
