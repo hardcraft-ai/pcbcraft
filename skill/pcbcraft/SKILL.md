@@ -225,7 +225,8 @@ routing", "let it run overnight", or when a board is routed and the session move
   where the other machine reaches it (`"listen"` in its `settings.json`) and name the key there:
   `"helpers": {"key": "16 characters or more"}`. On the lending machine the same file may hold it all for a
   service that starts with the machine: `"lend": {"to": "HOST:PORT", "key": "..."}`. `pcbcraft optimise` and
-  `pcbcraft daemon status` list the machines that lend, what each has done, and when one has gone quiet. Nothing
+  `pcbcraft daemon status` list the machines that lend, what each has done, and when one has gone quiet; the
+  daemon's page shows the same, and for each run on a flagged board which machine did how many of its trials. Nothing
   depends on a lender: what a silent or slow one holds is done elsewhere, and the daemon measures every board it
   gets back itself. Setting this up between a person's machines is theirs to ask for; the key is a secret of
   theirs and goes in no file that is shared.
