@@ -94,8 +94,11 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         let pad = &mut part.pads[a.pad];
         pad.net = k;
         pad.pos = m;
-        pad.hx = w / 2.0;
-        pad.hy = w / 2.0;
+        // As wide as the centre line: the router leads a track narrower than that out of the pad
+        // through a neck, and the line is to start at the pad's middle. The breakout point has
+        // room for it.
+        pad.hx = (pitch + w) / 2.0;
+        pad.hy = (pitch + w) / 2.0;
         pad.r = 0.0;
         // The other pad of the end leaves the board for the routing.
         let gone = &mut t.parts[b.part].pads[b.pad];

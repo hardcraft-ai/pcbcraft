@@ -228,6 +228,9 @@ struct Term {
     /// The width of the entry stubs when it is narrower than the net's track: a pad too small for
     /// a stub at the class's width is left through a neck as wide as the pad.
     neck: Option<f64>,
+    /// Where a neck bends on its way to a cell: it leaves the pad straight along its length and
+    /// turns to the cell past the pad's end.
+    elbows: HashMap<u32, Pt>,
     /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
     /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
@@ -481,6 +484,9 @@ type Lump = (Vec<u32>, Vec<(usize, (usize, usize))>);
 type HardMaps = (Vec<Vec<u16>>, Vec<Vec<u16>>);
 
 /// Make a straight piece of track fixed copper of its net in the maps of every routing class.
+/// The narrowest neck the router lays out of a pad smaller than its net's track, mm.
+const MIN_NECK: f64 = 0.1;
+
 /// `w`: the track's width; the class `k` gives its clearances (a neck is narrower than its class).
 fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (k, owner, layer, w): (usize, u16, usize, f64), (a, e): (Pt, Pt)) {
     let g = grid.g;
@@ -892,6 +898,21 @@ fn disc_exact(r: f64, g: f64, nx: usize) -> Vec<i64> {
 
 /// The grid directions, one bit each, that make an acute corner with a track leaving the same
 /// point towards `along`.
+/// The bend of a neck from a long pad's middle to the grid point `e` past one of its ends: the
+/// point on the pad's long axis level with `e`. None when `e` is not past an end of a long pad, or
+/// lies on its axis already.
+fn elbow_of(sh: &RBox, e: Pt) -> Option<Pt> {
+    let l = unrot(e - sh.c, sh.rot);
+    let k = if sh.hy > sh.hx && l.y.abs() > sh.hy {
+        Pt::new(0.0, l.y)
+    } else if sh.hx > sh.hy && l.x.abs() > sh.hx {
+        Pt::new(l.x, 0.0)
+    } else {
+        return None;
+    };
+    (k.dist(l) > 1e-6).then(|| sh.c + rot(k, sh.rot))
+}
+
 fn acute_dirs(along: Pt) -> u8 {
     let mut bits = 0;
     for (d, mv) in MOVES.iter().enumerate() {
@@ -1407,8 +1428,10 @@ impl Router {
                             }
                         }
                     }
-                    if cells.is_empty() {
-                        // Pad narrower than the track or between grid lines: the nearest grid point.
+                    if cells.is_empty() && 2.0 * sh.hx.min(sh.hy) + 1e-6 >= w {
+                        // A pad as wide as the track but between grid lines: the nearest grid point.
+                        // A pad narrower than the track gets none here: a track wider than the pad
+                        // would end on it. It is left through a neck below.
                         let ix = (((sh.c.x - x0) / g).round().max(0.0) as usize).min(nx - 1);
                         let iy = (((sh.c.y - y0) / g).round().max(0.0) as usize).min(ny - 1);
                         for l in 0..nl {
@@ -1432,7 +1455,7 @@ impl Router {
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, on_plane: stands, anchors: None });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: stands, anchors: None });
             }
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
@@ -1479,22 +1502,36 @@ impl Router {
         let mut stubs: Vec<(usize, usize, usize, Pt, Pt, f64)> = Vec::new(); // (net, class, layer, pad end, grid end, width)
         let mut sharp: HashMap<u32, u8> = HashMap::new();
         let mut entered: Vec<(usize, usize)> = Vec::new();
-        for (ni, ti) in no_cell {
+        let waiting: Vec<(usize, Pt)> = no_cell.iter().map(|&(ni, ti)| (nets[ni].net, pads[nets[ni].terms[ti].pad].shape.c)).collect();
+        for (wi, &(ni, ti)) in no_cell.iter().enumerate() {
             let (net, k) = (nets[ni].net, nets[ni].k);
+            // Of two ways out as short as each other, the one further from the pads of other nets
+            // still to get theirs: a neck that turns aside past the end of its pad turns away from
+            // the neighbour that has yet to leave its own.
+            let crowd = |e: Pt| waiting[wi + 1..].iter().filter(|w| w.0 != net).map(|w| w.1.dist(e)).fold(f64::INFINITY, f64::min);
             let ap = &pads[nets[ni].terms[ti].pad];
             let (sh, a) = (ap.shape, ap.shape.c);
             let mut found: Vec<u32> = Vec::new();
+            let mut elbows: HashMap<u32, Pt> = HashMap::new();
             // First a stub at the class's width. A wide class whose stub finds no room leaves the
             // pad through a neck instead: a stub as wide as the pad's narrow side (never narrower
             // than the default track), long enough that a track at the class's width may start at
             // its far end. Only the neck is narrow; it keeps the class's clearances (its twin's).
+            // A pad narrower than the class's track goes straight to the neck, whatever the class:
+            // the default class too, which has no narrower twin (its neck keeps its own clearances).
             let twin = narrow_of[k];
+            let pad_w = 2.0 * sh.hx.min(sh.hy);
+            let thin = pad_w < sizes[k].w - 1e-6;
             let mut neck = None;
             for (i, (sk, reach)) in [(k, reach), (twin, reach + 2.0 * sizes[k].w)].into_iter().enumerate() {
-                if !found.is_empty() || (i == 1 && twin == k) {
+                if !found.is_empty() || (i == 0 && thin) || (i == 1 && twin == k && !thin) {
                     continue;
                 }
-                let sw = if i == 1 { (2.0 * sh.hx.min(sh.hy)).clamp(sizes[twin].w, sizes[k].w) } else { sizes[k].w };
+                let sw = match i {
+                    0 => sizes[k].w,
+                    _ if twin != k => pad_w.clamp(sizes[twin].w, sizes[k].w),
+                    _ => pad_w.min(sizes[k].w).max(MIN_NECK),
+                };
                 if i == 1 {
                     neck = Some(sw);
                 }
@@ -1510,42 +1547,58 @@ impl Router {
                     for iy in iy0..=iy1 {
                         for ix in ix0..=ix1 {
                             let c = iy * nx + ix;
-                            if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
+                            // A neck of a pad narrower than the track ends off the pad: the track
+                            // that goes on from it is not to lie on the pad.
+                            let d = sh.sdf(cell_pos(c));
+                            if d <= reach && (i == 0 || !thin || d > 1e-6) && allowed(hard_t[k][l * plane + c], net) {
                                 cand.push((cell_pos(c).dist(a), c));
                             }
                         }
                     }
-                    cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+                    let key = |&(len, c): &(f64, usize)| ((len * 1e6).round() as i64, -(crowd(cell_pos(c)) * 1e6).round() as i64, c);
+                    cand.sort_by_key(key);
                     let mut served: Vec<usize> = Vec::new();
-                    for &(len, c) in &cand {
+                    for &(_, c) in &cand {
                         if served.contains(&c) {
                             continue;
                         }
                         let e = cell_pos(c);
-                        // A shape far from one end of the stub is far from all of it.
-                        let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
-                            let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
-                            o.shape.sdf(a) > len + half + cl || o.shape.dist_seg(a, e) - half >= cl - 1e-9
-                        });
-                        let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
-                            let n = ko.poly.len();
-                            !point_in_poly(a, &ko.poly) && !point_in_poly(e, &ko.poly) && (0..n).all(|i| dist_seg_seg(a, e, ko.poly[i], ko.poly[(i + 1) % n]) >= half)
-                        });
-                        let clear_of_edge = b.edges.iter().all(|&(p, q)| dist_seg_seg(a, e, p, q) - half >= rules.edge_clearance - 1e-9);
-                        // Copper that stays (locked or kept from before) is in the maps only at its
-                        // grid points; the stub between them is checked against its exact shape.
-                        let clear_of_kept = b.tracks.iter().filter(|t| (params.keep || t.locked) && t.net != net && t.layer == l && t.net != NO_NET).all(|t| dist_seg_seg(a, e, t.a, t.b) - half - t.width / 2.0 >= sz.gap(&size_of(t.net)) - 1e-9)
-                            && b.vias.iter().filter(|v| (params.keep || v.locked) && v.net != net && v.net != NO_NET && v.layer_mask(nl) & (1 << l) != 0).all(|v| dist_pt_seg(v.pos, a, e) - half - v.dia / 2.0 >= sz.gap(&size_of(v.net)) - 1e-9);
-                        let clear_of_stubs = stubs.iter().all(|&(n2, k2, l2, p, q, w2)| n2 == net || l2 != l || dist_seg_seg(a, e, p, q) >= half + w2 / 2.0 + pair(&sz, &sizes[k2]) - 1e-9);
-                        // The stub may not close a grid point where a track of another net ends on
-                        // its pad: such a point is a place to start from whatever the maps say.
-                        let spares_ends = nets.iter().filter(|o| o.net != net).all(|o| {
-                            let r = m(half + sizes[o.k].w / 2.0 + pair(&sz, &sizes[o.k]));
-                            o.terms.iter().all(|t| {
-                                pads[t.pad].shape.sdf(a) > len + r + reach + g || t.cells.iter().all(|&n| n as usize / plane != l || dist_pt_seg(cell_pos(n as usize % plane), a, e) >= r)
-                            })
-                        });
-                        if !(clear_of_pads && clear_of_keepouts && clear_of_edge && clear_of_stubs && clear_of_kept && spares_ends) {
+                        // A neck leaves a long pad along its length: straight out past its end, and
+                        // only there aside to the grid point, so that it never runs slanting past the
+                        // pad next to it.
+                        let elbow = if i == 1 { elbow_of(&sh, e) } else { None };
+                        let segs: Vec<(Pt, Pt)> = match elbow {
+                            Some(k) => vec![(a, k), (k, e)],
+                            None => vec![(a, e)],
+                        };
+                        let clear = |p: Pt, q: Pt| -> bool {
+                            let len = p.dist(q);
+                            // A shape far from one end of the stub is far from all of it.
+                            let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
+                                let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
+                                o.shape.sdf(p) > len + half + cl || o.shape.dist_seg(p, q) - half >= cl - 1e-9
+                            });
+                            let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
+                                let n = ko.poly.len();
+                                !point_in_poly(p, &ko.poly) && !point_in_poly(q, &ko.poly) && (0..n).all(|i| dist_seg_seg(p, q, ko.poly[i], ko.poly[(i + 1) % n]) >= half)
+                            });
+                            let clear_of_edge = b.edges.iter().all(|&(e0, e1)| dist_seg_seg(p, q, e0, e1) - half >= rules.edge_clearance - 1e-9);
+                            // Copper that stays (locked or kept from before) is in the maps only at its
+                            // grid points; the stub between them is checked against its exact shape.
+                            let clear_of_kept = b.tracks.iter().filter(|t| (params.keep || t.locked) && t.net != net && t.layer == l && t.net != NO_NET).all(|t| dist_seg_seg(p, q, t.a, t.b) - half - t.width / 2.0 >= sz.gap(&size_of(t.net)) - 1e-9)
+                                && b.vias.iter().filter(|v| (params.keep || v.locked) && v.net != net && v.net != NO_NET && v.layer_mask(nl) & (1 << l) != 0).all(|v| dist_pt_seg(v.pos, p, q) - half - v.dia / 2.0 >= sz.gap(&size_of(v.net)) - 1e-9);
+                            let clear_of_stubs = stubs.iter().all(|&(n2, k2, l2, s0, s1, w2)| n2 == net || l2 != l || dist_seg_seg(p, q, s0, s1) >= half + w2 / 2.0 + pair(&sz, &sizes[k2]) - 1e-9);
+                            // The stub may not close a grid point where a track of another net ends on
+                            // its pad: such a point is a place to start from whatever the maps say.
+                            let spares_ends = nets.iter().filter(|o| o.net != net).all(|o| {
+                                let r = m(half + sizes[o.k].w / 2.0 + pair(&sz, &sizes[o.k]));
+                                o.terms.iter().all(|t| {
+                                    pads[t.pad].shape.sdf(p) > len + r + reach + g || t.cells.iter().all(|&n| n as usize / plane != l || dist_pt_seg(cell_pos(n as usize % plane), p, q) >= r)
+                                })
+                            });
+                            clear_of_pads && clear_of_keepouts && clear_of_edge && clear_of_stubs && clear_of_kept && spares_ends
+                        };
+                        if !segs.iter().all(|&(p, q)| clear(p, q)) {
                             continue;
                         }
                         // Everything that hangs together with this point is served by its stub.
@@ -1560,12 +1613,17 @@ impl Router {
                                 }
                             }
                         }
-                        stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (sk, net as u16, l, sw), (a, e));
-                        stubs.push((net, sk, l, a, e, sw));
+                        for &(p, q) in &segs {
+                            stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (sk, net as u16, l, sw), (p, q));
+                            stubs.push((net, sk, l, p, q, sw));
+                        }
                         found.push((l * plane + c) as u32);
+                        if let Some(k) = elbow {
+                            elbows.insert((l * plane + c) as u32, k);
+                        }
                         // A track that leaves the point back towards the pad would meet the stub at
                         // an acute angle, and here no pad copper covers the corner.
-                        sharp.insert((l * plane + c) as u32, acute_dirs(a - e));
+                        sharp.insert((l * plane + c) as u32, acute_dirs(segs[segs.len() - 1].0 - e));
                     }
                 }
             }
@@ -1578,6 +1636,7 @@ impl Router {
             term.cells = found;
             term.entry = true;
             term.neck = neck;
+            term.elbows = elbows;
             entered.push((ni, ti));
         }
 
@@ -3398,8 +3457,12 @@ impl Router {
                             Some(m) => *m.get(&node).unwrap_or(&p),
                             None => term.center,
                         };
-                        if p.dist(c) > 1e-6 {
-                            tracks.push(Track { a: c, b: p, width: term.neck.unwrap_or(w), layer: l, net: ns.net, locked: false });
+                        let nw = term.neck.unwrap_or(w);
+                        if let Some(&k) = term.elbows.get(&node) {
+                            tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
+                            tracks.push(Track { a: k, b: p, width: nw, layer: l, net: ns.net, locked: false });
+                        } else if p.dist(c) > 1e-6 {
+                            tracks.push(Track { a: c, b: p, width: nw, layer: l, net: ns.net, locked: false });
                         }
                     }
                 };
