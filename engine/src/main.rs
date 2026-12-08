@@ -2061,10 +2061,19 @@ fn route_link(a: &Args) -> Result<bool, String> {
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
     let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, ..Default::default() };
     // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
-    // poured (GitHub #21). Named by their names they are routed.
+    // poured (GitHub #21). A zone joins them when, poured over its whole outline, it would leave
+    // nothing of the net open; a plane that only vias reach is no such zone, and its net is
+    // routed. Named by their names they are routed.
     if a.all("link").iter().any(|w| w.split(',').any(|w| w.trim() == "open")) {
         let named: Vec<usize> = link::nets_named(&b, &a.all("link").iter().flat_map(|w| w.split(',')).map(|w| w.trim().to_string()).filter(|w| w != "open" && !w.is_empty()).collect::<Vec<_>>())?;
-        let unpoured: Vec<usize> = ask.nets.iter().copied().filter(|n| !named.contains(n) && b.zones.iter().any(|z| z.net == *n && z.fills.is_empty())).collect();
+        let waiting: Vec<usize> = ask.nets.iter().copied().filter(|n| !named.contains(n) && b.zones.iter().any(|z| z.net == *n && z.fills.is_empty())).collect();
+        let mut poured = b.clone();
+        for z in poured.zones.iter_mut().filter(|z| z.fills.is_empty() && waiting.contains(&z.net)) {
+            let nl = b.layers.len();
+            z.fills = (0..nl).filter(|l| z.layers & (1 << l) != 0).flat_map(|l| z.polys.iter().map(move |p| (l, p.clone()))).collect();
+        }
+        let open_then = if waiting.is_empty() { Vec::new() } else { drc::check(&poured).unconnected };
+        let unpoured: Vec<usize> = waiting.into_iter().filter(|n| !open_then.iter().any(|(m, k)| m == n && *k > 0)).collect();
         if !unpoured.is_empty() {
             ask.nets.retain(|n| !unpoured.contains(n));
             let names: Vec<String> = unpoured.iter().map(|&n| b.net_name(n).to_string()).collect();
@@ -6589,7 +6598,7 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     let joins_before = d.sch.clone();
     match verb {
         "pins" => {
-            let r = a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?;
+            let r = &d.first_ref(a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?);
             let parts: Vec<schedit::Placed> = d.placed().into_iter().filter(|p| &p.reference == r).collect();
             if parts.is_empty() {
                 return Err(format!("{r}: no such part on this sheet"));

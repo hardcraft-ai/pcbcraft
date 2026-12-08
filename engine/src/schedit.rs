@@ -607,6 +607,27 @@ impl Doc {
         (reference, unit)
     }
 
+    /// The reference a part goes by here (its first use's) for any reference it has: on a sheet
+    /// used more than once each use names the same symbol differently (GitHub #21).
+    pub fn first_ref(&self, spec: &str) -> String {
+        for s in self.items().iter().filter(|s| s.head() == "symbol") {
+            let named = s.child("instances").into_iter().flat_map(|i| i.children("project")).flat_map(|p| p.children("path")).filter(|p| p.text(1).is_some_and(|t| self.paths.iter().any(|q| q == t))).any(|p| p.child("reference").and_then(|r| r.text(1)) == Some(spec));
+            if named {
+                return self.instance(s).0;
+            }
+        }
+        spec.to_string()
+    }
+
+    /// The word for a part not on this sheet: where it is, when it is on another.
+    pub fn missing(&self, r: &str) -> String {
+        let other = self.sch.sheets.iter().filter(|sh| !self.paths.contains(&sh.path)).find(|sh| sh.symbols.iter().any(|y| y.reference == r));
+        match other {
+            Some(sh) => format!("{r}: no such part on this sheet; it is on {} (--sheet {})", sh.file.file_name().unwrap_or_default().to_string_lossy(), sh.names.join("/")),
+            None => format!("{r}: no such part on this sheet"),
+        }
+    }
+
     /// Every symbol on the sheet, with its pins on the page.
     pub fn placed(&self) -> Vec<Placed> {
         let mut out = Vec::new();
@@ -791,7 +812,8 @@ impl Doc {
     /// Pins named REF.PIN: by number, else by name (every pin of that name: U1.GND is all of them).
     pub fn pins_of(&self, spec: &str) -> Result<Vec<(Placed, PinAt)>, String> {
         let (r, p) = spec.split_once('.').ok_or_else(|| format!("{spec}: a pin is REF.PIN, as U1.12 or U1.PA9"))?;
-        let placed: Vec<Placed> = self.placed().into_iter().filter(|x| x.reference == r).collect();
+        let r = &self.first_ref(r);
+        let placed: Vec<Placed> = self.placed().into_iter().filter(|x| &x.reference == r).collect();
         if placed.is_empty() {
             return Err(format!("{r}: no such part on {}", self.file.file_name().unwrap_or_default().to_string_lossy()));
         }
@@ -979,7 +1001,8 @@ impl Doc {
         if let Some((x, y)) = spec.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))) {
             return Ok(((x, y), None));
         }
-        let p = self.placed().into_iter().find(|p| p.reference == spec).ok_or_else(|| format!("{spec}: no such part on this sheet"))?;
+        let spec = &self.first_ref(spec);
+        let p = self.placed().into_iter().find(|p| &p.reference == spec).ok_or_else(|| format!("{spec}: no such part on this sheet"))?;
         Ok((((p.bbox[0] + p.bbox[2]) / 2.0, (p.bbox[1] + p.bbox[3]) / 2.0), None))
     }
 
@@ -1785,9 +1808,14 @@ impl Doc {
     /// Change a part: its fields, reference, place or turn. Whatever was joined to its pins by
     /// stubs goes with it; wires drawn further are stretched to the pins' new places.
     pub fn set(&mut self, reference: &str, o: &SetOptions) -> Result<(), String> {
+        let first = self.first_ref(reference);
+        if first != reference && self.paths.len() > 1 {
+            self.said.push(format!("shared     {reference} is {first} of this sheet, used {} times: what is set holds for every use", self.paths.len()));
+        }
+        let reference = first.as_str();
         let placed: Vec<Placed> = self.placed().into_iter().filter(|p| p.reference == reference).collect();
         if placed.is_empty() {
-            return Err(format!("{reference}: no such part on this sheet"));
+            return Err(self.missing(reference));
         }
         let moving = o.at.is_some() || o.by.is_some() || o.rot.is_some() || o.mirror.is_some();
         if moving && placed.len() > 1 && o.unit.is_none() {
@@ -2127,9 +2155,11 @@ impl Doc {
     pub fn remove(&mut self, refs: &[String]) -> Result<(), String> {
         // Every name is looked up before anything is taken: a supply symbol goes with the wire
         // of the part it hangs off, and is then not missed when its own turn comes.
+        let refs: Vec<String> = refs.iter().map(|r| self.first_ref(r)).collect();
+        let refs = &refs[..];
         let there: Vec<String> = self.placed().into_iter().map(|p| p.reference).collect();
         if let Some(r) = refs.iter().find(|r| !there.contains(r)) {
-            return Err(format!("{r}: no such part on this sheet"));
+            return Err(self.missing(r));
         }
         for r in refs {
             let placed: Vec<Placed> = self.placed().into_iter().filter(|p| &p.reference == r).collect();

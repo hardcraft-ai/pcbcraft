@@ -358,3 +358,47 @@ fn a_part_that_went_with_another_is_not_missed() {
     assert_eq!(said.iter().filter(|l| l.starts_with("removed")).count(), 2, "{said:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sheet used twice: its one resistor is R3 in the first use and R4 in the second. `set` finds
+/// it by either name, on the sheet or from the top with --sheet, and what it sets holds for both.
+#[test]
+fn a_part_of_a_sheet_used_twice_is_found_by_either_name() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-twice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = r#"(lib_symbols (symbol "Device:R" (property "Reference" "R" (at 0 0 0)) (symbol "R_0_1" (rectangle (start -1 -2.5) (end 1 2.5)))
+  (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                  (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"#;
+    let sheet = |uuid: &str, x: f64, name: &str| format!(r#"  (sheet (at {x} 40) (size 20 20) (uuid "{uuid}") (property "Sheetname" "{name}" (at 0 0 0)) (property "Sheetfile" "slot.kicad_sch" (at 0 0 0)))"#);
+    let top = format!(
+        "(kicad_sch (version 20250114) (generator \"eeschema\") (uuid \"top\") (paper \"A4\") {lib}\n{}\n{}\n  (sheet_instances (path \"/\" (page \"1\"))))",
+        sheet("s1", 50.0, "a"),
+        sheet("s2", 100.0, "b")
+    );
+    let slot = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "slot") (paper "A4") {lib}
+  (symbol (lib_id "Device:R") (at 60 50 0) (unit 1) (uuid "r") (property "Reference" "R3" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)) (property "Footprint" "" (at 0 0 0))
+    (instances (project "top" (path "/top/s1" (reference "R3") (unit 1)) (path "/top/s2" (reference "R4") (unit 1))))))"#
+    );
+    let file = dir.join("top.kicad_sch");
+    std::fs::write(&file, top).unwrap();
+    std::fs::write(dir.join("slot.kicad_sch"), slot).unwrap();
+    std::fs::write(dir.join("top.kicad_pro"), "{}").unwrap();
+
+    let set = |sheet: Option<&str>, r: &str, value: &str| -> Result<(), String> {
+        let mut d = schedit::open(&if sheet.is_some() { file.clone() } else { dir.join("slot.kicad_sch") }, sheet)?;
+        d.set(r, &SetOptions { value: Some(value.into()), ..Default::default() })?;
+        d.save()
+    };
+    set(None, "R4", "22k").unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    let values: Vec<&str> = s.sheets.iter().flat_map(|sh| &sh.symbols).map(|y| y.value.as_str()).collect();
+    assert_eq!(values, vec!["22k", "22k"], "both uses share the symbol");
+    set(Some("b"), "R4", "33k").unwrap();
+    set(Some("a"), "R3", "47k").unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    assert!(s.sheets.iter().flat_map(|sh| &sh.symbols).all(|y| y.value == "47k"));
+    // From the top without --sheet, the error says where the part is.
+    let e = schedit::open(&file, None).unwrap().set("R4", &SetOptions { value: Some("1k".into()), ..Default::default() }).unwrap_err();
+    assert!(e.contains("--sheet"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}

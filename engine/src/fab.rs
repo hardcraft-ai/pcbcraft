@@ -38,7 +38,15 @@ const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbne
 /// knows how to pour them.
 pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: fill the zones in KiCad (press B) and save")?;
-    let o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    // KiCad's library now and then falls over in wxApp while it starts, and the same call then
+    // passes (GitHub #11, #21): three tries before the fault is the user's.
+    let mut o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    for _ in 0..2 {
+        if o.ok && out.exists() || !o.err.contains("wxApp") {
+            break;
+        }
+        o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    }
     if !o.ok || !out.exists() {
         return Err(format!("zone fill failed: {}", if o.err.is_empty() { "KiCad's Python stopped without saying why: does KiCad open the board?" } else { o.err.as_str() }));
     }
