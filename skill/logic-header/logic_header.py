@@ -8,8 +8,10 @@ map of headers, channels and nets for whoever makes the capture.
         written under the name of OUT with texts beside the pins: the net and the analyser's channel
         left of each signal pin, GND beside the other column, the port over the header. The texts name
         the footprint's fields (CH1, CH3, CH5, CH7, SALEAE) and the nets of its pads, so KiCad prints
-        what the board says. The courtyard is drawn round the texts, so nothing is placed on them:
-        --chars is the longest text to leave room for, in letters.
+        what the board says. Each text stands by its middle in room for the longest, so it stays
+        where it is whichever way the header is turned; the courtyard is drawn round the room, so
+        nothing is placed on the texts. --chars is the longest text in letters, net and channel
+        ("ADC_DRDY D7" is 11).
 
     logic_header.py map BOARD.kicad_pcb [-o saleae.json]
         Every header of the board that has those fields: which channel is on which net. Written as
@@ -30,7 +32,7 @@ SIGNAL_PINS = ("1", "3", "5", "7")
 GROUND_PINS = ("2", "4", "6", "8")
 PITCH = 2.54
 HEIGHT = 0.8  # of the letters, mm
-ADVANCE = 0.86  # a letter's step in KiCad's own face, in letter widths
+ADVANCE = 0.95  # room for a letter of KiCad's own face, in letter heights: its step and a little over
 
 
 def spans(text, start=0):
@@ -114,9 +116,11 @@ def footprint(args):
     # Each list with what stands before it; the new ones go in before the first pad.
     first = re.sub(r'^\(\s*(footprint|module)\s+"[^"]*"', lambda m: f'({m.group(1)} "{name}"', text[: kids[0][0]])
     sep = "\n\t"
-    extra = [text_block(f"${{SHORT_NET_NAME({n})}} D${{CH{n}}}", left, at[n][1], 0, "right" if side > 0 else "left") for n in SIGNAL_PINS]
+    # Each text by its middle, in room for the longest: a text hung by an edge would lie over the pins
+    # once the header is turned half round, as KiCad keeps texts upright without moving the edge.
+    extra = [text_block(f"${{SHORT_NET_NAME({n})}} D${{CH{n}}}", (left + far) / 2, at[n][1]) for n in SIGNAL_PINS]
     extra.append(text_block("GND", gx + side * 2.2, (at["1"][1] + at["7"][1]) / 2, 90))
-    extra.append(text_block("${SALEAE}", (x0 + gx) / 2, y0 - 2.6))
+    extra.append(text_block("${SALEAE}", (far + edge) / 2, y0 - 2.6))  # over the whole of it: room for a long heading
     xs = sorted((far, edge))
     extra.append(
         f'\t(fp_rect\n\t\t(start {xs[0]:.2f} {top:.2f})\n\t\t(end {xs[1]:.2f} {bottom:.2f})\n\t\t(stroke\n\t\t\t(width 0.05)\n\t\t\t(type solid)\n\t\t)\n'

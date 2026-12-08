@@ -463,7 +463,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                 }
             }
             "gr_text" => {
-                let text = silk_text(node, node.text(1).unwrap_or(""), 0.0, false).map(|t| SilkText { placed: placed(node), ..t });
+                let text = silk_text(node, node.text(1).unwrap_or(""), 0.0, false, false).map(|t| SilkText { placed: placed(node), ..t });
                 match (mark_of(node), text) {
                     (Some(m), Some(t)) => {
                         let mark = &mut board.marks[m];
@@ -577,7 +577,7 @@ fn shown_text(raw: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
     out
 }
 
-fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkText> {
+fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool, in_part: bool) -> Option<SilkText> {
     let back = silk_side(node)?;
     let at = node.child("at")?;
     let font = node.child("effects").and_then(|e| e.child("font"));
@@ -596,6 +596,15 @@ fn silk_text(node: &Sx, text: &str, turn: f64, reference: bool) -> Option<SilkTe
         let flip = if has("mirror") { -1.0 } else { 1.0 };
         hang.x = flip * if has("left") { hx } else if has("right") { -hx } else { 0.0 };
         hang.y = if has("top") { hy } else if has("bottom") { -hy } else { 0.0 };
+        // A text of a footprint is kept upright by KiCad unless it is unlocked: one that would stand
+        // on its head (its angle on the board over 90 and up to 270 degrees) is drawn turned half
+        // round about the point it hangs by, and so hangs to the other side of it. KiCad does not
+        // change which edge the file names when the footprint is turned, so this is where a text
+        // hung by an edge moves over when its part is turned round.
+        let on_board = norm_angle(at.f64(3).unwrap_or(0.0)).rem_euclid(360.0);
+        if in_part && !node.flag("unlocked") && on_board > 90.0 && on_board <= 270.0 {
+            hang = Pt::new(-hang.x, -hang.y);
+        }
     }
     // The lines meet at the edge the text hangs by.
     let align = if hang.x > 0.0 { -1 } else if hang.x < 0.0 { 1 } else { 0 };
@@ -852,12 +861,12 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         match c.head() {
             "property" => {
                 let reference = c.text(1) == Some("Reference");
-                texts.extend(silk_text(c, &shown_text(c.text(2).unwrap_or(""), &known), prot, reference));
+                texts.extend(silk_text(c, &shown_text(c.text(2).unwrap_or(""), &known), prot, reference, true));
             }
             "fp_text" => {
                 let reference = c.text(1) == Some("reference");
                 let shown = shown_text(c.text(2).unwrap_or(""), &known);
-                texts.extend(silk_text(c, &shown, prot, reference || c.text(2) == Some("${REFERENCE}")));
+                texts.extend(silk_text(c, &shown, prot, reference || c.text(2) == Some("${REFERENCE}"), true));
             }
             h if h.starts_with("fp_") => silk.extend(silk_lines(c)),
             _ => {}

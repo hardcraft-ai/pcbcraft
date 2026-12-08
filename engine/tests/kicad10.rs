@@ -72,3 +72,42 @@ fn a_text_of_a_footprint_is_read_as_kicad_shows_it() {
     let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
     assert!(text.contains("${SHORT_NET_NAME(1)} D${CH1}"), "the file keeps what was written: {text}");
 }
+
+/// KiCad keeps a footprint's text upright and does not change the edge it hangs by when the
+/// footprint is turned: a text hung by its right end, left of a pin, lies over the pin once the
+/// part is turned half round. The board is read as KiCad draws it, so the views and the checks
+/// show that and not what was meant.
+#[test]
+fn a_text_hung_by_an_edge_moves_over_when_its_part_is_turned_round() {
+    let board = |turn: &str, text_at: &str, more: &str| {
+        format!(
+            r#"(kicad_pcb (version 20260206) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (5 "F.SilkS" user))
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "own:Header" (layer "F.Cu") (at 15 10{turn})
+    (property "Reference" "J3" (at 0 -3) (layer "F.SilkS"))
+    (fp_text user "ABCDEFGHI" (at {text_at}) (layer "F.SilkS") {more}(effects (font (size 0.8 0.8) (thickness 0.12)) (justify right)))
+    (pad "1" thru_hole rect (at 0 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") (net "GND")))
+)"#
+        )
+    };
+    let half = 9.0 * 0.8 * 0.43;
+    let middle = |src: String| {
+        let (b, _) = kicad::parse(&src).unwrap();
+        let p = &b.parts[0];
+        let t = p.texts.iter().find(|t| t.text == "ABCDEFGHI").unwrap();
+        // Where the middle of the text is on the board.
+        let at = pcbcraft::geom::rot(t.pos, p.rot);
+        (p.pos.x + at.x, p.pos.y + at.y)
+    };
+    // As drawn in the library: left of the pin, ending 2 mm from it.
+    let (x, _) = middle(board("", "-2 0", ""));
+    assert!((x - (15.0 - 2.0 - half)).abs() < 0.01, "{x}");
+    // The part turned half round: the point is right of the pin now, and the text still ends
+    // there, so it lies over the pin.
+    let (x, _) = middle(board(" 180", "-2 0 180", ""));
+    assert!((x - (15.0 + 2.0 - half)).abs() < 0.01, "{x}");
+    // Unlocked, it turns with the part and stands on its head clear of the pin.
+    let (x, _) = middle(board(" 180", "-2 0 180", "(unlocked yes) "));
+    assert!((x - (15.0 + 2.0 + half)).abs() < 0.01, "{x}");
+}
