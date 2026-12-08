@@ -285,12 +285,16 @@ for a short straight piece and one turn; those are moved in KiCad or the net is 
 A router leaves copper that is whole and legal and still not as a hand would lay it: a run that goes out of its
 way and comes back, a corner of 90 degrees or sharper, a track that leaves a pad at a slant or beside its middle,
 a piece laid twice, a track laid beside another of its own net. `pcbcraft tighten BOARD [NET…]` puts these right
-where the copper lies, in about a second on a board of a hundred parts. Run it when a board is routed in full,
-before `widen`, `fill` and the checks, and whenever the person says "tidy the tracks", "straighten the corners",
+where the copper lies, in about a second on a board of a hundred parts. `route` (whole, `--link`, `--rest`) and a
+`move` that routes run it themselves on what they laid, when the board checks no worse for it (`--no-tighten` to
+see the copper as routed); the copper the board had before, pairs, nets held to a length and lines laid with
+`--width`/`--gap` are left alone. Run it yourself after copper is changed otherwise, before `widen`, `fill` and
+the checks, and whenever the person says "tidy the tracks", "straighten the corners",
 "the tracks leave the pads badly" or points at such a place in a picture. It works stretch by stretch, a stretch
 being the copper of a net from one point that holds it (a pad, a via, a branch) to the next:
 
-- **Copper that joins nothing more** is taken away: a piece lying on another piece of its net, a stretch running
+- **Copper that joins nothing more** is taken away: a piece lying on another piece of its net or wholly on one
+  of its pads, a stretch running
   along other copper of its net between points that are joined without it, a loop that leaves a pad and comes
   back into it. The dead end this leaves is cut back to where something holds the track.
 - **A detour is cut short**: from a corner, or a point along a piece, one straight piece goes on or 45 degrees
