@@ -35,7 +35,11 @@ needed to start.
 9. [skill/model-make/SKILL.md](skill/model-make/SKILL.md): a 3D model of a part made of plain shapes measured from
    the maker's drawing, in as many colours as the part comes in. `skill/model-make/model_wrl.py` writes the VRML,
    with Python only.
-10. `pcbcraft help`: every command and option, always up to date with the code.
+10. [skill/new-board/SKILL.md](skill/new-board/SKILL.md): a new board talked through before it is placed: the first
+   measures (a roomy size when none is given), the checklist of what makes a board routable (area, package pitch,
+   layers, widths, directions, grid, narrow passages, room round fine-pitch parts) and a check that the whole makes
+   sense, with the decisions written down as notes.
+11. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 

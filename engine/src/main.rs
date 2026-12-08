@@ -712,7 +712,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            takes: fdm (a printer of your own), jlc3dp-sla, jlc3dp-mjf,
                                            jlc3dp-sls, jlc3dp-fdm
   pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
-                                           a made-up board for trying things out
+                                           a made-up board for trying things out (.kicad_pcb is
+                                           added to OUT when it lacks it)
   pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE] [--note 'PLACE: TEXT']… [--notes all|N,…]
                                            a piece of the board that may be shown to others, for a bug
                                            report: the parts round REF (or a square round X,Y, or the
@@ -1404,9 +1405,55 @@ fn info(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let (b, _) = kicad::load(&a.board()?)?;
     print_info(&b);
+    print_density(&b);
     print_setup(&b, &a.board()?);
     print_marks(&b, &a.board()?);
     Ok(true)
+}
+
+/// How much of the board the parts take, and the finest pitch among them: the first figures of a
+/// new board's room (the new-board skill).
+fn print_density(b: &Board) {
+    let bb = b.bbox();
+    let parts: f64 = b.parts.iter().map(|q| q.abs_body().area()).sum();
+    let board = bb.w() * bb.h();
+    if board > 0.0 && parts > 0.0 {
+        println!("density    the parts' courtyards {:.1} cm2, {:.0} % of the board's {:.1} cm2", parts / 100.0, 100.0 * parts / board, board / 100.0);
+    }
+    // The finest pitch: the least distance between the middles of two pads of one part, among
+    // parts of four pads or more.
+    let pads = b.abs_pads();
+    let mut fine: Vec<(f64, String)> = Vec::new();
+    for (i, q) in b.parts.iter().enumerate() {
+        let mine: Vec<pcbcraft::geom::Pt> = pads.iter().filter(|ap| ap.part == i).map(|ap| ap.shape.c).collect();
+        if mine.len() < 4 {
+            continue;
+        }
+        let mut least = f64::INFINITY;
+        for x in 0..mine.len() {
+            for y in x + 1..mine.len() {
+                least = least.min(mine[x].dist(mine[y]));
+            }
+        }
+        if least.is_finite() && least > 1e-3 {
+            fine.push(((least * 1000.0).round() / 1000.0, q.refdes.clone()));
+        }
+    }
+    fine.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    if let Some(&(p, _)) = fine.first() {
+        let finest: Vec<&str> = fine.iter().filter(|f| (f.0 - p).abs() < 1e-6).map(|f| f.1.as_str()).collect();
+        let next: Vec<String> = {
+            let mut v: Vec<f64> = fine.iter().map(|f| f.0).collect();
+            v.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+            v.iter().skip(1).take(3).map(|x| format!("{x}")).collect()
+        };
+        println!(
+            "pitch      finest {p} mm: {}{}{}",
+            finest.iter().take(8).cloned().collect::<Vec<_>>().join(" "),
+            if finest.len() > 8 { " …" } else { "" },
+            if next.is_empty() { String::new() } else { format!("; then {} mm", next.join(", ")) }
+        );
+    }
 }
 
 /// The board's make-up as whoever sets it up reads it: thickness and vias in the mask, then each
@@ -8039,6 +8086,8 @@ fn synth_cmd(argv: &[String]) -> Result<bool, String> {
     }
     p.placed = a.has("placed");
     let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;
+    // A name without the board's extension gets it: the other commands know a board by it.
+    let out = &if out.ends_with(".kicad_pcb") { out.to_string() } else { format!("{out}.kicad_pcb") };
     std::fs::write(out, pcbcraft::synth::board(&p)).map_err(|e| format!("{out}: {e}"))?;
     println!("wrote {out}");
     Ok(true)
