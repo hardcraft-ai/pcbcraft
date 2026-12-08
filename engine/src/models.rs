@@ -206,10 +206,13 @@ pub fn prepare(board: &Board, project: &Path) -> Result<usize, String> {
     convert(&solids)
 }
 
-/// Whether a part ought to have a model: it is soldered on (it has nets), and is not a hole.
+/// Whether a part ought to have a model: it is soldered on (it has nets), and is not a hole. A
+/// test point is a pad of the board, except a loop for a hook (a part that stands several mm high
+/// and has a colour) and one whose footprint names a model.
 pub fn wanted(part: &Part) -> bool {
     let f = part.footprint.to_lowercase();
-    part.has_nets() && !f.contains("mountinghole") && !f.contains("fiducial") && !f.contains("testpoint")
+    let standing = f.contains("loop") || f.contains("keystone") || part.model.is_some();
+    part.has_nets() && !f.contains("mountinghole") && !f.contains("fiducial") && (!f.contains("testpoint") || standing)
 }
 
 /// Where a part's model stands.
