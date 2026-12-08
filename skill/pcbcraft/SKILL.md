@@ -839,6 +839,11 @@ decide the open questions this way, and say in the report what you decided:
   anything else; `named  N of M` counts them, and a `no via  U1.A3: …` line says why one could not have it (a
   pad too near for the via, a track that stays, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
   at the maker (filled and capped).
+  After the rounds `--learn` gives each pad still walled in (any part, not only balls) a via of its own beside it:
+  24 places round the pad tried side by side, other nets' copper in the way taken up and routed again with it. A
+  `learn  via beside U6.2 at (x, y): open 39 → 38` line is one kept; a via the routing did not go on from is not
+  kept. It works for as long as the rounds took (a minute at the least) and says `time up` when it stops. Go on
+  from the board it wrote with `route --rest` or `--link`: a whole `route` lays everything anew, these vias too. They are plain vias, not in pads: no cost at the maker.
   `--in-pad` goes with `route --rest` and `route --link` too, and they print the same `named` and `no via`
   lines: a ball gets its via in the run that routes its net. Lines laid first (`route --link RF1 --link RF2`
   on the bare board) and then the rest (`route --rest --in-pad …`) is the order for a card where the radio

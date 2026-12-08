@@ -347,7 +347,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            in at, and the balls of a plane net its plane did not reach, a via in
                            the pad, and route again from the start, at most N more
                            rounds, until a round no longer lowers the open links; the best round
-                           is kept and its pads are told as --in-pad for the next route
+                           is kept and its pads are told as --in-pad for the next route. Then
+                           each pad still walled in gets a via of its own beside it where that
+                           helps: 24 places round it tried side by side, other nets' copper in
+                           the way taken up and routed again, kept when the open links fall
+                           (or as many and fewer pads walled in); as long as the rounds took
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -2410,7 +2414,9 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
     };
     let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
     let mut b = start.clone();
+    let t_first = std::time::Instant::now();
     let r = route_whole(&mut b, p, rec, true);
+    let first_s = t_first.elapsed().as_secs_f64();
     let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
     println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
     let mut best = Round { n: 1, open, board: b, router: r, pads: p.in_pad.clone() };
@@ -2484,11 +2490,39 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
         best = Round { n: round, open, board: b, router: r, pads: q.in_pad };
         new = next;
     }
-    let Round { n: round, open, board: b, router: r, pads } = best;
+    let Round { n: round, open, board: mut b, router: mut r, pads } = best;
     p.in_pad = pads;
     println!("learn      round {round} kept: {open} open link(s), {} pad(s) given a via in the pad by name", p.in_pad.len());
     if !p.in_pad.is_empty() {
         println!("           the next route gives them again with: --in-pad {}", p.in_pad.join(","));
+    }
+    // Then a via of its own beside each pad still walled in, with the nets in its way routed
+    // again (GitHub #19). As long as the rounds took, a minute at the least.
+    let chk = drc::check(&b);
+    let todo = pcbcraft::learn::walled(&b, &chk);
+    if !todo.is_empty() {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((first_s * rounds as f64).max(60.0));
+        let mut now = pcbcraft::learn::score(&b);
+        let before = now;
+        let mut gained = 0;
+        println!("learn      {} pad(s) still walled in: a via beside each tried, {} place(s) side by side", todo.len(), cores);
+        for (i, &(q, d)) in todo.iter().enumerate() {
+            if std::time::Instant::now() > until {
+                println!("learn      time up after {i} of {} pad(s)", todo.len());
+                break;
+            }
+            if let Some(t) = pcbcraft::learn::best_for_pad(&b, q, d, &now, p, cores) {
+                println!("{}", pcbcraft::learn::line(&b, q, d, &now, &t));
+                now = t.score;
+                b = t.board;
+                gained += 1;
+            }
+        }
+        println!("learn      vias beside walled pads: {gained} kept; open {} → {}, walled pads {} → {}", before.open, now.open, before.walled, now.walled);
+        if gained > 0 {
+            let open: std::collections::HashMap<usize, usize> = drc::check(&b).unconnected.iter().map(|u| (u.0, u.1)).collect();
+            r.settle_open(&open);
+        }
     }
     Ok((b, r))
 }

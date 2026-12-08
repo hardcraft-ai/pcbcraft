@@ -3458,6 +3458,14 @@ impl Router {
     }
 
     /// Nets with connections that could not be made: (net, missing links).
+    /// The links open now, after the board was changed past the routing (`--learn`'s vias beside
+    /// walled pads): what `failed` says follows the board.
+    pub fn settle_open(&mut self, open: &std::collections::HashMap<usize, usize>) {
+        for n in &mut self.nets {
+            n.missing = open.get(&n.net).copied().unwrap_or(0);
+        }
+    }
+
     pub fn failed(&self) -> Vec<(usize, usize)> {
         self.nets.iter().filter(|n| n.missing > 0).map(|n| (n.net, n.missing)).collect()
     }
