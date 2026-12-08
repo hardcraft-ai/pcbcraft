@@ -115,6 +115,9 @@ The checklist, in this order, with figures for each:
    and tighter. `route --grid 0.05` costs four times the memory; `route` says how much it takes.
    When a part comes in several packages, prefer a metric pitch that suits the board's grid (and the other
    parts): one grid then serves the whole board.
+   `place` snaps the parts it moves to the routing grid at the end (`--snap 0.1`, the default; give the grid
+   `route --grid` will use): each moves by less than half a step so that the middles of its small pads stand on
+   grid points, and says how many do. Locked parts stay where they are: snap them by hand if they should.
 
 Then the details:
 

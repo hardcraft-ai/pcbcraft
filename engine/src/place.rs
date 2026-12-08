@@ -57,6 +57,9 @@ pub struct PlaceParams {
     /// What a millimetre missing from a wished distance between two parts costs, in mm of wiring.
     /// Parts whose component classes wish to stand apart do, where the board has the room.
     pub shy: f64,
+    /// The routing grid the parts are snapped to at the end, so that the middles of their small
+    /// pads stand on its points (0 = not snapped).
+    pub snap: f64,
 }
 
 pub const STYLES: [&str; 5] = ["balanced", "compact", "roomy", "grouped", "grid"];
@@ -75,7 +78,7 @@ impl PlaceParams {
             "grouped" => PlaceParams { group_weight: 3.0, ..d },
             // Rows and columns on a coarse grid, parts the same way round: the look of a
             // classic instrument board.
-            "grid" => PlaceParams { grid: 1.27, orient_weight: 4.0, align_weight: 5.0, spacing: 0.8, utilization: 0.25, ..d },
+            "grid" => PlaceParams { grid: 1.0, orient_weight: 4.0, align_weight: 5.0, spacing: 0.8, utilization: 0.25, ..d },
             _ => return None,
         })
     }
@@ -90,6 +93,7 @@ impl Default for PlaceParams {
             spacing: 0.5,
             pin_space: 0.12,
             grid: 0.5,
+            snap: 0.1,
             rotate: true,
             fit: false,
             size: None,
@@ -133,6 +137,9 @@ pub struct PlaceReport {
     /// Small two-pad parts, and how many of them stand in line with a neighbour.
     pub small: usize,
     pub in_line: usize,
+    /// Snapping to the routing grid: parts moved, and of the small pads how many stand on a grid
+    /// point now, how many did before, out of how many.
+    pub snapped: Snapped,
     /// Pairs of parts that wish to stand apart, and how many of them stand nearer than wished.
     pub wished: usize,
     pub close: usize,
@@ -932,6 +939,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         ];
     }
     write_back(&st, board);
+    let snapped = if p.snap > 0.0 { snap_to_grid(board, p.snap) } else { Snapped::default() };
     let (small, in_line) = st.lined_up();
     let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
     PlaceReport {
@@ -939,6 +947,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         in_line,
         wished,
         close,
+        snapped,
         movable: movable.len(),
         fixed,
         wire_before,
@@ -948,6 +957,74 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         moves,
         ms: t0.elapsed().as_millis(),
     }
+}
+
+/// What `snap_to_grid` did.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Snapped {
+    pub moved: usize,
+    pub on_after: usize,
+    pub on_before: usize,
+    pub pads: usize,
+}
+
+/// A pad small enough that where its middle stands on the routing grid counts: narrower than
+/// this, a track at its class's width may find no grid point inside it.
+const SNAP_SMALL: f64 = 0.6;
+
+/// Each part that is not locked moved by less than half a step of the routing grid `g`, each
+/// axis on its own, so that as many middles of its small pads as can stand on the grid's points
+/// (a small pad with no grid point in it is entered from off the grid: slower and tighter). The
+/// grid is the router's: points at whole multiples of `g` from the origin. A part whose move would
+/// bring its courtyard onto another's stays.
+pub fn snap_to_grid(board: &mut Board, g: f64) -> Snapped {
+    let mut out = Snapped::default();
+    if g <= 0.0 {
+        return out;
+    }
+    let pads = board.abs_pads();
+    let on = |v: f64| ((v / g).round() * g - v).abs() < 1e-4;
+    let residue = |v: f64| {
+        let d = (v / g).round() * g - v;
+        (d * 1e4).round() / 1e4
+    };
+    let bodies: Vec<Aabb> = board.parts.iter().map(|q| q.abs_body()).collect();
+    for i in 0..board.parts.len() {
+        let small: Vec<Pt> = pads.iter().filter(|ap| ap.part == i && ap.kind == PadKind::Smd && 2.0 * ap.shape.hx.min(ap.shape.hy) < SNAP_SMALL).map(|ap| ap.shape.c).collect();
+        if small.is_empty() {
+            continue;
+        }
+        out.pads += small.len();
+        let before = small.iter().filter(|c| on(c.x) && on(c.y)).count();
+        out.on_before += before;
+        if board.parts[i].locked {
+            out.on_after += before;
+            continue;
+        }
+        // Per axis: the shift that puts the most middles on a grid line, the smallest of those.
+        let best = |vals: Vec<f64>| -> f64 {
+            let mut cand: Vec<f64> = vals.iter().map(|&v| residue(v)).collect();
+            cand.push(0.0);
+            let score = |d: f64| vals.iter().filter(|&&v| on(v + d)).count();
+            cand.iter().copied().max_by(|a, b| score(*a).cmp(&score(*b)).then(b.abs().total_cmp(&a.abs()))).unwrap_or(0.0)
+        };
+        let d = Pt::new(best(small.iter().map(|c| c.x).collect()), best(small.iter().map(|c| c.y).collect()));
+        let after = small.iter().filter(|c| on(c.x + d.x) && on(c.y + d.y)).count();
+        if after <= before || (d.x.abs() < 1e-9 && d.y.abs() < 1e-9) {
+            out.on_after += before;
+            continue;
+        }
+        let moved = Aabb { lo: bodies[i].lo + d, hi: bodies[i].hi + d };
+        let hits = |b: &Aabb| (0..bodies.len()).filter(|&j| j != i && board.parts[j].back == board.parts[i].back && b.overlap(&bodies[j]) > 1e-9).count();
+        if hits(&moved) > hits(&bodies[i]) {
+            out.on_after += before;
+            continue;
+        }
+        board.parts[i].pos = board.parts[i].pos + d;
+        out.moved += 1;
+        out.on_after += after;
+    }
+    out
 }
 
 /// Remove the last overlaps: each part still in trouble goes to the nearest free spot,
