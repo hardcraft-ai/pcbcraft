@@ -96,7 +96,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--count more fills the rest with the first); --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
-  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [-o OUT]
+  pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [--no-tighten] [-o OUT]
                                            move one part on a routed board and give it its tracks back:
                                            the tracks that went to it are taken up and only its nets are
                                            routed again, around everything that stays. Refused when the
@@ -290,6 +290,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
       --svg FILE           picture of the result
+      --no-tighten         leave the copper as routed: route, route --link, --rest and a move that
+                           routes pull what they laid tight (tighten) when the board checks no worse
+                           for it; the copper the board had before, pairs, nets held to a length and
+                           lines laid with --width or --gap stay as they are
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
                  [--width MM] [--gap MM] [--anew] [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
@@ -2046,6 +2050,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     // Where it goes is settled before any work is spent.
     let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
+    let before = b.clone();
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
@@ -2056,6 +2061,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
     let done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    tighten_after(&mut b, &before, a);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -2073,6 +2079,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let path = a.board()?;
     let out = a.out(&path)?;
     let (mut b, doc) = kicad::load(&path)?;
+    let before = b.clone();
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
@@ -2092,6 +2099,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
         None if !p.in_pad.is_empty() => println!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing is open, so nothing was routed", p.in_pad.len()),
         None => {}
     }
+    tighten_after(&mut b, &before, a);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2102,7 +2110,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten"])?;
     note_rules(&a.board()?);
     if a.has("link") || a.has("pair") {
         return route_link(&a);
@@ -2111,6 +2119,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         return route_rest(&a);
     }
     let (mut b, doc) = kicad::load(&a.board()?)?;
+    let before = b.clone();
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
@@ -2150,6 +2159,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
     }
     print_failed(&b, &r);
+    tighten_after(&mut b, &before, &a);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -3442,9 +3452,10 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route", "no-tighten"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
+    let before = b.clone();
     let name = a.pos.get(1).ok_or("which part? pcbcraft move BOARD REF --by DX,DY")?;
     let index = b.parts.iter().position(|p| &p.refdes == name).ok_or_else(|| format!("no part named {name}"))?;
     let from = b.parts[index].pos;
@@ -3511,6 +3522,9 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     let out = a.out(&path)?;
+    if !unrouted {
+        tighten_after(&mut b, &before, &a);
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let chk = drc::check(&b);
     print_check(&b, &chk);
@@ -6143,6 +6157,54 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
         }
     }
     format!("{} net(s): {}; copper {:.1} → {:.1} mm", rep.nets, said.join(", "), rep.before_mm, rep.after_mm)
+}
+
+/// What was routed, pulled tight before it is written (`--no-tighten` leaves it as routed): only
+/// when the board checks no worse for it, so it never costs anything. The halves of a pair and
+/// the nets held to a length (the .kicad_dru beside the board) are left as they are: their
+/// lengths and their gap are worked on by `pair` and `tune`, which pulling tight would undo; so is
+/// a line laid at a width and gap of its own (an impedance line). Only the nets whose copper this
+/// run changed are touched (`before` is the board as it was read): the rest stays as promised.
+fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
+    if a.has("no-tighten") || b.tracks.is_empty() || a.has("width") || a.has("gap") || a.has("pair") {
+        return;
+    }
+    let copper = |x: &Board, n: usize| {
+        let mut v: Vec<String> = x.tracks.iter().filter(|t| t.net == n).map(|t| format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)).collect();
+        v.extend(x.vias.iter().filter(|v| v.net == n).map(|v| format!("v{:.4},{:.4}", v.pos.x, v.pos.y)));
+        v.sort();
+        v
+    };
+    let matched: Vec<String> = a.board().ok().and_then(|p| std::fs::read_to_string(p.with_extension("kicad_dru")).ok()).map(|t| pcbcraft::classes::read_matches(&t).into_iter().flat_map(|m| m.nets).collect()).unwrap_or_default();
+    let changed = |n: usize| before.net_id(&b.nets[n]).map(|m| copper(before, m) != copper(b, n)).unwrap_or(true);
+    let nets: Vec<usize> = (1..b.nets.len()).filter(|&n| pcbcraft::classes::partner(&b.nets[n], &b.nets).is_none() && !matched.iter().any(|m| m == &b.nets[n]) && changed(n)).collect();
+    if nets.is_empty() {
+        return;
+    }
+    let was = drc::check(b);
+    // What the board had before this run stays as it was: locked while it is pulled tight.
+    let old: std::collections::HashSet<String> = before.tracks.iter().map(|t| format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)).collect();
+    let mut tight = b.clone();
+    let held: Vec<usize> = (0..tight.tracks.len()).filter(|&i| !tight.tracks[i].locked && old.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", tight.tracks[i].a.x, tight.tracks[i].a.y, tight.tracks[i].b.x, tight.tracks[i].b.y, tight.tracks[i].layer, tight.tracks[i].width))).collect();
+    let keys: std::collections::HashSet<String> = held.iter().map(|&i| { let t = &tight.tracks[i]; format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width) }).collect();
+    for &i in &held {
+        tight.tracks[i].locked = true;
+    }
+    let rep = pcbcraft::tighten::tighten(&mut tight, &nets);
+    for t in tight.tracks.iter_mut().filter(|t| t.locked) {
+        if keys.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)) {
+            t.locked = false;
+        }
+    }
+    if rep.nets == 0 {
+        return;
+    }
+    let now = drc::check(&tight);
+    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad") + r.count("dangling");
+    if errs(&now) <= errs(&was) && now.missing_links() <= was.missing_links() {
+        *b = tight;
+        println!("tighten    {} (--no-tighten leaves it as routed)", tighten_line(&rep));
+    }
 }
 
 fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
