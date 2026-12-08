@@ -2,11 +2,23 @@ name: build
 
 # Pushes are checked on the developers' own machines (sh rakenna.sh ci) before they are merged; the hosted
 # machines run for pull requests, release tags, and by hand.
+#
+# A release is made by hand from main, in the one run that checks it:
+#   gh workflow run build.yml --ref main -f release=vX.Y.Z
+# The tag is made by the run itself once Linux and Windows have passed, so a run that fails leaves no
+# tag behind and the same version is tried again. A tag v* pushed by hand makes a release as before.
+# A branch is checked on Linux and Windows before it is merged with
+#   gh workflow run build.yml --ref BRANCH
 on:
   push:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Release this commit of main as vX.Y.Z when the checks pass (empty: the checks only)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -16,14 +28,17 @@ env:
   # The runs of the checks are made by the commands themselves, not through a daemon left
   # behind on a hosted machine; the tests try the daemon on their own.
   PCBCRAFT_NO_DAEMON: 1
+  # The release asked for by hand; empty in every other run.
+  RELEASE: ${{ inputs.release }}
 
 jobs:
   engine:
     strategy:
       matrix:
         include:
-          # macOS is tested in the app job below: hosted macOS machines are scarce, and one per
-          # push waits in the queue far less than two.
+          # macOS is built in the app job below: hosted macOS machines are scarce, and one per
+          # push waits in the queue far less than two. Its tests run there for pull requests; main
+          # is tested on a Mac before every merge (sh rakenna.sh ci).
           - os: ubuntu-latest
             name: linux-x86_64
             exe: pcbcraft
@@ -36,6 +51,14 @@ jobs:
         working-directory: engine
     steps:
       - uses: actions/checkout@v4
+      - name: the release asked for is the version of this commit of main, and is not there yet
+        if: inputs.release != '' && runner.os == 'Linux'
+        working-directory: .
+        run: |
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)"
+          [ "$RELEASE" = "v$v" ] || { echo "asked for $RELEASE, the code says v$v"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "a release is made from main, not from $GITHUB_REF"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE" >/dev/null; then echo "the tag $RELEASE is there already"; exit 1; fi
       - run: cargo build --release
       - run: cargo test --release
       - name: clippy
@@ -67,10 +90,13 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
-      - name: engine on macOS, tests and the whole chain
+      - name: engine on macOS, tests
+        if: github.event_name == 'pull_request'
+        working-directory: engine
+        run: cargo test --release
+      - name: engine on macOS, the whole chain
         working-directory: engine
         run: |
-          cargo test --release
           cargo build --release
           mkdir -p ../out && cd ../out
           ../engine/target/release/pcbcraft synth -o demo.kicad_pcb --parts 80
@@ -101,16 +127,19 @@ jobs:
           name: pcbcraft-app-macos
           path: app/src-tauri/target/release/bundle/dmg/*.dmg
 
-  # A tag v* makes a release: the command for each system, the skills and recipes, the app.
+  # A release asked for by hand, or a tag v*, makes a release: the command for each system, the skills
+  # and recipes, the app.
   # The Mac runners are sometimes not to be had: the release then goes out without the Mac files.
   # Running the failed jobs of the run again when the runners are back adds them; or
   # `sh rakenna.sh mac-release vX.Y.Z` on a Mac adds the command for it.
   release:
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.engine.result == 'success' }}
+    if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release != '') && needs.engine.result == 'success' }}
     needs: [engine, app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ inputs.release || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -148,8 +177,16 @@ jobs:
           } > notes.md
           # Run again after the Mac job was run again (its runner came late): the release is there
           # already, and gets the files it lacks.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" rel/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" rel/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" rel/* --title "PCBCraft $GITHUB_REF_NAME" --notes-file notes.md
+            # Asked for by hand: the tag is made here, on the commit that was checked. A tag pushed
+            # with the run's own token starts no run of its own.
+            if [ -n "$RELEASE" ] && ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "$TAG" -m "PCBCraft ${TAG#v}" "$GITHUB_SHA"
+              git push origin "$TAG"
+            fi
+            gh release create "$TAG" rel/* --title "PCBCraft $TAG" --notes-file notes.md --verify-tag
           fi
