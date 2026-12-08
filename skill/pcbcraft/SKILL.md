@@ -92,6 +92,32 @@ empty inner layers: sort the classes and lay the planes before the run, not afte
 overlaps between two locked parts (a probe by a guide pin) are counted apart and do not fail `place`.
 `pcbcraft help` lists the commands, `pcbcraft COMMAND --help` gives one in full.
 
+## Room before routing: think first, not in the knots
+
+Before the first `route`, and again before a long run on a board that left links open, look at where the board will be
+tight and settle it there, with the user. A router stuck in knots round one part costs hours and ends in narrow
+track; a package or a millimetre of outline settled first costs a minute. Look at:
+
+- **Fine-pitch parts against the net classes.** A part at 0.5 mm pitch whose pins carry classes wider than its pads
+  (signals at 0.4 mm, supplies at 0.6 mm) leaves each pin through a neck, and the wide tracks then need room to spread:
+  roughly the class's track and clearance for every pin on a side, and a ring for the vias beyond. If its neighbours
+  stand closer than that, propose first a package with a coarser pitch (a 0.8 mm LQFP leaves 0.4 mm tracks at their
+  full width), or one with spare pins so that the used ones stand apart; the price is usually a euro or two, and the
+  pins may be laid out anew in the schematic. Another chip of the same kind is fine when the firmware is written for
+  it anyway; ask. Only then: move the neighbours out, or narrower classes.
+- **Narrow passages of the outline.** A tongue, bridge or neck of the board (a sensor island held by a strip, a slot
+  beside a connector) carries every net that crosses it: add up their tracks and clearances per layer, less the
+  edge clearance on both sides, and widen the passage in the outline before routing if they do not fit.
+  Outlines drawn by guess are the usual cause.
+- **What the router warns of at the start**: "has no free grid point", classes wider than pads (`classes --apply`),
+  parts so close that a pin has no way out (`pcbcraft room BOARD REF`).
+
+- **How densely the parts stand.** Once the board's size is settled its area costs nothing: spread the parts over
+  it rather than packing them, with streets between the groups for the tracks (`place --style grid`, a larger
+  `--spacing`). A dense placement saves nothing and is paid for in the routing.
+
+Say what you found and what you propose, with the figures, before routing; then route.
+
 ## The schematic first
 
 `pcbcraft new` checks the schematic with KiCad's electrical rules check and stops on errors. Show the user the errors
@@ -335,8 +361,13 @@ check worse.
 
 ## Wide tracks and small pads
 
-A net whose class is wider than one of its pads (a supply at 0.6 mm into a QFN pin 0.25 mm across) is routed at the
-default width as a whole. `pcbcraft widen BOARD [NET…]` then widens its tracks where they lie: each track is cut
+A net whose class is wider than one of its pads (a supply at 0.6 mm into a QFN pin 0.25 mm across) leaves that pad
+through a neck as wide as the pad (never narrower than the default track), long enough that the class's track fits
+at its end; the rest of the net is routed at the class's width. Narrow is acceptable there and nowhere else. When a
+fine-pitch part has many such pins, the wide tracks have no room to spread and links stay open round it: make room
+(move its neighbours out) or, often easier, pick a package with a coarser pitch, or one with spare pins so that the
+used ones can stand apart. Where a board has track narrower than its class for other reasons (routed with an older
+version, or by hand), `pcbcraft widen BOARD [NET…]` widens its tracks where they lie: each track is cut
 into pieces of 1 mm (`--piece`), and every piece grows towards its class's width (`--to MM` for another) as far as it
 keeps its clearance to the other nets' copper, the edge and the keep-outs, and the distance two classes wish to keep
 apart. The run comes to the class's width; what stays narrow is the piece on a pad smaller than the width (it grows
@@ -344,7 +375,7 @@ to the pad's width, no wider) and a pass too tight for more: the necks. Two runs
 share the room. Nothing is moved, locked tracks stay as they are, and the whole is refused if the board would check
 worse.
 
-- When: after routing, when `route` said "routed at the default width", or when `check` has the line `widths … mm
+- When: after routing, when `check` has the line `widths … mm
   narrower than the net class's width, in N stretch(es) (necks)` (`check --json`: `necks`, `narrow_mm`).
 - Pull the copper tight first (`pcbcraft tighten BOARD`): a run is widened where it lies, so it should lie
   well before it grows, and an entry is easier to lay along its pad while the track is narrow.
@@ -776,8 +807,9 @@ decide the open questions this way, and say in the report what you decided:
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
   `--utilization`, or a larger `--size WxH`. Then route again.
 - **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.
-- **"routed at the default width"**: a wide net class did not fit a small pad, and the whole net was laid at the
-  default width. `pcbcraft widen BOARD` widens it afterwards where it lies (see Wide tracks and small pads).
+- **Links open round a fine-pitch part whose nets have wide classes**: the necks leave the pins, but the wide
+  tracks find no room to spread. Make room round the part, or pick a package with a coarser pitch (see Wide tracks
+  and small pads).
 - **A fine-pitch part does not get out**: `route` gives the pins of parts at 0.8 mm pitch or finer an escape via each
   before routing (`escapes` in the output). `--fanout-pitch 1.3` extends that to SOIC-size parts, `--fanout-pitch 0`
   turns it off; compare the open connections of both. Balls of the outer rings that the failure lines name as walled

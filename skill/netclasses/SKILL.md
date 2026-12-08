@@ -117,9 +117,11 @@ enclosure or a rail where millivolts matter wants less, and the command prints t
 - The switching node of a converter (`SW`, `LX`) carries the inductor's peak current: class it by that, and tell
   the user it must be short. That too is placement.
 - A net on a plane is carried by the plane. Its class then sets only the stubs and the via.
-- `--apply` warns when a class's track is wider than pads on its nets. The router then lays such a net at the
-  default width, and `pcbcraft widen BOARD` widens it afterwards where it keeps clear, with a neck by the small
-  pad. Decide per net: a class no wider than the pad, or the neck, and say so. A fine-pitch regulator
+- `--apply` warns when a class's track is wider than pads on its nets. The router leaves such a pad through a
+  neck as wide as the pad, a millimetre or so long, and lays the rest of the net at the class's width. Decide per
+  net: a class no wider than the pad, or the neck, and say so. Where many such pads stand close (a 0.5 mm pitch
+  part with wide signal classes), the wide tracks have no room to spread; a larger package with a coarser pitch is
+  often the easy way out, and costs little. A fine-pitch regulator
   pin cannot take a 1 mm track, and does not need to over two millimetres.
 
 ### Voltages
@@ -297,9 +299,8 @@ maker's where they differ. Say which you used.
   a short pair that is of no account. Where it matters, the user routes that pair with KiCad's pair router: the
   width and gap are already in the project.
 - A radio line is not held to one layer or kept free of vias.
-- A track wider than a pad on its net falls back to the default width for the whole net when it is routed;
-  `pcbcraft widen BOARD` then widens it where it lies, narrow only by the small pad (the pcbcraft skill, Wide tracks
-  and small pads).
+- A track wider than a pad on its net leaves that pad through a neck as wide as the pad; the rest of the net is
+  routed at the class's width (the pcbcraft skill, Wide tracks and small pads).
 - A net on a plane gets one via per pad, whatever its current.
 - Parts are kept apart by kind, and that is all the placer knows of analog design: no separate grounds, no guard
   rings, no thought for what lies on the layer above.
