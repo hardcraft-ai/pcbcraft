@@ -98,7 +98,8 @@ Before the first `route`, and again before a long run on a board that left links
 tight and settle it there, with the user. A router stuck in knots round one part costs hours and ends in narrow
 track; a package or a millimetre of outline settled first costs a minute. Look at:
 
-The checklist, in this order, with figures for each:
+For a board placed for the first time, the new-board skill goes through all of this with the user as a
+conversation. The checklist, in this order, with figures for each:
 
 1. **Is the area used well?** Parts spread over the board with streets for the tracks, not packed into one end.
 2. **Is there room for a coarser package?** The same chip in a package with a coarser pitch (QFN 0.5 mm to LQFP
