@@ -8,6 +8,7 @@
 // hide which arrays move together. The search takes its whole context as arguments on purpose.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+pub mod access;
 pub mod alike;
 pub mod board;
 pub mod calc;

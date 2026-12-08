@@ -197,7 +197,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            or open, each copper layer's role, routing direction and zones,
                                            the net classes, the habits that change routing
   pcbcraft check  BOARD [--json] [--kicad] design rule check: clearances, connections, courtyards;
-                                           also test points and parts far from the chip they serve;
+                                           also test points and parts far from the chip they serve,
+                                           and the ways in for a probe: a logic header or test
+                                           points, ground points near the corners, the colours of the
+                                           loops on supplies (probe in the workspace's settings.json);
                                            --kind dangling[,clearance…] lists every fault of those kinds;
                                            --hot [--cell 3] [--top 8]: where the open links gather, the
                                            ends counted on a grid of cells, with the parts they are at
@@ -601,6 +604,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the papers for whoever reviews the design: the schematic as
                                            a PDF, the board on paper at its true size and the report
                                            of the board (pcbcraft report). Says where
+                                           the board has no way in for a probe (release refuses it),
+                                           and where
                                            the board is not what the schematic beside it says. The
                                            files are named after the board and its revision. A board
                                            that is not a release is made as a trial of the next
@@ -628,7 +633,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --height MM          height of the letters of the name, default 1.5
       --side front|back    where marks without a spot go; marks that stand stay
       --again              find new spots for all of them
-  pcbcraft release BOARD [--rev rN] [-m NOTE] [--accept] [options of mark]
+  pcbcraft release BOARD [--rev rN] [-m NOTE] [--accept] [--no-probe WHY] [options of mark]
                                            give the board its next revision (r1, r2 …) for good: the
                                            revision is printed on it, the manufacturing files are made
                                            from exactly that into releases/rN of the project, and all
@@ -636,8 +641,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            board that says r3 is from then on what the tag r3 holds.
                                            Refused while links are missing, copper is too near or the
                                            board is not what its schematic says (pcbcraft update),
-                                           unless --accept says they are as they should be. The next
-                                           change to the board makes it a trial of the revision
+                                           unless --accept says they are as they should be. Refused
+                                           too when the made board could be measured only with wires
+                                           soldered on: no logic header, no test points (the
+                                           logic-header skill, pcbcraft jig), unless --no-probe says
+                                           why; the reason goes into the notes and the release. The
+                                           next change to the board makes it a trial of the revision
                                            after: r4-x, in print too
   pcbcraft code   TEXT [--kind qr|dm]      a code for any text, shown in the terminal
   pcbcraft proof  BOARD [--paper a4|a3] [-o FILE.pdf]
@@ -1612,6 +1621,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         );
         j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
         j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
+        j.set("probe", pcbcraft::access::review(&b, &pcbcraft::access::Settings::of_workspace()).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         println!("{}", j.pretty());
     } else {
@@ -1625,6 +1635,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         for n in pcbcraft::support::review(&b) {
             println!("  support    {n}");
         }
+        print_access(&b);
         print_fiducials(&b, &doc);
         print_maker(&b, &a)?;
     }
@@ -4669,7 +4680,7 @@ fn release_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     let marked = mark_params(&a, &b, String::new(), String::new())?;
-    let r = pcbcraft::release::release(&path, a.get("rev"), a.get("name"), marked, a.get("m").unwrap_or(""), a.has("accept"))?;
+    let r = pcbcraft::release::release(&path, a.get("rev"), a.get("name"), marked, a.get("m").unwrap_or(""), a.has("accept"), a.get("no-probe"))?;
     println!("mark       '{}', and '{}' as a code", r.marks.text, r.marks.code_text);
     print_mark_report(&r.marks);
     println!("point      #{} saved (release)", r.point);
@@ -8074,6 +8085,7 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     print_fab(&rep);
+    print_access(&b);
     // Blind and buried vias: a drill file for each pair of layers drilled, and the board is
     // ordered as HDI.
     if b.vias.iter().any(|v| !v.through(b.layers.len())) {
@@ -8081,6 +8093,15 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         print_maker(&b, &a)?;
     }
     Ok(rep.warnings.is_empty())
+}
+
+/// The ways into the made board for a probe, and the advice about them (`access`).
+fn print_access(b: &Board) {
+    let way = pcbcraft::access::review(b, &pcbcraft::access::Settings::of_workspace());
+    println!("probe      {}{}", way.summary(), if way.way_in() { "" } else { "; pcbcraft release refuses it without --no-probe \"why\"" });
+    for n in &way.notes {
+        println!("  probe    {n}");
+    }
 }
 
 /// Marks for the assembly machine's camera: added, taken away, and what the board has.

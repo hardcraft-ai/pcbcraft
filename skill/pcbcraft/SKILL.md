@@ -600,8 +600,25 @@ footprints against real parts before ordering; tell the user to print at 100 % a
 `pcbcraft fab` is for trial runs and says so on the boards (`r4-x`). `pcbcraft release board.kicad_pcb` gives the
 next revision for good: it cannot be taken back, so **never release without being asked to in so many words**. It
 is refused while links are missing, copper is too near or the board is not what its schematic says; pass
-`--accept` only after showing the user the list and hearing that it is as it should be. `pcbcraft check` tells
-where a board stands: released, or a trial of which revision. Details: `docs/marks.md`.
+`--accept` only after showing the user the list and hearing that it is as it should be. It is refused too when the
+made board could be measured only with wires soldered on: no logic header (the `logic-header` skill) and no test
+points (the `jig` skill). Offer those first; `--no-probe "why"` releases it without, with the user's own reason,
+which goes into the board's notes and the release. `pcbcraft check` tells where a board stands: released, or a
+trial of which revision, and on its `probe` lines what a probe has to go on. Details: `docs/marks.md`.
+
+The `probe` lines of `check` and `fab` are advice: a ground point near each corner, loops on the supplies in the
+colour of what they are on, headers and loops left unfitted (soldered by hand to the boards that are measured).
+The colours are the workspace's, `probe` in the `settings.json` at its root; without it black is ground, red the
+input (VIN, VBAT, VBUS …), orange 5 V, yellow 3.3 V, white any other supply, green and blue signals:
+
+```json
+"probe": {"colours": [{"colour": "black", "nets": "ground", "part": "MAKER 1234"},
+                      {"colour": "yellow", "nets": "3V3", "part": "MAKER 1237"}],
+          "input": ["VIN", "VBAT", "VBUS"]}
+```
+
+`part` is the number the loop of that colour is bought by, as the part's value or a field of it says; a loop is
+also known by its footprint (`Loop`, `Keystone` in the name) or by a colour's name in its value.
 
 ## The report of the board: why it exists, and what comes after
 
