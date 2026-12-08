@@ -152,3 +152,15 @@ fn locked_copper_and_a_branch_stay() {
     assert_eq!(b.tracks.iter().filter(|t| t.a.dist(at) < 1e-6 || t.b.dist(at) < 1e-6).count(), 3, "{:?}", b.tracks);
     assert!((length(&b, 1) - 15.0).abs() < 1e-3, "{}", length(&b, 1));
 }
+
+#[test]
+fn pieces_that_lie_wholly_on_a_pad_of_their_net_are_taken_away() {
+    // A jog from the pad's middle to where the track leaves it, and a piece back in from there.
+    let mut b = board(&format!("{}{}{}{}", pad("P1", 5.0, 10.0, 1.0, 0.6, 1), pad("P2", 20.0, 10.0, 1.0, 0.6, 1), run(1, &[(5.0, 10.0), (5.3, 10.1)]), run(1, &[(5.3, 10.1), (20.0, 10.1)])));
+    let before = whole(&b).missing_links();
+    let rep = tighten::tighten(&mut b, &[1]);
+    assert!(rep.doubles >= 1, "{rep:?}");
+    assert!(!b.tracks.iter().any(|t| t.a.dist(Pt::new(5.0, 10.0)) < 1e-6 || t.b.dist(Pt::new(5.0, 10.0)) < 1e-6), "{:?}", b.tracks);
+    assert_eq!(whole(&b).missing_links(), before);
+    assert!(drc::dangling(&b).is_empty());
+}

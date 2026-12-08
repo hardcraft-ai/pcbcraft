@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 pub struct Report {
     /// Nets with copper that changed.
     pub nets: usize,
-    /// Pieces that lay on another piece of their net, taken away.
+    /// Pieces that lay on another piece of their net or wholly on one of its pads, taken away.
     pub doubles: usize,
     /// Stretches that ran along other copper of their net and joined nothing more, taken away.
     pub twins: usize,
@@ -637,6 +637,40 @@ fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<Node>) {
     }
 }
 
+/// Pieces of the net that lie wholly on one of its pads: the pad's copper joins whatever they
+/// join, so they are taken away (a jog from the pad's middle to where the track leaves it, two
+/// pieces out of the middle of a pad a track passes through). Kept where the board's own check
+/// says the net would come apart or an end would be left loose. Returns how many.
+fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
+    let on_pad = |t: &Track| pads.iter().any(|ap| ap.net == net && on_layer(ap, t.layer) && ap.shape.sdf(t.a) <= 1e-6 && ap.shape.sdf(t.b) <= 1e-6);
+    let cands: Vec<usize> = b.tracks.iter().enumerate().filter(|(_, t)| t.net == net && !t.locked && on_pad(t)).map(|(i, _)| i).collect();
+    if cands.is_empty() {
+        return 0;
+    }
+    let r = crate::drc::check(b);
+    let (open, dead): (usize, HashSet<Node>) = (r.missing_links(), crate::drc::dangling(b).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect());
+    let ok = |nb: &Board| crate::drc::check(nb).missing_links() <= open && crate::drc::dangling(nb).iter().all(|&(i, e)| dead.contains(&key(e, nb.tracks[i].layer)));
+    // All at once when that holds, else one at a time.
+    let mut nb = b.clone();
+    for &i in cands.iter().rev() {
+        nb.tracks.remove(i);
+    }
+    if ok(&nb) {
+        *b = nb;
+        return cands.len();
+    }
+    let mut taken = 0;
+    for &i in cands.iter().rev() {
+        let mut nb = b.clone();
+        nb.tracks.remove(i);
+        if ok(&nb) {
+            *b = nb;
+            taken += 1;
+        }
+    }
+    taken
+}
+
 /// Stretches of the net that run along other copper of it, on it for most of their length, and
 /// join nothing that is not joined without them: taken away, the narrower first. The board's own
 /// check says whether the net is still whole.
@@ -714,7 +748,7 @@ pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
     for &net in &all {
         let mut changed = false;
         let mut narrowed = false;
-        let d = doubles(b, net);
+        let d = doubles(b, net) + crumbs(b, &pads, net);
         rep.doubles += d;
         changed |= d > 0;
         for round in 0..5 {
