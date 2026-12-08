@@ -18,6 +18,10 @@ if [ -d "$H/cargo/bin" ]; then
   export RUSTUP_HOME=$H/rustup CARGO_HOME=$H/cargo CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$H/target/pcbcraft}
   export PATH=$H/cargo/bin:$PATH
 fi
+# Builds made here are for trying a change at once: only what changed is compiled again (a change of
+# a line: some seconds, not half a minute), and the command runs as fast. CARGO_INCREMENTAL=0 turns
+# it off; the hosted machines and mac-release build everything from nothing.
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
 # A Mac takes every fresh build for a new program, as the linker signs it by its content, and asks
 # again for the permissions the last one had: a daemon started by launchd then waits for an answer
 # on the screen. A command named here (PCBCRAFT_SIGN, or sign.sh beside the toolchain) is run on the
@@ -78,7 +82,7 @@ case "${1:-build}" in
     # Built beside the usual output, not over it: the command in use here stays the one built from
     # the working tree.
     [ -z "${CARGO_TARGET_DIR:-}" ] || export CARGO_TARGET_DIR="$CARGO_TARGET_DIR-tag"
-    (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" cargo build --release)
+    (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" CARGO_INCREMENTAL=0 cargo build --release)
     exe="${CARGO_TARGET_DIR:-$w/engine/target}/release/pcbcraft"
     "$exe" version
     tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
