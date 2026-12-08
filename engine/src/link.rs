@@ -419,8 +419,6 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
 pub fn walled_pads(b: &Board, chk: &drc::Report, net: usize) -> Vec<(usize, usize)> {
     let pads = b.abs_pads();
     let class_width = b.class_of(net).track_width;
-    let narrow_pad = pads.iter().any(|ap| ap.net == net && 2.0 * ap.shape.hx.min(ap.shape.hy) + 1e-6 < class_width);
-    let width = if narrow_pad { class_width.min(b.rules.track_width) } else { class_width };
     let mut out = Vec::new();
     for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net) {
         for end in [p, q] {
@@ -428,6 +426,8 @@ pub fn walled_pads(b: &Board, chk: &drc::Report, net: usize) -> Vec<(usize, usiz
             if out.contains(&(ap.part, ap.pad)) || b.tracks.iter().any(|t| t.net == net && ap.holds_end(t, 1e-6)) {
                 continue;
             }
+            // A neck leaves a pad narrower than the class's track at the pad's own width.
+            let width = class_width.min((2.0 * ap.shape.hx.min(ap.shape.hy)).max(b.rules.track_width));
             let ex = crate::room::exits(b, ap.part, ap.pad, width, 0.5);
             if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
                 out.push((ap.part, ap.pad));

@@ -98,6 +98,26 @@ Before the first `route`, and again before a long run on a board that left links
 tight and settle it there, with the user. A router stuck in knots round one part costs hours and ends in narrow
 track; a package or a millimetre of outline settled first costs a minute. Look at:
 
+The checklist, in this order, with figures for each:
+
+1. **Is the area used well?** Parts spread over the board with streets for the tracks, not packed into one end.
+2. **Is there room for a coarser package?** The same chip in a package with a coarser pitch (QFN 0.5 mm to LQFP
+   0.8 mm, or more pins than needed so that the used ones stand apart). Unless the chip's exact version is fixed by
+   the user, try the other versions of the family too: the pins may be laid out anew.
+3. **Are there layers enough?** Going from 4 to 6 copper layers costs little at most makers; 8 is not forbidden.
+   Propose it with the price (the board-setup skill) before narrowing anything.
+4. **Are tracks wider than they need be?** A class wider than its current or its purpose asks only eats room.
+5. **Are there signal layers enough, and do their directions alternate?** Each signal layer its own main
+   direction (horizontal, vertical, the diagonals), so that crossings go through a via instead of round.
+6. **Does the routing grid suit the parts?** Weigh it per board. Most fine-pitch parts are metric now: at 0.5 and
+   0.8 mm pitch every pad can stand on a 0.1 mm grid, at 0.65 mm only every other one (all of them on 0.05 mm); inch
+   pitches (1.27, 0.635) fit neither. A small pad with no grid point in it is entered off the grid, which is slower
+   and tighter. `route --grid 0.05` costs four times the memory; `route` says how much it takes.
+   When a part comes in several packages, prefer a metric pitch that suits the board's grid (and the other
+   parts): one grid then serves the whole board.
+
+Then the details:
+
 - **Fine-pitch parts against the net classes.** A part at 0.5 mm pitch whose pins carry classes wider than its pads
   (signals at 0.4 mm, supplies at 0.6 mm) leaves each pin through a neck, and the wide tracks then need room to spread:
   roughly the class's track and clearance for every pin on a side, and a ring for the vias beyond. If its neighbours

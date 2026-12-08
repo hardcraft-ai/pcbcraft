@@ -338,11 +338,28 @@ pub fn stubs(b: &Board, skip: &[usize], beyond: f64) -> Vec<Track> {
         }
         let half = a.shape.hx.max(a.shape.hy);
         let layer = (0..b.layers.len()).find(|l| a.layers & (1 << l) != 0).unwrap_or(0);
-        // As far beyond the pad as asked, or half that where the full length does not fit.
-        for reach in [beyond, beyond / 2.0] {
+        // As far beyond the pad as asked, or half that where the full length does not fit. A neck
+        // (a stub narrower than its class, on a pad too small for the class's track) goes on until
+        // the class's track fits at its end, where the router takes the net on at that width; where
+        // it never does, no stub is laid and the router leaves the pad through a neck of its own.
+        // The router's grid point lies up to half a diagonal step from the end: room for that too.
+        let neck = w < class.track_width - 1e-6;
+        let cw = class.track_width + 0.15;
+        let reaches: Vec<f64> = if neck { vec![beyond, beyond + 0.2, beyond + 0.5, beyond + 0.8, beyond + 1.1] } else { vec![beyond, beyond / 2.0] };
+        // The width a stub's end must have room for: its class's track.
+        let end_w = |t: &Track| if t.width < b.class_of(t.net).track_width - 1e-6 { b.class_of(t.net).track_width + 0.15 } else { t.width };
+        for reach in reaches {
             let (s, e) = (a.shape.c, a.shape.c + u * (half + reach));
-            let near_stub = out.iter().any(|t| t.net != a.net && t.layer == layer && dist_seg_seg(s, e, t.a, t.b) - (w + t.width) / 2.0 < b.pair_clearance(a.net, t.net) - 1e-6);
-            if clear(b, &pads, a.net, layer, (s, e), w) && !near_stub {
+            let near_stub = out.iter().any(|t| {
+                let cl = b.pair_clearance(a.net, t.net) - 1e-6;
+                t.net != a.net
+                    && t.layer == layer
+                    && (dist_seg_seg(s, e, t.a, t.b) - (w + t.width) / 2.0 < cl
+                        || dist_pt_seg(t.b, s, e) - (end_w(t) + w) / 2.0 < cl
+                        || (neck && dist_pt_seg(e, t.a, t.b) - (cw + t.width) / 2.0 < cl)
+                        || (neck && e.dist(t.b) - (cw + end_w(t)) / 2.0 < cl))
+            });
+            if clear(b, &pads, a.net, layer, (s, e), w) && (!neck || clear(b, &pads, a.net, layer, (e, e), cw)) && !near_stub {
                 out.push(Track { a: s, b: e, width: w, layer, net: a.net, locked: true });
                 break;
             }

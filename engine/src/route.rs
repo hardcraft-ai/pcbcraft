@@ -1241,6 +1241,17 @@ impl Router {
         let mut kept_ends: HashMap<usize, Vec<(Pt, u32)>> = HashMap::new();
         for t in b.tracks.iter().filter(|t| (params.keep || t.locked) && t.layer < nl && t.net < ALL as usize && t.net != NO_NET) {
             stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), t.width, t.layer), (t.a, t.b));
+            // A neck (narrower than its class) is taken on at the class's width from its end off
+            // the pad: that end holds room for the wider track, so that no other net comes as close
+            // as the neck alone would let it.
+            let cw = size_of(t.net).w;
+            if t.width < cw - 1e-6 {
+                for p in [t.a, t.b] {
+                    if !pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.sdf(p) <= 1e-6) {
+                        stamp_kept_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (t.net as u16, size_of(t.net), cw, t.layer), (p, p));
+                    }
+                }
+            }
             kept_ends.entry(t.net).or_default().extend([(t.a, 1u32 << t.layer), (t.b, 1u32 << t.layer)]);
         }
         for v in b.vias.iter().filter(|v| (params.keep || v.locked) && v.net < ALL as usize && v.net != NO_NET) {
