@@ -762,8 +762,8 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
                 out.push(format!("class {}: a via of {d} mm cannot have a {h} mm hole", s.name));
             }
         }
-        // A track wider than a pad cannot run into it: the router then lays the whole net at
-        // the default width.
+        // A track wider than a pad cannot run into it: the router leaves such a pad through a
+        // neck as wide as the pad, and lays the rest of the net at the class's width.
         if let Some(w) = s.track_width {
             let mut narrow: Vec<(String, f64)> = Vec::new();
             for i in members(s) {
@@ -774,7 +774,7 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
             }
             if !narrow.is_empty() {
                 let list: Vec<String> = narrow.iter().take(6).map(|(n, w)| format!("{n} ({w:.2} mm)")).collect();
-                out.push(format!("class {}: {} of its nets end on pads narrower than the {w} mm track, and may be routed at the default width instead: {}{}", s.name, narrow.len(), list.join(", "), if narrow.len() > 6 { " …" } else { "" }));
+                out.push(format!("class {}: {} of its nets end on pads narrower than the {w} mm track, and leave them through a neck as wide as the pad: {}{}", s.name, narrow.len(), list.join(", "), if narrow.len() > 6 { " …" } else { "" }));
             }
         }
         // A clearance larger than the gaps between the pads themselves cannot be kept.

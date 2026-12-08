@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tracks widened where they lie. A net whose class is wider than one of its pads is routed at
-//! the default width as a whole. Here each stretch of such a track grows towards its class's
+//! Tracks widened where they lie. A net may lie narrower than its class asks (routed by an older
+//! version, by hand, or at `--width`). Here each stretch of such a track grows towards its class's
 //! width as far as it keeps its clearance: the run is wide, and only the piece by a small pad or
 //! through a narrow pass stays narrow, a neck.
 //!

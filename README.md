@@ -316,7 +316,6 @@ Everything is deterministic: the same board, parameters and seed give the same r
 - The two tracks of a pair are routed as two tracks at the right width, not side by side at the pair's gap. Their
   lengths are matched afterwards (`pcbcraft tune`).
 - A class cannot hold a net to one layer or forbid it vias, as a radio line wants.
-- Narrowing a wide track where it meets a small pad: such a net falls back to the default width, with a warning.
 - Planes are made over the whole board, one net to a layer; several supplies sharing one layer is not there. Zones
   are filled by KiCad (`pcbcraft fab` does it through KiCad).
 - The placer does not know about zones drawn for part of a board, and can leave a large part on a fixed one.

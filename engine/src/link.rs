@@ -464,12 +464,12 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
     use crate::room;
     let chk = drc::check(b);
     let pads = b.abs_pads();
-    // The width the router takes: the class's, or the default where a pad of the net is narrower
-    // than the class's track (the net falls back to it).
+    // The width a track leaves a pad at: the class's, or a neck as wide as a pad narrower than
+    // that (never narrower than the default track).
     let class_width = b.class_of(net).track_width;
-    let narrow_pad = pads.iter().any(|ap| ap.net == net && 2.0 * ap.shape.hx.min(ap.shape.hy) + 1e-6 < class_width);
-    let width = if narrow_pad { class_width.min(b.rules.track_width) } else { class_width };
     let walled = |x: &Board, part: usize, pad: usize| {
+        let narrow = pads.iter().find(|ap| ap.part == part && ap.pad == pad).map_or(class_width, |ap| 2.0 * ap.shape.hx.min(ap.shape.hy));
+        let width = class_width.min(narrow.max(b.rules.track_width));
         let ex = room::exits(x, part, pad, width, 0.5);
         (ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5), ex)
     };

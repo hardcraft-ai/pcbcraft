@@ -225,6 +225,9 @@ struct Term {
     /// The pad is too small for a grid point of its own: its cells lie next to it, and the stub
     /// from the pad's middle to each of them is fixed copper.
     entry: bool,
+    /// The width of the entry stubs when it is narrower than the net's track: a pad too small for
+    /// a stub at the class's width is left through a neck as wide as the pad.
+    neck: Option<f64>,
     /// A pad of a plane net that needs nothing more: a through-hole pad standing in its plane, or
     /// a pad that kept its copper from an earlier routing.
     on_plane: bool,
@@ -466,7 +469,8 @@ type Lump = (Vec<u32>, Vec<(usize, (usize, usize))>);
 type HardMaps = (Vec<Vec<u16>>, Vec<Vec<u16>>);
 
 /// Make a straight piece of track fixed copper of its net in the maps of every routing class.
-fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (k, owner, layer): (usize, u16, usize), (a, e): (Pt, Pt)) {
+/// `w`: the track's width; the class `k` gives its clearances (a neck is narrower than its class).
+fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], sizes: &[Size], plane: usize, (k, owner, layer, w): (usize, u16, usize, f64), (a, e): (Pt, Pt)) {
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
     let sz = sizes[k];
@@ -475,9 +479,9 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
     bb.add(e);
     for (k2, s2) in sizes.iter().enumerate() {
         let c2 = sz.gap(s2);
-        grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(sz.w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_t[k2][layer * plane..(layer + 1) * plane], bb, m(w / 2.0 + s2.w / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
         let vi = via_map(&hard_v[k2], plane, layer);
-        grid.stamp(&mut hard_v[k2][vi], bb, m(sz.w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
+        grid.stamp(&mut hard_v[k2][vi], bb, m(w / 2.0 + s2.vd / 2.0 + c2), owner, |p| dist_pt_seg(p, a, e));
     }
 }
 
@@ -691,7 +695,7 @@ fn stamp_fan(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], size
     let g = grid.g;
     let m = |d: f64| (d * d + g * g / 2.0).sqrt();
     let sz = sizes[k];
-    stamp_track(grid, hard_t, hard_v, sizes, plane, (k, owner, layer), (a, v));
+    stamp_track(grid, hard_t, hard_v, sizes, plane, (k, owner, layer, sizes[k].w), (a, v));
     let mut vb = Aabb::empty();
     vb.add(v);
     for (k2, s2) in sizes.iter().enumerate() {
@@ -997,8 +1001,8 @@ impl Router {
             });
         }
         // A class with a wide track gets a narrow twin: the default track and via with the class's
-        // own clearance. A net whose wide track cannot reach a pad falls back to the twin, and so
-        // keeps the spacing its class asks for.
+        // own clearance. A pad too small for the wide track is left through a neck, which keeps
+        // the spacing its class asks for through the twin.
         let mut narrow_of = vec![0usize; sizes.len()];
         for k in 1..narrow_of.len() {
             let twin = Size { cl: sizes[k].cl, grp: sizes[k].grp, fam: sizes[k].fam, own: sizes[k].own, layers: sizes[k].layers, no_via: sizes[k].no_via, ..sizes[0] };
@@ -1392,32 +1396,17 @@ impl Router {
                 }
                 out
             };
-            let mut k = net_k[net];
-            let mut tc = term_cells(k);
-            // A pad that copper of the net already leaves (a neck laid by hand) needs no grid point
-            // of its own at the class width: the track starts on that copper.
-            let necked = |pi: usize| kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & pads[pi].layers != 0 && pads[pi].shape.sdf(p) <= 1e-6));
-            if k != 0 && narrow_of[k] != k && tc.iter().any(|t| t.1.is_empty() && !necked(t.0)) {
-                // A wide class that cannot reach a pad: the net falls back to the default width.
-                let narrow = term_cells(narrow_of[k]);
-                if narrow.iter().filter(|t| t.1.is_empty()).count() < tc.iter().filter(|t| t.1.is_empty()).count() {
-                    warnings.push(format!(
-                        "net {} routed at the default width {} mm: its class width {} mm does not fit every pad (pcbcraft widen BOARD widens it afterwards where it keeps clear)",
-                        b.net_name(net),
-                        sizes[0].w,
-                        sizes[k].w
-                    ));
-                    k = narrow_of[k];
-                    tc = narrow;
-                }
-            }
+            // A wide class keeps its width even where a pad is too small for it: such a pad is
+            // entered below through a neck as wide as the pad, and only there is the net narrow.
+            let k = net_k[net];
+            let tc = term_cells(k);
             let mut terms: Vec<Term> = Vec::new();
             for (pi, cells) in tc {
                 // The plane reaches a through-hole pad that stands in it: it needs no via.
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, on_plane: stands, anchors: None });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, on_plane: stands, anchors: None });
             }
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
@@ -1461,78 +1450,97 @@ impl Router {
         // other are different ways out: each gets its stub, and the search takes its pick.
         let reach = 1.5 * g;
         let cell_pos = |c: usize| Pt::new(x0 + (c % nx) as f64 * g, y0 + (c / nx) as f64 * g);
-        let mut stubs: Vec<(usize, usize, usize, Pt, Pt)> = Vec::new(); // (net, class, layer, pad end, grid end)
+        let mut stubs: Vec<(usize, usize, usize, Pt, Pt, f64)> = Vec::new(); // (net, class, layer, pad end, grid end, width)
         let mut sharp: HashMap<u32, u8> = HashMap::new();
         let mut entered: Vec<(usize, usize)> = Vec::new();
         for (ni, ti) in no_cell {
             let (net, k) = (nets[ni].net, nets[ni].k);
-            let sz = sizes[k];
-            let half = sz.w / 2.0;
             let ap = &pads[nets[ni].terms[ti].pad];
             let (sh, a) = (ap.shape, ap.shape.c);
-            let bbx = sh.aabb().grow(reach);
-            let ix0 = ((bbx.lo.x - x0) / g).floor().max(0.0) as usize;
-            let ix1 = (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1);
-            let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
-            let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
             let mut found: Vec<u32> = Vec::new();
-            for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
-                let mut cand: Vec<(f64, usize)> = Vec::new(); // (length of the stub, grid point)
-                for iy in iy0..=iy1 {
-                    for ix in ix0..=ix1 {
-                        let c = iy * nx + ix;
-                        if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
-                            cand.push((cell_pos(c).dist(a), c));
-                        }
-                    }
+            // First a stub at the class's width. A wide class whose stub finds no room leaves the
+            // pad through a neck instead: a stub as wide as the pad's narrow side (never narrower
+            // than the default track), long enough that a track at the class's width may start at
+            // its far end. Only the neck is narrow; it keeps the class's clearances (its twin's).
+            let twin = narrow_of[k];
+            let mut neck = None;
+            for (i, (sk, reach)) in [(k, reach), (twin, reach + 2.0 * sizes[k].w)].into_iter().enumerate() {
+                if !found.is_empty() || (i == 1 && twin == k) {
+                    continue;
                 }
-                cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
-                let mut served: Vec<usize> = Vec::new();
-                for &(len, c) in &cand {
-                    if served.contains(&c) {
-                        continue;
-                    }
-                    let e = cell_pos(c);
-                    // A shape far from one end of the stub is far from all of it.
-                    let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
-                        let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
-                        o.shape.sdf(a) > len + half + cl || o.shape.dist_seg(a, e) - half >= cl - 1e-9
-                    });
-                    let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
-                        let n = ko.poly.len();
-                        !point_in_poly(a, &ko.poly) && !point_in_poly(e, &ko.poly) && (0..n).all(|i| dist_seg_seg(a, e, ko.poly[i], ko.poly[(i + 1) % n]) >= half)
-                    });
-                    let clear_of_edge = b.edges.iter().all(|&(p, q)| dist_seg_seg(a, e, p, q) - half >= rules.edge_clearance - 1e-9);
-                    let clear_of_stubs = stubs.iter().all(|&(n2, k2, l2, p, q)| n2 == net || l2 != l || dist_seg_seg(a, e, p, q) >= half + sizes[k2].w / 2.0 + pair(&sz, &sizes[k2]) - 1e-9);
-                    // The stub may not close a grid point where a track of another net ends on
-                    // its pad: such a point is a place to start from whatever the maps say.
-                    let spares_ends = nets.iter().filter(|o| o.net != net).all(|o| {
-                        let r = m(half + sizes[o.k].w / 2.0 + pair(&sz, &sizes[o.k]));
-                        o.terms.iter().all(|t| {
-                            pads[t.pad].shape.sdf(a) > len + r + reach + g || t.cells.iter().all(|&n| n as usize / plane != l || dist_pt_seg(cell_pos(n as usize % plane), a, e) >= r)
-                        })
-                    });
-                    if !(clear_of_pads && clear_of_keepouts && clear_of_edge && clear_of_stubs && spares_ends) {
-                        continue;
-                    }
-                    // Everything that hangs together with this point is served by its stub.
-                    let mut stack = vec![c];
-                    served.push(c);
-                    while let Some(s) = stack.pop() {
-                        for &(_, q) in &cand {
-                            let next = (q % nx).abs_diff(s % nx) <= 1 && (q / nx).abs_diff(s / nx) <= 1;
-                            if next && !served.contains(&q) {
-                                served.push(q);
-                                stack.push(q);
+                let sw = if i == 1 { (2.0 * sh.hx.min(sh.hy)).clamp(sizes[twin].w, sizes[k].w) } else { sizes[k].w };
+                if i == 1 {
+                    neck = Some(sw);
+                }
+                let sz = sizes[sk];
+                let half = sw / 2.0;
+                let bbx = sh.aabb().grow(reach);
+                let ix0 = ((bbx.lo.x - x0) / g).floor().max(0.0) as usize;
+                let ix1 = (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1);
+                let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
+                let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
+                for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
+                    let mut cand: Vec<(f64, usize)> = Vec::new(); // (length of the stub, grid point)
+                    for iy in iy0..=iy1 {
+                        for ix in ix0..=ix1 {
+                            let c = iy * nx + ix;
+                            if sh.sdf(cell_pos(c)) <= reach && allowed(hard_t[k][l * plane + c], net) {
+                                cand.push((cell_pos(c).dist(a), c));
                             }
                         }
                     }
-                    stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (k, net as u16, l), (a, e));
-                    stubs.push((net, k, l, a, e));
-                    found.push((l * plane + c) as u32);
-                    // A track that leaves the point back towards the pad would meet the stub at
-                    // an acute angle, and here no pad copper covers the corner.
-                    sharp.insert((l * plane + c) as u32, acute_dirs(a - e));
+                    cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+                    let mut served: Vec<usize> = Vec::new();
+                    for &(len, c) in &cand {
+                        if served.contains(&c) {
+                            continue;
+                        }
+                        let e = cell_pos(c);
+                        // A shape far from one end of the stub is far from all of it.
+                        let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
+                            let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
+                            o.shape.sdf(a) > len + half + cl || o.shape.dist_seg(a, e) - half >= cl - 1e-9
+                        });
+                        let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
+                            let n = ko.poly.len();
+                            !point_in_poly(a, &ko.poly) && !point_in_poly(e, &ko.poly) && (0..n).all(|i| dist_seg_seg(a, e, ko.poly[i], ko.poly[(i + 1) % n]) >= half)
+                        });
+                        let clear_of_edge = b.edges.iter().all(|&(p, q)| dist_seg_seg(a, e, p, q) - half >= rules.edge_clearance - 1e-9);
+                        // Copper that stays (locked or kept from before) is in the maps only at its
+                        // grid points; the stub between them is checked against its exact shape.
+                        let clear_of_kept = b.tracks.iter().filter(|t| (params.keep || t.locked) && t.net != net && t.layer == l && t.net != NO_NET).all(|t| dist_seg_seg(a, e, t.a, t.b) - half - t.width / 2.0 >= sz.gap(&size_of(t.net)) - 1e-9)
+                            && b.vias.iter().filter(|v| (params.keep || v.locked) && v.net != net && v.net != NO_NET && v.layer_mask(nl) & (1 << l) != 0).all(|v| dist_pt_seg(v.pos, a, e) - half - v.dia / 2.0 >= sz.gap(&size_of(v.net)) - 1e-9);
+                        let clear_of_stubs = stubs.iter().all(|&(n2, k2, l2, p, q, w2)| n2 == net || l2 != l || dist_seg_seg(a, e, p, q) >= half + w2 / 2.0 + pair(&sz, &sizes[k2]) - 1e-9);
+                        // The stub may not close a grid point where a track of another net ends on
+                        // its pad: such a point is a place to start from whatever the maps say.
+                        let spares_ends = nets.iter().filter(|o| o.net != net).all(|o| {
+                            let r = m(half + sizes[o.k].w / 2.0 + pair(&sz, &sizes[o.k]));
+                            o.terms.iter().all(|t| {
+                                pads[t.pad].shape.sdf(a) > len + r + reach + g || t.cells.iter().all(|&n| n as usize / plane != l || dist_pt_seg(cell_pos(n as usize % plane), a, e) >= r)
+                            })
+                        });
+                        if !(clear_of_pads && clear_of_keepouts && clear_of_edge && clear_of_stubs && clear_of_kept && spares_ends) {
+                            continue;
+                        }
+                        // Everything that hangs together with this point is served by its stub.
+                        let mut stack = vec![c];
+                        served.push(c);
+                        while let Some(s) = stack.pop() {
+                            for &(_, q) in &cand {
+                                let next = (q % nx).abs_diff(s % nx) <= 1 && (q / nx).abs_diff(s / nx) <= 1;
+                                if next && !served.contains(&q) {
+                                    served.push(q);
+                                    stack.push(q);
+                                }
+                            }
+                        }
+                        stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (sk, net as u16, l, sw), (a, e));
+                        stubs.push((net, sk, l, a, e, sw));
+                        found.push((l * plane + c) as u32);
+                        // A track that leaves the point back towards the pad would meet the stub at
+                        // an acute angle, and here no pad copper covers the corner.
+                        sharp.insert((l * plane + c) as u32, acute_dirs(a - e));
+                    }
                 }
             }
             if found.is_empty() {
@@ -1543,6 +1551,7 @@ impl Router {
             term.pad_cells = found.len();
             term.cells = found;
             term.entry = true;
+            term.neck = neck;
             entered.push((ni, ti));
         }
 
@@ -3362,7 +3371,7 @@ impl Router {
                             None => term.center,
                         };
                         if p.dist(c) > 1e-6 {
-                            tracks.push(Track { a: c, b: p, width: w, layer: l, net: ns.net, locked: false });
+                            tracks.push(Track { a: c, b: p, width: term.neck.unwrap_or(w), layer: l, net: ns.net, locked: false });
                         }
                     }
                 };
