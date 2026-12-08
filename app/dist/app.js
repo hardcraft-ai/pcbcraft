@@ -692,7 +692,7 @@ backend.listen('progress', (ev) => {
 });
 
 // A change made outside: the board file was written by another program (KiCad) since it was
-// read or written here. Asked about once KiCad has let go of the board.
+// read or written here. Taken once KiCad has let go of the board.
 let outside = null;
 let kicadSaid = false;
 async function checkOutside() {
@@ -705,11 +705,30 @@ async function checkOutside() {
   }
   if (!found) return;
   if (found.kicad) {
-    if (!kicadSaid) status(`KiCad has the board open and has saved changes (${esc(found.headline)}). You are asked what to do with them once it is closed there.`);
+    if (!kicadSaid) status(`KiCad has the board open and has saved changes (${esc(found.headline)}). They are taken once it is closed there.`);
     kicadSaid = true;
     return;
   }
   kicadSaid = false;
+  // Taken without asking: the file as it was changed is the board now, and what was on the
+  // screen stays a restore point. A dialog here stopped the work whenever another tool (an
+  // assistant's) wrote the file; a better way to tell such changes apart comes later.
+  outside = found;
+  try {
+    const r = JSON.parse(await backend.call('outside_answer', { answer: 'take', lock: false, name: '', scope: 'board', said: '' }));
+    show(r, true);
+    setBusy(false);
+    status(`Changed outside PCBCraft and taken: <b>${esc(found.headline)}</b>. What was here before is a restore point (Restore points brings it back).`);
+  } catch (e) {
+    status(`<span class="err">The board was changed outside PCBCraft, and taking it failed: ${esc(String(e))}</span>`);
+  } finally {
+    outside = null;
+  }
+}
+// The dialog that asked what to do with a change made outside (take it, go back, later, or make a
+// habit of it). Not shown for now (see checkOutside); kept for the better way.
+// eslint-disable-next-line no-unused-vars
+function outsideDialog(found) {
   outside = found;
   $('out_title').textContent = `The board was changed outside PCBCraft: ${found.headline}`;
   $('out_lines').innerHTML = found.lines.map((l) => `<li><b>${esc(l.slice(0, 5).trim())}</b> ${esc(l.slice(6))}</li>`).join('');

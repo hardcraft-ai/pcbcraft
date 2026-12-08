@@ -538,19 +538,18 @@ function goTo(refs, nets) {
 const stage = $('stage');
 let pan = null;
 let space = false;
-let wheelKind = null;
 
 stage.addEventListener(
   'wheel',
   (e) => {
     if (!sch) return;
     e.preventDefault();
-    // A mouse wheel turns in notches; a trackpad scrolls finely. One gesture keeps its kind.
-    const now = performance.now();
-    if (!wheelKind || now - wheelKind.t > 200) wheelKind = { mouse: e.deltaMode !== 0 || (e.wheelDeltaY && e.wheelDeltaY % 120 === 0) || (e.deltaX === 0 && Math.abs(e.deltaY) >= 50) };
-    wheelKind.t = now;
-    if (e.ctrlKey || wheelKind.mouse) zoomAt(e, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
-    else panBy(e.deltaX, e.deltaY);
+    // The wheel always zooms, whatever sends it: telling a mouse from a trackpad by the size of
+    // its steps failed on mice that scroll smoothly, and the paper slid away instead. The paper is
+    // moved by dragging (the middle or right button, or with the space bar held) or with Shift.
+    const step = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    if (e.shiftKey) panBy((e.deltaX || e.deltaY) * step, e.deltaX ? e.deltaY * step : 0);
+    else zoomAt(e, Math.exp(-e.deltaY * step * (e.ctrlKey ? 0.01 : 0.0015)));
   },
   { passive: false },
 );
