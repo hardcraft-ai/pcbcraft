@@ -349,10 +349,13 @@ pcbcraft: automatic placement and routing for KiCad boards
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped) before anything else, as the balls boxed in by their
                            neighbours do; a named ball that cannot get one is told, with why.
+                           The pads in the rows of a leadless part (DFN, QFN) too: the via
+                           towards one end, neighbours by turns. --in-pad Q11 names every
+                           such pad of the part.
                            With --rest and --link too: a ball gets its via in the run that
                            routes its net
-      --learn N            route, give the balls of fine-pitch parts that the failure is walled
-                           in at, and the balls of a plane net its plane did not reach, a via in
+      --learn N            route, give the balls and row pads of fine-pitch parts that the
+                           failure is walled in at, and the balls of a plane net its plane did not reach, a via in
                            the pad, and route again from the start, at most N more
                            rounds, until a round no longer lowers the open links; the best round
                            is kept and its pads are told as --in-pad for the next route. Then
@@ -2136,14 +2139,35 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
         p.rescue_jobs = v.max(1.0) as usize;
     }
     // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
+    // --in-pad Q11: every pad of the part that can have one (its balls, or the pads in its rows).
     for list in a.all("in-pad") {
         for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-            let (r, n) = w.split_once('.').ok_or_else(|| format!("--in-pad {w}: REF.PAD, as U1.A3"))?;
-            if !b.parts.iter().any(|q| q.refdes == r && q.pads.iter().any(|d| d.name == n)) {
-                return Err(format!("--in-pad {w}: no such pad"));
-            }
-            if !p.in_pad.iter().any(|x| x == w) {
-                p.in_pad.push(w.to_string());
+            let names: Vec<String> = match w.split_once('.') {
+                Some((r, n)) => {
+                    if !b.parts.iter().any(|q| q.refdes == r && q.pads.iter().any(|d| d.name == n)) {
+                        return Err(format!("--in-pad {w}: no such pad"));
+                    }
+                    vec![w.to_string()]
+                }
+                None => {
+                    let Some(qi) = b.parts.iter().position(|q| q.refdes == w) else {
+                        return Err(format!("--in-pad {w}: no such part (REF, or REF.PAD as U1.A3)"));
+                    };
+                    let q = &b.parts[qi];
+                    let fit: Vec<String> = (0..q.pads.len()).filter(|&d| pcbcraft::link::fine_in_pad(&b, qi, d, p.fanout_pitch)).map(|d| format!("{w}.{}", q.pads[d].name)).collect();
+                    if fit.is_empty() {
+                        return Err(format!(
+                            "--in-pad {w}: none of its pads can have a via in the pad (a part with 8 or more surface pads at a pitch of --fanout-pitch {} mm or less: its balls, or the pads in its rows)",
+                            p.fanout_pitch
+                        ));
+                    }
+                    fit
+                }
+            };
+            for n in names {
+                if !p.in_pad.contains(&n) {
+                    p.in_pad.push(n);
+                }
             }
         }
     }
@@ -2586,7 +2610,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
             }
         }
         let name = |&(q, d): &(usize, usize)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name);
-        let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
+        let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_in_pad(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
         (chk.airwires.len(), walled.len(), new)
     };
     let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
@@ -2595,7 +2619,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
     let r = route_whole(&mut b, p, rec, true);
     let first_s = t_first.elapsed().as_secs_f64();
     let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
-    println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
+    println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} pad(s) of fine-pitch parts walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
     let mut best = Round { n: 1, open, board: b, router: r, pads: p.in_pad.clone() };
     for round in 2..=rounds + 1 {
         if new.is_empty() {
@@ -2650,7 +2674,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
             let (open, walled, new) = measure(&b, &r, &q.in_pad, q.fanout_pitch);
             let way = if ways.len() > 1 { format!(".{}", k + 1) } else { String::new() };
             println!(
-                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads",
+                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s), {} pad(s) of fine-pitch parts walled or off their plane not yet given a via in the pad, {} via(s) in pads",
                 new.len(),
                 r.in_pad
             );

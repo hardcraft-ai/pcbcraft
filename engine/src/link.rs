@@ -352,7 +352,7 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
     if r.fans > 0 {
         out.push(format!("  escapes    {} pads of dense parts got a via before routing, {} came into use", r.fans, r.fans_used));
         if r.in_pad > 0 {
-            out.push(format!("  in pads    {} of them in the pad: balls boxed in by their neighbours or named (filled and capped vias)", r.in_pad));
+            out.push(format!("  in pads    {} of them in the pad: balls boxed in by their neighbours, or pads named (filled and capped vias)", r.in_pad));
         }
     }
     if !p.in_pad.is_empty() {
@@ -453,6 +453,30 @@ pub fn fine_ball(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool 
     }
     let d = &q.pads[pad];
     pitch <= fanout_pitch && 2.0 * d.hx.max(d.hy) < pitch
+}
+
+/// A pad in a row of a fine-pitch leadless part (a DFN or QFN, 0.2 x 0.6 mm at 0.4): narrower
+/// than the pitch across the row, longer along it. Hemmed in by parts outside its row and its own
+/// ground pad inside, it may have no way out but a via in the pad, set towards one end.
+pub fn fine_edge(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool {
+    let q = &b.parts[part];
+    let mine: Vec<&crate::board::Pad> = q.pads.iter().filter(|d| d.kind == crate::board::PadKind::Smd && d.net != crate::board::NO_NET).collect();
+    if mine.len() < 8 {
+        return false;
+    }
+    let mut pitch = f64::INFINITY;
+    for (i, a) in mine.iter().enumerate() {
+        for c in &mine[i + 1..] {
+            pitch = pitch.min(a.pos.dist(c.pos));
+        }
+    }
+    let d = &q.pads[pad];
+    d.kind == crate::board::PadKind::Smd && pitch <= fanout_pitch && 2.0 * d.hx.min(d.hy) < pitch && 2.0 * d.hx.max(d.hy) >= pitch
+}
+
+/// A pad that may have a via in it: a ball of a fine-pitch part, or a pad in a row of one.
+pub fn fine_in_pad(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool {
+    fine_ball(b, part, pad, fanout_pitch) || fine_edge(b, part, pad, fanout_pitch)
 }
 
 /// For a net left open: the pads at the ends of its open links whose ways out all end within

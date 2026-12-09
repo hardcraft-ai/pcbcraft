@@ -404,3 +404,67 @@ fn a_named_via_no_track_came_to_is_said_to_be_taken_back() {
     assert!(rw.in_pad_unused().is_empty(), "{:?}", rw.in_pad_unused());
     assert!(!pcbcraft::link::escape_lines(&p, &rw).iter().any(|l| l.starts_with("  taken back")));
 }
+
+/// A 16-pad DFN (pads 0.2 x 0.6 mm at 0.4 mm, a ground pad between the rows) hemmed in by copper
+/// of another net 0.2 mm outside its rows (#13, item 5). Its pads have no way out but a via in the
+/// pad: named, each gets one towards an end of the pad, neighbours by turns, and the nets join.
+fn dfn_board() -> pcbcraft::board::Board {
+    let mut nets = String::from("(net 0 \"\") (net 1 \"GND\") (net 2 \"W\")");
+    for i in 0..16 {
+        nets.push_str(&format!(" (net {} \"S{i}\")", i + 3));
+    }
+    let mut dfn = String::new();
+    let mut far = String::new();
+    for k in 0..8 {
+        let x = -1.4 + 0.4 * k as f64;
+        dfn.push_str(&format!("(pad \"{}\" smd rect (at {x:.2} 1.0) (size 0.2 0.6) (layers \"F.Cu\" \"F.Mask\") (net {} \"S{k}\"))\n", k + 1, k + 3));
+        dfn.push_str(&format!("(pad \"{}\" smd rect (at {x:.2} -1.0) (size 0.2 0.6) (layers \"F.Cu\" \"F.Mask\") (net {} \"S{}\"))\n", 16 - k, 18 - k, 15 - k));
+    }
+    for i in 0..16 {
+        far.push_str(&format!("(pad \"{}\" smd rect (at {:.2} 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net {} \"S{i}\"))\n", i + 1, 3.0 + 1.5 * i as f64, i + 3));
+    }
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  {nets}
+  (gr_rect (start 0 0) (end 30 30) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "DFN16" (layer "F.Cu") (at 15 15) (property "Reference" "U1" (at 0 -2.5) (layer "F.SilkS"))
+    {dfn}(pad "17" smd rect (at 0 0) (size 3.0 1.0) (layers "F.Cu" "F.Mask") (net 1 "GND")))
+  (footprint "WALL" (layer "F.Cu") (at 15 15) (property "Reference" "J9" (at 0 4) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 1.8) (size 4.0 0.6) (layers "F.Cu" "F.Mask") (net 2 "W"))
+    (pad "2" smd rect (at 0 -1.8) (size 4.0 0.6) (layers "F.Cu" "F.Mask") (net 2 "W"))
+    (pad "3" smd rect (at -2.2 0) (size 0.6 4.2) (layers "F.Cu" "F.Mask") (net 2 "W"))
+    (pad "4" smd rect (at 2.2 0) (size 0.6 4.2) (layers "F.Cu" "F.Mask") (net 2 "W")))
+  (footprint "FAR" (layer "F.Cu") (at 0 27) (property "Reference" "J1" (at 15 2) (layer "F.SilkS"))
+    {far})
+)"#
+    );
+    let mut b = kicad::parse(&text).unwrap().0;
+    (b.rules.clearance, b.rules.hole_clearance, b.rules.hole_to_hole, b.rules.track_width, b.rules.via_dia, b.rules.via_drill) = (0.1, 0.1, 0.2, 0.1, 0.3, 0.15);
+    for c in b.classes.iter_mut() {
+        (c.clearance, c.track_width, c.via_dia, c.via_drill) = (0.1, 0.1, 0.3, 0.15);
+    }
+    b
+}
+
+#[test]
+fn the_row_pads_of_a_hemmed_in_dfn_get_a_via_in_the_pad() {
+    let mut b = dfn_board();
+    let u1 = b.parts.iter().position(|q| q.refdes == "U1").unwrap();
+    let rows: Vec<String> = (0..b.parts[u1].pads.len()).filter(|&d| pcbcraft::link::fine_in_pad(&b, u1, d, RouteParams::default().fanout_pitch)).map(|d| format!("U1.{}", b.parts[u1].pads[d].name)).collect();
+    assert_eq!(rows.len(), 16, "the ground pad is not one: {rows:?}");
+    let r = route::route(&mut b, &RouteParams { in_pad: rows, ..RouteParams::default() }, &mut |_, _| true);
+    assert_eq!(r.in_pad, 16, "{:?}", r.in_pad_missed);
+    let check = drc::check(&b);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "clearance"));
+    let open: Vec<_> = check.unconnected.iter().filter(|u| b.net_name(u.0).starts_with('S')).collect();
+    assert!(open.is_empty(), "signals open: {open:?}");
+    // Towards one end and the other by turns: two neighbours' vias stand more than the pitch apart.
+    let pads = b.abs_pads();
+    let mut vias: Vec<_> = pads.iter().filter(|p| p.part == u1 && p.net != 1).filter_map(|p| b.vias.iter().find(|v| p.shape.sdf(v.pos) <= 1e-6).map(|v| v.pos)).collect();
+    assert_eq!(vias.len(), 16);
+    vias.sort_by(|a, c| (a.y > 15.0).cmp(&(c.y > 15.0)).then(a.x.total_cmp(&c.x)));
+    for w in vias.windows(2).filter(|w| (w[0].y > 15.0) == (w[1].y > 15.0)) {
+        assert!(w[0].dist(w[1]) > 0.45, "{:?} and {:?}", w[0], w[1]);
+    }
+}

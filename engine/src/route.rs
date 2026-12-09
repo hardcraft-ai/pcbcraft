@@ -1752,14 +1752,18 @@ impl Router {
                 };
                 // Pads asked for by name (route --learn, --in-pad) get the via in the pad too.
                 let wished = |i: usize| !params.in_pad.is_empty() && params.in_pad.iter().any(|w| w.split_once('.').is_some_and(|(r, n)| r == part.refdes && n == part.pads[pads[i].pad].name));
-                let vip = |i: usize| (boxed && inner(i)) || (ball(i) && wished(i));
+                // A pad in a row of a leadless part: narrower than the pitch across, longer along.
+                // Named, it gets its via in the pad towards one end, neighbours by turns towards the
+                // one and the other, so that two vias stand apart by more than the pitch.
+                let edge = |i: usize| !ball(i) && 2.0 * pads[i].shape.hx.min(pads[i].shape.hy) < pitch;
+                let vip = |i: usize| (boxed && inner(i)) || ((ball(i) || edge(i)) && wished(i));
                 if boxed || mine.iter().any(|&i| wished(i)) {
                     let sz_vd = |k: usize| sizes[k].vd;
                     // As wide as other nets' copper keeps from it (its hole's clearance).
                     let sz_vk = |k: usize| sizes[k].vk;
                     let sz_cl = |k: usize| sizes[k].cl;
                     let sz_gap = |k: usize, net: usize| sizes[k].gap(&size_of(net));
-                    for &i in mine.iter().filter(|&&i| wished(i) && !ball(i)) {
+                    for &i in mine.iter().filter(|&&i| wished(i) && !ball(i) && !edge(i)) {
                         named_fate.insert(pad_name(i), Some(format!("as large as the pitch ({pitch:.2} mm): no ball, it escapes as a pad")));
                     }
                     // The named ones first, then the boxed-in ones.
@@ -1792,7 +1796,19 @@ impl Router {
                         let (net, k) = (nets[ni].net, nets[ni].k);
                         let ap = &pads[i];
                         let layer = (0..nl).find(|l| ap.layers & (1 << l) != 0).unwrap_or(0);
-                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(ap.shape.c).total_cmp(&cell_pos(**c as usize % plane).dist(ap.shape.c))) else {
+                        // Where in the pad: its middle for a ball; for a pad in a row, towards the
+                        // one end or the other by its place in the row.
+                        let target = if edge(i) {
+                            let s = &ap.shape;
+                            let (long, half, short) = if s.hx >= s.hy { (crate::geom::rot(Pt::new(1.0, 0.0), s.rot), s.hx, s.hy) } else { (crate::geom::rot(Pt::new(0.0, 1.0), s.rot), s.hy, s.hx) };
+                            let across = Pt::new(-long.y, long.x);
+                            let place = ((s.c.x * across.x + s.c.y * across.y) / pitch).round() as i64;
+                            let sign = if place.rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+                            s.c + long * (sign * (half - short).max(0.0) * 0.75)
+                        } else {
+                            ap.shape.c
+                        };
+                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(target).total_cmp(&cell_pos(**c as usize % plane).dist(target))) else {
                             why("no grid point in the pad: a finer --grid gives it one".into());
                             continue;
                         };
