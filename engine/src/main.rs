@@ -332,6 +332,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --width MM --clearance MM --via DIA/DRILL   override the design rules
       --max-iter N         negotiation rounds, default 40
       --via-cost MM --dir-penalty X --turn-cost MM
+      --layer-cost F.Cu=2  a step on that layer costs that many times one on the others: the copper
+                           goes on the other layers where it can (a two-layer board with leaded
+                           parts is routed by hand on the side they are soldered on)
       --fanout-pitch MM    parts with pads closer than this get an escape via for every pin before
                            routing, neighbours in turn near and far (default 0.8, 0 = off)
       --rescue-seconds S   how long the rescue of the nets left open may take (default: as long as
@@ -2087,6 +2090,14 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     if let Some(v) = a.num("shy")? {
         p.shy = v.max(0.0);
     }
+    if let Some(spec) = a.get("layer-cost") {
+        p.layer_cost = vec![1.0; b.layers.len()];
+        for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (name, f) = part.split_once('=').ok_or_else(|| format!("--layer-cost {part}: LAYER=FACTOR"))?;
+            let l = b.layers.iter().position(|x| x == name.trim()).ok_or_else(|| format!("--layer-cost: no copper layer {name}: {}", b.layers.join(" ")))?;
+            p.layer_cost[l] = f.trim().parse().ok().filter(|f: &f64| f.is_finite() && *f >= 1.0).ok_or_else(|| format!("--layer-cost {part}: a factor of 1 or more (the others stay at 1)"))?;
+        }
+    }
     p.centre = !a.has("no-centre");
     p.axial = !a.has("no-axial");
     p.blind = a.has("blind") || a.has("hdi");
@@ -3056,6 +3067,18 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 argv.push(out_name(k));
                 trials.push(Trial { argv, label: format!("{net} laid again"), out, net: Some(net) });
             }
+            // Two layers with copper on the side a hand would not route on: each net with copper
+            // there laid again with that side dearer; the style says whether it came out better.
+            if b.layers.len() == 2 && w.style > 0.0 {
+                let off = if pcbcraft::style::expect_back(&b) { 0 } else { 1 };
+                let on_off: std::collections::HashSet<usize> = b.tracks.iter().filter(|t| t.layer == off && !t.locked).map(|t| t.net).collect();
+                for &n in optimise::relay_order(&b, &rep).iter().filter(|n| on_off.contains(n)) {
+                    let (net, k) = (b.net_name(n).to_string(), trials.len());
+                    let mut argv = words(&["route", &base_s, "--link", &net, "--anew", "--layer-cost", &format!("{}=2", b.layers[off]), "-o"]);
+                    argv.push(out_name(k));
+                    trials.push(Trial { argv, label: format!("{net} laid again off {}", b.layers[off]), out: out_of(k), net: Some(net) });
+                }
+            }
             // A net with track narrower than its class asks: laid again from stubs at its pads,
             // which lets the router lay the rest at the class's width.
             let narrow = optimise::narrow(&b);
@@ -3097,6 +3120,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         // Each board is measured here: the board is the evidence, not what the trial said of it.
         let mut scored: Vec<(Cost, usize, Board, kicad::Doc)> = Vec::new();
         let mut failed = 0;
+        let mut first_fail: Option<String> = None;
         for (i, r) in results.into_iter().enumerate() {
             match r.and_then(|t| load(&t)) {
                 Ok((tb, td)) => {
@@ -3111,7 +3135,12 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                         scored.push((tc, i, tb, td));
                     }
                 }
-                Err(_) => failed += 1,
+                Err(e) => {
+                    failed += 1;
+                    if first_fail.is_none() {
+                        first_fail = Some(format!("{}: {}", trials[i].label, e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim()));
+                    }
+                }
             }
         }
         scored.sort_by(|x, y| x.0.order(&y.0).then(x.1.cmp(&y.1)));
@@ -3163,6 +3192,9 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
         if taken.is_empty() {
             barren += 1;
             println!("  round {rounds:<4} {} trial(s), none better{}, {secs:.0} s", trials.len(), if failed > 0 { format!(" ({failed} left no board)") } else { String::new() });
+            if let Some(f) = &first_fail {
+                println!("             no board from {f}");
+            }
             // A board routed in full has had every net tried; one with links open gets other
             // pushes each round, a few rounds more.
             if full || barren >= 3 {
@@ -3526,12 +3558,12 @@ fn explore_cmd(argv: &[String]) -> Result<bool, String> {
     let finished = |m: &Json| m.get("error").is_none() && left(m) + metric(m, "clearance") + metric(m, "edge") + metric(m, "keepout") == 0.0;
     for generation in 1..=generations {
         let (boards, jobs) = if generation == 1 {
-            (vec![board_src.clone()], explore::variants(count, &rp, pp.as_ref(), seed))
+            (vec![board_src.clone()], explore::variants(count, &rp, pp.as_ref(), seed, b.layers.len()))
         } else {
             let parents: Vec<&Branch> = pool.iter().filter(|r| r.board.is_some()).take(keep).collect();
             let boards: Vec<String> = if pp.is_some() { parents.iter().map(|r| r.board.clone().unwrap_or_default()).collect() } else { vec![board_src.clone()] };
             let list: Vec<(usize, &explore::Job)> = parents.iter().enumerate().map(|(i, r)| (i, &r.job)).collect();
-            (boards, explore::children(count, &list, pp.as_ref(), generation, total, seed, &mut tried))
+            (boards, explore::children(count, &list, pp.as_ref(), generation, total, seed, &mut tried, b.layers.len()))
         };
         if generation == 1 {
             tried.extend(jobs.iter().map(|j| explore::route_to_json(&j.route).write()));

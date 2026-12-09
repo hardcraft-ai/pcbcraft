@@ -13,14 +13,14 @@ fn board() -> String {
 
 #[test]
 fn jobs_survive_the_trip() {
-    let jobs = explore::variants(6, &RouteParams::default(), None, 1);
+    let jobs = explore::variants(6, &RouteParams::default(), None, 1, 4);
     assert_eq!(jobs.len(), 6);
     assert_eq!(jobs[0].label, "as given");
     for job in &jobs {
         let back = Job::from_json(&pcbcraft::json::Json::parse(&job.to_json().write()).unwrap()).unwrap();
         assert_eq!(back.to_json().write(), job.to_json().write());
     }
-    let placed = explore::variants(3, &RouteParams::default(), Some(&PlaceParams::default()), 1);
+    let placed = explore::variants(3, &RouteParams::default(), Some(&PlaceParams::default()), 1, 4);
     let seeds: Vec<u64> = placed.iter().map(|j| j.place.as_ref().unwrap().seed).collect();
     assert_eq!(seeds, vec![1, 2, 3]);
     let back = Job::from_json(&pcbcraft::json::Json::parse(&placed[2].to_json().write()).unwrap()).unwrap();
@@ -44,14 +44,14 @@ fn children_stay_near_their_parents() {
     assert!(moved.iter().any(|d| *d > 1e-6), "nothing moved");
     assert!(mean < span * 0.15, "parts moved {mean:.1} mm on average on a {span:.0} mm board");
 
-    let first = explore::variants(4, &RouteParams::default(), None, 1);
+    let first = explore::variants(4, &RouteParams::default(), None, 1, 4);
     let mut tried: std::collections::HashSet<String> = first.iter().map(|j| explore::route_to_json(&j.route).write()).collect();
     let parents: Vec<(usize, &Job)> = first.iter().take(2).enumerate().collect();
-    let next = explore::children(6, &parents, None, 2, 4, 1, &mut tried);
+    let next = explore::children(6, &parents, None, 2, 4, 1, &mut tried, 4);
     assert_eq!(next.len(), 6);
     assert_eq!(next[0].n, 4);
     assert_eq!(tried.len(), 10);
-    let placed = explore::children(4, &parents, Some(&PlaceParams::default()), 2, 4, 1, &mut tried);
+    let placed = explore::children(4, &parents, Some(&PlaceParams::default()), 2, 4, 1, &mut tried, 4);
     assert!(placed.iter().all(|j| j.place.as_ref().is_some_and(|p| p.refine > 0.0 && !p.fit)));
     assert_eq!(placed.iter().map(|j| j.board).collect::<Vec<_>>(), vec![0, 1, 0, 1]);
 }
@@ -76,7 +76,7 @@ fn probe_and_levels() {
 #[test]
 fn local_branches() {
     let src = board();
-    let jobs = explore::variants(4, &RouteParams::default(), None, 1);
+    let jobs = explore::variants(4, &RouteParams::default(), None, 1, 4);
     let stop = AtomicBool::new(false);
     let mut heard = 0;
     let results = explore::run_local(&[src.clone()], None, &jobs, 4, &stop, &mut |_, _| heard += 1);
@@ -107,7 +107,7 @@ fn shared_queue() {
     let remote = remote.to_string_lossy().to_string();
 
     let src = board();
-    let jobs = explore::variants(4, &RouteParams::default(), None, 1);
+    let jobs = explore::variants(4, &RouteParams::default(), None, 1, 4);
     let owner = Queue::open(&remote).unwrap();
     owner.publish("test", &[src.clone()], None, &jobs).unwrap();
 
@@ -153,4 +153,17 @@ fn shared_queue() {
     owner.sync().unwrap();
     assert!(owner.results("test").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn on_two_layers_a_side_may_cost_more() {
+    let jobs = explore::variants(16, &RouteParams::default(), None, 1, 2);
+    let sided: Vec<&Job> = jobs.iter().filter(|j| !j.route.layer_cost.is_empty()).collect();
+    assert!(!sided.is_empty(), "some branches keep the copper to one side");
+    for j in &sided {
+        assert!(j.label.contains("costs"), "{}", j.label);
+        let back = Job::from_json(&pcbcraft::json::Json::parse(&j.to_json().write()).unwrap()).unwrap();
+        assert_eq!(back.route.layer_cost, j.route.layer_cost);
+    }
+    assert!(explore::variants(16, &RouteParams::default(), None, 1, 4).iter().all(|j| j.route.layer_cost.is_empty()), "not on four layers");
 }

@@ -308,6 +308,14 @@ corners of 90°: `--layers h,v,h,v` (every layer one way, front first; planes st
 it costs time. In zsh a variable holding several options is not split into words: write the options out, or
 `${=opts}`.
 
+A board of two layers is routed by hand on one side where it can: the side the leads are soldered on (the back
+for parts with leads through the board), and `pcbcraft style` counts copper on the other side against it.
+`route --layer-cost F.Cu=1.5` makes a step on the front cost half as much again, so the copper keeps to the back
+and the front is used where it must be. explore tries the front or the back dearer among its branches on a board
+of two layers, and optimise lays each net with copper on the side a hand would not use again with that side
+dearer; the style picks what came out better. On the corpus's leaded boards 1.5 brought the style from 86-90 to
+100 with nothing open and no fault more; on a dense one it trades vias and length for it, and the style weighs it.
+
 ## Where does a part fit
 
 `pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` (or `--near U3` for a part's middle, `--near U3.7` for a

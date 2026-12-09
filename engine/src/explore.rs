@@ -69,6 +69,8 @@ pub fn route_to_json(p: &RouteParams) -> Json {
         ("rescue_jobs", p.rescue_jobs.into()),
         ("centre", p.centre.into()),
         ("axial", p.axial.into()),
+        ("knee", p.knee.into()),
+        ("layer_cost", Json::Arr(p.layer_cost.iter().map(|&f| f.into()).collect())),
     ])
 }
 
@@ -105,6 +107,8 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
     // A job written before these were kept has neither: both are on unless said otherwise.
     p.centre = j.get("centre").and_then(|v| v.as_bool()).unwrap_or(true);
     p.axial = j.get("axial").and_then(|v| v.as_bool()).unwrap_or(true);
+    p.knee = j.get("knee").and_then(|v| v.as_bool()).unwrap_or(true);
+    p.layer_cost = j.get("layer_cost").map(|v| v.as_arr().iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
     p.in_pad = j.get("in_pad").map(|v| v.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default();
     if let Some(l) = j.get("layers") {
         p.roles = l
@@ -218,7 +222,7 @@ fn short(v: f64) -> String {
 /// gives another placement, and the routing parameters stay the same so that the placements can
 /// be compared. Without it the placement stays and the routing parameters vary. The first branch
 /// is always the starting point itself.
-pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed: u64) -> Vec<Job> {
+pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed: u64, copper: usize) -> Vec<Job> {
     let mut jobs = Vec::new();
     if let Some(pp) = place {
         for i in 0..n {
@@ -235,7 +239,7 @@ pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed
     let mut tries = 0;
     while jobs.len() < n && tries < n * 50 {
         tries += 1;
-        let (r, label) = vary(route, &mut rng, 5);
+        let (r, label) = vary(route, &mut rng, 6, copper);
         if seen.insert(label.clone()) {
             jobs.push(Job { n: jobs.len(), board: 0, label, place: None, route: r });
         }
@@ -244,8 +248,11 @@ pub fn variants(n: usize, route: &RouteParams, place: Option<&PlaceParams>, seed
 }
 
 /// Routing parameters a few steps away: each of the first `count` knobs is drawn anew from its
-/// choices, which include the value it has. The label says what changed.
-fn vary(route: &RouteParams, rng: &mut Rng, count: usize) -> (RouteParams, String) {
+/// choices, which include the value it has. The label says what changed. On a board of two
+/// copper layers one side may cost more, so that the copper keeps to the other where it can: a
+/// board of leaded parts is routed by hand on the side they are soldered on, and the style says
+/// which comes out better.
+fn vary(route: &RouteParams, rng: &mut Rng, count: usize, copper: usize) -> (RouteParams, String) {
     let other_fanout = if route.fanout_pitch > 0.0 { 0.0 } else { 0.8 };
     let mut r = route.clone();
     let mut what = Vec::new();
@@ -256,12 +263,14 @@ fn vary(route: &RouteParams, rng: &mut Rng, count: usize) -> (RouteParams, Strin
         }
         v
     };
-    let mut knobs = [0usize, 1, 2, 3, 4];
+    let mut side_what = None;
+    let all: Vec<usize> = (0..if copper == 2 { 6 } else { 5 }).collect();
+    let mut knobs = all.clone();
     for i in (1..knobs.len()).rev() {
         knobs.swap(i, rng.below(i + 1));
     }
     if count >= knobs.len() {
-        knobs = [0, 1, 2, 3, 4]; // all of them: in the order the labels read best
+        knobs = all; // all of them: in the order the labels read best
     }
     for &k in knobs.iter().take(count) {
         match k {
@@ -269,9 +278,19 @@ fn vary(route: &RouteParams, rng: &mut Rng, count: usize) -> (RouteParams, Strin
             1 => r.dir_penalty = pick("direction", route.dir_penalty, &[route.dir_penalty, 0.25, 0.5, 1.0, 1.5, 2.0], rng),
             2 => r.pres_mul = pick("pressure", route.pres_mul, &[route.pres_mul, 1.3, 1.5, 1.8], rng),
             3 => r.turn_cost = pick("turn", route.turn_cost, &[route.turn_cost, route.turn_cost * 0.5, route.turn_cost * 2.0], rng),
-            _ => r.fanout_pitch = pick("escapes up to pitch", route.fanout_pitch, &[route.fanout_pitch, other_fanout], rng),
+            4 => r.fanout_pitch = pick("escapes up to pitch", route.fanout_pitch, &[route.fanout_pitch, other_fanout], rng),
+            _ => {
+                let sides: [(&str, Vec<f64>); 4] = [("", route.layer_cost.clone()), ("front", vec![1.5, 1.0]), ("back", vec![1.0, 1.5]), ("front", vec![2.0, 1.0])];
+                let (side, cost) = &sides[rng.below(sides.len())];
+                if *cost != route.layer_cost {
+                    r.layer_cost = cost.clone();
+                    let f = cost.iter().cloned().fold(1.0, f64::max);
+                    side_what = Some(if side.is_empty() { "both sides alike".to_string() } else { format!("{side} costs {}", short(f)) });
+                }
+            }
         }
     }
+    what.extend(side_what);
     (r, what.join(", ").replace("escapes up to pitch 0", "no escapes"))
 }
 
@@ -288,6 +307,7 @@ pub fn children(
     first: usize,
     seed: u64,
     tried: &mut HashSet<String>,
+    copper: usize,
 ) -> Vec<Job> {
     let mut rng = Rng::new(seed ^ 0x4556_4F4C ^ ((generation as u64) << 32));
     let mut jobs = Vec::new();
@@ -308,7 +328,7 @@ pub fn children(
                 jobs.push(Job { n, board, label, place: Some(p), route: parent.route.clone() });
             }
             None => {
-                let (r, what) = vary(&parent.route, &mut rng, 2);
+                let (r, what) = vary(&parent.route, &mut rng, 2, copper);
                 if !tried.insert(route_to_json(&r).write()) {
                     continue;
                 }

@@ -119,7 +119,7 @@ pub fn check(argv: &[String], files: &[String], gives: &str) -> Result<(), Strin
         return Err("the files of the trial are not named by their names alone".into());
     }
     let (board, rest, known): (Option<&str>, usize, &[(&str, usize)]) = match (word(0), word(1)) {
-        (Some("route"), _) => (word(1), 2, &[("--link", 1), ("--anew", 0), ("--rest", 0), ("--via-cost", 1), ("--dir-penalty", 1), ("--turn-cost", 1), ("--no-axial", 0), ("--fanout-pitch", 1), ("-o", 1)]),
+        (Some("route"), _) => (word(1), 2, &[("--link", 1), ("--anew", 0), ("--rest", 0), ("--via-cost", 1), ("--dir-penalty", 1), ("--turn-cost", 1), ("--no-axial", 0), ("--fanout-pitch", 1), ("--layer-cost", 1), ("-o", 1)]),
         (Some("optimise"), Some("--trial")) => (word(2), 3, &[("--push", 1), ("--neck", 1), ("--stub", 1), ("-o", 1)]),
         _ => return Err("not a trial of a kind known to this pcbcraft".into()),
     };
@@ -140,6 +140,8 @@ pub fn check(argv: &[String], files: &[String], gives: &str) -> Result<(), Strin
             // A net by its name: any text that is one line and not an option.
             ("--link" | "--neck", Some(v)) => !v.is_empty() && v.len() <= 300 && !v.starts_with("--") && !v.chars().any(|c| c.is_control()),
             ("--push", Some(v)) => v.split_once(':').is_some_and(|(part, by)| !part.is_empty() && part.len() <= 60 && !part.chars().any(|c| c.is_control() || c == '/') && by.split_once(',').is_some_and(|(x, y)| number(x) && number(y))),
+            // A copper layer's name and a factor: F.Cu=2.
+            ("--layer-cost", Some(v)) => v.len() <= 200 && v.split(',').all(|p| p.split_once('=').is_some_and(|(l, f)| !l.is_empty() && l.len() <= 40 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') && number(f))),
             (_, Some(v)) => number(v),
             (_, None) => true,
         };

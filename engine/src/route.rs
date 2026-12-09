@@ -146,6 +146,9 @@ pub struct RouteParams {
     /// pad into pieces along the axes and at 45 degrees. Off for lines laid at a width of their
     /// own (radio lines, pairs), which keep the run they were given.
     pub knee: bool,
+    /// What a step on each copper layer costs against one on a layer at 1 (a missing entry is 1):
+    /// 2 on the front lays the copper on the back where it can.
+    pub layer_cost: Vec<f64>,
     /// Vias may be blind or buried: a via joins only the layers between the two it connects, and
     /// the escape of a ball goes only as deep as it must. The maker builds such a board in
     /// several pressings, at a price.
@@ -193,6 +196,7 @@ impl Default for RouteParams {
             centre: true,
             axial: true,
             knee: true,
+            layer_cost: Vec::new(),
             blind: false,
             vias: None,
             vias_spec: String::new(),
@@ -2160,10 +2164,13 @@ impl Router {
     }
 
     fn set_costs(&mut self, dir_pen: f64, via_mm: f64) {
+        let layer_cost = self.p.layer_cost.clone();
         self.mcost = self
             .roles
             .iter()
-            .map(|role| {
+            .enumerate()
+            .map(|(l, role)| {
+                let f = layer_cost.get(l).copied().unwrap_or(1.0);
                 let mut c = [0f32; 8];
                 for (d, cost) in c.iter_mut().enumerate() {
                     let diag = d % 2 == 1;
@@ -2179,7 +2186,7 @@ impl Router {
                         _ => 0.0,
                     };
                     let len = if diag { std::f64::consts::SQRT_2 } else { 1.0 };
-                    *cost = (len * (1.0 + dir_pen * cross)) as f32;
+                    *cost = (f * len * (1.0 + dir_pen * cross)) as f32;
                 }
                 c
             })
