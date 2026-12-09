@@ -233,7 +233,7 @@ pub fn lay(b: &mut Board, ask: &Ask, fence: &[Keepout], width: Option<f64>, p: &
         t.model = None;
         t.locked = true;
         t.body = Aabb { lo: Pt::new(-w / 2.0, -w / 2.0), hi: Pt::new(w / 2.0, w / 2.0) };
-        t.pads = vec![Pad { name: "1".into(), net: k, pos: Pt::new(0.0, 0.0), rot: 0.0, hx: w / 2.0, hy: w / 2.0, r: w / 2.0, kind: PadKind::Smd, layers: 1 << e.layer, drill: 0.0, power: false, func: String::new(), pin_type: String::new() }];
+        t.pads = vec![Pad { name: "1".into(), net: k, pos: Pt::new(0.0, 0.0), rot: 0.0, hx: w / 2.0, hy: w / 2.0, r: w / 2.0, kind: PadKind::Smd, layers: 1 << e.layer, drill: 0.0, ring: 0.0, power: false, func: String::new(), pin_type: String::new() }];
         s.parts.push(t);
         let ask = link::Ask { nets: vec![k], fence: fence.to_vec(), width, ..Default::default() };
         let done = link::run(&mut s, &ask, p, &|_| {});

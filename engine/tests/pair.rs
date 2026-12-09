@@ -89,3 +89,80 @@ fn a_pair_that_would_cross_is_refused() {
     assert!(r.why.as_deref().unwrap_or("").contains("cross"), "{:?}", r.why);
     assert!(b.tracks.is_empty(), "nothing laid");
 }
+
+/// The pair of #24: two tall pads 0.5 mm apart joined 20 mm straight north to two small square
+/// pads, nothing else on the board, the parts no more than their pads. Each track goes into its
+/// own pad, on any grid and with the far pads off it.
+#[test]
+fn a_pair_goes_into_its_own_pads_on_any_grid() {
+    for (sep, off) in [(0.94, -0.1), (0.5, 0.0), (0.5, 0.033), (1.0, 0.033)] {
+        for grid in [0.05, 0.1, 0.127] {
+            let (xp, xn) = (-sep / 2.0 + off, sep / 2.0 + off);
+            let text = format!(
+                r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "DP") (net 2 "DN")
+  (gr_rect (start 0 0) (end 60 40) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "U" (layer "F.Cu") (at 30 30)
+    (pad "1" smd rect (at -0.25 0) (size 0.25 0.88) (layers "F.Cu" "F.Mask") (net 1 "DP"))
+    (pad "2" smd rect (at 0.25 0) (size 0.25 0.88) (layers "F.Cu" "F.Mask") (net 2 "DN")))
+  (footprint "T" (layer "F.Cu") (at 30 10)
+    (pad "1" smd rect (at {xp} 0.05) (size 0.24 0.24) (layers "F.Cu" "F.Mask") (net 1 "DP"))
+    (pad "2" smd rect (at {xn} 0.05) (size 0.24 0.24) (layers "F.Cu" "F.Mask") (net 2 "DN")))
+)"#
+            );
+            let (mut b, _) = kicad::parse(&text).unwrap();
+            b.rules.clearance = 0.15;
+            for c in b.classes.iter_mut() {
+                c.clearance = 0.15;
+            }
+            let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+            let params = RouteParams { grid, ..RouteParams::default() };
+            let r = pair::route(&mut b, p, n, (0.24, 0.19, 0.6, 0.3), &[], &params);
+            assert!(r.ok, "sep {sep} off {off} grid {grid}: {:?} {:?}", r.why, r.failed);
+            let chk = drc::check(&b);
+            assert!(chk.clean(), "sep {sep} off {off} grid {grid}: {:?} {:?}", chk.violations, chk.unconnected);
+            // Never nearer to each other than the gap asked.
+            for t in b.tracks.iter().filter(|t| t.net == p) {
+                for u in b.tracks.iter().filter(|u| u.net == n && u.layer == t.layer) {
+                    let g = pcbcraft::geom::dist_seg_seg(t.a, t.b, u.a, u.b) - (t.width + u.width) / 2.0;
+                    assert!(g >= 0.19 - 1e-6, "sep {sep} off {off} grid {grid}: {g:.4} mm between {:?} and {:?}", (t.a, t.b), (u.a, u.b));
+                }
+            }
+        }
+    }
+}
+
+/// The jack of #24: the pair's two pins in different rows 3.8 mm apart, a pin of another net
+/// between them. The pair comes side by side to the front of the jack, and each line goes its
+/// own way to its pin from there.
+#[test]
+fn a_pair_fans_out_into_pins_in_two_rows() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "DP") (net 2 "DN") (net 3 "X") (net 4 "Y")
+  (gr_rect (start 0 0) (end 60 40) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "U" (layer "F.Cu") (at 30 30)
+    (pad "1" smd rect (at -0.25 0) (size 0.25 0.88) (layers "F.Cu" "F.Mask") (net 1 "DP"))
+    (pad "2" smd rect (at 0.25 0) (size 0.25 0.88) (layers "F.Cu" "F.Mask") (net 2 "DN")))
+  (footprint "J" (layer "F.Cu") (at 30 11)
+    (pad "3" thru_hole circle (at 2.46 -1) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 2 "DN"))
+    (pad "2" thru_hole circle (at 3.74 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 4 "Y"))
+    (pad "4" thru_hole circle (at 1.2 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 3 "X"))
+    (pad "6" thru_hole circle (at -1.34 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 1 "DP")))
+)"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    b.rules.clearance = 0.15;
+    b.rules.hole_clearance = 0.15;
+    for c in b.classes.iter_mut() {
+        c.clearance = 0.15;
+    }
+    let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let r = pair::route(&mut b, p, n, (0.24, 0.19, 0.6, 0.3), &[], &RouteParams { grid: 0.1, ..RouteParams::default() });
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    let chk = drc::check(&b);
+    assert!(chk.clean(), "{:?} {:?}", chk.violations, chk.unconnected);
+    // Side by side most of the way: a piece of each, longer than 10 mm, at the pair's pitch.
+    let long = |net: usize| b.tracks.iter().filter(|t| t.net == net && t.a.dist(t.b) > 10.0).count();
+    assert!(long(p) >= 1 && long(n) >= 1, "{:?}", b.tracks);
+}

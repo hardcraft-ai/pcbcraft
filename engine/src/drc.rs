@@ -336,7 +336,7 @@ pub fn check(board: &Board) -> Report {
                 // to its edge, as KiCad checks it: past the ring round it, what is left of that.
                 let ring = |it: &Item| match it.kind {
                     Kind::Via(v) => Some((board.vias[v].dia - board.vias[v].drill) / 2.0),
-                    Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru && ctx.pads[p].drill > 0.0 => Some(ctx.pads[p].shape.hx.min(ctx.pads[p].shape.hy) - ctx.pads[p].drill / 2.0),
+                    Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru && ctx.pads[p].drill > 0.0 => Some(ctx.pads[p].ring),
                     _ => None,
                 };
                 let by_hole = [ring(a), ring(b)].into_iter().flatten().map(|r| rules.hole_clearance - r).fold(0.0, f64::max);

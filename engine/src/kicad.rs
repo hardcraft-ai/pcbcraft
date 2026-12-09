@@ -1022,13 +1022,16 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             Some("roundrect") => num(p, "roundrect_rratio", 0.25) * sx.min(sy),
             _ => 0.0,
         };
-        let drill = p
-            .child("drill")
-            .map(|d| {
-                let v: Vec<f64> = (1..d.items().len()).filter_map(|i| d.f64(i)).collect();
-                v.iter().cloned().fold(0.0, f64::max)
-            })
-            .unwrap_or(0.0);
+        // `(drill 0.9)` or `(drill oval 1.3 2.3)`: a slot's sizes across and along the pad's own x
+        // and y. The ring round it is the narrowest copper left on either side.
+        let sizes: Vec<f64> = p.child("drill").map(|d| (1..d.items().len()).filter_map(|i| d.f64(i)).collect()).unwrap_or_default();
+        let drill = sizes.iter().cloned().fold(0.0, f64::max);
+        let ring = match sizes[..] {
+            [] => 0.0,
+            [d] => hx.min(hy) - d / 2.0,
+            [dx, dy, ..] => (hx - dx / 2.0).min(hy - dy / 2.0),
+        }
+        .max(0.0);
         // A pad of custom shape is its anchor and what is drawn onto it (a solder jumper's rounded
         // halves): the drawn copper is kept as a piece of the pad's net, as large as the box of
         // what is drawn, so that no track or part is laid across it.
@@ -1060,6 +1063,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
                     kind: PadKind::Smd,
                     layers,
                     drill: 0.0,
+                    ring: 0.0,
                     power: false,
                     func: String::new(),
                     pin_type: String::new(),
@@ -1077,6 +1081,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             kind,
             layers,
             drill,
+            ring,
             power: p.child("pintype").and_then(|t| t.text(1)).is_some_and(|t| t.starts_with("power")),
             func: p.child("pinfunction").and_then(|t| t.text(1)).unwrap_or("").to_string(),
             pin_type: p.child("pintype").and_then(|t| t.text(1)).unwrap_or("").to_string(),
@@ -1124,6 +1129,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
             kind: PadKind::Smd,
             layers,
             drill: 0.0,
+            ring: 0.0,
             power: false,
             func: String::new(),
             pin_type: String::new(),

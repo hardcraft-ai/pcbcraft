@@ -177,3 +177,31 @@ fn the_router_keeps_the_hole_clearance_of_small_vias() {
     let rep = drc::check(&b);
     assert_eq!(rep.count("clearance"), 0, "{:?}", rep.violations.iter().filter(|v| v.kind == "clearance").take(3).collect::<Vec<_>>());
 }
+
+/// A plated slot (a USB socket's shell tab: pad 1.9 x 2.9 mm on a slot 1.3 x 2.3 mm, the part
+/// turned) has a ring of 0.3 mm on every side. The hole clearance counts past that ring, not past
+/// the slot's length: a track of another net at the clearance is no fault (#24).
+#[test]
+fn a_plated_slot_counts_its_ring_from_the_slot_s_width() {
+    let at = |gap: f64, hole: f64| {
+        let y = 10.0 + 0.95 + 0.15 + gap;
+        let text = format!(
+            r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND") (net 2 "A")
+  (footprint "J" (layer "F.Cu") (at 15 10 90)
+    (pad "1" thru_hole oval (at 0 0 270) (size 1.9 2.9) (drill oval 1.3 2.3) (layers "*.Cu" "*.Mask") (net 1 "GND")))
+  (segment (start 10 {y}) (end 20 {y}) (width 0.3) (layer "In2.Cu") (net 2)))"#
+        );
+        let mut b = kicad::parse(&text).unwrap().0;
+        b.rules.clearance = 0.15;
+        b.rules.hole_clearance = hole;
+        b
+    };
+    let rep = drc::check(&at(0.159, 0.15));
+    assert_eq!(rep.count("clearance"), 0, "{:?}", rep.violations);
+    // A hole clearance larger than the ring still asks for its rest: 0.5 - 0.3.
+    let rep = drc::check(&at(0.159, 0.5));
+    assert_eq!(rep.count("clearance"), 1, "{:?}", rep.violations);
+    assert!((rep.violations[0].required - 0.2).abs() < 1e-6, "{:?}", rep.violations[0]);
+}
