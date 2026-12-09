@@ -48,7 +48,7 @@ fn a_review_holds_the_page_the_board_and_the_questions() {
     assert!(!text.contains(&d.to_string_lossy().to_string()), "the folder the board came from is not told");
 
     // The page at the top, the viewers beside it, the board viewer with its stand-in backend.
-    assert!(std::fs::read_to_string(out.join("index.html")).unwrap().contains("src=\"./page/review.js\""));
+    assert!(std::fs::read_to_string(out.join("index.html")).unwrap().contains("src=\"./page/review.js?v="), "the page's scripts carry its mark");
     assert!(std::fs::read_to_string(out.join("page/board.html")).unwrap().contains("review-board.js"));
     for f in ["page/gerber.js", "page/sch.html", "page/view.js", "robots.txt"] {
         assert!(out.join(f).is_file(), "{f}");
@@ -80,4 +80,19 @@ fn ids_are_not_repeated() {
     let b = review::new_id();
     assert_ne!(a, b);
     assert!(a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+}
+
+/// The page's own scripts are named with the page's mark, so that a browser loads a mended viewer
+/// and not the one it kept; other quoted text stays as it was.
+#[test]
+fn the_page_s_scripts_carry_its_mark() {
+    let src = r#"import { a } from './gerber.js';
+<script type="module" src="./page/review.js"></script>
+{ "imports": { "three": "./vendor/three.module.js" } }
+const s = './not a path.js'; const t = 'x.js'; const u = './style.css'; import('../up.js');"#;
+    let m = pcbcraft::review::mark_refs(src, "1.2.3-abc");
+    assert!(m.contains("from './gerber.js?v=1.2.3-abc';"), "{m}");
+    assert!(m.contains(r#"src="./page/review.js?v=1.2.3-abc""#), "{m}");
+    assert!(m.contains(r#""./vendor/three.module.js?v=1.2.3-abc""#), "{m}");
+    assert!(m.contains("'./not a path.js'") && m.contains("'x.js'") && m.contains("'./style.css'") && m.contains("'../up.js'"), "{m}");
 }
