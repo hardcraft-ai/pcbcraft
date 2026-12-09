@@ -603,6 +603,10 @@ pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
     j.set("board_w", ((bb.w() * 100.0).round() / 100.0).into());
     j.set("board_h", ((bb.h() * 100.0).round() / 100.0).into());
     j.set("airwire_mm", ((board.airwire_length() * 10.0).round() / 10.0).into());
+    // How a hand would rate the copper (PCB-273): what ranks results equal in errors and open links.
+    if !board.tracks.is_empty() {
+        j.set("style", ((crate::style::measure(board).score * 10.0).round() / 10.0).into());
+    }
     // Tidiness: small two-pad parts that share a row or a column exactly with a near neighbour.
     let small: Vec<&crate::board::Part> = board.parts.iter().filter(|p| crate::place::is_small(p)).collect();
     let lined = small
