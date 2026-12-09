@@ -237,3 +237,86 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     proj.release(&rev, &note, &dir)?;
     Ok(Released { name, rev, dir, marks: rep, fab: made, point: point.id })
 }
+
+// ---------------------------------------------------------------------------------------------
+// A release in the database
+// ---------------------------------------------------------------------------------------------
+
+fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
+    let o = std::process::Command::new("git").arg("-C").arg(dir).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// What the database keeps of the release `rev` of a board: the project, the board, the tag and
+/// its commit, the files made, the board's figures and every part on it, fitted or not and why.
+/// Read from the tag, not the file on disk: the same whether the release is a moment old or
+/// years, so that the releases of the past are taken in the same way (`pcbcraft db import`).
+pub fn record(path: &Path, rev: &str) -> Result<crate::json::Json, String> {
+    use crate::json::Json;
+    let proj = Project::of(path);
+    let text = proj.rev_text(rev).ok_or_else(|| format!("{rev}: no such release of {}", path.display()))?;
+    let (b, _) = kicad::parse(&text)?;
+    let root = workspace::project_root(path).filter(|r| r.is_dir()).unwrap_or_else(|| proj.dir.clone());
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let project = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let board = proj.board_file.strip_prefix(&root).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| proj.board_file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    let commit = git_in(&root, &["rev-list", "-n", "1", rev]).unwrap_or_default();
+    let tag_ref = format!("refs/tags/{rev}");
+    let meta = git_in(&root, &["for-each-ref", "--format=%(creatordate:iso-strict)%09%(taggername)%(authorname)%09%(contents:subject)", &tag_ref]).unwrap_or_default();
+    let mut m = meta.splitn(3, '\t');
+    let (released, who, subject) = (m.next().unwrap_or("").to_string(), m.next().unwrap_or("").to_string(), m.next().unwrap_or("").to_string());
+    // "pcbcraft: release r3 (what it says)"
+    let note = subject.split_once(" (").map(|(_, n)| n.trim_end_matches(')').to_string()).unwrap_or_default();
+    let dir = format!("releases/{rev}");
+    let files: Vec<Json> = git_in(&root, &["ls-tree", "-r", "--name-only", rev, "--", &dir])
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.strip_prefix(&format!("{dir}/")).unwrap_or(l).into())
+        .collect();
+    let left: std::collections::HashMap<String, &str> = crate::fab::left_out(&b).into_iter().collect();
+    let parts: Vec<Json> = b
+        .parts
+        .iter()
+        .filter(|p| !p.pads.is_empty())
+        .map(|p| {
+            let (supplier, number) = crate::fab::source(p);
+            Json::obj(vec![
+                ("ref", p.refdes.as_str().into()),
+                ("value", p.value.as_str().into()),
+                ("footprint", p.footprint.as_str().into()),
+                ("supplier", supplier.into()),
+                ("number", number.into()),
+                ("mpn", crate::parts::manufacturer_number(p).unwrap_or("").into()),
+                ("fitted", crate::fab::fitted(p).into()),
+                ("why", left.get(&p.refdes).copied().unwrap_or("").into()),
+                ("side", if p.back { "bottom" } else { "top" }.into()),
+            ])
+        })
+        .collect();
+    Ok(Json::obj(vec![
+        ("project", project.into()),
+        ("board", board.into()),
+        ("rev", rev.into()),
+        ("name", marks::name_of(&b, path).into()),
+        ("note", note.into()),
+        ("tag", rev.into()),
+        ("commit", commit.into()),
+        ("released", released.into()),
+        ("who", who.into()),
+        ("path", root.to_string_lossy().to_string().into()),
+        ("dir", dir.into()),
+        ("files", Json::Arr(files)),
+        ("lines", crate::fab::bom_lines(&b).0.len().into()),
+        ("metrics", project::characterize(&b, &drc::check(&b))),
+        ("parts", Json::Arr(parts)),
+    ]))
+}
+
+/// Keep the release `rev` in the database, when one is set: None when none is, else whether it
+/// was written (false: it was there already and `replace` was not asked).
+pub fn to_database(db: &mut crate::service::Db, path: &Path, rev: &str, replace: bool) -> Result<bool, String> {
+    let r = record(path, rev)?;
+    let ans = db.ask(&crate::json::Json::obj(vec![("op", "release".into()), ("release", r), ("replace", replace.into())]), std::time::Duration::from_secs(60))?;
+    Ok(ans.get("written").and_then(|v| v.as_bool()).unwrap_or(false))
+}

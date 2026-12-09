@@ -370,6 +370,14 @@ pub fn store_env(c: &mut Command, store: &Path) {
     c.env(STORE_ENV, store).env("PCBCRAFT_HOST", host());
 }
 
+/// The database of this machine's service for a command (`pcbcraft release`, `pcbcraft db`):
+/// None when none is set, an error when one is set and pcbcraft-store is not to be found.
+pub fn db_for_command() -> Option<Result<Db, String>> {
+    let store = store_dir();
+    db_address(&store)?;
+    Some(store_exe().map(|exe| Db::new(exe, &store)).ok_or_else(|| "a database is set, but pcbcraft-store is neither beside pcbcraft nor on the path (PCBCRAFT_STORE names it)".to_string()))
+}
+
 struct Pipe {
     child: Child,
     stdin: std::process::ChildStdin,
