@@ -2154,7 +2154,7 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
                         return Err(format!("--in-pad {w}: no such part (REF, or REF.PAD as U1.A3)"));
                     };
                     let q = &b.parts[qi];
-                    let fit: Vec<String> = (0..q.pads.len()).filter(|&d| pcbcraft::link::fine_in_pad(&b, qi, d, p.fanout_pitch)).map(|d| format!("{w}.{}", q.pads[d].name)).collect();
+                    let fit: Vec<String> = (0..q.pads.len()).filter(|&d| pcbcraft::link::fine_in_pad(b, qi, d, p.fanout_pitch)).map(|d| format!("{w}.{}", q.pads[d].name)).collect();
                     if fit.is_empty() {
                         return Err(format!(
                             "--in-pad {w}: none of its pads can have a via in the pad (a part with 8 or more surface pads at a pitch of --fanout-pitch {} mm or less: its balls, or the pads in its rows)",
@@ -3780,6 +3780,15 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// "about 2 min", or "2 min to 12 min" when the two part.
+fn span(low: f64, high: f64) -> String {
+    if high > 1.5 * low + 5.0 {
+        format!("{} to {}", clock(low), clock(high))
+    } else {
+        format!("about {}", clock(low))
+    }
+}
+
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
@@ -3789,7 +3798,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let hurry = a.has("hurry");
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let cores = a.num("jobs")?.map(|v| v as usize).unwrap_or(if hurry { all } else { explore::default_threads() });
-    let levels = pcbcraft::probe::levels(pr.run_s, cores, hurry);
+    let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
     let overlaps = drc::check(&b).count("courtyard");
     if a.has("json") {
@@ -3811,6 +3820,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
                             ("generations", l.generations.into()),
                             ("agents", l.agents.into()),
                             ("seconds", l.seconds.round().into()),
+                            ("seconds_max", l.seconds_max.round().into()),
                         ])
                     })
                     .collect(),
@@ -3829,7 +3839,16 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         pr.finest_pitch,
         pr.fine_parts
     );
-    println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    if pr.run_max_s > 1.5 * pr.run_s + 5.0 {
+        println!(
+            "           one round {:.2} s here, a whole run {}: the routing alone, and with the rescue of the nets it may leave open ({}; --rescue-seconds sets it)",
+            pr.round_s,
+            span(pr.run_s, pr.run_max_s),
+            if pr.rescue_max_s.is_finite() { format!("at most {}", clock(pr.rescue_max_s)) } else { "no limit".to_string() }
+        );
+    } else {
+        println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    }
     if overlaps > 0 {
         println!("placed     not yet: {overlaps} courtyard overlap(s). The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again");
     }
@@ -3871,7 +3890,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let name = path.display();
     for l in &levels {
         let cmd = if l.branches == 1 { format!("pcbcraft route {name}") } else { format!("pcbcraft explore {name} --effort {}{}", l.name, if hurry { " --hurry" } else { "" }) };
-        println!("  {:<10} about {:>7}  {:>3} branches x {} generation(s), {} assistant(s) on what stays open: {}", l.name, clock(l.seconds), l.branches, l.generations, l.agents, l.what);
+        println!("  {:<10} {:>18}  {:>3} branches x {} generation(s), {} assistant(s) on what stays open: {}", l.name, span(l.seconds, l.seconds_max), l.branches, l.generations, l.agents, l.what);
         println!("             {cmd}");
     }
     println!("           add --place to vary the placement too (each branch then also places: longer). Every other");

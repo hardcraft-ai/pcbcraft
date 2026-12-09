@@ -65,9 +65,12 @@ fn probe_and_levels() {
     assert_eq!(pr.signal_layers, 2);
     assert!(pr.links > 0 && pr.wiring_mm > 0.0 && pr.run_s > 0.0);
     assert!(["easy", "moderate", "hard", "very hard"].contains(&pr.grade()));
-    let levels = probe::levels(10.0, 8, false);
+    assert!(pr.run_max_s >= pr.run_s);
+    let levels = probe::levels(10.0, 60.0, 8, false);
     assert_eq!(levels.iter().map(|l| l.name).collect::<Vec<_>>(), vec!["look", "normal", "thorough", "relentless"]);
     assert!(levels.windows(2).all(|w| w[0].seconds < w[1].seconds && w[0].agents <= w[1].agents));
+    // With the rescue of what stays open, each level takes as many times longer as one run does.
+    assert!(levels.iter().all(|l| (l.seconds_max - 6.0 * l.seconds).abs() < 1e-6));
     assert_eq!(probe::level("thorough", 8), Some((8, 4)));
     assert_eq!(probe::level("everything", 8), None);
 }
@@ -166,4 +169,17 @@ fn on_two_layers_a_side_may_cost_more() {
         assert_eq!(back.route.layer_cost, j.route.layer_cost);
     }
     assert!(explore::variants(16, &RouteParams::default(), None, 1, 4).iter().all(|j| j.route.layer_cost.is_empty()), "not on four layers");
+}
+
+/// A board that routes whole has nothing to rescue: its run is the routing alone (#13, item 11).
+#[test]
+fn an_easy_board_has_no_rescue_in_its_time() {
+    use pcbcraft::{kicad, probe};
+    let (b, _) = kicad::parse(&board()).unwrap();
+    let pr = probe::probe(&b, &RouteParams::default());
+    if pr.difficulty < 0.7 {
+        assert_eq!(pr.run_max_s, pr.run_s);
+    } else {
+        assert!(pr.run_max_s > pr.run_s && pr.run_max_s - pr.run_s <= pr.rescue_max_s + 1e-9);
+    }
 }
