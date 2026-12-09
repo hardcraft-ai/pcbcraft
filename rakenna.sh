@@ -45,6 +45,14 @@ signed() {
     if [ -f "$st" ]; then "$s" "$st" || echo "pcbcraft-store was not signed: $s failed"; fi
   fi
 }
+# The tests run the command itself, and cargo links it anew for them, signed by the linker alone: macOS
+# would take it for a program it has not seen and ask again for the removable volume, at every run of
+# the tests. So the tests are built first, the command signed, and only then run.
+tests() {
+  cargo test --release --no-run
+  signed
+  cargo test --release
+}
 # pcbcraft-store, the program that speaks to a PostgreSQL database (pcbcraft db, the daemon's runs):
 # a crate of its own, so that the engine keeps no dependencies. Built into the engine's target folder,
 # it lands beside pcbcraft, where the daemon and pcbcraft db look for it.
@@ -132,7 +140,7 @@ case "${1:-build}" in
     [ "$(git -C "$root" branch --show-current)" = "$br" ] || git -C "$root" branch -D -q "$br" 2>/dev/null || true
     echo "merge    next: sh rakenna.sh (this machine's command), the helpers and the app"
     ;;
-  test) cargo test --release; test_db; store test; signed ;;
+  test) tests; test_db; store test; signed ;;
   clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
   run) shift; cargo build --release --quiet; store build --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
@@ -142,8 +150,7 @@ case "${1:-build}" in
     cargo build --release
     store
     signed
-    cargo test --release
-    signed
+    tests
     cargo clippy --release -- -D warnings
     test_db
     store test
