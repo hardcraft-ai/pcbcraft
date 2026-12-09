@@ -516,7 +516,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
     if let Some(fab) = sub.fab {
         f.gap(1.0);
         if fab.bom_lines > 0 {
-            f.fact("Parts list", &format!("{}, {} placed by the maker", plural(fab.bom_lines, "line", "lines"), plural(fab.placed, "part", "parts")));
+            f.fact("Parts list", &format!("{}, {} placed by the fab", plural(fab.bom_lines, "line", "lines"), plural(fab.placed, "part", "parts")));
         }
         if !fab.no_part_number.is_empty() {
             f.fact("No part number", &fab.no_part_number.join(", "));

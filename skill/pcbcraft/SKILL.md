@@ -105,7 +105,7 @@ conversation. The checklist, in this order, with figures for each:
 2. **Is there room for a coarser package?** The same chip in a package with a coarser pitch (QFN 0.5 mm to LQFP
    0.8 mm, or more pins than needed so that the used ones stand apart). Unless the chip's exact version is fixed by
    the user, try the other versions of the family too: the pins may be laid out anew.
-3. **Are there layers enough?** Going from 4 to 6 copper layers costs little at most makers; 8 is not forbidden.
+3. **Are there layers enough?** Going from 4 to 6 copper layers costs little at most fabs; 8 is not forbidden.
    Propose it with the price (the board-setup skill) before narrowing anything.
 4. **Are tracks wider than they need be?** A class wider than its current or its purpose asks only eats room.
 5. **Are there signal layers enough, and do their directions alternate?** Each signal layer its own main
@@ -158,13 +158,13 @@ wants it otherwise. Do it before routing: making planes removes the tracks.
 
 ## Blind and buried vias
 
-Only as the maker makes them: `route --blind` uses laser holes one layer deep from each outer layer, buried holes
+Only as the fab makes them: `route --blind` uses laser holes one layer deep from each outer layer, buried holes
 through the middle and stacks of them, on the board's build-up (`--hdi 2+N+2`, `cores`, `staggered` … for other
-structures, see `route --help`; `--hdi no-laser` for buried holes only, which any build-up takes). A build-up the laser cannot go through is refused with the maker's build-ups that
+structures, see `route --help`; `--hdi no-laser` for buried holes only, which any build-up takes). A build-up the laser cannot go through is refused with the fab's build-ups that
 it can; `layers BOARD N --hdi STRUCT` writes one. `probe` says on a board with fine parts what blind vias would
 change. They make the board dearer: ask before using them (the board-setup skill has the questions), and say what
 `check` and `fab` print about the order (`HDI: order 1 …`). `--hdi any` is the old way, any hole between any two
-layers: no maker builds that; use it only to try.
+layers: no fab builds that; use it only to try.
 
 ## A frame for a prototype
 
@@ -696,7 +696,7 @@ locks them first.
 show the person where things went while the layout is still changing. It prints how many names stand beside their part, how many
 with a line, how many in tables, and which parts got none (`no room`). Tell the user that list: on a dense board it
 is the price of the density, and the cure is a sparser placement or accepting it, not a text below 0.8 mm. Ask before
-changing `--height` or `--min-height`; the maker's smallest legible text decides, not the wish to fit everything.
+changing `--height` or `--min-height`; the fab's smallest legible text decides, not the wish to fit everything.
 
 ## What the board says about itself, and releases
 
@@ -779,11 +779,11 @@ Write the notes in the language the person uses with you. The paper is set in a 
 of Western European languages; arrows and the like are written out (`->`, `>=`, `ohm`), and letters of other
 scripts print as `?`.
 
-**The files for the maker and for a design review** are one folder, made by one command: `fab/` from
+**The files for the fab and for a design review** are one folder, made by one command: `fab/` from
 `pcbcraft fab` (a trial, to look through and to ask a price with), `releases/rN/` from `pcbcraft release` (what is
 ordered, kept under the git tag). In it, all named after the board and its revision:
 
-- `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the maker takes them;
+- `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the fab takes them;
 - `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
 - `…-schematic.pdf`: every sheet of the schematic;
 - `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer;
@@ -879,7 +879,7 @@ decide the open questions this way, and say in the report what you decided:
   round and prints its pads as `--in-pad U1.A3,…` to give on the next `route`. Named balls get their via before
   anything else; `named  N of M` counts them, and a `no via  U1.A3: …` line says why one could not have it (a
   pad too near for the via, a track that stays, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
-  at the maker (filled and capped).
+  at the fab (filled and capped).
   After the rounds `--learn` gives each pad still walled in (any part, not only balls) a via of its own beside it:
   24 places round the pad tried side by side, other nets' copper in the way taken up and routed again with it. A
   `learn  via beside U6.2 at (x, y): open 39 → 38` line is one kept; a via the routing did not go on from is not
@@ -982,11 +982,11 @@ pcbcraft bom BOARD --json --catalogue      # each line as the SourceCraft catalo
 The `datasheet` line says how many lines were checked against the public facts of their part, and names each
 conflict.
 
-`--prices` asks the maker once per number, slowly, and keeps the answers on disk: the first run of a large board
+`--prices` asks JLCPCB's part search once per number, slowly, and keeps the answers on disk: the first run of a large board
 takes a minute or two, later ones nothing. Lines it flags are yours to settle with the user: `misfit` (the number is
 for another package than the footprint: left from a footprint change), `short` (not enough in stock for the boards
-asked), `unknown` (the maker does not know the number), `no number`. `extended` counts the part types outside the
-maker's basic library, each a set-up fee at assembly: a basic part of the same value and package is often a
+asked), `unknown` (JLCPCB does not know the number), `no number`. `extended` counts the part types outside the
+fab's basic library, each a set-up fee at assembly: a basic part of the same value and package is often a
 cheaper choice (`pcbcraft parts BOARD --only REF`). The cost is the parts at small-quantity prices; boards, assembly
 and fees come on top. The file the assembly house reads is still the one `pcbcraft fab` writes.
 The numbers `bom` reads are the fields on the board's footprints. A field taken out of the schematic
@@ -995,9 +995,9 @@ The numbers `bom` reads are the fields on the board's footprints. A field taken 
 ones away where the symbol has none. Do this after a part was changed for another (a size, a value), before the
 bill of materials is priced or handed on: the old part's number would otherwise price and order the wrong part.
 
-## What the maker will ask for it
+## What the fab will ask for it
 
-`pcbcraft quote BOARD` reads from the board what a maker's price depends on, in the words of an order form: the
+`pcbcraft quote BOARD` reads from the board what a fab's price depends on, in the words of an order form: the
 box the board is cut from and whether the outline is anything but that box, the cuts inside it and what the mill
 travels, layers, thickness, the narrowest track, the clearance, the smallest hole, the vias (blind ones apart) and
 all drilled holes; for assembly the parts fitted on the front and on the back, the kinds of part, the
@@ -1005,17 +1005,17 @@ surface-mount joints, and the through-hole joints with the number of parts they 
 
 ```sh
 pcbcraft quote BOARD --boards 5            # the figures, to fill the order form from
-pcbcraft quote BOARD --boards 5 --prices   # and the maker's view of the parts: basic and extended kinds, their cost
+pcbcraft quote BOARD --boards 5 --prices   # and the fab's view of the parts: basic and extended kinds, their cost
 ```
 
-Use it when the user is about to ask a maker for a price: the figures are what the form wants, and the lines to
+Use it when the user is about to ask a fab for a price: the figures are what the form wants, and the lines to
 bring up before the price comes are the ones that cost extra: a second side with parts, parts with leads through
-the board (soldered by hand), extended kinds (a fee each), a track or hole below the maker's ordinary limit, blind
+the board (soldered by hand), extended kinds (a fee each), a track or hole below the fab's ordinary limit, blind
 vias, a thickness or layer count out of the ordinary, a board longer or wider than its ordinary size. `quote` gives
-the figures and does not know any maker's limits: where a figure looks out of the ordinary, say that it may cost
-extra and that the maker's page tells, not that it does. `--boards` is 5 when not given. The cost of the parts is
-at the maker's price for a few pieces, without the kinds that have no number (`pcbcraft bom BOARD --prices` shows
-each line): for many boards the maker's own parts line comes out lower. The user asks for the quote on the maker's
+the figures and does not know any fab's limits: where a figure looks out of the ordinary, say that it may cost
+extra and that the fab's page tells, not that it does. `--boards` is 5 when not given. The cost of the parts is
+at the fab's price for a few pieces, without the kinds that have no number (`pcbcraft bom BOARD --prices` shows
+each line): for many boards the fab's own parts line comes out lower. The user asks for the quote on the fab's
 page; you do not order, upload or sign in for them.
 
 When the quote has come, it is kept with the product in the SourceCraft catalogue, with the same figures beside
@@ -1026,14 +1026,14 @@ pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PROD
   --lines board=31.20,assembly=80.50,parts=96.22,shipping=23.48
 ```
 
-`--boards` in that line is the number the maker quoted for, and `--options` the choices made on its form (the
+`--boards` in that line is the number the fab quoted for, and `--options` the choices made on its form (the
 `sourcecraft` skill): a quote for 20 boards is kept with `--boards 20`.
 A quote asked at another thickness than the board file says is kept with `--thickness MM` in the same line
 (`pcbcraft quote BOARD --boards 5 --thickness 1.6 --prices --json | …`), so the figures say what was quoted.
 
 When the boards are ordered, the run is kept with the product too, with the build-up the board was made with
 (`sourcecraft product run PRODUCT --fab jlcpcb --boards 50 --stackup JLC04161H-7628 --order NUMBER`, the
-`sourcecraft` skill). The makers' limits and build-ups `--maker` reads are SourceCraft's catalogue of fabs
+`sourcecraft` skill). The fabs' limits and build-ups `--fab` reads are SourceCraft's catalogue of fabs
 (`sourcecraft fab stackups jlcpcb --layers 4`): one catalogue for both tools.
 
 Kept quotes are what a later board is priced from before it is ordered. `pcbcraft quote` does not estimate a

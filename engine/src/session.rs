@@ -420,7 +420,7 @@ pub fn read_model(path: String, state: &App) -> Result<String, String> {
     std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Change the number of copper layers and write the maker's layer build-up into the board.
+/// Change the number of copper layers and write the fab's layer build-up into the board.
 pub fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>, state: &App) -> Result<String, String> {
     if state.busy.load(Ordering::SeqCst) {
         return Err("a run is in progress".into());

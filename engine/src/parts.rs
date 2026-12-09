@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Finding a part to buy for every part on the board, from the maker's public part search.
+//! Finding a part to buy for every part on the board, from the seller's public part search.
 //!
-//! The search is the one the maker's own web page uses. It is asked slowly (one question every few
-//! seconds) and every answer is kept on disk, so a board is looked up once and the maker's site is
+//! The search is the one the seller's own web page uses. It is asked slowly (one question every few
+//! seconds) and every answer is kept on disk, so a board is looked up once and the seller's site is
 //! not burdened. An official interface with a key replaces this when one is at hand.
 
 use crate::board::*;
@@ -15,7 +15,7 @@ const SEARCH_URL: &str = "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingC
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// Lowest cost: a part from the maker's basic library when one fits (no set-up fee per part
+    /// Lowest cost: a part from the fab's basic library when one fits (no set-up fee per part
     /// type), then the lowest price.
     Cheapest,
     /// Only parts that are plentiful in stock, basic library first: the ones least likely to
@@ -74,7 +74,7 @@ pub enum Kind {
     Other,
 }
 
-/// A part the maker stocks.
+/// A part the seller stocks.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     /// Who sells it: "JLCPCB" or "DigiKey".
@@ -85,9 +85,9 @@ pub struct Candidate {
     pub package: String,
     pub description: String,
     pub stock: f64,
-    /// In the maker's basic or preferred library: no set-up fee per part type.
+    /// In the fab's basic or preferred library: no set-up fee per part type.
     pub basic: bool,
-    /// Unit price for a small quantity, in the maker's currency.
+    /// Unit price for a small quantity, in the seller's currency.
     pub price: f64,
     pub datasheet: String,
     pub tolerance: Option<f64>,
@@ -118,7 +118,7 @@ pub struct Line {
     /// Best first. Empty when nothing fits.
     pub found: Vec<Candidate>,
     /// The first candidate is surely this part and can be bought: the value and package were
-    /// checked, or the part number matches, and the maker has it in stock.
+    /// checked, or the part number matches, and the seller has it in stock.
     pub sure: bool,
     pub note: String,
 }
@@ -210,7 +210,7 @@ pub fn parse_value(text: &str, kind: Kind) -> Option<f64> {
     Some(n * scale.unwrap_or(default))
 }
 
-/// The value the way the maker's descriptions write it: "10kΩ", "100nF", "4.7uH".
+/// The value the way the seller's descriptions write it: "10kΩ", "100nF", "4.7uH".
 pub fn format_value(v: f64, kind: Kind) -> String {
     let unit = match kind {
         Kind::Resistor => "Ω",
@@ -387,8 +387,8 @@ fn hash(text: &str) -> String {
     format!("{h:016x}")
 }
 
-/// Ask the maker's search, or the answer kept from an earlier question. The second value says
-/// whether the maker was asked now.
+/// Ask the seller's search, or the answer kept from an earlier question. The second value says
+/// whether the seller was asked now.
 pub fn search(keyword: &str, p: &PartsParams) -> Result<(Json, bool), String> {
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -415,16 +415,16 @@ pub fn search(keyword: &str, p: &PartsParams) -> Result<(Json, bool), String> {
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let j = Json::parse(&text).map_err(|_| "the maker's part search did not answer as expected: stop and try later".to_string())?;
+    let j = Json::parse(&text).map_err(|_| "JLCPCB's part search did not answer as expected: stop and try later".to_string())?;
     if j.get("code").and_then(|c| c.as_f64()) != Some(200.0) {
-        return Err(format!("the maker's part search refused: {}", j.get("message").and_then(|m| m.as_str()).unwrap_or("no reason given")));
+        return Err(format!("JLCPCB's part search refused: {}", j.get("message").and_then(|m| m.as_str()).unwrap_or("no reason given")));
     }
     let _ = std::fs::write(&file, &text);
     Ok((j, true))
 }
 
-/// One of the maker's parts by its number (C15008): price, stock and library, from the search or
-/// the answer kept on disk. None when the maker does not know the number.
+/// One of the seller's parts by its number (C15008): price, stock and library, from the search or
+/// the answer kept on disk. None when the seller does not know the number.
 pub fn by_code(code: &str, p: &PartsParams) -> Result<(Option<Candidate>, bool), String> {
     let (j, asked) = search(code, p)?;
     let list = j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr()).unwrap_or(&[]);
@@ -500,7 +500,7 @@ fn rank(found: &mut Vec<Candidate>, kind: Kind, p: &PartsParams) {
     };
     found.sort_by(|a, b| {
         let key = |c: &Candidate| -> (f64, f64, f64, f64) {
-            // A part is no use when the maker has only a handful of it.
+            // A part is no use when the seller has only a handful of it.
             let no_stock = if c.stock >= 100.0 { 0.0 } else { 1.0 };
             let ext = if c.basic { 0.0 } else { 1.0 };
             match p.policy {
@@ -568,7 +568,7 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
     out
 }
 
-/// Look up one line: at the maker first, and at DigiKey when the maker has no sure answer.
+/// Look up one line: at JLCPCB first, and at DigiKey when JLCPCB has no sure answer.
 /// Returns whether anyone was asked (rather than the disk).
 pub fn find(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     let asked = find_at_maker(line, p)?;
@@ -595,7 +595,7 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
         if let Some(c) = found.first() {
             line.sure = c.stock >= 1.0;
             if !line.sure {
-                line.note = format!("{} is out of stock at the maker", line.mpn);
+                line.note = format!("{} is out of stock at JLCPCB", line.mpn);
             }
             if let Some(why) = too_low(line, c) {
                 line.sure = false;
@@ -604,7 +604,7 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
             line.found = found;
             return Ok(asked);
         }
-        line.note = format!("{} is not in the maker's catalogue", line.mpn);
+        line.note = format!("{} is not in JLCPCB's catalogue", line.mpn);
         if line.kind == Kind::Other {
             line.note.push_str(": choose an alternative");
             return Ok(asked);
@@ -655,7 +655,7 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
     found.retain(|c| too_low(line, c).is_none());
     let low = before - found.len();
     if line.kind == Kind::Other {
-        // A named part: the maker's own order of relevance, exact part number first.
+        // A named part: the seller's own order of relevance, exact part number first.
         // A named part: only what carries that name, the best stocked first.
         let v = line.value.trim_end_matches('x').to_lowercase();
         let wildcard = v.len() != line.value.len();
@@ -672,7 +672,7 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
         }
         match found.first() {
             Some(c) if exact(c) && c.stock >= 1.0 => line.sure = true,
-            Some(c) if exact(c) => line.note = "out of stock at the maker".into(),
+            Some(c) if exact(c) => line.note = "out of stock at JLCPCB".into(),
             Some(_) => line.note = "a variant of the name: check that it is the same part".into(),
             None => {}
         }
@@ -710,7 +710,7 @@ fn too_low(line: &Line, c: &Candidate) -> Option<String> {
 }
 
 /// DigiKey as the second source: asked through its official product interface, with the user's
-/// own key, when the board maker has no sure answer for a part.
+/// own key, when the board fab has no sure answer for a part.
 pub mod digikey {
     use super::*;
     use std::io::Write;
@@ -854,7 +854,7 @@ pub mod digikey {
         .filter(|c| !c.code.is_empty())
     }
 
-    /// The second source for a line the maker could not settle: by the DigiKey number the
+    /// The second source for a line the seller could not settle: by the DigiKey number the
     /// schematic carries, or by the manufacturer's part number. Without an API key a DigiKey
     /// number from the schematic is still passed on, unchecked.
     pub fn fallback(line: &mut Line, p: &PartsParams) -> Result<bool, String> {

@@ -31,7 +31,7 @@ fn classes_reach_the_board() {
     let specs = classes::parse_specs(&Json::parse(&asked).unwrap()).unwrap();
     let odd = classes::check(&board, &specs, Some((0.1, 0.1, 0.45, 0.3)));
     assert!(odd.iter().any(|w| w.contains("no net is named /no/such/net")), "{odd:?}");
-    assert!(odd.iter().any(|w| w.contains("Nobody") && w.contains("below what the maker makes")), "{odd:?}");
+    assert!(odd.iter().any(|w| w.contains("Nobody") && w.contains("below what the fab makes")), "{odd:?}");
 
     let mut project = Json::obj(vec![]);
     classes::write_project(&mut project, &specs);

@@ -21,7 +21,7 @@ pcbcraft calc board.kicad_pcb
 It prints the layer build-up in the board file and what each copper layer runs over. Every impedance below follows
 from it, so get it right first.
 
-- If it says the build-up is none of the maker's, the file still has KiCad's starting values. Ask which board the
+- If it says the build-up is none of the fab's, the file still has KiCad's starting values. Ask which board the
   user will order (layers, thickness), show `pcbcraft stackups N`, and set it:
   `pcbcraft layers board.kicad_pcb N --stackup NAME`. Do not compute widths over a build-up nobody makes.
 - If the board has inner layers and no planes yet: `pcbcraft planes board.kicad_pcb --list`, agree the planes,
@@ -66,7 +66,7 @@ pcbcraft calc board.kicad_pcb --diff 90 --gap 0.2
 ```
 
 gives the width of each track per layer. Choose the gap first: the board's clearance, or a little more. A pair
-narrower than the maker makes means the gap is too small or the build-up too thin: the command says so.
+narrower than the fab makes means the gap is too small or the build-up too thin: the command says so.
 
 How closely to match: `pcbcraft calc board.kicad_pcb --z0 50` prints the delay per millimetre (about 6 ps). A mismatch should stay a small part
 of the signal's rise time. Where you have no figure from a guide, 0.5 mm is a sound default for fast pairs and
@@ -196,8 +196,8 @@ would disturb it:
 ### Signals
 
 Everything else stays in Default. Set Default's width and clearance once, deliberately: comfortably above what the
-maker makes (`pcbcraft calc board.kicad_pcb` prints the maker's limits), and no wider than the finest pitch on
-the board allows. On most boards that is 0.15 to 0.2 mm. The via is the maker's via without surcharge.
+fab makes (`pcbcraft calc board.kicad_pcb` prints the fab's limits), and no wider than the finest pitch on
+the board allows. On most boards that is 0.15 to 0.2 mm. The via is the fab's via without surcharge.
 
 Nets that want care without a class of their own (a crystal's two nets): name them to the user as things to look
 at after routing. Do not invent classes for them.
@@ -290,8 +290,8 @@ a tolerance yourself to make the line read "match".
 KiCad's own check has the last word: fill the zones, run its design rule check. The lengths that must agree are in
 the `.kicad_dru` file as `skew` rules, so KiCad checks them too.
 
-For a board ordered with controlled impedance, compare your widths with the maker's own calculator and take the
-maker's where they differ. Say which you used.
+For a board ordered with controlled impedance, compare your widths with the fab's own calculator and take the
+fab's where they differ. Say which you used.
 
 ## What you must tell the user is not there
 

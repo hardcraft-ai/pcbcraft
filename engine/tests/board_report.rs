@@ -161,7 +161,7 @@ fn the_report_goes_with_the_manufacturing_files() {
     assert!(rep.warnings.iter().all(|w| !w.contains("report")), "{:?}", rep.warnings);
     assert_eq!(rep.untold.iter().map(|u| u.1.as_str()).collect::<Vec<_>>(), vec!["purpose", "decision", "plan"]);
     let pdf = std::fs::read(&file).unwrap();
-    for words in [&b"(gerber/  \\(1 file\\))"[..], b"lamp-r2-x-bom.csv", b"3 lines, 2 parts placed by the maker"] {
+    for words in [&b"(gerber/  \\(1 file\\))"[..], b"lamp-r2-x-bom.csv", b"3 lines, 2 parts placed by the fab"] {
         assert!(has(&pdf, words), "the report lacks: {}", String::from_utf8_lossy(words));
     }
     // Made again, the report does not list itself.

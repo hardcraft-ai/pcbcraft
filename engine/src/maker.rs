@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Board manufacturers: what a maker can produce and how it builds a board of a given layer count.
+//! Board fabs: what a fab can produce and how it builds a board of a given layer count.
 //! A profile is data, kept in SourceCraft with the fab's whole catalogue of build-ups (its `fabs/` folder,
 //! read here through `sourcecraft::fabs`): the fab a board is checked against and the fab a product's
-//! runs are kept by are one. Adding a maker means adding its files there.
+//! runs are kept by are one. Adding a fab means adding its files there.
 
 use crate::board::Board;
 use crate::json::Json;
@@ -13,7 +13,7 @@ pub fn names() -> Vec<&'static str> {
     sourcecraft::fabs::names()
 }
 
-/// The smallest features a maker produces without extra cost, for one layer count.
+/// The smallest features a fab produces without extra cost, for one layer count.
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub track: f64,
@@ -36,7 +36,7 @@ pub struct StackLayer {
 #[derive(Clone, Debug)]
 pub struct Stackup {
     pub name: String,
-    /// Finished board thickness the maker sells it as, mm.
+    /// Finished board thickness the fab sells it as, mm.
     pub nominal: f64,
     pub outer_oz: f64,
     pub inner_oz: f64,
@@ -63,7 +63,7 @@ pub struct Maker {
 
 impl Maker {
     pub fn load(name: &str) -> Result<Maker, String> {
-        let (profile, stackups) = sourcecraft::fabs::sources(name).map_err(|_| format!("no maker '{name}': one of {}", names().join(", ")))?;
+        let (profile, stackups) = sourcecraft::fabs::sources(name).map_err(|_| format!("no fab '{name}': one of {}", names().join(", ")))?;
         let data = Json::parse(profile)?;
         let catalogue = Json::parse(stackups)?
             .as_arr()
@@ -108,7 +108,7 @@ impl Maker {
         &self.catalogue
     }
 
-    /// Layer counts the maker has a build-up for.
+    /// Layer counts the fab has a build-up for.
     pub fn layer_counts(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.catalogue.iter().map(|s| s.copper_layers()).collect();
         v.sort();
@@ -117,7 +117,7 @@ impl Maker {
     }
 
     /// Every build-up for a layer count, the usual one first: 1.6 mm before other thicknesses,
-    /// standard copper before heavy, the maker's default before the named alternatives.
+    /// standard copper before heavy, the fab's default before the named alternatives.
     pub fn stackups(&self, layers: usize) -> Vec<&Stackup> {
         let mut v: Vec<&Stackup> = self.catalogue.iter().filter(|s| s.copper_layers() == layers).collect();
         v.sort_by(|a, b| {
@@ -151,7 +151,7 @@ impl Maker {
         self.stackups(layers).first().map(|s| (*s).clone())
     }
 
-    /// Where the board's design rules ask for more than the maker's standard service delivers.
+    /// Where the board's design rules ask for more than the fab's standard service delivers.
     pub fn check(&self, board: &Board) -> Vec<String> {
         self.check_with(board, None)
     }
@@ -179,7 +179,7 @@ impl Maker {
         if in_pads > 0 {
             out.push(format!("{in_pads} via(s) stand in a pad: order them filled and capped (via in pad) from {}", self.name));
         }
-        // Blind and buried vias: as the maker makes them, when its profile says.
+        // Blind and buried vias: as the fab makes them, when its profile says.
         if let Some(lim) = crate::hdi::Limits::of(self) {
             out.extend(crate::hdi::check(board, stack, &lim));
             return out;
@@ -202,7 +202,7 @@ impl Maker {
         out
     }
 
-    /// Raise the board's rules to what the maker can produce.
+    /// Raise the board's rules to what the fab can produce.
     pub fn apply(&self, board: &mut Board) {
         let Some(l) = self.limits(board.layers.len()) else { return };
         let r = &mut board.rules;
@@ -284,7 +284,7 @@ pub fn stack_of(doc: &Doc) -> Option<Stackup> {
     Some(Stackup { name: "the board's own".into(), nominal, outer_oz: outer / 0.035, inner_oz: if coppers > 2 { inner / 0.035 } else { 0.0 }, default: false, layers })
 }
 
-/// Write the maker's layer build-up into the board file.
+/// Write the fab's layer build-up into the board file.
 pub fn set_stackup(doc: &mut Doc, st: &Stackup) -> Result<(), String> {
     let plain = |name: &str, kind: &str| Sx::list("layer", vec![Sx::str(name), Sx::list("type", vec![Sx::str(kind)])]);
     let mask = |name: &str, kind: &str| Sx::list("layer", vec![Sx::str(name), Sx::list("type", vec![Sx::str(kind)]), Sx::list("thickness", vec![Sx::num(0.01)])]);

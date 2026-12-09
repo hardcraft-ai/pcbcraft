@@ -134,7 +134,7 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         reasons.push(format!("after one round the nets overlap in {:.0} grid cells per net", crowding));
     }
     if r.in_pad > 0 {
-        reasons.push(format!("{} pad(s) can only be reached by a via in the pad: the maker fills and caps those vias", r.in_pad));
+        reasons.push(format!("{} pad(s) can only be reached by a via in the pad: the fab fills and caps those vias", r.in_pad));
     }
     if st.missing > 0 {
         reasons.push(format!("{} link(s) have no way through the fixed copper, whatever the other nets do", st.missing));

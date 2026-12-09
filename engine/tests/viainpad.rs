@@ -123,7 +123,7 @@ fn blind_vias_go_only_as_deep_as_the_ring_needs() {
 }
 
 #[test]
-fn blind_vias_are_holes_the_maker_makes() {
+fn blind_vias_are_holes_the_fab_makes() {
     use pcbcraft::hdi::{Kind, Limits, Structure};
     let m = pcbcraft::maker::Maker::load("jlcpcb").unwrap();
     let lim = Limits::of(&m).unwrap();
@@ -131,7 +131,7 @@ fn blind_vias_are_holes_the_maker_makes() {
     for spec in ["1+N+1", "1+N+1 staggered", "1+N+1 no-buried", "2+N+2 cores"] {
         let (mut b, _) = board_doc();
         // The second order needs prepreg in its steps, which no catalogue build-up has: as made
-        // to order, with the maker's default laser hole.
+        // to order, with the fab's default laser hole.
         let s = Structure::parse(spec, 6, if spec.starts_with('2') { None } else { Some(&st) }, &lim).unwrap();
         let params = RouteParams { blind: true, vias: Some(s.clone()), ..RouteParams::default() };
         route::route(&mut b, &params, &mut |_, _| true);
@@ -155,7 +155,7 @@ fn blind_vias_are_holes_the_maker_makes() {
             assert!(spans.len() == 1 || s.stacked, "{spec}: stacked at {p:?}: {spans:?}");
             assert!(spans.windows(2).all(|w| w[0].1 == w[1].0), "{spec}: holes at {p:?} overlap: {spans:?}");
         }
-        assert!(!pcbcraft::hdi::check(&b, None, &lim).iter().any(|w| w.contains("no hole the maker makes")), "{spec}");
+        assert!(!pcbcraft::hdi::check(&b, None, &lim).iter().any(|w| w.contains("no hole the fab makes")), "{spec}");
     }
 }
 

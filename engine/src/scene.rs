@@ -303,7 +303,7 @@ pub fn place_event(board: &Board, st: &PlaceStat) -> Json {
     ])
 }
 
-/// The board as the page shows it: the scene with its figures, restore points, branches, maker,
+/// The board as the page shows it: the scene with its figures, restore points, branches, fab,
 /// standing and habits. `dirty`: changed in a session since its file was read or written.
 pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
     use crate::project::{self, Project};
@@ -322,10 +322,10 @@ pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
     }
     j.set("roles", Json::Arr(crate::route::default_roles(board).iter().map(|r| r.name().into()).collect()));
     if let Ok(m) = crate::maker::Maker::load("jlcpcb") {
-        j.set("maker", m.name.as_str().into());
-        j.set("maker_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
+        j.set("fab", m.name.as_str().into());
+        j.set("fab_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));
         j.set(
-            "maker_stackups",
+            "fab_stackups",
             Json::Arr(
                 m.layer_counts()
                     .into_iter()
@@ -343,7 +343,7 @@ pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
                     .collect(),
             ),
         );
-        j.set("maker_notes", Json::Arr(m.check(board).into_iter().map(|w| w.into()).collect()));
+        j.set("fab_notes", Json::Arr(m.check(board).into_iter().map(|w| w.into()).collect()));
     }
     j.set("vias_open", Json::Arr(board.open_vias.iter().map(|&o| o.into()).collect()));
     // What the board is called, and whether that is final.

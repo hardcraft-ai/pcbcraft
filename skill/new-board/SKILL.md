@@ -43,8 +43,8 @@ Ask, in one message:
 When the user gives no size, choose one yourself, roomy: the parts' area at a fifth to a quarter of the board
 (`place --fit --utilization 0.2 --style grid`), the edges' length from the connectors that must stand on them.
 `--fit` draws a new outline round the result: it may come out smaller than an outline the board had, so say the
-size before and after. A board's area costs nothing until the maker's price changes with it: `pcbcraft quote BOARD
---prices` asks the maker (it goes out to the maker's site; say so) and shows at which size the price steps. Never
+size before and after. A board's area costs nothing until the fab's price changes with it: `pcbcraft quote BOARD
+--prices` asks the fab (it goes out to the fab's site; say so) and shows at which size the price steps. Never
 pack the parts into a small board to save area that is free.
 
 ## 3. The checklist
@@ -57,7 +57,7 @@ One point at a time, each with the figures you found and a proposal; the user sa
    than its pads: the same chip in a coarser package (QFN 0.5 mm to LQFP 0.8 mm), or one with spare pins so that the
    used ones stand apart. Unless the user has fixed the chip's exact version, look at the other versions of its
    family too: the pins may be laid out anew, and the firmware follows the chip. A euro or two is the usual price.
-3. **Are there layers enough?** From 4 to 6 copper layers costs little at most makers; 8 is not forbidden. Give the
+3. **Are there layers enough?** From 4 to 6 copper layers costs little at most fabs; 8 is not forbidden. Give the
    price of each (the board-setup skill, `pcbcraft quote`) before anything is narrowed to fit fewer.
 4. **Are tracks wider than they need be?** A class wider than its current or its purpose asks only eats room
    (the netclasses skill sizes them). Narrow track is acceptable only where it leaves a small pad.
@@ -85,7 +85,7 @@ Before placing, look for what does not add up, and say it plainly:
 - an inner layer with nothing on it, a four-layer board without a ground plane;
 - a via larger than the room between the pins of the finest part;
 - parts without a footprint, a number to buy, or a 3D model where the height matters (the part-models skill);
-- anything outside the maker's limits (`pcbcraft check BOARD` says so).
+- anything outside the fab's limits (`pcbcraft check BOARD` says so).
 
 Each point as one line: what is wrong, why it matters, what you propose.
 

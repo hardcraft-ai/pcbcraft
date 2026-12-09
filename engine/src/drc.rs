@@ -234,7 +234,7 @@ pub fn vias_in_pads(board: &Board) -> usize {
 
 /// The gap a via keeps from a surface pad on these layers, as the board covers its vias.
 /// Whether a via stands in a surface pad (its centre in the pad): a via in the pad, filled and
-/// capped by the maker, whose neighbours' paste has nothing to run into.
+/// capped by the fab, whose neighbours' paste has nothing to run into.
 pub fn via_in_a_pad(pads: &[crate::board::AbsPad], v: &crate::board::Via, nl: usize) -> bool {
     pads.iter().any(|p| p.kind == PadKind::Smd && p.layers & v.layer_mask(nl) != 0 && p.shape.sdf(v.pos) <= 1e-6)
 }

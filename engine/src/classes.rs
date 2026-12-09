@@ -735,7 +735,7 @@ pub fn digest(board: &Board) -> Vec<NetInfo> {
 }
 
 /// What is odd about classes asked for on this board. `limits`: the narrowest track, the
-/// smallest gap and the smallest via (pad and drill) the maker makes.
+/// smallest gap and the smallest via (pad and drill) the fab makes.
 pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, f64)>) -> Vec<String> {
     let mut out = Vec::new();
     let nets: Vec<&String> = board.nets.iter().skip(1).collect();
@@ -754,7 +754,7 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
             }
         }
         if let Some((track, space, via, drill)) = limits {
-            let low = |what: &str, v: Option<f64>, least: f64| v.filter(|v| *v < least - 1e-9).map(|v| format!("class {}: {what} {v} mm is below what the maker makes ({least} mm)", s.name));
+            let low = |what: &str, v: Option<f64>, least: f64| v.filter(|v| *v < least - 1e-9).map(|v| format!("class {}: {what} {v} mm is below what the fab makes ({least} mm)", s.name));
             out.extend([low("track", s.track_width, track), low("pair track", s.diff_pair_width, track), low("clearance", s.clearance, space), low("pair gap", s.diff_pair_gap, space), low("via", s.via_diameter, via), low("via drill", s.via_drill, drill)].into_iter().flatten());
         }
         if let (Some(d), Some(h)) = (s.via_diameter, s.via_drill) {

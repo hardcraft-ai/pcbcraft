@@ -18,7 +18,7 @@ use crate::rng::Rng;
 use crate::sexpr::Sx;
 use std::collections::HashMap;
 
-/// Smallest text the maker prints legibly, by default: height of a capital, mm.
+/// Smallest text the fab prints legibly, by default: height of a capital, mm.
 pub const MIN_HEIGHT: f64 = 0.8;
 
 #[derive(Debug, Default)]
