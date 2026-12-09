@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Board manufacturers: what a maker can produce and how it builds a board of a given layer count.
-//! A profile is data (`makers/NAME.json`), so adding a maker means adding a file.
+//! A profile is data, kept in SourceCraft with the fab's whole catalogue of build-ups (its `fabs/` folder,
+//! read here through `sourcecraft::fabs`): the fab a board is checked against and the fab a product's
+//! runs are kept by are one. Adding a maker means adding its files there.
 
 use crate::board::Board;
 use crate::json::Json;
 use crate::kicad::Doc;
 use crate::sexpr::Sx;
 
-/// Per maker: its limits, and its catalogue of layer build-ups.
-const PROFILES: [(&str, &str, &str); 1] = [("jlcpcb", include_str!("../makers/jlcpcb.json"), include_str!("../makers/jlcpcb-stackups.json"))];
-
 pub fn names() -> Vec<&'static str> {
-    PROFILES.iter().map(|p| p.0).collect()
+    sourcecraft::fabs::names()
 }
 
 /// The smallest features a maker produces without extra cost, for one layer count.
@@ -64,9 +63,9 @@ pub struct Maker {
 
 impl Maker {
     pub fn load(name: &str) -> Result<Maker, String> {
-        let src = PROFILES.iter().find(|p| p.0.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no maker '{name}': one of {}", names().join(", ")))?;
-        let data = Json::parse(src.1)?;
-        let catalogue = Json::parse(src.2)?
+        let (profile, stackups) = sourcecraft::fabs::sources(name).map_err(|_| format!("no maker '{name}': one of {}", names().join(", ")))?;
+        let data = Json::parse(profile)?;
+        let catalogue = Json::parse(stackups)?
             .as_arr()
             .iter()
             .filter_map(|e| {
