@@ -332,6 +332,160 @@ pub fn cores() -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The database: the runs also in PostgreSQL, through pcbcraft-store
+// ---------------------------------------------------------------------------------------------
+
+/// The database the runs are kept in besides the files: a `postgresql://` address, or `files`.
+pub const DB_ENV: &str = "PCBCRAFT_DB";
+/// The pcbcraft-store program, when it is not beside this pcbcraft nor on the path.
+pub const STORE_EXE_ENV: &str = "PCBCRAFT_STORE";
+
+/// The database set for a store: `PCBCRAFT_DB`, else `db` in the store's settings.json.
+pub fn db_address(store: &Path) -> Option<String> {
+    match std::env::var(DB_ENV) {
+        Ok(a) if a == "files" => None,
+        Ok(a) if !a.is_empty() => Some(a),
+        _ => Json::parse(&std::fs::read_to_string(store.join(SETTINGS)).ok()?).ok()?.get("db")?.as_str().filter(|a| !a.is_empty()).map(str::to_string),
+    }
+}
+
+/// pcbcraft-store: named by `PCBCRAFT_STORE`, else beside this pcbcraft, else on the path. The
+/// engine has no dependencies; speaking to PostgreSQL takes some, so that is a program of its own.
+pub fn store_exe() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(STORE_EXE_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let name = if cfg!(windows) { "pcbcraft-store.exe" } else { "pcbcraft-store" };
+    let me = std::env::current_exe().ok();
+    let beside = |p: &Path| p.parent().map(|d| d.join(name)).filter(|f| f.is_file());
+    me.as_deref()
+        .and_then(beside)
+        .or_else(|| me.as_deref().and_then(|p| std::fs::canonicalize(p).ok()).as_deref().and_then(beside))
+        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(name)).find(|f| f.is_file())))
+}
+
+/// The environment pcbcraft-store is run in: the store whose settings it reads, and the name of
+/// this machine, which the runs are kept under.
+pub fn store_env(c: &mut Command, store: &Path) {
+    c.env(STORE_ENV, store).env("PCBCRAFT_HOST", host());
+}
+
+struct Pipe {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+/// pcbcraft-store kept running, asked one line of JSON at a time. A fault of it or of the
+/// database fails the question, never the daemon: the files are the store still.
+pub struct Db {
+    exe: PathBuf,
+    store: PathBuf,
+    pipe: Option<Pipe>,
+    /// After a fault it is not started again at once.
+    rest_until: Option<Instant>,
+}
+
+impl Db {
+    pub fn new(exe: PathBuf, store: &Path) -> Db {
+        Db { exe, store: store.to_path_buf(), pipe: None, rest_until: None }
+    }
+
+    fn start(&mut self) -> Result<&mut Pipe, String> {
+        if self.pipe.is_none() {
+            if self.rest_until.is_some_and(|t| Instant::now() < t) {
+                return Err("the database failed a moment ago".into());
+            }
+            let mut c = Command::new(&self.exe);
+            c.arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+            store_env(&mut c, &self.store);
+            let mut child = c.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
+            let stdin = child.stdin.take().ok_or("no pipe to pcbcraft-store")?;
+            let out = child.stdout.take().ok_or("no pipe from pcbcraft-store")?;
+            let (tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for l in BufReader::new(out).lines() {
+                    let Ok(l) = l else { break };
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.pipe = Some(Pipe { child, stdin, lines });
+        }
+        Ok(self.pipe.as_mut().unwrap())
+    }
+
+    fn drop_pipe(&mut self) {
+        if let Some(mut p) = self.pipe.take() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+        self.rest_until = Some(Instant::now() + Duration::from_secs(30));
+    }
+
+    /// One question; the answer, or why there is none.
+    pub fn ask(&mut self, req: &Json, wait: Duration) -> Result<Json, String> {
+        let p = self.start()?;
+        let sent = writeln!(p.stdin, "{}", req.write()).and_then(|_| p.stdin.flush());
+        let got = match sent {
+            Ok(()) => p.lines.recv_timeout(wait).map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => format!("no answer in {} s", wait.as_secs()),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => "pcbcraft-store ended".to_string(),
+            }),
+            Err(e) => Err(format!("pcbcraft-store: {e}")),
+        };
+        let line = match got {
+            Ok(l) => l,
+            Err(e) => {
+                self.drop_pipe();
+                return Err(e);
+            }
+        };
+        let ans = Json::parse(&line).map_err(|e| format!("pcbcraft-store answered what is not JSON: {e}"))?;
+        if ans.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            Ok(ans)
+        } else {
+            Err(ans.get("error").and_then(|v| v.as_str()).unwrap_or("pcbcraft-store failed").to_string())
+        }
+    }
+}
+
+/// What the daemon tells the database, in order, by a thread of its own: a run is never kept
+/// waiting for it. What does not get there is in the files, and `pcbcraft db import` (which the
+/// daemon also does as it starts) takes it in later.
+fn db_writer(mut db: Db, rx: std::sync::mpsc::Receiver<Json>, store: PathBuf) {
+    let mut down = false;
+    // Into the daemon's log, which a daemon started by a command also writes its errors to.
+    let say = |m: &str| {
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(store.join("daemon.log")).and_then(|mut f| writeln!(f, "{} database: {m}", now()));
+    };
+    // What the files have and the database not: runs while the daemon was away, or the database.
+    match db.ask(&Json::obj(vec![("op", "import".into())]), Duration::from_secs(300)) {
+        Ok(a) => say(&format!("{} runs read from the files, {} written", a.get("runs").and_then(|v| v.as_f64()).unwrap_or(0.0), a.get("written").and_then(|v| v.as_f64()).unwrap_or(0.0))),
+        Err(e) => {
+            say(&format!("{e}; the runs are kept in the files, and taken in when the database answers again"));
+            down = true;
+        }
+    }
+    for req in rx {
+        match db.ask(&req, Duration::from_secs(20)) {
+            Ok(_) if down => {
+                down = false;
+                say("answers again; the runs it missed are taken in from the files");
+                let _ = db.ask(&Json::obj(vec![("op", "import".into())]), Duration::from_secs(300));
+            }
+            Ok(_) => {}
+            Err(e) if !down => {
+                down = true;
+                say(&format!("{e}; the runs are kept in the files, and taken in when the database answers again"));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The daemon
 // ---------------------------------------------------------------------------------------------
 
@@ -705,6 +859,9 @@ struct Shared {
     gauge: Mutex<Option<(Instant, Option<f64>, u32)>>,
     /// The SHA-256 of the files trials read, by the file's size and time.
     shas: Mutex<HashMap<PathBuf, Stamped>>,
+    /// The database, when one is set: what is told to it, and what the page asks of it.
+    db_tell: Option<Mutex<std::sync::mpsc::Sender<Json>>>,
+    db_ask: Option<Mutex<Db>>,
 }
 
 fn random_token() -> String {
@@ -733,7 +890,32 @@ impl Shared {
     fn save(&self, job: &Job) {
         let dir = self.store.job_dir(job.id);
         let _ = std::fs::create_dir_all(&dir);
-        let _ = write_atomic(&dir.join("job.json"), &job.to_json().pretty());
+        let j = job.to_json();
+        let _ = write_atomic(&dir.join("job.json"), &j.pretty());
+        // The trials of the work on a flagged board are many and soon forgotten: not kept there.
+        if let (Some(tell), false) = (&self.db_tell, job.idle && job.light) {
+            let record = self.store.read_json(&dir.join("record.json")).unwrap_or(Json::Null);
+            if let Ok(t) = tell.lock() {
+                let _ = t.send(Json::obj(vec![("op", "put".into()), ("job", j), ("record", record)]));
+            }
+        }
+    }
+
+    /// The runs of this machine as the database has them, or None when there is none to ask or
+    /// it does not answer (the files are asked then).
+    fn db_jobs(&self, limit: usize, batch: Option<f64>, parent: Option<u64>, trials: bool, board: Option<&str>) -> Option<Vec<Json>> {
+        let mut db = self.db_ask.as_ref()?.lock().ok()?;
+        let num = |n: Option<f64>| n.map(Json::Num).unwrap_or(Json::Null);
+        let req = Json::obj(vec![
+            ("op", "jobs".into()),
+            ("limit", limit.into()),
+            ("batch", num(batch)),
+            ("parent", num(parent.map(|p| p as f64))),
+            ("trials", trials.into()),
+            ("board", board.map(Json::str).unwrap_or(Json::Null)),
+        ]);
+        let ans = db.ask(&req, Duration::from_secs(5)).ok()?;
+        Some(ans.get("jobs")?.as_arr().to_vec())
     }
 
     /// The daemon's own binary was replaced on disk since it started.
@@ -1688,7 +1870,21 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
             inner.jobs.insert(id, job);
         }
     }
-    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner), drawing: Mutex::new(()), gauge: Mutex::new(None), shas: Mutex::new(HashMap::new()) });
+    // The database, when one is set and pcbcraft-store is there to speak to it.
+    let (db_tell, db_ask) = match (db_address(&store.dir), store_exe()) {
+        (Some(_), Some(exe)) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (w, dir) = (Db::new(exe.clone(), &store.dir), store.dir.clone());
+            std::thread::spawn(move || db_writer(w, rx, dir));
+            (Some(Mutex::new(tx)), Some(Mutex::new(Db::new(exe, &store.dir))))
+        }
+        (Some(_), None) => {
+            eprintln!("pcbcraft daemon: a database is set, but pcbcraft-store is neither beside pcbcraft nor on the path: the runs are kept in files only");
+            (None, None)
+        }
+        _ => (None, None),
+    };
+    let sh = Arc::new(Shared { store, opts, addr, token, exe: exe_stamp(), inner: Mutex::new(inner), drawing: Mutex::new(()), gauge: Mutex::new(None), shas: Mutex::new(HashMap::new()), db_tell, db_ask });
     sh.schedule();
     // The clock of the daemon: attached runs nobody came to follow are ended, and a daemon whose
     // binary was replaced makes way for the new one when nothing runs.
@@ -1861,7 +2057,21 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 let n = board_of(j);
                 n == *b || n.strip_suffix(".kicad_pcb") == Some(b.as_str())
             });
-            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b)) && of_board(j)).take(limit).collect();
+            let fits = |j: &Json| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b)) && of_board(j);
+            // With a database the runs are asked of it: the whole history at once, not file by
+            // file. The runs this daemon has on hand are taken as it has them, being newer.
+            if let Some(found) = sh.db_jobs(limit, batch, parent, trials, board.map(String::as_str)) {
+                let live: Vec<u64> = sh.inner.lock().map(|g| g.jobs.keys().copied().collect()).unwrap_or_default();
+                let mut all: BTreeMap<u64, Json> = found.into_iter().filter_map(|j| Some((j.get("id")?.as_f64()? as u64, j))).collect();
+                for id in live {
+                    if let Some(j) = sh.job(id).filter(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
+                        all.insert(id, j);
+                    }
+                }
+                let jobs: Vec<Json> = all.into_values().rev().take(limit).collect();
+                return respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs)), ("from", "database".into())]));
+            }
+            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| fits(j)).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
         ("POST", ["api", "jobs"]) => {

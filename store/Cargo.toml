@@ -1,0 +1,19 @@
+[package]
+name = "pcbcraft-store"
+version = "0.0.40"
+edition = "2021"
+description = "PCBCraft's database store: the service's runs in PostgreSQL, spoken to by the daemon over a pipe"
+license = "Apache-2.0"
+repository = "https://github.com/hardcraft-ai/pcbcraft"
+
+# The engine has no dependencies of its own; what speaking to PostgreSQL takes lives here, in a
+# program of its own that the daemon starts beside it (see src/main.rs).
+[dependencies]
+postgres = { version = "0.19", features = ["with-serde_json-1"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+
+[profile.release]
+opt-level = 3

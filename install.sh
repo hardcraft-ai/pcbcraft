@@ -21,6 +21,8 @@ curl -fsSL "$base/$asset" -o "$tmp/cmd.tar.gz"
 curl -fsSL "$base/pcbcraft-skills.tar.gz" -o "$tmp/skills.tar.gz"
 tar -xzf "$tmp/cmd.tar.gz" -C "$tmp"
 install -m 755 "$tmp/pcbcraft" "$bin/pcbcraft"
+# pcbcraft-store speaks to a PostgreSQL database for pcbcraft db and the daemon; releases before 0.0.41 lack it.
+if [ -f "$tmp/pcbcraft-store" ]; then install -m 755 "$tmp/pcbcraft-store" "$bin/pcbcraft-store"; fi
 rm -rf "$share/skill" "$share/recipes" "$share/page"
 tar -xzf "$tmp/skills.tar.gz" -C "$share"
 for s in "$share"/skill/*; do

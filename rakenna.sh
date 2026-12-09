@@ -28,21 +28,42 @@ export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
 # built binary to sign it with an identity that stays.
 signed() {
   s="${PCBCRAFT_SIGN:-$H/sign.sh}"
-  if [ -x "$s" ]; then "$s" "${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft" || echo "the build was not signed: $s failed"; fi
+  if [ -x "$s" ]; then
+    "$s" "${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft" || echo "the build was not signed: $s failed"
+    st="${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft-store"
+    if [ -f "$st" ]; then "$s" "$st" || echo "pcbcraft-store was not signed: $s failed"; fi
+  fi
+}
+# pcbcraft-store, the program that speaks to a PostgreSQL database (pcbcraft db, the daemon's runs):
+# a crate of its own, so that the engine keeps no dependencies. Built into the engine's target folder,
+# it lands beside pcbcraft, where the daemon and pcbcraft db look for it.
+store() {
+  sub="${1:-build}"; [ $# -eq 0 ] || shift
+  (t="${CARGO_TARGET_DIR:-$PWD/target}"; cd ../store && CARGO_TARGET_DIR="$t" cargo "$sub" --release "$@")
+}
+# The database test of pcbcraft-store runs when PCBCRAFT_TEST_DB names a database, or test_db in
+# the service's settings.json does; without one it is left out.
+test_db() {
+  f="${PCBCRAFT_SERVICE:-$HOME/Library/Application Support/pcbcraft/service}/settings.json"
+  [ -n "${PCBCRAFT_TEST_DB:-}" ] || [ ! -f "$f" ] || export PCBCRAFT_TEST_DB="$(sed -n 's/.*"test_db": *"\([^"]*\)".*/\1/p' "$f" | head -1)"
 }
 case "${1:-build}" in
-  test) cargo test --release; signed ;;
-  clippy) cargo clippy --release -- -D warnings ;;
-  run) shift; cargo build --release --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
+  test) cargo test --release; test_db; store test; signed ;;
+  clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
+  run) shift; cargo build --release --quiet; store build --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
     # The runs are made here, each alone, so that the figures can be compared; the service is
     # tried on its own below.
     export PCBCRAFT_NO_DAEMON=1
     cargo build --release
+    store
     signed
     cargo test --release
     signed
     cargo clippy --release -- -D warnings
+    test_db
+    store test
+    store clippy -- -D warnings
     exe="${CARGO_TARGET_DIR:-target}/release/pcbcraft"
     out="$(mktemp -d)"
     "$exe" synth -o "$out/demo.kicad_pcb" --parts 80 >/dev/null
@@ -85,7 +106,12 @@ case "${1:-build}" in
     (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" CARGO_INCREMENTAL=0 cargo build --release)
     exe="${CARGO_TARGET_DIR:-$w/engine/target}/release/pcbcraft"
     "$exe" version
-    tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
+    if [ -d "$w/store" ]; then
+      (cd "$w/store" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$(cd "$(dirname "$exe")/.." && pwd)" cargo build --release)
+      tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft pcbcraft-store
+    else
+      tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
+    fi
     gh release upload "$tag" "$w/pcbcraft-macos-arm64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
     git -C .. worktree remove --force "$w"
     ;;
@@ -100,5 +126,5 @@ case "${1:-build}" in
     npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
     rm -rf media LICENSE
     ;;
-  *) cargo build --release; signed ;;
+  *) cargo build --release; store; signed ;;
 esac

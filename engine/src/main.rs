@@ -442,6 +442,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the same for every daemon of the store, whoever starts it:
                                            the way to give the page an address in the local network
   pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
+  pcbcraft db     [init | import [--from DIR] | export DIR [--host H|--all] | log [N] [--json]]
+                                           the service's runs also in a PostgreSQL database, for
+                                           every machine in one place: where it is and what it holds
+                                           (as JSON), the tables made or brought up, the runs kept
+                                           in files taken in, written out again, the last ones. Set
+                                           with \"db\": \"postgresql://USER@HOST/DB?sslmode=verify-full&
+                                           sslrootcert=CA.pem\" in the store's settings.json or
+                                           PCBCRAFT_DB; the password from PGPASSWORD, ~/.pgpass or
+                                           the Keychain entry pcbcraft-pg. Spoken to by the program
+                                           pcbcraft-store beside pcbcraft; without a database the
+                                           files are the store, as before
   pcbcraft queue  [--all] [--board NAME] [--batch N] [--json]
                                            the runs of the service, the newest last: number, state,
                                            command, board, open links, vias, copper, seconds
@@ -1336,6 +1347,7 @@ fn main() -> ExitCode {
         "lend" => lend_cmd(&argv[1..]),
         "daemon" => daemon_cmd(&argv[1..]),
         "queue" => queue_cmd(&argv[1..]),
+        "db" => db_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
@@ -4105,6 +4117,25 @@ fn through_daemon(argv: &[String], detach: bool) -> Option<ExitCode> {
             Some(ExitCode::from(1))
         }
     }
+}
+
+/// `pcbcraft db …`: what pcbcraft-store does, run as a command. The engine has no dependencies;
+/// speaking to PostgreSQL takes some, so that is a program of its own beside pcbcraft.
+fn db_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::service;
+    let exe = service::store_exe().ok_or("pcbcraft-store is neither beside pcbcraft nor on the path (PCBCRAFT_STORE names it): it comes with pcbcraft; sh rakenna.sh builds both")?;
+    let store = match std::env::var_os(service::STORE_ENV).filter(|d| !d.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => service::store_dir(),
+    };
+    let mut c = std::process::Command::new(&exe);
+    c.args(argv);
+    service::store_env(&mut c, &store);
+    let st = c.status().map_err(|e| format!("{}: {e}", exe.display()))?;
+    if !st.success() {
+        std::process::exit(st.code().unwrap_or(1));
+    }
+    Ok(true)
 }
 
 fn daemon_cmd(argv: &[String]) -> Result<bool, String> {

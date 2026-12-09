@@ -229,6 +229,10 @@ The first command starts the daemon when none runs.
   `--user-header NAME` is the header the proxy names the person with (kept with each run made from the page),
   `--view-only` leaves the page for looking only. Starting runs from a command takes a token only this user's
   commands can read.
+- **In a database**: with `db` in the store's settings.json the daemon keeps the runs also in PostgreSQL, the
+  runs of every machine in one place, and `queue` and the page ask it. `pcbcraft db` says where the runs are kept
+  and whether all is well (JSON). Setting one up and looking after it is the database-setup skill: when runs
+  pile up, more than one machine routes, or `pcbcraft db` or the daemon's log reports a database error.
 - `--no-daemon` (or `PCBCRAFT_NO_DAEMON=1`) makes a run in the command itself and keeps nothing: for scripts
   that must not leave a daemon behind, and for comparing timings.
 - **Always there, at an address of the local network**: a file `settings.json` in the store (`{"listen":
