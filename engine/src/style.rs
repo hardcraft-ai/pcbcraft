@@ -178,6 +178,16 @@ pub fn bends(b: &Board, min_deg: f64) -> usize {
         .count()
 }
 
+/// On two layers, whether a hand would route on the back: the side the leads of most parts are
+/// soldered on, the back for parts with leads through the board standing on the front.
+pub fn expect_back(b: &Board) -> bool {
+    let abs = b.abs_pads();
+    let thru = abs.iter().filter(|p| p.kind == PadKind::Thru).count();
+    let smd = abs.iter().filter(|p| p.kind == PadKind::Smd).count();
+    let front_parts = b.parts.iter().filter(|p| !p.back).count() >= b.parts.len().div_ceil(2);
+    (thru > smd) == front_parts
+}
+
 /// The style of the board's copper.
 pub fn measure(b: &Board) -> Style {
     measure_with(b, &drc::check(b))
@@ -246,8 +256,7 @@ pub fn measure_with(b: &Board, chk: &drc::Report) -> Style {
     // On two layers a hand routes on the side the leads are soldered on: the back for parts with
     // leads through the board, the front for parts on the surface.
     if b.layers.len() == 2 {
-        let front_parts = b.parts.iter().filter(|p| !p.back).count() >= b.parts.len().div_ceil(2);
-        let expect_back = (thru > smd) == front_parts;
+        let expect_back = expect_back(b);
         let on_back: f64 = b.tracks.iter().filter(|t| t.layer == b.layers.len() - 1).map(|t| t.a.dist(t.b)).sum();
         let other = if expect_back { length - on_back } else { on_back };
         figures.extend(figure("off_side_pct", 100.0 * other / length));
