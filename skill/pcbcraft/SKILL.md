@@ -630,8 +630,10 @@ The steps, in this order, before the rest of the board is routed:
    `pcbcraft line BOARD USB_DP USB_DN` says how far their lengths part (mm and ps), `pcbcraft tune` matches them
    (the matches come from the classes). Better for a pair: `pcbcraft route BOARD --pair USB_DP,USB_DN --width W
    --gap G` lays the two side by side at that gap all the way, changing layer only together through a via pair,
-   and into the pads at each end; it is refused, with the reason, where the pair would cross (pins the other way
-   round at one end) or has no room. Its centre line is as wide as both tracks and the gap: lay pairs before
+   and into the pads at each end. Where an end's two pins stand far apart (a jack with them in two rows, another
+   pin between), the pair comes side by side to the front of the part and each line goes its own way to its pin
+   from there (a fan-out). It is refused, with the reason, where the pair would cross (pins the other way
+   round at one end), has no room, or a line of the fan-out finds no way to its pin. Its centre line is as wide as both tracks and the gap: lay pairs before
    the rest of the board, like radio lines, and `route --link open` after.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
    checked against the copper around it and standing in ground, the others left out and counted by why. A pitch of

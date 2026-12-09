@@ -308,7 +308,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a differential pair as a pair: two tracks --width wide (the
                                            class's track) --gap apart (the class's clearance) side by side
                                            all the way, changing layer only together through a via pair,
-                                           into the two pads at each end. Their copper is laid anew; the
+                                           into the two pads at each end; where an end's two pins stand
+                                           apart (two rows), each line goes its own way to its pin from the
+                                           part's front (a fan-out). Their copper is laid anew; the
                                            rest of the board stays. Refused, with the reason, where the pair
                                            would cross, branch or has no room; tune then evens their lengths
   pcbcraft route  BOARD --sense FROM:TO[,FROM:TO…] [--width MM] [--avoid …]… [--on LAYER,…] [-o OUT]

@@ -6,8 +6,10 @@
 //! for the time of the routing. Its ends stand just outside the parts at the pair's two ends,
 //! where the pads lead straight out of the pin rows. The two tracks are then that track's centre
 //! line moved out to either side by half the pair's pitch, a via pair where it changes layer,
-//! and at each end a piece to the point out of the pad and on into the pad. Everything else on
-//! the board stays as it is.
+//! and at each end a piece to the point out of the pad and on into the pad. An end whose two pins
+//! stand apart (a jack with them in two rows) is a fan-out: the pair ends at the part's front, and
+//! each line is routed from there to its pin as any net is. Everything else on the board stays as
+//! it is.
 
 use crate::board::{Board, Keepout, NetClass, Track, Via};
 use crate::geom::Pt;
@@ -73,26 +75,45 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     let mut breakout: Vec<(Pt, Pt, Pt)> = Vec::new(); // the two points out of the pads, and the middle
     let mut outs: Vec<Pt> = Vec::new(); // the way out of the pads at each end
     let mids = [(ends[0].0.shape.c + ends[0].1.shape.c) * 0.5, (ends[1].0.shape.c + ends[1].1.shape.c) * 0.5];
+    // An end whose two pads stand far apart (a jack with its pins in two rows, another pin between
+    // them) is not led into side by side: the pair comes to the front of the part, and from there
+    // each line goes its own way to its pin (a fan-out), routed as any net is.
+    let split: Vec<bool> = ends.iter().map(|(a, b)| a.shape.c.dist(b.shape.c) > 3.0 * pitch).collect();
     for (e, (a, b)) in ends.iter().enumerate() {
         let part = &board.parts[a.part];
         let body = part.abs_body();
-        // Out of the two pads square to the line between them, so that the two leads cannot
-        // cross (a square pad has no length to go by). Away from the part's body; where the pads
-        // stand at its middle, towards the pair's other end.
-        let across = b.shape.c - a.shape.c;
-        let mut out = Pt::new(-across.y, across.x) * (1.0 / across.x.hypot(across.y).max(1e-12));
         let mid0 = mids[e];
-        let from_body = (mid0 - body.center()).x * out.x + (mid0 - body.center()).y * out.y;
-        let to_far = (mids[1 - e] - mid0).x * out.x + (mids[1 - e] - mid0).y * out.y;
-        if if from_body.abs() > 0.05 { from_body < 0.0 } else { to_far < 0.0 } {
-            out = out * -1.0;
-        }
+        let out = if split[e] {
+            // Out of the part on the side the pair comes from, square to the board's axes.
+            let to = mids[1 - e] - mid0;
+            if to.x.abs() >= to.y.abs() { Pt::new(to.x.signum(), 0.0) } else { Pt::new(0.0, to.y.signum()) }
+        } else {
+            // Out of the two pads square to the line between them, so that the two leads cannot
+            // cross (a square pad has no length to go by). Away from the part's body; where the
+            // pads stand at its middle, towards the pair's other end.
+            let across = b.shape.c - a.shape.c;
+            let mut out = Pt::new(-across.y, across.x) * (1.0 / across.x.hypot(across.y).max(1e-12));
+            let from_body = (mid0 - body.center()).x * out.x + (mid0 - body.center()).y * out.y;
+            let to_far = (mids[1 - e] - mid0).x * out.x + (mids[1 - e] - mid0).y * out.y;
+            if if from_body.abs() > 0.05 { from_body < 0.0 } else { to_far < 0.0 } {
+                out = out * -1.0;
+            }
+            out
+        };
         let room = body.grow((pitch + w) / 2.0 + class.clearance);
         let mut d = 0.0;
-        while d < 5.0 && room.contains(mid0 + out * d) {
+        while d < 20.0 && room.contains(mid0 + out * d) {
             d += 0.05;
         }
-        breakout.push((a.shape.c + out * d, b.shape.c + out * d, mid0 + out * d));
+        let at = mid0 + out * d;
+        if split[e] {
+            // Where the two lines part: each on the side its pin is.
+            let side = Pt::new(-out.y, out.x);
+            let sp = if (a.shape.c - at).x * side.x + (a.shape.c - at).y * side.y >= 0.0 { 1.0 } else { -1.0 };
+            breakout.push((at + side * (sp * pitch / 2.0), at - side * (sp * pitch / 2.0), at));
+        } else {
+            breakout.push((a.shape.c + out * d, b.shape.c + out * d, at));
+        }
         outs.push(out);
     }
     let local = |part: &crate::board::Part, q: Pt| crate::geom::rot(q - part.pos, -part.rot);
@@ -256,6 +277,9 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
             // the pad, and on into it.
             let pad_of = |e: usize| if net == p { (ends[e].0, breakout[e].0) } else { (ends[e].1, breakout[e].1) };
             for (e, i, l) in [(0, 0, layers[0]), (1, last, layers[last - 1])] {
+                if split[e] {
+                    continue; // the fan-out is routed after
+                }
                 let (pad, out) = pad_of(e);
                 let pl = if pad.layers & (1 << l) != 0 { l } else { (0..nl).find(|x| pad.layers & (1 << x) != 0).unwrap_or(l) };
                 if pl != l {
@@ -375,8 +399,33 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     };
     rep.tracks = new_tracks.len();
     rep.vias = new_vias.len();
+    let before = (board.tracks.clone(), board.vias.clone());
+    let (t0, v0) = (board.tracks.len(), board.vias.len());
     board.tracks.extend(new_tracks);
     board.vias.extend(new_vias);
+    if split.iter().any(|x| *x) {
+        // The fan-out: from where the pair ends, each line to its pin, the pair itself held.
+        let held: Vec<usize> = (t0..board.tracks.len()).filter(|&i| !board.tracks[i].locked).collect();
+        let held_v: Vec<usize> = (v0..board.vias.len()).filter(|&i| !board.vias[i].locked).collect();
+        held.iter().for_each(|&i| board.tracks[i].locked = true);
+        held_v.iter().for_each(|&i| board.vias[i].locked = true);
+        let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
+        held.iter().for_each(|&i| board.tracks[i].locked = false);
+        held_v.iter().for_each(|&i| board.vias[i].locked = false);
+        // Where a line of the fan-out met the pair's end part-way, the bit beyond leads nowhere.
+        crate::drc::drop_dangling(board, &[p, n]);
+        let open: Vec<String> = crate::drc::check(board).unconnected.iter().filter(|u| u.0 == p || u.0 == n).map(|u| board.net_name(u.0).to_string()).collect();
+        if !open.is_empty() {
+            (board.tracks, board.vias) = before;
+            rep.why = Some(format!(
+                "the pair came side by side to the front of the part whose pins stand apart, but {} found no way from there to its pin: lay the fan-out by hand, or make room between the pins",
+                open.join(" and ")
+            ));
+            return rep;
+        }
+        rep.tracks = board.tracks.len() - t0;
+        rep.vias = board.vias.len() - v0;
+    }
     rep.ok = true;
     rep
 }
