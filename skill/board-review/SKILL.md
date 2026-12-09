@@ -6,7 +6,7 @@ description: Have others review a KiCad board before it is ordered, with pcbcraf
 # A board for others to review
 
 A review is a folder that any web server serves as it is. Whoever opens its address sees the board, turns it in
-3D, looks at the schematic (what is picked on one is shown on the other), sees the Gerbers as the board will be
+3D, looks at the schematic beside it (what is picked on one, the other flies to and lights), sees the Gerbers as the board will be
 made (from above, from below, layer by layer, with a ruler), takes the manufacturing files, and answers the
 questions of the review beside all of it. Nothing needs to be installed on their side, and nothing is fetched
 from elsewhere.

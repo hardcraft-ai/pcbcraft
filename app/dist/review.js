@@ -33,8 +33,14 @@ function tab(name) {
     return;
   }
   document.querySelectorAll('#tabs button').forEach((b) => b.dataset.tab !== 'review' && b.classList.toggle('on', b.dataset.tab === name));
-  document.querySelectorAll('main > section').forEach((s) => s.classList.toggle('on', s.id === name));
+  // Side by side: the board's and the schematic's own frames, both shown, the splitter between.
+  const both = name === 'both';
+  document.querySelector('main').classList.toggle('split', both);
+  document.querySelectorAll('main > section').forEach((s) => s.classList.toggle('on', s.id === name || (both && (s.id === 'board' || s.id === 'schematic'))));
   if (name !== 'review') history.replaceState(null, '', `#${name}`);
+  for (const n of both ? ['board', 'schematic'] : [name]) open(n);
+}
+function open(name) {
   if (opened[name]) return;
   opened[name] = true;
   if (name === 'board') frame('board', R.scene ? `${new URL('board.html', page)}?scene=${encodeURIComponent(here(R.scene))}` : null, 'This review has no board to show.');
@@ -43,6 +49,30 @@ function tab(name) {
   }
   if (name === 'gerbers') gerbers();
   if (name === 'files') files();
+}
+
+// The splitter: dragged, the room is shared anew; kept for the next visit.
+{
+  const main = document.querySelector('main');
+  const set = (pc) => main.style.setProperty('--split', `${Math.min(85, Math.max(15, pc))}%`);
+  const was = +localStorage.getItem('pcbcraft-review:split');
+  if (was) set(was);
+  const sp = $('splitter');
+  sp.addEventListener('pointerdown', (e) => {
+    sp.setPointerCapture(e.pointerId);
+    main.classList.add('dragging');
+  });
+  sp.addEventListener('pointermove', (e) => {
+    if (!main.classList.contains('dragging')) return;
+    const r = main.getBoundingClientRect();
+    set(((e.clientX - r.left) / r.width) * 100);
+  });
+  sp.addEventListener('pointerup', () => {
+    main.classList.remove('dragging');
+    const pc = parseFloat(main.style.getPropertyValue('--split'));
+    try { if (pc) localStorage.setItem('pcbcraft-review:split', String(pc)); } catch { /* kept for this visit */ }
+  });
+  sp.addEventListener('dblclick', () => { set(50); try { localStorage.removeItem('pcbcraft-review:split'); } catch { /* */ } });
 }
 const frames = {};
 function frame(id, src, none) {
@@ -67,7 +97,7 @@ window.addEventListener('message', (e) => {
     other?.contentWindow.postMessage({ type: 'probe', payload: { refs: m.refs, nets: m.nets } }, '*');
     showPicked();
   }
-  if (m.type === 'board') tab('board');
+  if (m.type === 'board' && !document.querySelector('main').classList.contains('split')) tab('board');
   if (m.type === 'ready' && m.from === 'board') {
     boardReady = true;
     if (waiting) frames.board.contentWindow.postMessage(waiting, '*');
@@ -85,7 +115,7 @@ let waiting = null;
 function showOn(refs) {
   const nets = refs.filter((r) => r.startsWith('net ')).map((r) => ({ name: r.slice(4) }));
   const parts = refs.filter((r) => !r.startsWith('net '));
-  tab('board');
+  if (!document.querySelector('main').classList.contains('split')) tab('board');
   const m = { type: 'probe', payload: { refs: parts, nets } };
   if (boardReady) frames.board?.contentWindow.postMessage(m, '*');
   else waiting = m;
@@ -352,4 +382,7 @@ function onPointer(p, e, kind) {
 
 questions();
 count();
-tab(['board', 'schematic', 'gerbers', 'files'].includes(location.hash.slice(1)) ? location.hash.slice(1) : R.scene ? 'board' : 'files');
+// First the board and its schematic side by side when there are both and the room for them.
+const first = location.hash.slice(1);
+const wide = !matchMedia('(max-width: 820px)').matches;
+tab(['board', 'schematic', 'both', 'gerbers', 'files'].includes(first) ? first : R.scene && R.schematic && wide ? 'both' : R.scene ? 'board' : 'files');

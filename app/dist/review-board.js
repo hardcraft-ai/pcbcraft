@@ -102,11 +102,17 @@
     const net = P.view.onNet;
     P.view.onNet = (hit) => { net(hit); tell(); };
     // The page around waits for the board before it asks to show something on it.
+    // window.pcbcraft is made anew once the page is up: asked for each time.
     const ready = setInterval(() => {
-      if (!P.board?.()) return;
+      if (!window.pcbcraft?.board?.()) return;
       clearInterval(ready);
+      // The app's own word on a board just opened is for its editor: said here for a viewer, once
+      // the app has said it.
       const st = document.getElementById('status');
-      if (st) st.textContent = 'Drag to turn, scroll to zoom. Click a part or a track: the schematic shows it too. Cmd-F (Ctrl-F) finds a part or a net.';
+      const hint = 'Drag to turn, scroll to zoom. Click a part or a track: the schematic shows it too. Cmd-F (Ctrl-F) finds a part or a net.';
+      const say = () => st && /^Board loaded/.test(st.textContent) && (st.textContent = hint);
+      if (st) new MutationObserver(say).observe(st, { childList: true, characterData: true, subtree: true });
+      say();
       post({ type: 'ready' });
     }, 300);
   });

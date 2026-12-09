@@ -22,6 +22,14 @@ nav button:hover, button.b:hover { border-color: var(--neon); }
 main { grid-area: main; position: relative; overflow: hidden; }
 main > section { position: absolute; inset: 0; display: none; }
 main > section.on { display: block; }
+main.split > #board, main.split > #schematic { display: block; }
+main.split > #board { right: auto; width: var(--split, 50%); }
+main.split > #schematic { left: var(--split, 50%); }
+#splitter { display: none; position: absolute; top: 0; bottom: 0; left: var(--split, 50%); width: 10px; margin-left: -5px; cursor: col-resize; z-index: 3; touch-action: none; }
+#splitter::after { content: ''; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+#splitter:hover::after, main.dragging #splitter::after { background: var(--brass); }
+main.split #splitter { display: block; }
+main.dragging iframe { pointer-events: none; }
 iframe { border: 0; width: 100%; height: 100%; display: block; background: var(--bg); }
 #side { grid-area: side; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 12px 14px 40px; }
 body.wide #side { display: none; }
@@ -94,6 +102,9 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
   #side { display: none; }
   body.review #side { display: block; grid-area: main; border: 0; }
   body.review main { display: none; }
+  main.split > #board { width: auto; bottom: 50%; }
+  main.split > #schematic { left: 0; top: 50%; }
+  main.split #splitter { display: none; }
   #gerbers.on { grid-template-columns: 1fr; }
   #glist { display: none; }
 }
@@ -106,12 +117,14 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
   <nav id="tabs">
     <button data-tab="board">Board</button>
     <button data-tab="schematic">Schematic</button>
+    <button data-tab="both" title="Board and schematic side by side: what you pick on one, the other flies to">Side by side</button>
     <button data-tab="gerbers">Gerbers</button>
     <button data-tab="files">Files</button>
     <button data-tab="review" id="t_review" title="The questions of the review, beside what you look at">Review</button>
   </nav>
 </header>
 <main>
+  <div id="splitter" title="Drag to share the room between board and schematic; double-click for half and half"></div>
   <section id="board"></section>
   <section id="schematic"></section>
   <section id="gerbers">
