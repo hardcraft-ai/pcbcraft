@@ -151,7 +151,6 @@ jobs:
           tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft
           if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft; fi
           (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe)
-          tar -czf rel/pcbcraft-skills.tar.gz skill recipes
           if [ -d art/pcbcraft-app-macos ]; then cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg; fi
       # The VS Code extension, the app's page and the skills packed in it: made here so that no
       # release goes out without it (0.0.18 did, when it was added by hand).
@@ -162,6 +161,13 @@ jobs:
         run: |
           sh rakenna.sh vscode
           cp vscode/pcbcraft-*.vsix rel/
+      # The skills and recipes, and the app's page with its libraries (fetched by the step before)
+      # for pcbcraft review, which copies the viewers into every review.
+      - name: the skills, recipes and page
+        run: |
+          rm -rf page && cp -R app/dist page && rm -rf page/demo
+          test -f page/vendor/three.module.js
+          tar -czf rel/pcbcraft-skills.tar.gz skill recipes page
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}

@@ -19,7 +19,18 @@ const esc = (s) => String(s ?? '').replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&':
 const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
 
 // The extension's side: messages both ways. Without it (a browser), ?data=FILE.json&svg=DIR/.
-const host = window.__pcbcraftHost || { post() {}, on() {} };
+// In a review page the schematic sits in a frame: its messages go to the page around it.
+const reviewing = new URLSearchParams(location.search).has('review') && window.parent !== window;
+const host = window.__pcbcraftHost || (reviewing ? frameHost() : { post() {}, on() {} });
+function frameHost() {
+  const handlers = {};
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || !e.data?.type) return;
+    (handlers[e.data.type] || []).forEach((f) => f(e.data));
+  });
+  return { post: (m) => window.parent.postMessage({ from: 'schematic', ...m }, '*'), on: (t, f) => (handlers[t] ||= []).push(f) };
+}
+if (reviewing) document.head.insertAdjacentHTML('beforeend', '<style>#b_kicad, #b_claude, #style { display: none !important }</style>');
 
 let sch = null; // the schematic
 let svgs = {}; // sheet's picture name → URL

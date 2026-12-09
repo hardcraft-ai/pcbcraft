@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Board review</title>
+<style>
+:root { --bg: #0b0e14; --panel: #121722; --panel2: #171d2b; --line: #26304a; --dim: #8a96ad; --text: #d7deea; --neon: #7dd3fc; --brass: #d9b45a; --good: #4ade80; --bad: #f87171; --warn: #fbbf24; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr 380px; grid-template-areas: "head head" "main side"; overflow: hidden; }
+body.wide { grid-template-columns: 1fr 0; }
+header { grid-area: head; display: flex; align-items: center; gap: 16px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+header .meta { color: var(--dim); font-size: 13px; }
+nav { display: flex; gap: 2px; margin-left: auto; }
+nav button, .seg button, button.b { border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 6px 12px; font: inherit; cursor: pointer; border-radius: 6px; }
+nav button.on { background: var(--brass); color: #17130a; border-color: var(--brass); }
+nav button:hover, button.b:hover { border-color: var(--neon); }
+main { grid-area: main; position: relative; overflow: hidden; }
+main > section { position: absolute; inset: 0; display: none; }
+main > section.on { display: block; }
+iframe { border: 0; width: 100%; height: 100%; display: block; background: var(--bg); }
+#side { grid-area: side; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 12px 14px 40px; }
+body.wide #side { display: none; }
+#side h2 { font-size: 15px; margin: 4px 0 6px; }
+#side .intro { color: var(--dim); font-size: 13px; margin: 0 0 10px; }
+.group { margin: 14px 0 4px; color: var(--brass); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.q { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; background: var(--panel2); }
+.q.ok { border-left: 3px solid var(--good); }
+.q.issue { border-left: 3px solid var(--bad); }
+.q.unsure { border-left: 3px solid var(--warn); }
+.q.na { border-left: 3px solid var(--dim); }
+.q .t { margin-bottom: 6px; }
+.q .why { color: var(--dim); font-size: 12px; margin: -2px 0 6px; }
+.q .about { color: var(--neon); font-size: 12px; cursor: pointer; }
+.ans { display: flex; gap: 4px; flex-wrap: wrap; }
+.ans button { border: 1px solid var(--line); background: transparent; color: var(--dim); border-radius: 5px; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.ans button.on[data-a="ok"] { background: var(--good); color: #062; border-color: var(--good); }
+.ans button.on[data-a="issue"] { background: var(--bad); color: #300; border-color: var(--bad); }
+.ans button.on[data-a="unsure"] { background: var(--warn); color: #320; border-color: var(--warn); }
+.ans button.on[data-a="na"] { background: var(--dim); color: #111; border-color: var(--dim); }
+.q textarea, #side textarea, #side input[type=text], #side input[type=email] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; margin-top: 6px; }
+.q textarea { min-height: 52px; display: none; }
+.q.open textarea, .q.issue textarea, .q.unsure textarea { display: block; }
+.q .pin { font-size: 12px; color: var(--dim); margin-top: 4px; display: none; }
+.q.open .pin, .q.issue .pin, .q.unsure .pin { display: block; }
+.q .pin a { color: var(--neon); cursor: pointer; }
+.q .refs { color: var(--neon); }
+label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; }
+#send { width: 100%; margin-top: 12px; padding: 9px; background: var(--brass); color: #17130a; border: 0; border-radius: 7px; font: inherit; font-weight: 650; cursor: pointer; }
+#send:disabled { opacity: .5; cursor: default; }
+#sent { margin-top: 10px; font-size: 13px; }
+#sent.err { color: var(--bad); }
+#sent.ok { color: var(--good); }
+.count { color: var(--dim); font-size: 13px; }
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+#picked { position: sticky; top: -12px; z-index: 2; background: var(--panel); padding: 6px 0; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); margin: -4px 0 6px; display: none; }
+#picked b { color: var(--neon); font-weight: 600; }
+/* Files */
+#files { overflow: auto; padding: 18px 22px; }
+#files h2 { font-size: 15px; margin: 18px 0 8px; }
+#files table { border-collapse: collapse; width: 100%; max-width: 980px; }
+#files td, #files th { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+#files th { color: var(--dim); font-weight: 500; }
+#files td.n { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
+#files a { color: var(--neon); text-decoration: none; }
+#files a:hover { text-decoration: underline; }
+#files .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; max-width: 980px; font-size: 13px; }
+#files .facts span:nth-child(odd) { color: var(--dim); }
+#files .about { max-width: 820px; white-space: pre-wrap; color: var(--text); }
+/* Gerbers */
+#gerbers { display: none; }
+#gerbers.on { display: grid; grid-template-columns: 220px 1fr; }
+#glist { border-right: 1px solid var(--line); overflow: auto; padding: 10px; font-size: 13px; }
+#glist label { display: flex; align-items: center; gap: 7px; padding: 3px 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#glist .dot { width: 11px; height: 11px; border-radius: 3px; flex: none; }
+#glist .grp { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin: 10px 0 2px; }
+#gwrap { position: relative; overflow: hidden; }
+#gcanvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+#gbar { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; pointer-events: none; }
+#gbar > * { pointer-events: auto; }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: rgba(18,23,34,.9); }
+.seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 10px; }
+.seg button.on { background: var(--brass); color: #17130a; }
+#gbar select { background: rgba(18,23,34,.9); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; }
+#gstat { position: absolute; left: 8px; bottom: 8px; padding: 5px 10px; border-radius: 7px; background: rgba(18,23,34,.9); border: 1px solid var(--line); font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#gstat b { color: var(--neon); font-weight: 600; }
+.empty { display: grid; place-items: center; height: 100%; color: var(--dim); padding: 30px; text-align: center; }
+@media (max-width: 820px) {
+  body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; grid-template-areas: "head" "main"; }
+  #side { display: none; }
+  body.review #side { display: block; grid-area: main; border: 0; }
+  body.review main { display: none; }
+  #gerbers.on { grid-template-columns: 1fr; }
+  #glist { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Board review</h1>
+  <span class="meta" id="meta"></span>
+  <nav id="tabs">
+    <button data-tab="board">Board</button>
+    <button data-tab="schematic">Schematic</button>
+    <button data-tab="gerbers">Gerbers</button>
+    <button data-tab="files">Files</button>
+    <button data-tab="review" id="t_review" title="The questions of the review, beside what you look at">Review</button>
+  </nav>
+</header>
+<main>
+  <section id="board"></section>
+  <section id="schematic"></section>
+  <section id="gerbers">
+    <div id="glist"></div>
+    <div id="gwrap">
+      <canvas id="gcanvas"></canvas>
+      <div id="gbar">
+        <div class="seg" id="gmode"><button data-m="top" class="on" title="The board as it is made, from above">Top</button><button data-m="bottom" title="From below, as seen when the board is turned over">Bottom</button><button data-m="layers" title="Each file in its own colour, over one another">Layers</button></div>
+        <select id="gmask" title="Solder mask colour"><option value="green">green mask</option><option value="black">black mask</option><option value="blue">blue mask</option><option value="red">red mask</option><option value="white">white mask</option><option value="purple">purple mask</option></select>
+        <select id="gfinish" title="Surface finish of the bare copper"><option value="hasl">HASL</option><option value="enig">ENIG</option></select>
+        <div class="seg"><button id="gfit" title="The whole board (or double-click)">Fit</button><button id="gmeasure" title="Click two points to measure the distance between them">Measure</button></div>
+      </div>
+      <div id="gstat">Scroll to zoom, drag to move.</div>
+    </div>
+  </section>
+  <section id="files"></section>
+</main>
+<aside id="side">
+  <h2>Review</h2>
+  <p class="intro" id="intro">Answer what you can; a remark goes with any answer. Pick a part or a net on the board or the schematic to tie it to a remark.</p>
+  <div id="picked"></div>
+  <div id="questions"></div>
+  <div class="group">Your remarks</div>
+  <textarea id="general" rows="5" placeholder="Anything else about the board"></textarea>
+  <label class="f">Your name<input type="text" id="who" autocomplete="name"></label>
+  <label class="f">Email, if you want an answer<input type="email" id="email" autocomplete="email"></label>
+  <form id="sendform" onsubmit="return false"><div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div><div id="captcha"></div></form>
+  <button id="send">Send the review</button>
+  <div id="sent"></div>
+  <p class="count" id="count"></p>
+</aside>
+<script type="module" src="./review.js"></script>
+</body>
+</html>

@@ -691,6 +691,20 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            of the manufacturing files. The telling comes from the
                                            project's notes; says which part of it nobody has written.
                                            --text prints the words of the report and writes nothing
+  pcbcraft review BOARD [-o DIR] [--send URL] [--challenge URL] [--widget URL] [--questions FILE]
+                 [--no-checklist] [--no-models] [--by NAME] [--page DIR] [--json]
+                                           the board for others to review, as a folder of plain files
+                                           that any web server serves as it is (default: review in the
+                                           fab folder): the board to turn in 3D and 2D, the schematic,
+                                           the Gerbers drawn as made, every manufacturing file to take,
+                                           and questions to answer: a checklist, the project's open
+                                           notes and warnings, and those of --questions (one a line,
+                                           # group lines, @U3 or @net:VCC for what it is about).
+                                           --send: the address the answers are posted to (a form
+                                           service; --challenge and --widget for one that asks for a
+                                           proof of work), else the reviewer saves them as a file.
+                                           Whoever has the folder's address sees the board: put it
+                                           where only those you give the address find it
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -1286,6 +1300,7 @@ fn main() -> ExitCode {
         "code" => code_cmd(&argv[1..]),
         "proof" => proof_cmd(&argv[1..]),
         "report" => report_cmd(&argv[1..]),
+        "review" => review_cmd(&argv[1..]),
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -8390,6 +8405,57 @@ fn report_cmd(argv: &[String]) -> Result<bool, String> {
     }
     println!("wrote {}", file.display());
     Ok(true)
+}
+
+fn review_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::review::{self, Options};
+    let a = Args::parse(argv, &["json", "no-checklist", "no-models"])?;
+    let path = a.board()?;
+    let out = match a.get("o") {
+        Some(o) => PathBuf::from(o),
+        None => {
+            workspace::guard(&path)?;
+            workspace::fab_dir(&path).join("review")
+        }
+    };
+    let opt = Options {
+        send: a.get("send").map(String::from),
+        challenge: a.get("challenge").map(String::from),
+        widget: a.get("widget").map(String::from),
+        questions: a.get("questions").map(PathBuf::from),
+        no_checklist: a.has("no-checklist"),
+        no_models: a.has("no-models"),
+        by: a.get("by").map(String::from),
+        page: a.get("page").map(PathBuf::from),
+    };
+    let made = review::make(&path, &out, &opt)?;
+    if a.has("json") {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("dir", made.dir.to_string_lossy().to_string().into()),
+                ("id", made.id.as_str().into()),
+                ("files", made.files.into()),
+                ("bytes", (made.bytes as f64).into()),
+                ("questions", made.questions.into()),
+                ("models", made.models.into()),
+                ("sheets", made.sheets.into()),
+                ("warnings", Json::Arr(made.warnings.iter().map(|w| w.as_str().into()).collect())),
+            ])
+            .pretty()
+        );
+        return Ok(made.warnings.is_empty());
+    }
+    println!("review     {}: {} file(s) to take, {} question(s), {} sheet(s), {} 3D model(s), {:.1} MB in all", made.dir.display(), made.files, made.questions, made.sheets, made.models, made.bytes as f64 / 1e6);
+    for w in &made.warnings {
+        println!("  warning  {w}");
+    }
+    println!("  serve    the folder as it is from any web server; the page is index.html. Its address is the review: give it to those who should see the board");
+    if opt.send.is_none() {
+        println!("  answers  no --send address: the reviewer saves the answers as a file and sends it to you");
+    }
+    println!("  look     python3 -m http.server -d {} 8000, then http://localhost:8000/", made.dir.display());
+    Ok(made.warnings.is_empty())
 }
 
 fn code_cmd(argv: &[String]) -> Result<bool, String> {

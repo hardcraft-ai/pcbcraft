@@ -37,6 +37,7 @@ Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded develop
 | 11. Manufacturing | `pcbcraft fab`, `pcbcraft release` | Gerbers and drill files in a zip, bill of materials and placement list for JLCPCB: for a trial run, or as the next revision, kept under a git tag of its name. A revision needs a way in for a probe: a logic analyser's header or test points for a fixture, or a reason why not. |
 | 11. Proof | `pcbcraft proof` | The board on A4 or A3 at its true size, as a PDF: parts, print and every copper layer side by side, to lay real parts on. |
 | 11. Report | `pcbcraft report` | The report of the board as a PDF for whoever reviews it: why it exists, the design decisions, how it stands and what is done with it once it is made, told from the project's notes. Written with the manufacturing files too. |
+| 11. Review | `pcbcraft review` | The board for others to review, as a folder any web server serves: the board in 3D and 2D, the schematic, the Gerbers drawn as made, every manufacturing file, and questions to answer and send, from a checklist and the project's open notes. One link, nothing to install; the board-review skill. |
 | 12. A box | the VS Code tab (`.pc_box`) or your AI, `pcbcraft enclosure` | A printed box around the board: a tray and a lid in VS Code from a `.pc_box` file you and your AI edit, or drawn in a solid modeller from what the board asks of it; checked against the board either way, sliced and sent to your own printer by the print skill. |
 
 Every project lives in your **workspace**, one folder of your own, as a git repository. A KiCad project from anywhere
@@ -101,7 +102,7 @@ are git commits, so git must know who you are (`git config --global user.name`).
 git clone https://github.com/hardcraft-ai/pcbcraft ~/src/pcbcraft
 cargo install --path ~/src/pcbcraft/engine      # the pcbcraft command into ~/.cargo/bin, which rustup put on PATH
 mkdir -p ~/.claude/skills                       # the skills, for Claude Code in every folder
-for s in pcbcraft new-board board-setup netclasses part-models model-make enclosure print jig logic-header bug-report board-snippet schematic; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
+for s in pcbcraft new-board board-setup netclasses part-models model-make enclosure print jig logic-header bug-report board-snippet schematic board-review; do ln -s ~/src/pcbcraft/skill/$s ~/.claude/skills/$s; done
 ```
 
 Rust from Homebrew (`brew install rustup`) puts neither `cargo` nor `~/.cargo/bin` on PATH: run the install with
@@ -335,7 +336,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
-| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board, headers for a logic analyser | Apache-2.0 |
+| `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board, headers for a logic analyser, a review by others | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
 | `docs/` | Documentation | CC BY 4.0 |
 
