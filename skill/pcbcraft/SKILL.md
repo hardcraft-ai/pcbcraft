@@ -242,6 +242,9 @@ The first command starts the daemon when none runs.
   refused while the first answers. Setting this up on the person's machine is theirs to ask for.
 - `pcbcraft daemon status` says whether one runs and where its store is; `daemon stop` ends it and its runs.
   After pcbcraft is updated the daemon makes way for the new one by itself, when nothing runs.
+  The daemon of the person's own store is always the installed pcbcraft (the one on the path): a build of a
+  working copy that asks for a run gets it run with itself, but does not become the machine's daemon; to try a
+  daemon of such a build, give it a store of its own (`PCBCRAFT_SERVICE=FOLDER PCBCRAFT_DAEMON=127.0.0.1:PORT`).
 
 ## A board made better while nobody needs the machine: optimise
 

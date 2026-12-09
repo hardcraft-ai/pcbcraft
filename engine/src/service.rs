@@ -46,6 +46,8 @@ pub const NO_DAEMON_ENV: &str = "PCBCRAFT_NO_DAEMON";
 pub const STORE_ENV: &str = "PCBCRAFT_SERVICE";
 /// The file in the store that says how its daemon is set up (`Options::take_settings`).
 pub const SETTINGS: &str = "settings.json";
+/// The pcbcraft the daemon of the user's own store is started with, when not the one on the path.
+pub const DAEMON_EXE_ENV: &str = "PCBCRAFT_DAEMON_EXE";
 /// The address of the daemon, when not the one its store names.
 pub const ADDR_ENV: &str = "PCBCRAFT_DAEMON";
 /// Set for a run that is one of many tried and thrown away (what the work on a flagged board
@@ -2377,7 +2379,7 @@ impl Client {
             return Err("no pcbcraft daemon is running here".into());
         }
         Store::open(&store)?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = daemon_exe()?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(store.join("daemon.log")).map_err(|e| format!("{}: {e}", store.join("daemon.log").display()))?;
         let mut c = Command::new(exe);
         c.arg("daemon").stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
@@ -2585,6 +2587,26 @@ impl Client {
     pub fn flags(&self) -> Result<Json, String> {
         self.call("GET", "/api/optimise", None)
     }
+}
+
+/// The pcbcraft a daemon is started with. For the user's own store it is the one installed (on
+/// the path, or `PCBCRAFT_DAEMON_EXE`), whichever pcbcraft asks: the daemon of the machine
+/// serves everyone, and a build tried in a working copy would otherwise become it as soon as the
+/// daemon makes way (it does whenever its own file changes), with a signature the machine has
+/// not seen and the half-done work of that copy. The runs that build asks for still run with
+/// it: a run keeps the program that asked for it. A store of its own (`PCBCRAFT_SERVICE`, as
+/// tests have) has a daemon of the pcbcraft that asks.
+pub fn daemon_exe() -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    if std::env::var(STORE_ENV).is_ok_and(|d| !d.is_empty()) {
+        return Ok(me);
+    }
+    let named = std::env::var_os(DAEMON_EXE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let installed = named.or_else(|| {
+        let name = if cfg!(windows) { "pcbcraft.exe" } else { "pcbcraft" };
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    });
+    Ok(installed.and_then(|p| p.canonicalize().ok()).unwrap_or(me))
 }
 
 /// The daemon whose store this is, as its `daemon.json` names it; `token` in place of its own
