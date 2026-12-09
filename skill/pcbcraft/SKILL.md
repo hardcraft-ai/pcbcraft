@@ -1016,7 +1016,7 @@ When the quote has come, it is kept with the product in the SourceCraft catalogu
 it (the skill `sourcecraft` says how the price and its lines are given):
 
 ```sh
-pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PRODUCT - --maker jlcpcb --total 231.40 \
+pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PRODUCT - --fab jlcpcb --total 231.40 \
   --lines board=31.20,assembly=80.50,parts=96.22,shipping=23.48
 ```
 
@@ -1024,6 +1024,11 @@ pcbcraft quote BOARD --boards 5 --prices --json | sourcecraft product quote PROD
 `sourcecraft` skill): a quote for 20 boards is kept with `--boards 20`.
 A quote asked at another thickness than the board file says is kept with `--thickness MM` in the same line
 (`pcbcraft quote BOARD --boards 5 --thickness 1.6 --prices --json | …`), so the figures say what was quoted.
+
+When the boards are ordered, the run is kept with the product too, with the build-up the board was made with
+(`sourcecraft product run PRODUCT --fab jlcpcb --boards 50 --stackup JLC04161H-7628 --order NUMBER`, the
+`sourcecraft` skill). The makers' limits and build-ups `--maker` reads are SourceCraft's catalogue of fabs
+(`sourcecraft fab stackups jlcpcb --layers 4`): one catalogue for both tools.
 
 Kept quotes are what a later board is priced from before it is ordered. `pcbcraft quote` does not estimate a
 price itself: say so when asked what a board will cost, give the cost of the parts from `--prices`, and for the
