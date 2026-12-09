@@ -114,6 +114,60 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The page's own files named with a mark of what they are: every `./x.js` a page file loads
+/// becomes `./x.js?v=<mark>`. A browser keeps a module it has once loaded for as long as it
+/// guesses it may (a server that sends no Cache-Control), so a review made again with a mended
+/// viewer would still run the old one; with the mark changed it is a file it has not seen.
+fn mark_page(page: &Path, also: &[PathBuf]) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let mut files = Vec::new();
+    walk(page, &mut files);
+    files.sort();
+    let text = |p: &PathBuf| p.extension().is_some_and(|e| e == "js" || e == "html" || e == "mjs");
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in files.iter().filter(|f| text(f)) {
+        std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?.hash(&mut h);
+    }
+    let mark = format!("{}-{:08x}", env!("CARGO_PKG_VERSION"), h.finish() as u32);
+    for f in files.iter().filter(|f| text(f)).chain(also) {
+        let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let marked = mark_refs(&src, &mark);
+        if marked != src {
+            std::fs::write(f, marked).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+    }
+    Ok(mark)
+}
+
+/// `'./x.js'`, `"./page/x.js"`: a quoted path of the page's own that starts with `./` and ends in
+/// `.js` gets `?v=<mark>`. Nothing else is touched.
+pub fn mark_refs(src: &str, mark: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut last = 0;
+    let mut i = 0;
+    while i + 2 < b.len() {
+        let q = b[i];
+        if (q == b'\'' || q == b'"') && b[i + 1] == b'.' && b[i + 2] == b'/' {
+            let mut j = i + 3;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b"._-/".contains(&b[j])) {
+                j += 1;
+            }
+            if j < b.len() && b[j] == q && src[i + 1..j].ends_with(".js") {
+                out.push_str(&src[last..j]);
+                out.push_str("?v=");
+                out.push_str(mark);
+                last = j;
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&src[last..]);
+    out
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -413,6 +467,7 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
     std::fs::write(page_out.join("board.html"), board_html).map_err(|e| e.to_string())?;
     let review_html = std::fs::read_to_string(page.join("review.html")).map_err(|e| e.to_string())?;
     std::fs::write(out.join("index.html"), review_html.replace("src=\"./review.js\"", "src=\"./page/review.js\"")).map_err(|e| e.to_string())?;
+    let page_mark = mark_page(&page_out, &[out.join("index.html")])?;
     // Nothing of the review is for search engines.
     std::fs::write(out.join("robots.txt"), "User-agent: *\nDisallow: /\n").map_err(|e| e.to_string())?;
 
@@ -469,6 +524,7 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
         ("made", crate::project::now_iso().into()),
         ("by", opt.by.clone().map(Json::from).unwrap_or(Json::Null)),
         ("pcbcraft", env!("CARGO_PKG_VERSION").into()),
+        ("page", page_mark.as_str().into()),
         ("about", about.into()),
         ("facts", facts(&board, &scene, &rev)),
         ("scene", "data/scene.json".into()),

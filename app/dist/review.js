@@ -10,7 +10,11 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const page = new URL('.', import.meta.url);
 const here = (p) => new URL(p, location.href).href;
 
-const R = await fetch('review.json').then((r) => r.json()).catch(() => null);
+// Asked again of the server each time: a review made again must not be read from the cache.
+const R = await fetch('review.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
+// The mark of the page's files (pcbcraft review): the viewers in their frames are loaded as
+// what they are now, not as a browser may have kept them.
+const seen = R?.page ? `&v=${encodeURIComponent(R.page)}` : '';
 if (!R) {
   document.body.innerHTML = '<div class="empty">This review could not be read (review.json is missing).</div>';
   throw new Error('no review.json');
@@ -43,9 +47,9 @@ function tab(name) {
 function open(name) {
   if (opened[name]) return;
   opened[name] = true;
-  if (name === 'board') frame('board', R.scene ? `${new URL('board.html', page)}?scene=${encodeURIComponent(here(R.scene))}` : null, 'This review has no board to show.');
+  if (name === 'board') frame('board', R.scene ? `${new URL('board.html', page)}?scene=${encodeURIComponent(here(R.scene))}${seen}` : null, 'This review has no board to show.');
   if (name === 'schematic') {
-    frame('schematic', R.schematic ? `${new URL('sch.html', page)}?review=1&data=${encodeURIComponent(here(R.schematic.data))}&svg=${encodeURIComponent(here(R.schematic.svg))}` : null, 'This review has no schematic: the board was made without one, or its sheets could not be drawn.');
+    frame('schematic', R.schematic ? `${new URL('sch.html', page)}?review=1&data=${encodeURIComponent(here(R.schematic.data))}&svg=${encodeURIComponent(here(R.schematic.svg))}${seen}` : null, 'This review has no schematic: the board was made without one, or its sheets could not be drawn.');
   }
   if (name === 'gerbers') gerbers();
   if (name === 'files') files();
