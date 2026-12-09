@@ -64,6 +64,16 @@ jobs:
       - name: clippy
         if: runner.os == 'Linux'
         run: cargo clippy --release -- -D warnings
+      # pcbcraft-store (the database), a crate of its own; built into the engine's target folder
+      # so that it lies beside pcbcraft in what is packed.
+      - name: pcbcraft-store
+        shell: bash
+        working-directory: store
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/engine/target"
+          cargo build --release
+          cargo test --release
+          if [ "$RUNNER_OS" = Linux ]; then cargo clippy --release -- -D warnings; fi
       - name: a made-up board through the whole chain
         shell: bash
         run: |
@@ -81,6 +91,7 @@ jobs:
           name: pcbcraft-${{ matrix.name }}
           path: |
             engine/target/release/${{ matrix.exe }}
+            engine/target/release/pcbcraft-store${{ runner.os == 'Windows' && '.exe' || '' }}
             out/routed.svg
 
   app:
@@ -98,6 +109,7 @@ jobs:
         working-directory: engine
         run: |
           cargo build --release
+          (cd ../store && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/engine/target" cargo build --release)
           mkdir -p ../out && cd ../out
           ../engine/target/release/pcbcraft synth -o demo.kicad_pcb --parts 80
           ../engine/target/release/pcbcraft place demo.kicad_pcb -o placed.kicad_pcb --quiet
@@ -108,6 +120,7 @@ jobs:
           name: pcbcraft-macos-arm64
           path: |
             engine/target/release/pcbcraft
+            engine/target/release/pcbcraft-store
             out/routed.svg
       - uses: actions/setup-node@v4
         with:
@@ -148,9 +161,9 @@ jobs:
       - name: pack
         run: |
           mkdir -p rel
-          tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft
-          if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft; fi
-          (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe)
+          tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft pcbcraft-store
+          if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft pcbcraft-store; fi
+          (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe pcbcraft-store.exe)
           if [ -d art/pcbcraft-app-macos ]; then cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg; fi
       # The VS Code extension, the app's page and the skills packed in it: made here so that no
       # release goes out without it (0.0.18 did, when it was added by hand).

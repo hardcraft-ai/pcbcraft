@@ -8,6 +8,14 @@ Each release also carries an SBOM (CycloneDX) with the exact versions.
 Engine and command line tool (engine/)
   No third-party components: Rust standard library only.
 
+Database store (store/, the program pcbcraft-store, used only when a PostgreSQL database is set)
+  postgres, tokio-postgres          MIT or Apache-2.0
+  tokio-postgres-rustls             MIT
+  rustls, rustls-pki-types          Apache-2.0, ISC or MIT
+  ring                              Apache-2.0 and ISC (parts from BoringSSL and OpenSSL, see its LICENSE)
+  serde_json                        MIT or Apache-2.0
+  and what these pull in (tokio and others, mainly MIT and Apache-2.0): see the SBOM
+
 Desktop app (app/)
   Rust crates from crates.io            see the SBOM; mainly MIT and Apache-2.0
   Tauri 2 and tauri-plugin-dialog       MIT or Apache-2.0
