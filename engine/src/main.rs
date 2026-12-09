@@ -447,11 +447,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the same for every daemon of the store, whoever starts it:
                                            the way to give the page an address in the local network
   pcbcraft daemon status | stop            whether one runs and how busy it is; end it and its runs
-  pcbcraft db     [init | import [--from DIR] | export DIR [--host H|--all] | log [N] [--json]]
-                                           the service's runs also in a PostgreSQL database, for
-                                           every machine in one place: where it is and what it holds
-                                           (as JSON), the tables made or brought up, the runs kept
-                                           in files taken in, written out again, the last ones. Set
+  pcbcraft db     [init | import [--runs|--releases] [--replace] [--from DIR] | export DIR [--host H|--all]
+                  | log [N] [--json] | releases [N] [--json]]
+                                           the service's runs and the releases also in a PostgreSQL
+                                           database, for every machine in one place: where it is and
+                                           what it holds (as JSON), the tables made or brought up, the
+                                           runs kept in files and the releases of the workspace's
+                                           projects (their tags) taken in, written out again, the last
+                                           ones. pcbcraft release keeps each new release and every part
+                                           on it there by itself. Set
                                            with \"db\": \"postgresql://USER@HOST/DB?sslmode=verify-full&
                                            sslrootcert=CA.pem\" in the store's settings.json or
                                            PCBCRAFT_DB; the password from PGPASSWORD, ~/.pgpass or
@@ -4163,12 +4167,49 @@ fn db_cmd(argv: &[String]) -> Result<bool, String> {
         Some(d) => std::path::PathBuf::from(d),
         None => service::store_dir(),
     };
-    let mut c = std::process::Command::new(&exe);
-    c.args(argv);
-    service::store_env(&mut c, &store);
-    let st = c.status().map_err(|e| format!("{}: {e}", exe.display()))?;
-    if !st.success() {
-        std::process::exit(st.code().unwrap_or(1));
+    // import takes in the releases of the workspace's projects too: reading a board takes the
+    // engine, which pcbcraft-store does not have.
+    let import = argv.first().is_some_and(|w| w == "import");
+    let has = |f: &str| argv.iter().any(|w| w == f);
+    let from = has("--from");
+    let (runs, releases) = match (has("--runs"), has("--releases")) {
+        (true, false) => (true, false),
+        (false, true) => (false, true),
+        _ => (true, !from),
+    };
+    if !import || runs {
+        let mut c = std::process::Command::new(&exe);
+        c.args(argv.iter().filter(|w| !matches!(w.as_str(), "--runs" | "--releases" | "--replace")));
+        service::store_env(&mut c, &store);
+        let st = c.status().map_err(|e| format!("{}: {e}", exe.display()))?;
+        if !st.success() {
+            std::process::exit(st.code().unwrap_or(1));
+        }
+    }
+    if import && releases {
+        let mut db = service::db_for_command().ok_or("no database is set: pcbcraft db says where to set one")??;
+        let (mut written, mut there, mut failed) = (0, 0, 0);
+        for p in pcbcraft::workspace::projects() {
+            let Some(board) = p.board else { continue };
+            for n in Project::of(&board).revs() {
+                let rev = format!("r{n}");
+                match pcbcraft::release::to_database(&mut db, &board, &rev, has("--replace")) {
+                    Ok(true) => {
+                        written += 1;
+                        println!("release    {} {rev} kept", p.name);
+                    }
+                    Ok(false) => there += 1,
+                    Err(e) => {
+                        failed += 1;
+                        println!("release    {} {rev} not kept: {e}", p.name);
+                    }
+                }
+            }
+        }
+        println!("releases   {written} kept, {there} there already{}", if failed > 0 { format!(", {failed} not kept") } else { String::new() });
+        if failed > 0 {
+            std::process::exit(1);
+        }
     }
     Ok(true)
 }
@@ -5175,6 +5216,12 @@ fn release_cmd(argv: &[String]) -> Result<bool, String> {
     println!("point      #{} saved (release)", r.point);
     print_fab(&r.fab);
     println!("released   {} {}: the tag {} in the project's repository names this board and its manufacturing files for good", r.name, r.rev, r.rev);
+    // The release and every part on it, kept where the releases of every board can be asked.
+    match pcbcraft::service::db_for_command().map(|db| db.and_then(|mut db| pcbcraft::release::to_database(&mut db, &path, &r.rev, true))) {
+        None => {}
+        Some(Ok(_)) => println!("database   {} {} and its parts kept", r.name, r.rev),
+        Some(Err(e)) => println!("database   not kept: {e}. The release stands; pcbcraft db import takes it in later"),
+    }
     Ok(r.fab.warnings.is_empty())
 }
 

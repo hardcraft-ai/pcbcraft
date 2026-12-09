@@ -10,7 +10,8 @@ line or two what you did. They decide only what is theirs to decide: whether the
 organisation already has, and who else may read them.
 
 PCBCraft keeps the runs of its service (every `route`, `place` and `explore`, with what went in and what came
-out) in files by default. That is the start, and it stays enough for one person on one machine. Propose a
+out) and its releases (git tags) in files by default; with a database it also keeps both there, every part of
+every release included. That is the start, and it stays enough for one person on one machine. Propose a
 database when:
 
 - more than one machine routes for the same person or team, and the runs of all are wanted in one place,
@@ -101,7 +102,7 @@ Into the store's `settings.json` (the path `pcbcraft db` names), beside what is 
 
 ```sh
 pcbcraft db init       # the tables; safe to run again, also after an upgrade
-pcbcraft db import     # the runs kept in files go in; only what differs is written, run again it writes nothing
+pcbcraft db import     # the runs kept in files and the releases of the workspace's projects go in; run again it writes nothing
 pcbcraft daemon stop   # the next long command starts the daemon again, and that one keeps its runs in the database
 pcbcraft db            # check: "ok": true, the machine and its runs
 ```
@@ -153,6 +154,6 @@ say what you found:
 
 ## What is not there yet
 
-- Releases, BOM snapshots, variants and where-used across boards (the tables come next; SourceCraft's catalogue
-  is read from the same database).
+- Where-used across boards with SourceCraft's catalogue, a release gate on unapproved or ended parts, and variants
+  (the releases and their parts are kept already: `pcbcraft db releases`).
 - One user sees every machine's runs; separate users for separate teams are the database's own roles.

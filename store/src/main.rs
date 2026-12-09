@@ -12,6 +12,7 @@
 //! pcbcraft-store import [--from DIR]    the runs kept in files into the database
 //! pcbcraft-store export DIR [--host H | --all]   the runs as files again
 //! pcbcraft-store log [N] [--json]       the last runs of every machine
+//! pcbcraft-store releases [N] [--json]  the last releases
 //! ```
 //!
 //! Where: `PCBCRAFT_DB`, else `db` in the service's settings.json (`PCBCRAFT_SERVICE`, the
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The version of the tables this program makes; `init` brings older ones up to it.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 type Res<T> = Result<T, String>;
 
@@ -349,6 +350,57 @@ const STEPS: &[&str] = &[
         from {s}.jobs j
         left join lateral (select r.stage, r.metrics from {s}.results r where r.host = j.host and r.id = j.id order by r.step desc limit 1) m on true;
     "#,
+    // 2: releases and what was on each, part by part.
+    r#"
+    create table {s}.releases (
+        project text not null,
+        board text not null,
+        rev text not null,
+        org text not null default '',
+        name text,
+        note text,
+        tag text,
+        commit text,
+        released timestamptz,
+        who text,
+        host text,
+        path text,
+        dir text,
+        files text[] not null default '{}',
+        parts integer,
+        fitted integer,
+        lines integer,
+        metrics jsonb,
+        body jsonb not null,
+        changed timestamptz not null default now(),
+        primary key (project, board, rev)
+    );
+    create index releases_released on {s}.releases (released desc);
+    create table {s}.bom (
+        project text not null,
+        board text not null,
+        rev text not null,
+        variant text not null default '',
+        ref text not null,
+        value text,
+        footprint text,
+        supplier text,
+        number text,
+        mpn text,
+        fitted boolean not null,
+        why text,
+        side text,
+        primary key (project, board, rev, variant, ref),
+        foreign key (project, board, rev) references {s}.releases on delete cascade
+    );
+    create index bom_mpn on {s}.bom (lower(mpn)) where mpn <> '';
+    create index bom_number on {s}.bom (lower(number)) where number <> '';
+    create view {s}.bom_lines as
+        select project, board, rev, variant, value, footprint, supplier, number, mpn, count(*) as qty,
+               array_agg(ref order by regexp_replace(ref, '[0-9]+$', ''), coalesce(substring(ref from '[0-9]+$'), '0')::bigint) as refs
+        from {s}.bom where fitted
+        group by project, board, rev, variant, value, footprint, supplier, number, mpn;
+    "#,
 ];
 
 fn init(c: &mut Client, s: &str) -> Res<(i64, i64)> {
@@ -491,6 +543,62 @@ fn jobs(c: &mut Client, s: &str, host: &str, q: &Value) -> Res<Vec<Value>> {
         .collect())
 }
 
+/// The organisation the releases are kept under: SourceCraft's (`SOURCECRAFT_ORG`, else `org` in
+/// ~/SourceCraft/settings.json), so that where-used joins the same catalogue.
+fn org() -> String {
+    if let Some(o) = std::env::var("SOURCECRAFT_ORG").ok().filter(|o| !o.is_empty()) {
+        return o;
+    }
+    let home = std::env::var_os("SOURCECRAFT_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("SourceCraft")));
+    home.and_then(|h| read_json(&h.join("settings.json"))).and_then(|v| v.get("org").and_then(|o| o.as_str()).map(str::to_string)).unwrap_or_default()
+}
+
+/// Keep a release and its parts. One the database has already stays as it is unless `replace`:
+/// a release does not change, and a second look at its tag finds the same. Returns whether it
+/// was written.
+fn put_release(c: &mut Client, s: &str, host: &str, r: &Value, replace: bool) -> Res<bool> {
+    let text = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (project, board, rev) = (text("project"), text("board"), text("rev"));
+    if project.is_empty() || board.is_empty() || rev.is_empty() {
+        return Err("a release names its project, board and revision".into());
+    }
+    let parts: Vec<&Value> = r.get("parts").and_then(|v| v.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    let mut t = c.transaction().map_err(pg)?;
+    let there: bool = t.query_one(&format!("select exists (select from {s}.releases where project = $1 and board = $2 and rev = $3)"), &[&project, &board, &rev]).map_err(pg)?.get(0);
+    if there && !replace {
+        return Ok(false);
+    }
+    t.execute(&format!("delete from {s}.releases where project = $1 and board = $2 and rev = $3"), &[&project, &board, &rev]).map_err(pg)?;
+    let files: Vec<String> = r.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let fitted = parts.iter().filter(|p| p.get("fitted").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i32;
+    let lines = r.get("lines").and_then(|v| v.as_i64()).map(|n| n as i32);
+    let metrics = r.get("metrics").cloned().filter(|m| !m.is_null());
+    let who = r.get("who").and_then(|v| v.as_str()).map(str::to_string);
+    let org = r.get("org").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(org);
+    let released = r.get("released").and_then(|v| v.as_str()).filter(|d| !d.is_empty()).map(str::to_string);
+    t.execute(
+        &format!(
+            "insert into {s}.releases (project, board, rev, org, name, note, tag, commit, released, who, host, path, dir, files, parts, fitted, lines, metrics, body)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::timestamptz, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)"
+        ),
+        &[&project, &board, &rev, &org, &text("name"), &text("note"), &text("tag"), &text("commit"), &released, &who, &host, &text("path"), &text("dir"), &files, &(parts.len() as i32), &fitted, &lines, &metrics, r],
+    )
+    .map_err(pg)?;
+    let ins = format!(
+        "insert into {s}.bom (project, board, rev, variant, ref, value, footprint, supplier, number, mpn, fitted, why, side)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) on conflict do nothing"
+    );
+    let variant = text("variant");
+    for p in parts {
+        let f = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let why = p.get("why").and_then(|v| v.as_str()).filter(|w| !w.is_empty()).map(str::to_string);
+        let fit = p.get("fitted").and_then(|v| v.as_bool()).unwrap_or(false);
+        t.execute(&ins, &[&project, &board, &rev, &variant, &f("ref"), &f("value"), &f("footprint"), &f("supplier"), &f("number"), &f("mpn"), &fit, &why, &f("side")]).map_err(pg)?;
+    }
+    t.commit().map_err(pg)?;
+    Ok(true)
+}
+
 fn read_json(p: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
@@ -586,6 +694,11 @@ fn status(s: &str) -> Value {
         let hosts: Vec<Value> = rows.into_iter().map(|r| json!({"host": r.get::<_, String>(0), "runs": r.get::<_, i64>(1), "last_id": r.get::<_, Option<i64>>(2), "last_queued": r.get::<_, Option<String>>(3)})).collect();
         out.insert("machines".into(), Value::Array(hosts));
     }
+    if v >= 2 {
+        if let Ok(r) = q(&mut c, &format!("select count(*), count(distinct (project, board)), max(released)::text, (select count(*) from {s}.bom) from {s}.releases")) {
+            out.insert("releases".into(), json!({"releases": r.get::<_, i64>(0), "boards": r.get::<_, i64>(1), "last": r.get::<_, Option<String>>(2), "bom_rows": r.get::<_, i64>(3)}));
+        }
+    }
     if let Ok(r) = q(&mut c, &format!("select pg_total_relation_size('{s}.jobs') + pg_total_relation_size('{s}.job_files')")) {
         out.insert("tables_bytes".into(), r.get::<_, i64>(0).into());
     }
@@ -655,6 +768,12 @@ impl Conn {
                 Ok(json!({"ok": true, "written": w}))
             }
             "jobs" => Ok(json!({"ok": true, "jobs": jobs(self.client()?, &s, &host, req)?})),
+            "release" => {
+                let r = req.get("release").ok_or("release wants a release")?;
+                let replace = req.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+                let w = put_release(self.client()?, &s, &host, r, replace)?;
+                Ok(json!({"ok": true, "written": w}))
+            }
             "import" => {
                 let dir = req.get("from").and_then(|v| v.as_str()).map(PathBuf::from).unwrap_or_else(service_dir);
                 let mut r = import(self.client()?, &s, &host, &dir, &mut |_| {})?;
@@ -703,10 +822,15 @@ const HELP: &str = "pcbcraft db: the service's runs in a PostgreSQL database
 
   pcbcraft db                          where the store is and what it holds, as JSON
   pcbcraft db init                     the tables; safe to run again, also after an upgrade
-  pcbcraft db import [--from DIR]      the runs kept in files go in (only what differs is written)
+  pcbcraft db import [--runs | --releases] [--replace]
+                                       the runs kept in files and the releases of the workspace's
+                                       projects (their tags) go in; only what is not there yet,
+                                       --replace writes the releases again
+  pcbcraft db import --from DIR        the runs of another store of files
   pcbcraft db export DIR [--host H | --all]
                                        the runs as files again (this machine's by default)
   pcbcraft db log [N] [--json]         the last N runs (20) of every machine
+  pcbcraft db releases [N] [--json]    the last N releases (20) with their parts, every project
 
 The database is named by PCBCRAFT_DB or by db in the service's settings.json:
   postgresql://USER@HOST/DB?sslmode=verify-full&sslrootcert=CA.pem
@@ -793,6 +917,27 @@ fn main() {
                         let num = |i: usize| r.get::<_, Option<postgres_num::N>>(i).map(|x| format!("{}", x.0)).unwrap_or_else(|| "-".into());
                         let secs = r.get::<_, Option<f64>>(6).map(|x| format!("{x:.0} s")).unwrap_or_else(|| "-".into());
                         println!("{:<10} {:>6}  {:<9} {:<8} {:<28} {:>7}  open {:>3}  drc {:>3}  {}", r.get::<_, String>(0), r.get::<_, i64>(1), r.get::<_, String>(2), r.get::<_, String>(3), r.get::<_, String>(4), secs, num(7), num(8), r.get::<_, String>(9));
+                    }
+                }
+                Ok(())
+            }
+            Some("releases") => {
+                let n: i64 = words.first().and_then(|w| w.parse().ok()).unwrap_or(20).clamp(1, 1000);
+                let s = schema()?;
+                let (mut c, _) = connect()?;
+                ready(&mut c, &s)?;
+                let rows = c
+                    .query(&format!("select project, board, rev, coalesce(name, ''), released::text, parts, fitted, lines, coalesce(note, ''), host, commit from {s}.releases order by released desc nulls last limit $1"), &[&n])
+                    .map_err(pg)?;
+                if flag("--json") {
+                    let v: Vec<Value> = rows.iter().map(|r| json!({"project": r.get::<_, String>(0), "board": r.get::<_, String>(1), "rev": r.get::<_, String>(2), "name": r.get::<_, String>(3), "released": r.get::<_, Option<String>>(4), "parts": r.get::<_, Option<i32>>(5), "fitted": r.get::<_, Option<i32>>(6), "lines": r.get::<_, Option<i32>>(7), "note": r.get::<_, String>(8), "host": r.get::<_, Option<String>>(9), "commit": r.get::<_, Option<String>>(10)})).collect();
+                    print(&Value::Array(v));
+                } else if rows.is_empty() {
+                    println!("no releases in the database yet: pcbcraft release makes one, pcbcraft db import takes in those of the workspace");
+                } else {
+                    for r in rows {
+                        let d = r.get::<_, Option<String>>(4).unwrap_or_default();
+                        println!("{:<16} {:<5} {:<28} {:<10} {:>3} parts, {:>3} fitted, {:>3} lines  {}", r.get::<_, String>(0), r.get::<_, String>(2), r.get::<_, String>(1), d.get(..10).unwrap_or(&d), r.get::<_, Option<i32>>(5).unwrap_or(0), r.get::<_, Option<i32>>(6).unwrap_or(0), r.get::<_, Option<i32>>(7).unwrap_or(0), r.get::<_, String>(8));
                     }
                 }
                 Ok(())
@@ -909,6 +1054,22 @@ mod tests {
         assert_eq!(e["runs"].as_u64(), Some(3));
         assert!(out.join("jobs/000001/record.json").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+        // A release and its parts; the same again is not written, --replace writes it.
+        let rel = json!({"project": "demo", "board": "demo.kicad_pcb", "rev": "r1", "org": "t", "name": "DEMO", "tag": "r1", "commit": "abc", "released": "2026-12-10T01:00:00+02:00", "files": ["demo-r1-bom.csv"], "lines": 2, "metrics": {"vias": 3},
+            "parts": [
+                {"ref": "R10", "value": "10k", "footprint": "R_0603", "supplier": "JLCPCB", "number": "C25804", "mpn": "0603WAF1002T5E", "fitted": true, "side": "top"},
+                {"ref": "R2", "value": "10k", "footprint": "R_0603", "supplier": "JLCPCB", "number": "C25804", "mpn": "0603WAF1002T5E", "fitted": true, "side": "top"},
+                {"ref": "U1", "value": "STM32F072", "footprint": "LQFP-48", "supplier": "JLCPCB", "number": "C81720", "mpn": "STM32F072CBT6", "fitted": true, "side": "top"},
+                {"ref": "J9", "value": "debug", "footprint": "PinHeader_2x04", "fitted": false, "why": "not fitted", "side": "top"}]});
+        assert!(put_release(&mut c, &s, "m1", &rel, false).unwrap());
+        assert!(!put_release(&mut c, &s, "m1", &rel, false).unwrap());
+        assert!(put_release(&mut c, &s, "m1", &rel, true).unwrap());
+        let r = c.query_one(&format!("select parts, fitted, lines, org, released::date::text from {s}.releases"), &[]).unwrap();
+        assert_eq!((r.get::<_, i32>(0), r.get::<_, i32>(1), r.get::<_, i32>(2), r.get::<_, String>(3)), (4, 3, 2, "t".to_string()));
+        let line = c.query_one(&format!("select qty, refs from {s}.bom_lines where number = 'C25804'"), &[]).unwrap();
+        assert_eq!((line.get::<_, i64>(0), line.get::<_, Vec<String>>(1)), (2, vec!["R2".to_string(), "R10".to_string()]));
+        let left: Option<String> = c.query_one(&format!("select why from {s}.bom where ref = 'J9'"), &[]).unwrap().get(0);
+        assert_eq!(left.as_deref(), Some("not fitted"));
         c.batch_execute(&format!("drop schema {s} cascade")).unwrap();
     }
 }
