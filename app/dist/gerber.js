@@ -499,11 +499,22 @@ export const LAYER_COLOURS = {
   mask: '#a3e635', silk: '#f5f5f5', paste: '#94a3b8', outline: '#facc15', drill: '#e2e8f0', other: '#cbd5e1',
 };
 
+/// Every outline of a group is filled on its own (as Gerber has it: a region's contours and an
+/// aperture's primitives add up), so all of them go round the same way, and so do the circles.
+/// Drawn the other way round, two overlapping parts of one rounded pad (its middle, its corner
+/// circles) would cancel out under the nonzero rule and leave a hole.
 function pathOf(gr) {
   const fill = new Path2D();
   for (const p of gr.polys) {
-    fill.moveTo(p[0], p[1]);
-    for (let k = 2; k < p.length; k += 2) fill.lineTo(p[k], p[k + 1]);
+    let area = 0;
+    for (let k = 0; k < p.length; k += 2) {
+      const j = (k + 2) % p.length;
+      area += p[k] * p[j + 1] - p[j] * p[k + 1];
+    }
+    const n = p.length / 2;
+    const at = area >= 0 ? (i) => i : (i) => (n - i) % n;
+    fill.moveTo(p[2 * at(0)], p[2 * at(0) + 1]);
+    for (let i = 1; i < n; i++) fill.lineTo(p[2 * at(i)], p[2 * at(i) + 1]);
     fill.closePath();
   }
   for (const c of gr.circles) {
@@ -720,9 +731,13 @@ export class GerberView {
     const [maskC, maskOpen] = MASK[this.mask] || MASK.green;
     this.transform(g, dpr);
     const board = this.boardPath();
-    // The board under its mask, and the copper seen through the mask a shade lighter.
-    g.fillStyle = mask ? maskC : SUBSTRATE;
-    g.fill(board, 'evenodd');
+    // The board under its mask, and the copper seen through the mask a shade lighter. With the
+    // outline turned off, the board itself is not drawn either: only the layers that are on.
+    const outline = this.layers.find((l) => l.what.type === 'outline');
+    if (!outline || outline.on) {
+      g.fillStyle = mask ? maskC : SUBSTRATE;
+      g.fill(board, 'evenodd');
+    }
     if (copper) {
       const [o, og] = this.off(0, dpr);
       copper.draw(og, mask ? maskOpen : FINISH[this.finish], this.k * dpr);
