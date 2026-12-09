@@ -204,7 +204,7 @@ fn what_of(name: &str) -> (&'static str, bool) {
     let n = name.to_lowercase();
     let ext = n.rsplit('.').next().unwrap_or("");
     if n.ends_with("-gerbers.zip") || n.ends_with("_gerbers.zip") {
-        return ("Gerber and drill files, zipped for the maker", false);
+        return ("Gerber and drill files, zipped for the fab", false);
     }
     if n.ends_with("bom.csv") {
         return ("bill of materials", false);

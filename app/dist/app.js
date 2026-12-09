@@ -250,13 +250,13 @@ function show(data, keepCamera = false) {
     $('p_board').value = data.outline ? 'keep' : 'size';
     propose();
   }
-  const counts = [...new Set([2, 4, 6, 8, ...(data.maker_layers || []), data.layers.length])].sort((a, b) => a - b);
+  const counts = [...new Set([2, 4, 6, 8, ...(data.fab_layers || []), data.layers.length])].sort((a, b) => a - b);
   $('b_layers').innerHTML = counts.map((n) => `<option ${n === data.layers.length ? 'selected' : ''}>${n}</option>`).join('');
   stackupChoices();
   $('b_vias').value = data.vias_open?.[0] ? 'open' : 'covered';
   marksInfo(data);
-  $('b_maker').innerHTML = data.maker
-    ? `Layer build-up and limits: <b>${data.maker}</b>.${(data.maker_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
+  $('b_fab').innerHTML = data.fab
+    ? `Layer build-up and limits: <b>${data.fab}</b>.${(data.fab_notes || []).map((w) => `<br>⚠ ${w}`).join('')}`
     : '';
   metrics(m);
   points(data.points || []);
@@ -266,13 +266,13 @@ function show(data, keepCamera = false) {
   setBusy(false);
 }
 
-// The maker's build-ups for the chosen layer count, the usual one first.
+// The fab's build-ups for the chosen layer count, the usual one first.
 function stackupChoices() {
   const n = +$('b_layers').value;
-  const list = (board?.maker_stackups || []).filter((s) => s.layers === n);
+  const list = (board?.fab_stackups || []).filter((s) => s.layers === n);
   $('b_stackup').innerHTML = list.length
     ? list.map((s, i) => `<option value="${i}">${s.name} · ${s.thickness} mm · ${s.outer_oz}/${s.inner_oz} oz${s.default ? ' · default' : ''}</option>`).join('')
-    : '<option value="">none in the maker profile</option>';
+    : '<option value="">none in the fab profile</option>';
   $('b_stackup').dataset.n = n;
 }
 
@@ -1395,7 +1395,7 @@ $('b_layers').addEventListener('change', stackupChoices);
 $('b_layers_set').addEventListener('click', async () => {
   const n = +$('b_layers').value;
   if (!board || busy) return;
-  const pick = (board.maker_stackups || []).filter((s) => s.layers === n)[+$('b_stackup').value];
+  const pick = (board.fab_stackups || []).filter((s) => s.layers === n)[+$('b_stackup').value];
   try {
     show(JSON.parse(await backend.call('set_layers', { layers: n, stackup: pick?.name ?? null, thickness: pick?.thickness ?? null })), true);
     status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);

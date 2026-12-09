@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! quote: the figures a maker's price depends on, read from the board.
+//! quote: the figures a fab's price depends on, read from the board.
 
 use pcbcraft::{kicad, quote};
 

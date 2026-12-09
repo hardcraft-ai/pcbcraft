@@ -155,7 +155,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Build-up <select id="b_stackup" style="grid-column:1/3"></select></label>
     <label title="Inner layers given over to solid copper. Ground gets the first plane, then the supplies in the order of how many pads hang on them. Layers that have zones already are left alone.">Planes <span style="display:flex;gap:6px"><select id="b_planes" style="flex:1"><option>1</option><option selected>2</option><option>3</option><option>4</option></select><button id="b_planes_set" disabled>Set</button></span></label>
     <label title="Covered (tented) vias lie under the solder mask: they are drawn so, and names may be printed over them. Open vias show their bare rings, and no ink goes on them.">Vias <select id="b_vias" disabled><option value="covered">covered by solder mask</option><option value="open">open in the mask</option></select></label>
-    <div class="hint" id="b_maker"></div>
+    <div class="hint" id="b_fab"></div>
     <div class="row"><button id="b_like" disabled title="Size and shape, layers and build-up, design rules, mounting holes and zones from an earlier board">Take after another board…</button><button id="kicad" disabled style="flex:0 0 auto" title="The board file in KiCad's board editor">Open in KiCad</button></div>
   </div></section>
 
@@ -197,7 +197,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <label>Patience <input id="r_patience" type="number" step="1" min="1" value="6"></label>
     <label title="Parts with pads closer together than this get a via next to every pin before routing, set so that no via stands in the way of the pin beside it. 0 turns it off.">Escape vias, pitch up to <input id="r_fanout" type="number" step="0.05" min="0" value="0.8"> mm</label>
     <label class="check"><input id="r_planes" type="checkbox" checked><span>plane nets only get vias</span></label>
-    <label class="check"><input id="r_blind" type="checkbox"><span title="A via joins only the layers between the two it connects, and the escape of a ball under a dense part goes only as deep as its ring needs. The maker builds such a board in several pressings, at a price.">blind and buried vias</span></label>
+    <label class="check"><input id="r_blind" type="checkbox"><span title="A via joins only the layers between the two it connects, and the escape of a ball under a dense part goes only as deep as its ring needs. The fab builds such a board in several pressings, at a price.">blind and buried vias</span></label>
     <label class="check"><input id="r_live" type="checkbox" checked><span title="Every net is drawn the moment it is laid, taken up or laid anew, at the speed the router works. Unticked, the picture changes once a round.">show every track as it is laid</span></label>
     <div class="row"><button id="route" class="go" disabled title="Routes what is open and keeps the rest; on a board without tracks, everything. Cmd-R or Ctrl-R.">Route</button><button id="route_anew" disabled title="Takes every track up and routes the whole board from bare pads.">Route anew</button></div>
     <div class="hint">Click a track to pick its net: it lights up along its whole length. <b>Backspace</b> takes it up, to make room; <b>Cmd-R</b> (or Ctrl-R) routes what is open again.</div>
@@ -215,7 +215,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
   </div></section>
   <section><h2><i>6</i>Names</h2><div>
     <label title="Height of a capital letter where there is room for it.">Text mm <input id="s_height" type="number" step="0.1" min="0.4" value="1"></label>
-    <label title="No name is printed smaller than this. Below about 0.8 mm the print of most makers blurs.">Smallest mm <input id="s_min" type="number" step="0.1" min="0.4" value="0.8"></label>
+    <label title="No name is printed smaller than this. Below about 0.8 mm the print of most fabs blurs.">Smallest mm <input id="s_min" type="number" step="0.1" min="0.4" value="0.8"></label>
     <label title="Ink keeps this far from every pad.">Off pads mm <input id="s_gap" type="number" step="0.05" min="0" value="0.15"></label>
     <label title="A name with no room beside its part may stand this far off, joined to the part by a line. 0: no such names.">Line up to mm <input id="s_leader" type="number" step="0.5" min="0" value="5"></label>
     <label class="check"><input id="s_vias" type="checkbox" checked><span title="Vias covered by solder mask take ink like the rest of the board. Where the board leaves its vias open, ink stays off them whatever is ticked here.">print over covered vias</span></label>
@@ -227,7 +227,7 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
     <div class="kv" id="k_info"><span>—</span><span></span></div>
     <label style="margin-top:8px" title="The name printed on the board, with its revision after it. Short is good: it has to fit, and people say it aloud.">Name <input id="k_name" type="text" maxlength="24"></label>
     <label title="The name and revision again as a code a camera reads: a phone, or the camera over a test bench. A Data Matrix holds the same in less room; a QR code is read by every phone as it comes.">Code <select id="k_code"><option value="qr">QR code</option><option value="dm">Data Matrix</option><option value="none">none</option></select></label>
-    <label title="Side of one square of the code. 0.5 mm prints well at any maker; smaller saves room and asks more of the print and of the camera.">Square mm <input id="k_module" type="number" step="0.05" min="0.2" max="2" value="0.5"></label>
+    <label title="Side of one square of the code. 0.5 mm prints well at any fab; smaller saves room and asks more of the print and of the camera.">Square mm <input id="k_module" type="number" step="0.05" min="0.2" max="2" value="0.5"></label>
     <label title="A frame kept free of parts and ink for a sticker put on after assembly: what was fitted, and the serial number. Width x height of the sticker in mm; empty for none.">Sticker mm <input id="k_label" type="text" placeholder="37x8.5"></label>
     <label title="A drawing of one colour from an SVG file, made this wide. Letters in the file must have been turned into paths.">Logo mm wide <span style="display:flex;gap:6px"><input id="k_logo_w" type="number" step="1" min="2" value="10" style="flex:1;min-width:0"><button id="k_logo" title="Choose the SVG file">File…</button></span></label>
     <label title="Where marks that have no spot yet go. Marks that stand already stay where they are.">Side <select id="k_side"><option value="">either</option><option value="front">front</option><option value="back">back</option></select></label>

@@ -1,9 +1,9 @@
-//! The board as the maker cuts it out: the outline milled with a round bit, and the straight
+//! The board as the fab cuts it out: the outline milled with a round bit, and the straight
 //! V-cuts of a panel. Both are for the eye; the fabrication files keep the outline as drawn.
 
 use crate::geom::{point_in_poly, Pt};
 
-/// The milling bit JLCPCB and most makers use, mm across. Its radius is what the inner corners
+/// The milling bit JLCPCB and most fabs use, mm across. Its radius is what the inner corners
 /// of a cut-out are left with.
 pub const BIT: f64 = 2.0;
 

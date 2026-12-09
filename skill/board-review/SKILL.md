@@ -1,6 +1,6 @@
 ---
 name: board-review
-description: Have others review a KiCad board before it is ordered, with pcbcraft review - one folder of plain files with the board to turn in 3D and 2D, the schematic, the Gerbers drawn as the maker will make them, every manufacturing file to take and a list of questions to answer and send - choose the questions with the user, decide where the answers go, put the folder where only those given its address find it, and read the answers back into the project's notes. Use when the user wants a design review, a second pair of eyes, to show a board to a colleague, customer or maker, to send a link to a board, or asks how someone without KiCad can look at the Gerbers or the schematic.
+description: Have others review a KiCad board before it is ordered, with pcbcraft review - one folder of plain files with the board to turn in 3D and 2D, the schematic, the Gerbers drawn as the fab will make them, every manufacturing file to take and a list of questions to answer and send - choose the questions with the user, decide where the answers go, put the folder where only those given its address find it, and read the answers back into the project's notes. Use when the user wants a design review, a second pair of eyes, to show a board to a colleague, customer or fab, to send a link to a board, or asks how someone without KiCad can look at the Gerbers or the schematic.
 ---
 
 # A board for others to review

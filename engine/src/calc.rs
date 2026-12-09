@@ -6,7 +6,7 @@
 //! the microstrip, Cohn's stripline in the form IPC-2141 gives it, the conformal mapping of the
 //! grounded coplanar line (Wadell, Transmission Line Design Handbook, 1991), IPC-2141's coupling
 //! terms for edge-coupled pairs, and the fit to IPC-2221's chart for current. They leave out the
-//! solder mask and the slope a real track etches to. A maker that sells controlled impedance
+//! solder mask and the slope a real track etches to. A fab that sells controlled impedance
 //! runs a field solver, and has the last word.
 
 use crate::maker::Stackup;

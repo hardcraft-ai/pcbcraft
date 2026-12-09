@@ -78,15 +78,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME | --hdi STRUCT] [--thickness MM] [--vias covered|open]
                                            change the number of copper layers (2, 4, 6 …) and write the
-                                           maker's layer build-up into the board; route again afterwards.
+                                           fab's layer build-up into the board; route again afterwards.
                                            With the number the board has already only the build-up changes,
                                            and the tracks stay. --vias says whether the vias are covered
                                            by solder mask (tented) or open in it: names are printed over
                                            covered vias only, and the pictures show them so. Without N
                                            it changes that alone. --hdi STRUCT (1+N+1, 2+N+2 …, as for
                                            route --hdi) writes a build-up for blind and buried vias: the
-                                           maker's own if one takes them, else one made for them (laser
-                                           prepreg in the steps), to agree with the maker, and how the
+                                           fab's own if one takes them, else one made for them (laser
+                                           prepreg in the steps), to agree with the fab, and how the
                                            board is made, step by step
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
@@ -123,7 +123,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --pad-gap MM         ink keeps this far from pads, default 0.15
       --leader MM          how far off a text may stand with a line, default 5 (0 = never)
       --no-table           no tables for crowds
-  pcbcraft stackups [N]                    the maker's layer build-ups, for N layers or for all
+  pcbcraft stackups [N]                    the fab's layer build-ups, for N layers or for all
   pcbcraft classes BOARD                   the net classes as they stand: their figures, how many nets
                                            each has, the lengths that must agree, and where classes that
                                            wish to keep apart come nearer than wished. The component
@@ -165,7 +165,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (quantity, value, footprint, references, supplier's and
                                            manufacturer's number), the parts without a number and those
                                            left out (not fitted, board only). --prices: price, stock and
-                                           basic or extended library of each number at the maker (slowly,
+                                           basic or extended library of each number at the fab (slowly,
                                            kept on disk), what is short for N boards, and the cost.
                                            --from: what changed since a restore point (point:N), a git
                                            commit or tag, or another board file. Nothing is written but -o.
@@ -174,14 +174,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            as the SourceCraft catalogue sees it (part, offers, shelf,
                                            warnings, facts), as PCBCraft's view of the BOM shows it
   pcbcraft quote  BOARD [--boards N] [--thickness MM] [--prices] [--json]
-                                           what a maker's price for the board depends on, as its order
+                                           what a fab's price for the board depends on, as its order
                                            form asks: size, shape and what the mill cuts, layers,
                                            thickness, the narrowest track and smallest hole, vias; for
                                            assembly the parts fitted on each side, their kinds and their
-                                           joints. --prices adds the kinds in the maker's basic and
+                                           joints. --prices adds the kinds in the fab's basic and
                                            extended library and the parts' cost for N boards (default
                                            5). --json is what a quote is kept with: with the price the
-                                           maker gave, sourcecraft product quote records it, and later
+                                           fab gave, sourcecraft product quote records it, and later
                                            boards are priced from the quotes kept. --thickness is for
                                            a quote asked at another thickness than the board file
                                            says. Nothing is written
@@ -368,20 +368,20 @@ pcbcraft: automatic placement and routing for KiCad boards
                            so loses its pieces and is routed again freely. After routing (also
                            with --link, --rest) an entry from the side, at a slant or off the middle
                            is laid again so where there is room
-      --blind              vias may be blind or buried, as the maker makes them on the board's
+      --blind              vias may be blind or buried, as the fab makes them on the board's
                            build-up (1+N+1: laser holes from each outer layer to the next one in,
                            buried holes through the middle, stacked on one another where a via goes
                            deeper): each joins only the layers it must, and the escape of a ball
                            under a dense part goes only as deep as its ring needs. A board in
-                           several pressings, quoted by the maker after review
+                           several pressings, quoted by the fab after review
       --hdi STRUCT         blind vias of this structure: 1+N+1, 2+N+2 or 3+N+3 (laser steps on each
                            side), with the words no-buried (none through the middle), cores (buried
                            through each core too), steps (buried after each pressing), staggered
                            (no hole stacked on another); no-laser: buried holes only, through the
                            middle (and its cores with cores; the cores alone, pressed once, with
                            cores no-buried), on any build-up; or holes one by one, L1-L2,L2-L5; or any
-                           (any hole, which no maker builds). A build-up the laser cannot go through
-                           is refused, with the maker's build-ups that it can
+                           (any hole, which no fab builds). A build-up the laser cannot go through
+                           is refused, with the fab's build-ups that it can
       --rest               route only what is open and keep every other track where it is: for a
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
@@ -1021,8 +1021,9 @@ pcbcraft: automatic placement and routing for KiCad boards
 
 BOARD is a .kicad_pcb file, or the name of a project of the workspace. Design rules and net
 classes come from the .kicad_pro next to it.
---maker NAME picks the board manufacturer whose limits and layer build-ups are used (default and
-for now the only one: jlcpcb; none turns the checks off).
+--fab NAME picks the board fab whose limits and layer build-ups are used (default and for now
+the only one: jlcpcb; none turns the checks off). They come from SourceCraft's catalogue of fabs.
+--maker NAME, its old name, still works; a maker is the maker of a part.
 route, place and explore run through the service of this machine (pcbcraft daemon), which keeps
 every run: --queue leaves the run with it and returns at once (pcbcraft queue), --no-daemon (or
 PCBCRAFT_NO_DAEMON=1) makes the run here and keeps nothing.
@@ -1185,7 +1186,7 @@ fn known_options(cmd: &str) -> Option<std::collections::BTreeSet<String>> {
     for c in also {
         text.push_str(&usage_of(c).unwrap_or_default());
     }
-    let mut known: std::collections::BTreeSet<String> = ["maker", "quiet", "help"].iter().map(|s| s.to_string()).collect();
+    let mut known: std::collections::BTreeSet<String> = ["fab", "maker", "quiet", "help"].iter().map(|s| s.to_string()).collect();
     if cmd == "explore" {
         // How an explore names a branch to the run of the service that makes it: not for people.
         known.insert("run-branch".to_string());
@@ -1601,9 +1602,9 @@ fn print_check(b: &Board, rep: &drc::Report) {
     }
 }
 
-/// The maker named on the command line: JLCPCB unless told otherwise, none with `--maker none`.
+/// The fab named on the command line: JLCPCB unless told otherwise, none with `--fab none` (`--maker`, the old name, works too).
 fn maker_of(a: &Args) -> Result<Option<pcbcraft::maker::Maker>, String> {
-    match a.get("maker").unwrap_or("jlcpcb") {
+    match a.get("fab").or(a.get("maker")).unwrap_or("jlcpcb") {
         "none" => Ok(None),
         name => pcbcraft::maker::Maker::load(name).map(Some),
     }
@@ -1613,7 +1614,7 @@ fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
     if let Some(m) = maker_of(a)? {
         let stack = a.board().ok().and_then(|p| kicad::load(&p).ok()).and_then(|(_, doc)| pcbcraft::maker::stack_of(&doc)).filter(|st| st.copper_layers() == b.layers.len());
         for w in m.check_with(b, stack.as_ref()) {
-            println!("  maker      {w}");
+            println!("  fab        {w}");
         }
     }
     Ok(())
@@ -2022,8 +2023,8 @@ fn habit_options(a: &Args, stage: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The blind and buried holes a route may use: the structure `--hdi` names (default 1+N+1), as
-/// the maker makes it on the board's build-up. A build-up the laser cannot go through is refused,
-/// with the maker's build-ups that it can.
+/// the fab makes it on the board's build-up. A build-up the laser cannot go through is refused,
+/// with the fab's build-ups that it can.
 fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
     use pcbcraft::hdi::{stackups_for, Limits, Structure};
     let nl = b.layers.len();
@@ -2032,7 +2033,7 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
         return Ok(Structure::free(nl));
     };
     let Some(lim) = Limits::of(&m) else {
-        return Err(format!("{} has no blind or buried vias in its profile: --maker none for any hole (no maker builds most of them)", m.name));
+        return Err(format!("{} has no blind or buried vias in its profile: --fab none for any hole (no fab builds most of them)", m.name));
     };
     let stack = a.board().ok().and_then(|p| kicad::load(&p).ok()).and_then(|(_, doc)| pcbcraft::maker::stack_of(&doc)).filter(|st| st.copper_layers() == nl);
     let fits = || -> String {
@@ -2042,7 +2043,7 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
         }
         match stackups_for(&m, nl, spec).first() {
             Some((st, _)) => format!(" - {}'s build-up {} {:.1} mm takes it: pcbcraft layers BOARD {nl} --stackup {}", m.name, st.name, st.nominal, st.name),
-            None => format!(" - none of {}'s build-ups for {nl} layers takes it: pcbcraft layers BOARD {nl} --hdi {} writes one for it, to agree with the maker", m.name, if spec.is_empty() { "1+N+1" } else { spec }),
+            None => format!(" - none of {}'s build-ups for {nl} layers takes it: pcbcraft layers BOARD {nl} --hdi {} writes one for it, to agree with the fab", m.name, if spec.is_empty() { "1+N+1" } else { spec }),
         }
     };
     // Buried holes alone need no laser and take the build-up the board has.
@@ -5793,7 +5794,7 @@ fn bom_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if a.has("prices") {
         if !unknown.is_empty() {
-            println!("unknown    the maker does not know: {}", unknown.iter().map(|&i| lines[i].number.clone()).collect::<Vec<_>>().join(" "));
+            println!("unknown    the fab does not know: {}", unknown.iter().map(|&i| lines[i].number.clone()).collect::<Vec<_>>().join(" "));
         }
         for (i, size, package) in &misfit {
             println!("misfit     {} ({}): the footprint is {size}, {} is {package}: pcbcraft parts BOARD --only {} finds the right one", lines[*i].refs.join(","), lines[*i].value, lines[*i].number, lines[*i].refs.join(","));
@@ -5801,8 +5802,8 @@ fn bom_cmd(argv: &[String]) -> Result<bool, String> {
         if !short.is_empty() {
             println!("short      not enough in stock for {boards} board(s): {}", short.iter().map(|&i| format!("{} ({} wanted, {} there)", lines[i].number, lines[i].refs.len() * boards, info[i].as_ref().unwrap().stock)).collect::<Vec<_>>().join(", "));
         }
-        println!("extended   {} part type(s) outside the maker's basic library: each is a set-up fee at assembly{}", extended.len(), if extended.is_empty() { String::new() } else { format!(" ({})", extended.join(" ")) });
-        println!("cost       {:.2} for the parts of {boards} board(s), {:.2} a board, at the maker's small-quantity prices in its currency; boards, assembly and fees come on top", total, total / boards as f64);
+        println!("extended   {} part type(s) outside the fab's basic library: each is a set-up fee at assembly{}", extended.len(), if extended.is_empty() { String::new() } else { format!(" ({})", extended.join(" ")) });
+        println!("cost       {:.2} for the parts of {boards} board(s), {:.2} a board, at the fab's small-quantity prices in its currency; boards, assembly and fees come on top", total, total / boards as f64);
     } else {
         println!("next       --prices looks up price, stock and library of each number (slowly, kept on disk); --boards N for N boards");
     }
@@ -5939,14 +5940,14 @@ fn fields_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
-/// `pcbcraft quote BOARD`: the figures a maker's price depends on, for the order form and to keep
+/// `pcbcraft quote BOARD`: the figures a fab's price depends on, for the order form and to keep
 /// a quote with.
 fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["prices", "json"])?;
     let path = a.board()?;
     let (b, doc) = kicad::load(&path)?;
     let boards = a.num("boards")?.unwrap_or(5.0).max(1.0) as usize;
-    // A maker's form lets the thickness be chosen: a quote asked for another one than the board
+    // A fab's form lets the thickness be chosen: a quote asked for another one than the board
     // file says is kept with the thickness it was asked for.
     let thickness = match a.num("thickness")? {
         Some(t) if t > 0.0 => t,
@@ -5956,7 +5957,7 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     let f = pcbcraft::quote::figures(&b, thickness);
     let (lines, none) = pcbcraft::fab::bom_lines(&b);
     let mut j = Json::obj(vec![("board", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()), ("boards", boards.into()), ("figures", f.to_json())]);
-    // The maker's own view of the parts: which kinds cost a set-up fee, and what the parts cost.
+    // The fab's own view of the parts: which kinds cost a set-up fee, and what the parts cost.
     let mut parts_line = String::new();
     if a.has("prices") {
         let p = pcbcraft::parts::PartsParams::default();
@@ -5981,10 +5982,10 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
             v.dedup();
         }
         let other = lines.iter().filter(|l| l.supplier != "JLCPCB" || l.number.is_empty()).count();
-        j.set("parts", Json::obj(vec![("maker", "jlcpcb".into()), ("basic_kinds", basic.len().into()), ("extended_kinds", extended.len().into()), ("unknown", unknown.into()), ("without_makers_number", other.into()), ("cost_a_board", ((cost * 10000.0).round() / 10000.0).into()), ("currency", "USD".into())]));
+        j.set("parts", Json::obj(vec![("fab", "jlcpcb".into()), ("basic_kinds", basic.len().into()), ("extended_kinds", extended.len().into()), ("unknown", unknown.into()), ("without_makers_number", other.into()), ("cost_a_board", ((cost * 10000.0).round() / 10000.0).into()), ("currency", "USD".into())]));
         let unnamed = if none.is_empty() { String::new() } else { format!(" ({} part(s): {})", none.len(), none.join(" ")) };
         parts_line = format!(
-            "parts      {} kind(s) in the maker's basic library, {} extended (a fee each), {} it does not know, {} kind(s) without its number{unnamed}\n           {:.2} USD a board, {:.2} USD for {boards}, at the maker's price for a few pieces (its own line is lower for many boards), without the kinds that have no number",
+            "parts      {} kind(s) in the fab's basic library, {} extended (a fee each), {} it does not know, {} kind(s) without its number{unnamed}\n           {:.2} USD a board, {:.2} USD for {boards}, at the fab's price for a few pieces (its own line is lower for many boards), without the kinds that have no number",
             basic.len(),
             extended.len(),
             unknown,
@@ -6005,10 +6006,10 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     if !parts_line.is_empty() {
         println!("{parts_line}");
     } else if !none.is_empty() {
-        println!("parts      {} part(s) without a supplier's number; --prices asks the maker about the rest", none.len());
+        println!("parts      {} part(s) without a supplier's number; --prices asks the fab about the rest", none.len());
     }
-    println!("next       when the maker has quoted {boards} board(s), keep the quote with these figures (the lines and the choices as its page names them):");
-    println!("           pcbcraft quote {} --boards {boards} --prices --json | sourcecraft product quote PRODUCT - --maker NAME --total PRICE --lines board=PRICE,assembly=PRICE,parts=PRICE,shipping=PRICE --options finish=enig,colour=green", path.display());
+    println!("next       when the fab has quoted {boards} board(s), keep the quote with these figures (the lines and the choices as its page names them):");
+    println!("           pcbcraft quote {} --boards {boards} --prices --json | sourcecraft product quote PRODUCT - --fab NAME --total PRICE --lines board=PRICE,assembly=PRICE,parts=PRICE,shipping=PRICE --options finish=enig,colour=green", path.display());
     Ok(true)
 }
 
@@ -8272,7 +8273,7 @@ fn new_cmd(argv: &[String]) -> Result<bool, String> {
                 kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
                 println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
             }
-            None => println!("  maker      {} has no standard build-up for {} layers in its profile", m.name, b.layers.len()),
+            None => println!("  fab        {} has no standard build-up for {} layers in its profile", m.name, b.layers.len()),
         }
     }
     println!("wrote {}", out.display());
@@ -9082,13 +9083,13 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
         pcbcraft::maker::set_copper_layers(&mut doc, n)?;
     }
     if let (Some(spec), Some(m)) = (a.get("hdi"), maker_of(&a)?) {
-        // A build-up for blind and buried vias: the maker's own if one takes them, else one made.
+        // A build-up for blind and buried vias: the fab's own if one takes them, else one made.
         let (st, s, own) = pcbcraft::hdi::build_up(&m, n, spec, a.num("thickness")?)?;
         pcbcraft::maker::set_stackup(&mut doc, &st)?;
         if own {
             println!("stackup    {} {} ({:.2} mm) takes {}", m.name, st.name, st.thickness(), s.name);
         } else {
-            println!("stackup    {} ({:.2} mm): none of {}'s own takes {}; this one is made for it, to agree with the maker before ordering", st.name, st.thickness(), m.name, s.name);
+            println!("stackup    {} ({:.2} mm): none of {}'s own takes {}; this one is made for it, to agree with the fab before ordering", st.name, st.thickness(), m.name, s.name);
             for l in &st.layers {
                 if l.kind != "copper" {
                     println!("  {:<8} {:.3} mm {}", l.kind, l.thickness, l.material);
@@ -9117,9 +9118,9 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
                 have.sort();
                 have.dedup();
                 if have.is_empty() {
-                    println!("  maker      {} has no build-up for {n} layers in its profile", m.name)
+                    println!("  fab        {} has no build-up for {n} layers in its profile", m.name)
                 } else {
-                    println!("  maker      {} has {n}-layer build-ups in its profile only in {} mm (pcbcraft stackups {n}); the maker may make more, the profile holds what was fetched", m.name, have.join(", "))
+                    println!("  fab        {} has {n}-layer build-ups in its profile only in {} mm (pcbcraft stackups {n}); the fab may make more, the profile holds what was fetched", m.name, have.join(", "))
                 }
             }
         }
@@ -9200,7 +9201,7 @@ fn like_cmd(argv: &[String]) -> Result<bool, String> {
 
 fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
-    let m = maker_of(&a)?.ok_or("no maker")?;
+    let m = maker_of(&a)?.ok_or("no fab")?;
     let counts = match a.pos.first().and_then(|s| s.parse::<usize>().ok()) {
         Some(n) => vec![n],
         None => m.layer_counts(),
@@ -9225,13 +9226,13 @@ fn stackups_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The board's build-up: its own, or the maker's usual one for its layer count when the file
+/// The board's build-up: its own, or the fab's usual one for its layer count when the file
 /// has none.
 fn stack_for(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<(pcbcraft::maker::Stackup, String), String> {
     if let Some(st) = pcbcraft::maker::stack_of(doc).filter(|st| st.copper_layers() == b.layers.len()) {
         return Ok((st, "from the board file".into()));
     }
-    let m = maker_of(a)?.ok_or("the board file has no layer build-up, and no maker is given to take one from")?;
+    let m = maker_of(a)?.ok_or("the board file has no layer build-up, and no fab is given to take one from")?;
     let st = m.stackup(b.layers.len()).ok_or_else(|| format!("{} has no build-up for {} layers", m.name, b.layers.len()))?;
     let from = format!("{}'s usual one ({}): the board file has none", m.name, st.name);
     Ok((st, from))
@@ -9483,7 +9484,7 @@ fn calc_cmd(argv: &[String]) -> Result<bool, String> {
         println!("  note       the board has no plane: the figures below hold where the layer named has unbroken copper under the track");
     }
     if let Some(l) = maker_of(&a)?.and_then(|m| m.limits(n).map(|l| (m.name.clone(), l))) {
-        println!("  maker      {} makes tracks from {} mm, gaps from {} mm, vias from {} mm with a {} mm hole", l.0, l.1.track, l.1.space, l.1.via_dia, l.1.via_drill);
+        println!("  fab        {} makes tracks from {} mm, gaps from {} mm, vias from {} mm with a {} mm hole", l.0, l.1.track, l.1.space, l.1.via_dia, l.1.via_drill);
     }
     // A build-up nobody makes gives widths nobody can use: KiCad's own starting values are one.
     if let Some(m) = maker_of(&a)? {
@@ -9709,7 +9710,7 @@ mod tests {
     #[test]
     fn a_command_knows_the_options_its_help_names() {
         let route = known_options("route").unwrap();
-        for o in ["link", "width", "anew", "rest", "grid", "maker", "quiet"] {
+        for o in ["link", "width", "anew", "rest", "grid", "fab", "maker", "quiet"] {
             assert!(route.contains(o), "route --{o}");
         }
         assert!(!route.contains("seed"), "route has no seed; place has");

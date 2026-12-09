@@ -147,14 +147,14 @@ pub struct RouteParams {
     /// own (radio lines, pairs), which keep the run they were given.
     pub knee: bool,
     /// Vias may be blind or buried: a via joins only the layers between the two it connects, and
-    /// the escape of a ball goes only as deep as it must. The maker builds such a board in
+    /// the escape of a ball goes only as deep as it must. The fab builds such a board in
     /// several pressings, at a price.
     pub blind: bool,
-    /// Which blind and buried holes the maker makes (`hdi`): the router uses those alone or
-    /// stacked. None with `blind`: the maker's 1+N+1 on its build-up for the layer count.
+    /// Which blind and buried holes the fab makes (`hdi`): the router uses those alone or
+    /// stacked. None with `blind`: the fab's 1+N+1 on its build-up for the layer count.
     pub vias: Option<crate::hdi::Structure>,
     /// The structure asked for by name (`1+N+1`, `2+N+2 cores` …), when `vias` is not given: made
-    /// on the maker's build-up for the layer count. Empty: `1+N+1`.
+    /// on the fab's build-up for the layer count. Empty: `1+N+1`.
     pub vias_spec: String,
     /// Pads (`REF.PAD`) of fine-pitch parts that get a via in the pad, filled and capped, as the
     /// balls boxed in by their neighbours do: those that `route --learn` found walled in.
@@ -355,7 +355,7 @@ pub struct Router {
     vl: usize,
     /// For each pair of layers (a × nl + b): the layers a via joining them takes up.
     cov: Vec<(usize, usize)>,
-    /// The holes the maker makes, when vias may be blind.
+    /// The holes the fab makes, when vias may be blind.
     hdi: Option<crate::hdi::Structure>,
     /// For each pair of layers: the holes of the via joining them, first and last layer, and
     /// whether it is a laser hole. Empty when every via goes through.
@@ -367,7 +367,7 @@ pub struct Router {
     /// The laser hole's pad, and the band of closed cells round the grid.
     laser_dia: f64,
     band: usize,
-    /// Cells too near the board edge for a laser hole, by the maker's rule.
+    /// Cells too near the board edge for a laser hole, by the fab's rule.
     laser_edge: Vec<bool>,
     /// Per routing class: how many nets' copper is too close for a centre line or via there.
     occ_t: Vec<Vec<u16>>,
@@ -786,7 +786,7 @@ fn joined(cov: &[(usize, usize)], nl: usize, a: usize, b: usize) -> (usize, usiz
 }
 
 /// The cover table: for each pair of layers, the layers a via joining them takes up. Through the
-/// board unless vias may be blind; then as the maker's holes allow, alone or stacked.
+/// board unless vias may be blind; then as the fab's holes allow, alone or stacked.
 /// The holes of each pair's via, as in [`Router::cov_holes`].
 fn cover_holes(nl: usize, cov: &[(usize, usize)], hdi: Option<&crate::hdi::Structure>) -> Vec<Vec<(usize, usize, bool)>> {
     let Some(h) = hdi.filter(|h| !h.free) else { return Vec::new() };
@@ -1166,13 +1166,13 @@ impl Router {
 
         // Via maps per class: per layer where vias may be blind or buried, else one for all.
         let vl = if params.blind { nl } else { 1 };
-        // The holes the maker makes: as asked, else its 1+N+1 on its build-up for the layer count.
+        // The holes the fab makes: as asked, else its 1+N+1 on its build-up for the layer count.
         let hdi: Option<crate::hdi::Structure> = if !params.blind {
             None
         } else if let Some(h) = params.vias.clone().filter(|h| h.nl == nl) {
             Some(h)
         } else {
-            // The maker's usual build-up if it takes laser holes, else the first that does.
+            // The fab's usual build-up if it takes laser holes, else the first that does.
             let made = crate::maker::Maker::load("jlcpcb").ok().and_then(|m| {
                 let lim = crate::hdi::Limits::of(&m)?;
                 let spec = params.vias_spec.as_str();
@@ -1182,7 +1182,7 @@ impl Router {
             match made {
                 Some(Ok(h)) => Some(h),
                 Some(Err(e)) => {
-                    warnings.push(format!("blind vias: {e}; any hole between any two layers is used, which no maker builds as it is"));
+                    warnings.push(format!("blind vias: {e}; any hole between any two layers is used, which no fab builds as it is"));
                     Some(crate::hdi::Structure::free(nl))
                 }
                 None => Some(crate::hdi::Structure::free(nl)),
@@ -1734,7 +1734,7 @@ impl Router {
                 let (mid, hw, hh) = (ext.center(), (ext.w() / 2.0).max(1e-6), (ext.h() / 2.0).max(1e-6));
                 // Balls so close that neither a track passes between two of them nor a via stands
                 // between four: the ones inside the outer ring are reached only through a via in
-                // the pad, which the maker fills and caps.
+                // the pad, which the fab fills and caps.
                 // A pad as large as the pitch, such as a thermal pad in the middle, is no ball.
                 let ball = |i: usize| 2.0 * pads[i].shape.hx.max(pads[i].shape.hy) < pitch;
                 let inner = |i: usize| {
@@ -3422,7 +3422,7 @@ impl Router {
                 None => i += 1,
             }
         }
-        // Each via as the holes the maker makes it of: a laser hole of its own size, stacked on
+        // Each via as the holes the fab makes it of: a laser hole of its own size, stacked on
         // a buried one, say.
         if let Some(h) = self.hdi.as_ref().filter(|h| !h.free) {
             let mine: Vec<Via> = vias.drain(first_via..).collect();

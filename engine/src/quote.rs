@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a maker's price for a board depends on, read from the board: its size and shape, layers
+//! What a fab's price for a board depends on, read from the board: its size and shape, layers
 //! and thickness, the smallest track and hole, the vias, and for assembly the parts fitted on each
-//! side, their kinds and their joints. These are the figures a maker's order form asks for, and
+//! side, their kinds and their joints. These are the figures a fab's order form asks for, and
 //! the ones a quote is kept with, so that later boards can be priced from earlier quotes.
 
 use crate::board::{Board, PadKind};

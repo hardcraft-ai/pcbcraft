@@ -171,7 +171,7 @@ saleae.json` and a commit (pcbcraft's restore points hold the board, not this fi
   fitted either, and their colour says what they are on: `check` names a corner without ground and a loop of
   the wrong colour (the colours: `probe` in the pcbcraft skill).
 - Tell the person what to buy once: a 2x4 pin header per port for the boards that are debugged, and the cable.
-- The headers are not fitted, so nothing changes for the maker but the holes and the print.
+- The headers are not fitted, so nothing changes for the fab but the holes and the print.
 
 Saleae and Logic are trademarks of Saleae, Inc. PCBCraft is not connected with Saleae; the pinout is named so
 that a board fits their analysers.

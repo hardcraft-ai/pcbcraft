@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Blind and buried vias as a maker builds them (HDI): which holes can be drilled between which
+//! Blind and buried vias as a fab builds them (HDI): which holes can be drilled between which
 //! layers, of what size, and what it takes to make the board.
 //!
 //! A board with blind vias is pressed in steps. The layers in the middle (the package) are
@@ -17,7 +17,7 @@
 use crate::json::Json;
 use crate::maker::{Maker, Stackup};
 
-/// What a maker makes, from its profile's `hdi`.
+/// What a fab makes, from its profile's `hdi`.
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub layers: (usize, usize),
@@ -111,13 +111,13 @@ pub struct Structure {
     /// Holes may be stacked on one another (filled). Else a path from one hole to the next goes
     /// aside on the layer between them (staggered).
     pub stacked: bool,
-    /// Any span at all, as one hole: what the router did before it knew of makers.
+    /// Any span at all, as one hole: what the router did before it knew of fabs.
     pub free: bool,
     /// The least distance from a laser hole to the board edge, mm.
     pub laser_edge: f64,
     /// How many times the board is pressed.
     pub pressings: usize,
-    /// What the maker drills or burns, in order.
+    /// What the fab drills or burns, in order.
     pub steps: Vec<String>,
     /// For each pair of layers (a × nl + b, a < b): the layers a via joining them takes up.
     cover: Vec<Option<(usize, usize)>>,
@@ -156,7 +156,7 @@ fn layer_name(l: usize, nl: usize) -> String {
     }
 }
 
-/// `L1-L2`, `F.Cu-In1.Cu`, `1-2`: a span, layers counted from 1 as the maker counts them.
+/// `L1-L2`, `F.Cu-In1.Cu`, `1-2`: a span, layers counted from 1 as the fab counts them.
 fn parse_span(t: &str, nl: usize) -> Option<(usize, usize)> {
     let one = |s: &str| -> Option<usize> {
         let s = s.trim();
@@ -178,9 +178,9 @@ fn parse_span(t: &str, nl: usize) -> Option<(usize, usize)> {
 }
 
 impl Structure {
-    /// Every span, as one hole: no maker would make most of them.
+    /// Every span, as one hole: no fab would make most of them.
     pub fn free(nl: usize) -> Structure {
-        let mut s = Structure { name: "any".into(), nl, order: 0, drills: Vec::new(), stacked: false, free: true, laser_edge: 0.0, pressings: 1, steps: vec!["any hole between any two layers (no maker builds this as it is)".into()], cover: Vec::new() };
+        let mut s = Structure { name: "any".into(), nl, order: 0, drills: Vec::new(), stacked: false, free: true, laser_edge: 0.0, pressings: 1, steps: vec!["any hole between any two layers (no fab builds this as it is)".into()], cover: Vec::new() };
         s.cover = (0..nl * nl).map(|i| (i / nl < i % nl).then_some((i / nl, i % nl))).collect();
         s
     }
@@ -195,7 +195,7 @@ impl Structure {
     ///   through what is pressed by then;
     /// - `staggered`: no hole stacked on another;
     /// - `L1-L2`, `In1.Cu-In4.Cu`: holes named one by one, instead of an order;
-    /// - `any`: any hole between any two layers (as one hole), which no maker builds.
+    /// - `any`: any hole between any two layers (as one hole), which no fab builds.
     ///
     /// Empty: `1+N+1`.
     pub fn parse(spec: &str, nl: usize, stack: Option<&Stackup>, lim: &Limits) -> Result<Structure, String> {
@@ -221,7 +221,7 @@ impl Structure {
                 "staggered" => stacked = false,
                 "stacked" => {
                     if !lim.stacked {
-                        return Err("the maker does not stack holes on one another".into());
+                        return Err("the fab does not stack holes on one another".into());
                     }
                     stacked = true
                 }
@@ -245,7 +245,7 @@ impl Structure {
             None => named.iter().filter(|&&(a, b)| b == a + 1 && (a < nl / 2 || b >= nl - nl / 2)).map(|&(a, b)| if a < nl / 2 { b } else { nl - 1 - a }).max().unwrap_or(0),
         };
         if order > lim.max_order {
-            return Err(format!("the maker builds up to the order {} ({}+N+{}): {order} is more", lim.max_order, lim.max_order, lim.max_order));
+            return Err(format!("the fab builds up to the order {} ({}+N+{}): {order} is more", lim.max_order, lim.max_order, lim.max_order));
         }
         if nl < 2 * order + 2 {
             return Err(format!("{order}+N+{order} needs at least {} layers: {order} laser steps on each side and a package of two", 2 * order + 2));
@@ -316,7 +316,7 @@ impl Structure {
                 }
             }
         } else {
-            // Holes named one by one: each must be one the maker makes.
+            // Holes named one by one: each must be one the fab makes.
             for &(a, b) in &named {
                 if a == 0 && b + 1 == nl {
                     continue;
@@ -328,7 +328,7 @@ impl Structure {
                     }
                     lasers.push(laser(a)?);
                 } else if outer {
-                    return Err(format!("{}-{}: from an outer step deeper than the next layer is no hole a maker drills: two laser holes stacked, or a buried one", layer_name(a, nl), layer_name(b, nl)));
+                    return Err(format!("{}-{}: from an outer step deeper than the next layer is no hole a fab drills: two laser holes stacked, or a buried one", layer_name(a, nl), layer_name(b, nl)));
                 } else {
                     if b == a + 1 {
                         core_of(a, b)?;
@@ -477,7 +477,7 @@ impl Structure {
     /// One line: `1+N+1: laser F.Cu-In1.Cu, In4.Cu-B.Cu (0.1 mm), buried In1.Cu-In4.Cu, stacked; 2 pressings`.
     pub fn describe(&self) -> String {
         if self.free {
-            return "any: every hole between any two layers, as one hole (no maker builds most of them)".into();
+            return "any: every hole between any two layers, as one hole (no fab builds most of them)".into();
         }
         let list = |k: Kind| -> Vec<String> { self.drills.iter().filter(|d| d.kind == k).map(|d| format!("{}-{}", layer_name(d.span.0, self.nl), layer_name(d.span.1, self.nl))).collect() };
         let mut parts = Vec::new();
@@ -504,7 +504,7 @@ impl Structure {
     }
 }
 
-/// The maker's build-ups for `nl` layers on which the structure `spec` can be made, the usual
+/// The fab's build-ups for `nl` layers on which the structure `spec` can be made, the usual
 /// first, each with the structure as made on it.
 pub fn stackups_for(maker: &Maker, nl: usize, spec: &str) -> Vec<(Stackup, Structure)> {
     let Some(lim) = Limits::of(maker) else { return Vec::new() };
@@ -512,11 +512,11 @@ pub fn stackups_for(maker: &Maker, nl: usize, spec: &str) -> Vec<(Stackup, Struc
 }
 
 /// A build-up for the structure `spec` on `nl` layers, `thickness` mm finished (default 1.6): one
-/// of the maker's own if one takes it, else one made for it, to agree with the maker - its
+/// of the fab's own if one takes it, else one made for it, to agree with the fab - its
 /// package for the middle layers, and a laser prepreg (the thinnest the catalogue uses that the
 /// laser goes through, with its dielectric constant) for each step, the package's dielectrics
 /// scaled so that the board keeps its thickness. Returns the build-up, the structure on it, and
-/// whether it is the maker's own.
+/// whether it is the fab's own.
 pub fn build_up(maker: &Maker, nl: usize, spec: &str, thickness: Option<f64>) -> Result<(Stackup, Structure, bool), String> {
     let lim = Limits::of(maker).ok_or_else(|| format!("{} has no blind or buried vias in its profile", maker.name))?;
     let t = thickness.unwrap_or(1.6);
@@ -525,7 +525,7 @@ pub fn build_up(maker: &Maker, nl: usize, spec: &str, thickness: Option<f64>) ->
     }
     let order = Structure::parse(spec, nl, None, &lim)?.order;
     if order == 0 {
-        return Err("holes named one by one with no laser step: the maker's build-ups take them as they are".into());
+        return Err("holes named one by one with no laser step: the fab's build-ups take them as they are".into());
     }
     // The laser prepreg: the commonest ply in the catalogue that the default hole goes through.
     let mut plies: Vec<(String, f64, f64, usize)> = Vec::new();
@@ -598,8 +598,8 @@ pub fn build_up(maker: &Maker, nl: usize, spec: &str, thickness: Option<f64>) ->
     Ok((st, s, false))
 }
 
-/// What is wrong with a board's blind and buried vias, for the maker: holes no structure of the
-/// maker's has, laser holes of the wrong size or too near the edge or one another, and how the
+/// What is wrong with a board's blind and buried vias, for the fab: holes no structure of the
+/// fab's has, laser holes of the wrong size or too near the edge or one another, and how the
 /// board is made.
 pub fn check(board: &crate::board::Board, stack: Option<&Stackup>, lim: &Limits) -> Vec<String> {
     let nl = board.layers.len();
@@ -609,14 +609,14 @@ pub fn check(board: &crate::board::Board, stack: Option<&Stackup>, lim: &Limits)
         return out;
     }
     if nl < lim.layers.0 || nl > lim.layers.1 {
-        out.push(format!("blind or buried vias on {nl} layers: the maker makes them on {} to {}", lim.layers.0, lim.layers.1));
+        out.push(format!("blind or buried vias on {nl} layers: the fab makes them on {} to {}", lim.layers.0, lim.layers.1));
         return out;
     }
     let mut spans: Vec<(usize, usize)> = blind.iter().filter_map(|v| v.span).collect();
     spans.sort();
     spans.dedup();
     // The structure the board's holes fit: the lowest order that has them all, with every
-    // buried hole the maker drills; else the plain 1+N+1, to name what does not fit.
+    // buried hole the fab drills; else the plain 1+N+1, to name what does not fit.
     let with = |o: usize| Structure::parse(&format!("{o}+N+{o} cores steps"), nl, stack, lim).or_else(|_| Structure::parse(&format!("{o}+N+{o} steps"), nl, stack, lim)).ok();
     let s = (1..=lim.max_order).filter_map(with).find(|s| spans.iter().all(|&sp| s.drill(sp).is_some())).or_else(|| with(1));
     let name = |(a, b): (usize, usize)| format!("{}-{}", layer_name(a, nl), layer_name(b, nl));
@@ -624,16 +624,16 @@ pub fn check(board: &crate::board::Board, stack: Option<&Stackup>, lim: &Limits)
         Some(s) => {
             let odd: Vec<String> = spans.iter().filter(|&&sp| s.drill(sp).is_none()).map(|&sp| name(sp)).collect();
             if !odd.is_empty() {
-                out.push(format!("blind or buried vias {} are no hole the maker makes: a laser hole goes one layer in from an outer step, a buried one through the package or a core; route with --blind to use only those", odd.join(", ")));
+                out.push(format!("blind or buried vias {} are no hole the fab makes: a laser hole goes one layer in from an outer step, a buried one through the package or a core; route with --blind to use only those", odd.join(", ")));
             }
             let used: Vec<&Drill> = s.drills.iter().filter(|d| spans.contains(&d.span)).collect();
             let order = used.iter().filter(|d| d.kind == Kind::Laser).map(|d| if d.span.0 < nl / 2 { d.span.1 } else { nl - 1 - d.span.0 }).max().unwrap_or(0);
             let buried = used.iter().filter(|d| d.kind == Kind::Buried).count();
             let lasers = used.iter().filter(|d| d.kind == Kind::Laser).count();
             if lasers == 0 {
-                out.push(format!("buried vias only, no laser: {buried} buried span(s); order the board with buried vias, the maker quotes it after review"));
+                out.push(format!("buried vias only, no laser: {buried} buried span(s); order the board with buried vias, the fab quotes it after review"));
             } else {
-                out.push(format!("HDI: order {order} ({order}+N+{order}), {lasers} laser span(s), {buried} buried span(s): order the board as HDI; the maker quotes it after an engineer's review"));
+                out.push(format!("HDI: order {order} ({order}+N+{order}), {lasers} laser span(s), {buried} buried span(s): order the board as HDI; the fab quotes it after an engineer's review"));
             }
         }
         None => out.push(format!("blind or buried vias {}: the build-up has no laser step for them (prepreg of {} to {} mm between the outer layers)", spans.iter().map(|&sp| name(sp)).collect::<Vec<_>>().join(", "), lim.dielectric.0, lim.dielectric.1)),
@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn one_n_one_on_six_layers_of_the_makers_build_up() {
+    fn one_n_one_on_six_layers_of_the_fabs_build_up() {
         let m = Maker::load("jlcpcb").unwrap();
         let st = m.stackup(6).unwrap();
         let s = Structure::parse("", 6, Some(&st), &lim()).unwrap();
@@ -719,7 +719,7 @@ mod tests {
         let st = m.stackup(8).unwrap();
         let e = Structure::parse("2+N+2", 8, Some(&st), &lim()).unwrap_err();
         assert!(e.contains("prepreg"), "{e}");
-        // Without a build-up to go by, the maker's default sizes.
+        // Without a build-up to go by, the fab's default sizes.
         let s = Structure::parse("2+N+2 cores", 8, None, &lim()).unwrap();
         assert!(s.drill((1, 2)).is_some_and(|d| d.kind == Kind::Laser && (d.drill - 0.1).abs() < 1e-9 && (d.dia - 0.25).abs() < 1e-9));
         assert!(s.drill((2, 5)).is_some_and(|d| d.kind == Kind::Buried));
@@ -732,14 +732,14 @@ mod tests {
         assert!(!own && st.copper_layers() == 8 && (st.thickness() - 1.6).abs() < 0.01, "{} {:.3}", st.name, st.thickness());
         assert_eq!(s.order, 2);
         assert!(s.drill((1, 2)).is_some_and(|d| d.kind == Kind::Laser));
-        // The maker's own where it has one.
+        // The fab's own where it has one.
         assert!(build_up(&m, 6, "1+N+1", None).unwrap().2);
     }
 
     #[test]
     fn buried_only_without_a_laser() {
         let m = Maker::load("jlcpcb").unwrap();
-        // The maker's usual 4 layers: 7628 outside, which no laser goes through; buried holes do.
+        // The fab's usual 4 layers: 7628 outside, which no laser goes through; buried holes do.
         let st = m.stackup(4).unwrap();
         assert!(Structure::parse("1+N+1", 4, Some(&st), &lim()).is_err());
         let s = Structure::parse("no-laser", 4, Some(&st), &lim()).unwrap();
