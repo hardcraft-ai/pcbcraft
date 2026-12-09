@@ -74,3 +74,34 @@ fn a_pour_that_ends_on_a_pad_joins_it_and_a_far_move_keeps_it() {
     let moved = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
     assert!(!moved.contains("filled_polygon"), "a part moved in the pour takes its fill away");
 }
+
+/// A plane poured round copper of the board as it was: a via of another net stood where the pour
+/// has its clearance hole. The copper is taken up and routed anew, and the plane's own via comes
+/// where that hole was. The old fill must not make the new via look as if it stood outside its
+/// plane: it is the pad's only way to it, and the tidy after routing would take it away.
+#[test]
+fn copper_taken_up_takes_the_old_fill_with_it() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND") (net 2 "S")
+  (footprint "tp" (layer "F.Cu") (at 5 -2) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND")))
+  (footprint "tp" (layer "F.Cu") (at 15 -2) (property "Reference" "TP2" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND")))
+  (via (at 5 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2) (uuid "00000000-0000-0000-0000-0000000000a1"))
+  (zone (net 1) (net_name "GND") (layer "B.Cu") (uuid "00000000-0000-0000-0000-00000000f333") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes)
+    (polygon (pts (xy 0 -5) (xy 20 -5) (xy 20 5) (xy 0 5)))
+    (filled_polygon (layer "B.Cu") (pts (xy 6 -5) (xy 20 -5) (xy 20 5) (xy 6 5)))))"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    let gnd = b.net_id("GND").unwrap();
+    b.drop_copper();
+    assert!(b.zones.iter().all(|z| z.fills.is_empty()), "the fill was poured round copper that is gone");
+    // The router's way down to the plane: a piece out of TP1 and a via where the old one stood.
+    use pcbcraft::board::{Track, Via};
+    use pcbcraft::geom::Pt;
+    b.vias.push(Via { pos: Pt::new(5.0, 0.0), dia: 0.6, drill: 0.3, net: gnd, span: None, locked: false });
+    b.tracks.push(Track { a: Pt::new(5.0, -2.0), b: Pt::new(5.0, 0.0), width: 0.25, layer: 0, net: gnd, locked: false });
+    let taken = drc::drop_dangling(&mut b, &[gnd]);
+    assert_eq!(taken, 0, "the via joins the pad to its plane");
+    assert_eq!(b.vias.len(), 1);
+}

@@ -2356,6 +2356,12 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     if axial_first {
         let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
         let open: Vec<usize> = drc::check(b).unconnected.iter().map(|u| u.0).collect();
+        // The board as the router left it, its pieces no longer held: what a net routed again
+        // without its pieces is measured against.
+        let mut routed = b.clone();
+        for t in routed.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
+            t.locked = false;
+        }
         let dropped = b.tracks.iter().filter(|t| t.locked && is_stub(t) && open.contains(&t.net)).count();
         b.tracks.retain(|t| !(t.locked && is_stub(t) && open.contains(&t.net)));
         for t in b.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
@@ -2368,6 +2374,10 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             let tidy = drc::drop_dangling(b, &open);
             if tidy > 0 {
                 println!("  stubs      {tidy} track(s) that led to a piece taken up");
+            }
+            let back = keep_the_better(b, &routed, &open);
+            if back > 0 {
+                println!("  stubs      {back} net(s) came out worse without their pieces and have the copper they were routed with again");
             }
         }
     }
@@ -2388,12 +2398,70 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
         let ends: Vec<pcbcraft::geom::Pt> = drc::check(b).violations.iter().filter(|v| v.kind == "dangling").map(|v| v.at).collect();
         let near = |p: pcbcraft::geom::Pt| ends.iter().any(|e| e.dist(p) < 0.05);
         let before = b.tracks.len();
-        b.tracks.retain(|t| !(is_stub(t) && (near(t.b) || near(t.a))));
+        let was = if ends.is_empty() { Default::default() } else { open_by_net(b) };
+        let mut gone = Vec::new();
+        b.tracks.retain(|t| {
+            let go = is_stub(t) && (near(t.b) || near(t.a));
+            if go {
+                gone.push(t.clone());
+            }
+            !go
+        });
+        // A dangling end beside a piece is not always the piece's own: another track of the net
+        // may end there (a twin taken away), with the route going on through the piece. A net the
+        // taking opened has its pieces back.
+        if !gone.is_empty() {
+            let now = open_by_net(b);
+            let worse: Vec<usize> = now.iter().filter(|(n, k)| **k > was.get(*n).copied().unwrap_or(0)).map(|(n, _)| *n).collect();
+            b.tracks.extend(gone.into_iter().filter(|t| worse.contains(&t.net)));
+        }
         if b.tracks.len() < before {
             println!("  stubs      {} piece(s) the routing did not meet taken up", before - b.tracks.len());
         }
     }
     r
+}
+
+/// Open links by net, as the check counts them.
+fn open_by_net(b: &Board) -> std::collections::HashMap<usize, usize> {
+    let mut m = std::collections::HashMap::new();
+    for u in drc::check(b).unconnected {
+        *m.entry(u.0).or_insert(0usize) += u.1;
+    }
+    m
+}
+
+/// Faults that keep a board from being made: copper too near, at the edge, in a keep-out.
+fn hard_faults(b: &Board) -> usize {
+    drc::check(b).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count()
+}
+
+/// After `nets` were routed again on `b`, give each that came out with more open links than it had
+/// on `before` its copper from there, where that brings no new fault; and if the board as a whole
+/// is still worse off, take `before` as it was. How many nets went back.
+fn keep_the_better(b: &mut Board, before: &Board, nets: &[usize]) -> usize {
+    let was = open_by_net(before);
+    let now = open_by_net(b);
+    let total = |m: &std::collections::HashMap<usize, usize>| m.values().sum::<usize>();
+    let worse: Vec<usize> = nets.iter().copied().filter(|n| now.get(n).copied().unwrap_or(0) > was.get(n).copied().unwrap_or(0)).collect();
+    let mut back = 0;
+    if !worse.is_empty() {
+        let mut c = b.clone();
+        c.tracks.retain(|t| !worse.contains(&t.net));
+        c.vias.retain(|v| !worse.contains(&v.net));
+        c.tracks.extend(before.tracks.iter().filter(|t| worse.contains(&t.net)).cloned());
+        c.vias.extend(before.vias.iter().filter(|v| worse.contains(&v.net)).cloned());
+        if total(&open_by_net(&c)) < total(&now) && hard_faults(&c) <= hard_faults(b) {
+            *b = c;
+            back = worse.len();
+        }
+    }
+    if total(&open_by_net(b)) > total(&was) && hard_faults(before) <= hard_faults(b) {
+        let changed = nets.iter().filter(|n| b.tracks.iter().filter(|t| t.net == **n).count() != before.tracks.iter().filter(|t| t.net == **n).count()).count();
+        *b = before.clone();
+        back = back.max(changed);
+    }
+    back
 }
 
 /// Take away the second of two tracks laid end on end on one layer of one net, unless it is

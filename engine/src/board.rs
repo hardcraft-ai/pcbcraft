@@ -405,9 +405,19 @@ pub struct Board {
 
 impl Board {
     /// Take up the copper that may be taken up: all but what is locked.
+    /// The zones' fills go with it when anything was taken up: they were poured round copper that
+    /// is gone (the clearance holes of another net's vias), and a via laid later where such a hole
+    /// was would read as standing outside its plane and be taken away as leading nowhere. Without
+    /// fills a zone counts by its outline until it is poured again (`pcbcraft fill`).
     pub fn drop_copper(&mut self) {
+        let before = self.tracks.len() + self.vias.len();
         self.tracks.retain(|t| t.locked);
         self.vias.retain(|v| v.locked);
+        if self.tracks.len() + self.vias.len() < before {
+            for z in self.zones.iter_mut() {
+                z.fills.clear();
+            }
+        }
     }
 
     /// For each part, a net whose locked copper ends on one of its pads. Such a part is held by
