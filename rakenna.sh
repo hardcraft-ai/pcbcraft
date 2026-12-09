@@ -11,6 +11,15 @@
 #                              build the command on this Mac from the tag and add it to that GitHub release,
 #                              for when GitHub's Mac runners were not to be had
 #   sh rakenna.sh vscode       the VS Code extension as vscode/pcbcraft-X.Y.Z.vsix, the app's page packed in it
+#   sh rakenna.sh merge wip/NAME ["message"]
+#                              the branch merged into main the one safe way: main fetched, the branch merged
+#                              onto it in a worktree of its own, ci run on what came out, pushed, the branch
+#                              deleted; again from the start (three times at most) when main moved meanwhile
+#
+# ci, test, clippy and merge take one lock on the machine (PCBCRAFT_LOCK, by default beside the
+# toolchain): several sessions building and testing at once slow each other down until tests that
+# keep time fail, and a merge checked while another lands is checked on the wrong main. The one that
+# waits says every minute who holds the lock; a lock whose holder has ended is taken over.
 set -e
 cd "$(dirname "$0")/engine"
 H=/Volumes/HOMEROS/rust
@@ -47,7 +56,64 @@ test_db() {
   f="${PCBCRAFT_SERVICE:-$HOME/Library/Application Support/pcbcraft/service}/settings.json"
   [ -n "${PCBCRAFT_TEST_DB:-}" ] || [ ! -f "$f" ] || export PCBCRAFT_TEST_DB="$(sed -n 's/.*"test_db": *"\([^"]*\)".*/\1/p' "$f" | head -1)"
 }
+LOCK="${PCBCRAFT_LOCK:-$([ -d "$H" ] && echo "$H" || echo "${TMPDIR:-/tmp}")/pcbcraft-ci.lock}"
+lock() {
+  [ "${PCBCRAFT_LOCK_HELD:-}" = "$LOCK" ] && return 0
+  said=0
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    pid="$(sed -n 's/^pid //p' "$LOCK/owner" 2>/dev/null)"
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      echo "lock     $LOCK was left by $pid, which has ended: taken over"
+      rm -rf "$LOCK"; continue
+    fi
+    # Made but its owner not yet written: a holder that died at once leaves it so.
+    if [ -z "$pid" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then rm -rf "$LOCK"; continue; fi
+    now=$(date +%s)
+    if [ $((now - said)) -ge 60 ]; then
+      echo "waiting  for the build lock: $(tr '\n' ' ' < "$LOCK/owner" 2>/dev/null)"; said=$now
+    fi
+    sleep 5
+  done
+  printf 'pid %s\nwhat %s\ndir %s\nsince %s\n' $$ "$1" "$(cd .. && pwd)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$LOCK/owner"
+  export PCBCRAFT_LOCK_HELD="$LOCK"
+  trap 'rm -rf "$LOCK"' EXIT
+  trap 'exit 130' INT TERM HUP
+}
 case "${1:-build}" in
+  test|clippy|ci) lock "$1" ;;
+esac
+case "${1:-build}" in
+  merge)
+    br="${2:?the branch to merge, as wip/NAME}"
+    msg="${3:-Merge $br}"
+    lock "merge $br"
+    root="$(cd .. && pwd)"
+    tries=0
+    while :; do
+      tries=$((tries + 1))
+      git -C "$root" fetch -q origin
+      w="$(mktemp -d)"
+      git -C "$root" worktree add -q --detach "$w" origin/main
+      gone() { git -C "$root" worktree remove --force "$w"; }
+      if ! (cd "$w" && git merge --no-ff -q -m "$msg" "origin/$br"); then
+        gone; echo "merge    $br does not merge cleanly onto main: rebase it on origin/main first"; exit 1
+      fi
+      # Checked in a target folder of its own: the command in use here is not the one being checked.
+      if ! (cd "$w" && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR-merge}" sh rakenna.sh ci); then
+        gone; echo "merge    ci failed on main with $br merged: nothing pushed"; exit 1
+      fi
+      if git -C "$w" push -q origin HEAD:main; then
+        echo "merge    $br is in main: $(git -C "$w" log --oneline -1)"
+        gone; break
+      fi
+      gone
+      [ $tries -lt 3 ] || { echo "merge    main moved three times while it was checked: nothing pushed"; exit 1; }
+      echo "merge    main moved while the merge was checked: once more"
+    done
+    git -C "$root" push -q origin --delete "$br" || true
+    [ "$(git -C "$root" branch --show-current)" = "$br" ] || git -C "$root" branch -D -q "$br" 2>/dev/null || true
+    echo "merge    next: sh rakenna.sh (this machine's command), the helpers and the app"
+    ;;
   test) cargo test --release; test_db; store test; signed ;;
   clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
   run) shift; cargo build --release --quiet; store build --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
