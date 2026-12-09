@@ -1,0 +1,72 @@
+---
+name: board-review
+description: Have others review a KiCad board before it is ordered, with pcbcraft review - one folder of plain files with the board to turn in 3D and 2D, the schematic, the Gerbers drawn as the maker will make them, every manufacturing file to take and a list of questions to answer and send - choose the questions with the user, decide where the answers go, put the folder where only those given its address find it, and read the answers back into the project's notes. Use when the user wants a design review, a second pair of eyes, to show a board to a colleague, customer or maker, to send a link to a board, or asks how someone without KiCad can look at the Gerbers or the schematic.
+---
+
+# A board for others to review
+
+A review is a folder that any web server serves as it is. Whoever opens its address sees the board, turns it in
+3D, looks at the schematic beside it (what is picked on one, the other flies to and lights), sees the Gerbers as the board will be
+made (from above, from below, layer by layer, with a ruler), takes the manufacturing files, and answers the
+questions of the review beside all of it. Nothing needs to be installed on their side, and nothing is fetched
+from elsewhere.
+
+The address is the only lock: anyone who has it sees the board. Ask the user who the board belongs to before it
+goes anywhere, and put a board that is not theirs to share only where its owner says.
+
+## 1. Before making it
+
+Check what the reviewer would trip over first, and say it to the user:
+
+- `pcbcraft check BOARD`: missing links and clearance faults are better fixed than reviewed.
+- `pcbcraft notes BOARD`: the project's notes feed the review. A `purpose` note becomes its introduction, every
+  `open` note a question the designer asks, every `warn` note something the reviewer is asked to check. A board
+  with no purpose note reaches the reviewer without a word of what it is for: write one with the user
+  (`pcbcraft notes BOARD --add "…" --kind purpose`).
+- `pcbcraft models BOARD`: parts without a 3D model are drawn as boxes. That is fine for a review; say so.
+
+## 2. The questions
+
+Every review carries a short checklist that comes with PCBCraft (fit, parts, circuit, making). Talk through with
+the user what else this board needs answered, and write it into a text file of the project:
+
+```
+# Power
+- Is the input protected against reversed polarity?
+- Is @U3 cool enough at 1 A without a heatsink?
+# Radio
+- Is @net:ANT kept clear of copper on every layer under the antenna?
+```
+
+One question a line, `# name` starts a group, `@U3` or `@net:VCC` ties a question to a part or net (the reviewer
+clicks it and the board flies there). `--no-checklist` leaves the checklist out when the user's list covers it.
+
+## 3. Where the answers go
+
+- `--send URL`: the page posts the answers to that address as a form (fields `board`, `revision`, `review`, `link`,
+  `name`, `email`, `answers`). The form service decides where they end up: a mailbox, a ticket, a database. A
+  service that asks for a proof of work (ALTCHA) takes `--challenge URL` and `--widget URL` too.
+- Without `--send`, the reviewer saves the answers as a text file and sends it back by hand. Good enough for one
+  colleague; say so to the user.
+
+## 4. Making and publishing
+
+```
+pcbcraft review BOARD [-o DIR] [--questions FILE] [--by "NAME"] [--send URL …]
+```
+
+Without `-o` the review goes into the project's fab folder (`fab/review`). It makes the manufacturing files the
+same way as `pcbcraft fab`, so a review shows exactly what would be ordered. Look at it before it goes out:
+`python3 -m http.server -d DIR 8000`, then http://localhost:8000/.
+
+Publish by copying the folder under a name nobody can guess (`--json` prints `id`, 26 random letters and digits,
+meant for that): `https://host/<id>/`. Any static host does: a company web server, an internal one, a bucket
+with a web front. The folder has a `robots.txt` that keeps it out of search engines and pages that say the same;
+the server should not list its folders. To withdraw a review, delete its folder.
+
+## 5. When the answers come
+
+Read them with the user. Each issue becomes a note of the project (`pcbcraft notes BOARD --add "…" --kind open
+--about U3`), or a fix at once; a question answered OK that settles an open note closes it (`pcbcraft notes BOARD --done N --say "…"`). Make
+the next review from the changed board: a new folder, a new address, the old one deleted when it is no longer
+needed.

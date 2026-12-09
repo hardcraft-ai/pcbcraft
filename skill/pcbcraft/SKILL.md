@@ -681,6 +681,10 @@ block or the project; a long one gets a remark, and a shorter one is the user's 
 `pcbcraft proof board.kicad_pcb` writes the board at its true size as a PDF (A4, or `--paper a3`) for checking
 footprints against real parts before ordering; tell the user to print at 100 % and to measure the ruler on the page.
 
+Before a board is ordered, others can look it over: `pcbcraft review` makes a folder with the board in 3D and 2D,
+the schematic, the Gerbers drawn as made, the manufacturing files and questions to answer, for any web server to
+serve under an address only the reviewers get. The `board-review` skill has the way through it.
+
 `pcbcraft fab` is for trial runs and says so on the boards (`r4-x`). `pcbcraft release board.kicad_pcb` gives the
 next revision for good: it cannot be taken back, so **never release without being asked to in so many words**. It
 is refused while links are missing, copper is too near or the board is not what its schematic says; pass

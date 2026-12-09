@@ -21,7 +21,7 @@ curl -fsSL "$base/$asset" -o "$tmp/cmd.tar.gz"
 curl -fsSL "$base/pcbcraft-skills.tar.gz" -o "$tmp/skills.tar.gz"
 tar -xzf "$tmp/cmd.tar.gz" -C "$tmp"
 install -m 755 "$tmp/pcbcraft" "$bin/pcbcraft"
-rm -rf "$share/skill" "$share/recipes"
+rm -rf "$share/skill" "$share/recipes" "$share/page"
 tar -xzf "$tmp/skills.tar.gz" -C "$share"
 for s in "$share"/skill/*; do
   name="$(basename "$s")"
@@ -32,6 +32,7 @@ done
 echo "installed: $("$bin/pcbcraft" version)"
 echo "  command  $bin/pcbcraft"
 echo "  skills   $share/skill (linked into ~/.claude/skills), recipes in $share/recipes"
+echo "  page     $share/page (the viewers pcbcraft review puts into a review)"
 case ":$PATH:" in *":$bin:"*) ;; *) echo "  note     $bin is not on PATH: add it, or set PCBCRAFT_BIN to a folder that is" ;; esac
 command -v git >/dev/null || echo "  note     git is needed: restore points are commits"
 [ -d /Applications/KiCad ] || command -v kicad-cli >/dev/null || echo "  note     KiCad 9 is needed for schematics, fills, manufacturing files and KiCad's own check"
