@@ -1236,6 +1236,30 @@ pub fn start_over(state: &App) -> Result<String, String> {
     })
 }
 
+/// What a reset of the open board's branch would do (fetched now): as JSON, with a line to show.
+pub fn reset_plan(state: &App) -> Result<String, String> {
+    let g = state.session.lock().map_err(|e| e.to_string())?;
+    let s = g.as_ref().ok_or("open a board first")?;
+    let plan = Project::of(&s.path).reset_plan()?;
+    let mut j = plan.to_json();
+    j.set("line", plan.describe().into());
+    Ok(j.write())
+}
+
+/// The open board's branch brought in line with its remote, the history kept in a bundle; the
+/// board read again.
+pub fn reset_project(state: &App) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    with(state, |s| {
+        Project::of(&s.path).reset()?;
+        let new = load(s.path.clone())?;
+        *s = new;
+        Ok(view(s).write())
+    })
+}
+
 /// Take the open board's project out of the workspace, into the waste basket.
 pub fn remove_project(state: &App) -> Result<String, String> {
     if state.busy.load(Ordering::SeqCst) {
@@ -1686,6 +1710,8 @@ pub fn call(state: &App, events: &Events, cmd: &str, args: &Json) -> Result<Json
         "save_edits" => text(save_edits(a.text("note")?, state)),
         "restore_point" => text(restore_point(a.count("id")?, state)),
         "start_over" => text(start_over(state)),
+        "reset_plan" => text(reset_plan(state)),
+        "reset_project" => text(reset_project(state)),
         "remove_project" => text(remove_project(state)),
         "open_in_kicad" => none(open_in_kicad(state)),
         "memory" => Ok(memory(state).into()),

@@ -185,6 +185,13 @@ Every command that saves a restore point records its command line. `pcbcraft ses
 writes them out as a script; after a change of the schematic, or for a branch, `BOARD=widget sh redo.sh` runs the
 same steps again. Points made in the app or by hand in KiCad have no command: the script says where they were.
 
+A project that is only looked at and reviewed gathers restore points all the same. `pcbcraft reset widget --dry-run`
+fetches from the project's remote and says what a reset would drop (restore points, other commits and changes not on
+the remote) and take in; `pcbcraft reset widget` then brings the branch to the remote's state (the app's Reset…). It
+cannot be undone in the ordinary way, so tell the user what goes and ask first: the history as it was is kept in a
+bundle in the git folder (`.git/pcbcraft/reset/`), from where `git fetch BUNDLE` takes something back. Other
+branches stay; a project with no remote is refused.
+
 ## The service: every long run is queued and kept
 
 `route`, `place` and `explore` (also under `try`) run through a daemon on the machine. Nothing changes in how

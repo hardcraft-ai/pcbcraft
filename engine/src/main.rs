@@ -239,6 +239,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
                                            history keeps every one
+  pcbcraft reset  BOARD [--dry-run] [--json]
+                                           the branch brought in line with its remote repository: fetched,
+                                           and the restore points, commits and changes not on the remote
+                                           gone, the board as the remote has it. The history as it was is
+                                           kept first in a bundle in the git folder. --dry-run says what
+                                           would go and come. Other branches stay
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -1365,6 +1371,7 @@ fn main() -> ExitCode {
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
         "start-over" => start_over_cmd(&argv[1..]),
+        "reset" => reset_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
@@ -5385,6 +5392,34 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// The branch brought in line with its remote: the restore points and other work not on the
+/// remote go, the history as it was kept in a bundle.
+fn reset_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["dry-run", "json"])?;
+    let path = a.board()?;
+    let project = pcbcraft::project::Project::of(&path);
+    if a.has("dry-run") {
+        let plan = project.reset_plan()?;
+        if a.has("json") {
+            println!("{}", plan.to_json().pretty());
+        } else {
+            println!("reset      would bring {}", plan.describe());
+            println!("           nothing changed yet; without --dry-run the history as it is now is kept in a bundle first");
+        }
+        return Ok(true);
+    }
+    let (plan, bundle) = project.reset()?;
+    if a.has("json") {
+        let mut j = plan.to_json();
+        j.set("bundle", bundle.to_string_lossy().to_string().into());
+        println!("{}", j.pretty());
+    } else {
+        println!("reset      {}", plan.describe());
+        println!("kept       the history as it was: {} (git fetch it to take something back)", bundle.display());
     }
     Ok(true)
 }
