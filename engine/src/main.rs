@@ -870,6 +870,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            has no room stays and check names it. Nothing is routed: every
                                            stretch stays between the pads, vias and branches that hold
                                            it. Locked copper stays. Refused if the board would check worse
+  pcbcraft style  BOARD [--json]
+                                           how the copper looks beside boards routed by hand: vias for
+                                           each link, detour, sharp corners, odd angles, tracks laid
+                                           alone or side by side, broken runs, entries from the side,
+                                           copper on the wrong side of a two-layer board, planes in
+                                           pieces; each scored 0..1 against the range hand-routed boards
+                                           fall in, and a score 0..100 for ranking boards that pass the
+                                           check. A measure, not a rule: nothing is written
   pcbcraft pads   BOARD [REF | REF.PAD | NET]... [--json]
                                            where pads are: part, pad, net, centre, size, turn, layers
                                            and kind, for the parts, pads and nets named (all without)
@@ -1343,6 +1351,7 @@ fn main() -> ExitCode {
         "entries" => entries_cmd(&argv[1..]),
         "widen" => widen_cmd(&argv[1..]),
         "tighten" => tighten_cmd(&argv[1..]),
+        "style" => style_cmd(&argv[1..]),
         "fields" => fields_cmd(&argv[1..]),
         "packages" => packages_cmd(&argv[1..]),
         "quote" => quote_cmd(&argv[1..]),
@@ -4328,12 +4337,13 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
             if let Some(b) = a.get("board") {
                 jobs.retain(|j| run_board(j) == b || run_board(j).strip_suffix(".kicad_pcb") == Some(b));
             }
-            // --rank: the runs that left a board, the best first: open links, faults, vias, copper.
+            // --rank: the runs that left a board, the best first: open links, faults, the style
+            // (whole points, best first; runs from before it have none), vias, copper.
             if a.has("rank") {
                 jobs.retain(|j| run_figure(j, "unconnected_links").is_some());
                 let key = |j: &Json| {
                     let n = |k: &str| run_figure(j, k).unwrap_or(0.0);
-                    (n("unconnected_links"), n("clearance") + n("edge") + n("keepout") + n("via_pad"), n("vias"), n("track_mm"))
+                    (n("unconnected_links"), n("clearance") + n("edge") + n("keepout") + n("via_pad"), -run_figure(j, "style").unwrap_or(0.0).round(), n("vias"), n("track_mm"))
                 };
                 jobs.sort_by(|x, y| key(x).partial_cmp(&key(y)).unwrap_or(std::cmp::Ordering::Equal));
                 jobs.truncate(a.num("top")?.map(|n| n as usize).unwrap_or(10).max(1));
@@ -6609,6 +6619,29 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
         *b = tight;
         println!("tighten    {} (--no-tighten leaves it as routed)", tighten_line(&rep));
     }
+}
+
+fn style_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let (b, _) = kicad::load(&a.board()?)?;
+    let st = pcbcraft::style::measure(&b);
+    if a.has("json") {
+        println!("{}", st.json().pretty());
+        return Ok(true);
+    }
+    for f in &st.figures {
+        let mark = if f.score >= 0.999 { "as a hand" } else if f.score <= 0.001 { "worse than a hand" } else { "" };
+        let v = if f.value.abs() < 0.005 { 0.0 } else { f.value };
+        println!("  {:<22} {:>8.2}   {:.2}  (good to {}, bad from {}) {mark}", f.key, v, f.score, f.good, f.bad);
+    }
+    for l in &st.left_out {
+        println!("  left out   {l}");
+    }
+    println!("style      {:.0} of 100", st.score);
+    if st.open > 0 {
+        println!("  note       {} link(s) open: the style of a board not joined in full is not to be compared with one that is", st.open);
+    }
+    Ok(true)
 }
 
 fn tighten_cmd(argv: &[String]) -> Result<bool, String> {

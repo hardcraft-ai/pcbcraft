@@ -335,6 +335,24 @@ supply track or pour) and pads with a via in them are not asked of. A square pad
 `--fix` leaves an entry whose first piece carries a branch or a via part-way along, and one with no clear way
 for a short straight piece and one turn; those are moved in KiCad or the net is laid again (`route --link NET --anew`).
 
+## How a hand would rate it: style
+
+`pcbcraft style BOARD` measures how the copper looks beside boards routed by hand, in figures that do
+not grow with the board: signal vias for each link, the detour of the nets joined with track, corners of
+90 degrees or sharper for each 100 links, copper at odd angles, copper with no track of another net
+alongside (surface-mount boards: a hand lays rows of pins out as a bundle), turns for each 100 mm, pads
+entered from the side, copper on the other side than the parts' leads ask (two layers: a hand routes a
+board of leaded parts on the back) and the share of a filled plane outside its largest piece. Each is
+scored 0..1 against the range the hand-routed boards of a corpus fall in, and the board gets 0..100
+(`--json` the same as data; fill the planes first, or that figure is left out).
+
+It is a measure, not a rule: the check says whether a board can be made, the style which of several
+that can be made a designer would sooner have. `explore` and `queue --rank` use it so: results alike in
+faults and open links are set in order by their style (whole points), then by copper. A board with links
+open has its style printed with a note, and is not to be compared with one joined in full. Read the
+figures with the lowest scores to the person: they say what to work on (`tighten` for corners and odd
+angles, laying a net again for its detour, the planes when they fall into pieces).
+
 ## Pulling the copper tight: tighten
 
 A router leaves copper that is whole and legal and still not as a hand would lay it: a run that goes out of its

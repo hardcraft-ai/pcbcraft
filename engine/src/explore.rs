@@ -396,7 +396,8 @@ pub fn run_guarded(board_src: &str, project_src: Option<&str>, job: &Job, stop: 
 
 /// What a result is ranked by, smaller first: rule errors in the copper, then what is left for a
 /// person to settle (open connections and overlapping courtyards), then copper (a via counted as
-/// 2 mm of track).
+/// 2 mm of track). Between those, `better` puts the style first: results that pass alike are
+/// set in order by how near a hand's their copper is (PCB-273).
 pub fn score(m: &Json) -> (f64, f64, f64) {
     let n = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
     if m.get("error").is_some() {
@@ -407,7 +408,13 @@ pub fn score(m: &Json) -> (f64, f64, f64) {
 
 pub fn better(a: &Json, b: &Json) -> std::cmp::Ordering {
     let (x, y) = (score(a), score(b));
-    x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.total_cmp(&y.2))
+    // Whole points of style: a tenth more is no reason to take longer copper.
+    let style = |m: &Json| m.get("style").and_then(|v| v.as_f64()).map(|s| s.round());
+    let by_style = match (style(a), style(b)) {
+        (Some(p), Some(q)) => q.total_cmp(&p),
+        _ => std::cmp::Ordering::Equal,
+    };
+    x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(by_style).then(x.2.total_cmp(&y.2))
 }
 
 /// Run the jobs on `threads` cores of this machine. `done` hears of every branch as it finishes.
