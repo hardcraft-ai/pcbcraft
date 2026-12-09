@@ -6637,7 +6637,7 @@ fn style_cmd(argv: &[String]) -> Result<bool, String> {
     for l in &st.left_out {
         println!("  left out   {l}");
     }
-    println!("style      {:.0} of 100", st.score);
+    println!("style      {:.0} of 100 (bands {})", st.score, pcbcraft::style::bands_made());
     if st.open > 0 {
         println!("  note       {} link(s) open: the style of a board not joined in full is not to be compared with one that is", st.open);
     }

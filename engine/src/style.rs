@@ -35,28 +35,51 @@ pub struct Style {
     pub open: usize,
 }
 
-/// The ranges, from the hand-routed boards of the corpus (PCB-266), where a lower figure is the
-/// better one: (key, what it is, good up to, bad from).
-const BANDS: &[(&str, &str, f64, f64)] = &[
-    ("signal_vias_per_link", "vias of nets without a pour, for each link those nets need", 0.6, 1.2),
-    ("detour", "copper of the nets joined with track against their straight links", 1.5, 2.5),
-    ("corners_per_100_links", "corners of 90 degrees or sharper for each 100 links", 15.0, 50.0),
-    ("off_angle_pct", "copper at angles other than 0, 45 and 90 degrees, %", 1.5, 8.0),
-    ("unbundled_pct", "copper with no track of another net alongside, % (surface-mount boards)", 60.0, 85.0),
-    ("bends_per_100mm", "turns of 30 degrees or more in a run, for each 100 mm of copper", 50.0, 120.0),
-    ("side_entries_pct", "pads with copper that a track enters from the side, %", 40.0, 70.0),
-    ("off_side_pct", "copper on the other side than the parts' leads ask, % (two layers)", 35.0, 65.0),
-    ("plane_split_pct", "share of a filled plane outside its largest piece, %", 20.0, 50.0),
+/// What each figure is. The ranges it is scored by are data, not code: they come from the
+/// hand-routed boards of a corpus, measured and calibrated apart from PCBCraft, and arrive as
+/// `data/style-bands.json` (good up to, bad from: a lower figure is the better one).
+const WHAT: &[(&str, &str)] = &[
+    ("signal_vias_per_link", "vias of nets without a pour, for each link those nets need"),
+    ("detour", "copper of the nets joined with track against their straight links"),
+    ("corners_per_100_links", "corners of 90 degrees or sharper for each 100 links"),
+    ("off_angle_pct", "copper at angles other than 0, 45 and 90 degrees, %"),
+    ("unbundled_pct", "copper with no track of another net alongside, % (surface-mount boards)"),
+    ("bends_per_100mm", "turns of 30 degrees or more in a run, for each 100 mm of copper"),
+    ("side_entries_pct", "pads with copper that a track enters from the side, %"),
+    ("off_side_pct", "copper on the other side than the parts' leads ask, % (two layers)"),
+    ("plane_split_pct", "share of a filled plane outside its largest piece, %"),
 ];
 
-fn band(key: &str) -> (&'static str, f64, f64) {
-    BANDS.iter().find(|b| b.0 == key).map(|b| (b.1, b.2, b.3)).expect("a band for every figure")
+const BANDS_JSON: &str = include_str!("../data/style-bands.json");
+
+/// The bands as the data file gives them: key, good, bad.
+pub fn bands() -> &'static [(String, f64, f64)] {
+    static BANDS: std::sync::OnceLock<Vec<(String, f64, f64)>> = std::sync::OnceLock::new();
+    BANDS.get_or_init(|| {
+        let j = Json::parse(BANDS_JSON).expect("data/style-bands.json is JSON");
+        j.get("bands")
+            .map(|b| b.as_arr())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|b| Some((b.get("key")?.as_str()?.to_string(), b.get("good")?.as_f64()?, b.get("bad")?.as_f64()?)))
+            .collect()
+    })
 }
 
-fn figure(key: &'static str, value: f64) -> Figure {
-    let (what, good, bad) = band(key);
+/// When and from how many boards the bands were made, as the data file says.
+pub fn bands_made() -> String {
+    let j = Json::parse(BANDS_JSON).unwrap_or(Json::Null);
+    let made = j.get("made").and_then(|m| m.as_str()).unwrap_or("?").to_string();
+    let n = j.get("corpus").and_then(|c| c.get("boards")).map(|b| b.as_arr().len()).unwrap_or(0);
+    format!("{made}, {n} hand-routed boards")
+}
+
+fn figure(key: &'static str, value: f64) -> Option<Figure> {
+    let what = WHAT.iter().find(|w| w.0 == key).map(|w| w.1).unwrap_or("");
+    let (_, good, bad) = bands().iter().find(|b| b.0 == key)?;
+    let (good, bad) = (*good, *bad);
     let score = if value <= good { 1.0 } else if value >= bad { 0.0 } else { (bad - value) / (bad - good) };
-    Figure { key, what, value, good, bad, score }
+    Some(Figure { key, what, value, good, bad, score })
 }
 
 /// Links a net needs: its pads less one.
@@ -171,7 +194,7 @@ pub fn measure(b: &Board) -> Style {
     let pads = b.net_pads();
     let signal_links: usize = pads.iter().enumerate().skip(1).filter(|(n, _)| !poured.contains(n)).map(|(_, p)| p.len().saturating_sub(1)).sum();
     if signal_links > 0 {
-        figures.push(figure("signal_vias_per_link", b.vias.iter().filter(|v| !poured.contains(&v.net)).count() as f64 / signal_links as f64));
+        figures.extend(figure("signal_vias_per_link", b.vias.iter().filter(|v| !poured.contains(&v.net)).count() as f64 / signal_links as f64));
     }
     // A net left open has less copper than its links ask: only the nets joined in full count.
     let open: Vec<usize> = chk.unconnected.iter().map(|u| u.0).collect();
@@ -184,9 +207,9 @@ pub fn measure(b: &Board) -> Style {
         laid += b.tracks.iter().filter(|t| t.net == n).map(|t| t.a.dist(t.b)).sum::<f64>();
     }
     if air > 0.0 {
-        figures.push(figure("detour", laid / air));
+        figures.extend(figure("detour", laid / air));
     }
-    figures.push(figure("corners_per_100_links", 100.0 * (chk.acute_corners + chk.right_corners) as f64 / n_links));
+    figures.extend(figure("corners_per_100_links", 100.0 * (chk.acute_corners + chk.right_corners) as f64 / n_links));
 
     let off: f64 = b
         .tracks
@@ -198,22 +221,22 @@ pub fn measure(b: &Board) -> Style {
         })
         .map(|t| t.a.dist(t.b))
         .sum();
-    figures.push(figure("off_angle_pct", 100.0 * off / length));
+    figures.extend(figure("off_angle_pct", 100.0 * off / length));
     let abs = b.abs_pads();
     // Bundles come of rows of fine pins; a board of leaded parts has none, by hand or not.
     let thru = abs.iter().filter(|p| p.kind == PadKind::Thru).count();
     let smd = abs.iter().filter(|p| p.kind == PadKind::Smd).count();
     if smd > thru {
-        figures.push(figure("unbundled_pct", 100.0 - bundled_share(b)));
+        figures.extend(figure("unbundled_pct", 100.0 - bundled_share(b)));
     }
-    figures.push(figure("bends_per_100mm", 100.0 * bends(b, 30.0) as f64 / length));
+    figures.extend(figure("bends_per_100mm", 100.0 * bends(b, 30.0) as f64 / length));
 
     let with_copper = abs.iter().filter(|p| b.tracks.iter().any(|t| t.net == p.net && p.layers & (1 << t.layer) != 0 && (p.shape.sdf(t.a) <= 0.01 || p.shape.sdf(t.b) <= 0.01))).count();
     if with_copper > 0 {
         let mut side: Vec<(usize, usize)> = crate::entries::entries(b).iter().map(|e| (e.part, e.pad)).collect();
         side.sort_unstable();
         side.dedup();
-        figures.push(figure("side_entries_pct", 100.0 * side.len() as f64 / with_copper as f64));
+        figures.extend(figure("side_entries_pct", 100.0 * side.len() as f64 / with_copper as f64));
     }
 
     // On two layers a hand routes on the side the leads are soldered on: the back for parts with
@@ -223,7 +246,7 @@ pub fn measure(b: &Board) -> Style {
         let expect_back = (thru > smd) == front_parts;
         let on_back: f64 = b.tracks.iter().filter(|t| t.layer == b.layers.len() - 1).map(|t| t.a.dist(t.b)).sum();
         let other = if expect_back { length - on_back } else { on_back };
-        figures.push(figure("off_side_pct", 100.0 * other / length));
+        figures.extend(figure("off_side_pct", 100.0 * other / length));
     }
 
     // A plane is a zone over most of its layer; a filled one should stay in one piece, small
@@ -246,7 +269,7 @@ pub fn measure(b: &Board) -> Style {
             let most = a.iter().cloned().fold(0.0, f64::max);
             if total > 0.0 { 100.0 * (1.0 - most / total) } else { 0.0 }
         }).sum::<f64>() / planes.len() as f64;
-        figures.push(figure("plane_split_pct", split));
+        figures.extend(figure("plane_split_pct", split));
     } else if unfilled {
         left_out.push("plane_split_pct: the planes are not filled (pcbcraft fill)".into());
     }

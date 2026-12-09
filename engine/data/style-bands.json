@@ -1,0 +1,101 @@
+{
+  "what": "style bands for pcbcraft style: good = 75th percentile of hand-routed boards, bad = 95th x 1.25",
+  "made": "2026-12-09",
+  "corpus": {
+    "boards": [
+      "buspirate5",
+      "candlelight",
+      "coldfire",
+      "complex_hierarchy",
+      "ecc83",
+      "fomu",
+      "interf_u",
+      "mixer",
+      "openair",
+      "pic_programmer",
+      "rp2040",
+      "solo",
+      "sonde",
+      "stickhub",
+      "tinytapeout",
+      "tomu"
+    ],
+    "left_out": [
+      "pico30"
+    ]
+  },
+  "bands": [
+    {
+      "key": "bends_per_100mm",
+      "good": 48.0,
+      "bad": 130.0,
+      "boards": 16,
+      "median": 24.0,
+      "max": 120.0
+    },
+    {
+      "key": "corners_per_100_links",
+      "good": 15.0,
+      "bad": 36.0,
+      "boards": 16,
+      "median": 9.2,
+      "max": 40.0
+    },
+    {
+      "key": "detour",
+      "good": 1.4,
+      "bad": 2.1,
+      "boards": 16,
+      "median": 1.4,
+      "max": 2.2
+    },
+    {
+      "key": "off_angle_pct",
+      "good": 0.52,
+      "bad": 2.6,
+      "boards": 16,
+      "median": 0.11,
+      "max": 3.9
+    },
+    {
+      "key": "off_side_pct",
+      "good": 33.0,
+      "bad": 60.0,
+      "boards": 10,
+      "median": 25.0,
+      "max": 53.0
+    },
+    {
+      "key": "plane_split_pct",
+      "good": 16.0,
+      "bad": 39.0,
+      "boards": 15,
+      "median": 5.8,
+      "max": 54.0
+    },
+    {
+      "key": "side_entries_pct",
+      "good": 40.0,
+      "bad": 68.0,
+      "boards": 16,
+      "median": 32.0,
+      "max": 64.0
+    },
+    {
+      "key": "signal_vias_per_link",
+      "good": 0.53,
+      "bad": 1.2,
+      "boards": 16,
+      "median": 0.33,
+      "max": 1.4
+    },
+    {
+      "key": "unbundled_pct",
+      "good": 71.0,
+      "bad": 100.0,
+      "boards": 11,
+      "median": 57.0,
+      "max": 99.0
+    }
+  ]
+}
