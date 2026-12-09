@@ -53,6 +53,24 @@ tests() {
   signed
   cargo test --release
 }
+# The command in use on this machine is a copy of the build, put in place whole once it is signed: cargo
+# writes its output where it stands, and a daemon that started in the seconds between the link and the
+# signature ran a program the machine had not seen, and asked for the removable volume again. Only the
+# build of the usual target folder is installed (~/.local/bin/pcbcraft points at the copy).
+install() {
+  [ -d "$H/cargo/bin" ] && [ "${CARGO_TARGET_DIR:-}" = "$H/target/pcbcraft" ] || return 0
+  b="$H/bin"; mkdir -p "$b"
+  for n in pcbcraft pcbcraft-store; do
+    f="$CARGO_TARGET_DIR/release/$n"
+    [ -f "$f" ] && ! cmp -s "$f" "$b/$n" || continue
+    if [ -x "${PCBCRAFT_SIGN:-$H/sign.sh}" ] && codesign -dv "$f" 2>&1 | grep -q '^Signature=adhoc'; then
+      echo "$n was not installed: the build is not signed"; continue
+    fi
+    cp -p "$f" "$b/.$n.new" && mv -f "$b/.$n.new" "$b/$n"
+  done
+  l="$HOME/.local/bin/pcbcraft"
+  if [ -d "$(dirname "$l")" ] && [ "$(readlink "$l")" != "$b/pcbcraft" ]; then ln -sfn "$b/pcbcraft" "$l"; fi
+}
 # pcbcraft-store, the program that speaks to a PostgreSQL database (pcbcraft db, the daemon's runs):
 # a crate of its own, so that the engine keeps no dependencies. Built into the engine's target folder,
 # it lands beside pcbcraft, where the daemon and pcbcraft db look for it.
@@ -142,7 +160,7 @@ case "${1:-build}" in
     ;;
   test) tests; test_db; store test; signed ;;
   clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
-  run) shift; cargo build --release --quiet; store build --quiet; signed; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
+  run) shift; cargo build --release --quiet; store build --quiet; signed; install; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
     # The runs are made here, each alone, so that the figures can be compared; the service is
     # tried on its own below.
@@ -217,5 +235,5 @@ case "${1:-build}" in
     npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
     rm -rf media LICENSE
     ;;
-  *) cargo build --release; store; signed ;;
+  *) cargo build --release; store; signed; install ;;
 esac
