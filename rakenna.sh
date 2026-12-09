@@ -19,7 +19,9 @@
 # ci, test, clippy and merge take one lock on the machine (PCBCRAFT_LOCK, by default beside the
 # toolchain): several sessions building and testing at once slow each other down until tests that
 # keep time fail, and a merge checked while another lands is checked on the wrong main. The one that
-# waits says every minute who holds the lock; a lock whose holder has ended is taken over.
+# waits says every minute who holds the lock; a lock whose holder has ended is taken over. After
+# PCBCRAFT_LOCK_WAIT minutes (30) it gives up and names the holder: `sh rakenna.sh lock` says who has
+# it, `sh rakenna.sh lock --break` takes it from a holder that hangs.
 set -e
 cd "$(dirname "$0")/engine"
 H=/Volumes/HOMEROS/rust
@@ -57,24 +59,35 @@ test_db() {
   [ -n "${PCBCRAFT_TEST_DB:-}" ] || [ ! -f "$f" ] || export PCBCRAFT_TEST_DB="$(sed -n 's/.*"test_db": *"\([^"]*\)".*/\1/p' "$f" | head -1)"
 }
 LOCK="${PCBCRAFT_LOCK:-$([ -d "$H" ] && echo "$H" || echo "${TMPDIR:-/tmp}")/pcbcraft-ci.lock}"
+# A process is known by its number and the moment it started: a number may be given again.
+started() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; }
+# The holder of the lock, alive or not, and for how long.
+holder() {
+  [ -d "$LOCK" ] || { echo "free"; return; }
+  pid="$(sed -n 's/^pid //p' "$LOCK/owner" 2>/dev/null)"
+  alive=ended; [ -n "$pid" ] && [ "$(started "$pid")" = "$(sed -n 's/^start //p' "$LOCK/owner")" ] && alive=running
+  echo "$(sed -n 's/^what //p' "$LOCK/owner") from $(sed -n 's/^dir //p' "$LOCK/owner"), pid $pid ($alive), since $(sed -n 's/^since //p' "$LOCK/owner")"
+}
 lock() {
   [ "${PCBCRAFT_LOCK_HELD:-}" = "$LOCK" ] && return 0
-  said=0
+  said=0; t0=$(date +%s); limit=$(( ${PCBCRAFT_LOCK_WAIT:-30} * 60 ))
   while ! mkdir "$LOCK" 2>/dev/null; do
     pid="$(sed -n 's/^pid //p' "$LOCK/owner" 2>/dev/null)"
-    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-      echo "lock     $LOCK was left by $pid, which has ended: taken over"
+    if [ -n "$pid" ] && [ "$(started "$pid")" != "$(sed -n 's/^start //p' "$LOCK/owner" 2>/dev/null)" ]; then
+      echo "lock     the holder has ended ($(holder)): taken over"
       rm -rf "$LOCK"; continue
     fi
     # Made but its owner not yet written: a holder that died at once leaves it so.
     if [ -z "$pid" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then rm -rf "$LOCK"; continue; fi
     now=$(date +%s)
-    if [ $((now - said)) -ge 60 ]; then
-      echo "waiting  for the build lock: $(tr '\n' ' ' < "$LOCK/owner" 2>/dev/null)"; said=$now
+    if [ $((now - t0)) -ge "$limit" ]; then
+      echo "lock     waited $((limit / 60)) min for $(holder); nothing done. If it hangs: sh rakenna.sh lock --break"
+      exit 75
     fi
+    if [ $((now - said)) -ge 60 ]; then echo "waiting  for the build lock: $(holder)"; said=$now; fi
     sleep 5
   done
-  printf 'pid %s\nwhat %s\ndir %s\nsince %s\n' $$ "$1" "$(cd .. && pwd)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$LOCK/owner"
+  printf 'pid %s\nstart %s\nwhat %s\ndir %s\nsince %s\n' $$ "$(started $$)" "$1" "$(cd .. && pwd)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$LOCK/owner"
   export PCBCRAFT_LOCK_HELD="$LOCK"
   trap 'rm -rf "$LOCK"' EXIT
   trap 'exit 130' INT TERM HUP
@@ -83,6 +96,10 @@ case "${1:-build}" in
   test|clippy|ci) lock "$1" ;;
 esac
 case "${1:-build}" in
+  lock)
+    echo "lock     $LOCK: $(holder)"
+    if [ "${2:-}" = "--break" ] && [ -d "$LOCK" ]; then rm -rf "$LOCK"; echo "lock     broken"; fi
+    ;;
   merge)
     br="${2:?the branch to merge, as wip/NAME}"
     msg="${3:-Merge $br}"
@@ -91,6 +108,7 @@ case "${1:-build}" in
     tries=0
     while :; do
       tries=$((tries + 1))
+      sed -i '' "s|^what .*|what merge $br, try $tries|" "$LOCK/owner" 2>/dev/null || true
       git -C "$root" fetch -q origin
       w="$(mktemp -d)"
       git -C "$root" worktree add -q --detach "$w" origin/main
