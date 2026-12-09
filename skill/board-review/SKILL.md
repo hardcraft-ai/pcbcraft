@@ -64,7 +64,31 @@ meant for that): `https://host/<id>/`. Any static host does: a company web serve
 with a web front. The folder has a `robots.txt` that keeps it out of search engines and pages that say the same;
 the server should not list its folders. To withdraw a review, delete its folder.
 
-## 5. When the answers come
+## 5. A review service of one's own
+
+Inside a company the reviews often have to stay on its own network. What a service needs is small enough to make
+with the user in an afternoon, in whatever the place already runs:
+
+- **Serving**: each review folder under a name nobody can guess (the `id` of `--json`), as static files; no
+  listing of folders, `X-Robots-Tag: noindex`. Behind the company's sign-in if it has one: the page needs nothing
+  of its own for that.
+- **Taking the answers**, at an address of the same host (the page posts to it from the browser, so another host
+  would need CORS): an HTTP `POST` of an ordinary form, `application/x-www-form-urlencoded`, with the fields
+  `board`, `revision`, `review` (the id), `link`, `name`, `email` and `answers` (plain text, every answered or
+  remarked question on its own line, a few kilobytes at most), and `website`, a trap that a person leaves empty:
+  drop what has it filled. Answer with any 2xx status, best with JSON `{"ok": true, "nro": N}` (the number is
+  shown to the reviewer); `{"ok": false, "error": "…"}` or a 4xx/5xx shows the reviewer that it failed, and their
+  answers stay in their browser to send again.
+- **Keeping and telling**: write each answer where the team reads it (a file per answer, a ticket, a mail, a chat
+  message) with the board, revision and link, and keep them with the project.
+- **Making a review**: a script that runs `pcbcraft review BOARD -o TMP --send /answers --json`, copies the folder
+  under its `id` and prints the address; and the opposite, deleting a folder, to withdraw a link.
+
+A proof-of-work check against robots (`--challenge`, `--widget`) is for a service open to the internet; on an
+internal network the trap field is enough. Try the whole way once with a made-up board (`pcbcraft synth`) before
+a real one goes in.
+
+## 6. When the answers come
 
 Read them with the user. Each issue becomes a note of the project (`pcbcraft notes BOARD --add "…" --kind open
 --about U3`), or a fix at once; a question answered OK that settles an open note closes it (`pcbcraft notes BOARD --done N --say "…"`). Make
