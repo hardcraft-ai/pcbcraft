@@ -352,7 +352,13 @@ const STEPS: &[&str] = &[
 ];
 
 fn init(c: &mut Client, s: &str) -> Res<(i64, i64)> {
-    c.batch_execute(&format!("create schema if not exists {s}; create table if not exists {s}.meta (key text primary key, value text not null);")).map_err(pg)?;
+    // A schema made for this user by the server's keeper needs no right to make schemas: it is
+    // made here only when it is not there (create schema if not exists asks for the right anyway).
+    let there: bool = c.query_one("select exists (select from pg_namespace where nspname = $1)", &[&s]).map_err(pg)?.get(0);
+    if !there {
+        c.batch_execute(&format!("create schema {s}")).map_err(|e| format!("{}: the user may not make a schema in this database; the server's keeper makes it (create schema {s} authorization USER)", pg(e)))?;
+    }
+    c.batch_execute(&format!("create table if not exists {s}.meta (key text primary key, value text not null);")).map_err(pg)?;
     let mut t = c.transaction().map_err(pg)?;
     // One init at a time: two machines upgrading at once wait for each other.
     t.execute("select pg_advisory_xact_lock(hashtext($1))", &[&format!("pcbcraft-store {s}")]).map_err(pg)?;
