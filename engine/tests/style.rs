@@ -40,3 +40,17 @@ fn a_straight_run_scores_better_than_a_zigzag() {
     assert!(fig(&z, "detour") > 2.0 && fig(&s, "detour") < 1.01);
     assert_eq!(style::bends(&zigzag, 30.0), 8);
 }
+
+#[test]
+fn a_slanted_stub_bends_into_the_axes() {
+    use pcbcraft::geom::Pt;
+    use pcbcraft::route::octilinear_knee;
+    let (a, b) = (Pt::new(47.55, 90.05), Pt::new(46.5, 90.6));
+    let k = octilinear_knee(a, b).expect("a slant of 28 degrees bends");
+    let deg = |p: Pt, q: Pt| (q.y - p.y).atan2(q.x - p.x).to_degrees().rem_euclid(45.0);
+    for d in [deg(a, k), deg(k, b)] {
+        assert!(!(1.0..44.0).contains(&d), "{d} degrees");
+    }
+    assert!(octilinear_knee(a, Pt::new(48.55, 91.05)).is_none(), "45 degrees is straight already");
+    assert!(octilinear_knee(a, Pt::new(49.0, 90.05)).is_none(), "along an axis");
+}

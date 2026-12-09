@@ -469,7 +469,7 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft queue  wait [N]... | --batch N  wait for these runs, for the runs of a batch, or for
                                            every run not yet over
   pcbcraft queue  cancel N                 end a run that waits or runs
-  pcbcraft optimise BOARD [--weights acute=10,right=1,via=3,power=2,neck=1] [--off]
+  pcbcraft optimise BOARD [--weights acute=10,right=1,via=3,power=2,neck=1,style=1] [--off]
                                            flag the board: from now on the service of this machine
                                            works on it whenever it has cores to spare, and writes
                                            nothing to it. A board routed in full has every net in
@@ -491,7 +491,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            net (a class with a wider track than the board's default) weigh, in
                            millimetres of plain track; neck is how much a track narrower than its
                            class asks counts for it: at 1 as its resistance does (at half the
-                           width a millimetre counts as two), at 0 as any other
+                           width a millimetre counts as two), at 0 as any other; style=1 (the
+                           default) lets the style a hand would rate the copper by (pcbcraft
+                           style) decide before the copper, style=0 leaves it out
   pcbcraft optimise [--json]               the flagged boards: which is worked on, which is settled,
                                            what was found, and how much of the machine they have
                                            now. The store's settings.json says when and how much:
@@ -2146,6 +2148,9 @@ fn route_link(a: &Args) -> Result<bool, String> {
     apply_rules(&mut b, a)?;
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+    if a.has("width") || a.has("gap") {
+        p.knee = false;
+    }
     let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, ..Default::default() };
     // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
     // poured (GitHub #21). A zone joins them when, poured over its whole outline, it would leave
@@ -2984,9 +2989,10 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
     let figures = |c: &Cost, rep: &drc::Report, b: &Board| {
         let narrow = thin(b);
         format!(
-            "{} open, {} fault(s), {} sharp and {} right corner(s), {} vias, {:.1} mm{}",
+            "{} open, {} fault(s), {}{} sharp and {} right corner(s), {} vias, {:.1} mm{}",
             c.open,
             c.faults,
+            if c.style > 0.0 { format!("style {:.1}, ", c.style) } else { String::new() },
             rep.acute_corners,
             rep.right_corners,
             rep.vias,
@@ -3108,7 +3114,7 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 Err(_) => failed += 1,
             }
         }
-        scored.sort_by(|x, y| (x.0.open, x.0.faults).cmp(&(y.0.open, y.0.faults)).then(x.0.copper.total_cmp(&y.0.copper)).then(x.1.cmp(&y.1)));
+        scored.sort_by(|x, y| x.0.order(&y.0).then(x.1.cmp(&y.1)));
         // The trials of a round are not kept: the board they led to is.
         let _ = std::fs::remove_dir_all(&dir);
         let before = (c, rep.acute_corners, rep.right_corners, rep.vias, rep.track_length, widened.map(|(was, _)| was).unwrap_or_else(|| thin(&b)));
@@ -3173,11 +3179,13 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
             println!("  round {rounds:<4} {} trial(s), the best taken: {}, {secs:.0} s", trials.len(), taken[0]);
         }
         println!(
-            "             open {} → {}, faults {} → {}, sharp corners {} → {}, right {} → {}, vias {} → {}, copper {:.1} → {:.1} mm, narrower than its class {:.1} → {:.1} mm",
+            "             open {} → {}, faults {} → {}, style {:.1} → {:.1}, sharp corners {} → {}, right {} → {}, vias {} → {}, copper {:.1} → {:.1} mm, narrower than its class {:.1} → {:.1} mm",
             before.0.open,
             c.open,
             before.0.faults,
             c.faults,
+            before.0.style,
+            c.style,
             before.1,
             rep.acute_corners,
             before.2,
@@ -3409,7 +3417,7 @@ fn optimise_cmd(argv: &[String]) -> Result<bool, String> {
         print_check(&o.board, &rep);
         println!("wrote {}", out.display());
         let w = a.get("weights").map(pcbcraft::optimise::Weights::parse).transpose()?.unwrap_or_default();
-        record(&a, &out, &o.board, &rep, "optimise", &format!("optimised in {} round(s): copper as weighed {:.1} → {:.1}", o.rounds, o.first.copper, o.last.copper), Json::obj(vec![("weights", w.to_json()), ("rounds", o.rounds.into())]))?;
+        record(&a, &out, &o.board, &rep, "optimise", &format!("optimised in {} round(s): style {:.1} → {:.1}, copper as weighed {:.1} → {:.1}", o.rounds, o.first.style, o.last.style, o.first.copper, o.last.copper), Json::obj(vec![("weights", w.to_json()), ("rounds", o.rounds.into())]))?;
         return Ok(o.last.open == 0);
     }
     // Flag it: from now on the service works on it whenever the machine has cores to spare.
