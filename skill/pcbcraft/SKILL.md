@@ -283,13 +283,17 @@ routing", "let it run overnight", or when a board is routed and the session move
 - **Here and now**, when the result is wanted in this session: `pcbcraft optimise widget --now` does the same work
   on this machine's cores (`--jobs J`), waits, and writes the board with a restore point (`-o FILE` elsewhere).
   A small board takes seconds to a minute; a large one many minutes a round, which is what the flag is for.
-- `--weights acute=10,right=1,via=3,power=2,neck=1` says what a sharp corner, a right angle, a via and a millimetre
+- `--weights acute=10,right=1,via=3,power=2,neck=1,style=1` says what a sharp corner, a right angle, a via and a millimetre
   of a supply net weigh, in millimetres of plain track: `via=8` when vias are to go, `acute=0,right=0` when only
   length counts. `neck` is how much a track narrower than its class asks counts for it: at 1 as its resistance does
   (at half the width a millimetre counts as two), so that a net laid again where it has room to be wide wins over
   a shorter one that stays narrow; `neck=0` counts every millimetre alike. A board routed in full is first widened
   where its tracks lie (as `pcbcraft widen` does); then the nets with the most narrow track are laid again first,
   and each of them also from stubs kept at its pads, from which the router lays the rest at the class's width. Open links and faults always come before copper: a board with a fault fewer is better however long.
+  Between them and the copper comes the style a hand would rate the board by (`pcbcraft style`, below): a net laid
+  again is taken when the score rises by a twentieth of a point or more, and where it stays alike the copper
+  decides. `style=0` leaves the style out, so that only the copper as weighed counts. The lines of the run give
+  the score before and after.
 - Check what you take as you check any board: `pcbcraft check`, and KiCad's own check after the zones are filled.
   Pull it tight first (`pcbcraft tighten BOARD`): the nets laid again have their small detours and corners again.
 
@@ -325,7 +329,9 @@ turn: small parts take solder and heat evenly and stand up less, a radio line go
 fine row keeps the most room from the pins beside it. `route` of the whole board first gives every surface pad a
 short straight piece out of its middle where it fits, and meets the pad at its end; a net left open so loses its
 pieces and is routed again freely. After routing (whole board, `--link`, `--rest`) an entry still from the side
-is laid again where there is room. `--no-axial` (or the habit `no-axial`) turns both off: use it where the
+is laid again where there is room. A track from a large pad's middle to a point beside it at a slant is bent once
+inside the pad, so that both pieces run along the axes or at 45 degrees (a line laid with `--width` or `--gap`
+keeps its run). `--no-axial` (or the habit `no-axial`) turns both off: use it where the
 pieces cost more than they give, a dense board left with open links or much longer tracks. `check` names the pads a track
 still comes into from the side, at a slant or off the middle line (a wish, not a fault).
 `pcbcraft entries board.kicad_pcb [NET…]` lists them by kind with the track's name, and `--fix` lays each again

@@ -142,6 +142,10 @@ pub struct RouteParams {
     /// After routing: tracks come into surface pads from their middle along their length, where
     /// there is room (see `entries`).
     pub axial: bool,
+    /// A track from a pad's middle to its first grid point at a slant is bent once inside the
+    /// pad into pieces along the axes and at 45 degrees. Off for lines laid at a width of their
+    /// own (radio lines, pairs), which keep the run they were given.
+    pub knee: bool,
     /// Vias may be blind or buried: a via joins only the layers between the two it connects, and
     /// the escape of a ball goes only as deep as it must. The maker builds such a board in
     /// several pressings, at a price.
@@ -188,6 +192,7 @@ impl Default for RouteParams {
             opt_via_cost: 6.0,
             centre: true,
             axial: true,
+            knee: true,
             blind: false,
             vias: None,
             vias_spec: String::new(),
@@ -238,6 +243,8 @@ struct Term {
     /// ends on each of its cells is led (the middle of that cell's pad, or the nearest point on
     /// the copper). None: to `center`.
     anchors: Option<HashMap<u32, Pt>>,
+    /// The pad's copper: a track from its middle to a cell bends inside it.
+    shape: RBox,
 }
 
 /// The escape of a pad on a dense part: a short stub straight out of the pad and a via, set
@@ -330,6 +337,7 @@ enum Goal<'a> {
 
 #[derive(Clone)]
 pub struct Router {
+    knee: bool,
     pub nx: usize,
     pub ny: usize,
     pub nl: usize,
@@ -844,6 +852,19 @@ fn maps_of(vl: usize, (lo, hi): (usize, usize)) -> std::ops::RangeInclusive<usiz
 // that a via takes room only on the layers it joins; otherwise one, every via going through.
 
 /// The via map of a layer, as a range of the class's maps.
+/// Where a run from `a` to `b` at a slant bends to go along an axis and then at 45 degrees:
+/// first along the axis, then at 45. None when it is straight already, or too short to bend.
+pub fn octilinear_knee(a: Pt, b: Pt) -> Option<Pt> {
+    let d = b - a;
+    let (ax, ay) = (d.x.abs(), d.y.abs());
+    let deg = d.y.atan2(d.x).to_degrees().rem_euclid(45.0);
+    if !(1.0..44.0).contains(&deg) || ax.max(ay) - ax.min(ay) < 0.02 || ax.min(ay) < 0.02 {
+        return None;
+    }
+    let k = if ax > ay { Pt::new(a.x + d.x.signum() * (ax - ay), a.y) } else { Pt::new(a.x, a.y + d.y.signum() * (ay - ax)) };
+    Some(k)
+}
+
 fn via_map(maps: &[u16], plane: usize, l: usize) -> std::ops::Range<usize> {
     let vi = if maps.len() > plane { l } else { 0 };
     vi * plane..(vi + 1) * plane
@@ -1455,7 +1476,7 @@ impl Router {
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: stands, anchors: None });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: stands, anchors: None, shape: ap.shape });
             }
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
@@ -2050,6 +2071,7 @@ impl Router {
             })
             .collect();
         let mut r = Router {
+            knee: params.knee,
             nx,
             ny,
             nl,
@@ -3462,7 +3484,15 @@ impl Router {
                             tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
                             tracks.push(Track { a: k, b: p, width: nw, layer: l, net: ns.net, locked: false });
                         } else if p.dist(c) > 1e-6 {
-                            tracks.push(Track { a: c, b: p, width: nw, layer: l, net: ns.net, locked: false });
+                            // From the middle to a cell at a slant: bent once inside the pad, so that
+                            // both pieces go along the axes or at 45 degrees as a hand lays them.
+                            match octilinear_knee(c, p).filter(|&k| self.knee && term.anchors.is_none() && term.shape.sdf(k) <= term.shape.sdf(p) + 1e-6) {
+                                Some(k) => {
+                                    tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
+                                    tracks.push(Track { a: k, b: p, width: nw, layer: l, net: ns.net, locked: false });
+                                }
+                                None => tracks.push(Track { a: c, b: p, width: nw, layer: l, net: ns.net, locked: false }),
+                            }
                         }
                     }
                 };

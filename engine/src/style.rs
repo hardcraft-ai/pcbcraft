@@ -180,9 +180,13 @@ pub fn bends(b: &Board, min_deg: f64) -> usize {
 
 /// The style of the board's copper.
 pub fn measure(b: &Board) -> Style {
+    measure_with(b, &drc::check(b))
+}
+
+/// The same, from a check of the board already made.
+pub fn measure_with(b: &Board, chk: &drc::Report) -> Style {
     let mut figures = Vec::new();
     let mut left_out = Vec::new();
-    let chk = drc::check(b);
     let n_links = links(b).max(1) as f64;
     let length: f64 = b.tracks.iter().map(|t| t.a.dist(t.b)).sum();
     if length < 1e-6 {

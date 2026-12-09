@@ -36,17 +36,20 @@ pub struct Weights {
     /// How much a track narrower than its class asks counts for it: at 1 a millimetre counts as
     /// its resistance does (at half the width, as two), at 0 as any other.
     pub neck: f64,
+    /// Whether the style a hand would rate the copper by (`pcbcraft style`) decides before the
+    /// copper does: 1 it does, 0 only the copper counts.
+    pub style: f64,
 }
 
 impl Default for Weights {
     fn default() -> Weights {
-        Weights { acute: 10.0, right: 1.0, via: 3.0, power: 2.0, neck: 1.0 }
+        Weights { acute: 10.0, right: 1.0, via: 3.0, power: 2.0, neck: 1.0, style: 1.0 }
     }
 }
 
 impl Weights {
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![("acute", self.acute.into()), ("right", self.right.into()), ("via", self.via.into()), ("power", self.power.into()), ("neck", self.neck.into())])
+        Json::obj(vec![("acute", self.acute.into()), ("right", self.right.into()), ("via", self.via.into()), ("power", self.power.into()), ("neck", self.neck.into()), ("style", self.style.into())])
     }
 
     /// `acute=10,right=1,via=3,power=2,neck=1`, any of them.
@@ -61,28 +64,47 @@ impl Weights {
                 "via" => w.via = v,
                 "power" => w.power = v,
                 "neck" => w.neck = v,
-                other => return Err(format!("--weights: acute, right, via, power or neck, not '{other}'")),
+                "style" => w.style = v,
+                other => return Err(format!("--weights: acute, right, via, power, neck or style, not '{other}'")),
             }
         }
         Ok(w)
     }
 }
 
-/// How a board stands, smaller is better: open links first, then faults, then the copper as the
-/// weights count it.
+/// How a board stands: open links first, then faults (fewer is better), then the style a hand
+/// would rate it by (higher is better), then the copper as the weights count it (less is better).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cost {
     pub open: usize,
     pub faults: usize,
+    /// `pcbcraft style`'s score, 0..100; 0 on every board when the style is not weighed.
+    pub style: f64,
     pub copper: f64,
 }
 
 /// A gain smaller than this is no gain: the same route found again differs by rounding.
 pub const EPS: f64 = 0.05;
 
+/// Style points closer than this are alike, and the copper decides. One net laid again on a
+/// board of a hundred moves the score by tenths.
+pub const STYLE_EPS: f64 = 0.05;
+
 impl Cost {
     pub fn better_than(&self, other: &Cost) -> bool {
-        (self.open, self.faults) < (other.open, other.faults) || ((self.open, self.faults) == (other.open, other.faults) && self.copper < other.copper - EPS)
+        if (self.open, self.faults) != (other.open, other.faults) {
+            return (self.open, self.faults) < (other.open, other.faults);
+        }
+        if (self.style - other.style).abs() >= STYLE_EPS {
+            return self.style > other.style;
+        }
+        self.copper < other.copper - EPS
+    }
+
+    /// The order to try boards in, the best first; ties of style within its steps go by copper.
+    pub fn order(&self, other: &Cost) -> std::cmp::Ordering {
+        let step = |s: f64| -(s / STYLE_EPS).round() as i64;
+        (self.open, self.faults, step(self.style)).cmp(&(other.open, other.faults, step(other.style))).then(self.copper.total_cmp(&other.copper))
     }
 }
 
@@ -213,7 +235,8 @@ pub fn to_stubs(board: &mut Board, net: usize, beyond: f64) -> usize {
 
 pub fn cost(board: &Board, rep: &Report, w: &Weights) -> Cost {
     let copper: f64 = board.tracks.iter().map(|t| t.a.dist(t.b) * (1.0 + w.neck * (thin(board, t) - 1.0)) * if is_power(board, t.net) { w.power } else { 1.0 }).sum();
-    Cost { open: rep.missing_links(), faults: rep.violations.len(), copper: copper + w.acute * rep.acute_corners as f64 + w.right * rep.right_corners as f64 + w.via * rep.vias as f64 }
+    let style = if w.style > 0.0 { crate::style::measure_with(board, rep).score } else { 0.0 };
+    Cost { open: rep.missing_links(), faults: rep.violations.len(), style, copper: copper + w.acute * rep.acute_corners as f64 + w.right * rep.right_corners as f64 + w.via * rep.vias as f64 }
 }
 
 /// The nets worth laying again on a board routed in full, the most promising first: those with
@@ -523,10 +546,20 @@ mod tests {
 
     #[test]
     fn open_links_come_before_copper() {
-        let a = Cost { open: 0, faults: 0, copper: 500.0 };
-        let b = Cost { open: 1, faults: 0, copper: 100.0 };
+        let a = Cost { open: 0, faults: 0, style: 70.0, copper: 500.0 };
+        let b = Cost { open: 1, faults: 0, style: 90.0, copper: 100.0 };
         assert!(a.better_than(&b) && !b.better_than(&a));
-        let c = Cost { open: 0, faults: 0, copper: 499.99 };
+        let c = Cost { open: 0, faults: 0, style: 70.01, copper: 499.99 };
         assert!(!c.better_than(&a), "a gain within rounding is none");
+    }
+
+    #[test]
+    fn style_comes_before_copper() {
+        let a = Cost { open: 0, faults: 0, style: 80.0, copper: 500.0 };
+        let b = Cost { open: 0, faults: 0, style: 81.0, copper: 520.0 };
+        assert!(b.better_than(&a) && !a.better_than(&b));
+        assert_eq!(b.order(&a), std::cmp::Ordering::Less);
+        let c = Cost { open: 0, faults: 0, style: 80.01, copper: 490.0 };
+        assert!(c.better_than(&a), "style alike: the copper decides");
     }
 }
