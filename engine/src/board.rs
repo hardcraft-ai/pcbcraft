@@ -28,7 +28,11 @@ pub struct Pad {
     pub kind: PadKind,
     /// Bit per copper layer, bit 0 is the front.
     pub layers: u32,
+    /// The hole's largest size (a slot's length).
     pub drill: f64,
+    /// The narrowest copper round the hole, from each side of a slot: what the hole clearance
+    /// counts past. 0 without a hole.
+    pub ring: f64,
     /// A supply pin of its part (a power input or output in the schematic symbol).
     pub power: bool,
     /// What the schematic symbol calls the pin: `USB_DP`, `VIN`, `RF_ANT`. Empty when it has
@@ -260,6 +264,8 @@ pub struct AbsPad {
     pub layers: u32,
     pub kind: PadKind,
     pub drill: f64,
+    /// As `Pad::ring`.
+    pub ring: f64,
 }
 
 impl AbsPad {
@@ -478,7 +484,7 @@ impl Board {
             for (di, pad) in part.pads.iter().enumerate() {
                 let shape = RBox { c: part.to_abs(pad.pos), hx: pad.hx, hy: pad.hy, r: pad.r, rot: part.rot + pad.rot };
                 let layers = if pad.kind == PadKind::Smd { pad.layers } else { all };
-                v.push(AbsPad { part: pi, pad: di, net: pad.net, shape, layers, kind: pad.kind, drill: pad.drill });
+                v.push(AbsPad { part: pi, pad: di, net: pad.net, shape, layers, kind: pad.kind, drill: pad.drill, ring: pad.ring });
             }
         }
         v
