@@ -4257,6 +4257,19 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
         Some(w) => return Err(format!("daemon {w}: pcbcraft daemon, daemon status or daemon stop")),
         None => {}
     }
+    // The daemon of the user's own store is the installed pcbcraft's: a build of a working copy
+    // runs one in a store of its own.
+    let me = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| e.to_string())?;
+    let installed = service::daemon_exe()?;
+    if installed != me {
+        return Err(format!(
+            "the daemon of {} is the installed pcbcraft ({}), not this one ({}): a build to try runs its own with PCBCRAFT_SERVICE=FOLDER (and PCBCRAFT_DAEMON=127.0.0.1:PORT), or PCBCRAFT_NO_DAEMON=1; {} names another to be the machine's",
+            service::store_dir().display(),
+            installed.display(),
+            me.display(),
+            service::DAEMON_EXE_ENV
+        ));
+    }
     let mut o = service::Options::new();
     if let Some(d) = a.get("store") {
         o.store = PathBuf::from(d);
