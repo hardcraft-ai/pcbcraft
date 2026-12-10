@@ -355,6 +355,46 @@ pub fn nudges(board: &Board, rep: &Report, seed: u64, count: usize) -> Vec<Vec<N
     sets
 }
 
+/// The first `count` of the sets that can be made on this board. A push that would put its part
+/// on another, too near another's pads or the board edge, or into a keep-out area ends its trial
+/// with no board: such a set is tried shorter, half a millimetre at a time, and left out when
+/// no length of it fits. A trial that is handed out, here or to a machine that lends its cores,
+/// is then one that can be done.
+pub fn fitting(board: &Board, sets: Vec<Vec<Nudge>>, count: usize) -> Vec<Vec<Nudge>> {
+    let fits = |set: &[Nudge]| {
+        let mut b = board.clone();
+        set.iter().all(|n| {
+            b.parts.iter().position(|p| p.refdes == n.part).is_some_and(|i| {
+                let (to, rot) = (b.parts[i].pos + Pt::new(n.dx, n.dy), b.parts[i].rot);
+                crate::rework::move_part_unrouted(&mut b, i, to, rot).is_ok()
+            })
+        })
+    };
+    // Half a millimetre off every push of the set, along its own direction.
+    let shorter = |set: &[Nudge]| -> Option<Vec<Nudge>> {
+        let less = |v: f64| if v.abs() < 1e-9 { Some(0.0) } else { (v.abs() > 0.5 + 1e-9).then(|| v - 0.5 * v.signum()) };
+        set.iter().map(|n| Some(Nudge { part: n.part.clone(), dx: less(n.dx)?, dy: less(n.dy)? })).collect()
+    };
+    let mut out: Vec<Vec<Nudge>> = Vec::new();
+    for set in sets {
+        if out.len() >= count {
+            break;
+        }
+        let mut now = Some(set);
+        while let Some(set) = now {
+            if out.contains(&set) {
+                break;
+            }
+            if fits(&set) {
+                out.push(set);
+                break;
+            }
+            now = shorter(&set);
+        }
+    }
+    out
+}
+
 /// When the machine gives its spare cores to flagged boards, and how many of them: a share of
 /// the cores in the night hours and another by day. What else runs on the machine comes off it.
 #[derive(Clone, Debug, PartialEq)]

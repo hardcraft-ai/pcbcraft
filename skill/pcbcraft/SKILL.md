@@ -297,7 +297,11 @@ routing", "let it run overnight", or when a board is routed and the session move
   `pcbcraft daemon status` list the machines that lend, what each has done, and when one has gone quiet; the
   daemon's page shows the same, and for each run on a flagged board which machine did how many of its trials. Nothing
   depends on a lender: what a silent or slow one holds is done elsewhere, and the daemon measures every board it
-  gets back itself. Setting this up between a person's machines is theirs to ask for; the key is a secret of
+  gets back itself. A trial a lender gives back undone is done by the daemon's own machine, and the line of the
+  lender says why the last one came back; a push of a part that the board would refuse (onto another part, too near
+  its pads) is tried shorter or left out before the trials are handed out, so that is no longer a common reason.
+  When the daemon's machine has no cores to spare itself, `daemon status` says that only the lenders are at work.
+  Setting this up between a person's machines is theirs to ask for; the key is a secret of
   theirs and goes in no file that is shared.
 - **Here and now**, when the result is wanted in this session: `pcbcraft optimise widget --now` does the same work
   on this machine's cores (`--jobs J`), waits, and writes the board with a restore point (`-o FILE` elsewhere).

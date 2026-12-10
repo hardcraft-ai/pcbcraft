@@ -3239,7 +3239,10 @@ fn optimise_work(a: &Args, path: &Path, bench: &Bench, home: &Path, keep: bool) 
                 argv.extend(["-o".to_string(), out_name(trials.len())]);
                 trials.push(Trial { argv, label: if knob.is_empty() { "the rest routed".into() } else { format!("the rest routed, {}", knob.join(" ").trim_start_matches("--")) }, out, net: None });
             }
-            for set in optimise::nudges(&b, &rep, rounds as u64, 12) {
+            // Three times the pushes that are tried are planned: those that cannot be made on
+            // this board (the part would lie on another or too near its pads) are left out here,
+            // not handed out to end with no board.
+            for set in optimise::fitting(&b, optimise::nudges(&b, &rep, rounds as u64, 36), 12) {
                 let out = out_of(trials.len());
                 let mut argv = words(&["optimise", "--trial", &base_s]);
                 for n in &set {
@@ -4386,6 +4389,14 @@ fn daemon_cmd(argv: &[String]) -> Result<bool, String> {
                     100.0 * m("share"),
                     m("load")
                 );
+                // The machine's own share may be nothing while others work for it.
+                let lent: f64 = o.get("helpers").map(|h| h.as_arr().iter().filter_map(|x| x.get("working").and_then(|v| v.as_f64())).sum()).unwrap_or(0.0);
+                if m("working") == 0.0 && lent > 0.0 {
+                    println!(
+                        "           only the machines that lend their cores work on them now ({lent:.0} trial(s)){}",
+                        if m("room") == 0.0 { ": this machine has no cores to spare at this hour with what else runs on it" } else { "" }
+                    );
+                }
                 for l in lender_lines(&o) {
                     println!("{l}");
                 }
