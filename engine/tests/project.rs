@@ -67,3 +67,51 @@ fn the_ends_of_open_links_are_counted_by_cell() {
     let m = project::characterize(&b, &rep);
     assert!(m.get("hot").is_some() && m.get("open_by_part").is_some());
 }
+
+/// Reset (#13, item 6): the branch brought in line with its remote. The restore points made here
+/// and a change not committed go, the board is the remote's again, and the history as it was is
+/// kept in a bundle first. Without a remote it is refused.
+#[test]
+fn reset_brings_the_branch_to_its_remote() {
+    std::env::set_var("PCBCRAFT_HOME", std::env::temp_dir());
+    let base = std::env::temp_dir().join(format!("pcbcraft-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, remote) = (base.join("card"), base.join("card.git"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success(), "git {args:?}");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "test"]);
+    git(&["config", "user.email", "test@example.org"]);
+    let file = dir.join("card.kicad_pcb");
+    let original = synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true });
+    std::fs::write(&file, &original).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "the card"]);
+    let project = Project::of(&file);
+    assert!(project.reset_plan().unwrap_err().contains("no remote"), "refused without a remote");
+
+    assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&remote).status().unwrap().success());
+    git(&["remote", "add", "origin", &remote.to_string_lossy()]);
+    git(&["push", "-q", "-u", "origin", "main"]);
+
+    // Two restore points of other boards, and a change not committed.
+    for seed in [2, 3] {
+        std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed, layers: 2, placed: true })).unwrap();
+        project.save_point("route", "", Json::Null, Json::Null).unwrap();
+    }
+    std::fs::write(&file, "changed").unwrap();
+    let plan = project.reset_plan().unwrap();
+    assert_eq!((plan.points, plan.commits, plan.changed, plan.behind), (2, 0, 1, 0), "{plan:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed", "a plan changes nothing");
+
+    let (done, bundle) = project.reset().unwrap();
+    assert_eq!(done.points, 2);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert!(project.points().is_empty());
+    assert!(bundle.is_file());
+    // The bundle holds the points that went.
+    let heads = std::process::Command::new("git").arg("-C").arg(&dir).args(["bundle", "list-heads"]).arg(&bundle).output().unwrap();
+    assert!(String::from_utf8_lossy(&heads.stdout).contains("refs/heads/main"));
+    assert_eq!(project.reset_plan().unwrap().points, 0, "nothing left to go");
+    let _ = std::fs::remove_dir_all(&base);
+}

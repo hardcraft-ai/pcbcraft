@@ -185,6 +185,13 @@ Every command that saves a restore point records its command line. `pcbcraft ses
 writes them out as a script; after a change of the schematic, or for a branch, `BOARD=widget sh redo.sh` runs the
 same steps again. Points made in the app or by hand in KiCad have no command: the script says where they were.
 
+A project that is only looked at and reviewed gathers restore points all the same. `pcbcraft reset widget --dry-run`
+fetches from the project's remote and says what a reset would drop (restore points, other commits and changes not on
+the remote) and take in; `pcbcraft reset widget` then brings the branch to the remote's state (the app's Reset…). It
+cannot be undone in the ordinary way, so tell the user what goes and ask first: the history as it was is kept in a
+bundle in the git folder (`.git/pcbcraft/reset/`), from where `git fetch BUNDLE` takes something back. Other
+branches stay; a project with no remote is refused.
+
 ## The service: every long run is queued and kept
 
 `route`, `place` and `explore` (also under `try`) run through a daemon on the machine. Nothing changes in how
@@ -891,6 +898,11 @@ decide the open questions this way, and say in the report what you decided:
   anything else; `named  N of M` counts them, and a `no via  U1.A3: …` line says why one could not have it (a
   pad too near for the via, a track that stays, a part not fanned out): act on that, not by naming it again. Tell the user the via in the pad costs
   at the fab (filled and capped).
+  A leadless part in two rows (a DFN, pads 0.2 x 0.6 mm at 0.4) hemmed in by parts outside its rows and its own
+  ground pad between them has no way out but through its pads: `--learn` gives its walled row pads the via too,
+  and `--in-pad Q11` (the part's name alone) names every pad of it that can have one. The via stands towards one
+  end of the pad, neighbours by turns towards the one and the other, so that two vias are farther apart than the
+  pitch; it wants a via small enough for the row (0.3 mm on 0.15 at 0.4 mm pitch and 0.1 clearance).
   After the rounds `--learn` gives each pad still walled in (any part, not only balls) a via of its own beside it:
   24 places round the pad tried side by side, other nets' copper in the way taken up and routed again with it. A
   `learn  via beside U6.2 at (x, y): open 39 → 38` line is one kept; a via the routing did not go on from is not

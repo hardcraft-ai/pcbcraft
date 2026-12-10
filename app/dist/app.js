@@ -171,10 +171,10 @@ function setBusy(b) {
   view.editable = !b;
   flat.editable = !b;
   const has = !!board;
-  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'start_over', 'remove_project', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
+  for (const id of ['place', 'route', 'route_anew', 'optimize', 'open', 'projects', 'fab', 'silk', 'silk_off', 'lock_all', 'unlock_all', 'lock_chips', 'start_over', 'reset', 'remove_project', 'tune', 'mark', 'release', 'proof']) $(id).disabled = b || (id !== 'open' && id !== 'projects' && !has);
   $('br_new').disabled = b;
   if (backend.demo) $('projects').disabled = true;
-  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('start_over').disabled = $('remove_project').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
+  if (backend.demo) $('fab').disabled = $('silk').disabled = $('silk_off').disabled = $('start_over').disabled = $('reset').disabled = $('remove_project').disabled = $('tune').disabled = $('mark').disabled = $('release').disabled = $('proof').disabled = true;
   if (!board?.project) $('release').disabled = true;
   if (!(board?.tracks || []).length) $('tune').disabled = true;
   $('stop').disabled = !b;
@@ -1247,6 +1247,28 @@ $('start_over').addEventListener('click', async () => {
   try {
     show(JSON.parse(await backend.call('start_over')), true);
     status('Started over: the board as it was taken in, no restore points.');
+  } catch (e) {
+    status(String(e), true);
+  }
+});
+// For a project that is looked at and reviewed: this branch as the remote has it, the restore
+// points made here gone. What goes is told first and asked once; the history is kept in a bundle.
+$('reset').addEventListener('click', async () => {
+  if (!board || busy) return;
+  try {
+    status('Asking the remote…');
+    const plan = JSON.parse(await backend.call('reset_plan'));
+    const goes = plan.points + plan.commits + plan.changed;
+    if (!goes && !plan.behind) {
+      status(`Nothing to reset: ${plan.branch} is as ${plan.upstream} has it.`);
+      return;
+    }
+    if (!window.confirm(`Reset ${plan.line}.\n\nThe board becomes what the remote has. Other branches stay. The history as it is now is kept in a bundle in the project's git folder, from where something can be taken back.`)) {
+      status('Reset left undone.');
+      return;
+    }
+    show(JSON.parse(await backend.call('reset_project')), true);
+    status(`Reset: ${plan.line}.`);
   } catch (e) {
     status(String(e), true);
   }

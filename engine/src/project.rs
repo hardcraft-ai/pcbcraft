@@ -85,6 +85,49 @@ pub struct Project {
     pub board_file: PathBuf,
 }
 
+/// What `Project::reset` does to the branch: brings it to `upstream`, dropping `points` restore
+/// points and `commits` other commits not on the remote and `changed` files not committed, and
+/// taking in `behind` commits from the remote.
+#[derive(Debug, Clone)]
+pub struct ResetPlan {
+    pub branch: String,
+    pub upstream: String,
+    pub points: usize,
+    pub commits: usize,
+    pub changed: usize,
+    pub behind: usize,
+}
+
+impl ResetPlan {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("branch", self.branch.as_str().into()),
+            ("upstream", self.upstream.as_str().into()),
+            ("points", self.points.into()),
+            ("commits", self.commits.into()),
+            ("changed", self.changed.into()),
+            ("behind", self.behind.into()),
+        ])
+    }
+
+    /// One line: what goes and what comes.
+    pub fn describe(&self) -> String {
+        let mut goes = Vec::new();
+        if self.points > 0 {
+            goes.push(format!("{} restore point(s)", self.points));
+        }
+        if self.commits > 0 {
+            goes.push(format!("{} other commit(s) not on the remote", self.commits));
+        }
+        if self.changed > 0 {
+            goes.push(format!("{} file(s) changed and not committed", self.changed));
+        }
+        let goes = if goes.is_empty() { "nothing of its own goes".to_string() } else { format!("{} go", goes.join(", ")) };
+        let comes = if self.behind > 0 { format!(", {} commit(s) come from the remote", self.behind) } else { String::new() };
+        format!("{} to {}: {goes}{comes}", self.branch, self.upstream)
+    }
+}
+
 impl Project {
     /// The project of a board file is the directory the file lives in.
     pub fn of(board_file: &Path) -> Project {
@@ -398,6 +441,74 @@ impl Project {
         commit.extend(files.iter().map(|s| s.as_str()));
         self.git(&commit)?;
         Ok(())
+    }
+
+    /// What `reset` would do: the branch it brings in line with its remote, and what goes.
+    /// Fetches from the remote first, so that "behind" is what is there now.
+    pub fn reset_plan(&self) -> Result<ResetPlan, String> {
+        crate::workspace::guard(&self.dir)?;
+        if self.here() {
+            return Err("the board is worked on in place, in a repository of your own: reset is for projects of the workspace".into());
+        }
+        if !self.is_repo() {
+            return Err(format!("{} is in no git repository", self.dir.display()));
+        }
+        let branch = self.branch().map_err(|_| "the project is on no branch (a detached HEAD): switch to one first".to_string())?;
+        // The branch's upstream, or the remote's branch of the same name.
+        let upstream = match self.git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) {
+            Ok(u) if !u.is_empty() => u,
+            _ => {
+                let remotes = self.git(&["remote"]).unwrap_or_default();
+                let remote = if remotes.lines().any(|r| r == "origin") { "origin".to_string() } else { remotes.lines().next().unwrap_or("").to_string() };
+                if remote.is_empty() {
+                    return Err("the project has no remote repository: there is nothing to bring it in line with (pcbcraft home --remote sets one for new projects; git remote add origin URL for this one)".into());
+                }
+                format!("{remote}/{branch}")
+            }
+        };
+        let remote = upstream.split('/').next().unwrap_or("origin").to_string();
+        self.git(&["fetch", "-q", &remote]).map_err(|e| format!("could not fetch from {remote}: {e}"))?;
+        if self.git(&["rev-parse", "-q", "--verify", &format!("refs/remotes/{upstream}")]).map(|h| h.is_empty()).unwrap_or(true) {
+            return Err(format!("{upstream} is not on the remote: the branch was never pushed, so there is no state of the remote to bring it to"));
+        }
+        let count = |range: &str, grep: bool| -> usize {
+            let mut args = vec!["rev-list", "--count", range];
+            if grep {
+                args.extend(["--grep", "^PCBCraft-Point: "]);
+            }
+            self.git(&args).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
+        };
+        let ahead = format!("{upstream}..HEAD");
+        let points = count(&ahead, true);
+        let commits = count(&ahead, false).saturating_sub(points);
+        let behind = count(&format!("HEAD..{upstream}"), false);
+        let changed = self.git(&["status", "--porcelain", "--untracked-files=no"]).unwrap_or_default().lines().count();
+        Ok(ResetPlan { branch, upstream, points, commits, changed, behind })
+    }
+
+    /// Bring the branch in line with its remote: the restore points made here and anything else
+    /// not on the remote (commits, changes not committed) go; the board, project and list of
+    /// points become the remote's. The whole history as it was is kept first in a bundle in the
+    /// repository's git folder, from where it can be taken back (`git fetch BUNDLE`). Other
+    /// branches, and files git does not track, stay as they are.
+    pub fn reset(&self) -> Result<(ResetPlan, PathBuf), String> {
+        let plan = self.reset_plan()?;
+        crate::changes::not_open(&self.board_file)?;
+        let git_dir = PathBuf::from(self.git(&["rev-parse", "--absolute-git-dir"])?);
+        let keep = git_dir.join("pcbcraft").join("reset");
+        std::fs::create_dir_all(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+        let stamp: String = now_iso().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let bundle = keep.join(format!("{}-{stamp}.bundle", plan.branch.replace('/', "_")));
+        // What was not committed goes into the bundle too, as a commit of its own on a side ref.
+        if plan.changed > 0 {
+            let stash = self.git(&["stash", "create", "pcbcraft reset: not committed"])?;
+            if !stash.is_empty() {
+                self.git(&["update-ref", &format!("refs/pcbcraft-reset/{stamp}"), &stash])?;
+            }
+        }
+        self.git(&["bundle", "create", &bundle.to_string_lossy(), "--all"])?;
+        self.git(&["reset", "-q", "--hard", &plan.upstream])?;
+        Ok((plan, bundle))
     }
 
     /// The branch the project is on.

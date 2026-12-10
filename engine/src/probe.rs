@@ -13,6 +13,12 @@ use crate::route::{LayerRole, RouteParams, Router};
 /// are still moving, and stage two adds its share. Measured on boards from 40 to 420 parts, where
 /// it came out between 7 and 27.
 const RUN_PER_ROUND: f64 = 20.0;
+/// The rescue of the nets a run leaves open tries each of them about this many ways, each about
+/// as long as one round here. How many nets stay open one round cannot tell: on a card of 55 nets
+/// that left one open the rescue took a second, on one of 230 parts that left 150 links open it
+/// took 300 to 360 s (GitHub #13). So the run is given as a span: the routing alone, and the
+/// routing with the rescue of every net that might stay open, within the rescue's budget.
+const RESCUE_TRIES: f64 = 4.0;
 /// Branches side by side each run slower than one alone: the cores are not all alike and they
 /// share the memory.
 const SIDE_BY_SIDE: f64 = 1.5;
@@ -26,32 +32,35 @@ pub struct Level {
     /// Assistants worth setting on the nets that stay open afterwards. A suggestion for whoever
     /// drives the tool; the tool itself starts none.
     pub agents: usize,
+    /// How long, here: with every branch routing whole, and with each rescuing what it left open.
     pub seconds: f64,
+    pub seconds_max: f64,
 }
 
 /// The levels of effort on a machine with `cores` cores to spare. With `hurry` everything that
 /// can run at once does: all cores, and the assistants side by side instead of one at a time.
-pub fn levels(run_s: f64, cores: usize, hurry: bool) -> Vec<Level> {
+pub fn levels(run_s: f64, run_max_s: f64, cores: usize, hurry: bool) -> Vec<Level> {
     let c = cores.max(1);
-    let wall = |branches: usize, generations: usize| {
+    let wall = |run_s: f64, branches: usize, generations: usize| {
         let rounds = branches.div_ceil(c) as f64 * generations as f64;
         rounds * run_s * if branches > 1 { SIDE_BY_SIDE } else { 1.0 }
     };
     let mut v = vec![
-        Level { name: "look", what: "one run with the parameters as they are", branches: 1, generations: 1, agents: 0, seconds: 0.0 },
-        Level { name: "normal", what: "one generation of branches, the best kept", branches: c, generations: 1, agents: 0, seconds: 0.0 },
-        Level { name: "thorough", what: "four generations, the best breeding the next", branches: c, generations: 4, agents: 1, seconds: 0.0 },
-        Level { name: "relentless", what: "eight generations of twice the branches", branches: 2 * c, generations: 8, agents: if hurry { 3 } else { 2 }, seconds: 0.0 },
+        Level { name: "look", what: "one run with the parameters as they are", branches: 1, generations: 1, agents: 0, seconds: 0.0, seconds_max: 0.0 },
+        Level { name: "normal", what: "one generation of branches, the best kept", branches: c, generations: 1, agents: 0, seconds: 0.0, seconds_max: 0.0 },
+        Level { name: "thorough", what: "four generations, the best breeding the next", branches: c, generations: 4, agents: 1, seconds: 0.0, seconds_max: 0.0 },
+        Level { name: "relentless", what: "eight generations of twice the branches", branches: 2 * c, generations: 8, agents: if hurry { 3 } else { 2 }, seconds: 0.0, seconds_max: 0.0 },
     ];
     for l in &mut v {
-        l.seconds = wall(l.branches, l.generations);
+        l.seconds = wall(run_s, l.branches, l.generations);
+        l.seconds_max = wall(run_max_s, l.branches, l.generations);
     }
     v
 }
 
 /// The branches and generations of a level by name.
 pub fn level(name: &str, cores: usize) -> Option<(usize, usize)> {
-    levels(0.0, cores, false).into_iter().find(|l| l.name == name).map(|l| (l.branches, l.generations))
+    levels(0.0, 0.0, cores, false).into_iter().find(|l| l.name == name).map(|l| (l.branches, l.generations))
 }
 
 pub struct Probe {
@@ -77,9 +86,13 @@ pub struct Probe {
     /// Balls of fine-pitch parts boxed in by their neighbours: reached only through a via in the pad.
     pub in_pad: usize,
     pub warnings: Vec<String>,
-    /// One round here, and the estimate for a whole run, seconds.
+    /// One round here, and the estimate for a whole run, seconds: `run_s` the routing alone (a
+    /// board that routes whole), `run_max_s` with the rescue of the nets it may leave open, at
+    /// most `rescue_max_s` (the rescue's budget; infinite without one).
     pub round_s: f64,
     pub run_s: f64,
+    pub run_max_s: f64,
+    pub rescue_max_s: f64,
     /// 0 easy … 1 at the limit of what routes … above: expect open connections.
     pub difficulty: f64,
     pub reasons: Vec<String>,
@@ -152,6 +165,14 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         reasons.push(format!("only {} of {} layers carry signals, the rest are planes", signal_layers, b.layers.len()));
     }
     let difficulty = by_demand.max(by_crowding).max(by_walls).max(by_pitch);
+    let route_s = round_s * RUN_PER_ROUND;
+    let rescue_max_s = match params.rescue_seconds {
+        x if x > 0.0 => x,
+        x if x < 0.0 => f64::INFINITY,
+        _ => route_s.max(600.0),
+    };
+    // Nets are left open from about difficulty 0.7 on; below, the rescue has little to do.
+    let rescue_s = if difficulty >= 0.7 { (nets as f64 * RESCUE_TRIES * round_s).min(rescue_max_s) } else { 0.0 };
 
     Probe {
         parts: b.parts.len(),
@@ -170,7 +191,9 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         in_pad: r.in_pad,
         warnings: r.warnings.clone(),
         round_s,
-        run_s: round_s * RUN_PER_ROUND,
+        run_s: route_s,
+        run_max_s: route_s + rescue_s,
+        rescue_max_s,
         difficulty,
         reasons,
     }
@@ -204,6 +227,8 @@ impl Probe {
             ("vias_in_pads", self.in_pad.into()),
             ("round_s", ((self.round_s * 100.0).round() / 100.0).into()),
             ("run_s", self.run_s.round().into()),
+            ("run_max_s", self.run_max_s.round().into()),
+            ("rescue_max_s", if self.rescue_max_s.is_finite() { self.rescue_max_s.round().into() } else { Json::Null }),
             ("difficulty", ((self.difficulty * 100.0).round() / 100.0).into()),
             ("grade", self.grade().into()),
             ("reasons", Json::Arr(self.reasons.iter().map(|r| r.as_str().into()).collect())),

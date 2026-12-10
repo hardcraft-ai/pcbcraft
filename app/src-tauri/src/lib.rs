@@ -248,6 +248,16 @@ fn start_over(state: State<App>) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn reset_plan(state: State<App>) -> Result<String, String> {
+    session::reset_plan(&state)
+}
+
+#[tauri::command]
+fn reset_project(state: State<App>) -> Result<String, String> {
+    session::reset_project(&state)
+}
+
+#[tauri::command]
 fn remove_project(state: State<App>) -> Result<String, String> {
     session::remove_project(&state)
 }
@@ -356,6 +366,8 @@ pub fn run() {
             save_edits,
             restore_point,
             start_over,
+            reset_plan,
+            reset_project,
             remove_project,
             open_in_kicad,
             memory,

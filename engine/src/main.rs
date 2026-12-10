@@ -239,6 +239,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            back to the board, project and rules as the project was taken
                                            into the workspace, with no restore points listed; the git
                                            history keeps every one
+  pcbcraft reset  BOARD [--dry-run] [--json]
+                                           the branch brought in line with its remote repository: fetched,
+                                           and the restore points, commits and changes not on the remote
+                                           gone, the board as the remote has it. The history as it was is
+                                           kept first in a bundle in the git folder. --dry-run says what
+                                           would go and come. Other branches stay
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -349,10 +355,13 @@ pcbcraft: automatic placement and routing for KiCad boards
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped) before anything else, as the balls boxed in by their
                            neighbours do; a named ball that cannot get one is told, with why.
+                           The pads in the rows of a leadless part (DFN, QFN) too: the via
+                           towards one end, neighbours by turns. --in-pad Q11 names every
+                           such pad of the part.
                            With --rest and --link too: a ball gets its via in the run that
                            routes its net
-      --learn N            route, give the balls of fine-pitch parts that the failure is walled
-                           in at, and the balls of a plane net its plane did not reach, a via in
+      --learn N            route, give the balls and row pads of fine-pitch parts that the
+                           failure is walled in at, and the balls of a plane net its plane did not reach, a via in
                            the pad, and route again from the start, at most N more
                            rounds, until a round no longer lowers the open links; the best round
                            is kept and its pads are told as --in-pad for the next route. Then
@@ -1362,6 +1371,7 @@ fn main() -> ExitCode {
         "point" => point_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
         "start-over" => start_over_cmd(&argv[1..]),
+        "reset" => reset_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
         "points" => points_cmd(&argv[1..]),
         "restore" => restore_cmd(&argv[1..]),
@@ -2136,14 +2146,35 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
         p.rescue_jobs = v.max(1.0) as usize;
     }
     // --in-pad U1.A3,U1.B4: those balls get a via in the pad (what route --learn found walled in).
+    // --in-pad Q11: every pad of the part that can have one (its balls, or the pads in its rows).
     for list in a.all("in-pad") {
         for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-            let (r, n) = w.split_once('.').ok_or_else(|| format!("--in-pad {w}: REF.PAD, as U1.A3"))?;
-            if !b.parts.iter().any(|q| q.refdes == r && q.pads.iter().any(|d| d.name == n)) {
-                return Err(format!("--in-pad {w}: no such pad"));
-            }
-            if !p.in_pad.iter().any(|x| x == w) {
-                p.in_pad.push(w.to_string());
+            let names: Vec<String> = match w.split_once('.') {
+                Some((r, n)) => {
+                    if !b.parts.iter().any(|q| q.refdes == r && q.pads.iter().any(|d| d.name == n)) {
+                        return Err(format!("--in-pad {w}: no such pad"));
+                    }
+                    vec![w.to_string()]
+                }
+                None => {
+                    let Some(qi) = b.parts.iter().position(|q| q.refdes == w) else {
+                        return Err(format!("--in-pad {w}: no such part (REF, or REF.PAD as U1.A3)"));
+                    };
+                    let q = &b.parts[qi];
+                    let fit: Vec<String> = (0..q.pads.len()).filter(|&d| pcbcraft::link::fine_in_pad(b, qi, d, p.fanout_pitch)).map(|d| format!("{w}.{}", q.pads[d].name)).collect();
+                    if fit.is_empty() {
+                        return Err(format!(
+                            "--in-pad {w}: none of its pads can have a via in the pad (a part with 8 or more surface pads at a pitch of --fanout-pitch {} mm or less: its balls, or the pads in its rows)",
+                            p.fanout_pitch
+                        ));
+                    }
+                    fit
+                }
+            };
+            for n in names {
+                if !p.in_pad.contains(&n) {
+                    p.in_pad.push(n);
+                }
             }
         }
     }
@@ -2586,7 +2617,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
             }
         }
         let name = |&(q, d): &(usize, usize)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name);
-        let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_ball(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
+        let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_in_pad(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
         (chk.airwires.len(), walled.len(), new)
     };
     let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
@@ -2595,7 +2626,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
     let r = route_whole(&mut b, p, rec, true);
     let first_s = t_first.elapsed().as_secs_f64();
     let (open, walled, mut new) = measure(&b, &r, &p.in_pad, p.fanout_pitch);
-    println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
+    println!("learn      round 1: {open} open link(s), {walled} walled pad(s), {} pad(s) of fine-pitch parts walled or off their plane not yet given a via in the pad, {} via(s) in pads", new.len(), r.in_pad);
     let mut best = Round { n: 1, open, board: b, router: r, pads: p.in_pad.clone() };
     for round in 2..=rounds + 1 {
         if new.is_empty() {
@@ -2650,7 +2681,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
             let (open, walled, new) = measure(&b, &r, &q.in_pad, q.fanout_pitch);
             let way = if ways.len() > 1 { format!(".{}", k + 1) } else { String::new() };
             println!(
-                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s), {} ball(s) walled or off their plane not yet given a via in the pad, {} via(s) in pads",
+                "learn      round {round}{way}: {open} open link(s), {walled} walled pad(s), {} pad(s) of fine-pitch parts walled or off their plane not yet given a via in the pad, {} via(s) in pads",
                 new.len(),
                 r.in_pad
             );
@@ -3756,6 +3787,15 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// "about 2 min", or "2 min to 12 min" when the two part.
+fn span(low: f64, high: f64) -> String {
+    if high > 1.5 * low + 5.0 {
+        format!("{} to {}", clock(low), clock(high))
+    } else {
+        format!("about {}", clock(low))
+    }
+}
+
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
     let path = a.board()?;
@@ -3765,7 +3805,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let hurry = a.has("hurry");
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let cores = a.num("jobs")?.map(|v| v as usize).unwrap_or(if hurry { all } else { explore::default_threads() });
-    let levels = pcbcraft::probe::levels(pr.run_s, cores, hurry);
+    let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
     let overlaps = drc::check(&b).count("courtyard");
     if a.has("json") {
@@ -3787,6 +3827,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
                             ("generations", l.generations.into()),
                             ("agents", l.agents.into()),
                             ("seconds", l.seconds.round().into()),
+                            ("seconds_max", l.seconds_max.round().into()),
                         ])
                     })
                     .collect(),
@@ -3805,7 +3846,16 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         pr.finest_pitch,
         pr.fine_parts
     );
-    println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    if pr.run_max_s > 1.5 * pr.run_s + 5.0 {
+        println!(
+            "           one round {:.2} s here, a whole run {}: the routing alone, and with the rescue of the nets it may leave open ({}; --rescue-seconds sets it)",
+            pr.round_s,
+            span(pr.run_s, pr.run_max_s),
+            if pr.rescue_max_s.is_finite() { format!("at most {}", clock(pr.rescue_max_s)) } else { "no limit".to_string() }
+        );
+    } else {
+        println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
+    }
     if overlaps > 0 {
         println!("placed     not yet: {overlaps} courtyard overlap(s). The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again");
     }
@@ -3847,7 +3897,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let name = path.display();
     for l in &levels {
         let cmd = if l.branches == 1 { format!("pcbcraft route {name}") } else { format!("pcbcraft explore {name} --effort {}{}", l.name, if hurry { " --hurry" } else { "" }) };
-        println!("  {:<10} about {:>7}  {:>3} branches x {} generation(s), {} assistant(s) on what stays open: {}", l.name, clock(l.seconds), l.branches, l.generations, l.agents, l.what);
+        println!("  {:<10} {:>18}  {:>3} branches x {} generation(s), {} assistant(s) on what stays open: {}", l.name, span(l.seconds, l.seconds_max), l.branches, l.generations, l.agents, l.what);
         println!("             {cmd}");
     }
     println!("           add --place to vary the placement too (each branch then also places: longer). Every other");
@@ -5355,6 +5405,34 @@ fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
     if !a.has("o") {
         let (nb, _) = kicad::load(&out)?;
         save_point(&out, word, &changed.join(" "), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    Ok(true)
+}
+
+/// The branch brought in line with its remote: the restore points and other work not on the
+/// remote go, the history as it was kept in a bundle.
+fn reset_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["dry-run", "json"])?;
+    let path = a.board()?;
+    let project = pcbcraft::project::Project::of(&path);
+    if a.has("dry-run") {
+        let plan = project.reset_plan()?;
+        if a.has("json") {
+            println!("{}", plan.to_json().pretty());
+        } else {
+            println!("reset      would bring {}", plan.describe());
+            println!("           nothing changed yet; without --dry-run the history as it is now is kept in a bundle first");
+        }
+        return Ok(true);
+    }
+    let (plan, bundle) = project.reset()?;
+    if a.has("json") {
+        let mut j = plan.to_json();
+        j.set("bundle", bundle.to_string_lossy().to_string().into());
+        println!("{}", j.pretty());
+    } else {
+        println!("reset      {}", plan.describe());
+        println!("kept       the history as it was: {} (git fetch it to take something back)", bundle.display());
     }
     Ok(true)
 }
