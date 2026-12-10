@@ -41,8 +41,8 @@ fn two_chips_on_a_rail(name: &str) -> Option<PathBuf> {
     })
     .unwrap();
     let pins = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    edit(&file, |d| d.connect(&pins(&["U1.8", "U2.8", "C1.1", "C2.1"]), Some("+3V3"), None)).unwrap();
-    edit(&file, |d| d.connect(&pins(&["U1.4", "U2.4", "C1.2", "C2.2"]), Some("GND"), None)).unwrap();
+    edit(&file, |d| d.connect(&pins(&["U1.8", "U2.8", "C1.1", "C2.1"]), Some("+3V3"), None, &[])).unwrap();
+    edit(&file, |d| d.connect(&pins(&["U1.4", "U2.4", "C1.2", "C2.2"]), Some("GND"), None, &[])).unwrap();
     Some(file)
 }
 
@@ -106,8 +106,8 @@ fn a_shunt_that_cannot_be_made_leaves_the_sheet_as_it_was() {
 #[test]
 fn nets_that_an_edit_joined_are_told() {
     let Some(file) = two_chips_on_a_rail("join") else { return };
-    edit(&file, |d| d.connect(&["U1.5".into()], Some("SDA_A"), Some("labels"))).unwrap();
-    edit(&file, |d| d.connect(&["U2.5".into()], Some("SDA_B"), Some("labels"))).unwrap();
+    edit(&file, |d| d.connect(&["U1.5".into()], Some("SDA_A"), Some("labels"), &[])).unwrap();
+    edit(&file, |d| d.connect(&["U2.5".into()], Some("SDA_B"), Some("labels"), &[])).unwrap();
     let before = schematic::load(&file, false).unwrap();
     assert!(schematic::joined(&before, &before, "", &[]).is_empty());
     // One label renamed to the other's name: two nets are one.

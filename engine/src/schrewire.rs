@@ -47,7 +47,9 @@ impl Doc {
                 }
                 "label" | "global_label" | "hierarchical_label" => {
                     let (x, y, _) = at3(it);
-                    if !free.iter().any(|t| k(x, y) == k(t.0, t.1)) {
+                    // A plain name lies along its wire, so a wire from its point may run under
+                    // it; a framed one (a port, a global label) is never drawn through.
+                    if it.head() != "label" || !free.iter().any(|t| k(x, y) == k(t.0, t.1)) {
                         v.push(label_box(it));
                     }
                 }

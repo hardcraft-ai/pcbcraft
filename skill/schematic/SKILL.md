@@ -105,6 +105,18 @@ another way.
   as they are. A style that does not mind crossings says `"crossings": "free"` (the default is `avoid`).
 - After every change the command lists the wires of two nets that cross on the sheets, each with its place
   (`check  1 wire(s) cross: A and B at (x, y)`): a crossing drawn by hand shows there too.
+- `--via X,Y` says where a wire runs, when the way found is not the way wanted: `connect FILE J1.1 U12.1 --via
+  45.72,63.5` draws from the first pin by the point to the second, and several `--via` are passed in order. Each
+  leg still finds its own way and keeps off everything, so a point is a corner you choose, on clear paper: not on
+  a wire, a pin or a label, nor beside a part. A wire leaves a pin straight out, never sideways across its end.
+- A port (hierarchical label) or a name gets its place the same way: `connect FILE U12.3 --net PWR_EN --via
+  101.6,91.44 --via 109.22,91.44` draws a wire from the pin, or from the wires it has, to the last point and puts
+  the name there, reading the way the wire arrives. Ports of one name on one run of wire become one: the newest
+  stays, the other goes with the piece of wire that led only to it, and the command says so. So `connect PIN
+  --net PORT` on a pin wired to that port moves the port to the pin.
+- A wired net that has a name gets it once, as a plain label on a level stretch of the wire with clear paper above;
+  only where no stretch has room does it stand at the first pin. Parts too near each other for the name leave it
+  lying on something, which `check` tells: move them apart.
 
 - Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
   panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.
@@ -114,8 +126,15 @@ another way.
 
 - `pcbcraft schematic set FILE REF --value 4k7 --footprint … --field LCSC=C25900 --ref R10 --dnp yes`;
   `--field NAME=` takes a field away.
-- `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels and power symbols at its pins go
-  with it; longer wires are stretched with a corner. A move that would put a pin on a wire is refused.
+- `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels, ports and power symbols at its
+  pins go with it. A longer wire at a pin follows the pin with square corners, round what is in its way; when it
+  cannot without crossing or touching something the move is refused and says which pin to `disconnect` first.
+  A move that would put a pin on a wire of another net, or the part on another part, is refused too.
+- `pcbcraft schematic move FILE R3@60.96,76.2 R4.2@71.12,82.55 C25.1@96.52,66.04/90 R7+2.54,0 U3/180` moves several
+  parts as one change: all of them, or none, with the reason. `REF@X,Y` puts the part's own point there,
+  `REF.PIN@X,Y` that pin, `REF+DX,DY` moves by, `/ROT` after any of them turns, `REF/ROT` only turns. `--plan FILE`
+  reads them from a file, one on a line (`# ` starts a remark). A part may come to rest where another of them
+  stood. A supply symbol or a flag moves by its reference (`'#PWR86@66.04,58.42'`), which a refusal names.
 - `pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME] [--sheet S]`
   puts a current-sense resistor into a part's supply: the part's supply pins (one pin, the pins of `--pins`, or all
   of its power inputs) and their bypass capacitors (those between the rail and ground on the sheet; when another
@@ -201,11 +220,12 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `same`: with BOARD named, that the schematic is still the circuit the board was made from.
 - `grid`: what joins and stands off the grid (`snap` puts it back).
 - `crossings`: wires of two nets across each other.
-- `through`: a wire through a part, through a sheet's box, or over the name of a label that is not its own.
+- `through`: a wire through a part, through a sheet's box, or over the name of a label that is not its own; and
+  a part drawn on another (`R3 lies on the PWR_FLAG symbol #PWR86`).
 - `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
   measured from KiCad's drawing. Each line names what the text is over and by how much (`R4 value "4k7" lies over
   R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
-  a text beside a body between two pins is in free room. `tidy` moves references and values clear; labels and
+  a text beside a body between two pins is in free room. A label over a part's body is told as well. `tidy` moves references and values clear; labels and
   wires are for moving by hand or with `disconnect` and `connect`.
 
 Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
@@ -313,6 +333,25 @@ Each step checks that the circuit is the same and keeps the sheet as it was when
 `layout` and `rewire` draw their wires as `connect` does: on the style's grid, round other wires where the style
 says `crossings: avoid`. A port or a label that only a wire across another would reach stays where it is and is
 said.
+
+## Drawing a sheet anew
+
+When the parts of a sheet are to stand somewhere else altogether, do it in this order; `--sheet S` on each.
+
+1. `disconnect` every pin of the parts that move. Each net's port stays at one of its pins, and a flag joined by
+   a label keeps the label.
+2. `move --plan FILE`: every part to its new place in one change. A refusal names the part or the pin in the way;
+   nothing has moved, so mend the plan and run it again. Put flags and supply symbols that stood alone into the
+   plan too.
+3. Join again, the nets with ports first: wire the net, then give the port its place (`connect PIN --net NAME
+   --via X,Y`). A port still hanging at a pin stands in the way of other nets' wires.
+4. Then the rails and long runs with `--via` where the way matters, then the short joins, then supplies and
+   grounds (`connect … --net +3V3`, `--net GND`).
+5. `tidy`, then `check FILE BOARD`: the same circuit, nothing crossing, nothing on anything.
+
+The order of the joins decides the picture: a wire drawn early is in the way of the later ones. When a wire takes
+a long way round, it is being kept off something: look at the picture (`--svg`), then say the way with `--via` or
+move what stands in it, and draw that wire before the ones it shut out.
 
 ## Shapes a reader knows
 
