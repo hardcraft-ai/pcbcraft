@@ -911,6 +911,13 @@ impl Doc {
     pub fn pin_numbers(&self, specs: &[String]) -> Vec<String> {
         let mut v: Vec<String> = specs.to_vec();
         v.extend(specs.iter().filter_map(|s| self.pins_of(s).ok()).flatten().map(|(p, q)| format!("{}.{}", p.reference, q.number)));
+        // The pins wired to one of them on a net with no name of its own go where it goes: a
+        // wire is that they are one net, whatever name it is given.
+        if let Some(sh) = self.sch.sheets.iter().find(|s| s.path == self.paths[0]) {
+            let net_of = |pin: &String| sh.symbols.iter().find_map(|y| y.pins.iter().find(|q| &format!("{}.{}", y.reference, q.number) == pin).map(|q| q.net)).filter(|n| *n != 0);
+            let unnamed: Vec<usize> = v.iter().filter_map(net_of).filter(|n| self.sch.nets.get(*n).is_some_and(|name| name.starts_with("Net-("))).collect();
+            v.extend(sh.symbols.iter().filter(|y| !y.power).flat_map(|y| y.pins.iter().filter(|q| unnamed.contains(&q.net)).map(|q| format!("{}.{}", y.reference, q.number)).collect::<Vec<_>>()));
+        }
         v.sort();
         v.dedup();
         v
@@ -1273,12 +1280,20 @@ impl Doc {
             if self.is_power(&n) && !self.label_here(&n) && self.has_power_symbol(&n) && self.style.power == "symbols" {
                 return Err(format!("{n} is a supply, drawn by its symbol at the pin: leave --via out"));
             }
+            // A port of the name that stands joined to nothing is the one that moves there.
+            let parked = self.loose_port(&n).map(|i| self.root.items_mut().unwrap().remove(i));
             let (e, d) = self.wire_via(&pins, via)?;
             let global = self.style.labels == "global" || self.on_other_sheets(&n) || self.style.power == "labels" && self.is_power(&n);
-            let l = self.label(&n, e, d, global);
+            let l = match parked {
+                Some(mut port) => {
+                    turn_label(&mut port, e, angle_of(d));
+                    port
+                }
+                None => self.label(&n, e, d, global),
+            };
             self.push(l);
             self.said.push(format!("label      {n} at ({}, {}), at the end of the wire", fmt(e.0), fmt(e.1)));
-            self.one_port(&pins[0].1, &n);
+            self.one_name(&pins[0].1, &n);
             self.nets.push(n);
             return Ok(());
         }
@@ -1314,6 +1329,9 @@ impl Doc {
         if wired && pins.len() >= 2 {
             // Wires asked for by name may cross when there is no way round; otherwise a pin no
             // clear wire reaches gets a label.
+            // A port of the name that stands joined to nothing is where the net is led to: off
+            // the sheet while the pins are wired, so that a wire may pass its place.
+            let mut parked = name.as_ref().and_then(|n| self.loose_port(n)).map(|i| self.root.items_mut().unwrap().remove(i));
             let left = if via.is_empty() {
                 self.wire_up(&pins, how_asked == Some("wires"))?
             } else {
@@ -1322,16 +1340,27 @@ impl Doc {
             };
             if left.is_empty() {
                 if let Some(n) = &name {
-                    // A wire with a name keeps it: one label on it, on a level stretch where
-                    // there is one with room, else at the first pin.
-                    if (had.is_empty() || net.is_some() && !had.iter().any(|h| h == n)) && !self.label_on_wire(&pins, n) {
+                    if let Some(port) = parked.take() {
+                        // Led to the port when the net was named; else the port waits.
+                        self.wire_to_port(&pins[0], port, net.is_some())?;
+                    } else if let Some(pn) = power_name.filter(|_| self.style.power == "symbols") {
+                        // A supply is named by its symbol, not by a label beside one.
+                        let (p, q) = &pins[0];
+                        self.power_at(p, q, pn)?;
+                    } else if (had.is_empty() || net.is_some() && !had.iter().any(|h| h == n)) && !self.label_on_wire(&pins, n) {
+                        // A wire with a name keeps it: one label on it, where there is clear
+                        // room on the wire, else at the first pin.
                         let (p, q) = &pins[0];
                         self.label_at_stub(p, q, n)?;
+                        self.said.push(format!("note       {n}: no clear place for the name on its wire, it lies over something (pcbcraft schematic check tells what): parts further apart make room"));
                     }
-                    self.one_port(&pins[0].1, n);
+                    self.one_name(&pins[0].1, n);
                     self.nets.push(n.clone());
                 }
                 return Ok(());
+            }
+            if let Some(port) = parked.take() {
+                self.push(port);
             }
             // Wires asked for and no wire reaches: nothing is changed, so no label stands in
             // where a wire was asked.
@@ -1368,12 +1397,108 @@ impl Doc {
             return Ok(());
         }
         let n = name.ok_or("labels need a name: --net NAME (one that says what the signal is)")?;
+        // One pin, and the name's port stands joined to nothing: a wire to the port.
+        if pins.len() == 1 && how_asked != Some("labels") {
+            if let Some(i) = self.loose_port(&n) {
+                let port = self.root.items_mut().unwrap().remove(i);
+                self.wire_to_port(&pins[0], port, true)?;
+                self.one_name(&pins[0].1, &n);
+                self.nets.push(n);
+                return Ok(());
+            }
+        }
         for (p, q) in &pins {
             self.label_at_stub(p, q, &n)?;
-            self.one_port(q, &n);
+            self.one_name(q, &n);
         }
         self.nets.push(n);
         Ok(())
+    }
+
+    /// A port of `name` on this sheet with nothing at it: no pin, no wire, no other label.
+    fn loose_port(&self, name: &str) -> Option<usize> {
+        let pts = self.points();
+        let segs = self.wire_segs();
+        self.items().iter().position(|l| {
+            let (x, y, _) = at3(l);
+            l.head() == "hierarchical_label" && l.text(1) == Some(name) && pts.get(&k(x, y)).is_some_and(|v| v.len() == 1) && !segs.iter().any(|(a, b)| on_segment((x, y), *a, *b))
+        })
+    }
+
+    /// A port taken off the sheet is put back where it stood, with a wire to it from the pin
+    /// (or from the wires the pin has), and turned to read on from the wire. Standing on the
+    /// pin's wires already, it is only put back; and so it is, with a word on how to lead the
+    /// net to it, when no wire `must` be drawn.
+    fn wire_to_port(&mut self, pin: &(Placed, PinAt), mut port: Sx, must: bool) -> Result<(), String> {
+        let (x, y, a) = at3(&port);
+        let name = port.text(1).unwrap_or("").to_string();
+        let segs = self.wire_segs();
+        let led = wired_from(&segs, &[(pin.1.x, pin.1.y)]);
+        let on = segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment((x, y), *a, *b));
+        let angle = if on || k(x, y) == k(pin.1.x, pin.1.y) {
+            // At the end of one wire it reads on from the wire; elsewhere as it was turned.
+            let ends: Vec<P> = segs.iter().zip(&led).filter(|(_, l)| **l).filter_map(|((a, b), _)| if k(a.0, a.1) == k(x, y) { Some(*b) } else if k(b.0, b.1) == k(x, y) { Some(*a) } else { None }).collect();
+            let middle = segs.iter().any(|(a, b)| on_segment((x, y), *a, *b) && k(a.0, a.1) != k(x, y) && k(b.0, b.1) != k(x, y));
+            match ends.as_slice() {
+                [far] if !middle => {
+                    let len = ((x - far.0).abs() + (y - far.1).abs()).max(0.001);
+                    angle_of(((x - far.0) / len, (y - far.1) / len))
+                }
+                _ => a,
+            }
+        } else if !must {
+            self.push(port);
+            self.said.push(format!("note       the port {name} stands at ({}, {}) with nothing at it yet: pcbcraft schematic connect FILE PIN --net {name} draws the wire to it from that pin's wires", fmt(x), fmt(y)));
+            return Ok(());
+        } else {
+            // From behind it when there is a way, so that it reads on as it was turned; else
+            // from wherever a wire reaches it, and it is turned to the wire.
+            let reads = match a.round() as i64 {
+                0 => (1.0, 0.0),
+                180 => (-1.0, 0.0),
+                90 => (0.0, -1.0),
+                _ => (0.0, 1.0),
+            };
+            let behind = (x - reads.0 * GRID, y - reads.1 * GRID);
+            let (root, said) = (self.root.clone(), self.said.len());
+            match self.wire_via(std::slice::from_ref(pin), &[behind, (x, y)]) {
+                Ok((_, d)) if (angle_of(d) - a).abs() < 1.0 => a,
+                _ => {
+                    self.root = root;
+                    self.said.truncate(said);
+                    let (_, d) = self.wire_via(std::slice::from_ref(pin), &[(x, y)]).map_err(|e| format!("the port {name} stands at ({}, {}), and {e}", fmt(x), fmt(y)))?;
+                    angle_of(d)
+                }
+            }
+        };
+        turn_label(&mut port, (x, y), angle);
+        self.push(port);
+        self.said.push(format!("label      {}.{} → the port {name} at ({}, {})", pin.0.reference, pin_word(&pin.1), fmt(x), fmt(y)));
+        Ok(())
+    }
+
+    /// One name on one run of wire: ports as `one_port` has it, and of plain labels of `name`
+    /// those that stand at the end of a stub of their own go when the wire carries the name
+    /// elsewhere (the label a flag or a part brought with it, once it is wired in).
+    fn one_name(&mut self, q: &PinAt, name: &str) {
+        self.one_port(q, name);
+        loop {
+            let segs = self.wire_segs();
+            let led = wired_from(&segs, &[(q.x, q.y)]);
+            let pts = self.points();
+            let on_led = |p: P| k(p.0, p.1) == k(q.x, q.y) || segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment(p, *a, *b));
+            let found: Vec<(usize, P)> = self.items().iter().enumerate().filter(|(_, it)| it.head() == "label" && it.text(1) == Some(name)).map(|(i, it)| (i, (at3(it).0, at3(it).1))).filter(|(_, p)| on_led(*p)).collect();
+            if found.len() < 2 {
+                return;
+            }
+            // At the end of a stub: one wire ends there, none passes, and nothing else is there.
+            let stub_end = |p: &P| pts.get(&k(p.0, p.1)).is_some_and(|v| v.iter().filter(|x| *x == "wire").count() == 1 && v.len() == 2) && !segs.iter().any(|(a, b)| on_segment(*p, *a, *b) && k(a.0, a.1) != k(p.0, p.1) && k(b.0, b.1) != k(p.0, p.1));
+            // The newest stays whatever it stands on.
+            let Some((i, at)) = found[..found.len() - 1].iter().rev().find(|(_, p)| stub_end(p)).copied() else { return };
+            self.root.items_mut().unwrap().remove(i);
+            self.cut_back(at);
+            self.said.push(format!("note       the label {name} at ({}, {}) stood at the end of a stub of a wire that has the name elsewhere: it went", fmt(at.0), fmt(at.1)));
+        }
     }
 
     /// One port of a name on one run of wire: where the wires that lead to a pin carry several
@@ -1876,6 +2001,54 @@ impl Doc {
             self.said.push(format!("power      {}.{} → {name}", p.reference, pin_word(q)));
             return Ok(());
         }
+        // On this supply already, by its symbol on the pin or on the pin's wires: nothing to add.
+        let segs = self.wire_segs();
+        let led = wired_from(&segs, &[(q.x, q.y)]);
+        let on_led = |p: P| k(p.0, p.1) == k(q.x, q.y) || segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment(p, *a, *b));
+        if self.placed().iter().any(|s| s.power && s.value == name && s.pins.iter().any(|sp| on_led((sp.x, sp.y)))) {
+            return Ok(());
+        }
+        // A pin with wires: the symbol stands on a wire where its drawing has clear room, upright
+        // as it is drawn (a supply up, a ground down), as near the pin as there is such a place.
+        if here.iter().any(|s| s == "wire") {
+            let upright = Place { x: 0.0, y: 0.0, rot: 0.0, mirror_x: false, mirror_y: false };
+            let (bb, _) = shape(&lib, 1, 1, &upright);
+            // Its value is written beyond its drawing.
+            let bb = if bb[1] + bb[3] < 0.0 { [bb[0].min(-3.0), bb[1] - 2.3, bb[2].max(3.0), bb[3]] } else { [bb[0].min(-3.0), bb[1], bb[2].max(3.0), bb[3] + 2.3] };
+            let mut taken: Vec<[f64; 4]> = self.label_rooms().into_iter().map(|x| x.1).collect();
+            taken.extend(self.placed().iter().map(|x| x.bbox));
+            taken.extend(self.field_boxes(&[]));
+            let mut spots: Vec<P> = Vec::new();
+            for ((a, b), _) in segs.iter().zip(&led).filter(|(_, l)| **l) {
+                let n = (((a.0 - b.0).abs() + (a.1 - b.1).abs()) / GRID).round().max(1.0) as usize;
+                spots.extend((0..=n).map(|i| (snap(a.0 + (b.0 - a.0) * i as f64 / n as f64), snap(a.1 + (b.1 - a.1) * i as f64 / n as f64))));
+            }
+            spots.sort_by(|a, b| ((a.0 - q.x).abs() + (a.1 - q.y).abs()).total_cmp(&((b.0 - q.x).abs() + (b.1 - q.y).abs())));
+            let spot = spots.into_iter().find(|c| {
+                let r = [c.0 + bb[0] + 0.15, c.1 + bb[1] + 0.15, c.0 + bb[2] - 0.15, c.1 + bb[3] - 0.15];
+                !pts.get(&k(c.0, c.1)).is_some_and(|h| h.iter().any(|x| x != "wire" && x != "junction")) && !taken.iter().any(|t| overlaps(&r, t)) && !segs.iter().any(|(a, b)| check::inside(*a, *b, &r).is_some())
+            });
+            if let Some(c) = spot {
+                // A pin on the middle of a wire is joined where the wire ends: two wires of it.
+                if let Some(i) = self.items().iter().position(|w| w.head() == "wire" && {
+                    let p = wire_pts(w);
+                    p.len() == 2 && on_segment(c, p[0], p[1]) && k(p[0].0, p[0].1) != k(c.0, c.1) && k(p[1].0, p[1].1) != k(c.0, c.1)
+                }) {
+                    let p = wire_pts(&self.items()[i]);
+                    let (first, second) = (self.wire(p[0], c), self.wire(c, p[1]));
+                    self.root.items_mut().unwrap()[i] = first;
+                    self.push(second);
+                }
+                let place = Place { x: c.0, y: c.1, rot: 0.0, mirror_x: false, mirror_y: false };
+                let taken = self.used_refs();
+                let r = self.next_ref("#PWR", &taken);
+                let o = AddOptions { value: Some(name.to_string()), ..Default::default() };
+                let item = self.symbol_item(&lib, &id, &place, 1, &r, &o)?;
+                self.push(item);
+                self.said.push(format!("power      {}.{} → {name}, on its wire at ({}, {})", p.reference, pin_word(q), fmt(c.0), fmt(c.1)));
+                return Ok(());
+            }
+        }
         let e = if here.iter().any(|s| s == "wire") { (q.x, q.y) } else { self.stub_end(q, &pts)? };
         // Its drawing lies to one side of its pin: turned so that side is out of ours.
         let mut best = (f64::NEG_INFINITY, 0.0);
@@ -1944,6 +2117,7 @@ impl Doc {
         // From the first, the nearest next each time.
         let mut done: Vec<usize> = vec![order.remove(0)];
         let mut left = Vec::new();
+        let mut first_stub: Option<P> = None;
         {
             let pts = self.points();
             let (_, q) = &pins[done[0]];
@@ -1952,8 +2126,12 @@ impl Doc {
             if e != (q.x, q.y) {
                 let w = self.wire((q.x, q.y), e);
                 self.push(w);
+                first_stub = Some(e);
             }
             ends.push(e);
+            // A new stub may be met half way out as well: a wire that comes level with that
+            // point runs straight into the pin, and the rest of the stub is cut off after.
+            ends.extend(self.half_stub(q, e, &pts));
             // A pin that has wires already may be met anywhere they end or turn: a branch from
             // the net's node, not a second wire to the pin.
             let (p, _) = &pins[done[0]];
@@ -1987,6 +2165,8 @@ impl Doc {
             // A pin that has wires already may leave from anywhere on them, as the first may be
             // met anywhere on its own: the places nearest to what is joined so far are tried.
             let mut from: Vec<P> = vec![e];
+            // Out of a new stub, or from half way along it.
+            from.extend(self.half_stub(q, e, &pts));
             if e == (q.x, q.y) {
                 let far = |p: &P| ends.iter().map(|t| (p.0 - t.0).abs() + (p.1 - t.1).abs()).fold(f64::INFINITY, f64::min);
                 let mut more: Vec<P> = self.net_points(&p.reference, &q.number, &pts).into_iter().filter(|t| !ends.iter().any(|x| k(x.0, x.1) == k(t.0, t.1))).collect();
@@ -2026,18 +2206,36 @@ impl Doc {
                     self.push(s);
                 }
             }
+            // The stub's far half, when the wire left it half way, leads nowhere: off.
+            if e != (q.x, q.y) {
+                self.cut_back(e);
+            }
             // Three wire ends at one point, or a wire's end on the middle of another, take a dot.
             self.dot_if_needed(t);
             self.dot_if_needed(path[0]);
-            ends.push(e);
+            if self.points().contains_key(&k(e.0, e.1)) {
+                ends.push(e);
+            }
             ends.extend(path.iter().copied());
             done.push(i);
             self.said.push(format!("wire       {}.{} joined", p.reference, pin_word(q)));
         }
-        if done.len() == 1 && !left.is_empty() {
-            // Nothing joined to the first: its stub is a label's place.
+        // Nothing joined to the first: its stub is a label's place. Else what of it no wire
+        // came to is cut off.
+        if done.len() > 1 {
+            if let Some(e) = first_stub {
+                self.cut_back(e);
+            }
         }
         Ok(left)
+    }
+
+    /// The point half way along a pin's new stub (one grid step out of the pin, when the stub
+    /// is longer): where a wire may meet the stub so as to run straight into the pin.
+    fn half_stub(&self, q: &PinAt, e: P, pts: &HashMap<(i64, i64), Vec<String>>) -> Option<P> {
+        let h = (snap(q.x + q.out.0 * GRID), snap(q.y + q.out.1 * GRID));
+        let between = k(h.0, h.1) != k(e.0, e.1) && k(h.0, h.1) != k(q.x, q.y) && on_segment(h, (q.x, q.y), e);
+        (between && !pts.contains_key(&k(h.0, h.1)) && !self.wire_segs().iter().any(|(a, b)| k(a.0, a.1) != k(q.x, q.y) && k(b.0, b.1) != k(q.x, q.y) && on_segment(h, *a, *b))).then_some(h)
     }
 
     /// A wire from the first pin by the points to the second, in that order: each leg finds its
@@ -2050,7 +2248,20 @@ impl Doc {
         let pts = self.points();
         let segs = self.wire_segs();
         let parts = self.placed();
-        for v in &via {
+        // A point on the wires a pin has already is where the new wire leaves them (the first
+        // pin's) or meets them (the second's): what is asked before it, or after, is there.
+        let led: Vec<Vec<bool>> = pins.iter().map(|(_, q)| wired_from(&segs, &[(q.x, q.y)])).collect();
+        let on_own = |i: usize, v: &P| segs.iter().zip(&led[i]).any(|((a, b), l)| *l && on_segment(*v, *a, *b)) && !pts.get(&k(v.0, v.1)).is_some_and(|h| h.iter().any(|x| x != "wire" && x != "junction"));
+        let (mut leave, mut meet): (Option<usize>, Option<usize>) = (None, None);
+        for (i, v) in via.iter().enumerate() {
+            if on_own(0, v) {
+                leave = Some(i);
+                continue;
+            }
+            if pins.len() == 2 && on_own(1, v) {
+                meet = meet.or(Some(i));
+                continue;
+            }
             let what = if pts.get(&k(v.0, v.1)).is_some_and(|h| h.iter().any(|x| x != "wire")) {
                 "on a pin's end, a label or a dot"
             } else if pts.contains_key(&k(v.0, v.1)) || segs.iter().any(|(a, b)| on_segment(*v, *a, *b)) {
@@ -2063,18 +2274,28 @@ impl Doc {
             return Err(format!("the point ({}, {}) is {what}: a point to run by stands on clear paper", fmt(v.0), fmt(v.1)));
         }
         let mut chain: Vec<P> = Vec::new();
+        // The new stubs: their ends, and the point half way along each.
+        let mut stubs: Vec<(P, Option<P>)> = Vec::new();
         for (_, q) in pins {
             // A pin with a wire or a label at it already is a place to join at: no stub.
             let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire" || s.starts_with("label ")) { (q.x, q.y) } else { self.stub_end(q, &pts).unwrap_or((q.x, q.y)) };
+            let half = if e != (q.x, q.y) { self.half_stub(q, e, &pts) } else { None };
             if e != (q.x, q.y) {
                 let w = self.wire((q.x, q.y), e);
                 self.push(w);
             }
+            stubs.push((e, half));
             chain.push(e);
         }
         let last = if pins.len() == 2 { chain.pop() } else { None };
-        chain.extend(via.iter().copied());
-        chain.extend(last);
+        let (lo, hi) = (leave.unwrap_or(0), meet.map(|j| j + 1).unwrap_or(via.len()).max(leave.unwrap_or(0)));
+        if leave.is_some() {
+            chain.clear();
+        }
+        chain.extend(via[lo..hi].iter().copied());
+        if meet.is_none() {
+            chain.extend(last);
+        }
         // A pin that has wires already may be left, and met, anywhere on them.
         let own: Vec<Vec<P>> = pins.iter().map(|(p, q)| self.net_points(&p.reference, &q.number, &pts)).collect();
         let (mut crossed, mut joints) = (0, Vec::new());
@@ -2092,11 +2313,13 @@ impl Doc {
                 v
             };
             let mut starts = vec![s];
-            if n == 0 {
+            if n == 0 && leave.is_none() {
+                starts.extend(stubs[0].1);
                 starts.extend(near(&own[0], t));
             }
             let mut targets = vec![t];
-            if n + 1 == legs && pins.len() == 2 {
+            if n + 1 == legs && pins.len() == 2 && meet.is_none() {
+                targets.extend(stubs[1].1);
                 targets.extend(near(&own[1], s));
             }
             let wires = self.wire_segs();
@@ -2142,6 +2365,14 @@ impl Doc {
             }
         }
         let end = *chain.last().unwrap();
+        // What of a new stub no wire came to is cut off.
+        if legs > 0 {
+            for (i, (e, _)) in stubs.iter().enumerate() {
+                if k(e.0, e.1) != k(pins[i].1.x, pins[i].1.y) && (pins.len() == 2 || k(e.0, e.1) != k(end.0, end.1)) {
+                    self.cut_back(*e);
+                }
+            }
+        }
         for j in joints {
             // The last point of a wire that ends there is a label's place, not a joint.
             if pins.len() == 2 || k(j.0, j.1) != k(end.0, end.1) {
@@ -2183,26 +2414,85 @@ impl Doc {
             taken.push([x, y, x + s.0, y + s.1]);
         }
         let len = name.chars().count() as f64 * 1.27;
-        // The longest stretch first; on it, from the left, the first place with room.
-        let mut level: Vec<Seg> = segs.iter().zip(&on).filter(|(s, on)| **on && (s.0 .1 - s.1 .1).abs() < 0.01).map(|(s, _)| if s.0 .0 <= s.1 .0 { *s } else { (s.1, s.0) }).collect();
-        level.sort_by(|a, b| (b.1 .0 - b.0 .0).total_cmp(&(a.1 .0 - a.0 .0)));
-        for (a, b) in level {
-            let mut x = snap(a.0) + GRID;
-            if x < a.0 + 0.5 {
+        // The net's wires as runs, pieces in one line taken together: level ones from the left,
+        // upright ones from the top, the longest first.
+        let runs = |level: bool| -> Vec<Seg> {
+            let along = |p: &P| if level { p.0 } else { p.1 };
+            let line = |p: &P| if level { p.1 } else { p.0 };
+            let mut v: Vec<Seg> = segs.iter().zip(&on).filter(|(s, on)| **on && (line(&s.0) - line(&s.1)).abs() < 0.01 && (along(&s.0) - along(&s.1)).abs() > 0.01).map(|(s, _)| if along(&s.0) <= along(&s.1) { *s } else { (s.1, s.0) }).collect();
+            v.sort_by(|a, b| line(&a.0).total_cmp(&line(&b.0)).then(along(&a.0).total_cmp(&along(&b.0))));
+            let mut out: Vec<Seg> = Vec::new();
+            for s in v {
+                match out.last_mut() {
+                    Some(l) if (line(&l.0) - line(&s.0)).abs() < 0.01 && along(&s.0) <= along(&l.1) + 0.01 => {
+                        if along(&s.1) > along(&l.1) {
+                            l.1 = s.1;
+                        }
+                    }
+                    _ => out.push(s),
+                }
+            }
+            out.sort_by(|a, b| (along(&b.1) - along(&b.0)).total_cmp(&(along(&a.1) - along(&a.0))));
+            out
+        };
+        let (level, upright) = (runs(true), runs(false));
+        let steps = |from: f64, to: f64| -> Vec<f64> {
+            let mut v = Vec::new();
+            let mut x = snap(from) + GRID;
+            if x < from + 0.5 {
                 x += GRID;
             }
-            while x + len <= b.0 + 0.01 {
-                let e = (x, a.1);
-                let room = label_room(false, name, e, 0.0, 1.27);
-                let wide = [room[0] - 0.3, room[1] - 0.3, room[2] + 0.3, room[3] + 0.1];
-                let clear = !pts.contains_key(&k(e.0, e.1)) && !taken.iter().any(|t| overlaps(&wide, t)) && !segs.iter().any(|(p, q)| check::inside(*p, *q, &wide).is_some());
-                if clear {
-                    let l = self.label(name, e, (1.0, 0.0), false);
-                    self.push(l);
-                    self.said.push(format!("label      {name} on the wire at ({}, {})", fmt(e.0), fmt(e.1)));
-                    return true;
-                }
+            while x <= to - GRID + 0.01 && v.len() < 200 {
+                v.push(x);
                 x += GRID;
+            }
+            v
+        };
+        // Places to try, the best first: the point, the way the name reads from it, the run it
+        // stands on, and whether it stands across the run.
+        let mut tries: Vec<(P, P, Seg, bool)> = Vec::new();
+        // Along a level run and inside it; then running past its end, either way.
+        for (a, b) in &level {
+            tries.extend(steps(a.0, b.0 + GRID).into_iter().filter(|x| x + len <= b.0 + 0.01).map(|x| ((x, a.1), (1.0, 0.0), (*a, *b), false)));
+        }
+        for (a, b) in &level {
+            for x in steps(a.0, b.0) {
+                tries.push(((x, a.1), (1.0, 0.0), (*a, *b), false));
+                tries.push(((x, a.1), (-1.0, 0.0), (*a, *b), false));
+            }
+        }
+        // Along an upright run, reading upward.
+        for (a, b) in &upright {
+            for y in steps(a.1, b.1).into_iter().rev() {
+                tries.push(((a.0, y), (0.0, -1.0), (*a, *b), false));
+            }
+        }
+        // Across the wire, as a flag on it: up or down from a level run, sideways from an upright.
+        for (a, b) in &level {
+            for x in steps(a.0, b.0) {
+                tries.push(((x, a.1), (0.0, -1.0), (*a, *b), true));
+                tries.push(((x, a.1), (0.0, 1.0), (*a, *b), true));
+            }
+        }
+        for (a, b) in &upright {
+            for y in steps(a.1, b.1) {
+                tries.push(((a.0, y), (1.0, 0.0), (*a, *b), true));
+                tries.push(((a.0, y), (-1.0, 0.0), (*a, *b), true));
+            }
+        }
+        for (e, d, run, across) in tries {
+            let room = label_room(false, name, e, angle_of(d), 1.27);
+            // A little room round it, but not on the side its own wire lies along.
+            let upward = d.1.abs() > 0.5;
+            let wide = if upward { [room[0] - 0.3, room[1] - 0.3, room[2] + 0.1, room[3] + 0.3] } else { [room[0] - 0.3, room[1] - 0.3, room[2] + 0.3, room[3] + 0.1] };
+            // A flag stands on its run, which is not in its way; every other wire is.
+            let own = |p: &P, q: &P| across && on_segment(*p, run.0, run.1) && on_segment(*q, run.0, run.1);
+            let clear = !pts.contains_key(&k(e.0, e.1)) && !taken.iter().any(|t| overlaps(&wide, t)) && !segs.iter().any(|(p, q)| !own(p, q) && check::inside(*p, *q, &wide).is_some());
+            if clear {
+                let l = self.label(name, e, d, false);
+                self.push(l);
+                self.said.push(format!("label      {name} on the wire at ({}, {})", fmt(e.0), fmt(e.1)));
+                return true;
             }
         }
         false
@@ -2860,6 +3150,62 @@ impl Doc {
         Ok(())
     }
 
+    /// A port (hierarchical label) to a place of its own, to stand there joined to nothing until
+    /// a pin is wired to it. One that hangs at a pin's stub leaves the pin, which is then off
+    /// the net; one on a longer wire of its net stays, for that would take the name off the wire.
+    fn move_port(&mut self, name: &str, to: Option<P>, by: Option<P>, rot: Option<f64>) -> Result<(), String> {
+        let found: Vec<usize> = self.items().iter().enumerate().filter(|(_, l)| l.head() == "hierarchical_label" && l.text(1) == Some(name)).map(|(i, _)| i).collect();
+        if found.len() != 1 {
+            return Err(format!("{} ports named {name} on this sheet: pcbcraft schematic connect FILE PIN --net {name} --via X,Y gives the one on that pin's wire its place", found.len()));
+        }
+        let i = found[0];
+        let (x, y, a) = at3(&self.items()[i]);
+        let g = self.style.grid;
+        let grid = |v: f64| (v / g).round() * g;
+        let e = match (to, by) {
+            (Some(t), _) => (grid(t.0), grid(t.1)),
+            (None, Some(d)) => (grid(x + d.0), grid(y + d.1)),
+            _ => (x, y),
+        };
+        // At a new place it reads to the right until a wire comes to it, unless turned here.
+        let angle = rot.map(|r| r.rem_euclid(360.0)).unwrap_or(if k(e.0, e.1) == k(x, y) { a } else { 0.0 });
+        let mut port = self.root.items_mut().unwrap().remove(i);
+        if k(e.0, e.1) != k(x, y) {
+            // What it stood on: nothing, a pin's end, the stub of one pin, or more.
+            let pts = self.points();
+            let segs = self.wire_segs();
+            let led = wired_from(&segs, &[(x, y)]);
+            let wires = led.iter().filter(|l| **l).count();
+            let pins: Vec<String> = pts
+                .iter()
+                .filter(|(p, _)| {
+                    let pp = (p.0 as f64 / 100.0, p.1 as f64 / 100.0);
+                    k(pp.0, pp.1) == k(x, y) || segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment(pp, *a, *b))
+                })
+                .flat_map(|(_, v)| v.iter().filter_map(|w| w.strip_prefix("pin ").filter(|w| !w.starts_with('#')).map(String::from)).collect::<Vec<_>>())
+                .collect();
+            if wires > 1 || pins.len() > 1 {
+                return Err(format!("{name} stands on a wire of its net: pcbcraft schematic connect FILE PIN --net {name} --via X,Y gives it another place and keeps the wire's name"));
+            }
+            self.cut_back((x, y));
+            if let Some(pin) = pins.first() {
+                self.said.push(format!("note       {pin} is off {name} until it is wired to the port again: pcbcraft schematic connect FILE {pin} --net {name}"));
+            }
+            // Where it comes to: clear paper, or it would be joined there.
+            let pts = self.points();
+            if pts.contains_key(&k(e.0, e.1)) || self.wire_segs().iter().any(|(a, b)| on_segment(e, *a, *b)) {
+                return Err(format!("{name}@{},{}: something is joined there already: nothing changed. A port moved by itself stands on clear paper, and connect wires a pin to it", fmt(e.0), fmt(e.1)));
+            }
+            if let Some(part) = self.placed().iter().find(|p| !p.power && e.0 > p.bbox[0] - 0.9 && e.0 < p.bbox[2] + 0.9 && e.1 > p.bbox[1] - 0.9 && e.1 < p.bbox[3] + 0.9) {
+                return Err(format!("{name}@{},{}: that is in or right beside {}: nothing changed", fmt(e.0), fmt(e.1), part.reference));
+            }
+        }
+        turn_label(&mut port, e, angle);
+        self.push(port);
+        self.said.push(format!("moved      port {name}: now at ({}, {}) turned {angle}°", fmt(e.0), fmt(e.1)));
+        Ok(())
+    }
+
     /// Where a part's pins would be were it at `place`.
     fn pins_if(&self, p: &Placed, place: &Place) -> Vec<PinAt> {
         let s = &self.items()[p.item];
@@ -2874,8 +3220,20 @@ impl Doc {
     /// own point there), `REF.PIN@X,Y` (that pin there), or `REF+DX,DY`, with `/ROT` after it to
     /// turn it as well; `REF/ROT` only turns.
     pub fn move_many(&mut self, items: &[String]) -> Result<(), String> {
+        let (root, said) = (self.root.clone(), self.said.len());
+        let done = self.move_many_inner(items);
+        if done.is_err() {
+            self.root = root;
+            self.said.truncate(said);
+        }
+        done
+    }
+
+    fn move_many_inner(&mut self, items: &[String]) -> Result<(), String> {
         let mut moves: Vec<(Placed, SetOptions)> = Vec::new();
-        let form = "REF@X,Y, REF.PIN@X,Y or REF+DX,DY, with /ROT after it to turn";
+        // Ports named for a place of their own: the name, to, by, turned.
+        let mut ports: Vec<PortMove> = Vec::new();
+        let form = "REF@X,Y, REF.PIN@X,Y or REF+DX,DY, with /ROT after it to turn; a port by its name, PORT@X,Y";
         let pair = |v: &str, it: &str| -> Result<P, String> {
             let (a, b) = v.split_once(',').ok_or_else(|| format!("{it}: {form}"))?;
             Ok((a.trim().parse().map_err(|_| format!("{it}: {form}"))?, b.trim().parse().map_err(|_| format!("{it}: {form}"))?))
@@ -2899,6 +3257,14 @@ impl Doc {
                 None => (self.first_ref(what), None),
             };
             let units: Vec<Placed> = self.placed().into_iter().filter(|p| p.reference == reference).collect();
+            // Not a part: a port of the sheet by its name.
+            if units.is_empty() && self.items().iter().any(|l| l.head() == "hierarchical_label" && l.text(1) == Some(what)) {
+                if ports.iter().any(|x| x.0 == what) {
+                    return Err(format!("{what} is named twice"));
+                }
+                ports.push((what.to_string(), to, by, rot));
+                continue;
+            }
             if units.is_empty() {
                 return Err(self.missing(&reference));
             }
@@ -2927,10 +3293,16 @@ impl Doc {
             }
             moves.push((p, o));
         }
-        if moves.is_empty() {
+        if moves.is_empty() && ports.is_empty() {
             return Err(format!("which parts? {form}"));
         }
-        self.move_parts(&moves)?;
+        if !moves.is_empty() {
+            self.move_parts(&moves)?;
+        }
+        // The ports after the parts: one that hung at a moved pin leaves from where it came to.
+        for (name, to, by, rot) in &ports {
+            self.move_port(name, *to, *by, *rot)?;
+        }
         for (p, o) in &moves {
             let at = self.placed().into_iter().find(|x| x.reference == p.reference && x.unit == p.unit).map(|x| (x.place.x, x.place.y)).unwrap_or((p.place.x, p.place.y));
             self.said.push(format!("moved      {}: now at ({}, {}) turned {}°", p.reference, fmt(at.0), fmt(at.1), o.rot.unwrap_or(p.place.rot)));
@@ -3313,6 +3685,21 @@ fn segs_touch(a: P, b: P, c: P, d: P) -> bool {
     let e = 1e-6;
     let across = |x: f64, y: f64| x > e && y < -e || x < -e && y > e;
     across(d1, d2) && across(d3, d4) || on_segment(a, c, d) || on_segment(b, c, d) || on_segment(c, a, b) || on_segment(d, a, b)
+}
+
+/// A port asked to move: its name, the place to go to or how far to go, and how to be turned.
+type PortMove = (String, Option<P>, Option<P>, Option<f64>);
+
+/// A framed label put at `e`, reading at `angle`: its place, and the side its name is set from.
+fn turn_label(l: &mut Sx, e: P, angle: f64) {
+    if let Some(a) = l.child_mut("at") {
+        *a = at(e.0, e.1, angle);
+    }
+    let just = if (angle - 180.0).abs() < 1.0 || (angle - 270.0).abs() < 1.0 { "right" } else { "left" };
+    if let Some(fx) = l.child_mut("effects").and_then(|f| f.items_mut()) {
+        fx.retain(|x| x.head() != "justify");
+        fx.push(Sx::list("justify", vec![Sx::atom(just)]));
+    }
 }
 
 /// Which of the wires lead to one of `seeds`: those the points lie on, and every wire that ends

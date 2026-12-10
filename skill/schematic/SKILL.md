@@ -114,9 +114,22 @@ another way.
   the name there, reading the way the wire arrives. Ports of one name on one run of wire become one: the newest
   stays, the other goes with the piece of wire that led only to it, and the command says so. So `connect PIN
   --net PORT` on a pin wired to that port moves the port to the pin.
-- A wired net that has a name gets it once, as a plain label on a level stretch of the wire with clear paper above;
-  only where no stretch has room does it stand at the first pin. Parts too near each other for the name leave it
-  lying on something, which `check` tells: move them apart.
+- A port that stands joined to nothing is where the net of its name is led: `connect PIN --net NAME` draws a wire
+  from the pin, or from the wires it has, to the port, from behind it when there is a way so that it reads on as
+  it was turned. Pins wired without `--net` are only wired, and the command says that the port waits. The pins
+  wired to the one named go onto the net with it.
+- A point of `--via` that lies on the first pin's own wire is where the new wire leaves the net, and one on the
+  second pin's wire is where it meets it.
+- Two pins in line are joined by one straight wire: a wire that comes level with a pin runs straight into it,
+  with no step at the end of the pin's stub.
+- A supply the board has the pins on (`+3V3`) is drawn by its symbol on the wire, where its drawing has clear room,
+  never by a label beside a symbol; `connect PIN --net +3V3` on a pin that has the symbol on its wires adds nothing.
+- A label that a flag or a part brought along at the end of its stub goes when the stub is wired to a wire that
+  carries the name already.
+- A wired net that has a name gets it once, as a plain label on the wire where the name has clear paper: along a
+  level run, then running past its end, then up an upright run, then across the wire as a flag, up or down. Only
+  when none of these is clear does it stand at the first pin, and the command says that it lies over something:
+  the parts are then nearer each other than the name is long, and moving them apart is what makes room.
 
 - Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
   panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.
@@ -135,6 +148,10 @@ another way.
   `REF.PIN@X,Y` that pin, `REF+DX,DY` moves by, `/ROT` after any of them turns, `REF/ROT` only turns. `--plan FILE`
   reads them from a file, one on a line (`# ` starts a remark). A part may come to rest where another of them
   stood. A supply symbol or a flag moves by its reference (`'#PWR86@66.04,58.42'`), which a refusal names.
+- A port (hierarchical label) moves by its name in the same command: `PWR_EN@109.22,91.44`, with `/180` to have it
+  read to the left. It leaves the pin it hung at (the command says which pin is then off the net) and stands on
+  clear paper, joined to nothing, until `connect` leads the net to it. A port on a longer wire of its net is not
+  moved this way: `connect PIN --net NAME --via X,Y` gives that one another place.
 - `pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME] [--sheet S]`
   puts a current-sense resistor into a part's supply: the part's supply pins (one pin, the pins of `--pins`, or all
   of its power inputs) and their bypass capacitors (those between the rail and ground on the sheet; when another
@@ -225,7 +242,7 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
   measured from KiCad's drawing. Each line names what the text is over and by how much (`R4 value "4k7" lies over
   R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
-  a text beside a body between two pins is in free room. A label over a part's body is told as well. `tidy` moves references and values clear; labels and
+  a text beside a body between two pins is in free room. A label over a part's body or a supply symbol is told as well. `tidy` moves references and values clear; labels and
   wires are for moving by hand or with `disconnect` and `connect`.
 
 Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
@@ -340,13 +357,14 @@ When the parts of a sheet are to stand somewhere else altogether, do it in this 
 
 1. `disconnect` every pin of the parts that move. Each net's port stays at one of its pins, and a flag joined by
    a label keeps the label.
-2. `move --plan FILE`: every part to its new place in one change. A refusal names the part or the pin in the way;
-   nothing has moved, so mend the plan and run it again. Put flags and supply symbols that stood alone into the
-   plan too.
-3. Join again, the nets with ports first: wire the net, then give the port its place (`connect PIN --net NAME
-   --via X,Y`). A port still hanging at a pin stands in the way of other nets' wires.
-4. Then the rails and long runs with `--via` where the way matters, then the short joins, then supplies and
-   grounds (`connect … --net +3V3`, `--net GND`).
+2. `move --plan FILE`: every part to its new place in one change, and every port to the place it is to have
+   (`PWR_EN@109.22,91.44`). A port left hanging at a pin stands in the way of other nets' wires, and two of them
+   can shut each other's nets out whatever the order. A refusal names the part or the pin in the way; nothing has
+   moved, so mend the plan and run it again. Put flags and supply symbols that stood alone into the plan too.
+3. Join again: the signal nets first, pin to pin (`connect A B`), then each port's net to its port (`connect PIN
+   --net NAME`), with `--via` where the way matters.
+4. Then the rails and long runs, then the short joins, then supplies and grounds (`connect … --net +3V3`,
+   `--net GND`).
 5. `tidy`, then `check FILE BOARD`: the same circuit, nothing crossing, nothing on anything.
 
 The order of the joins decides the picture: a wire drawn early is in the way of the later ones. When a wire takes

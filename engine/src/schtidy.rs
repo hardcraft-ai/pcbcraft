@@ -254,6 +254,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     let frame = [12.7, 12.7, pw - 12.7, ph - 12.7];
     let title = [pw - 12.7 - 115.0, ph - 12.7 - 38.0, pw, ph];
 
+    let supplies: Vec<(String, [f64; 4])> = doc.placed().into_iter().filter(|p| p.power).map(|p| (format!("the {} symbol {}", p.value, p.reference), p.bbox)).collect();
     let mut done = TidyDone { moved: Vec::new(), left: Vec::new(), found: Vec::new() };
     let mut shifts: Vec<(Owner, (f64, f64))> = Vec::new();
     // Offsets to try, nearest first: a field on half the grid up to 12.7 mm from where it was, a
@@ -282,7 +283,9 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         let mut over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
         let on_text = over.len();
         over.extend(solid.iter().zip(&solid_name).filter(|(o, _)| area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))));
-        if over.is_empty() {
+        // A label over a supply symbol's drawing is something found as well.
+        let on_supply = matches!(texts[k].owner, Owner::Label(_)) && supplies.iter().any(|(_, o)| area(&core, o) > 0.02);
+        if over.is_empty() && !on_supply {
             continue;
         }
         let list = |v: &[String]| format!("{}{}", v.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if v.len() > 3 { format!(" and {} more", v.len() - 3) } else { String::new() });
@@ -299,7 +302,9 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             // So is one over the body of a part or a sheet's box; on a wire and at a pin is
             // where a label belongs.
             if matches!(texts[k].owner, Owner::Label(_)) {
-                let bodies: Vec<String> = solid.iter().zip(&solid_name).filter(|(o, n)| !n.starts_with("pin ") && !n.contains("wire") && area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))).collect();
+                let mut bodies: Vec<String> = solid.iter().zip(&solid_name).filter(|(o, n)| !n.starts_with("pin ") && !n.contains("wire") && area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))).collect();
+                // A supply symbol's drawing as well.
+                bodies.extend(supplies.iter().filter(|(_, o)| area(&core, o) > 0.02).map(|(n, o)| format!("{n} by {}", by(&b, o))));
                 let mut news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j > k || !matches!(t.owner, Owner::Label(_))).filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
                 news.extend(bodies.iter().cloned());
                 if !news.is_empty() {

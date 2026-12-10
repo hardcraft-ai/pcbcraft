@@ -763,3 +763,75 @@ fn parts_move_together_and_wires_run_by_the_points_said() {
     assert!(d.wires_through().is_empty(), "{:?}", d.wires_through());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A port is given a place of its own in a move, stands there joined to nothing, and a pin is
+/// wired to it; a point on the pin's own wire is where a new wire leaves it.
+#[test]
+fn a_port_gets_its_place_and_a_wire_to_it() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-ports-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let part = |r: &str, x: f64, y: f64| format!(r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (uuid "u-{r}") (property "Reference" "{r}" (at {x} {} 0)) (property "Value" "1k" (at {x} {} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#, y - 2.54, y + 2.54);
+    std::fs::write(
+        &file,
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2")))))
+  {} {} {}
+  (wire (pts (xy 64.77 81.28) (xy 67.31 81.28)) (uuid "w1"))
+  (hierarchical_label "PORT_A" (shape input) (at 67.31 81.28 0) (effects (font (size 1.27 1.27)) (justify left)) (uuid "h1")))"#,
+            part("R1", 60.96, 81.28),
+            part("R2", 91.44, 81.28),
+            part("R3", 91.44, 101.6)
+        ),
+    )
+    .unwrap();
+
+    // Not onto a pin's end: it would be joined there.
+    let e = edit(&file, |d| d.move_many(&["PORT_A@87.63,81.28".into()])).unwrap_err();
+    assert!(e.contains("joined there already"), "{e}");
+
+    // Off its pin to clear paper: the pin is told to be off the net, and its stub goes.
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.move_many(&["PORT_A@121.92,71.12".into()])?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    assert!(said.iter().any(|s| s.contains("R1.2 is off PORT_A")), "{said:?}");
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(out.matches("(hierarchical_label \"PORT_A\"").count(), 1, "{out}");
+    assert!(out.contains("(at 121.92 71.12 0)") && out.contains("(shape input)"), "{out}");
+    assert!(!out.contains("(xy 67.31 81.28)"), "{out}");
+
+    // Two pins in one line are joined by one straight wire, no step at a stub's end.
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"), &[])).unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    assert!(s.sheets[0].wires.iter().all(|w| (w.a.1 - 81.28).abs() < 0.001 && (w.b.1 - 81.28).abs() < 0.001), "{:?}", s.sheets[0].wires.iter().map(|w| (w.a, w.b)).collect::<Vec<_>>());
+    assert_eq!(net(&file, "R1", "2"), net(&file, "R2", "1"));
+
+    // Named for the port, the pin's wires are led to it, and it reads on as it stood.
+    edit(&file, |d| d.connect(&["R2.1".into()], Some("PORT_A"), None, &[])).unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(out.matches("(hierarchical_label \"PORT_A\"").count(), 1, "{out}");
+    assert!(out.contains("(at 121.92 71.12 0)"), "{out}");
+    assert_eq!(net(&file, "R1", "2"), "PORT_A");
+    assert_eq!(net(&file, "R2", "1"), "PORT_A");
+
+    // A point on the first pin's own wire: the new wire leaves the net there.
+    edit(&file, |d| d.connect(&["R2.1".into(), "R3.1".into()], None, None, &[(76.2, 81.28)])).unwrap();
+    assert_eq!(net(&file, "R3", "1"), "PORT_A");
+    let s = schematic::load(&file, false).unwrap();
+    assert!(s.sheets[0].wires.iter().all(|w| (w.a.0 - w.b.0).abs() < 0.001 || (w.a.1 - w.b.1).abs() < 0.001));
+    assert!(s.sheets[0].wires.iter().any(|w| (w.a.0 - 76.2).abs() < 0.001 && (w.a.1 - 81.28).abs() < 0.001 || (w.b.0 - 76.2).abs() < 0.001 && (w.b.1 - 81.28).abs() < 0.001));
+    assert_eq!(schematic::crossings(&s).len(), 0);
+    let d = schedit::open(&file, None).unwrap();
+    assert!(d.wires_through().is_empty(), "{:?}", d.wires_through());
+    let _ = std::fs::remove_dir_all(&dir);
+}
