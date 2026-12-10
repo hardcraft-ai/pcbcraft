@@ -19,6 +19,9 @@ pub use sheet::{make_sheet, SheetDone, SheetOptions};
 #[path = "schtidy.rs"]
 mod tidy;
 pub use tidy::{tidy, TidyDone};
+#[path = "schrewire.rs"]
+mod rewire;
+pub use rewire::{rewire, RewireDone};
 
 // ---------------------------------------------------------------- libraries
 

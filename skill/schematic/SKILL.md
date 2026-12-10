@@ -155,6 +155,17 @@ controller, a measuring front end):
   `/EC_*` gets `/EC/EC_*` beside it), and so do net names in the project's JSON files (classes.json, measuring
   points, logic analyser headers). Notes are only named. Run `check` after: it should say what it said before.
 
+## Labels that could be wires
+
+`pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM]` joins the labels of a net on one sheet by
+wires where a wire runs clear of parts, other wires and other labels, and is no longer than `--max` (50.8 mm);
+the label the wire stands for goes. One label of each net stays so the net keeps its name; hierarchical and
+global labels stay, they join sheets. What could not be wired is said and stays a label. The circuit is checked
+to be the same, names too, and the sheet is put back when it is not. Run it on a sheet whose parts stand near
+each other (after `sheet`, once the sheet is laid out): on a sheet where they stand far apart little fits, and a
+label is the better drawing there. `--dry-run` says what it would do. Run `tidy` after: a new wire can run under
+a value.
+
 ## Texts that lie over each other
 
 `pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over another part, a wire
