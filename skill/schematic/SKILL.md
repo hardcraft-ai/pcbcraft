@@ -192,6 +192,26 @@ would differ: two pins less than a step apart that are not joined are then named
 user to move apart. `--dry-run` lists what is off the grid and where (exit 1 if anything is). Run on the top file
 without `--sheet` it goes through every sheet below it as well, and says under which sheet each thing is.
 
+## Checking a sheet: everything in one run
+
+`pcbcraft schematic check FILE [BOARD] [--sheet S]` looks at every sheet of the schematic and changes nothing. Run
+it after drawing, and after the user has tidied a sheet by hand:
+
+- `erc`: KiCad's electrical check, each error and warning with its place.
+- `same`: with BOARD named, that the schematic is still the circuit the board was made from.
+- `grid`: what joins and stands off the grid (`snap` puts it back).
+- `crossings`: wires of two nets across each other.
+- `through`: a wire through a part, through a sheet's box, or over the name of a label that is not its own.
+- `texts`: a reference, a value, a label or a free text over a part, a wire or another text, measured from
+  KiCad's drawing (`tidy` moves references and values clear; labels and wires are for moving by hand or with
+  `disconnect` and `connect`).
+
+Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
+to and put right; the last line counts them, and the exit code is 1 if there are any (warnings alone do not
+count). `--sheet S` keeps the drawing checks to one sheet (`/` is the top one); `--json` gives the same as data.
+Without KiCad (`--no-kicad`) the electrical check and the texts are left out, and open pins and labels on each
+other are named by pcbcraft's own, rougher measure. A sheet is done when this says `nothing found`.
+
 ## Texts that lie over each other
 
 `pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over another part, a wire

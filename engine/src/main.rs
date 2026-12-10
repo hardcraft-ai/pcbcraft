@@ -1029,6 +1029,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            to rest off it: run this after tidying by hand. The
                                            circuit is checked to be the same. --dry-run lists what is
                                            off the grid, where, and writes nothing (exit 1 if any)
+  pcbcraft schematic check FILE [BOARD] [--sheet S] [--no-kicad] [--json]
+                                           everything looked at after a sheet was drawn or tidied by
+                                           hand, in one run and on every sheet: KiCad's electrical
+                                           check, the circuit against the board's when BOARD is named,
+                                           the grid, wires of two nets across each other, wires
+                                           through a part or over a label, labels on each other, texts
+                                           over something. Each thing found with its sheet and place;
+                                           exit 1 if any. Changes nothing
   pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM] [--dry-run] [--json]
                                            the page put in order: hierarchical labels out to the
                                            edge they face with a wire from where they stood (they
@@ -7507,6 +7515,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if argv.first().map(|s| s.as_str()) == Some("snap") {
         return schematic_snap(&argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("check") {
+        return schematic_check(&argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -10480,6 +10491,159 @@ fn schematic_snap(argv: &[String]) -> Result<bool, String> {
         println!("snap       {total} thing(s) off the {g} mm grid{where_}; --dry-run: nothing written");
     }
     Ok(clean && (write || total == 0))
+}
+
+/// Everything that is looked at after a sheet was drawn or tidied by hand, in one run: KiCad's
+/// electrical check, the circuit against the board's, the grid, wires across each other, wires
+/// through parts and labels, labels and texts on each other. Each thing found with its place.
+fn schematic_check(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "no-kicad"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic check FILE [BOARD] [--sheet S]")?;
+    if !file.is_file() {
+        return Err(format!("{}: no such file", file.display()));
+    }
+    let board = a.pos.get(1).map(PathBuf::from);
+    let kicad = !a.has("no-kicad");
+    let root = pcbcraft::schematic::root_of(&file);
+    let sch = pcbcraft::schematic::load(&root, false)?;
+    let only = a.get("sheet");
+    let files: Vec<(String, PathBuf)> = pcbcraft::schedit::sheet_files(&root)?.into_iter().filter(|(n, _)| only.is_none_or(|o| o == n || (n.is_empty() && o == "/"))).collect();
+    if files.is_empty() {
+        return Err(format!("no sheet named {}: {}", only.unwrap_or(""), sch.sheets.iter().map(|s| if s.names.is_empty() { "/".to_string() } else { s.names.join("/") }).collect::<Vec<_>>().join(", ")));
+    }
+    let named = |n: &str| if n.is_empty() { "top".to_string() } else { n.to_string() };
+    let pt = |p: (f64, f64)| format!("({}, {})", pcbcraft::schedit::fmt(p.0), pcbcraft::schedit::fmt(p.1));
+    // To the thousandth: what is off the grid is off it by a quarter of a millimetre or less.
+    let fine = |p: (f64, f64)| {
+        let t = |v: f64| format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
+        format!("({}, {})", t(p.0), t(p.1))
+    };
+
+    // kind, sheet, what, place.
+    let mut found: Vec<(&str, String, String, (f64, f64))> = Vec::new();
+    let mut grid = 0.0;
+    for (name, f) in &files {
+        let g = pcbcraft::schedit::to_grid(f, None, a.num("grid")?, false)?;
+        grid = g.grid;
+        found.extend(g.moved.iter().map(|o| ("off grid", named(name), o.what.clone(), o.from)));
+        let d = pcbcraft::schedit::open(f, None)?;
+        found.extend(d.wires_through().into_iter().map(|x| ("through", named(name), x.what, x.at)));
+        if kicad {
+            // As KiCad draws them: every text, the labels among them, to the stroke.
+            let t = pcbcraft::schedit::tidy(f, None, false)?;
+            found.extend(t.found.into_iter().map(|(what, at)| ("text", named(name), what, at)));
+        } else {
+            found.extend(d.labels_on_each_other().into_iter().map(|(x, y, at)| ("on top", named(name), format!("the labels {x} and {y} lie on each other"), at)));
+        }
+    }
+    for (sheet, at, x, y) in pcbcraft::schematic::crossings(&sch) {
+        if files.iter().any(|(n, _)| *n == sheet) {
+            let short = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+            found.push(("cross", named(&sheet), format!("wires of {} and {} cross", short(&x), short(&y)), at));
+        }
+    }
+    if !kicad {
+        // KiCad's check names the open pins; without it they are named here.
+        for (sheet, r, p) in pcbcraft::schematic::loose_pins(&sch) {
+            let at = sch.sheets.iter().filter(|s| s.names.join("/") == sheet).flat_map(|s| &s.symbols).filter(|y| y.reference == r).flat_map(|y| &y.pins).find(|q| q.number == p).map(|q| (q.x, q.y));
+            if let (Some(at), true) = (at, files.iter().any(|(n, _)| *n == sheet)) {
+                found.push(("open", named(&sheet), format!("{r}.{p} has nothing at it"), at));
+            }
+        }
+    }
+    let erc = if kicad { Some(pcbcraft::import::erc(&root)?) } else { None };
+    let same = match &board {
+        Some(b) => {
+            let (na, nb) = (netlist_of(&root, kicad)?, netlist_of(b, kicad)?);
+            let d = pcbcraft::same::compare(&na, &nb);
+            Some((d.same(false), pcbcraft::same::lines(&d, false), na.parts.len(), d.same_nets))
+        }
+        None => None,
+    };
+    let errors = erc.as_ref().map(|e| e.errors.len()).unwrap_or(0);
+    let differs = same.as_ref().is_some_and(|s| !s.0);
+    let clean = errors == 0 && !differs && found.is_empty();
+
+    if a.has("json") {
+        let strs = |v: &[String]| Json::Arr(v.iter().map(|s| s.as_str().into()).collect());
+        let mut j = vec![
+            ("clean", clean.into()),
+            ("grid", grid.into()),
+            ("sheets", Json::Arr(files.iter().map(|(n, _)| named(n).as_str().into()).collect())),
+            ("found", Json::Arr(found.iter().map(|(k, sh, what, at)| Json::obj(vec![("kind", (*k).into()), ("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
+        ];
+        if let Some(e) = &erc {
+            j.push(("erc", Json::obj(vec![("errors", strs(&e.errors)), ("warnings", strs(&e.warned))])));
+        }
+        if let Some((ok, lines, _, _)) = &same {
+            j.push(("same", Json::obj(vec![("same", (*ok).into()), ("lines", strs(lines))])));
+        }
+        println!("{}", Json::obj(j).write());
+        return Ok(clean);
+    }
+
+    match &erc {
+        Some(e) => {
+            println!("erc        {} error(s), {} warning(s)", e.errors.len(), e.warnings);
+            for l in &e.errors {
+                println!("  error    {l}");
+            }
+            for l in &e.warned {
+                println!("  warning  {l}");
+            }
+        }
+        None => println!("erc        not run (--no-kicad)"),
+    }
+    match (&same, &board) {
+        (Some((ok, lines, parts, nets)), Some(b)) => {
+            let name = b.file_name().unwrap_or_default().to_string_lossy();
+            if *ok {
+                println!("same       the same circuit as {name}: {parts} parts, {nets} nets joining the same pins");
+            } else {
+                println!("same       not the circuit of {name}:");
+                for l in lines {
+                    println!("  {l}");
+                }
+            }
+        }
+        _ => println!("same       no board named: pcbcraft schematic check FILE BOARD compares the circuit with the board's"),
+    }
+    let g = format!("{grid:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
+    let heads: [(&str, &str, String, String); 6] = [
+        ("off grid", "grid", format!("everything that joins stands on the {g} mm grid"), format!("off the {g} mm grid (pcbcraft schematic snap FILE puts them back)")),
+        ("cross", "crossings", "no wires across each other".into(), "place(s) where wires of two nets cross".into()),
+        ("through", "through", "no wire through a part or over a label".into(), "wire(s) through a part or over a label".into()),
+        ("on top", "labels", "no labels on each other".into(), "label(s) on another, by a rough measure of their names".into()),
+        ("text", "texts", "every text and label clear of the others, the parts and the wires".into(), "text(s) or label(s) over something (pcbcraft schematic tidy FILE moves references and values clear)".into()),
+        ("open", "pins", "every pin joined or flagged".into(), "pin(s) with nothing at them".into()),
+    ];
+    for (kind, head, none, some) in &heads {
+        // Texts are measured from KiCad's drawing; without it the labels are by a rough measure,
+        // and the open pins, which KiCad's check would name, are named here.
+        if (*kind == "text") != kicad && matches!(*kind, "text" | "on top" | "open") {
+            if *kind == "text" {
+                println!("texts      not looked at (--no-kicad): KiCad draws them");
+            }
+            continue;
+        }
+        let these: Vec<_> = found.iter().filter(|f| f.0 == *kind).collect();
+        if these.is_empty() {
+            println!("{head:<10} {none}");
+            continue;
+        }
+        println!("{head:<10} {} {some}", these.len());
+        for (_, sheet, what, at) in these {
+            println!("  {kind:<8} {sheet}: {what} at {}", if *kind == "off grid" { fine(*at) } else { pt(*at) });
+        }
+    }
+    let on = if files.len() == 1 { format!("the sheet {}", named(&files[0].0)) } else { format!("the {} sheets", files.len()) };
+    if clean {
+        println!("check      nothing found on {on}");
+    } else {
+        let n = errors + found.len() + usize::from(differs);
+        println!("check      {n} thing(s) found on {on}{}", if differs { ", the circuit differs from the board's" } else { "" });
+    }
+    Ok(clean)
 }
 
 fn schematic_tidy(argv: &[String]) -> Result<bool, String> {

@@ -27,6 +27,9 @@ mod maze;
 #[path = "schgrid.rs"]
 mod grid;
 pub use grid::{sheet_files, to_grid, GridDone, Off};
+#[path = "schcheck.rs"]
+mod check;
+pub use check::Seen;
 #[path = "schlayout.rs"]
 mod layout;
 pub use layout::{layout, LayoutDone};
