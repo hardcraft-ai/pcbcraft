@@ -296,6 +296,15 @@ pub fn write_project(project: &mut Json, specs: &[ClassSpec]) {
             }
         }
     }
+    // What KiCad gives every class and reads as zero when it is missing: a class with no wire
+    // width draws its schematic wires with no line at all (KiCad 10).
+    for c in classes.iter_mut() {
+        for (k, v) in [("wire_width", 6.0), ("bus_width", 12.0), ("line_style", 0.0)] {
+            if c.get(k).is_none() {
+                c.set(k, v.into());
+            }
+        }
+    }
     let mut patterns: Vec<Json> = settings.get("netclass_patterns").map(|p| p.as_arr().to_vec()).unwrap_or_default();
     // A class asked for with nets gets those in place of the ones it had. Without, it keeps them.
     patterns.retain(|p| !specs.iter().any(|s| s.name != "Default" && !s.nets.is_empty() && p.get("netclass").and_then(|n| n.as_str()) == Some(s.name.as_str())));
@@ -1117,6 +1126,11 @@ mod tests {
         write_project(&mut second, &again);
         assert_eq!(second.path(&["net_settings", "netclass_patterns"]), pro.path(&["net_settings", "netclass_patterns"]));
         assert_eq!(second.path(&["net_settings", "classes"]).unwrap().as_arr().iter().find(|c| c.get("name").and_then(|x| x.as_str()) == Some("USB")).and_then(|c| c.get("track_width")).and_then(|v| v.as_f64()), Some(0.25));
+        // Every class can be drawn in the schematic: a wire width, as KiCad writes it.
+        for c in second.path(&["net_settings", "classes"]).unwrap().as_arr() {
+            assert_eq!(c.get("wire_width").and_then(|v| v.as_f64()), Some(6.0), "{c:?}");
+            assert_eq!(c.get("bus_width").and_then(|v| v.as_f64()), Some(12.0));
+        }
         assert_eq!(patterns, want.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
         // The pattern written for a name matches that name and no other.
         assert!(class_match("/D\\+", "/D+") && !class_match("/D\\+", "/DD") && !class_match("/D\\+", "/D"));

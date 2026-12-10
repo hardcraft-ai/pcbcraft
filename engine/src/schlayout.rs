@@ -14,6 +14,8 @@ pub struct LayoutDone {
     /// Hierarchical labels moved to an edge, and those that stayed (no clear wire).
     pub ports: Vec<String>,
     pub stayed: Vec<String>,
+    /// Parts and symbols standing far from all the others: they keep the paper big.
+    pub apart: Vec<String>,
 }
 
 /// Landscape papers, smallest first: name, width, height (mm).
@@ -108,6 +110,18 @@ impl Doc {
             }
         }
         b[0].is_finite().then_some(b)
+    }
+
+    /// Parts and symbols (supplies and flags too) more than `far` mm from every other one, by
+    /// their boxes, with where they stand; positions as they will be after the move.
+    fn apart(&self, far: f64) -> Vec<String> {
+        let placed = self.placed();
+        let gap = |a: &[f64; 4], b: &[f64; 4]| (b[0] - a[2]).max(a[0] - b[2]).max(0.0) + (b[1] - a[3]).max(a[1] - b[3]).max(0.0);
+        placed
+            .iter()
+            .filter(|p| placed.len() > 2 && placed.iter().filter(|o| o.item != p.item).all(|o| gap(&p.bbox, &o.bbox) > far))
+            .map(|p| format!("{} ({}) stands apart at ({}, {}): move it to its net's other parts (set {} --by DX,DY) and the paper may get smaller", p.reference, p.value, fmt((p.bbox[0] + p.bbox[2]) / 2.0), fmt((p.bbox[1] + p.bbox[3]) / 2.0), p.reference))
+            .collect()
     }
 
     fn paper_name(&self) -> String {
@@ -259,7 +273,8 @@ pub fn layout(file: &Path, sheet: Option<&str>, paper: Option<&str>, edges: bool
             None => v.insert(4.min(v.len()), p),
         }
     }
-    let done = LayoutDone { paper: (was, name.to_string()), moved: (dx, dy), ports, stayed };
+    let apart = doc.apart(38.1);
+    let done = LayoutDone { paper: (was, name.to_string()), moved: (dx, dy), ports, stayed, apart };
     if write {
         doc.save_same(&before)?;
     }

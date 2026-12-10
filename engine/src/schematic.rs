@@ -855,3 +855,74 @@ pub fn joined(before: &Schematic, after: &Schematic, sheet: &str, moved: &[Strin
     }
     out
 }
+
+/// Where on one sheet a change made something touch what was there before: a pin, wire or
+/// label that is new or moved, at a point of, or on the run of, one that stayed. Each as
+/// "at (x, y): what came meets what stood (its net before)"; `only` keeps those whose standing
+/// side was on one of the nets named (empty: all), at most `most` of them.
+pub fn touches(before: &Schematic, after: &Schematic, path: &str, only: &[String], most: usize) -> Vec<String> {
+    let (Some(b), Some(a)) = (before.sheets.iter().find(|s| s.path == path), after.sheets.iter().find(|s| s.path == path)) else {
+        return Vec::new();
+    };
+    let k = |p: (f64, f64)| ((p.0 * 100.0).round() as i64, (p.1 * 100.0).round() as i64);
+    let on_run = |p: (f64, f64), w: &Wire| {
+        let e = 0.01;
+        let (x0, x1) = (w.a.0.min(w.b.0), w.a.0.max(w.b.0));
+        let (y0, y1) = (w.a.1.min(w.b.1), w.a.1.max(w.b.1));
+        let inside = p.0 >= x0 - e && p.0 <= x1 + e && p.1 >= y0 - e && p.1 <= y1 + e;
+        let straight = (w.a.0 - w.b.0).abs() < e && (p.0 - w.a.0).abs() < e || (w.a.1 - w.b.1).abs() < e && (p.1 - w.a.1).abs() < e;
+        inside && straight && k(p) != k(w.a) && k(p) != k(w.b)
+    };
+    // What a sheet holds, as (what, points, wire if one, net).
+    type Thing = (String, Vec<(f64, f64)>, Option<Wire>, usize);
+    let things = |s: &Sheet| -> Vec<Thing> {
+        let mut v: Vec<Thing> = Vec::new();
+        for y in s.symbols.iter().filter(|y| !y.power) {
+            for q in &y.pins {
+                v.push((format!("pin {}.{}", y.reference, q.number), vec![(q.x, q.y)], None, q.net));
+            }
+        }
+        for w in &s.wires {
+            v.push(("a wire".to_string(), vec![w.a, w.b], Some(w.clone()), w.net));
+        }
+        for l in &s.labels {
+            v.push((format!("label {}", l.text), vec![(l.x, l.y)], None, l.net));
+        }
+        v
+    };
+    let same = |x: &Thing, y: &Thing| x.0 == y.0 && x.1.len() == y.1.len() && (x.1.iter().zip(&y.1).all(|(p, q)| k(*p) == k(*q)) || x.1.iter().rev().zip(&y.1).all(|(p, q)| k(*p) == k(*q)));
+    let old = things(b);
+    let new = things(a);
+    let stayed: Vec<&Thing> = old.iter().filter(|o| new.iter().any(|n| same(o, n))).collect();
+    let came: Vec<&Thing> = new.iter().filter(|n| !old.iter().any(|o| same(o, n))).collect();
+    let net_of = |t: &Thing| before.nets.get(t.3).cloned().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for c in &came {
+        for s in &stayed {
+            let mut at: Option<(f64, f64)> = None;
+            for p in &c.1 {
+                if s.1.iter().any(|q| k(*q) == k(*p)) || s.2.as_ref().is_some_and(|w| on_run(*p, w)) {
+                    at = Some(*p);
+                }
+            }
+            if at.is_none() {
+                if let Some(w) = &c.2 {
+                    at = s.1.iter().find(|q| on_run(**q, w)).copied();
+                }
+            }
+            let Some(p) = at else { continue };
+            let n = net_of(s);
+            if !only.is_empty() && !only.contains(&n) {
+                continue;
+            }
+            let line = format!("at ({}, {}): {} meets {} of {}", crate::sexpr::fmt_num(p.0), crate::sexpr::fmt_num(p.1), c.0, s.0, if n.is_empty() { "no net".to_string() } else { n });
+            if !out.contains(&line) {
+                out.push(line);
+            }
+            if out.len() >= most {
+                return out;
+            }
+        }
+    }
+    out
+}
