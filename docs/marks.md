@@ -45,6 +45,7 @@ pcbcraft mark myboard --code dm --label 37x8.5 --logo ~/art/logo.svg --logo-widt
 | code | the same as `MYBOARD/R3` in a QR code or a Data Matrix (`--code qr`, `dm`, `none`) |
 | label | a thin frame kept free for a sticker put on after assembly (`--label WxH` in mm): what was fitted, the serial number |
 | logo | a drawing of one colour from an SVG file (`--logo`), `--logo-width` mm wide |
+| corner tags | a small Data Matrix `F1` … `F4` by each corner of the front, `B1` … `B4` mirrored on the back (`--tags both`, `front`, `back`, `none`) |
 
 The print is the same on every board of a run, so it says which board and which revision, not which piece. The
 piece is told apart by what is added after assembly: the sticker, or the serial number of a chip on it.
@@ -70,6 +71,16 @@ camera with software behind it, which reads both.
 On a board with light ink on a dark mask the code is drawn as a patch of ink with the dark squares left open, so
 that it reads the right way round. On a white board printed in black, say `--dark-ink` and the dark squares are
 printed instead. `pcbcraft code TEXT` shows the symbol for any text in the terminal.
+
+### Corner tags
+
+The corner codes of `pcbcraft frame`, without the frame: the board stays its own size and the panel is not touched.
+Each tag goes into the clear spot nearest its corner (1 top left, then round as a clock goes), off pads, parts and
+other ink, so that a camera, a phone or glasses find where the board lies, how it is turned and which side is up,
+and can lay the design over the picture. A tag says only its corner; the board's own code says which board it is.
+At 0.3 mm a square (`--tag-module`) a tag is 3.6 mm across. A corner with no clear spot is reported (`corners`) and
+the board goes without that tag: unlike the name and the code, a missing tag does not hold a release back. The tags
+are drawn after the other marks, so they never take their room, and they stay where they stand when marked again.
 
 ### The sticker
 

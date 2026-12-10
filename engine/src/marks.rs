@@ -11,6 +11,11 @@
 //! only what it says. A mark that is not there yet is given a clear spot: free of pads, parts
 //! and other ink, near the edge of the board. When no such spot is left with the parts' names
 //! where they are, the marks go first and the names are placed around them.
+//!
+//! Corner tags are for a camera too, the frame's corner codes without the frame: a small Data
+//! Matrix saying F1 … F4 (B1 … B4 on the back, mirrored) in the clear spot nearest each corner of
+//! the board, so that a camera or glasses find where the board lies, how it is turned and which
+//! side is up. A corner without room is told, and the board goes without that tag.
 
 use crate::board::{Board, Mark, PadKind};
 use crate::code2d::{self, Kind};
@@ -65,6 +70,27 @@ pub struct MarkParams {
     pub back: Option<bool>,
     /// Give every mark a new spot, also those that have one.
     pub again: bool,
+    /// Sides that get corner tags: front, back. None: both.
+    pub tags: Option<[bool; 2]>,
+    /// Side of one square of a corner tag, mm. None: as the board has it, else 0.3.
+    pub tag_module: Option<f64>,
+}
+
+/// The corner tags: kind of the mark, what it says, on the back, the corner (0: top left, then
+/// round the board as a clock goes).
+pub const TAGS: [(&str, &str, bool, usize); 8] = [
+    ("tagF1", "F1", false, 0),
+    ("tagF2", "F2", false, 1),
+    ("tagF3", "F3", false, 2),
+    ("tagF4", "F4", false, 3),
+    ("tagB1", "B1", true, 0),
+    ("tagB2", "B2", true, 1),
+    ("tagB3", "B3", true, 2),
+    ("tagB4", "B4", true, 3),
+];
+
+fn is_tag(kind: &str) -> bool {
+    TAGS.iter().any(|t| t.0 == kind)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -79,6 +105,8 @@ pub struct MarkReport {
     pub no_room: Vec<String>,
     /// The parts' names stood in the way and have to be placed again around the marks.
     pub names_in_the_way: bool,
+    /// Corner tags that found no clear spot near their corner: the board goes without them.
+    pub tags_short: Vec<String>,
 }
 
 /// What the code on a board says: name and revision in capitals with a slash between them,
@@ -108,6 +136,8 @@ pub struct Status {
     /// The sticker's size, and the parts that stand on its frame.
     pub label: Option<(String, Vec<String>)>,
     pub logo: bool,
+    /// The corner tags the board has: F1 … B4.
+    pub tags: Vec<String>,
 }
 
 pub fn status(board: &Board) -> Status {
@@ -128,6 +158,7 @@ pub fn status(board: &Board) -> Status {
         code: find("code").map(|m| (m.spec.first().cloned().unwrap_or_default(), m.spec.get(2).cloned().unwrap_or_default())),
         label,
         logo: find("logo").is_some(),
+        tags: TAGS.iter().filter(|t| find(t.0).is_some()).map(|t| t.1.to_string()).collect(),
     }
 }
 
@@ -229,6 +260,9 @@ struct Want {
     hx: f64,
     hy: f64,
     turns: &'static [f64],
+    /// The side it must go on, and the corner of the board it goes nearest (a corner tag).
+    side: Option<bool>,
+    corner: Option<Pt>,
     /// Where it stands already: middle, turn, on the back.
     stays: Option<(Pt, f64, bool)>,
     place: Option<(Pt, f64, bool)>,
@@ -252,11 +286,11 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     let redraw_label = label.is_some() && (p.label.is_some() || p.again || old("label").is_none());
     if let (Some((w, h)), true) = (label, redraw_label) {
         let stays = old("label").and_then(|m| kept(m, if (m.area.w() < m.area.h()) != (w < h) { 90.0 } else { 0.0 }));
-        wants.push(Want { kind: "label", what: format!("room for a sticker of {w} x {h} mm"), hx: w / 2.0 + 0.5, hy: h / 2.0 + 0.5, turns: &[0.0, 90.0], stays, place: None });
+        wants.push(Want { kind: "label", what: format!("room for a sticker of {w} x {h} mm"), hx: w / 2.0 + 0.5, hy: h / 2.0 + 0.5, turns: &[0.0, 90.0], side: None, corner: None, stays, place: None });
     }
     let logo = if p.no_logo { None } else { p.logo.as_ref() };
     if let Some(l) = logo {
-        wants.push(Want { kind: "logo", what: format!("logo of {:.1} x {:.1} mm", l.w, l.h), hx: l.w / 2.0, hy: l.h / 2.0, turns: &[0.0], stays: old("logo").and_then(|m| kept(m, 0.0)), place: None });
+        wants.push(Want { kind: "logo", what: format!("logo of {:.1} x {:.1} mm", l.w, l.h), hx: l.w / 2.0, hy: l.h / 2.0, turns: &[0.0], side: None, corner: None, stays: old("logo").and_then(|m| kept(m, 0.0)), place: None });
     }
     let was = old("code");
     let kind = if p.no_code { None } else { Some(p.code.or_else(|| was.and_then(|m| m.spec.first()).and_then(|k| Kind::parse(k))).unwrap_or(Kind::Qr)) };
@@ -269,7 +303,7 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     if let Some((k, c)) = &code {
         let half = (c.size + 2 * c.quiet) as f64 * module / 2.0;
         let what = format!("{} of {} squares, {:.1} mm a side", if *k == Kind::Qr { "QR code" } else { "Data Matrix" }, c.size, half * 2.0);
-        wants.push(Want { kind: "code", what, hx: half, hy: half, turns: &[0.0], stays: was.and_then(|m| kept(m, 0.0)), place: None });
+        wants.push(Want { kind: "code", what, hx: half, hy: half, turns: &[0.0], side: None, corner: None, stays: was.and_then(|m| kept(m, 0.0)), place: None });
     }
     let was = old("name");
     let wished = p.height.or_else(|| was.and_then(|m| m.texts.first()).map(|t| t.height)).unwrap_or(1.5).max(0.8);
@@ -281,9 +315,25 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
         hx: name_box(wished).hx,
         hy: name_box(wished).hy,
         turns: &[0.0, 90.0],
+        side: None,
+        corner: None,
         stays: was.and_then(|m| kept(m, m.texts.first().map(|t| t.rot).unwrap_or(0.0))),
         place: None,
     });
+    // The corner tags last: the name and the code matter more than a corner.
+    let sides_tagged = p.tags.unwrap_or([true, true]);
+    let tag_module = p.tag_module.or_else(|| board.marks.iter().find(|m| is_tag(&m.kind)).and_then(|m| m.spec.first()).and_then(|s| s.parse().ok())).unwrap_or(0.3);
+    let mut tag_codes: Vec<(&'static str, code2d::Code)> = Vec::new();
+    let bb = board.bbox();
+    let corners_of = [bb.lo, Pt::new(bb.hi.x, bb.lo.y), bb.hi, Pt::new(bb.lo.x, bb.hi.y)];
+    for &(kind, says, back, k) in TAGS.iter().filter(|t| sides_tagged[t.2 as usize]) {
+        let c = code2d::datamatrix(says)?;
+        let half = (c.size + 2 * c.quiet) as f64 * tag_module / 2.0;
+        // A tag stays where it stands only on its own side.
+        let stays = old(kind).filter(|m| !p.again && m.back == back).map(|m| (m.area.center(), 0.0, back));
+        wants.push(Want { kind, what: format!("corner tag {says}"), hx: half, hy: half, turns: &[0.0], side: Some(back), corner: Some(corners_of[k]), stays, place: None });
+        tag_codes.push((kind, c));
+    }
 
     // Marks that are not drawn again keep their room, and so do those drawn where they stand.
     let anew: Vec<&'static str> = wants.iter().map(|w| w.kind).collect();
@@ -292,7 +342,7 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
         .marks
         .iter()
         .filter(|m| !m.area.is_empty() && !drawn_anew(&m.kind))
-        .filter(|m| !(m.kind == "label" && p.no_label) && !(m.kind == "logo" && p.no_logo) && !(m.kind == "code" && p.no_code))
+        .filter(|m| !(m.kind == "label" && p.no_label) && !(m.kind == "logo" && p.no_logo) && !(m.kind == "code" && p.no_code) && !is_tag(&m.kind))
         .map(|m| RBoxOn { b: RBox { c: m.area.center(), hx: m.area.w() / 2.0, hy: m.area.h() / 2.0, r: 0.0, rot: 0.0 }, back: m.back })
         .collect();
     for w in wants.iter_mut() {
@@ -304,7 +354,6 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
 
     // New spots: with the parts' names where they are, and if that leaves a mark without one,
     // as if the names were not there. The marks matter more than where a name stands.
-    let bb = board.bbox();
     let sides: Vec<bool> = match p.back {
         Some(b) => vec![b],
         None => vec![false, true],
@@ -324,14 +373,16 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
             let mut got = None;
             'find: for h in sizes {
                 let (hx, hy) = if w.kind == "name" { (name_box(h).hx, name_box(h).hy) } else { (w.hx, w.hy) };
-                for &back in &sides {
+                let own = w.side.map(|b| vec![b]);
+                for &back in own.as_ref().unwrap_or(&sides) {
                     let near = code_at.filter(|c| w.kind == "name" && c.1 == back).map(|c| c.0);
                     let cost = |at: Pt, ex: f64, ey: f64, turn: f64| {
                         let edge = (at.x - ex - bb.lo.x).min(bb.hi.x - at.x - ex).min(at.y - ey - bb.lo.y).min(bb.hi.y - at.y - ey);
                         let corner = (at.x - bb.lo.x) + (bb.hi.y - at.y);
-                        match near {
-                            Some(c) => at.dist(c) + turn / 90.0,
-                            None => edge + 0.02 * corner + turn / 90.0,
+                        match (w.corner, near) {
+                            (Some(k), _) => at.dist(k),
+                            (None, Some(c)) => at.dist(c) + turn / 90.0,
+                            (None, None) => edge + 0.02 * corner + turn / 90.0,
                         }
                     };
                     if let Some((at, turn)) = spot(board, &fields[back as usize], hx, hy, w.turns, &cost) {
@@ -354,10 +405,12 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     let mut h1 = wished;
     let mut places = search(true, &mut h1);
     let mut height = h1;
-    if places.iter().any(|x| x.is_none()) {
+    // The parts' names are moved for the marks that say what the board is, not for a corner tag.
+    let main = |found: &[Option<(Pt, f64, bool)>]| found.iter().zip(&wants).filter(|(x, w)| x.is_some() && w.corner.is_none()).count();
+    if places.iter().zip(&wants).any(|(x, w)| x.is_none() && w.corner.is_none()) {
         let mut h2 = wished;
         let bare = search(false, &mut h2);
-        if bare.iter().filter(|x| x.is_some()).count() > places.iter().filter(|x| x.is_some()).count() {
+        if main(&bare) > main(&places) {
             places = bare;
             height = h2;
             rep.names_in_the_way = true;
@@ -368,7 +421,7 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     }
 
     // The old drawing of every mark that is drawn anew or taken away goes.
-    let gone = |kind: &str| drawn_anew(kind) || kind == "name" || (kind == "code" && p.no_code) || (kind == "label" && p.no_label) || (kind == "logo" && p.no_logo);
+    let gone = |kind: &str| drawn_anew(kind) || is_tag(kind) || kind == "name" || (kind == "code" && p.no_code) || (kind == "label" && p.no_label) || (kind == "logo" && p.no_logo);
     let mut ids: Vec<String> = Vec::new();
     for g in doc.root.children("group") {
         if g.text(1).and_then(|n| n.strip_prefix(GROUP)).and_then(|s| s.split_whitespace().next()).is_some_and(gone) {
@@ -387,7 +440,11 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     let xy = |name: &str, p: Pt| Sx::list(name, vec![Sx::num((p.x * 1e4).round() / 1e4), Sx::num((p.y * 1e4).round() / 1e4)]);
     for w in &wants {
         let Some((at, turn, back)) = w.place else {
-            rep.no_room.push(w.what.clone());
+            if w.corner.is_some() {
+                rep.tags_short.push(w.what.clone());
+            } else {
+                rep.no_room.push(w.what.clone());
+            }
             continue;
         };
         let mut rng = Rng::new(0x4D41_524B ^ w.kind.bytes().fold(0u64, |a, b| a * 131 + b as u64));
@@ -412,8 +469,12 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
                 shape(root, "gr_rect", vec![xy("start", a), xy("end", c)], 0.12, Some(false));
                 spec = format!("{lw}x{lh}");
             }
-            "code" => {
-                let (k, c) = code.as_ref().unwrap();
+            "code" | "tagF1" | "tagF2" | "tagF3" | "tagF4" | "tagB1" | "tagB2" | "tagB3" | "tagB4" => {
+                let tag = tag_codes.iter().find(|t| t.0 == w.kind).map(|t| &t.1);
+                let (c, module, dark_ink) = match tag {
+                    Some(c) => (c, tag_module, false),
+                    None => (&code.as_ref().unwrap().1, module, dark_ink),
+                };
                 let side = c.size + 2 * c.quiet;
                 // The ink is the light colour: the code is a patch of ink with the dark squares
                 // left open. With dark ink the dark squares are printed instead.
@@ -458,7 +519,10 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
                 for (x0, y0, x1, y1) in rects {
                     shape(root, "gr_rect", vec![xy("start", corner(x0, y0)), xy("end", corner(x1, y1))], 0.0, Some(true));
                 }
-                spec = format!("{} {module} {says}{}", k.name(), if dark_ink { " dark" } else { "" });
+                spec = match tag {
+                    Some(_) => format!("{module}"),
+                    None => format!("{} {module} {says}{}", code.as_ref().unwrap().0.name(), if dark_ink { " dark" } else { "" }),
+                };
             }
             "logo" => {
                 let l = logo.unwrap();

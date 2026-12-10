@@ -77,10 +77,10 @@ fn a_new_revision_changes_what_is_said_not_where() {
     assert_eq!(mark(&b, "code").spec, ["dm", "0.5", "DEMO/R2"]);
     assert!(mark(&b, "name").area.center().dist(name_at) < 0.6 && mark(&b, "code").area.center().dist(code_at) < 1e-6);
     assert!(mark(&b, "label").area.lo.dist(label.lo) < 1e-6 && mark(&b, "label").area.hi.dist(label.hi) < 1e-6);
-    assert_eq!(b.marks.len(), 3);
+    assert_eq!(b.marks.iter().filter(|m| !m.kind.starts_with("tag")).count(), 3);
     // Taking marks away again.
     let (b, _, _) = marks::stamp(&b, &doc, &MarkParams { name: "demo".into(), rev: "r2".into(), no_code: true, no_label: true, ..Default::default() }).unwrap();
-    assert_eq!(b.marks.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(), ["name"]);
+    assert_eq!(b.marks.iter().map(|m| m.kind.as_str()).filter(|k| !k.starts_with("tag")).collect::<Vec<_>>(), ["name"]);
 }
 
 /// The patch of ink drawn for a code is that code: every square light where there is ink and
@@ -179,4 +179,34 @@ fn a_released_board_that_changes_moves_on() {
     assert_eq!(pcbcraft::release::standing(&b, &file), ("r2-x".to_string(), false));
     assert!(pcbcraft::release::moved_on(&b, &doc, &file).unwrap().is_none(), "a trial stays the trial it is");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Corner tags: a Data Matrix F1 … F4 (B1 … B4 on the back) in the clear spot nearest each corner,
+/// each in the quarter of the board its corner is in, saying what its name says; marking again
+/// leaves them where they stand, and --tags none takes them away.
+#[test]
+fn corner_tags_find_the_corners() {
+    let (b, doc) = board();
+    let (b, doc, rep) = marks::stamp(&b, &doc, &params("r1-x")).unwrap();
+    assert!(rep.tags_short.is_empty(), "{:?}", rep.tags_short);
+    let bb = b.bbox();
+    let c = bb.center();
+    for (kind, says, back, k) in marks::TAGS {
+        let m = mark(&b, kind);
+        assert_eq!(m.back, back, "{kind}");
+        assert_eq!(m.spec, ["0.3"], "{kind}");
+        let at = m.area.center();
+        let quarter = [(at.x < c.x, at.y < c.y), (at.x > c.x, at.y < c.y), (at.x > c.x, at.y > c.y), (at.x < c.x, at.y > c.y)][k];
+        assert!(quarter.0 && quarter.1, "{kind} at {at:?}, not by its corner");
+        // The ink is the code: the dark squares are the gaps in it.
+        let code = code2d::datamatrix(says).unwrap();
+        assert!((m.area.w() - (code.size + 2 * code.quiet) as f64 * 0.3).abs() < 0.05, "{kind} {} mm", m.area.w());
+    }
+    assert_eq!(marks::status(&b).tags, ["F1", "F2", "F3", "F4", "B1", "B2", "B3", "B4"]);
+    let (b2, _, rep) = marks::stamp(&b, &doc, &params("r2-x")).unwrap();
+    assert!(rep.drawn.iter().filter(|d| d.0.starts_with("tag")).all(|d| d.4), "a tag moved");
+    assert_eq!(mark(&b2, "tagF3").area.center(), mark(&b, "tagF3").area.center());
+    let (b3, _, _) = marks::stamp(&b, &doc, &MarkParams { tags: Some([false, false]), ..params("r1-x") }).unwrap();
+    assert!(marks::status(&b3).tags.is_empty());
+    let _ = Pt::default();
 }
