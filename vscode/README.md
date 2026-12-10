@@ -4,6 +4,29 @@ The board in a tab beside your code and your AI. PCBCraft's 3D view of a KiCad b
 and is drawn again whenever the board file is written: by your AI running `pcbcraft` in the terminal, by KiCad, or
 by hand. You watch the board come along as the work goes on, and can point at what you mean.
 
+## Start
+
+1. Install the extension and open a folder that has a KiCad project in it.
+2. The extension looks for the `pcbcraft` program, which does the work behind the tabs, and offers to fetch it from
+   [the project's releases](https://github.com/hardcraft-ai/pcbcraft/releases) when there is none. It asks once
+   whether to put PCBCraft's skills where Claude finds them (`~/.claude/skills`).
+3. Right click on a `.kicad_pcb`: **PCBCraft: Open the board**.
+
+From there the bigger work is asked of your AI in the chat ("place the parts", "route the board", "make the
+manufacturing files"): it runs `pcbcraft` in the terminal, and the tab shows what it did.
+
+## What it needs
+
+- The `pcbcraft` program: ready-made for macOS (Apple silicon and Intel), Linux on x86-64 and Windows on x86-64;
+  elsewhere it builds from [the source](https://github.com/hardcraft-ai/pcbcraft#with-claude-code) with Rust alone.
+  **PCBCraft: Install or update the pcbcraft program** fetches the latest one at any time.
+- KiCad 9 or newer, for schematics, zone fills, manufacturing files and KiCad's own design rule check.
+- git: restore points are commits beside your branches.
+- A folder you trust. The extension runs `pcbcraft` and git where the board lies, so it stays off in VS Code's
+  Restricted Mode.
+
+## What it does
+
 - **PCBCraft: Open the board** (command palette, or right click on a `.kicad_pcb`): the board in a tab beside.
 - The board's `pcbcraft check` goes to the **Problems** panel: clearances, open links, fiducials. An AI in VS Code
   reads it there as well.
@@ -38,5 +61,25 @@ bigger work (place, route, panels, fabrication) you ask of your AI, which runs `
 the tab is PCBCraft's own work (`pcbcraft serve --here BOARD`, one for each tab). Changes made in the tab stay in it
 until you save; changes made to the file by somebody else (your AI, KiCad) are drawn as soon as the file is
 written. Restore points need the board to be in a git repository; they go on a line of commits beside your
-branches (`refs/pcbcraft/here/<board>`), and your branches and folder are left for you to commit. It needs the `pcbcraft` program, from
-[the releases](https://github.com/hardcraft-ai/pcbcraft/releases), on the PATH or set in `pcbcraft.path`.
+branches (`refs/pcbcraft/here/<board>`), and your branches and folder are left for you to commit.
+
+The program is looked for on the PATH, in `~/.local/bin` and in `~/.cargo/bin`, or is the one set in
+`pcbcraft.path`. Where its folder is not on the PATH, the extension adds it for VS Code's own terminals, so that
+an AI working there finds it; tools started elsewhere need it on the PATH themselves.
+
+## What it sends and keeps
+
+The extension collects nothing about you or your boards, and has no telemetry. The network is used when you ask:
+
+- the `pcbcraft` program is fetched from the project's releases at GitHub when you say **Install**;
+- prices and stock of parts are asked of the part sellers' public services when you press **Ask prices**, or when
+  your AI runs a command that looks parts or their 3D models up;
+- a sliced part goes to your own printer on your own network, asked first.
+
+Everything else stays in the folder of the board and in its git repository.
+
+## Names
+
+KiCad, Visual Studio Code, Claude, JLCPCB, PrusaSlicer and the other product names here belong to their owners.
+PCBCraft is an independent project, not affiliated with or endorsed by them. The code is under Apache-2.0
+([the repository](https://github.com/hardcraft-ai/pcbcraft)).

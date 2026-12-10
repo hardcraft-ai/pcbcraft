@@ -9,8 +9,11 @@
 #                              against the engine
 #   sh rakenna.sh mac-release vX.Y.Z
 #                              build the command on this Mac from the tag and add it to that GitHub release,
-#                              for when GitHub's Mac runners were not to be had
-#   sh rakenna.sh vscode       the VS Code extension as vscode/pcbcraft-X.Y.Z.vsix, the app's page packed in it
+#                              for when GitHub's Mac runners were not to be had; for Intel Macs too, where
+#                              rustup has the target x86_64-apple-darwin
+#   sh rakenna.sh vscode [X.Y.Z]
+#                              the VS Code extension as vscode/pcbcraft-X.Y.Z.vsix, the app's page packed in it;
+#                              with a version, that one (a release gives its tag's), else package.json's
 #   sh rakenna.sh merge wip/NAME ["message"]
 #                              the branch merged into main the one safe way: main fetched, the branch merged
 #                              onto it in a worktree of its own, ci run on what came out, pushed, the branch
@@ -190,6 +193,8 @@ case "${1:-build}" in
     )
     # The box tab's solids (vscode/pcbox.mjs), where node is: a box for the made-up board, checked.
     if command -v node >/dev/null; then
+      # The extension's fetcher of the program: the release file of each machine, which version is older.
+      node -e 'const i=require("../vscode/install.js"),a=require("assert");a.equal(i.asset("darwin","x64"),"pcbcraft-macos-x86_64.tar.gz");a.equal(i.asset("win32","x64"),"pcbcraft-windows-x86_64.zip");a.equal(i.asset("linux","arm64"),null);a.ok(i.older("0.0.43","0.1.0")&&!i.older("0.10.0","0.9.9")&&!i.older("0.1.0","0.1.0"))'
       (cd ../vscode && npm install --silent --no-save manifold-3d@3.5.5)
       export PCBCRAFT="$(cd "$(dirname "$exe")" && pwd)/pcbcraft"
       node ../vscode/pcbox.mjs --new "$out/placed.kicad_pcb" 2>/dev/null
@@ -222,18 +227,34 @@ case "${1:-build}" in
       tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
     fi
     gh release upload "$tag" "$w/pcbcraft-macos-arm64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
+    # The same for Macs with an Intel processor, built across where the toolchain can.
+    if rustup target list --installed 2>/dev/null | grep -qx x86_64-apple-darwin; then
+      t="$(cd "$(dirname "$exe")/.." && pwd)"
+      (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$t" cargo build --release --target x86_64-apple-darwin)
+      (cd "$w/store" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$t" cargo build --release --target x86_64-apple-darwin)
+      tar -czf "$w/pcbcraft-macos-x86_64.tar.gz" -C "$t/x86_64-apple-darwin/release" pcbcraft pcbcraft-store
+      gh release upload "$tag" "$w/pcbcraft-macos-x86_64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
+    fi
     git -C .. worktree remove --force "$w"
     ;;
   vscode)
     cd ../app && sh rakenna.sh vendor >/dev/null && cd ../vscode
     rm -rf media && cp -R ../app/dist media && rm -rf media/demo && cp -R ../skill media/skills
+    # The engine this page was made beside: the extension offers an update to an older pcbcraft.
+    sed -n 's/^version = "\(.*\)"/\1/p' ../engine/Cargo.toml | head -1 > media/needs
     # Manifold makes the boxes' solids (pcbox.mjs): fetched by npm, packed beside the page.
     npm install --silent --no-save manifold-3d@3.5.5
     mkdir -p media/vendor/manifold && cp node_modules/manifold-3d/manifold.js node_modules/manifold-3d/manifold.wasm node_modules/manifold-3d/LICENSE media/vendor/manifold/
     echo '{ "type": "module" }' > media/vendor/manifold/package.json
     cp ../LICENSE LICENSE
-    npx --yes @vscode/vsce@3.2.1 package --no-dependencies --allow-missing-repository
-    rm -rf media LICENSE
+    cp ../NOTICE NOTICE
+    cp ../app/src-tauri/icons/128x128@2x.png icon.png
+    # The README is shown by the marketplaces: what it links to beside itself is found in the repository.
+    # A version given is the package's alone; package.json keeps its own.
+    npx --yes @vscode/vsce@4.1.1 package ${2:+"$2" --no-git-tag-version --no-update-package-json} --no-dependencies \
+      --baseContentUrl https://github.com/hardcraft-ai/pcbcraft/blob/main/vscode \
+      --baseImagesUrl https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/vscode
+    rm -rf media LICENSE NOTICE icon.png
     ;;
   *) cargo build --release; store; signed; install ;;
 esac

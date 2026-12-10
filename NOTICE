@@ -21,6 +21,10 @@ Desktop app (app/)
   Tauri 2 and tauri-plugin-dialog       MIT or Apache-2.0
   three.js 0.187                        MIT (its VRML loader uses Chevrotain, Apache-2.0, bundled with three.js)
 
+VS Code extension (vscode/)
+  the app's page, with three.js         as above; packed into the extension
+  manifold-3d 3.5.5 (Manifold)          Apache-2.0; makes the solids of a box, packed with its licence
+
 Used on the user's machine, not distributed
   KiCad 9 (kicad-cli and its Python)    GPL-3.0-or-later; called as a separate program for netlists, zone fills
                                         and plotting. Footprints come from the libraries installed with KiCad.
