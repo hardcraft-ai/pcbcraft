@@ -35,7 +35,7 @@ fn manhattan(a: P, b: P) -> f64 {
 impl Doc {
     /// What a new wire must keep off: parts (a little inside their boxes, so pins can be reached),
     /// sheet boxes, and the labels not standing at one of `free`.
-    fn wire_obstacles(&self, free: &[P]) -> Vec<[f64; 4]> {
+    pub(super) fn wire_obstacles(&self, free: &[P]) -> Vec<[f64; 4]> {
         let mut v: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
         for it in self.items() {
             match it.head() {
@@ -113,6 +113,11 @@ impl Doc {
                     if best.as_ref().is_none_or(|b| cost < b.0) {
                         best = Some((cost, path, *t));
                     }
+                }
+            }
+            if best.is_none() {
+                if let Some((path, t)) = maze::maze(e, &targets, &obstacles, &pts, &wires, &targets, max) {
+                    best = Some((0.0, path, t));
                 }
             }
             let Some((_, path, t)) = best else {
