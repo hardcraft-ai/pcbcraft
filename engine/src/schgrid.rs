@@ -71,7 +71,7 @@ pub fn to_grid(file: &Path, sheet: Option<&str>, grid: Option<f64>, write: bool)
                 None => asked.push((d, 1)),
             }
         }
-        asked.sort_by(|a, b| b.1.cmp(&a.1));
+        asked.sort_by_key(|a| std::cmp::Reverse(a.1));
         let d = asked[0].0;
         let moves = d.0.abs() >= 0.005 || d.1.abs() >= 0.005;
         if asked.len() > 1 {
