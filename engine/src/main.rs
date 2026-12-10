@@ -1015,6 +1015,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            where it is clear, as KiCad draws them (kicad-cli). Labels
                                            stay on their wires and are only said. --dry-run lists what
                                            collides and writes nothing
+  pcbcraft schematic snap FILE [--sheet S] [--grid MM] [--dry-run] [--json]
+                                           the sheet back on its grid (the style's, 1.27 mm): each
+                                           part by the step that puts its pins on it, wire ends and
+                                           corners, junctions, labels and no-connect flags to the
+                                           grid point nearest. A part dragged by hand in KiCad comes
+                                           to rest off it: run this after tidying by hand. The
+                                           circuit is checked to be the same. --dry-run lists what is
+                                           off the grid, where, and writes nothing (exit 1 if any)
   pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM] [--dry-run] [--json]
                                            the page put in order: hierarchical labels out to the
                                            edge they face with a wire from where they stood (they
@@ -7484,6 +7492,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if argv.first().map(|s| s.as_str()) == Some("layout") {
         return schematic_layout(&argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("snap") {
+        return schematic_snap(&argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -10396,6 +10407,42 @@ fn schematic_rewire(argv: &[String]) -> Result<bool, String> {
         println!("rewire     --dry-run: nothing written");
     }
     Ok(true)
+}
+
+fn schematic_snap(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "dry-run"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic snap FILE [--sheet S] [--grid MM] [--dry-run]")?;
+    let write = !a.has("dry-run");
+    let done = pcbcraft::schedit::to_grid(&file, a.get("sheet"), a.num("grid")?, write)?;
+    // To the thousandth: what is off the grid is off it by a quarter of a millimetre or less.
+    let mm = |v: f64| {
+        let t = format!("{v:.3}");
+        t.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if a.has("json") {
+        let pt = |p: (f64, f64)| Json::Arr(vec![p.0.into(), p.1.into()]);
+        let moved = Json::Arr(done.moved.iter().map(|o| Json::obj(vec![("what", o.what.as_str().into()), ("from", pt(o.from)), ("to", pt(o.to))])).collect());
+        let left = Json::Arr(done.left.iter().map(|s| s.as_str().into()).collect());
+        println!("{}", Json::obj(vec![("grid", done.grid.into()), ("off_grid", moved), ("left", left), ("written", (write && !done.moved.is_empty()).into())]).write());
+        return Ok(done.left.is_empty() && (write || done.moved.is_empty()));
+    }
+    let word = if write { "moved     " } else { "off grid  " };
+    for o in &done.moved {
+        println!("{word} {} at ({}, {}) → ({}, {})", o.what, mm(o.from.0), mm(o.from.1), mm(o.to.0), mm(o.to.1));
+    }
+    for l in &done.left {
+        println!("left       {l}");
+    }
+    let g = mm(done.grid);
+    if done.moved.is_empty() {
+        println!("snap       everything that joins stands on the {g} mm grid");
+    } else if write {
+        println!("snap       {} thing(s) moved onto the {g} mm grid; the circuit is the same as it was", done.moved.len());
+        println!("wrote {}", file.display());
+    } else {
+        println!("snap       {} thing(s) off the {g} mm grid; --dry-run: nothing written", done.moved.len());
+    }
+    Ok(done.left.is_empty() && (write || done.moved.is_empty()))
 }
 
 fn schematic_tidy(argv: &[String]) -> Result<bool, String> {
