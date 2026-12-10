@@ -974,6 +974,14 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
   pcbcraft schematic remove FILE REF...           take parts away, with their stubs and labels
   pcbcraft schematic text FILE WORDS --at X,Y [--size MM]   a heading or a note on the sheet
+  pcbcraft schematic text FILE WORDS --remove [--at X,Y]   the texts with those words taken away (--at: the
+                                           one nearest there)
+  pcbcraft schematic tidy FILE [--sheet S] [--dry-run] [--json]
+                                           texts moved off each other: a part's reference or value over
+                                           another part, a wire or another text goes the least way to
+                                           where it is clear, as KiCad draws them (kicad-cli). Labels
+                                           stay on their wires and are only said. --dry-run lists what
+                                           collides and writes nothing
   pcbcraft schematic page FILE [--paper A3] [--portrait] [--title T] [--rev R] [--date D] [--company C] [--comment1 T]
                                            the paper and the title block
   pcbcraft schematic style FILE [NAME] [--set KEY=VALUE]... [--save-as NAME] [--learn EXAMPLE.kicad_sch] [--json]
@@ -6977,7 +6985,7 @@ fn mirror_of(a: &Args) -> Result<Option<char>, String> {
 fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schedit::{self, AddOptions, SetOptions};
     use pcbcraft::schstyle;
-    let a = Args::parse(argv, &["json", "dnp", "portrait"])?;
+    let a = Args::parse(argv, &["json", "dnp", "portrait", "remove"])?;
     if verb == "symbols" {
         let project = a.get("project").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let limit = a.num("limit")?.unwrap_or(15.0) as usize;
@@ -7188,8 +7196,13 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         "noconnect" => d.noconnect(&a.pos[1..])?,
         "text" => {
             let words = a.pos.get(1).ok_or("what text? pcbcraft schematic text FILE \"Power\" --at 20,20")?;
-            let (x, y) = xy_of(a.get("at").ok_or("--at X,Y: where the text goes")?, "at")?;
-            d.text(words, x, y, a.num("size")?.unwrap_or(1.27));
+            if a.has("remove") {
+                let near = a.get("at").map(|s| xy_of(s, "at")).transpose()?;
+                d.remove_text(words, near)?;
+            } else {
+                let (x, y) = xy_of(a.get("at").ok_or("--at X,Y: where the text goes")?, "at")?;
+                d.text(words, x, y, a.num("size")?.unwrap_or(1.27));
+            }
         }
         "page" => {
             let mut fields = Vec::new();
@@ -7263,6 +7276,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if argv.first().map(|s| s.as_str()) == Some("sheet") {
         return schematic_sheet(&argv[1..]);
+    }
+    if argv.first().map(|s| s.as_str()) == Some("tidy") {
+        return schematic_tidy(&argv[1..]);
     }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
@@ -10101,4 +10117,29 @@ fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
     println!("same       the circuit is the same as before");
     println!("next       pcbcraft erc {}; pcbcraft update BOARD takes the names and paths into the board", file.display());
     Ok(true)
+}
+
+fn schematic_tidy(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "dry-run"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic tidy FILE [--sheet S]")?;
+    let write = !a.has("dry-run");
+    let done = pcbcraft::schedit::tidy(&file, a.get("sheet"), write)?;
+    if a.has("json") {
+        let strs = |v: &[String]| Json::Arr(v.iter().map(|s| s.as_str().into()).collect());
+        println!("{}", Json::obj(vec![("moved", strs(&done.moved)), ("left", strs(&done.left)), ("written", (write && !done.moved.is_empty()).into())]).write());
+        return Ok(done.left.is_empty());
+    }
+    let word = if write { "moved     " } else { "would move" };
+    for m in &done.moved {
+        println!("{word} {m}");
+    }
+    for l in &done.left {
+        println!("left       {l}");
+    }
+    if done.moved.is_empty() && done.left.is_empty() {
+        println!("tidy       no text lies over another, a part or a wire");
+    } else {
+        println!("tidy       {} text(s) {}, {} collision(s) left", done.moved.len(), if write { "moved" } else { "to move (--dry-run: nothing written)" }, done.left.len());
+    }
+    Ok(done.left.is_empty())
 }
