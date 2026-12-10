@@ -1001,7 +1001,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a line (# and a space start a remark). A part may come
                                            to rest where another of them stood, not on one that
                                            stays; a supply symbol or flag moves by its reference
-                                           (#PWR86@X,Y), which a refusal names
+                                           (#PWR86@X,Y), which a refusal names. A port moves by
+                                           its name (PWR_EN@X,Y): off the pin it hung at, to
+                                           stand on clear paper until connect wires a pin to it
   pcbcraft schematic connect FILE REF.PIN... [--net NAME] [--as labels|wires|mixed] [--via X,Y]... [--sheet S]
                                            join pins on one net the way the project's style says:
                                            stubs and labels, wires, power symbols for supplies.
@@ -1019,7 +1021,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            With one pin and --net NAME the wire ends at the last
                                            point and the name stands there: the place of a port.
                                            Ports of one name on one run of wire become one, the
-                                           newest. A wired net's name stands on a level stretch
+                                           newest. A port that stands joined to nothing is where
+                                           connect leads the net of its name: a wire to it. A wired net's name stands on a level stretch
                                            of the wire where there is room, else at the first pin
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
   pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
