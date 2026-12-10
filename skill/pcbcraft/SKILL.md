@@ -725,6 +725,10 @@ choices in this order: the back (`--side back`), a Data Matrix (`--code dm`), a 
 leaving the sticker out (`--label none`). Do not move parts to make room without asking. A mark the user moved in
 KiCad stays where they put it; `--again` is only for when they ask for new spots. The name comes from the title
 block or the project; a long one gets a remark, and a shorter one is the user's to choose (`--name`).
+`mark` also puts corner tags on the board: a small Data Matrix F1-F4 by the front's corners and B1-B4 by the back's,
+for a camera to find the board, its turn and its side (the codes of `pcbcraft frame` without the frame). A
+`corners` line names a tag that found no room near its corner: the board goes without it and a release still goes
+through. Offer `--tag-module 0.25` only if the user wants that corner tagged; `--tags none|front|back` when asked.
 
 `pcbcraft proof board.kicad_pcb` writes the board at its true size as a PDF (A4, or `--paper a3`) for checking
 footprints against real parts before ordering; tell the user to print at 100 % and to measure the ruler on the page.

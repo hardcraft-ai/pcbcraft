@@ -678,10 +678,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and the names are placed around them. A mark that is on
                                            the board stays where it stands (move it in KiCad as you
                                            like) and only says something new. The name is the one in
-                                           the board's title block, else the project's
+                                           the board's title block, else the project's. Corner tags
+                                           too, the corner codes of pcbcraft frame without the frame:
+                                           a small Data Matrix F1-F4 (B1-B4 mirrored on the back) in
+                                           the clear spot nearest each corner, for a camera or glasses
+                                           to find where the board lies and which side is up; a corner
+                                           without room is told and goes without
       --name NAME          another name, written into the title block too
       --code qr|dm|none    QR code (default), Data Matrix (smaller, for a tight board) or no code
       --module MM          side of one square of the code, default 0.5
+      --tags both|front|back|none   the sides that get corner tags (default both)
+      --tag-module MM      side of one square of a corner tag, default 0.3 (3.6 mm a tag)
       --dark-ink           the ink is the dark colour (a white board printed in black); otherwise
                            the code is a patch of light ink with the dark squares left open
                            (--light-ink says so outright)
@@ -5082,10 +5089,31 @@ fn kicad_cannot_read(file: &Path) -> Option<String> {
     if std::env::var_os("PCBCRAFT_NO_KICAD_CHECK").is_some() {
         return None;
     }
-    let cli = CLI.get_or_init(|| kicad::cli().ok()).as_ref()?;
+    // KiCad that does not answer is said once, and the check is left out: the board is not held
+    // back for a question nobody is there to answer.
+    let skip = |e: String| eprintln!("  kicad      not checked whether KiCad reads the board: {e}");
+    let cli = CLI
+        .get_or_init(|| match kicad::cli() {
+            Ok(c) => Some(c),
+            Err(e) if e.starts_with(kicad::NO_ANSWER) => {
+                skip(e);
+                None
+            }
+            Err(_) => None,
+        })
+        .as_ref()?;
     // Any export loads the board first; the placement list is the lightest of them.
     let tmp = std::env::temp_dir().join(format!("pcbcraft-reads-{}.csv", std::process::id()));
-    let o = std::process::Command::new(cli).args(["pcb", "export", "pos", "--format", "csv", "-o"]).arg(&tmp).arg(file).output().ok()?;
+    let mut c = std::process::Command::new(cli);
+    c.args(["pcb", "export", "pos", "--format", "csv", "-o"]).arg(&tmp).arg(file);
+    let o = match kicad::output_within(&mut c, std::time::Duration::from_secs(60)) {
+        Ok(o) => o,
+        Err(e) if e.starts_with(kicad::NO_ANSWER) => {
+            skip(e);
+            return None;
+        }
+        Err(_) => return None,
+    };
     let _ = std::fs::remove_file(&tmp);
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     said.lines().find(|l| l.contains("Failed to load board")).map(|l| l.trim().to_string())
@@ -5171,6 +5199,9 @@ fn print_marks(b: &Board, path: &Path) {
     if st.logo {
         says.push_str(", a logo");
     }
+    if !st.tags.is_empty() {
+        says.push_str(&format!(", corner tags {}", st.tags.join(" ")));
+    }
     println!("marks      {says}");
     let wanted = format!("{name} {}", b.rev).trim().to_string();
     if *printed != wanted {
@@ -5226,6 +5257,17 @@ fn mark_params(a: &Args, b: &Board, name: String, rev: String) -> Result<pcbcraf
         }
         None => {}
     }
+    p.tags = match a.get("tags") {
+        None | Some("both") => None,
+        Some("front") => Some([true, false]),
+        Some("back") => Some([false, true]),
+        Some("none") => Some([false, false]),
+        Some(t) => return Err(format!("--tags {t}: say both, front, back or none")),
+    };
+    p.tag_module = a.num("tag-module")?;
+    if p.tag_module.is_some_and(|m| !(0.2..=1.0).contains(&m)) {
+        return Err("--tag-module: a square of a corner tag is between 0.2 and 1 mm".into());
+    }
     p.height = a.num("height")?;
     p.back = match a.get("side") {
         None => None,
@@ -5242,6 +5284,9 @@ fn print_mark_report(rep: &pcbcraft::marks::MarkReport) {
     }
     for what in &rep.no_room {
         println!("  no room    {what}: nowhere clear of pads, parts and the edge on the side(s) asked for");
+    }
+    if !rep.tags_short.is_empty() {
+        println!("  corners    no clear spot of a tag's size near the corner for {}: the board goes without (a smaller --tag-module, or room made there)", rep.tags_short.join(", "));
     }
     if rep.names_in_the_way {
         println!("  names      the parts' names stood in the way and were placed again around the marks");

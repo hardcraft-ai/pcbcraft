@@ -1685,16 +1685,62 @@ pub fn cli() -> Result<std::path::PathBuf, String> {
         tries.push(format!("C:\\Program Files\\KiCad\\{v}\\bin\\kicad-cli.exe").into());
     }
     for t in tries {
-        if std::process::Command::new(&t).arg("version").output().map(|o| o.status.success()).unwrap_or(false) {
-            return Ok(t);
+        let mut c = std::process::Command::new(&t);
+        c.arg("version");
+        match output_within(&mut c, std::time::Duration::from_secs(30)) {
+            Ok(o) if o.status.success() => return Ok(t),
+            Err(e) if e.starts_with(NO_ANSWER) => return Err(e),
+            _ => {}
         }
     }
     Err("KiCad's kicad-cli was not found: install KiCad 9 or set KICAD_CLI to its path".into())
 }
 
+/// How the fault of a KiCad that did not answer begins.
+pub const NO_ANSWER: &str = "KiCad did not answer";
+
+/// Run a KiCad program, and stop waiting for it after `limit`. KiCad reads its own folder in the
+/// user's documents as it starts, and on a Mac the first read by a program run from another one
+/// (an editor, an agent) waits for the person to allow it on the screen: without a limit every
+/// command that asks KiCad anything would wait with it, for as long as nobody is at the machine.
+pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    // Into files, not pipes: a program that says much does not stop on a full pipe.
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let stem = std::env::temp_dir().join(format!("pcbcraft-kicad-{}-{}", std::process::id(), RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let (out_file, err_file) = (stem.with_extension("out"), stem.with_extension("err"));
+    let mk = |f: &std::path::Path| std::fs::File::create(f).map_err(|e| format!("{}: {e}", f.display()));
+    let mut child = cmd.stdin(Stdio::null()).stdout(mk(&out_file)?).stderr(mk(&err_file)?).spawn().map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if started.elapsed() > limit => {
+                // A program held by the system may not go at once: it is left, not waited for.
+                let _ = child.kill();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = std::fs::read(&out_file).unwrap_or_default();
+    let stderr = std::fs::read(&err_file).unwrap_or_default();
+    let _ = (std::fs::remove_file(&out_file), std::fs::remove_file(&err_file));
+    match status {
+        Some(status) => Ok(std::process::Output { status, stdout, stderr }),
+        None => Err(format!(
+            "{NO_ANSWER} in {} s ({} was stopped). On a Mac this is most often a question on the screen: KiCad reads its folder in Documents, and the program pcbcraft was run from has to be allowed to. Answer it at the machine, or give that program access to the Documents folder (System Settings, Privacy & Security, Files and Folders)",
+            limit.as_secs(),
+            std::path::Path::new(cmd.get_program()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        )),
+    }
+}
+
 /// Run kicad-cli and return what it printed.
 pub fn run_cli(args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(cli()?).args(args).output().map_err(|e| format!("kicad-cli: {e}"))?;
+    let out = output_within(std::process::Command::new(cli()?).args(args), std::time::Duration::from_secs(600))?;
     if !out.status.success() {
         return Err(format!("kicad-cli {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
     }
