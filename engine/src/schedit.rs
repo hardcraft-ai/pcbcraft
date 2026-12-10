@@ -1265,7 +1265,7 @@ impl Doc {
 
     fn is_power(&self, name: &str) -> bool {
         let n = name.to_uppercase();
-        n.starts_with('+') || n.starts_with('-') && n.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) || n.starts_with("GND") || n.starts_with("VCC") || n.starts_with("VDD") || n.starts_with("VSS") || n.starts_with("VEE") || n == "VBUS" || n == "VBAT" || n.starts_with("PP")
+        n.starts_with('+') || n.starts_with('-') && n.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) || n.starts_with("GND") || n.starts_with("VCC") || n.starts_with("VDD") || n.starts_with("VSS") || n.starts_with("VEE") || n == "VBUS" || n == "VBAT" || n == "VSYS" || n == "VIN" || n.starts_with("PP") || is_voltage(&n)
     }
 
     /// Where a stub out of a pin ends: its length or more, clear of anything else there.
@@ -1322,6 +1322,10 @@ impl Doc {
                 }
             });
             match far {
+                // The wire out of the pin has the name at its far end already (pins drawn on one
+                // spot, joined one after another): a second label on the pin's end would lie on
+                // top of the first.
+                Some(f) if pts.get(&k(f.0, f.1)).is_some_and(|v| v.iter().any(|x| x == &format!("label {name}"))) => return Ok(()),
                 Some(f) if !pts.get(&k(f.0, f.1)).is_some_and(|v| v.iter().any(|x| x.starts_with("pin ") || x.starts_with("label "))) => {
                     let len = ((f.0 - q.x).abs() + (f.1 - q.y).abs()).max(0.001);
                     (f, ((f.0 - q.x) / len, (f.1 - q.y) / len))
@@ -1331,6 +1335,8 @@ impl Doc {
         } else {
             match self.stub_end(q, &pts) {
                 Ok(e) => {
+                    let framed = global || self.hier_here(name);
+                    let e = self.clear_place(p, q, name, framed, e);
                     let w = self.wire((q.x, q.y), e);
                     self.push(w);
                     (e, q.out)
@@ -1348,6 +1354,173 @@ impl Doc {
         self.push(l);
         self.said.push(format!("label      {}.{} → {name}{}", p.reference, pin_word(q), if global { " (global)" } else { "" }));
         Ok(())
+    }
+
+    /// The room every label on the sheet takes, by its place among the items.
+    fn label_rooms(&self) -> Vec<(usize, [f64; 4])> {
+        self.items().iter().enumerate().filter(|(_, it)| matches!(it.head(), "label" | "global_label" | "hierarchical_label")).map(|(i, it)| (i, label_box(it))).collect()
+    }
+
+    /// Labels whose room on the page runs into another label's: the two texts, and where the
+    /// second of them stands.
+    pub fn labels_on_each_other(&self) -> Vec<(String, String, (f64, f64))> {
+        let rooms = self.label_rooms();
+        let text = |i: usize| self.items()[i].text(1).unwrap_or("").to_string();
+        let mut out = Vec::new();
+        for (n, (i, a)) in rooms.iter().enumerate() {
+            // By a third of a millimetre or more: names set end to end by hand are not on each other.
+            let inner = [a[0] + 0.3, a[1] + 0.3, a[2] - 0.3, a[3] - 0.3];
+            for (j, b) in &rooms[n + 1..] {
+                if overlaps(&inner, b) {
+                    let (x, y, _) = at3(&self.items()[*j]);
+                    out.push((text(*i), text(*j), (x, y)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where the label at the end of a pin's new stub is to stand: at the stub's end `e` when it
+    /// is clear of the labels there are. A framed label (global, hierarchical) is as high as the
+    /// pitch of a connector's pins, and a plain one's text lies above its wire: on pins side by
+    /// side the frame of one runs into the name of the next. The framed one then steps out past
+    /// the name, whichever of the two came first, so that the names stay in one column; when it
+    /// cannot, the new label steps out instead.
+    fn clear_place(&mut self, p: &Placed, q: &PinAt, name: &str, framed: bool, e: P) -> P {
+        let room = label_room(framed, name, e, angle_of(q.out), 1.27);
+        let hits = |d: &Doc| -> Vec<usize> { d.label_rooms().into_iter().filter(|(_, r)| overlaps(r, &tight(room))).map(|(i, _)| i).collect() };
+        let in_the_way = hits(self);
+        if in_the_way.is_empty() {
+            return e;
+        }
+        if !framed {
+            for i in in_the_way {
+                self.step_label(i, &room);
+            }
+            if hits(self).is_empty() {
+                return e;
+            }
+        }
+        let from = (((e.0 - q.x).abs() + (e.1 - q.y).abs()) / self.style.stub).round() as usize + 1;
+        match self.step_out((q.x, q.y), q.out, from, framed, name, 1.27, None, &[]) {
+            Some(e) => e,
+            None => {
+                self.said.push(format!("note       {}.{}: the label {name} lies on another label, no room further out along the pin", p.reference, q.number));
+                e
+            }
+        }
+    }
+
+    /// A framed label at the end of a plain stub out of a pin steps further out along it, clear
+    /// of `room` and of everything else. False when it is no such label or there is no room.
+    fn step_label(&mut self, i: usize, room: &[f64; 4]) -> bool {
+        let it = &self.items()[i];
+        if it.head() == "label" {
+            return false;
+        }
+        let (x, y, a) = at3(it);
+        let name = it.text(1).unwrap_or("").to_string();
+        let size = label_size(it);
+        let pts = self.points();
+        // Its stub: one wire of two points from a pin to the label, and nothing else joined there.
+        if pts.get(&k(x, y)).is_none_or(|v| v.len() != 2 || !v.iter().any(|s| s == "wire")) {
+            return false;
+        }
+        let stub = self.items().iter().enumerate().filter(|(_, w)| w.head() == "wire").find_map(|(wi, w)| {
+            let ends = wire_pts(w);
+            if ends.len() != 2 {
+                return None;
+            }
+            let other = if k(ends[0].0, ends[0].1) == k(x, y) {
+                ends[1]
+            } else if k(ends[1].0, ends[1].1) == k(x, y) {
+                ends[0]
+            } else {
+                return None;
+            };
+            pts.get(&k(other.0, other.1)).is_some_and(|v| v.iter().any(|s| s.starts_with("pin "))).then_some((wi, other))
+        });
+        let Some((wi, pin)) = stub else { return false };
+        let len = (x - pin.0).abs() + (y - pin.1).abs();
+        if len < 0.01 || (x - pin.0).abs() > 0.01 && (y - pin.1).abs() > 0.01 {
+            return false;
+        }
+        let d = ((x - pin.0) / len, (y - pin.1) / len);
+        if (angle_of(d) - a).abs() > 0.5 {
+            return false;
+        }
+        let from = (len / self.style.stub + 1e-6).floor() as usize + 1;
+        let Some(e) = self.step_out(pin, d, from, true, &name, size, Some((i, (x, y))), &[*room]) else { return false };
+        let v = self.root.items_mut().unwrap();
+        if let Some(ends) = v[wi].child_mut("pts").and_then(|c| c.items_mut()) {
+            for xy in ends.iter_mut().filter(|c| c.head() == "xy") {
+                if k(num(xy, 1), num(xy, 2)) == k(x, y) {
+                    *xy = Sx::list("xy", vec![Sx::num(e.0), Sx::num(e.1)]);
+                }
+            }
+        }
+        if let Some(cs) = v[i].items_mut() {
+            for c in cs.iter_mut() {
+                if c.head() == "at" {
+                    *c = at(e.0, e.1, a);
+                } else if c.head() == "property" {
+                    // Its fields (the references to other sheets) go along with it.
+                    if let Some(f) = c.items_mut() {
+                        for fa in f.iter_mut().filter(|fa| fa.head() == "at") {
+                            *fa = at(snap_text(num(fa, 1) + e.0 - x), snap_text(num(fa, 2) + e.1 - y), num(fa, 3));
+                        }
+                    }
+                }
+            }
+        }
+        self.said.push(format!("label      {name} (global) stepped out along its pin, clear of the name on the pin beside it"));
+        true
+    }
+
+    /// The first place out along a pin's stub, from `from` stub lengths on, where a label of this
+    /// kind and text stands clear: of the other labels, of the symbols and of `also`, the wire to
+    /// it touching nothing on its way. `own`: the label that is being moved and the end of its
+    /// stub as it is, neither of them in its own way.
+    #[allow(clippy::too_many_arguments)]
+    fn step_out(&self, pin: P, d: P, from: usize, framed: bool, name: &str, size: f64, own: Option<(usize, P)>, also: &[[f64; 4]]) -> Option<P> {
+        let pts = self.points();
+        let [pw, ph] = self.paper();
+        let edge = 7.62;
+        let same = |a: P, b: P| k(a.0, a.1) == k(b.0, b.1);
+        let start = own.map_or(pin, |o| o.1);
+        let rooms: Vec<[f64; 4]> = self.label_rooms().into_iter().filter(|(i, _)| own.map(|o| o.0) != Some(*i)).map(|(_, r)| r).chain(also.iter().copied()).collect();
+        let bodies: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
+        let wires: Vec<Seg> = self
+            .items()
+            .iter()
+            .filter(|w| w.head() == "wire" || w.head() == "bus")
+            .map(wire_pts)
+            .flat_map(|w| w.windows(2).map(|s| (s[0], s[1])).collect::<Vec<_>>())
+            .filter(|s| !(same(s.0, pin) && same(s.1, start) || same(s.1, pin) && same(s.0, start)))
+            .collect();
+        for m in from..=16 {
+            let len = self.style.stub * m as f64;
+            let e = (snap(pin.0 + d.0 * len), snap(pin.1 + d.1 * len));
+            let room = label_room(framed, name, e, angle_of(d), size);
+            if room[0] < edge || room[1] < edge || room[2] > pw - edge || room[3] > ph - edge {
+                return None;
+            }
+            // Nothing joins at the new end or along the wire to it, and the wire touches no other.
+            let free = !pts.contains_key(&k(e.0, e.1))
+                && pts.keys().all(|c| {
+                    let c = (c.0 as f64 / 100.0, c.1 as f64 / 100.0);
+                    same(c, pin) || same(c, start) || !on_segment(c, pin, e)
+                });
+            if !free || wires.iter().any(|w| segs_touch(start, e, w.0, w.1)) {
+                continue;
+            }
+            let wire = [start.0.min(e.0) - 0.1, start.1.min(e.1) - 0.1, start.0.max(e.0) + 0.1, start.1.max(e.1) + 0.1];
+            if rooms.iter().any(|r| overlaps(r, &tight(room)) || overlaps(r, &wire)) || bodies.iter().any(|b| overlaps(b, &room) || overlaps(b, &wire)) {
+                continue;
+            }
+            return Some(e);
+        }
+        None
     }
 
     /// Whether a label or power symbol of this name stands at a point.
@@ -2407,8 +2580,62 @@ fn snap_text(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+/// A supply named by its voltage alone: 3V3, 1V8, 5V, 12V.
+fn is_voltage(n: &str) -> bool {
+    let mut parts = n.splitn(2, 'V');
+    let (a, b) = (parts.next().unwrap_or(""), parts.next());
+    !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.is_some_and(|b| b.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn label_len(s: &str) -> f64 {
     s.chars().count() as f64 * 1.27 * 0.8 + 2.0
+}
+
+/// The room a label takes on the page as KiCad draws it. A plain label's text lies above its wire
+/// (left of it when the label stands upright), a global or hierarchical label's frame on both
+/// sides of the wire with a point at each end.
+fn label_room(framed: bool, text: &str, e: P, angle: f64, size: f64) -> [f64; 4] {
+    let n = text.chars().count() as f64;
+    let (len, lo, hi) = if framed { ((n + 3.0) * size, -size, size) } else { (n * size, -1.5 * size, -0.25 * size) };
+    match angle.round() as i64 {
+        0 => [e.0, e.1 + lo, e.0 + len, e.1 + hi],
+        180 => [e.0 - len, e.1 + lo, e.0, e.1 + hi],
+        90 => [e.0 + lo, e.1 - len, e.0 + hi, e.1],
+        _ => [e.0 + lo, e.1, e.0 + hi, e.1 + len],
+    }
+}
+
+fn label_size(it: &Sx) -> f64 {
+    it.child("effects").and_then(|e| e.child("font")).and_then(|f| f.child("size")).map(|s| num(s, 1)).filter(|s| *s > 0.0).unwrap_or(1.27)
+}
+
+fn label_box(it: &Sx) -> [f64; 4] {
+    let (x, y, a) = at3(it);
+    label_room(it.head() != "label", it.text(1).unwrap_or(""), (x, y), a, label_size(it))
+}
+
+/// A box a little smaller: two frames that share an edge do not overlap.
+fn tight(r: [f64; 4]) -> [f64; 4] {
+    [r[0] + 0.05, r[1] + 0.05, r[2] - 0.05, r[3] - 0.05]
+}
+
+/// The turn of a label that reads out of a pin pointing this way.
+fn angle_of(d: (f64, f64)) -> f64 {
+    match way(d) {
+        "right" => 0.0,
+        "left" => 180.0,
+        "up" => 90.0,
+        _ => 270.0,
+    }
+}
+
+/// Whether two wires touch or cross anywhere.
+fn segs_touch(a: P, b: P, c: P, d: P) -> bool {
+    let o = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
+    let e = 1e-6;
+    let across = |x: f64, y: f64| x > e && y < -e || x < -e && y > e;
+    across(d1, d2) && across(d3, d4) || on_segment(a, c, d) || on_segment(b, c, d) || on_segment(c, a, b) || on_segment(d, a, b)
 }
 
 fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
