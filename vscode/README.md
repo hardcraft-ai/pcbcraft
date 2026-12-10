@@ -4,6 +4,8 @@ The board in a tab beside your code and your AI. PCBCraft's 3D view of a KiCad b
 and is drawn again whenever the board file is written: by your AI running `pcbcraft` in the terminal, by KiCad, or
 by hand. You watch the board come along as the work goes on, and can point at what you mean.
 
+![A board in 3D and its schematic side by side in VS Code: the part picked in one is marked in the other](docs/board-and-schematic.png)
+
 ## Start
 
 1. Install the extension and open a folder that has a KiCad project in it.
