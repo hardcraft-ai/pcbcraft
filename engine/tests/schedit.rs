@@ -638,3 +638,36 @@ fn a_pin_named_by_its_name_joins_a_net_that_is_there() {
     assert!(d.save_apart(&before, &["D1.K".to_string()]).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_wire_through_a_part_or_over_a_label_is_found_with_its_place() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schcheck-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(
+        &file,
+        r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2")))))
+  (symbol (lib_id "Device:R") (at 100.33 99.06 0) (unit 1) (property "Reference" "R1" (at 100.33 96.52 0)) (property "Value" "1k" (at 100.33 101.6 0)) (instances (project "t" (path "/root" (reference "R1") (unit 1)))))
+  (wire (pts (xy 90.17 99.06) (xy 96.52 99.06)))
+  (wire (pts (xy 100.33 90.17) (xy 100.33 110.49)))
+  (label "SIG" (at 110.49 105.41 0))
+  (wire (pts (xy 105.41 105.41) (xy 115.57 105.41)))
+  (wire (pts (xy 111.76 100.33) (xy 111.76 104.14))))"#,
+    )
+    .unwrap();
+    let d = schedit::open(&file, None).unwrap();
+    let seen = d.wires_through();
+    let said: Vec<(&str, (f64, f64))> = seen.iter().map(|x| (x.what.as_str(), ((x.at.0 * 100.0).round() / 100.0, (x.at.1 * 100.0).round() / 100.0))).collect();
+    // The wire to the pin and the label's own wire are as they should be.
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], ("a wire goes through R1", (100.33, 99.06)), "{said:?}");
+    assert_eq!(said[1].0, "a wire goes over the label SIG", "{said:?}");
+    assert!((said[1].1 .0 - 111.76).abs() < 0.01 && said[1].1 .1 > 103.4 && said[1].1 .1 < 104.2, "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

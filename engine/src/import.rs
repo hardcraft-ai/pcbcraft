@@ -146,6 +146,8 @@ pub struct Erc {
     /// Errors by kind, most frequent first.
     pub kinds: Vec<(String, usize)>,
     pub warnings: usize,
+    /// One line per warning, as for the errors.
+    pub warned: Vec<String>,
 }
 
 /// Run KiCad's electrical rules check on a schematic. A board made from a schematic with errors
@@ -163,13 +165,20 @@ pub fn erc(schematic: &Path) -> Result<Erc, String> {
         let path = sheet.get("path").and_then(|p| p.as_str()).unwrap_or("/");
         for v in sheet.get("violations").map(|v| v.as_arr()).unwrap_or(&[]) {
             let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+            let list = v.get("items").map(|i| i.as_arr()).unwrap_or(&[]);
+            let items: Vec<&str> = list.iter().filter_map(|i| i.get("description").and_then(|d| d.as_str())).collect();
+            // Where on the sheet: the first item's place, in mm. KiCad before 10 wrote the place
+            // a hundred times too small; nothing is drawn in the first 5 mm of a sheet's corner.
+            let place = list.iter().find_map(|i| i.get("pos")).and_then(|p| Some((p.get("x")?.as_f64()?, p.get("y")?.as_f64()?))).map(|(x, y)| if x < 5.0 && y < 5.0 { (x * 100.0, y * 100.0) } else { (x, y) });
+            let at = place.map(|(x, y)| format!(" at ({}, {})", crate::schedit::fmt(x), crate::schedit::fmt(y))).unwrap_or_default();
+            let sheet_note = if path == "/" { String::new() } else { format!(" (sheet {path})") };
+            let line = format!("{}: {}{at}{sheet_note}", text("description"), items.join("; "));
             if text("severity") != "error" {
                 out.warnings += 1;
+                out.warned.push(line);
                 continue;
             }
-            let items: Vec<&str> = v.get("items").map(|i| i.as_arr()).unwrap_or(&[]).iter().filter_map(|i| i.get("description").and_then(|d| d.as_str())).collect();
-            let sheet_note = if path == "/" { String::new() } else { format!(" (sheet {path})") };
-            out.errors.push(format!("{}: {}{sheet_note}", text("description"), items.join("; ")));
+            out.errors.push(line);
             *kinds.entry(text("type").to_string()).or_default() += 1;
         }
     }

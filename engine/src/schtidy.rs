@@ -32,6 +32,8 @@ pub struct TidyDone {
     pub moved: Vec<String>,
     /// Collisions left: labels, and texts with no clear place near.
     pub left: Vec<String>,
+    /// Every text found lying over something, moved or left: what it is and where it stood.
+    pub found: Vec<(String, (f64, f64))>,
 }
 
 fn unescape(s: &str) -> String {
@@ -219,7 +221,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     let frame = [12.7, 12.7, pw - 12.7, ph - 12.7];
     let title = [pw - 12.7 - 115.0, ph - 12.7 - 38.0, pw, ph];
 
-    let mut done = TidyDone { moved: Vec::new(), left: Vec::new() };
+    let mut done = TidyDone { moved: Vec::new(), left: Vec::new(), found: Vec::new() };
     let mut shifts: Vec<(Owner, (f64, f64))> = Vec::new();
     // Offsets to try, nearest first: a field on half the grid up to 12.7 mm from where it was, a
     // free text (a heading over a block) on the grid up to 50.8 mm.
@@ -253,9 +255,15 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             Owner::Label(_) => format!("label {}", texts[k].text),
             Owner::Other => format!("\"{}\"", texts[k].text),
         };
+        let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         if !movable {
             if matches!(texts[k].owner, Owner::Label(_)) {
                 let over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&b, &t.bbox) > 0.02).map(|(_, t)| format!("\"{}\"", t.text)).take(3).collect();
+                // Two labels on each other are one thing found, said at the first of them.
+                let news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&b, &t.bbox) > 0.02 && !(*j < k && matches!(t.owner, Owner::Label(_)))).map(|(_, t)| format!("\"{}\"", t.text)).take(3).collect();
+                if !news.is_empty() {
+                    done.found.push((format!("{what} lies over {}", news.join(", ")), mid));
+                }
                 if !over.is_empty() {
                     done.left.push(format!("{what} lies over {} (a label stays on its wire)", over.join(", ")));
                 }
@@ -279,6 +287,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             }
             nb[0] >= frame[0] && nb[1] >= frame[1] && nb[2] <= frame[2] && nb[3] <= frame[3] && area(&nb, &title) == 0.0 && !hits(&nb, &others, 0.5)
         });
+        done.found.push((format!("{what} lies over a part, a wire or another text"), mid));
         match clear {
             Some(d) => {
                 texts[k].bbox = moved(&b, d);
