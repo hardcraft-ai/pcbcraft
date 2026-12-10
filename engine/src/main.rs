@@ -993,7 +993,9 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic connect FILE REF.PIN... [--net NAME] [--as labels|wires|mixed] [--sheet S]
                                            join pins on one net the way the project's style says:
                                            stubs and labels, wires, power symbols for supplies.
-                                           U1.GND is every pin called GND
+                                           U1.GND is every pin called GND. A global label beside
+                                           a plain name on the next pin stands further out, clear
+                                           of it; labels that lie on each other are told
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
   pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
                            [--current A] [--at X,Y] [--footprint LIB:NAME]
@@ -7418,6 +7420,12 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         println!("check      every pin on the sheet is joined or flagged");
     } else {
         println!("check      {} pin(s) with nothing at them yet: {}{}", loose.len(), loose.iter().take(16).cloned().collect::<Vec<_>>().join(" "), if loose.len() > 16 { " …" } else { "" });
+    }
+    // Labels drawn on top of each other: joined right, and not to be read.
+    let on_top = d.labels_on_each_other();
+    if !on_top.is_empty() {
+        let which: Vec<String> = on_top.iter().take(8).map(|(a, b, (x, y))| format!("{a} and {b} at ({}, {})", pcbcraft::schedit::fmt(*x), pcbcraft::schedit::fmt(*y))).collect();
+        println!("check      {} label(s) lie on another: {}{} (a longer stub clears them: pcbcraft schematic disconnect the pin and connect it again, or move the label in KiCad)", on_top.len(), which.join(", "), if on_top.len() > 8 { " …" } else { "" });
     }
     // Labels left hanging, as when the part their wire went to was taken away.
     let hanging: Vec<String> = pcbcraft::schematic::loose_labels(&after).into_iter().filter(|(sh, _, _, _)| *sh == sheet_name).map(|(_, t, kind, _)| format!("{t} ({kind})")).collect();

@@ -73,6 +73,59 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A global label's frame is as high as the pitch of a connector's pins, and a plain label's text
+/// lies above its wire: on pins side by side the frame of one ran into the name of the next. The
+/// global one steps out past the name, whichever of the two is put on first. Pins drawn on one
+/// spot get one label, not one on top of another.
+#[test]
+fn a_global_label_steps_clear_of_the_name_on_the_pin_beside_it() {
+    if schedit::search(Path::new("."), &["Connector".into(), "Conn_01x04_Pin".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schedit-labels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    std::fs::write(dir.join("schematic-style.json"), r#"{"style": "labels", "power": "labels"}"#).unwrap();
+    edit(&file, |d| {
+        d.add("Connector:Conn_01x04_Pin", &AddOptions { at: Some((70.0, 90.0)), ..Default::default() })?;
+        d.add("Connector:Conn_01x04_Pin", &AddOptions { at: Some((200.0, 90.0)), mirror: Some('y'), ..Default::default() }).map(|_| ())
+    })
+    .unwrap();
+    // The supply first and the name after it; on the other connector the other way round, and
+    // the labels reading towards the left.
+    for (pin, name) in [("J1.1", "SENSOR_PWR"), ("J1.2", "GND"), ("J1.3", "SENSOR_SCL"), ("J1.4", "VSYS"), ("J2.3", "A_LONGER_NAME"), ("J2.2", "GND"), ("J2.1", "3V3"), ("J2.4", "GND")] {
+        edit(&file, |d| d.connect(&[pin.into()], Some(name), Some("labels"))).unwrap();
+    }
+    let d = schedit::open(&file, None).unwrap();
+    assert!(d.labels_on_each_other().is_empty(), "{:?}", d.labels_on_each_other());
+    for (pin, name) in [("1", "SENSOR_PWR"), ("2", "GND"), ("3", "SENSOR_SCL"), ("4", "VSYS")] {
+        assert_eq!(net(&file, "J1", pin), name);
+    }
+    for (pin, name) in [("1", "3V3"), ("2", "GND"), ("3", "A_LONGER_NAME"), ("4", "GND")] {
+        assert_eq!(net(&file, "J2", pin), name);
+    }
+    // A supply named by its voltage or as VSYS is a supply: a global label, as GND is.
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("(global_label \"VSYS\"") && text.contains("(global_label \"3V3\""), "{text}");
+    // The names stay where the stub ends; the supply beside a name stands further out.
+    let at = |head: &str, name: &str| -> Vec<f64> {
+        let key = format!("({head} \"{name}\"");
+        text.match_indices(&key).map(|(i, _)| text[i..].split("(at ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap()).collect()
+    };
+    let scl = at("label", "SENSOR_SCL")[0];
+    let gnd = at("global_label", "GND");
+    assert!(gnd[0] > scl + 10.0, "GND at {gnd:?}, SENSOR_SCL at {scl}");
+    assert!(gnd[1] < at("label", "A_LONGER_NAME")[0] - 13.0, "GND at {gnd:?}");
+
+    // Joined a second time, a pin gets no second label.
+    edit(&file, |d| d.connect(&["J1.2".into()], Some("GND"), Some("labels"))).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap().matches("(global_label \"GND\"").count(), 3);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Nets as KiCad reads them, without KiCad: a PWR_FLAG on two nets does not join them (its pin
 /// is no power input), and a local and a hierarchical label of one text on a sheet are one net.
 #[test]
