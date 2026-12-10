@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Labels of one sheet drawn again as wires: where two local labels of a net on the same sheet
-//! can be joined by a wire that runs clear of parts, other wires and labels, and is not too
-//! long, the wire is drawn and the label it stands for goes. One label of each net stays, so that
+//! can be joined by a wire that runs clear of parts, their texts, other wires and labels, crosses
+//! no wire (unless the style lets wires cross) and is not too long, the wire is drawn and the
+//! label it stands for goes. One label of each net stays, so that
 //! the net keeps its name, unless the sheet has a hierarchical label of that name: then the wires
 //! run to it and every local label may go. Hierarchical and global labels stay, they join sheets.
 //! The circuit is compared before and after, names too.
@@ -68,7 +69,7 @@ impl Doc {
     }
 
     /// A dot where three wires meet or a wire ends on another's middle, unless there is one.
-    fn dot_if_needed(&mut self, p: P) {
+    pub(super) fn dot_if_needed(&mut self, p: P) {
         let here = self.points();
         let ends_here = here.get(&k(p.0, p.1)).map(|v| v.iter().filter(|s| *s == "wire").count()).unwrap_or(0);
         let on_middle = self.wire_segs().iter().any(|(a, b)| on_segment(p, *a, *b) && k(a.0, a.1) != k(p.0, p.1) && k(b.0, b.1) != k(p.0, p.1));
@@ -102,25 +103,9 @@ impl Doc {
             let obstacles = self.wire_obstacles(&free);
             let pts = self.points();
             let wires = self.wire_segs();
-            let mut best: Option<(f64, Vec<P>, P)> = None;
-            for t in &targets {
-                for path in candidates(e, *t) {
-                    let len: f64 = path.windows(2).map(|w| manhattan(w[0], w[1])).sum();
-                    if len > max || !path_clear(&path, &obstacles, &pts, &wires, e, *t, &targets) {
-                        continue;
-                    }
-                    let cost = len + path.len() as f64 * 2.0;
-                    if best.as_ref().is_none_or(|b| cost < b.0) {
-                        best = Some((cost, path, *t));
-                    }
-                }
-            }
-            if best.is_none() {
-                if let Some((path, t)) = maze::maze(e, &targets, &obstacles, &pts, &wires, &targets, max) {
-                    best = Some((0.0, path, t));
-                }
-            }
-            let Some((_, path, t)) = best else {
+            // A label is no worse than a wire across another: where the style keeps wires from
+            // crossing, a point no clear wire reaches stays as it is.
+            let Some((path, t, _)) = self.way(e, &targets, &obstacles, &obstacles, &pts, &wires, &targets, max, false) else {
                 missed.push(e);
                 continue;
             };

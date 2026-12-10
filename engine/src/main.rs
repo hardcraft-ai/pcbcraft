@@ -995,7 +995,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            stubs and labels, wires, power symbols for supplies.
                                            U1.GND is every pin called GND. A global label beside
                                            a plain name on the next pin stands further out, clear
-                                           of it; labels that lie on each other are told
+                                           of it; labels that lie on each other are told. A wire
+                                           keeps off parts and their texts and goes round other
+                                           wires, however far, where there is a way round (the
+                                           style's crossings=avoid; free: the shortest way). With
+                                           --as wires it crosses when nothing else reaches, and
+                                           says so; wires that cross are told after every change
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
   pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
                            [--current A] [--at X,Y] [--footprint LIB:NAME]
@@ -1016,7 +1021,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            stay on their wires and are only said. --dry-run lists what
                                            collides and writes nothing
   pcbcraft schematic snap FILE [--sheet S] [--grid MM] [--dry-run] [--json]
-                                           the sheet back on its grid (the style's, 1.27 mm): each
+                                           the sheet back on its grid (the style's, 1.27 mm), and
+                                           every sheet below it unless --sheet names one: each
                                            part by the step that puts its pins on it, wire ends and
                                            corners, junctions, labels and no-connect flags to the
                                            grid point nearest. A part dragged by hand in KiCad comes
@@ -1032,7 +1038,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            middle. Parts keep their places to each other
   pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM] [--dry-run] [--json]
                                            labels of a net on the same sheet joined by wires where a
-                                           wire runs clear of parts, wires and other labels and is no
+                                           wire runs clear of parts, their texts, wires and other
+                                           labels, crosses no wire (the style's crossings) and is no
                                            longer than --max (50.8 mm); the label it stands for goes.
                                            One label of each net stays for its name; hierarchical and
                                            global labels stay. The circuit is checked to be the same
@@ -7429,6 +7436,11 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     } else {
         println!("check      {} pin(s) with nothing at them yet: {}{}", loose.len(), loose.iter().take(16).cloned().collect::<Vec<_>>().join(" "), if loose.len() > 16 { " …" } else { "" });
     }
+    // Wires of two nets across each other.
+    let across: Vec<String> = pcbcraft::schematic::crossings(&after).into_iter().filter(|(sh, _, _, _)| *sh == sheet_name).map(|(_, (x, y), a, b)| format!("{a} and {b} at ({}, {})", pcbcraft::schedit::fmt(x), pcbcraft::schedit::fmt(y))).collect();
+    if !across.is_empty() {
+        println!("check      {} wire(s) cross: {}{}", across.len(), across.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if across.len() > 8 { " …" } else { "" });
+    }
     // Labels drawn on top of each other: joined right, and not to be read.
     let on_top = d.labels_on_each_other();
     if !on_top.is_empty() {
@@ -10413,36 +10425,61 @@ fn schematic_snap(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json", "dry-run"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic snap FILE [--sheet S] [--grid MM] [--dry-run]")?;
     let write = !a.has("dry-run");
-    let done = pcbcraft::schedit::to_grid(&file, a.get("sheet"), a.num("grid")?, write)?;
+    // The sheet named, or the file and every sheet below it: each file once, however often used.
+    let files = match a.get("sheet") {
+        Some(_) => vec![(String::new(), file.clone())],
+        None => pcbcraft::schedit::sheet_files(&file)?,
+    };
     // To the thousandth: what is off the grid is off it by a quarter of a millimetre or less.
     let mm = |v: f64| {
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_string()
     };
+    let many = files.len() > 1;
+    let (mut total, mut clean, mut grid) = (0, true, 0.0);
+    let mut sheets: Vec<Json> = Vec::new();
+    for (name, f) in &files {
+        let sheet = if many { None } else { a.get("sheet") };
+        let done = pcbcraft::schedit::to_grid(f, sheet, a.num("grid")?, write)?;
+        grid = done.grid;
+        total += done.moved.len();
+        clean &= done.left.is_empty();
+        let shown = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if a.has("json") {
+            let pt = |p: (f64, f64)| Json::Arr(vec![p.0.into(), p.1.into()]);
+            let moved = Json::Arr(done.moved.iter().map(|o| Json::obj(vec![("what", o.what.as_str().into()), ("from", pt(o.from)), ("to", pt(o.to))])).collect());
+            let left = Json::Arr(done.left.iter().map(|s| s.as_str().into()).collect());
+            sheets.push(Json::obj(vec![("sheet", name.as_str().into()), ("file", shown.as_str().into()), ("off_grid", moved), ("left", left), ("written", (write && !done.moved.is_empty()).into())]));
+            continue;
+        }
+        if many && (!done.moved.is_empty() || !done.left.is_empty()) {
+            println!("sheet      {} ({shown})", if name.is_empty() { "the top sheet" } else { name.as_str() });
+        }
+        let word = if write { "moved     " } else { "off grid  " };
+        for o in &done.moved {
+            println!("{word} {} at ({}, {}) → ({}, {})", o.what, mm(o.from.0), mm(o.from.1), mm(o.to.0), mm(o.to.1));
+        }
+        for l in &done.left {
+            println!("left       {l}");
+        }
+        if write && !done.moved.is_empty() {
+            println!("wrote {}", f.display());
+        }
+    }
     if a.has("json") {
-        let pt = |p: (f64, f64)| Json::Arr(vec![p.0.into(), p.1.into()]);
-        let moved = Json::Arr(done.moved.iter().map(|o| Json::obj(vec![("what", o.what.as_str().into()), ("from", pt(o.from)), ("to", pt(o.to))])).collect());
-        let left = Json::Arr(done.left.iter().map(|s| s.as_str().into()).collect());
-        println!("{}", Json::obj(vec![("grid", done.grid.into()), ("off_grid", moved), ("left", left), ("written", (write && !done.moved.is_empty()).into())]).write());
-        return Ok(done.left.is_empty() && (write || done.moved.is_empty()));
+        println!("{}", Json::obj(vec![("grid", grid.into()), ("off_grid", (total as f64).into()), ("sheets", Json::Arr(sheets))]).write());
+        return Ok(clean && (write || total == 0));
     }
-    let word = if write { "moved     " } else { "off grid  " };
-    for o in &done.moved {
-        println!("{word} {} at ({}, {}) → ({}, {})", o.what, mm(o.from.0), mm(o.from.1), mm(o.to.0), mm(o.to.1));
-    }
-    for l in &done.left {
-        println!("left       {l}");
-    }
-    let g = mm(done.grid);
-    if done.moved.is_empty() {
-        println!("snap       everything that joins stands on the {g} mm grid");
+    let g = mm(grid);
+    let where_ = if many { format!(" on the {} sheets", files.len()) } else { String::new() };
+    if total == 0 {
+        println!("snap       everything that joins stands on the {g} mm grid{where_}");
     } else if write {
-        println!("snap       {} thing(s) moved onto the {g} mm grid; the circuit is the same as it was", done.moved.len());
-        println!("wrote {}", file.display());
+        println!("snap       {total} thing(s) moved onto the {g} mm grid{where_}; the circuit is the same as it was");
     } else {
-        println!("snap       {} thing(s) off the {g} mm grid; --dry-run: nothing written", done.moved.len());
+        println!("snap       {total} thing(s) off the {g} mm grid{where_}; --dry-run: nothing written");
     }
-    Ok(done.left.is_empty() && (write || done.moved.is_empty()))
+    Ok(clean && (write || total == 0))
 }
 
 fn schematic_tidy(argv: &[String]) -> Result<bool, String> {
