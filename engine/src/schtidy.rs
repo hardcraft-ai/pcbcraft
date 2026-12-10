@@ -204,14 +204,14 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     let mut solid: Vec<[f64; 4]> = Vec::new();
     let mut solid_name: Vec<String> = Vec::new();
     let line = |a: P, b: P| [a.0.min(b.0) - 0.075, a.1.min(b.1) - 0.075, a.0.max(b.0) + 0.075, a.1.max(b.1) + 0.075];
-    for (_, reference, shape, pins) in doc.drawings() {
-        if let Some(b) = shape {
+    for d in doc.drawings() {
+        if let Some(b) = d.body {
             solid.push(b);
-            solid_name.push(reference.clone());
+            solid_name.push(d.reference.clone());
         }
-        for (n, a, b) in pins {
+        for (n, a, b) in d.pins {
             solid.push(line(a, b));
-            solid_name.push(format!("pin {n} of {reference}"));
+            solid_name.push(format!("pin {n} of {}", d.reference));
         }
     }
     let body: HashMap<usize, [f64; 4]> = doc.placed().iter().map(|p| (p.item, p.bbox)).collect();

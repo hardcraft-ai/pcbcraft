@@ -444,6 +444,17 @@ impl std::fmt::Debug for Place {
     }
 }
 
+/// What is drawn of a placed part: the box of its body without the pins, and each pin's line
+/// from its end to the body, with its number.
+#[derive(Clone, Debug)]
+pub struct Drawing {
+    /// Its index among the sheet's items.
+    pub item: usize,
+    pub reference: String,
+    pub body: Option<[f64; 4]>,
+    pub pins: Vec<(String, P, P)>,
+}
+
 pub struct Doc {
     /// The sheet's file, the one written.
     pub file: PathBuf,
@@ -687,7 +698,7 @@ impl Doc {
 
     /// What is drawn of each part that is not a supply symbol: its place among the items, its
     /// reference, the box of its body without the pins, and each pin's line with its number.
-    pub fn drawings(&self) -> Vec<(usize, String, Option<[f64; 4]>, Vec<(String, P, P)>)> {
+    pub fn drawings(&self) -> Vec<Drawing> {
         let mut out = Vec::new();
         for (i, s) in self.items().iter().enumerate() {
             if s.head() != "symbol" {
@@ -722,7 +733,7 @@ impl Doc {
                     }
                 }
             }
-            out.push((i, reference, bb[0].is_finite().then_some(bb), pins));
+            out.push(Drawing { item: i, reference, body: bb[0].is_finite().then_some(bb), pins });
         }
         out
     }
