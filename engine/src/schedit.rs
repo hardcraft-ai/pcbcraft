@@ -22,6 +22,8 @@ pub use tidy::{tidy, TidyDone};
 #[path = "schrewire.rs"]
 mod rewire;
 pub use rewire::{rewire, RewireDone};
+#[path = "schmaze.rs"]
+mod maze;
 #[path = "schlayout.rs"]
 mod layout;
 pub use layout::{layout, LayoutDone};
@@ -893,6 +895,29 @@ impl Doc {
         self.named_net(reference, number)
     }
 
+    /// The name the project's board gives the pins' net, as the label on this sheet would read
+    /// (`/TDT/TDT_MIX` is `TDT_MIX`): a net cut and joined again keeps the name it had, and the
+    /// board's copper stays on it. None when the board has no name for it or the pins disagree.
+    fn board_name(&self, pins: &[(Placed, PinAt)]) -> Option<String> {
+        let path = self.project_dir.join(format!("{}.kicad_pcb", self.project));
+        let (b, _) = crate::kicad::load(&path).ok()?;
+        let mut found: Option<String> = None;
+        for (p, q) in pins {
+            let Some(part) = b.parts.iter().find(|x| x.refdes == p.reference) else { continue };
+            let Some(pad) = part.pads.iter().find(|x| x.name == q.number && x.net > 0) else { continue };
+            let n = b.nets.get(pad.net)?;
+            if n.starts_with("Net-(") || n.starts_with("unconnected-") || n.is_empty() {
+                return None;
+            }
+            let short = n.rsplit('/').next().unwrap_or(n).to_string();
+            match &found {
+                Some(f) if *f != short => return None,
+                _ => found = Some(short),
+            }
+        }
+        found
+    }
+
     fn named_net(&self, reference: &str, number: &str) -> Option<String> {
         let sh = self.sch.sheets.iter().find(|s| s.path == self.paths[0])?;
         let y = sh.symbols.iter().find(|y| y.reference == reference && y.pins.iter().any(|q| q.number == number))?;
@@ -1134,7 +1159,12 @@ impl Doc {
                 return Err(format!("the pins are on {} and {o} already: joining them would make one net of two. pcbcraft schematic disconnect one first", had[0]));
             }
         }
-        let name: Option<String> = net.map(|s| s.to_string()).or_else(|| had.first().cloned());
+        // Pins with no name on the sheet (cut a moment ago) take the one the board has for them.
+        let from_board = if net.is_none() && had.is_empty() { self.board_name(&pins) } else { None };
+        if let Some(n) = &from_board {
+            self.said.push(format!("note       the board has these pins on {n}: the net keeps that name"));
+        }
+        let name: Option<String> = net.map(|s| s.to_string()).or_else(|| had.first().cloned()).or(from_board);
         let how_asked = how;
         let how = how.unwrap_or(&self.style.connect).to_string();
         // A supply by its symbol, unless the name is a label on this sheet: a symbol of it would
@@ -1547,7 +1577,8 @@ impl Doc {
         {
             let pts = self.points();
             let (_, q) = &pins[done[0]];
-            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire") { (q.x, q.y) } else { self.stub_end(q, &pts)? };
+            // A pin with a wire or a label at it already is a place to join at: no stub.
+            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire" || s.starts_with("label ")) { (q.x, q.y) } else { self.stub_end(q, &pts).unwrap_or((q.x, q.y)) };
             if e != (q.x, q.y) {
                 let w = self.wire((q.x, q.y), e);
                 self.push(w);
@@ -1566,11 +1597,8 @@ impl Doc {
             let i = order.remove(pos);
             let (p, q) = &pins[i];
             let pts = self.points();
-            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire") { Ok((q.x, q.y)) } else { self.stub_end(q, &pts) };
-            let Ok(e) = e else {
-                left.push((p.clone(), q.clone()));
-                continue;
-            };
+            // No room for a stub: the wire leaves from the pin itself and finds its way round.
+            let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire" || s.starts_with("label ")) { (q.x, q.y) } else { self.stub_end(q, &pts).unwrap_or((q.x, q.y)) };
             let mut obstacles: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
             obstacles.extend(self.items().iter().filter(|it| it.head() == "sheet").map(|it| {
                 let (x, y, _) = at3(it);
@@ -1594,6 +1622,15 @@ impl Doc {
                     if best.as_ref().is_none_or(|b| len < b.0) {
                         best = Some((len, path, *t));
                     }
+                }
+            }
+            // None of those clear: the way round.
+            if best.is_none() {
+                let mut free = ends.clone();
+                free.extend([e, (q.x, q.y)]);
+                let round = self.wire_obstacles(&free);
+                if let Some((path, t)) = maze::maze(e, &ends, &round, &pts2, &wires, &ends, f64::INFINITY) {
+                    best = Some((0.0, path, t));
                 }
             }
             let Some((_, path, t)) = best else {
@@ -1656,8 +1693,10 @@ impl Doc {
         let loose_before = self.loose_ends();
         for s in specs {
             for (p, q) in self.pins_of(s)? {
+                let was = self.named_net(&p.reference, &q.number);
                 let n = self.cut_at_stopping(q.x, q.y, &p.reference, &stops);
-                self.said.push(format!("cut        {}.{}: {n} item(s) taken away", p.reference, pin_word(&q)));
+                let back = was.map(|w| format!(" (it was on {w}: connect … --net {w} joins it back by that name)")).unwrap_or_default();
+                self.said.push(format!("cut        {}.{}: {n} item(s) taken away{back}", p.reference, pin_word(&q)));
             }
         }
         // A cut that stopped at a branch can leave the branch's other wire leading to nothing:
@@ -1791,8 +1830,16 @@ impl Doc {
                 }
             }
         }
+        // A hierarchical label is the sheet's port: it goes only when another of its name stays.
+        let port_elsewhere = |name: &str| {
+            self.items().iter().any(|o| {
+                let (ox, oy, _) = at3(o);
+                o.head() == "hierarchical_label" && o.text(1) == Some(name) && !clear.contains(&k(ox, oy))
+            })
+        };
         for (i, it) in self.items().iter().enumerate() {
-            if matches!(it.head(), "label" | "global_label" | "no_connect") {
+            let port = it.head() == "hierarchical_label" && port_elsewhere(it.text(1).unwrap_or(""));
+            if matches!(it.head(), "label" | "global_label" | "no_connect") || port {
                 let (lx, ly, _) = at3(it);
                 if clear.contains(&k(lx, ly)) {
                     gone.push(i);

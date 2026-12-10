@@ -90,7 +90,15 @@ another way.
   label, not by a power symbol: a symbol would make a second net of the same name.
 - `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
   next branch). Several pins at once each stop where the wires branched before any was cut, so what stays keeps
-  its wire; a wire left leading to nothing goes too. `noconnect` flags pins that stay open.
+  its wire; a wire left leading to nothing goes too. `noconnect` flags pins that stay open. It says the net each
+  pin was on: give that name back with `connect … --net NAME`. A hierarchical label at a cut pin goes only when
+  another label of its name stays on the sheet (it is the sheet's port).
+- `connect` without `--net`, on pins with no name on the sheet, takes the name the project's board has for them,
+  so a net cut and joined again keeps its name and its copper. Only pins the board does not know get a made-up name
+  (`U7_7`): name those with `--net`.
+- A wire that cannot go straight or round one or two corners finds its way round parts and texts on the 1.27 mm
+  grid, crossing other wires straight across and never along them. A pin with a label or a wire on it already is
+  joined at its own point, with no stub.
 
 - Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
   panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.

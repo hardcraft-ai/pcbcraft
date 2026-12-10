@@ -53,11 +53,8 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     assert_eq!(net(&file, "R1", "2"), "LED_A");
     assert_ne!(net(&file, "R1", "1"), "LED_A");
 
-    // Wires asked where no wire gets through: refused, nothing changed; mixed joins by a label.
-    let before = std::fs::read_to_string(&file).unwrap();
-    assert!(edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"))).is_err());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("mixed"))).unwrap();
+    // Wires asked where no straight wire gets through: the wire finds its way round.
+    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"))).unwrap();
     assert_eq!(net(&file, "R1", "1"), "GND");
 
     // Taking the LED away leaves the resistor's label.
