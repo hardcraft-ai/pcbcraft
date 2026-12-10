@@ -202,9 +202,11 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `grid`: what joins and stands off the grid (`snap` puts it back).
 - `crossings`: wires of two nets across each other.
 - `through`: a wire through a part, through a sheet's box, or over the name of a label that is not its own.
-- `texts`: a reference, a value, a label or a free text over a part, a wire or another text, measured from
-  KiCad's drawing (`tidy` moves references and values clear; labels and wires are for moving by hand or with
-  `disconnect` and `connect`).
+- `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
+  measured from KiCad's drawing. Each line names what the text is over and by how much (`R4 value "4k7" lies over
+  R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
+  a text beside a body between two pins is in free room. `tidy` moves references and values clear; labels and
+  wires are for moving by hand or with `disconnect` and `connect`.
 
 Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
 to and put right; the last line counts them, and the exit code is 1 if there are any (warnings alone do not
@@ -214,8 +216,9 @@ other are named by pcbcraft's own, rougher measure. A sheet is done when this sa
 
 ## Texts that lie over each other
 
-`pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over another part, a wire
-or another text the least way to where it is clear, near its own part; a free text (a heading) may go further.
+`pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over a part's body, a
+pin, a wire or another text the least way to where it is clear, near its own part; a free text (a heading) may go
+further.
 It reads where KiCad draws each text (kicad-cli), so it needs KiCad. `--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
 names: what is left is said, and is for moving the wires or the parts (`set --at`). A free text no longer wanted:

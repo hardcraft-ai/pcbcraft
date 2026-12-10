@@ -199,24 +199,57 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         .collect();
     let mut texts = texts_init;
 
-    // What texts must keep off: symbols' bodies, wires, sheet boxes.
-    let mut solid: Vec<[f64; 4]> = doc.placed().iter().filter(|p| !p.power).map(|p| p.bbox).collect();
+    // What texts must keep off, each with its name: the bodies of symbols and their pins'
+    // lines, wires, sheet boxes. A text beside a body, between two pins, is in free room.
+    let mut solid: Vec<[f64; 4]> = Vec::new();
+    let mut solid_name: Vec<String> = Vec::new();
+    let line = |a: P, b: P| [a.0.min(b.0) - 0.075, a.1.min(b.1) - 0.075, a.0.max(b.0) + 0.075, a.1.max(b.1) + 0.075];
+    for (_, reference, shape, pins) in doc.drawings() {
+        if let Some(b) = shape {
+            solid.push(b);
+            solid_name.push(reference.clone());
+        }
+        for (n, a, b) in pins {
+            solid.push(line(a, b));
+            solid_name.push(format!("pin {n} of {reference}"));
+        }
+    }
     let body: HashMap<usize, [f64; 4]> = doc.placed().iter().map(|p| (p.item, p.bbox)).collect();
+    let short = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
     for it in doc.items() {
         match it.head() {
             "wire" | "bus" => {
                 for s in wire_pts(it).windows(2) {
-                    solid.push([s[0].0.min(s[1].0) - 0.05, s[0].1.min(s[1].1) - 0.05, s[0].0.max(s[1].0) + 0.05, s[0].1.max(s[1].1) + 0.05]);
+                    solid.push(line(s[0], s[1]));
+                    let net = this.wires.iter().find(|w| (k(w.a.0, w.a.1) == k(s[0].0, s[0].1) && k(w.b.0, w.b.1) == k(s[1].0, s[1].1)) || (k(w.a.0, w.a.1) == k(s[1].0, s[1].1) && k(w.b.0, w.b.1) == k(s[0].0, s[0].1))).and_then(|w| before.nets.get(w.net)).filter(|n| !n.is_empty());
+                    solid_name.push(match net {
+                        Some(n) => format!("the wire of {}", short(n)),
+                        None => "a wire".to_string(),
+                    });
                 }
             }
             "sheet" => {
                 let (x, y, _) = at3(it);
                 let s = it.child("size").map(|s| (num(s, 1), num(s, 2))).unwrap_or((0.0, 0.0));
                 solid.push([x, y, x + s.0, y + s.1]);
+                solid_name.push(format!("the sheet {}", prop(it, "Sheetname").unwrap_or("")));
             }
             _ => {}
         }
     }
+    // A text is over something when it reaches a tenth of a millimetre into it: strokes that
+    // only touch are not.
+    let inner = |b: &[f64; 4]| {
+        let (tx, ty) = (0.1f64.min((b[2] - b[0]) / 4.0), 0.1f64.min((b[3] - b[1]) / 4.0));
+        [b[0] + tx, b[1] + ty, b[2] - tx, b[3] - ty]
+    };
+    let by = |b: &[f64; 4], o: &[f64; 4]| format!("{} × {} mm", fmt(b[2].min(o[2]) - b[0].max(o[0])), fmt(b[3].min(o[3]) - b[1].max(o[1])));
+    let called = |t: &Drawn| match &t.owner {
+        Owner::Field(_, name, r) => format!("the {} \"{}\" of {r}", name.to_lowercase(), t.text),
+        Owner::Text(_) => format!("the text \"{}\"", t.text),
+        Owner::Label(_) => format!("the label {}", t.text),
+        Owner::Other => format!("\"{}\"", t.text),
+    };
     let [pw, ph] = this.paper;
     let frame = [12.7, 12.7, pw - 12.7, ph - 12.7];
     let title = [pw - 12.7 - 115.0, ph - 12.7 - 38.0, pw, ph];
@@ -243,12 +276,16 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     let far = ring(1.27, 50.8);
     for k in 0..texts.len() {
         let movable = matches!(texts[k].owner, Owner::Field(..) | Owner::Text(_));
-        let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, t)| t.bbox).chain(solid.iter().copied()).collect();
         let b = texts[k].bbox;
-        // A field may lie over its own symbol's pins' ends, as KiCad puts it; not over another's.
-        if !hits(&b, &others, 0.1) {
+        let core = inner(&b);
+        // What it is over, with how much of it: other texts first, then what is drawn.
+        let mut over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
+        let on_text = over.len();
+        over.extend(solid.iter().zip(&solid_name).filter(|(o, _)| area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))));
+        if over.is_empty() {
             continue;
         }
+        let list = |v: &[String]| format!("{}{}", v.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if v.len() > 3 { format!(" and {} more", v.len() - 3) } else { String::new() });
         let what = match &texts[k].owner {
             Owner::Field(_, name, r) => format!("{r} {} \"{}\"", name.to_lowercase(), texts[k].text),
             Owner::Text(_) => format!("text \"{}\"", texts[k].text),
@@ -257,19 +294,18 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         };
         let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         if !movable {
-            if matches!(texts[k].owner, Owner::Label(_)) {
-                let over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&b, &t.bbox) > 0.02).map(|(_, t)| format!("\"{}\"", t.text)).take(3).collect();
-                // Two labels on each other are one thing found, said at the first of them.
-                let news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&b, &t.bbox) > 0.02 && !(*j < k && matches!(t.owner, Owner::Label(_)))).map(|(_, t)| format!("\"{}\"", t.text)).take(3).collect();
+            // A label stays on its wire, and is said when it is over another text. Two labels on
+            // each other are one thing found, said at the first of them.
+            if matches!(texts[k].owner, Owner::Label(_)) && on_text > 0 {
+                let news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j > k || !matches!(t.owner, Owner::Label(_))).filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
                 if !news.is_empty() {
-                    done.found.push((format!("{what} lies over {}", news.join(", ")), mid));
+                    done.found.push((format!("{what} lies over {}", list(&news)), mid));
                 }
-                if !over.is_empty() {
-                    done.left.push(format!("{what} lies over {} (a label stays on its wire)", over.join(", ")));
-                }
+                done.left.push(format!("{what} lies over {} (a label stays on its wire)", list(&over[..on_text])));
             }
             continue;
         }
+        let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, t)| t.bbox).chain(solid.iter().copied()).collect();
         let offsets = if matches!(texts[k].owner, Owner::Text(_)) { &far } else { &near };
         // A field stays by its own symbol: no farther from it than it was, or 2.54 mm.
         let own = match &texts[k].owner {
@@ -287,7 +323,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             }
             nb[0] >= frame[0] && nb[1] >= frame[1] && nb[2] <= frame[2] && nb[3] <= frame[3] && area(&nb, &title) == 0.0 && !hits(&nb, &others, 0.5)
         });
-        done.found.push((format!("{what} lies over a part, a wire or another text"), mid));
+        done.found.push((format!("{what} lies over {}", list(&over)), mid));
         match clear {
             Some(d) => {
                 texts[k].bbox = moved(&b, d);

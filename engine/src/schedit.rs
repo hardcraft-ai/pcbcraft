@@ -685,6 +685,48 @@ impl Doc {
         out
     }
 
+    /// What is drawn of each part that is not a supply symbol: its place among the items, its
+    /// reference, the box of its body without the pins, and each pin's line with its number.
+    pub fn drawings(&self) -> Vec<(usize, String, Option<[f64; 4]>, Vec<(String, P, P)>)> {
+        let mut out = Vec::new();
+        for (i, s) in self.items().iter().enumerate() {
+            if s.head() != "symbol" {
+                continue;
+            }
+            let lib_id = s.child("lib_id").and_then(|l| l.text(1)).unwrap_or("").to_string();
+            let lib_name = s.child("lib_name").and_then(|l| l.text(1)).unwrap_or(&lib_id).to_string();
+            let Some(lib) = self.lib(&lib_name).or_else(|| self.lib(&lib_id)) else { continue };
+            if lib.child("power").is_some() {
+                continue;
+            }
+            let (x, y, rot) = at3(s);
+            let mirror = s.child("mirror").and_then(|m| m.text(1)).unwrap_or("");
+            let place = Place { x, y, rot, mirror_x: mirror == "x", mirror_y: mirror == "y" };
+            let (reference, unit) = self.instance(s);
+            let style = s.child("convert").or_else(|| s.child("body_style")).and_then(|c| c.f64(1)).unwrap_or(1.0) as u32;
+            let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            let mut pins = Vec::new();
+            for u in units(lib, unit, style) {
+                for it in u.items().iter().skip(1) {
+                    if it.head() == "pin" {
+                        let (px, py, pa) = at3(it);
+                        let len = it.child("length").map(|l| num(l, 1)).unwrap_or(0.0);
+                        let (c, sn) = (pa.to_radians().cos().round(), pa.to_radians().sin().round());
+                        let number = it.child("number").and_then(|n| n.text(1)).unwrap_or("").to_string();
+                        pins.push((number, place.map(px, py), place.map(px + len * c, py + len * sn)));
+                    } else {
+                        for p in item_points(it) {
+                            let q = place.map(p.0, p.1);
+                            bb = [bb[0].min(q.0), bb[1].min(q.1), bb[2].max(q.0), bb[3].max(q.1)];
+                        }
+                    }
+                }
+            }
+            out.push((i, reference, bb[0].is_finite().then_some(bb), pins));
+        }
+        out
+    }
+
     /// References in use anywhere in the schematic.
     fn used_refs(&self) -> HashSet<String> {
         let mut used: HashSet<String> = self.sch.sheets.iter().flat_map(|sh| sh.symbols.iter().map(|y| y.reference.clone())).collect();
