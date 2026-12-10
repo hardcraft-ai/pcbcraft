@@ -128,9 +128,32 @@ another way.
 - `pcbcraft schematic remove FILE REF…` takes parts away with what hangs off their pins, nothing further.
 - `pcbcraft schematic text FILE "Power" --at 20,20 --size 2.5` for a heading over an area;
   `pcbcraft schematic page FILE --paper A3 --title … --rev …` for the paper and the title block.
-- Hierarchical sheets are read but not made yet: put a large design on a larger paper.
 
 After a series of changes run `pcbcraft erc FILE` and tell the person what is left.
+
+## Sheets of their own
+
+A drawing grown too big for one page is split into hierarchical sheets, a block of the circuit each (supply,
+controller, a measuring front end):
+
+`pcbcraft schematic sheet FILE --new NAME --parts U7,U8,R9,C13,… [--sheet S] [--at X,Y] [--file F.kicad_sch]`
+
+- The parts go with every unit, and so do their wires, labels, junctions and flags that touch nothing else. The new
+  sheet (`NAME.kicad_sch` beside the one they leave) keeps them where they stood; its box takes their place on the
+  sheet they leave (`--at` puts it elsewhere).
+- Names go as KiCad gives them: a net that crosses the box's edge gets a pin and keeps the name it had above; a net
+  wholly inside gets the sheet's path (`/TDT/TDT_MIX`); a supply (power symbol, global label) gets its own symbol
+  inside and no pin. A crossing net with no name is named after a moved pin (`R2_1`): name it first with
+  `connect … --net` when a better name is wanted.
+- The circuit is compared before and after; when it is not the same, the files are put back and the differences
+  said. Ask which parts go together before running it: the boundary nets it prints are the sheet's interface,
+  and few is good.
+- The page itself is not laid out: run `pcbcraft erc FILE` after, and tidy the parent sheet where the boxes went.
+- A board made from the flat drawing follows with `pcbcraft update BOARD --apply`: each footprint's link to its
+  symbol (path, sheet name and file) is set to the new sheet, the nets wholly inside are renamed, and their copper
+  stays to the last segment. The net class patterns in the `.kicad_pro` follow the names (a wide one such as
+  `/EC_*` gets `/EC/EC_*` beside it), and so do net names in the project's JSON files (classes.json, measuring
+  points, logic analyser headers). Notes are only named. Run `check` after: it should say what it said before.
 
 ## Checking that the circuit did not change
 

@@ -221,3 +221,29 @@ fn a_new_part_not_fitted_comes_not_fitted() {
     assert!(plan(&now, &net).changes.iter().all(|c| !c.line().contains("R27")), "{:?}", plan(&now, &net).changes);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn renamed_nets_take_their_classes_and_names_in_the_project_files_along() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-carry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let board = d.join("b.kicad_pcb");
+    std::fs::write(
+        d.join("b.kicad_pro"),
+        r#"{"net_settings": {"classes": [{"name": "Default"}], "netclass_patterns": [{"netclass": "Supply", "pattern": "/\\+3V3T"}, {"netclass": "Analog", "pattern": "/EC_*"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(d.join("points.json"), r#"{"nets": ["/+3V3T", "/EC_FORCE", "/OTHER"]}"#).unwrap();
+    let renames = vec![("/+3V3T".to_string(), "/TDT/+3V3T".to_string()), ("/EC_FORCE".to_string(), "/EC/EC_FORCE".to_string()), ("/EC_EL".to_string(), "/EC/EC_EL".to_string())];
+    // Said first, written only when asked.
+    let said = pcbcraft::update::carry_names(&board, &renames, false).unwrap();
+    assert!(said.iter().any(|l| l.contains("Supply: /+3V3T → /TDT/+3V3T")), "{said:?}");
+    assert!(std::fs::read_to_string(d.join("points.json")).unwrap().contains("\"/+3V3T\""));
+    pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    let pro = std::fs::read_to_string(d.join("b.kicad_pro")).unwrap();
+    assert!(pro.contains(r#"/TDT/\\+3V3T"#), "{pro}");
+    // The wide pattern stays, and once more under the sheet for both nets that went there.
+    assert!(pro.contains(r#""/EC_*""#) && pro.matches(r#""/EC/EC_*""#).count() == 1, "{pro}");
+    let pts = std::fs::read_to_string(d.join("points.json")).unwrap();
+    assert_eq!(pts, r#"{"nets": ["/TDT/+3V3T", "/EC/EC_FORCE", "/OTHER"]}"#);
+}

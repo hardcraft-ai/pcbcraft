@@ -255,7 +255,7 @@ fn takes(asked: &str, net: &str) -> bool {
 
 /// A net name as a pattern that matches that name and no other. KiCad reads a pattern both as a
 /// wildcard and as a regular expression, and `/D+` as an expression would also match `/DD`.
-fn exact(name: &str) -> String {
+pub fn exact(name: &str) -> String {
     let mut s = String::new();
     for c in name.chars() {
         if "\\.+*?()[]{}|^$".contains(c) {

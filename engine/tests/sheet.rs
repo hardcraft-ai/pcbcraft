@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Parts moved into a sheet of their own: the circuit stays the same, a net that crosses the
+//! sheet's edge keeps its name and gets a pin, a net wholly inside gets the sheet's path, an
+//! unnamed net that crosses is named after a moved pin.
+
+use pcbcraft::same::{compare, of_schematic};
+use pcbcraft::schedit::{make_sheet, SheetOptions};
+use pcbcraft::schematic::load;
+use std::path::PathBuf;
+
+const LIB: &str = r#"(lib_symbols (symbol "Device:R" (symbol "R_0_1" (rectangle (start -1 -2.5) (end 1 2.5)))
+  (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                  (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"#;
+
+/// A resistor standing upright at (x, y): pin 1 at y - 3.81, pin 2 at y + 3.81.
+fn r(reference: &str, value: &str, x: f64, y: f64) -> String {
+    format!(
+        r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (uuid "u-{reference}") (property "Reference" "{reference}" (at 0 0 0)) (property "Value" "{value}" (at 0 0 0))
+  (instances (project "flat" (path "/top" (reference "{reference}") (unit 1)))))"#
+    )
+}
+
+/// R1.2 – R2.1 by a wire (no name), R2.2 – R3.1 by two MID labels, R3.2 on the global OUT.
+fn flat(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let text = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {} {}
+  (wire (pts (xy 50 53.81) (xy 50 60))) (wire (pts (xy 50 60) (xy 70 60))) (wire (pts (xy 70 60) (xy 70 66.19)))
+  (label "MID" (at 70 73.81 0)) (label "MID" (at 90 46.19 0))
+  (global_label "IN" (shape input) (at 50 46.19 0)) (global_label "OUT" (shape output) (at 90 53.81 0)))"#,
+        r("R1", "10k", 50.0, 50.0),
+        r("R2", "10k", 70.0, 70.0),
+        r("R3", "1k", 90.0, 50.0)
+    );
+    let f = d.join("flat.kicad_sch");
+    std::fs::write(&f, text).unwrap();
+    f
+}
+
+fn net(file: &std::path::Path, part: &str, pin: &str) -> String {
+    let s = load(file, false).unwrap();
+    let y = s.sheets.iter().flat_map(|sh| &sh.symbols).find(|y| y.reference == part).unwrap();
+    s.nets[y.pins.iter().find(|q| q.number == pin).unwrap().net].clone()
+}
+
+#[test]
+fn a_part_on_a_named_net_goes_into_a_sheet_and_the_net_keeps_its_name() {
+    let f = flat("named");
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "LOAD".into(), file: None, at: None };
+    let done = make_sheet(&f, None, &["R3".to_string()], &o).unwrap();
+    assert!(done.file.ends_with("LOAD.kicad_sch"));
+    assert_eq!(done.pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), vec!["MID"]);
+    let after = load(&f, false).unwrap();
+    assert_eq!(after.sheets.len(), 2);
+    assert_eq!(after.sheets[1].names, vec!["LOAD".to_string()]);
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    // MID crosses and keeps its name from above; OUT is global and needs no pin.
+    assert_eq!(net(&f, "R3", "1"), net(&f, "R2", "2"));
+    assert_eq!(net(&f, "R3", "2"), "OUT");
+    let text = std::fs::read_to_string(&done.file).unwrap();
+    assert!(text.contains("hierarchical_label \"MID\""), "{text}");
+    assert!(text.contains("(path \"/top/"), "the symbol's use is under the new sheet: {text}");
+}
+
+#[test]
+fn an_unnamed_net_that_crosses_is_named_after_a_moved_pin() {
+    let f = flat("unnamed");
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "MIDDLE".into(), file: None, at: Some((150.0, 100.0)) };
+    let done = make_sheet(&f, None, &["R2".to_string()], &o).unwrap();
+    let mut pins: Vec<&str> = done.pins.iter().map(|p| p.0.as_str()).collect();
+    pins.sort();
+    assert_eq!(pins, vec!["MID", "R2_1"]);
+    let after = load(&f, false).unwrap();
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    assert_eq!(net(&f, "R1", "2"), net(&f, "R2", "1"));
+    assert!(net(&f, "R1", "2").ends_with("R2_1"));
+}
+
+#[test]
+fn a_part_not_there_is_refused_and_nothing_is_written() {
+    let f = flat("refused");
+    let was = std::fs::read_to_string(&f).unwrap();
+    let o = SheetOptions { name: "X".into(), file: None, at: None };
+    assert!(make_sheet(&f, None, &["R9".to_string()], &o).is_err());
+    assert!(make_sheet(&f, None, &["R1".to_string()], &SheetOptions { name: "A/B".into(), file: None, at: None }).is_err());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), was);
+    assert!(!f.with_file_name("X.kicad_sch").exists());
+}
