@@ -982,6 +982,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            where it is clear, as KiCad draws them (kicad-cli). Labels
                                            stay on their wires and are only said. --dry-run lists what
                                            collides and writes nothing
+  pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM] [--dry-run] [--json]
+                                           labels of a net on the same sheet joined by wires where a
+                                           wire runs clear of parts, wires and other labels and is no
+                                           longer than --max (50.8 mm); the label it stands for goes.
+                                           One label of each net stays for its name; hierarchical and
+                                           global labels stay. The circuit is checked to be the same
   pcbcraft schematic page FILE [--paper A3] [--portrait] [--title T] [--rev R] [--date D] [--company C] [--comment1 T]
                                            the paper and the title block
   pcbcraft schematic style FILE [NAME] [--set KEY=VALUE]... [--save-as NAME] [--learn EXAMPLE.kicad_sch] [--json]
@@ -7280,6 +7286,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if argv.first().map(|s| s.as_str()) == Some("tidy") {
         return schematic_tidy(&argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("rewire") {
+        return schematic_rewire(&argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -10116,6 +10125,37 @@ fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
     }
     println!("same       the circuit is the same as before");
     println!("next       pcbcraft erc {}; pcbcraft update BOARD takes the names and paths into the board", file.display());
+    Ok(true)
+}
+
+fn schematic_rewire(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "dry-run"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM]")?;
+    let write = !a.has("dry-run");
+    let only: Vec<String> = a.get("nets").map(|s| s.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default();
+    let max = match a.get("max") {
+        Some(m) => m.parse::<f64>().map_err(|_| format!("--max {m}: a length in mm"))?,
+        None => 50.8,
+    };
+    let done = pcbcraft::schedit::rewire(&file, a.get("sheet"), &only, max, write)?;
+    if a.has("json") {
+        let nets = Json::Arr(done.nets.iter().map(|(n, w, l)| Json::obj(vec![("net", n.as_str().into()), ("wires", (*w as f64).into()), ("labels_taken", (*l as f64).into())])).collect());
+        let left = Json::Arr(done.left.iter().map(|s| s.as_str().into()).collect());
+        println!("{}", Json::obj(vec![("nets", nets), ("left", left), ("written", (write && !done.nets.is_empty()).into())]).write());
+        return Ok(true);
+    }
+    let word = if write { "wired     " } else { "would wire" };
+    for (n, w, l) in &done.nets {
+        println!("{word} {n}: {w} wire(s) for {l} label(s)");
+    }
+    for l in &done.left {
+        println!("left       {l}");
+    }
+    if done.nets.is_empty() {
+        println!("rewire     no two labels of a net on this sheet can be joined by a clear wire");
+    } else if !write {
+        println!("rewire     --dry-run: nothing written");
+    }
     Ok(true)
 }
 
