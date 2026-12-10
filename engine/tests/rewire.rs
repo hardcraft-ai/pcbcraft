@@ -76,3 +76,33 @@ fn labels_further_apart_than_the_longest_wire_stay() {
     assert!(done.nets.is_empty(), "{:?}", done.nets);
     assert_eq!(done.left.len(), 1);
 }
+
+#[test]
+fn what_came_touching_what_stood_is_said_with_its_place() {
+    use pcbcraft::schematic::touches;
+    let d = std::env::temp_dir().join(format!("pcbcraft-touch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    // R1.2 on X by a stub and a label; R2.2 on a wire running left to 55.88. After: the label
+    // stands on that wire's run.
+    let sheet = |label_x: f64| {
+        format!(
+            r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {}
+  (wire (pts (xy 50.8 54.61) (xy 50.8 57.15))) (wire (pts (xy 50.8 57.15) ({label_x} 57.15))) (label "X" (at {label_x} 57.15 0))
+  (wire (pts (xy 81.28 54.61) (xy 81.28 59.69))) (wire (pts (xy 81.28 59.69) (xy 55.88 59.69))))"#,
+            r("R1", 50.8, 50.8),
+            r("R2", 81.28, 50.8)
+        )
+        .replace("({label_x} 57.15)", &format!("(xy {label_x} 57.15)"))
+    };
+    let a = d.join("before.kicad_sch");
+    let b = d.join("after.kicad_sch");
+    std::fs::write(&a, sheet(53.34)).unwrap();
+    // After: the stub runs down to the other wire and the label sits on it.
+    std::fs::write(&b, sheet(53.34).replace("(wire (pts (xy 50.8 57.15) (xy 53.34 57.15)))", "(wire (pts (xy 50.8 57.15) (xy 50.8 59.69)))").replace("(label \"X\" (at 53.34 57.15 0))", "(label \"X\" (at 60.96 59.69 0))")).unwrap();
+    let before = load(&a, false).unwrap();
+    let after = load(&b, false).unwrap();
+    let path = after.sheets[0].path.clone();
+    let t = touches(&before, &after, &path, &[], 4);
+    assert!(t.iter().any(|l| l.starts_with("at (60.96, 59.69): label X meets a wire")), "{t:?}");
+}

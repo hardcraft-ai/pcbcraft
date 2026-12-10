@@ -562,7 +562,11 @@ impl Doc {
         let sheet = before.sheets.iter().find(|s| s.path == self.paths[0]).map(|s| s.names.join("/")).unwrap_or_default();
         let faults: Vec<String> = schematic::joined(before, &after, &sheet, named).into_iter().filter(|f| !(!named.is_empty() && f.contains(" ended on "))).collect();
         if !faults.is_empty() {
-            return Err(format!("this would join nets that were apart, so nothing was written: {}", faults.join("; ")));
+            // Where it happens: what came touching what stood on one of the nets joined.
+            let nets: Vec<String> = before.nets.iter().filter(|n| !n.is_empty() && faults.iter().any(|f| f.contains(n.as_str()))).cloned().collect();
+            let at = schematic::touches(before, &after, &self.paths[0], &nets, 4);
+            let at = if at.is_empty() { String::new() } else { format!(". Where: {}", at.join("; ")) };
+            return Err(format!("this would join nets that were apart, so nothing was written: {}{at}", faults.join("; ")));
         }
         self.save()?;
         Ok(after)
@@ -1831,18 +1835,27 @@ impl Doc {
             }
         }
         // A hierarchical label is the sheet's port: it goes only when another of its name stays.
-        let port_elsewhere = |name: &str| {
-            self.items().iter().any(|o| {
+        // When every one of a name is cut free, the first stays and the others go.
+        let port_kept = |name: &str, here: usize| {
+            self.items().iter().enumerate().any(|(j, o)| {
                 let (ox, oy, _) = at3(o);
-                o.head() == "hierarchical_label" && o.text(1) == Some(name) && !clear.contains(&k(ox, oy))
+                o.head() == "hierarchical_label" && o.text(1) == Some(name) && j != here && (!clear.contains(&k(ox, oy)) || j < here)
             })
         };
+        // The last port of a name, cut free at a stub's end, comes back to the pin: a port
+        // joined to nothing would be an error, and the pin is where it belongs.
+        let mut home: Vec<usize> = Vec::new();
         for (i, it) in self.items().iter().enumerate() {
-            let port = it.head() == "hierarchical_label" && port_elsewhere(it.text(1).unwrap_or(""));
+            let port = it.head() == "hierarchical_label" && port_kept(it.text(1).unwrap_or(""), i);
             if matches!(it.head(), "label" | "global_label" | "no_connect") || port {
                 let (lx, ly, _) = at3(it);
                 if clear.contains(&k(lx, ly)) {
                     gone.push(i);
+                }
+            } else if it.head() == "hierarchical_label" {
+                let (lx, ly, _) = at3(it);
+                if clear.contains(&k(lx, ly)) && k(lx, ly) != k(x, y) {
+                    home.push(i);
                 }
             }
             if it.head() == "junction" {
@@ -1862,6 +1875,14 @@ impl Doc {
         gone.dedup();
         let n = gone.len();
         let v = self.root.items_mut().unwrap();
+        for i in home {
+            if let Some(Sx::List(parts)) = v.get_mut(i) {
+                if let Some(at) = parts.iter_mut().find(|c| c.head() == "at") {
+                    let a = at.f64(3).unwrap_or(0.0);
+                    *at = Sx::list("at", vec![Sx::num(x), Sx::num(y), Sx::num(a)]);
+                }
+            }
+        }
         for i in gone.into_iter().rev() {
             v.remove(i);
         }

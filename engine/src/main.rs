@@ -10157,6 +10157,7 @@ fn schematic_layout(argv: &[String]) -> Result<bool, String> {
                 ("moved", Json::Arr(vec![done.moved.0.into(), done.moved.1.into()])),
                 ("ports", strs(&done.ports)),
                 ("stayed", strs(&done.stayed)),
+                ("apart", strs(&done.apart)),
                 ("written", write.into()),
             ])
             .write()
@@ -10168,6 +10169,9 @@ fn schematic_layout(argv: &[String]) -> Result<bool, String> {
     }
     for p in &done.stayed {
         println!("stayed     {p}");
+    }
+    for p in &done.apart {
+        println!("apart      {p}");
     }
     if done.paper.0 != done.paper.1 {
         println!("paper      {} (was {})", done.paper.1, done.paper.0);
