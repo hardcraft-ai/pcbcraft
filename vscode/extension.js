@@ -247,9 +247,13 @@ function onPath(context, exe) {
 }
 
 let fetching = null;
+// When the person last said no to the offer: it is not made again on its own for a while.
+let declined = 0;
 /// The program fetched from the project's releases into its usual folder: asked first (`why` says
-/// what for), or at once when the person asked for it themselves. One question at a time.
+/// what for), or at once when the person asked for it themselves. One question at a time, and
+/// after a no not again for five minutes: every tab and check that needs the program comes here.
 function fetchProgram(context, asked, why) {
+  if (!asked && Date.now() - declined < 300000) return Promise.resolve();
   fetching ||= (async () => {
     const where = install.home();
     const shown = where.startsWith(os.homedir()) && process.platform !== 'win32' ? `~${where.slice(os.homedir().length)}` : where;
@@ -260,7 +264,10 @@ function fetchProgram(context, asked, why) {
     }
     const go = asked ? 'Install' : await vscode.window.showInformationMessage(`PCBCraft: ${why} Fetch the latest release from github.com/hardcraft-ai/pcbcraft into ${shown}?`, 'Install', 'Set the path', 'Not now');
     if (go === 'Set the path') return vscode.commands.executeCommand('workbench.action.openSettings', 'pcbcraft.path');
-    if (go !== 'Install') return;
+    if (go !== 'Install') {
+      declined = Date.now();
+      return;
+    }
     try {
       const exe = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'PCBCraft: fetching the pcbcraft program' }, () => install.install({ dir: where }));
       const v = await install.version(exe);
