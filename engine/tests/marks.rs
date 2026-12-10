@@ -210,3 +210,73 @@ fn corner_tags_find_the_corners() {
     assert!(marks::status(&b3).tags.is_empty());
     let _ = Pt::default();
 }
+
+/// Only the corners asked for get a tag, and each keeps the number of its corner; a word that is
+/// no corner is refused.
+#[test]
+fn corner_tags_in_the_corners_asked_for() {
+    let (b, doc) = board();
+    let three = marks::parse_corners("tl, tr,bl").unwrap();
+    assert_eq!(three, [true, true, false, true]);
+    assert_eq!(marks::parse_corners("1,3").unwrap(), [true, false, true, false]);
+    assert!(marks::parse_corners("middle").is_err() && marks::parse_corners("").is_err());
+    let (b, doc, rep) = marks::stamp(&b, &doc, &MarkParams { tag_corners: Some(three), ..params("r1-x") }).unwrap();
+    assert!(rep.tags_short.is_empty(), "{:?}", rep.tags_short);
+    assert_eq!(marks::status(&b).tags, ["F1", "F2", "F4", "B1", "B2", "B4"]);
+    let (bb, c) = (b.bbox(), b.bbox().center());
+    let f4 = mark(&b, "tagF4").area.center();
+    assert!(f4.x < c.x && f4.y > c.y && bb.contains(f4), "F4 is the bottom left corner's: {f4:?}");
+    // Asked for one corner more, the three stay where they stand.
+    let (b2, _, _) = marks::stamp(&b, &doc, &params("r1-x")).unwrap();
+    assert_eq!(marks::status(&b2).tags.len(), 8);
+    assert_eq!(mark(&b2, "tagF4").area.center(), f4);
+}
+
+/// Marks and the marks of the assembly machine know of each other, and a logo drawn on the
+/// board as a filled shape is print like any other: no mark is drawn over them.
+#[test]
+fn marks_keep_clear_of_fiducials_and_of_filled_print() {
+    use pcbcraft::fiducial;
+    let (b, mut doc) = board();
+    let bb = b.bbox();
+    // A filled shape in the top left corner of the front, where F1 would go.
+    let logo = pcbcraft::geom::Aabb { lo: Pt::new(bb.lo.x + 0.8, bb.lo.y + 0.8), hi: Pt::new(bb.lo.x + 5.8, bb.lo.y + 4.8) };
+    let poly = format!(
+        r#"(gr_poly (pts (xy {} {}) (xy {} {}) (xy {} {}) (xy {} {})) (stroke (width 0) (type solid)) (fill yes) (layer "F.SilkS") (uuid "11111111-2222-3333-4444-555555555555"))"#,
+        logo.lo.x, logo.lo.y, logo.hi.x, logo.lo.y, logo.hi.x, logo.hi.y, logo.lo.x, logo.hi.y
+    );
+    let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+    let at = text.rfind(')').unwrap();
+    let (b, d) = kicad::parse(&format!("{}{poly}\n)", &text[..at])).unwrap();
+    doc = d;
+    assert_eq!(b.ink.len(), 1, "the filled shape is read as ink");
+    // The machine's marks first, then the board's own.
+    let rep = fiducial::add(&b, &mut doc, &fiducial::Params::default());
+    assert!(!rep.added.is_empty());
+    let (b, doc) = kicad::parse(&kicad::to_string(&b, &doc, &kicad::SaveOptions::default())).unwrap();
+    let fids = fiducial::fids(&b, &doc);
+    assert!(fids.len() >= 3);
+    let (b, doc, _) = marks::stamp(&b, &doc, &params("r1-x")).unwrap();
+    assert!(marks::status(&b).tags.len() >= 6, "{:?}", marks::status(&b).tags);
+    for m in &b.marks {
+        for f in fids.iter().filter(|f| f.back == m.back) {
+            let near = Pt::new(f.at.x.clamp(m.area.lo.x, m.area.hi.x), f.at.y.clamp(m.area.lo.y, m.area.hi.y));
+            assert!(near.dist(f.at) >= f.dia - 1e-6, "{} stands {:.2} mm from {} ({} mm wide)", m.kind, near.dist(f.at), f.refdes, f.dia);
+        }
+        if !m.back {
+            assert!(m.area.overlap(&logo) <= 1e-9, "{} is drawn over the filled shape", m.kind);
+        }
+    }
+    // And the other way round: marks for the machine added after the board's own keep off them.
+    let mut doc2 = doc.clone();
+    fiducial::remove(&mut b.clone(), &mut doc2);
+    let (bare, mut doc2) = kicad::parse(&kicad::to_string(&b, &doc2, &kicad::SaveOptions::default())).unwrap();
+    assert!(fiducial::fids(&bare, &doc2).is_empty());
+    fiducial::add(&bare, &mut doc2, &fiducial::Params::default());
+    let (again, doc2) = kicad::parse(&kicad::to_string(&bare, &doc2, &kicad::SaveOptions::default())).unwrap();
+    for f in fiducial::fids(&again, &doc2) {
+        for m in again.marks.iter().filter(|m| m.back == f.back) {
+            assert!(!m.area.contains(f.at), "{} was put on the board's {}", f.refdes, m.kind);
+        }
+    }
+}

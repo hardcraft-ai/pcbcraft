@@ -704,6 +704,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --code qr|dm|none    QR code (default), Data Matrix (smaller, for a tight board) or no code
       --module MM          side of one square of the code, default 0.5
       --tags both|front|back|none   the sides that get corner tags (default both)
+      --corners tl,tr,br,bl  the corners that get one (default all four; three are enough to tell
+                           how the board is turned). A tag keeps its number: F1 is top left as
+                           the front is seen, F2 top right, F3 bottom right, F4 bottom left
       --tag-module MM      side of one square of a corner tag, default 0.3 (3.6 mm a tag)
       --dark-ink           the ink is the dark colour (a white board printed in black); otherwise
                            the code is a patch of light ink with the dark squares left open
@@ -5316,6 +5319,7 @@ fn mark_params(a: &Args, b: &Board, name: String, rev: String) -> Result<pcbcraf
         Some("none") => Some([false, false]),
         Some(t) => return Err(format!("--tags {t}: say both, front, back or none")),
     };
+    p.tag_corners = a.get("corners").map(marks::parse_corners).transpose()?;
     p.tag_module = a.num("tag-module")?;
     if p.tag_module.is_some_and(|m| !(0.2..=1.0).contains(&m)) {
         return Err("--tag-module: a square of a corner tag is between 0.2 and 1 mm".into());

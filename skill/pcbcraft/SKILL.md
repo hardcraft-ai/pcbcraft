@@ -751,7 +751,12 @@ block or the project; a long one gets a remark, and a shorter one is the user's 
 `mark` also puts corner tags on the board: a small Data Matrix F1-F4 by the front's corners and B1-B4 by the back's,
 for a camera to find the board, its turn and its side (the codes of `pcbcraft frame` without the frame). A
 `corners` line names a tag that found no room near its corner: the board goes without it and a release still goes
-through. Offer `--tag-module 0.25` only if the user wants that corner tagged; `--tags none|front|back` when asked.
+through. Offer `--tag-module 0.25` only if the user wants that corner tagged; `--tags none|front|back` when asked,
+and `--corners tl,tr,bl` for some corners only (three are enough to tell how the board is turned). A tag keeps the
+number of its corner (1 top left as the front is seen, then round as a clock goes), so a reader knows which corner
+it sees. Marks keep clear of pads, holes, open vias, parts and their print, the outline with the notches that
+connectors cut into it, a logo drawn as a filled shape, and the bare ring round the assembly machine's marks;
+`fiducial` in turn keeps off the board's marks, so the two can be run in either order.
 
 `pcbcraft proof board.kicad_pcb` writes the board at its true size as a PDF (A4, or `--paper a3`) for checking
 footprints against real parts before ordering; tell the user to print at 100 % and to measure the ruler on the page.

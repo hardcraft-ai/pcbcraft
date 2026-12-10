@@ -91,7 +91,7 @@ pub fn side_name(back: bool) -> &'static str {
 }
 
 /// Is the part a mark: one bare round copper pad, named so or by its footprint.
-fn is_fid(q: &Part) -> bool {
+pub(crate) fn is_fid(q: &Part) -> bool {
     (q.refdes.starts_with("FID") || q.footprint.to_lowercase().contains("fiducial")) && q.pads.len() == 1 && q.pads[0].kind == PadKind::Smd && q.pads[0].net == NO_NET
 }
 
