@@ -296,12 +296,19 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         if !movable {
             // A label stays on its wire, and is said when it is over another text. Two labels on
             // each other are one thing found, said at the first of them.
-            if matches!(texts[k].owner, Owner::Label(_)) && on_text > 0 {
-                let news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j > k || !matches!(t.owner, Owner::Label(_))).filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
+            // So is one over the body of a part or a sheet's box; on a wire and at a pin is
+            // where a label belongs.
+            if matches!(texts[k].owner, Owner::Label(_)) {
+                let bodies: Vec<String> = solid.iter().zip(&solid_name).filter(|(o, n)| !n.starts_with("pin ") && !n.contains("wire") && area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))).collect();
+                let mut news: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j > k || !matches!(t.owner, Owner::Label(_))).filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
+                news.extend(bodies.iter().cloned());
                 if !news.is_empty() {
                     done.found.push((format!("{what} lies over {}", list(&news)), mid));
                 }
-                done.left.push(format!("{what} lies over {} (a label stays on its wire)", list(&over[..on_text])));
+                if on_text > 0 || !bodies.is_empty() {
+                    let all: Vec<String> = over[..on_text].iter().cloned().chain(bodies).collect();
+                    done.left.push(format!("{what} lies over {} (a label stays on its wire)", list(&all)));
+                }
             }
             continue;
         }

@@ -989,8 +989,20 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic set FILE REF [--ref NEW] [--value V] [--footprint F] [--field K=V]... [--dnp yes|no]
                      [--at X,Y | --by DX,DY] [--rot DEG] [--mirror x|y|none] [--unit N] [--sheet S]
                                            change a part; --field K= takes a field away. Moved or
-                                           turned, its stubs, labels and power symbols go with it
-  pcbcraft schematic connect FILE REF.PIN... [--net NAME] [--as labels|wires|mixed] [--sheet S]
+                                           turned, its stubs, labels and power symbols go with it,
+                                           and a wire that went further is drawn again to the pin,
+                                           square and crossing nothing; where it cannot follow, the
+                                           move is refused
+  pcbcraft schematic move FILE ITEM... [--plan FILE] [--sheet S]
+                                           several parts moved as one change, all or none: R3@X,Y
+                                           (the part's point there), R3.2@X,Y (that pin there),
+                                           R3+DX,DY, each with /ROT after it to turn (C25.1@96.52,66.04/90);
+                                           R3/90 only turns. --plan reads them from a file, one on
+                                           a line (# and a space start a remark). A part may come
+                                           to rest where another of them stood, not on one that
+                                           stays; a supply symbol or flag moves by its reference
+                                           (#PWR86@X,Y), which a refusal names
+  pcbcraft schematic connect FILE REF.PIN... [--net NAME] [--as labels|wires|mixed] [--via X,Y]... [--sheet S]
                                            join pins on one net the way the project's style says:
                                            stubs and labels, wires, power symbols for supplies.
                                            U1.GND is every pin called GND. A global label beside
@@ -1000,7 +1012,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            wires, however far, where there is a way round (the
                                            style's crossings=avoid; free: the shortest way). With
                                            --as wires it crosses when nothing else reaches, and
-                                           says so; wires that cross are told after every change
+                                           says so; wires that cross are told after every change.
+                                           --via X,Y (as many as wanted, in order) says where the
+                                           wire between two pins runs: from the first pin by each
+                                           point to the second, every leg finding its own way.
+                                           With one pin and --net NAME the wire ends at the last
+                                           point and the name stands there: the place of a port.
+                                           Ports of one name on one run of wire become one, the
+                                           newest. A wired net's name stands on a level stretch
+                                           of the wire where there is room, else at the first pin
   pcbcraft schematic disconnect FILE REF.PIN...   take away what joins the pins
   pcbcraft schematic shunt FILE REF[.PIN] [--pins 1,8] [--caps C1,C2|none] [--with TP4] [--value 1R] [--net NAME]
                            [--current A] [--at X,Y] [--footprint LIB:NAME]
@@ -7406,8 +7426,26 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             };
             d.set(&r, &o)?;
         }
+        "move" => {
+            // The parts named, and those of a plan: a file with one on a line. A # starts a
+            // remark, but not the one a supply symbol's reference begins with (#PWR86@X,Y).
+            let mut items: Vec<String> = a.pos[1..].to_vec();
+            if let Some(f) = a.get("plan") {
+                let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+                let remark = |w: &&str| w.starts_with('#') && !w.contains(['@', '+', '/']);
+                items.extend(text.lines().flat_map(|l| l.split_whitespace().take_while(|w| !remark(w)).map(String::from).collect::<Vec<_>>()));
+            }
+            d.move_many(&items)?;
+        }
         "remove" => d.remove(&a.pos[1..])?,
-        "connect" => d.connect(&a.pos[1..], a.get("net"), a.get("as"))?,
+        "connect" => {
+            let mut via: Vec<(f64, f64)> = Vec::new();
+            for v in a.all("via") {
+                let xy = v.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?)));
+                via.push(xy.ok_or(format!("--via {v}? A point is X,Y in millimetres: --via 60.96,83.82"))?);
+            }
+            d.connect(&a.pos[1..], a.get("net"), a.get("as"), &via)?
+        }
         "disconnect" => d.disconnect(&a.pos[1..])?,
         "noconnect" => d.noconnect(&a.pos[1..])?,
         "text" => {
@@ -7494,7 +7532,7 @@ fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
 /// Whether part `i` stands within `radius` of one of the chips' courtyards.
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
-    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
+    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "move", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
         return schematic_edit(verb, &argv[1..]);
     }
     if argv.first().map(|s| s.as_str()) == Some("same") {
@@ -10528,6 +10566,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         found.extend(g.moved.iter().map(|o| ("off grid", named(name), o.what.clone(), o.from)));
         let d = pcbcraft::schedit::open(f, None)?;
         found.extend(d.wires_through().into_iter().map(|x| ("through", named(name), x.what, x.at)));
+        found.extend(d.parts_on_each_other().into_iter().map(|x| ("through", named(name), x.what, x.at)));
         if kicad {
             // As KiCad draws them: every text, the labels among them, to the stroke.
             let t = pcbcraft::schedit::tidy(f, None, false)?;
@@ -10612,7 +10651,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
     let heads: [(&str, &str, String, String); 6] = [
         ("off grid", "grid", format!("everything that joins stands on the {g} mm grid"), format!("off the {g} mm grid (pcbcraft schematic snap FILE puts them back)")),
         ("cross", "crossings", "no wires across each other".into(), "place(s) where wires of two nets cross".into()),
-        ("through", "through", "no wire through a part or over a label".into(), "wire(s) through a part or over a label".into()),
+        ("through", "through", "no wire through a part or over a label, no part on another".into(), "wire(s) through a part or over a label, or part(s) on each other".into()),
         ("on top", "labels", "no labels on each other".into(), "label(s) on another, by a rough measure of their names".into()),
         ("text", "texts", "every text and label clear of the others, the parts and the wires".into(), "text(s) or label(s) over something (pcbcraft schematic tidy FILE moves references and values clear)".into()),
         ("open", "pins", "every pin joined or flagged".into(), "pin(s) with nothing at them".into()),

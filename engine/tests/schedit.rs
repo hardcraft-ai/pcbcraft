@@ -38,15 +38,15 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     })
     .unwrap();
     // Labels: both ends of the name on one net, the supply by its symbol.
-    edit(&file, |d| d.connect(&["R1.2".into(), "D1.2".into()], Some("LED_A"), Some("labels"))).unwrap();
-    edit(&file, |d| d.connect(&["D1.1".into()], Some("GND"), None)).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "D1.2".into()], Some("LED_A"), Some("labels"), &[])).unwrap();
+    edit(&file, |d| d.connect(&["D1.1".into()], Some("GND"), None, &[])).unwrap();
     assert_eq!(net(&file, "R1", "2"), "LED_A");
     assert_eq!(net(&file, "D1", "2"), "LED_A");
     assert_eq!(net(&file, "D1", "1"), "GND");
     assert_ne!(net(&file, "R1", "1"), "LED_A");
 
     // Joining a pin of one net to another is refused.
-    assert!(edit(&file, |d| d.connect(&["R1.2".into()], Some("OTHER"), None)).is_err());
+    assert!(edit(&file, |d| d.connect(&["R1.2".into()], Some("OTHER"), None, &[])).is_err());
 
     // Moved, its label goes with it and stays on its net.
     edit(&file, |d| d.set("R1", &SetOptions { by: Some((-25.4, 0.0)), ..Default::default() })).unwrap();
@@ -54,7 +54,7 @@ fn parts_are_put_on_joined_moved_and_taken_away() {
     assert_ne!(net(&file, "R1", "1"), "LED_A");
 
     // Wires asked where no straight wire gets through: the wire finds its way round.
-    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.1".into(), "D1.1".into()], None, Some("wires"), &[])).unwrap();
     assert_eq!(net(&file, "R1", "1"), "GND");
 
     // Taking the LED away leaves the resistor's label.
@@ -97,7 +97,7 @@ fn a_global_label_steps_clear_of_the_name_on_the_pin_beside_it() {
     // The supply first and the name after it; on the other connector the other way round, and
     // the labels reading towards the left.
     for (pin, name) in [("J1.1", "SENSOR_PWR"), ("J1.2", "GND"), ("J1.3", "SENSOR_SCL"), ("J1.4", "VSYS"), ("J2.3", "A_LONGER_NAME"), ("J2.2", "GND"), ("J2.1", "3V3"), ("J2.4", "GND")] {
-        edit(&file, |d| d.connect(&[pin.into()], Some(name), Some("labels"))).unwrap();
+        edit(&file, |d| d.connect(&[pin.into()], Some(name), Some("labels"), &[])).unwrap();
     }
     let d = schedit::open(&file, None).unwrap();
     assert!(d.labels_on_each_other().is_empty(), "{:?}", d.labels_on_each_other());
@@ -121,7 +121,7 @@ fn a_global_label_steps_clear_of_the_name_on_the_pin_beside_it() {
     assert!(gnd[1] < at("label", "A_LONGER_NAME")[0] - 13.0, "GND at {gnd:?}");
 
     // Joined a second time, a pin gets no second label.
-    edit(&file, |d| d.connect(&["J1.2".into()], Some("GND"), Some("labels"))).unwrap();
+    edit(&file, |d| d.connect(&["J1.2".into()], Some("GND"), Some("labels"), &[])).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap().matches("(global_label \"GND\"").count(), 3);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -240,14 +240,14 @@ fn a_wire_goes_round_another_rather_than_across_it() {
 
     // Round the end of the wire in the way.
     std::fs::write(&file, sheet(80.01, 118.11)).unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"), &[])).unwrap();
     assert!(joined(&file));
     assert_eq!(across(&file), 0, "{}", std::fs::read_to_string(&file).unwrap());
 
     // The style lets wires cross: straight across.
     std::fs::write(&file, sheet(80.01, 118.11)).unwrap();
     std::fs::write(&style, r#"{"style": "labels", "crossings": "free"}"#).unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"), &[])).unwrap();
     assert!(joined(&file));
     assert_eq!(across(&file), 1);
 
@@ -257,7 +257,7 @@ fn a_wire_goes_round_another_rather_than_across_it() {
     std::fs::write(&style, r#"{"style": "labels", "wire_max": 100}"#).unwrap();
     let mut said = Vec::new();
     edit(&file, |d| {
-        d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))?;
+        d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"), &[])?;
         said = d.said.clone();
         Ok(())
     })
@@ -268,7 +268,7 @@ fn a_wire_goes_round_another_rather_than_across_it() {
 
     // Left to the style (mixed), the pins get a label instead.
     std::fs::write(&file, sheet(10.16, 200.66)).unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("mixed"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("mixed"), &[])).unwrap();
     assert_eq!(net(&file, "R1", "2"), "SIG");
     assert_eq!(net(&file, "R2", "1"), "SIG");
     assert_eq!(across(&file), 0);
@@ -404,7 +404,7 @@ fn a_stub_does_not_end_on_a_wire_running_past() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.kicad_sch");
     std::fs::write(&file, text).unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into()], Some("NEW"), Some("labels"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into()], Some("NEW"), Some("labels"), &[])).unwrap();
     assert_eq!(net(&file, "R1", "2"), "NEW");
     assert_eq!(net(&file, "R2", "1"), "GND");
     let _ = std::fs::remove_dir_all(&dir);
@@ -425,13 +425,13 @@ fn a_hierarchical_name_stays_hierarchical() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.kicad_sch");
     std::fs::write(&file, text).unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into()], Some("BME_V18"), Some("labels"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into()], Some("BME_V18"), Some("labels"), &[])).unwrap();
     let out = std::fs::read_to_string(&file).unwrap();
     assert_eq!(out.matches("(hierarchical_label \"BME_V18\"").count(), 2, "{out}");
     assert!(!out.contains("(label \"BME_V18\""));
     let mut said = Vec::new();
     edit(&file, |d| {
-        d.connect(&["R1.1".into()], Some("V18"), Some("labels"))?;
+        d.connect(&["R1.1".into()], Some("V18"), Some("labels"), &[])?;
         said = d.said.clone();
         Ok(())
     })
@@ -464,14 +464,14 @@ fn changes_are_made_in_memory_and_written_once() {
 
     let mut d = schedit::open(&file, None).unwrap();
     let before = d.sch.clone();
-    d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("SIG_A"), Some("labels"))).unwrap();
-    d.step(&say, &mut |d| d.connect(&["R2.1".into()], Some("SIG_B"), Some("labels"))).unwrap();
+    d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("SIG_A"), Some("labels"), &[])).unwrap();
+    d.step(&say, &mut |d| d.connect(&["R2.1".into()], Some("SIG_B"), Some("labels"), &[])).unwrap();
     // The second change saw the first: the editor knows the net by its name now.
     assert_eq!(d.net_name_of("R1", "1").as_deref(), Some("SIG_A"));
     assert_eq!(said.borrow().len(), 2 + said.borrow().iter().filter(|l| l.starts_with("note")).count(), "{:?}", said.borrow());
     // A change that fails: the pin is on a net already. The sheet is as it was before it.
     let text = d.written();
-    assert!(d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("OTHER"), None)).is_err());
+    assert!(d.step(&say, &mut |d| d.connect(&["R1.1".into()], Some("OTHER"), None, &[])).is_err());
     assert_eq!(d.written(), text);
     // Nothing is on the disk yet.
     assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
@@ -537,7 +537,7 @@ fn a_part_that_went_with_another_is_not_missed() {
         Ok(())
     })
     .unwrap();
-    edit(&file, |d| d.connect(&[format!("{}.1", names[0]), format!("{}.1", names[1])], None, Some("wires"))).unwrap();
+    edit(&file, |d| d.connect(&[format!("{}.1", names[0]), format!("{}.1", names[1])], None, Some("wires"), &[])).unwrap();
     let has = |r: &str| schematic::load(&file, false).unwrap().sheets.iter().flat_map(|sh| &sh.symbols).any(|y| y.reference == r);
     assert!(has(&names[0]) && has(&names[1]), "{names:?}");
 
@@ -621,20 +621,20 @@ fn a_pin_named_by_its_name_joins_a_net_that_is_there() {
         d.add("Device:LED", &AddOptions { at: Some((100.0, 110.0)), ..Default::default() }).map(|_| ())
     })
     .unwrap();
-    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("labels"))).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("labels"), &[])).unwrap();
     // The LED's anode is pin 2, named A.
     let mut d = schedit::open(&file, None).unwrap();
     let before = d.sch.clone();
     let pins = ["D1.A".to_string()];
     let named = d.pin_numbers(&pins);
     assert!(named.contains(&"D1.2".to_string()), "{named:?}");
-    d.connect(&pins, Some("SIG"), Some("labels")).unwrap();
+    d.connect(&pins, Some("SIG"), Some("labels"), &[]).unwrap();
     d.save_apart(&before, &named).unwrap();
     assert_eq!(net(&file, "D1", "2"), "SIG");
     // Asked by the words alone, as it was: the pin's own net counted as one joined to another.
     let mut d = schedit::open(&file, None).unwrap();
     let before = d.sch.clone();
-    d.connect(&["D1.K".to_string()], Some("SIG"), Some("labels")).unwrap();
+    d.connect(&["D1.K".to_string()], Some("SIG"), Some("labels"), &[]).unwrap();
     assert!(d.save_apart(&before, &["D1.K".to_string()]).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -676,5 +676,90 @@ fn a_wire_through_a_part_or_over_a_label_is_found_with_its_place() {
     assert_eq!(said[0], ("a wire goes through R1", (100.33, 99.06)), "{said:?}");
     assert_eq!(said[1].0, "a wire goes over the label SIG", "{said:?}");
     assert!((said[1].1 .0 - 111.76).abs() < 0.01 && said[1].1 .1 > 103.4 && said[1].1 .1 < 104.2, "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sheet drawn anew: parts moved as one change or not at all, a port going with its part,
+/// a wire run by the points said, and a port given its place at the end of a wire.
+#[test]
+fn parts_move_together_and_wires_run_by_the_points_said() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-redraw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let part = |r: &str, x: f64, y: f64| format!(r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (uuid "u-{r}") (property "Reference" "{r}" (at {x} {} 0)) (property "Value" "1k" (at {x} {} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#, y - 2.54, y + 2.54);
+    std::fs::write(
+        &file,
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2")))))
+  {} {} {}
+  (wire (pts (xy 64.77 81.28) (xy 67.31 81.28)) (uuid "w1"))
+  (hierarchical_label "PORT_A" (shape input) (at 67.31 81.28 0) (effects (font (size 1.27 1.27)) (justify left)) (uuid "h1")))"#,
+            part("R1", 60.96, 81.28),
+            part("R2", 91.44, 81.28),
+            part("R3", 91.44, 101.6)
+        ),
+    )
+    .unwrap();
+    let at = |d: &schedit::Doc, r: &str| d.placed().iter().find(|p| p.reference == r).map(|p| (p.place.x, p.place.y)).unwrap();
+
+    // One of two moves cannot be: neither is made.
+    edit(&file, |d| {
+        let e = d.move_many(&["R1+0,5.08".into(), "R3@91.44,81.28".into()]).unwrap_err();
+        assert!(e.contains("R3 would lie on R2") && e.contains("nothing changed"), "{e}");
+        assert_eq!(at(d, "R1"), (60.96, 81.28));
+        assert_eq!(at(d, "R3"), (91.44, 101.6));
+        Ok(())
+    })
+    .unwrap();
+
+    // The port goes with its part, and keeps its shape.
+    edit(&file, |d| d.move_many(&["R1+0,5.08".into()])).unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(out.matches("(hierarchical_label \"PORT_A\"").count(), 1, "{out}");
+    assert!(out.contains("(at 67.31 86.36 0)") && out.contains("(shape input)"), "{out}");
+    assert_eq!(net(&file, "R1", "2"), "PORT_A");
+
+    // A wire joins the pin's stub though a port stands at its end.
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"), &[])).unwrap();
+    assert_eq!(net(&file, "R2", "1"), "PORT_A");
+
+    // The port is given a place of its own at the end of a wire: the one on the same wire goes.
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.connect(&["R2.1".into()], Some("PORT_A"), None, &[(80.01, 71.12)])?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(out.matches("(hierarchical_label \"PORT_A\"").count(), 1, "{said:?}\n{out}");
+    assert!(out.contains("(at 80.01 71.12 "), "{out}");
+    assert!(said.iter().any(|s| s.contains("one is enough")), "{said:?}");
+    assert_eq!(net(&file, "R1", "2"), "PORT_A");
+    assert_eq!(net(&file, "R2", "1"), "PORT_A");
+
+    // A wire by a point said: it turns there.
+    edit(&file, |d| d.connect(&["R1.1".into(), "R3.1".into()], None, None, &[(50.8, 101.6)])).unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert!(out.contains("(xy 50.8 101.6)"), "{out}");
+    assert_eq!(net(&file, "R1", "1"), net(&file, "R3", "1"));
+    assert_ne!(net(&file, "R1", "1"), "PORT_A");
+    // A point on a wire that is there is not clear paper.
+    let e = edit(&file, |d| d.connect(&["R2.2".into(), "R3.2".into()], None, None, &[(50.8, 96.52)])).unwrap_err();
+    assert!(e.contains("on a wire"), "{e}");
+
+    // Every wire square, none across another, nothing loose, no part on another.
+    let s = schematic::load(&file, false).unwrap();
+    assert!(s.sheets[0].wires.iter().all(|w| (w.a.0 - w.b.0).abs() < 0.001 || (w.a.1 - w.b.1).abs() < 0.001));
+    assert_eq!(schematic::crossings(&s).len(), 0);
+    let d = schedit::open(&file, None).unwrap();
+    assert!(d.parts_on_each_other().is_empty());
+    assert!(d.wires_through().is_empty(), "{:?}", d.wires_through());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -152,7 +152,7 @@ fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), S
     let sheet_before = sh.names.join("/");
     let loose_before: std::collections::HashSet<(String, String)> = crate::schematic::loose_pins(&sch).into_iter().filter(|(s, _, _)| *s == sheet_before).map(|(_, r, p)| (r, p)).collect();
     d.step(say, &mut |d| d.disconnect(&moving))?;
-    d.step(say, &mut |d| d.connect(&moving, Some(&new_net), Some("labels")))?;
+    d.step(say, &mut |d| d.connect(&moving, Some(&new_net), Some("labels"), &[]))?;
     let value = p.value.as_deref().unwrap_or("1R").to_string();
     let reference = p.reference.as_deref().unwrap_or("RS1+").to_string();
     // The package by the power it takes: --current A, the peak through it; twice the power in
@@ -193,8 +193,8 @@ fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), S
         )?;
         Ok(())
     })?;
-    d.step(say, &mut |d| d.connect(&[format!("{made}.1")], Some(&rail_name), Some("labels")))?;
-    d.step(say, &mut |d| d.connect(&[format!("{made}.2")], Some(&new_net), Some("labels")))?;
+    d.step(say, &mut |d| d.connect(&[format!("{made}.1")], Some(&rail_name), Some("labels"), &[]))?;
+    d.step(say, &mut |d| d.connect(&[format!("{made}.2")], Some(&new_net), Some("labels"), &[]))?;
     // Taking the part's pins off the rail may have cut what held other things to it: a pin left
     // with nothing (the ferrite or regulator that feeds the rail) goes back on the rail by a label,
     // and a label of the rail left hanging (a hierarchical one, to the sheet's pin) takes the place
@@ -214,7 +214,7 @@ fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), S
         d.step(say, &mut |d| d.remove(&refs))?;
     }
     if !cut.is_empty() {
-        d.step(say, &mut |d| d.connect(&cut, Some(&rail_name), Some("labels"))).map_err(|e| format!("{} left with nothing, back onto {rail_name}: {e}", cut.join(",")))?;
+        d.step(say, &mut |d| d.connect(&cut, Some(&rail_name), Some("labels"), &[])).map_err(|e| format!("{} left with nothing, back onto {rail_name}: {e}", cut.join(",")))?;
     }
     let now = d.sch.clone();
     let hanging: Vec<(f64, f64)> = crate::schematic::loose_labels(&now).into_iter().filter(|(p, t, _, _)| *t == rail_name && *p == sheet_now).map(|l| l.3).collect();
@@ -230,7 +230,7 @@ fn steps(d: &mut schedit::Doc, p: &Params, say: &dyn Fn(String)) -> Result<(), S
     // KiCad's check wants a supply input fed by an output: the shunt is that feed.
     d.step(say, &mut |d| {
         let flag = d.add("power:PWR_FLAG", &AddOptions { near: Some(format!("{made}.2")), ..Default::default() })?;
-        d.connect(&[format!("{flag}.1")], Some(&new_net), Some("labels"))
+        d.connect(&[format!("{flag}.1")], Some(&new_net), Some("labels"), &[])
     })
     .or_else(|_| {
         // No room for a wire out of the flag where it was put: the flag stands on the shunt's
