@@ -97,8 +97,14 @@ another way.
   so a net cut and joined again keeps its name and its copper. Only pins the board does not know get a made-up name
   (`U7_7`): name those with `--net`.
 - A wire that cannot go straight or round one or two corners finds its way round parts and texts on the 1.27 mm
-  grid, crossing other wires straight across and never along them. A pin with a label or a wire on it already is
-  joined at its own point, with no stub.
+  grid, and round other wires too: a longer way with no crossing is taken before a shorter one across a wire, and
+  a wire never runs along another, through a part or over a reference, a value or a label. A pin with a label or
+  wires on it already is joined from wherever on them is nearest, with a dot where three ends meet, and no stub.
+- Only when no way round is left does a wire cross another, straight across, and only with `--as wires`: the
+  command then says how many it crossed. In `mixed` the pins get a label instead, and `rewire` leaves the labels
+  as they are. A style that does not mind crossings says `"crossings": "free"` (the default is `avoid`).
+- After every change the command lists the wires of two nets that cross on the sheets, each with its place
+  (`check  1 wire(s) cross: A and B at (x, y)`): a crossing drawn by hand shows there too.
 
 - Boards that end up on one panel (a main board and its daughters) each keep a series of references, so that the
   panel has no two TP12: `schematic add FILE Connector:TestPoint --ref TP70+` takes the first free number from 70.
@@ -183,7 +189,8 @@ run `pcbcraft schematic snap FILE [--sheet S]`: each part moves by the one step 
 (the style's, 1.27 mm), and wire ends and corners, junctions, labels and no-connect flags go to the nearest grid
 point, less than half a step each. The circuit is compared before and after, and nothing is written when it
 would differ: two pins less than a step apart that are not joined are then named with their places, for the
-user to move apart. `--dry-run` lists what is off the grid and where (exit 1 if anything is).
+user to move apart. `--dry-run` lists what is off the grid and where (exit 1 if anything is). Run on the top file
+without `--sheet` it goes through every sheet below it as well, and says under which sheet each thing is.
 
 ## Texts that lie over each other
 
@@ -283,7 +290,8 @@ Each step checks that the circuit is the same and keeps the sheet as it was when
 ## The drawing style
 
 A style is how the project's schematic is drawn, as data in `schematic-style.json` beside the schematic: how pins are
-joined (`connect`: labels, wires, mixed; `stub`; `power`: symbols or labels; `labels`: local or global; `wire_max`),
+joined (`connect`: labels, wires, mixed; `stub`; `power`: symbols or labels; `labels`: local or global; `wire_max`;
+`crossings`: avoid or free),
 room around parts (`spacing`), which way signals run (`flow`), rules in words (`rules`) and the colours the
 Schematic tab shows it in (`colours`: page, line, body, text, number, wire, bus, cross, label, hier, sheet, dnp).
 

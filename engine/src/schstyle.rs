@@ -33,6 +33,9 @@ pub struct Style {
     pub power: String,
     /// Mixed: pins nearer than this are joined by a wire, mm.
     pub wire_max: f64,
+    /// Wires across wires of other nets: "avoid" (a wire goes round, however far, where there is
+    /// a way round) or "free" (the shortest way, crossings and all).
+    pub crossings: String,
     /// Said in words, for laying out: what goes where.
     pub rules: Vec<String>,
     /// Colours, as hex without '#': page, line, body, text, number, wire, bus, cross, label,
@@ -93,6 +96,7 @@ fn make(name: &str, about: &str, connect: &str, power: &str, spacing: f64, wire_
         labels: "local".into(),
         power: power.into(),
         wire_max,
+        crossings: "avoid".into(),
         rules: rules(r),
         colours,
         light,
@@ -330,6 +334,7 @@ pub fn set(s: &mut Style, key: &str, v: &Json) -> Result<(), String> {
         "labels" => s.labels = one_of(text()?, &["local", "global"])?,
         "power" => s.power = one_of(text()?, &["symbols", "labels"])?,
         "wire_max" => s.wire_max = num()?,
+        "crossings" => s.crossings = one_of(text()?, &["avoid", "free"])?,
         "light" => s.light = v.as_bool().or_else(|| v.as_str().map(|t| t == "true" || t == "yes")).ok_or("light: true or false")?,
         "rules" => s.rules = v.as_arr().iter().filter_map(|r| r.as_str().map(|t| t.to_string())).collect(),
         "colours" | "colors" => {
@@ -348,7 +353,7 @@ pub fn set(s: &mut Style, key: &str, v: &Json) -> Result<(), String> {
             let name = k.split_once('.').unwrap().1;
             set(s, "colours", &Json::Obj(vec![(name.to_string(), v.clone())]))?;
         }
-        _ => return Err(format!("no such setting {key}: grid, flow, spacing, connect, stub, labels, power, wire_max, light, rules, colours.NAME")),
+        _ => return Err(format!("no such setting {key}: grid, flow, spacing, connect, stub, labels, power, wire_max, crossings, light, rules, colours.NAME")),
     }
     Ok(())
 }
@@ -365,6 +370,7 @@ pub fn to_json(s: &Style) -> Json {
         ("labels", s.labels.as_str().into()),
         ("power", s.power.as_str().into()),
         ("wire_max", s.wire_max.into()),
+        ("crossings", s.crossings.as_str().into()),
         ("rules", Json::Arr(s.rules.iter().map(|r| r.as_str().into()).collect())),
         ("colours", Json::Obj(s.colours.iter().map(|(k, v)| (k.clone(), Json::str(v.as_str()))).collect())),
         ("light", s.light.into()),

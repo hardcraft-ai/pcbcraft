@@ -2,7 +2,8 @@
 //! A wire's way round what stands between two points, when no square-cornered path of one or two
 //! corners is clear: the cheapest path on the 1.27 mm grid that keeps off parts and texts, meets
 //! no pin, label or wire end on the way, never runs along another wire, crosses one only
-//! straight across (crossing wires do not join), and pays for each corner and crossing.
+//! straight across (crossing wires do not join), and pays for each corner and crossing; or
+//! crosses none at all, when asked so.
 
 use super::*;
 use std::cmp::Reverse;
@@ -11,14 +12,16 @@ use std::collections::BinaryHeap;
 const G: f64 = 1.27;
 /// The cost of a corner and of crossing a wire, in grid steps.
 const CORNER: u32 = 4;
-const CROSS: u32 = 3;
+pub(super) const CROSS: u32 = 3;
 /// How far round the two ends the way may go, mm.
 const ROOM: f64 = 40.0;
 
 /// The way from `from` to the nearest of `targets` as its corner points (from first), and the
 /// target reached; None when there is none within `max` mm. `free` are points the way may end
-/// at or pass (the net's own).
-pub(super) fn maze(from: P, targets: &[P], obstacles: &[[f64; 4]], pts: &HashMap<(i64, i64), Vec<String>>, wires: &[Seg], free: &[P], max: f64) -> Option<(Vec<P>, P)> {
+/// at or pass (the net's own). `cross`: what crossing a wire costs, in grid steps; None when no
+/// wire may be crossed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn maze(from: P, targets: &[P], obstacles: &[[f64; 4]], pts: &HashMap<(i64, i64), Vec<String>>, wires: &[Seg], free: &[P], max: f64, cross: Option<u32>) -> Option<(Vec<P>, P)> {
     let mut lo = from;
     let mut hi = from;
     for t in targets {
@@ -72,26 +75,36 @@ pub(super) fn maze(from: P, targets: &[P], obstacles: &[[f64; 4]], pts: &HashMap
     let mut on_wire = vec![false; n];
     // Steps along a wire, by the lower cell and the way (0 across, 1 down).
     let mut along: HashSet<((i64, i64), u8)> = HashSet::new();
+    // A wire that runs on beyond the room looked at is in the way as far as the room goes.
+    let step = |v: f64, o: f64| ((v - o) / G).round() as i64;
+    let on_line = |v: f64, o: f64| (o + step(v, o) as f64 * G - v).abs() < 0.02;
     for (a, b) in wires {
-        let (Some(ca), Some(cb)) = (cell(*a), cell(*b)) else { continue };
-        if ca.1 == cb.1 {
-            let (s, e) = (ca.0.min(cb.0), ca.0.max(cb.0));
-            for i in s..=e {
+        if (a.1 - b.1).abs() < 0.01 {
+            let j = step(a.1, y0);
+            if !on_line(a.1, y0) || j < 0 || j >= ny {
+                continue;
+            }
+            let (s, e) = (step(a.0.min(b.0), x0), step(a.0.max(b.0), x0));
+            for i in s.max(0)..=e.min(nx - 1) {
                 if i > s && i < e {
-                    on_wire[idx((i, ca.1))] = true;
+                    on_wire[idx((i, j))] = true;
                 }
                 if i < e {
-                    along.insert(((i, ca.1), 0));
+                    along.insert(((i, j), 0));
                 }
             }
-        } else if ca.0 == cb.0 {
-            let (s, e) = (ca.1.min(cb.1), ca.1.max(cb.1));
-            for j in s..=e {
+        } else if (a.0 - b.0).abs() < 0.01 {
+            let i = step(a.0, x0);
+            if !on_line(a.0, x0) || i < 0 || i >= nx {
+                continue;
+            }
+            let (s, e) = (step(a.1.min(b.1), y0), step(a.1.max(b.1), y0));
+            for j in s.max(0)..=e.min(ny - 1) {
                 if j > s && j < e {
-                    on_wire[idx((ca.0, j))] = true;
+                    on_wire[idx((i, j))] = true;
                 }
                 if j < e {
-                    along.insert(((ca.0, j), 1));
+                    along.insert(((i, j), 1));
                 }
             }
         }
@@ -146,7 +159,10 @@ pub(super) fn maze(from: P, targets: &[P], obstacles: &[[f64; 4]], pts: &HashMap
                 add += CORNER;
             }
             if on_wire[idx(nc)] && !goal.contains(&nc) {
-                add += CROSS;
+                match cross {
+                    Some(c) => add += c,
+                    None => continue,
+                }
             }
             let ns = state(nc, nd);
             if cost + add < best[ns] {
@@ -203,7 +219,7 @@ mod tests {
     #[test]
     fn the_way_goes_round_a_part_between_the_ends() {
         let wall = [55.0, 30.0, 65.0, 70.0];
-        let (path, t) = maze((50.8, 50.8), &[(71.12, 50.8)], &[wall], &HashMap::new(), &[], &[], 500.0).unwrap();
+        let (path, t) = maze((50.8, 50.8), &[(71.12, 50.8)], &[wall], &HashMap::new(), &[], &[], 500.0, Some(CROSS)).unwrap();
         assert_eq!(t, (71.12, 50.8));
         assert_eq!(path[0], (50.8, 50.8));
         assert!(!hits(&path, &wall), "{path:?}");
@@ -217,11 +233,14 @@ mod tests {
         let mut pts = HashMap::new();
         pts.insert(k(60.96, 30.48), vec!["wire".to_string()]);
         pts.insert(k(60.96, 71.12), vec!["wire".to_string()]);
-        let (path, _) = maze((50.8, 50.8), &[(71.12, 50.8)], &[], &pts, &[wire], &[], 500.0).unwrap();
+        let (path, _) = maze((50.8, 50.8), &[(71.12, 50.8)], &[], &pts, &[wire], &[], 500.0, Some(CROSS)).unwrap();
         assert_eq!(path, vec![(50.8, 50.8), (71.12, 50.8)], "straight across");
+        // No crossing allowed: round the wire's end, however far.
+        let (round, _) = maze((50.8, 50.8), &[(71.12, 50.8)], &[], &pts, &[wire], &[], 500.0, None).unwrap();
+        assert!(round.len() >= 4 && round.iter().any(|p| p.1 < 30.48 || p.1 > 71.12), "{round:?}");
         // A wire along the way: the path must not share its run.
         let along = ((50.8, 50.8), (71.12, 50.8));
-        let r = maze((50.8, 50.8), &[(71.12, 50.8)], &[], &HashMap::new(), &[along], &[], 500.0);
+        let r = maze((50.8, 50.8), &[(71.12, 50.8)], &[], &HashMap::new(), &[along], &[], 500.0, Some(CROSS));
         if let Some((p, _)) = r {
             assert!(p.len() > 2, "{p:?}");
         }
@@ -230,6 +249,6 @@ mod tests {
     #[test]
     fn nothing_beyond_the_longest_wire() {
         let wall = [55.0, 0.0, 65.0, 200.0];
-        assert!(maze((50.8, 50.8), &[(71.12, 50.8)], &[wall], &HashMap::new(), &[], &[], 30.0).is_none());
+        assert!(maze((50.8, 50.8), &[(71.12, 50.8)], &[wall], &HashMap::new(), &[], &[], 30.0, Some(CROSS)).is_none());
     }
 }

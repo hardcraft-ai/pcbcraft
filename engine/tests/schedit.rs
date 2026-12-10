@@ -176,6 +176,22 @@ fn a_sheet_off_its_grid_is_put_back_on_it() {
     assert!(d.placed().iter().all(|p| p.pins.iter().all(|q| on(q.x) && on(q.y))));
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("99.568") && !text.contains("109.474") && !text.contains("107.188"), "{text}");
+
+    // Asked of the top sheet, every sheet below it is gone through as well.
+    let top = dir.join("top.kicad_sch");
+    std::fs::write(
+        &top,
+        r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (sheet (at 50.8 50.8) (size 25.4 12.7) (uuid "s1")
+    (property "Sheetname" "Sub" (at 50.8 50 0)) (property "Sheetfile" "sub.kicad_sch" (at 50.8 64 0))
+    (instances (project "t" (path "/root" (page "2"))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("sub.kicad_sch"), sheet("")).unwrap();
+    let files = schedit::sheet_files(&top).unwrap();
+    assert_eq!(files.iter().map(|(n, f)| (n.as_str(), f.file_name().unwrap().to_str().unwrap())).collect::<Vec<_>>(), [("", "top.kicad_sch"), ("Sub", "sub.kicad_sch")]);
+    let off: usize = files.iter().map(|(_, f)| schedit::to_grid(f, None, None, false).unwrap().moved.len()).sum();
+    assert_eq!(off, seen.moved.len());
     // The wire of half a millimetre between the two heights is a point now, and gone.
     assert_eq!(text.matches("(wire").count(), 2, "{text}");
     // A second time there is nothing to move.
@@ -187,6 +203,75 @@ fn a_sheet_off_its_grid_is_put_back_on_it() {
     let e = schedit::to_grid(&file, None, None, true).err().expect("refused");
     assert!(e.contains("would stand on one point") && e.contains("(163.83, 120.65) and (164.13, 120.65)"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), sheet(&near));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A wire goes round another net's wire where there is a way round, however far; the style may
+/// let wires cross. Where there is no way round, a wire asked for by name crosses and says so,
+/// and one that was the style's own choice gives way to a label. Wires that cross are counted.
+#[test]
+fn a_wire_goes_round_another_rather_than_across_it() {
+    let r = |r: &str, x: f64| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at {x} 99.06 0) (unit 1) (property "Reference" "{r}" (at {x} 104.14 0)) (property "Value" "1k" (at {x} 106.68 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#
+        )
+    };
+    // A wire of another net stands across the straight way from R1 to R2, from y0 down to y1.
+    let sheet = |y0: f64, y1: f64| {
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
+  {} {}
+  (label "WALL" (at 125.73 {y0} 0))
+  (wire (pts (xy 125.73 {y0}) (xy 125.73 {y1}))))"#,
+            r("R1", 100.33),
+            r("R2", 149.86)
+        )
+    };
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schcross-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let style = dir.join("schematic-style.json");
+    let across = |file: &Path| schematic::crossings(&schematic::load(file, false).unwrap()).len();
+    let joined = |file: &Path| net(file, "R1", "2") == net(file, "R2", "1") && net(file, "R1", "2") != "WALL";
+
+    // Round the end of the wire in the way.
+    std::fs::write(&file, sheet(80.01, 118.11)).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))).unwrap();
+    assert!(joined(&file));
+    assert_eq!(across(&file), 0, "{}", std::fs::read_to_string(&file).unwrap());
+
+    // The style lets wires cross: straight across.
+    std::fs::write(&file, sheet(80.01, 118.11)).unwrap();
+    std::fs::write(&style, r#"{"style": "labels", "crossings": "free"}"#).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))).unwrap();
+    assert!(joined(&file));
+    assert_eq!(across(&file), 1);
+
+    // No way round, the wire in the way runs off the page both ways: wires asked for cross it,
+    // and that is said.
+    std::fs::write(&file, sheet(10.16, 200.66)).unwrap();
+    std::fs::write(&style, r#"{"style": "labels", "wire_max": 100}"#).unwrap();
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.connect(&["R1.2".into(), "R2.1".into()], None, Some("wires"))?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    assert!(joined(&file));
+    assert_eq!(across(&file), 1);
+    assert!(said.iter().any(|s| s.contains("crosses 1 other")), "{said:?}");
+
+    // Left to the style (mixed), the pins get a label instead.
+    std::fs::write(&file, sheet(10.16, 200.66)).unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("mixed"))).unwrap();
+    assert_eq!(net(&file, "R1", "2"), "SIG");
+    assert_eq!(net(&file, "R2", "1"), "SIG");
+    assert_eq!(across(&file), 0);
     std::fs::remove_dir_all(&dir).ok();
 }
 

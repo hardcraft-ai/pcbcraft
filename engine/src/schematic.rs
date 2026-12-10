@@ -668,6 +668,25 @@ pub fn loose_pins(s: &Schematic) -> Vec<(String, String, String)> {
     out
 }
 
+/// Wires of two nets that go across each other: the sheet, the place and the two nets. Wires
+/// that cross are not joined, and are hard to read: a drawing is better without them.
+pub fn crossings(s: &Schematic) -> Vec<(String, (f64, f64), String, String)> {
+    let inside = |v: f64, a: f64, b: f64| v > a.min(b) + 0.01 && v < a.max(b) - 0.01;
+    let mut out = Vec::new();
+    for sh in &s.sheets {
+        let level: Vec<&Wire> = sh.wires.iter().filter(|w| (w.a.1 - w.b.1).abs() < 0.01).collect();
+        for u in sh.wires.iter().filter(|w| (w.a.0 - w.b.0).abs() < 0.01 && (w.a.1 - w.b.1).abs() >= 0.01) {
+            for l in &level {
+                if l.net != u.net && inside(u.a.0, l.a.0, l.b.0) && inside(l.a.1, u.a.1, u.b.1) {
+                    let name = |n: usize| s.nets.get(n).map(|t| t.trim_start_matches('/').to_string()).unwrap_or_default();
+                    out.push((sh.names.join("/"), (u.a.0, l.a.1), name(l.net), name(u.net)));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Labels joined to nothing on their sheet: no pin, wire or other item at them nor a wire through
 /// them (KiCad's dangling label). Left so when what they were on was taken away. Sheet path, text,
 /// kind, place.

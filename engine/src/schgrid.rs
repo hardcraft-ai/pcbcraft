@@ -71,7 +71,7 @@ pub fn to_grid(file: &Path, sheet: Option<&str>, grid: Option<f64>, write: bool)
                 None => asked.push((d, 1)),
             }
         }
-        asked.sort_by(|a, b| b.1.cmp(&a.1));
+        asked.sort_by_key(|a| std::cmp::Reverse(a.1));
         let d = asked[0].0;
         let moves = d.0.abs() >= 0.005 || d.1.abs() >= 0.005;
         if asked.len() > 1 {
@@ -208,4 +208,20 @@ pub fn to_grid(file: &Path, sheet: Option<&str>, grid: Option<f64>, write: bool)
     }
     doc.save_same(&before).map_err(|e| if meet.is_empty() { e } else { format!("{e}. Points less than a grid step apart: {}", meet.join("; ")) })?;
     Ok(done)
+}
+
+/// The files `to_grid` is to go through when no sheet is named: the file itself and every
+/// sheet below it, each file once however often it is used, with the sheet's name from the top.
+pub fn sheet_files(file: &Path) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let s = crate::schematic::load(file, false)?;
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for sh in &s.sheets {
+        if !files.iter().any(|(_, f)| *f == sh.file) {
+            files.push((sh.names.join("/"), sh.file.clone()));
+        }
+    }
+    if files.is_empty() {
+        files.push((String::new(), file.to_path_buf()));
+    }
+    Ok(files)
 }

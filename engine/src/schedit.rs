@@ -26,7 +26,7 @@ pub use rewire::{rewire, RewireDone};
 mod maze;
 #[path = "schgrid.rs"]
 mod grid;
-pub use grid::{to_grid, GridDone, Off};
+pub use grid::{sheet_files, to_grid, GridDone, Off};
 #[path = "schlayout.rs"]
 mod layout;
 pub use layout::{layout, LayoutDone};
@@ -1212,7 +1212,9 @@ impl Doc {
             }
         };
         if wired && pins.len() >= 2 {
-            let left = self.wire_up(&pins)?;
+            // Wires asked for by name may cross when there is no way round; otherwise a pin no
+            // clear wire reaches gets a label.
+            let left = self.wire_up(&pins, how_asked == Some("wires"))?;
             if left.is_empty() {
                 if let Some(n) = &name {
                     // A wire with a name keeps it: one label on it.
@@ -1758,7 +1760,7 @@ impl Doc {
 
     /// Wires between pins: a stub out of each, then square-cornered wires from stub to stub,
     /// clear of parts and of anything that would join them. Returns the pins no wire reached.
-    fn wire_up(&mut self, pins: &[(Placed, PinAt)]) -> Result<Vec<(Placed, PinAt)>, String> {
+    fn wire_up(&mut self, pins: &[(Placed, PinAt)], may_cross: bool) -> Result<Vec<(Placed, PinAt)>, String> {
         let mut ends: Vec<(f64, f64)> = Vec::new();
         let mut order: Vec<usize> = (0..pins.len()).collect();
         // From the first, the nearest next each time.
@@ -1774,6 +1776,14 @@ impl Doc {
                 self.push(w);
             }
             ends.push(e);
+            // A pin that has wires already may be met anywhere they end or turn: a branch from
+            // the net's node, not a second wire to the pin.
+            let (p, _) = &pins[done[0]];
+            for t in self.net_points(&p.reference, &q.number, &pts) {
+                if !ends.iter().any(|x| k(x.0, x.1) == k(t.0, t.1)) {
+                    ends.push(t);
+                }
+            }
         }
         while !order.is_empty() {
             let (pos, _) = order
@@ -1789,12 +1799,6 @@ impl Doc {
             let pts = self.points();
             // No room for a stub: the wire leaves from the pin itself and finds its way round.
             let e = if self.at_pin(q, &pts).iter().any(|s| s == "wire" || s.starts_with("label ")) { (q.x, q.y) } else { self.stub_end(q, &pts).unwrap_or((q.x, q.y)) };
-            let mut obstacles: Vec<[f64; 4]> = self.placed().iter().map(|x| [x.bbox[0] + 0.3, x.bbox[1] + 0.3, x.bbox[2] - 0.3, x.bbox[3] - 0.3]).collect();
-            obstacles.extend(self.items().iter().filter(|it| it.head() == "sheet").map(|it| {
-                let (x, y, _) = at3(it);
-                let s = it.child("size").map(|s| (num(s, 1), num(s, 2))).unwrap_or((0.0, 0.0));
-                [x + 0.3, y + 0.3, x + s.0 - 0.3, y + s.1 - 0.3]
-            }));
             let mut pts2 = pts.clone();
             // The stub about to be drawn is ours.
             pts2.remove(&k(q.x, q.y));
@@ -1802,31 +1806,38 @@ impl Doc {
                 let p = wire_pts(it);
                 (p.len() == 2).then(|| (p[0], p[1]))
             }).collect();
-            let mut best: Option<(f64, Vec<P>, P)> = None;
-            for t in &ends {
-                for path in candidates(e, *t) {
-                    if !path_clear(&path, &obstacles, &pts2, &wires, e, *t, &ends) {
-                        continue;
-                    }
-                    let len: f64 = path.windows(2).map(|w| (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs()).sum::<f64>() + path.len() as f64 * 2.0;
-                    if best.as_ref().is_none_or(|b| len < b.0) {
-                        best = Some((len, path, *t));
-                    }
-                }
+            // A pin that has wires already may leave from anywhere on them, as the first may be
+            // met anywhere on its own: the places nearest to what is joined so far are tried.
+            let mut from: Vec<P> = vec![e];
+            if e == (q.x, q.y) {
+                let far = |p: &P| ends.iter().map(|t| (p.0 - t.0).abs() + (p.1 - t.1).abs()).fold(f64::INFINITY, f64::min);
+                let mut more: Vec<P> = self.net_points(&p.reference, &q.number, &pts).into_iter().filter(|t| !ends.iter().any(|x| k(x.0, x.1) == k(t.0, t.1))).collect();
+                more.sort_by(|a, b| far(a).total_cmp(&far(b)));
+                from.extend(more.into_iter().take(12));
             }
-            // None of those clear: the way round.
-            if best.is_none() {
+            let mut best: Option<(Vec<P>, P, usize)> = None;
+            let cost = |w: &(Vec<P>, P, usize)| (w.2, w.0.windows(2).map(|s| (s[0].0 - s[1].0).abs() + (s[0].1 - s[1].1).abs()).sum::<f64>() + w.0.len() as f64 * 2.0);
+            for s in &from {
                 let mut free = ends.clone();
-                free.extend([e, (q.x, q.y)]);
+                free.extend([*s, (q.x, q.y)]);
                 let round = self.wire_obstacles(&free);
-                if let Some((path, t)) = maze::maze(e, &ends, &round, &pts2, &wires, &ends, f64::INFINITY) {
-                    best = Some((0.0, path, t));
+                if let Some(w) = self.way(*s, &ends, &round, &round, &pts2, &wires, &ends, f64::INFINITY, may_cross) {
+                    let better = best.as_ref().is_none_or(|b| {
+                        let (n, o) = (cost(&w), cost(b));
+                        n.0 < o.0 || n.0 == o.0 && n.1 < o.1
+                    });
+                    if better {
+                        best = Some(w);
+                    }
                 }
             }
-            let Some((_, path, t)) = best else {
+            let Some((path, t, over)) = best else {
                 left.push((p.clone(), q.clone()));
                 continue;
             };
+            if over > 0 {
+                self.said.push(format!("note       {}.{}: the wire crosses {over} other(s), no way round them was found", p.reference, q.number));
+            }
             if e != (q.x, q.y) {
                 let w = self.wire((q.x, q.y), e);
                 self.push(w);
@@ -1837,12 +1848,9 @@ impl Doc {
                     self.push(s);
                 }
             }
-            // Three wire ends at one point take a dot.
-            let n = self.points().get(&k(t.0, t.1)).map(|v| v.iter().filter(|s| *s == "wire").count()).unwrap_or(0);
-            if n >= 3 && !self.points().get(&k(t.0, t.1)).is_some_and(|v| v.iter().any(|s| s == "junction")) {
-                let u = self.uuid();
-                self.push(Sx::list("junction", vec![Sx::list("at", vec![Sx::num(t.0), Sx::num(t.1)]), Sx::list("diameter", vec![Sx::num(0.0)]), Sx::list("color", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]), u]));
-            }
+            // Three wire ends at one point, or a wire's end on the middle of another, take a dot.
+            self.dot_if_needed(t);
+            self.dot_if_needed(path[0]);
             ends.push(e);
             ends.extend(path.iter().copied());
             done.push(i);
@@ -1852,6 +1860,129 @@ impl Doc {
             // Nothing joined to the first: its stub is a label's place.
         }
         Ok(left)
+    }
+
+    /// Where the wires of a pin's net end and turn on this sheet, as it was read: places a new
+    /// wire may join the net at. Not the ends of other pins, and only where a wire still ends.
+    fn net_points(&self, reference: &str, number: &str, pts: &HashMap<(i64, i64), Vec<String>>) -> Vec<P> {
+        let Some(sh) = self.sch.sheets.iter().find(|s| s.path == self.paths[0]) else { return Vec::new() };
+        let Some(net) = sh.symbols.iter().filter(|y| y.reference == reference).find_map(|y| y.pins.iter().find(|q| q.number == number)).map(|q| q.net).filter(|n| *n != 0) else { return Vec::new() };
+        let now: Vec<Seg> = self.items().iter().filter(|it| it.head() == "wire").map(wire_pts).filter(|w| w.len() == 2).map(|w| (w[0], w[1])).collect();
+        let mut v: Vec<P> = Vec::new();
+        for w in sh.wires.iter().filter(|w| w.net == net) {
+            // The wire as it was read must still be there.
+            if !now.iter().any(|(a, b)| k(a.0, a.1) == k(w.a.0, w.a.1) && k(b.0, b.1) == k(w.b.0, w.b.1) || k(a.0, a.1) == k(w.b.0, w.b.1) && k(b.0, b.1) == k(w.a.0, w.a.1)) {
+                continue;
+            }
+            // Its ends, and the grid points along it: a branch may leave it anywhere, with a dot.
+            let len = (w.a.0 - w.b.0).abs() + (w.a.1 - w.b.1).abs();
+            let square = (w.a.0 - w.b.0).abs() < 0.01 || (w.a.1 - w.b.1).abs() < 0.01;
+            let steps = if square { (len / GRID).round() as usize } else { 1 };
+            for i in 0..=steps.max(1) {
+                let f = i as f64 / steps.max(1) as f64;
+                let t = (snap_text(w.a.0 + (w.b.0 - w.a.0) * f), snap_text(w.a.1 + (w.b.1 - w.a.1) * f));
+                let here = pts.get(&k(t.0, t.1));
+                // Not at the end of a part's pin or a label; at a supply symbol's, as is usual.
+                let a_pin = here.is_some_and(|h| h.iter().any(|x| x.starts_with("pin ") && !x.starts_with("pin #") || x.starts_with("sheet pin ") || x.starts_with("label ")));
+                if !a_pin && !v.iter().any(|x| k(x.0, x.1) == k(t.0, t.1)) {
+                    v.push(t);
+                }
+            }
+        }
+        v
+    }
+
+    /// Where the references, values and other shown fields of the parts lie, roughly: what a new
+    /// wire is not drawn through. Those lying over one of `free` (a pin the wire starts from) are
+    /// left out: such a text is for `tidy` to move.
+    pub(crate) fn field_boxes(&self, free: &[P]) -> Vec<[f64; 4]> {
+        let mut v = Vec::new();
+        for it in self.items().iter().filter(|it| it.head() == "symbol") {
+            let (_, _, turn) = at3(it);
+            let turned = (turn.round() as i64).rem_euclid(180) == 90;
+            let flipped = it.child("mirror").and_then(|m| m.text(1)) == Some("y");
+            for f in it.children("property") {
+                let fx = f.child("effects");
+                let hidden = f.child("hide").is_some_and(|h| h.text(1) != Some("no")) || fx.is_some_and(|e| e.flag("hide") || e.child("hide").is_some_and(|h| h.text(1) != Some("no")));
+                let text = f.prop_value().unwrap_or("");
+                if hidden || text.is_empty() || text == "~" {
+                    continue;
+                }
+                let (x, y, a) = at3(f);
+                let size = fx.and_then(|e| e.child("font")).and_then(|t| t.child("size")).map(|z| num(z, 1)).filter(|z| *z > 0.0).unwrap_or(1.27);
+                let (len, half) = (text.chars().count() as f64 * size * 0.95, size * 0.6);
+                let just = fx.and_then(|e| e.child("justify")).map(|j| if j.flag("left") { -1 } else if j.flag("right") { 1 } else { 0 }).unwrap_or(0) * if flipped { -1 } else { 1 };
+                // From where along its line the text runs: from its point on, up to it, or about it.
+                let (from, to) = match just {
+                    -1 => (0.0, len),
+                    1 => (-len, 0.0),
+                    _ => (-len / 2.0, len / 2.0),
+                };
+                let upright = ((a.round() as i64).rem_euclid(180) == 90) != turned;
+                let r = if upright { [x - half, y - to, x + half, y - from] } else { [x + from, y - half, x + to, y + half] };
+                if !free.iter().any(|p| p.0 > r[0] && p.0 < r[2] && p.1 > r[1] && p.1 < r[3]) {
+                    v.push(r);
+                }
+            }
+        }
+        v
+    }
+
+    /// The way for a new wire from `e` to one of `targets`: its corner points, the target met,
+    /// and how many wires it crosses. A way of one or two corners that is clear, else the way
+    /// round on the grid; `direct` is what the first keeps off, `round` what the second does.
+    /// Where the style says so, a way that crosses no wire is taken wherever there is one,
+    /// however far round it goes; one that crosses is taken only when `may_cross` and nothing
+    /// else reaches. The texts of the parts are kept off either way.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn way(&self, e: P, targets: &[P], direct: &[[f64; 4]], round: &[[f64; 4]], pts: &HashMap<(i64, i64), Vec<String>>, wires: &[Seg], ours: &[P], max: f64, may_cross: bool) -> Option<(Vec<P>, P, usize)> {
+        let mut free: Vec<P> = targets.to_vec();
+        free.push(e);
+        let mut texts = self.field_boxes(&free);
+        // Nor right along the side of a part: nearer than a grid step to its body only where a
+        // pin is met straight on. A supply symbol is a wire's end, not a body.
+        texts.extend(self.placed().iter().filter(|x| !x.power).map(|x| [x.bbox[0] - 0.9, x.bbox[1] - 0.9, x.bbox[2] + 0.9, x.bbox[3] + 0.9]));
+        let direct: Vec<[f64; 4]> = direct.iter().chain(texts.iter()).copied().collect();
+        let round: Vec<[f64; 4]> = round.iter().chain(texts.iter()).copied().collect();
+        let avoid = self.style.crossings != "free";
+        let straight = |clear_only: bool| -> Option<(Vec<P>, P, usize)> {
+            let mut best: Option<(f64, Vec<P>, P, usize)> = None;
+            for t in targets {
+                for path in candidates(e, *t) {
+                    let len: f64 = path.windows(2).map(|w| (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs()).sum();
+                    if len > max || !path_clear(&path, &direct, pts, wires, e, *t, ours) {
+                        continue;
+                    }
+                    let over = crossed(&path, wires);
+                    if clear_only && over > 0 {
+                        continue;
+                    }
+                    let cost = len + path.len() as f64 * 2.0;
+                    if best.as_ref().is_none_or(|b| cost < b.0) {
+                        best = Some((cost, path, *t, over));
+                    }
+                }
+            }
+            best.map(|b| (b.1, b.2, b.3))
+        };
+        if let Some(b) = straight(avoid) {
+            return Some(b);
+        }
+        if avoid {
+            if let Some((path, t)) = maze::maze(e, targets, &round, pts, wires, ours, max, None) {
+                return Some((path, t, 0));
+            }
+            if !may_cross {
+                return None;
+            }
+            if let Some(b) = straight(false) {
+                return Some(b);
+            }
+        }
+        maze::maze(e, targets, &round, pts, wires, ours, max, Some(maze::CROSS)).map(|(path, t)| {
+            let over = crossed(&path, wires);
+            (path, t, over)
+        })
     }
 
     /// Flag pins as not to be connected.
@@ -2682,6 +2813,22 @@ fn candidates(a: (f64, f64), b: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
         }
     }
     v
+}
+
+/// How many of `wires` a path goes straight across: through the middle of both, not at an end.
+fn crossed(path: &[P], wires: &[Seg]) -> usize {
+    let inside = |v: f64, a: f64, b: f64| v > a.min(b) + 0.01 && v < a.max(b) - 0.01;
+    wires
+        .iter()
+        .filter(|(c, d)| {
+            path.windows(2).any(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (level, wire_level) = ((a.1 - b.1).abs() < 0.01, (c.1 - d.1).abs() < 0.01);
+                let (upright, wire_upright) = ((a.0 - b.0).abs() < 0.01, (c.0 - d.0).abs() < 0.01);
+                level && wire_upright && inside(c.0, a.0, b.0) && inside(a.1, c.1, d.1) || upright && wire_level && inside(a.0, c.0, d.0) && inside(c.1, a.1, b.1)
+            })
+        })
+        .count()
 }
 
 fn seg_hits_box(a: (f64, f64), b: (f64, f64), r: &[f64; 4]) -> bool {
