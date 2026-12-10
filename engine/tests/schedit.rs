@@ -126,6 +126,70 @@ fn a_global_label_steps_clear_of_the_name_on_the_pin_beside_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A part dragged off the grid by hand, with what was drawn to it after: all of it goes back on
+/// the grid and the circuit stays what it was. Two pins less than a step apart that are not
+/// joined would come to stand on one point: then nothing is written, and the place is said.
+#[test]
+fn a_sheet_off_its_grid_is_put_back_on_it() {
+    let r = |r: &str, x: f64, y: f64| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (property "Reference" "{r}" (at {x} {y} 0)) (property "Value" "1k" (at {x} {y} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#
+        )
+    };
+    let sheet = |more: &str| {
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R" (symbol "R_1_1"
+      (pin passive line (at -3.81 0 0) (length 0) (name "~") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 0) (name "~") (number "2")))))
+  {} {} {more}
+  (label "A" (at 96.774 99.568 0))
+  (label "MID" (at 107.188 99.568 0))
+  (wire (pts (xy 104.394 99.568) (xy 109.474 99.568)))
+  (wire (pts (xy 109.474 99.568) (xy 109.474 99.06)))
+  (wire (pts (xy 109.474 99.06) (xy 115.57 99.06))))"#,
+            r("R1", 100.584, 99.568),
+            r("R2", 119.38, 99.06)
+        )
+    };
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schgrid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, sheet("")).unwrap();
+    assert_eq!(net(&file, "R1", "2"), "MID");
+    assert_eq!(net(&file, "R2", "1"), "MID");
+
+    // Looked at only: told, nothing written.
+    let seen = schedit::to_grid(&file, None, None, false).unwrap();
+    assert!(seen.moved.iter().any(|o| o.what == "part R1" && o.to == (100.33, 99.06)), "{:?}", seen.moved.iter().map(|o| (&o.what, o.to)).collect::<Vec<_>>());
+    assert!(seen.moved.iter().any(|o| o.what == "label MID" && o.to == (106.68, 99.06)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), sheet(""));
+
+    let done = schedit::to_grid(&file, None, None, true).unwrap();
+    assert!(done.left.is_empty(), "{:?}", done.left);
+    assert_eq!(net(&file, "R1", "1"), "A");
+    assert_eq!(net(&file, "R1", "2"), "MID");
+    assert_eq!(net(&file, "R2", "1"), "MID");
+    let d = schedit::open(&file, None).unwrap();
+    let on = |v: f64| ((v / 1.27).round() * 1.27 - v).abs() < 0.001;
+    assert!(d.placed().iter().all(|p| p.pins.iter().all(|q| on(q.x) && on(q.y))));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("99.568") && !text.contains("109.474") && !text.contains("107.188"), "{text}");
+    // The wire of half a millimetre between the two heights is a point now, and gone.
+    assert_eq!(text.matches("(wire").count(), 2, "{text}");
+    // A second time there is nothing to move.
+    assert!(schedit::to_grid(&file, None, None, true).unwrap().moved.is_empty());
+
+    // R4's pin 0.3 mm from R3's, not joined: on the grid they would be one point.
+    let near = format!("{} {}", r("R3", 160.02, 120.65), r("R4", 167.94, 120.65));
+    std::fs::write(&file, sheet(&near)).unwrap();
+    let e = schedit::to_grid(&file, None, None, true).err().expect("refused");
+    assert!(e.contains("would stand on one point") && e.contains("(163.83, 120.65) and (164.13, 120.65)"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), sheet(&near));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Nets as KiCad reads them, without KiCad: a PWR_FLAG on two nets does not join them (its pin
 /// is no power input), and a local and a hierarchical label of one text on a sheet are one net.
 #[test]

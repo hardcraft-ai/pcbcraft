@@ -24,6 +24,9 @@ mod rewire;
 pub use rewire::{rewire, RewireDone};
 #[path = "schmaze.rs"]
 mod maze;
+#[path = "schgrid.rs"]
+mod grid;
+pub use grid::{to_grid, GridDone, Off};
 #[path = "schlayout.rs"]
 mod layout;
 pub use layout::{layout, LayoutDone};

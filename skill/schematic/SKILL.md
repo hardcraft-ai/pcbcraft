@@ -175,6 +175,16 @@ each other (after `sheet`, once the sheet is laid out): on a sheet where they st
 label is the better drawing there. `--dry-run` says what it would do. Run `tidy` after: a new wire can run under
 a value.
 
+## A sheet tidied by hand: back on the grid
+
+A part dragged in KiCad may come to rest off the grid, and what is then drawn to it is off the grid too: wires
+that look joined and are a quarter of a millimetre apart come of this. After the user has tidied a sheet by hand,
+run `pcbcraft schematic snap FILE [--sheet S]`: each part moves by the one step that puts its pins on the grid
+(the style's, 1.27 mm), and wire ends and corners, junctions, labels and no-connect flags go to the nearest grid
+point, less than half a step each. The circuit is compared before and after, and nothing is written when it
+would differ: two pins less than a step apart that are not joined are then named with their places, for the
+user to move apart. `--dry-run` lists what is off the grid and where (exit 1 if anything is).
+
 ## Texts that lie over each other
 
 `pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over another part, a wire
