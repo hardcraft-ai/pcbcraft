@@ -22,6 +22,9 @@ pub use tidy::{tidy, TidyDone};
 #[path = "schrewire.rs"]
 mod rewire;
 pub use rewire::{rewire, RewireDone};
+#[path = "schlayout.rs"]
+mod layout;
+pub use layout::{layout, LayoutDone};
 
 // ---------------------------------------------------------------- libraries
 

@@ -148,7 +148,8 @@ controller, a measuring front end):
 - The circuit is compared before and after; when it is not the same, the files are put back and the differences
   said. Ask which parts go together before running it: the boundary nets it prints are the sheet's interface,
   and few is good.
-- The page itself is not laid out: run `pcbcraft erc FILE` after, and tidy the parent sheet where the boxes went.
+- The new sheet keeps the parent's paper and the places the parts had: put it in order as told under "Laying the
+  sheet out", run `pcbcraft erc FILE` after, and tidy the parent sheet where the box went.
 - A board made from the flat drawing follows with `pcbcraft update BOARD --apply`: each footprint's link to its
   symbol (path, sheet name and file) is set to the new sheet, the nets wholly inside are renamed, and their copper
   stays to the last segment. The net class patterns in the `.kicad_pro` follow the names (a wide one such as
@@ -243,6 +244,23 @@ The commands place parts where there is room; the layout is your judgement, foll
 - Before adding a group, choose its area (look at `pcbcraft schematic FILE --json`: where each part stands and its
   box) and add with `--at`, so the sheet reads as a whole and not in order of adding.
 - After a group, ask the person to look at the Schematic tab, or show it with `pcbcraft highlight`.
+
+`pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM]` does the mechanical part of a
+page: each hierarchical label goes out to the edge it faces, with a wire from the pin it stood at (a second label
+of the same name joins the first port by a wire and goes); the smallest paper the drawing fits is chosen (or
+`--paper`), and the drawing is moved to the middle of it, on the 2.54 mm grid. Where no clear wire of `--max`
+(127 mm) reaches, the label stays by its pin and is said: move the parts in its way, or leave it. Parts keep their
+places to each other, so the grouping stays yours. A sheet split off with `sheet`, in order:
+
+1. Move the groups near each other and in the order signals run (`set REF --by DX,DY` moves a part with its stubs
+   and labels); a sheet whose parts stand where they stood on a big page has room for little else.
+2. `layout`: ports to the edges, paper, middle.
+3. `rewire`: labels between parts that now stand near each other become wires.
+4. `tidy`: texts off the new wires.
+5. `pcbcraft erc FILE` and `schematic same FILE --rev HEAD`.
+
+Each step checks that the circuit is the same and keeps the sheet as it was when it is not; a second run of
+`layout` finds nothing to do.
 
 ## The drawing style
 
