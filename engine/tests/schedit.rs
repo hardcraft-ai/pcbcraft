@@ -662,6 +662,13 @@ fn a_wire_through_a_part_or_over_a_label_is_found_with_its_place() {
     )
     .unwrap();
     let d = schedit::open(&file, None).unwrap();
+    // A part's body is what is drawn of it without the pins: a text beside the body, between
+    // two pins, is not on the part.
+    let drawn = d.drawings();
+    let near = |a: f64, b: f64| (a - b).abs() < 0.001;
+    let b = drawn[0].body.unwrap();
+    assert!(drawn[0].reference == "R1" && near(b[0], 97.79) && near(b[2], 102.87) && near(b[1], 98.044) && near(b[3], 100.076), "{b:?}");
+    assert!(drawn[0].pins.iter().any(|(n, a, e)| n == "1" && near(a.0, 96.52) && near(e.0, 97.79) && near(a.1, 99.06)), "{:?}", drawn[0].pins);
     let seen = d.wires_through();
     let said: Vec<(&str, (f64, f64))> = seen.iter().map(|x| (x.what.as_str(), ((x.at.0 * 100.0).round() / 100.0, (x.at.1 * 100.0).round() / 100.0))).collect();
     // The wire to the pin and the label's own wire are as they should be.
