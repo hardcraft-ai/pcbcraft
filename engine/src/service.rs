@@ -2077,7 +2077,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 let live: Vec<u64> = sh.inner.lock().map(|g| g.jobs.keys().copied().collect()).unwrap_or_default();
                 let mut all: BTreeMap<u64, Json> = found.into_iter().filter_map(|j| Some((j.get("id")?.as_f64()? as u64, j))).collect();
                 for id in live {
-                    if let Some(j) = Some(id).filter(&wanted).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
+                    if let Some(j) = Some(id).filter(wanted).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
                         all.insert(id, j);
                     }
                 }
