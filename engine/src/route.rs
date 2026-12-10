@@ -650,10 +650,26 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
                     if ahead.is_empty() {
                         extra.entry(r).or_default().extend(near.into_iter().filter(|&(c, _)| cell_at(c).dist(e) <= reach + 1e-9));
                     } else {
+                        // The bend is copper the grid knows nothing of: it is laid only where it
+                        // keeps its distance from the pads and the kept copper of other nets and
+                        // from the board edge. Elsewhere the grid point is met straight from the end.
+                        let clear = |p: Pt, q: Pt| {
+                            let half = tr.width / 2.0;
+                            let near = |o: Pt, r: f64| dist_pt_seg(o, p, q) < r + far + 1.0;
+                            pads.iter().filter(|d| d.net != net && d.layers & (1 << tr.layer) != 0 && near(d.shape.c, d.shape.hx.max(d.shape.hy))).all(|d| {
+                                let need = b.pair_clearance(net, d.net) + half;
+                                (0..=4).all(|i| d.shape.sdf(p + (q - p) * (i as f64 / 4.0)) >= need - 1e-6)
+                            }) && b.tracks.iter().filter(|o| o.net != net && o.layer == tr.layer && (near(o.a, 0.0) || near(o.b, 0.0) || o.a.dist(o.b) > 1.0)).all(|o| dist_seg_seg(p, q, o.a, o.b) >= b.pair_clearance(net, o.net) + half + o.width / 2.0 - 1e-6)
+                                && b.vias.iter().filter(|v| v.net != net && near(v.pos, v.dia)).all(|v| dist_pt_seg(v.pos, p, q) >= b.via_gap(net, v) + half + v.dia / 2.0 - 1e-6)
+                                && b.edges.iter().all(|&(m, n)| dist_seg_seg(p, q, m, n) >= b.rules.edge_clearance + half - 1e-6)
+                        };
                         for &(c, _) in &ahead {
                             let (a, s) = lead(c);
                             if s.abs() > 1e-6 && a - s.abs() > 1e-6 {
-                                bends.entry(r).or_default().push((c, e + u * (a - s.abs()), e));
+                                let k = e + u * (a - s.abs());
+                                if clear(e, k) && clear(k, cell_at(c)) {
+                                    bends.entry(r).or_default().push((c, k, e));
+                                }
                             }
                         }
                         extra.entry(r).or_default().extend(ahead);
@@ -3454,16 +3470,96 @@ impl Router {
     pub fn emit(&self) -> (Vec<Track>, Vec<Via>) {
         let mut tracks = Vec::new();
         let mut vias = Vec::new();
+        let mut bends = Vec::new();
         for ns in &self.nets {
-            self.emit_net(ns, &mut tracks, &mut vias);
+            self.emit_net(ns, &mut tracks, &mut vias, &mut bends);
         }
+        self.unbend(&mut tracks, &vias, &bends);
         (tracks, vias)
     }
 
+    /// A bend between the end of a kept stub and the grid is copper the grid does not count: one
+    /// that comes too near the copper of another net is taken out again, and the grid point is
+    /// met straight from the end of the stub, which the grid's own distances allow for.
+    /// `bends`: the first of the two pieces of each bend in `tracks`; the second follows it.
+    fn unbend(&self, tracks: &mut Vec<Track>, vias: &[Via], bends: &[usize]) {
+        if bends.is_empty() {
+            return;
+        }
+        let size: HashMap<usize, Size> = self.nets.iter().map(|ns| (ns.net, self.sizes[ns.k])).collect();
+        let cl = |a: usize, b: usize| match (size.get(&a), size.get(&b)) {
+            (Some(x), Some(y)) => x.gap(y),
+            (x, y) => x.or(y).map_or(0.0, |s| s.cl),
+        };
+        // How far from a bend anything can matter, and the bends by where they lie.
+        let far = self.sizes.iter().map(|s| s.cl + s.w.max(s.vk)).fold(0.0, f64::max) + 4.0 * self.g;
+        let side = (4.0 * far).max(1.0);
+        let key = |p: Pt| ((p.x / side).floor() as i64, (p.y / side).floor() as i64);
+        let mut by_place: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (n, &i) in bends.iter().enumerate() {
+            let k = tracks[i].b;
+            let mut keys = [key(k + Pt::new(-far, -far)), key(k + Pt::new(far, -far)), key(k + Pt::new(-far, far)), key(k + Pt::new(far, far))].to_vec();
+            keys.sort_unstable();
+            keys.dedup();
+            for q in keys {
+                by_place.entry(q).or_default().push(n);
+            }
+        }
+        let mut bad = vec![false; bends.len()];
+        let legs = |tracks: &[Track], n: usize| (tracks[bends[n]].a, tracks[bends[n]].b, tracks[bends[n] + 1].b);
+        for (ti, t) in tracks.iter().enumerate() {
+            // The buckets the track passes through, a sample every half a bucket.
+            let steps = (t.a.dist(t.b) / (side / 2.0)).ceil().max(1.0) as usize;
+            let mut last = None;
+            for s in 0..=steps {
+                let q = key(t.a + (t.b - t.a) * (s as f64 / steps as f64));
+                if last == Some(q) {
+                    continue;
+                }
+                last = Some(q);
+                for &n in by_place.get(&q).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    let i = bends[n];
+                    if bad[n] || ti == i || ti == i + 1 || tracks[i].net == t.net || tracks[i].layer != t.layer {
+                        continue;
+                    }
+                    let (a, k, c) = legs(tracks, n);
+                    let need = cl(tracks[i].net, t.net) + (tracks[i].width + t.width) / 2.0 - 1e-6;
+                    if dist_seg_seg(a, k, t.a, t.b) < need || dist_seg_seg(k, c, t.a, t.b) < need {
+                        bad[n] = true;
+                    }
+                }
+            }
+        }
+        for v in vias {
+            for &n in by_place.get(&key(v.pos)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                let i = bends[n];
+                let on = v.span.is_none_or(|(lo, hi)| (lo..=hi).contains(&tracks[i].layer));
+                if bad[n] || tracks[i].net == v.net || !on {
+                    continue;
+                }
+                let (a, k, c) = legs(tracks, n);
+                let keep = size.get(&v.net).map_or(v.dia, |s| s.vk.max(v.dia));
+                let need = cl(tracks[i].net, v.net) + (tracks[i].width + keep) / 2.0 - 1e-6;
+                if dist_pt_seg(v.pos, a, k) < need || dist_pt_seg(v.pos, k, c) < need {
+                    bad[n] = true;
+                }
+            }
+        }
+        let mut gone: Vec<usize> = Vec::new();
+        for (_, &i) in bends.iter().enumerate().filter(|(n, _)| bad[*n]) {
+            tracks[i].b = tracks[i + 1].b;
+            gone.push(i + 1);
+        }
+        gone.sort_unstable();
+        for i in gone.into_iter().rev() {
+            tracks.remove(i);
+        }
+    }
+
     /// The copper of one net as it stands.
-    fn emit_net(&self, ns: &NetState, tracks: &mut Vec<Track>, vias: &mut Vec<Via>) {
+    fn emit_net(&self, ns: &NetState, tracks: &mut Vec<Track>, vias: &mut Vec<Via>, bends: &mut Vec<usize>) {
         let first_via = vias.len();
-        self.emit_copper(ns, tracks, vias);
+        self.emit_copper(ns, tracks, vias, bends);
         // A blind via that another of the net's vias goes on from, at the same point (a path
         // leaving the escape of a ball deeper down), is one via joining the layers of both.
         let mut i = first_via;
@@ -3502,7 +3598,7 @@ impl Router {
         }
     }
 
-    fn emit_copper(&self, ns: &NetState, tracks: &mut Vec<Track>, vias: &mut Vec<Via>) {
+    fn emit_copper(&self, ns: &NetState, tracks: &mut Vec<Track>, vias: &mut Vec<Via>, bends: &mut Vec<usize>) {
         {
             let Size { w, vd, drill, .. } = self.sizes[ns.k];
             // Escapes: the stub as far as it is used, the via when a track leaves from it on
@@ -3545,6 +3641,7 @@ impl Router {
                         };
                         let nw = term.neck.unwrap_or(w);
                         if let Some(&k) = term.elbows.get(&node) {
+                            bends.push(tracks.len());
                             tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
                             tracks.push(Track { a: k, b: p, width: nw, layer: l, net: ns.net, locked: false });
                         } else if p.dist(c) > 1e-6 {
@@ -3599,7 +3696,7 @@ impl Router {
     fn tell(&mut self, ni: usize) {
         let Some(mut tap) = self.tap.0.take() else { return };
         let (mut tracks, mut vias) = (Vec::new(), Vec::new());
-        self.emit_net(&self.nets[ni], &mut tracks, &mut vias);
+        self.emit_net(&self.nets[ni], &mut tracks, &mut vias, &mut Vec::new());
         tap(self.nets[ni].net, tracks, vias);
         self.tap.0 = Some(tap);
     }

@@ -106,3 +106,29 @@ fn a_nearly_square_pad_and_a_branch_at_the_end_of_the_first_piece() {
     assert!(!b.tracks.iter().any(|t| (t.b.x - 11.0).abs() < 1e-6 && (t.b.y - 10.1).abs() < 1e-6 && t.a.dist(t.b) < 0.3), "{:?}", b.tracks);
     assert!(b.tracks.iter().any(|t| (t.a.x - 13.05).abs() < 1e-6 && (t.b.y - 5.0).abs() < 1e-6));
 }
+
+/// The bend by which the router meets the end of a stub off the grid is copper its grid does not
+/// count: where it would come too near another net's track the grid point is met straight from
+/// the end instead. The boards the recipes are tried on come out with no clearance fault.
+#[test]
+fn a_bend_at_the_end_of_a_stub_keeps_its_distance() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-entries-bend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    for (parts, seed, layers) in [("50", "5", "4"), ("40", "7", "2")] {
+        let said = run(&["synth", "-o", "b.kicad_pcb", "--parts", parts, "--seed", seed, "--layers", layers]);
+        assert!(dir.join("b.kicad_pcb").is_file(), "{said}");
+        run(&["place", "b.kicad_pcb", "--quiet", "-o", "p.kicad_pcb"]);
+        let said = run(&["route", "p.kicad_pcb", "--quiet", "-o", "r.kicad_pcb"]);
+        let (b, _) = kicad::load(&dir.join("r.kicad_pcb")).unwrap_or_else(|e| panic!("{e}\n{said}"));
+        let rep = drc::check(&b);
+        assert_eq!(rep.count("clearance"), 0, "{parts} parts, seed {seed}, {layers} layers: {:?}", rep.violations.iter().find(|v| v.kind == "clearance"));
+        assert_eq!(rep.missing_links(), 0, "{parts} parts, seed {seed}, {layers} layers");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
