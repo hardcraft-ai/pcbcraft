@@ -2281,14 +2281,14 @@ dependencies = [
 
 [[package]]
 name = "pcbcraft"
-version = "0.0.41"
+version = "0.0.42"
 dependencies = [
  "sourcecraft",
 ]
 
 [[package]]
 name = "pcbcraft-app"
-version = "0.0.41"
+version = "0.0.42"
 dependencies = [
  "pcbcraft",
  "tauri",
