@@ -462,7 +462,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            listens on this machine only (default 127.0.0.1:7262) and
                                            shows its runs to a browser there; --host NAME lets a
                                            proxy in front use that name. The page lists the runs
-                                           (newest or best first), shows one with its files, picture
+                                           (newest first, a page at a time as the list is scrolled,
+                                           or the best first), shows one with its files, picture
                                            and log, sets runs side by side, and makes a run again
                                            with other parameters, on the files the store kept and in
                                            the store alone; --view-only takes that away, and

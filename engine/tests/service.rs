@@ -411,3 +411,28 @@ fn the_branches_of_an_explore_are_runs_of_their_own() {
     }
     assert!(d.client().batch(second).unwrap().iter().any(|b| text(b, &["state"]) == "cancelled"));
 }
+
+/// The page reads the list of runs a page at a time: the newest, then those below the oldest
+/// run it has, and the page itself says it is loading before anything has come.
+#[test]
+fn the_list_of_runs_is_read_a_page_at_a_time() {
+    let d = Daemon::start("pages", 2);
+    let b = d.board("b.kicad_pcb", 20);
+    let ids: Vec<u64> = (0..5).map(|i| d.route(&b, &format!("r{i}.kicad_pcb"), &[], false)).collect();
+    for i in &ids {
+        d.wait_for(*i, "done", 60);
+    }
+    let page = |q: &str| -> Vec<u64> { ask(&d, "GET", &format!("/api/jobs?{q}"), "", "").1.get("jobs").map(|j| j.as_arr().iter().filter_map(|x| x.get("id").and_then(|v| v.as_f64())).map(|v| v as u64).collect()).unwrap_or_default() };
+    assert_eq!(page("limit=2&trials=0"), vec![ids[4], ids[3]]);
+    assert_eq!(page(&format!("limit=2&trials=0&below={}", ids[3])), vec![ids[2], ids[1]]);
+    assert_eq!(page(&format!("limit=2&trials=0&below={}", ids[1])), vec![ids[0]]);
+    assert_eq!(page(&format!("limit=2&below={}&board=b", ids[1])), vec![ids[0]]);
+
+    let addr = d.client().addr;
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    write!(s, "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut html = String::new();
+    s.read_to_string(&mut html).unwrap();
+    assert!(html.contains("Loading the runs"), "the page says it is loading before the runs have come");
+    assert!(html.contains("&below="), "the page asks for older runs below the oldest it has");
+}
