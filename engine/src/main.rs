@@ -982,6 +982,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            where it is clear, as KiCad draws them (kicad-cli). Labels
                                            stay on their wires and are only said. --dry-run lists what
                                            collides and writes nothing
+  pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM] [--dry-run] [--json]
+                                           the page put in order: hierarchical labels out to the
+                                           edge they face with a wire from where they stood (they
+                                           stay where no clear wire of --max, 127 mm, reaches; a
+                                           second label of a name joins the first), the smallest
+                                           paper the drawing fits (or --paper) and the drawing in its
+                                           middle. Parts keep their places to each other
   pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM] [--dry-run] [--json]
                                            labels of a net on the same sheet joined by wires where a
                                            wire runs clear of parts, wires and other labels and is no
@@ -7289,6 +7296,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if argv.first().map(|s| s.as_str()) == Some("rewire") {
         return schematic_rewire(&argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("layout") {
+        return schematic_layout(&argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -10125,6 +10135,46 @@ fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
     }
     println!("same       the circuit is the same as before");
     println!("next       pcbcraft erc {}; pcbcraft update BOARD takes the names and paths into the board", file.display());
+    Ok(true)
+}
+
+fn schematic_layout(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "dry-run", "no-edges"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic layout FILE [--sheet S] [--paper A4]")?;
+    let write = !a.has("dry-run");
+    let max = match a.get("max") {
+        Some(m) => m.parse::<f64>().map_err(|_| format!("--max {m}: a length in mm"))?,
+        None => 127.0,
+    };
+    let done = pcbcraft::schedit::layout(&file, a.get("sheet"), a.get("paper"), !a.has("no-edges"), max, write)?;
+    if a.has("json") {
+        let strs = |v: &[String]| Json::Arr(v.iter().map(|s| s.as_str().into()).collect());
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("paper", done.paper.1.as_str().into()),
+                ("paper_was", done.paper.0.as_str().into()),
+                ("moved", Json::Arr(vec![done.moved.0.into(), done.moved.1.into()])),
+                ("ports", strs(&done.ports)),
+                ("stayed", strs(&done.stayed)),
+                ("written", write.into()),
+            ])
+            .write()
+        );
+        return Ok(true);
+    }
+    for p in &done.ports {
+        println!("port       {p}");
+    }
+    for p in &done.stayed {
+        println!("stayed     {p}");
+    }
+    if done.paper.0 != done.paper.1 {
+        println!("paper      {} (was {})", done.paper.1, done.paper.0);
+    } else {
+        println!("paper      {}", done.paper.1);
+    }
+    println!("moved      {}, {} mm{}", pcbcraft::schedit::fmt(done.moved.0), pcbcraft::schedit::fmt(done.moved.1), if write { "" } else { " (--dry-run: nothing written)" });
     Ok(true)
 }
 

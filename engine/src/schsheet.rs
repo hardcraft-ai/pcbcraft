@@ -83,7 +83,7 @@ fn move_paths(sym: &mut Sx, from: &str, to: &str) {
     }
 }
 
-fn hier_label(name: &str, shape: &str, e: (f64, f64), d: (f64, f64), uuid: Sx) -> Sx {
+pub(super) fn hier_label(name: &str, shape: &str, e: (f64, f64), d: (f64, f64), uuid: Sx) -> Sx {
     let (angle, just): (f64, &[&str]) = match way(d) {
         "right" => (0.0, &["left"]),
         "left" => (180.0, &["right"]),
