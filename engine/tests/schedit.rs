@@ -399,3 +399,40 @@ fn a_part_of_a_sheet_used_twice_is_found_by_either_name() {
     assert!(e.contains("--sheet"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A pin named by its name joins a net that has other pins on it: it is the pin that was asked
+/// to move, not a net joined to another by mistake (GitHub #25).
+#[test]
+fn a_pin_named_by_its_name_joins_a_net_that_is_there() {
+    if schedit::search(Path::new("."), &["Device".into(), "R".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schedit-named-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    edit(&file, |d| {
+        d.add("Device:R", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() })?;
+        d.add("Device:R", &AddOptions { at: Some((120.0, 80.0)), ..Default::default() })?;
+        d.add("Device:LED", &AddOptions { at: Some((100.0, 110.0)), ..Default::default() }).map(|_| ())
+    })
+    .unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "R2.1".into()], Some("SIG"), Some("labels"))).unwrap();
+    // The LED's anode is pin 2, named A.
+    let mut d = schedit::open(&file, None).unwrap();
+    let before = d.sch.clone();
+    let pins = ["D1.A".to_string()];
+    let named = d.pin_numbers(&pins);
+    assert!(named.contains(&"D1.2".to_string()), "{named:?}");
+    d.connect(&pins, Some("SIG"), Some("labels")).unwrap();
+    d.save_apart(&before, &named).unwrap();
+    assert_eq!(net(&file, "D1", "2"), "SIG");
+    // Asked by the words alone, as it was: the pin's own net counted as one joined to another.
+    let mut d = schedit::open(&file, None).unwrap();
+    let before = d.sch.clone();
+    d.connect(&["D1.K".to_string()], Some("SIG"), Some("labels")).unwrap();
+    assert!(d.save_apart(&before, &["D1.K".to_string()]).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}

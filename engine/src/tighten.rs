@@ -183,7 +183,20 @@ fn chains(b: &Board, pads: &[AbsPad], net: usize) -> Vec<Chain> {
     // Something of the net touches the piece between its ends: it stays as it is.
     let touched = |i: usize| -> bool {
         let t = &b.tracks[i];
-        let mid = |q: Pt| dist_pt_seg(q, t.a, t.b) < 0.02 && q.dist(t.a) > 1e-3 && q.dist(t.b) > 1e-3;
+        // What meets the piece on a pad of the net is held by the pad, not by the piece.
+        // On the piece's middle line, to two micrometres: a track of the net that runs beside it
+        // a hundredth of a millimetre away (the one that came back past a pad off the grid) does
+        // not hold it.
+        let mid = |q: Pt| dist_pt_seg(q, t.a, t.b) < 0.002 && q.dist(t.a) > 1e-3 && q.dist(t.b) > 1e-3 && pad_at(q, t.layer).is_none();
+        // A point that a short joint leads to from the piece's own end, folded back along the
+        // piece, is the next point of the same stretch, not a branch that ends on the piece.
+        let folded = |q: Pt| {
+            ts.iter().any(|&k| {
+                let o = &b.tracks[k];
+                k != i && o.layer == t.layer && o.a.dist(o.b) < JOINT && ((o.a.dist(q) < 1e-4 && (o.b.dist(t.a) < 1e-4 || o.b.dist(t.b) < 1e-4)) || (o.b.dist(q) < 1e-4 && (o.a.dist(t.a) < 1e-4 || o.a.dist(t.b) < 1e-4)))
+            })
+        };
+        let mid = |q: Pt| mid(q) && !folded(q);
         ts.iter().any(|&j| j != i && b.tracks[j].layer == t.layer && (mid(b.tracks[j].a) || mid(b.tracks[j].b)))
             || b.vias.iter().any(|v| v.net == net && v.layer_mask(nl) & (1 << t.layer) != 0 && mid(v.pos))
             || own.iter().any(|&p| on_layer(&pads[p], t.layer) && pads[p].shape.sdf(t.a) > 1e-6 && pads[p].shape.sdf(t.b) > 1e-6 && pads[p].shape.dist_seg(t.a, t.b) <= 0.0)
@@ -405,6 +418,54 @@ fn cut(l: &Line, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
     found.into_iter().find(|(_, pts, k, fresh)| (0..*fresh).all(|m| ck(pts[*k + m], pts[*k + m + 1]))).map(|f| f.1)
 }
 
+/// A piece shorter than this between two longer ones is a joint, not a run, mm.
+const JOINT: f64 = 0.15;
+
+/// One short joint taken out of the stretch: the pieces before and after it drawn out (or back)
+/// to where their lines cross, which then is the corner. So goes the short piece at a slant by
+/// which the router joined a grid point to the end of a straight piece out of a pad that stands
+/// off the grid, and the sharp corner it made there. None where the two lines do not cross near
+/// the joint, where a piece would turn round, or where an entry would lose what it keeps.
+fn weld(l: &Line, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
+    let p = &l.pts;
+    let n = p.len() - 1;
+    for i in 1..n.saturating_sub(1) {
+        let len = p[i].dist(p[i + 1]);
+        if !(1e-6..JOINT).contains(&len) {
+            continue;
+        }
+        let (a, c) = (p[i] - p[i - 1], p[i + 2] - p[i + 1]);
+        if a.len() < len || c.len() < len {
+            continue;
+        }
+        let den = a.cross(c);
+        if den.abs() < 1e-6 * a.len() * c.len() {
+            continue;
+        }
+        let t = (p[i + 1] - p[i - 1]).cross(c) / den;
+        let x = snap(p[i - 1] + a * t);
+        // Near the joint, and both pieces still lead the way they led.
+        if x.dist(p[i]) > 2.0 * JOINT || x.dist(p[i + 1]) > 2.0 * JOINT || (x - p[i - 1]).dot(a) <= 1e-9 || (p[i + 2] - x).dot(c) <= 1e-9 {
+            continue;
+        }
+        // Two gentle turns do not become one that is not.
+        let j = p[i + 1] - p[i];
+        if gentle(a, j) && gentle(j, c) && !gentle(a, c) {
+            continue;
+        }
+        if (i == 1 && l.entry[0] && x.dist(p[0]) < l.keep[0]) || (i + 2 == n && l.entry[1] && x.dist(p[n]) < l.keep[1]) {
+            continue;
+        }
+        if ck(p[i - 1], x) && ck(x, p[i + 2]) {
+            let mut pts = p[..i].to_vec();
+            pts.push(x);
+            pts.extend_from_slice(&p[i + 2..]);
+            return Some(pts);
+        }
+    }
+    None
+}
+
 /// One corner of 90 degrees or sharper eased, where the stretch runs through it.
 fn ease(l: &Line, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
     let p = &l.pts;
@@ -429,7 +490,7 @@ fn ease(l: &Line, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
         let most = lim(i - 1, p[i].dist(p[i - 1])).min(lim(i + 1, p[i].dist(p[i + 1]))).min(2.0);
         for share in [1.0, 0.7, 0.5, 0.35, 0.25] {
             let d = most * share;
-            if d < 0.1 {
+            if d < 0.05 {
                 break;
             }
             let (q, r) = (snap(p[i] + u * d), snap(p[i] + v * d));
@@ -464,9 +525,32 @@ fn ease(l: &Line, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
     None
 }
 
+/// How far from the end of the first piece a turn sharper than 45 degrees makes a kink, mm.
+const KINK: f64 = 0.3;
+
+/// The stretch leaves its pad as it should and then turns at once by more than 45 degrees: where
+/// the router met the straight piece out of the pad from a grid point beside its end, or came
+/// back past the pad. Such a corner has legs too short to be eased.
+fn kinked(p: &[Pt]) -> bool {
+    let mut along = 0.0;
+    for i in 1..p.len().saturating_sub(1) {
+        if i > 1 {
+            along += p[i].dist(p[i - 1]);
+        }
+        if along > KINK {
+            break;
+        }
+        if p[i].dist(p[i - 1]) > 1e-6 && p[i + 1].dist(p[i]) > 1e-6 && !gentle(p[i] - p[i - 1], p[i + 1] - p[i]) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The first piece laid again from the middle of its pad along the pad's length, out of the part,
 /// and joined to the stretch where a line from its end meets it. None when the pad is not asked
-/// of, the entry is as it should be, or there is no room.
+/// of, the entry is as it should be and the stretch goes on from it without a kink, or there is
+/// no room.
 fn enter(b: &Board, pads: &[AbsPad], l: &Line, w: f64, layer: usize, net: usize, ck: &dyn Fn(Pt, Pt) -> bool) -> Option<Vec<Pt>> {
     let ap = &pads[l.ends[0].pad?];
     if !l.entry[0] {
@@ -474,7 +558,10 @@ fn enter(b: &Board, pads: &[AbsPad], l: &Line, w: f64, layer: usize, net: usize,
     }
     let p = &l.pts;
     let n = p.len() - 1;
-    entries::kind_of(ap, &Track { a: p[0], b: p[1], width: w, layer, net, locked: false })?;
+    let wrong = entries::kind_of(ap, &Track { a: p[0], b: p[1], width: w, layer, net, locked: false }).is_some();
+    if !wrong && !kinked(p) {
+        return None;
+    }
     let c = ap.shape.c;
     let ax = entries::axis(ap);
     let (long, short) = (ap.shape.hx.max(ap.shape.hy), ap.shape.hx.min(ap.shape.hy));
@@ -504,6 +591,14 @@ fn enter(b: &Board, pads: &[AbsPad], l: &Line, w: f64, layer: usize, net: usize,
                     let mut pts = vec![c, s];
                     pts.extend(rest);
                     let cost = pts.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>() - was + rank as f64 * 0.5;
+                    // An entry that was right is laid again only for one without the kink.
+                    if !wrong {
+                        let mut t = Line { pts: pts.clone(), ..l.clone() };
+                        t.tidy();
+                        if kinked(&t.pts) {
+                            continue;
+                        }
+                    }
                     if cost <= SLACK && best.as_ref().is_none_or(|x| cost < x.0 - 1e-9) && ck(s, x) && (f >= 0.0 || ck(x, p[j])) {
                         best = Some((cost, pts));
                     }
@@ -570,7 +665,10 @@ fn improve(b: &Board, pads: &[AbsPad], net: usize, c: &Chain) -> Option<Gain> {
             g.entries += 1;
             g.pads.push(l.ends[1].pad.unwrap());
         } else if l.pts.len() > 2 {
-            if let Some(pts) = cut(&l, &ck) {
+            if let Some(pts) = weld(&l, &ck) {
+                l.pts = pts;
+                g.cuts += 1;
+            } else if let Some(pts) = cut(&l, &ck) {
                 l.pts = pts;
                 g.cuts += 1;
             } else if let Some(pts) = cut(&l.rev(), &ck) {
@@ -597,6 +695,32 @@ fn improve(b: &Board, pads: &[AbsPad], net: usize, c: &Chain) -> Option<Gain> {
         g.pts = l.pts;
         g
     })
+}
+
+/// A piece that runs over a pad of its net and ends beyond it on both sides is cut in two at the
+/// pad: the pad joins it there anyway, and what leads out of the pad and comes back over it (the
+/// straight piece out of the pad, and the track turned round at its end) is then a loop that
+/// `twins` takes away. Returns how many pieces were cut.
+fn split_over_pads(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
+    let mut cut = 0;
+    let n = b.tracks.len();
+    for i in 0..n {
+        let t = b.tracks[i].clone();
+        if t.net != net || t.locked || t.layer >= b.layers.len() {
+            continue;
+        }
+        let Some(ap) = pads.iter().find(|ap| ap.net == net && ap.kind == PadKind::Smd && on_layer(ap, t.layer) && ap.shape.sdf(t.a) > 1e-6 && ap.shape.sdf(t.b) > 1e-6 && ap.shape.dist_seg(t.a, t.b) <= 0.0) else { continue };
+        let d = t.b - t.a;
+        let f = ((ap.shape.c - t.a).dot(d) / d.dot(d).max(1e-12)).clamp(0.0, 1.0);
+        let m = snap(t.a + d * f);
+        if ap.shape.sdf(m) > -1e-6 {
+            continue;
+        }
+        b.tracks[i].b = m;
+        b.tracks.push(Track { a: m, b: t.b, ..t });
+        cut += 1;
+    }
+    cut
 }
 
 /// A dead end cut back to where something of the net holds the track, or taken away when
@@ -751,6 +875,9 @@ pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
     for &net in &all {
         let mut changed = false;
         let mut narrowed = false;
+        // Before anything else: a cut changes no copper, and is undone below when nothing came of it.
+        let whole = b.tracks.clone();
+        let split = split_over_pads(b, &pads, net);
         let d = doubles(b, net) + crumbs(b, &pads, net);
         rep.doubles += d;
         changed |= d > 0;
@@ -801,6 +928,9 @@ pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
         if narrowed {
             crate::widen::widen(b, &[net], &crate::widen::Params::default());
         }
+        if split > 0 && !changed {
+            b.tracks = whole;
+        }
         rep.nets += changed as usize;
         // What ends in nothing now goes: a piece that was laid twice and lost its copy above
         // ends where it ended before, in nothing (GitHub #22).
@@ -811,4 +941,72 @@ pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
     }
     rep.after_mm = length(b);
     rep
+}
+
+/// What `tighten_kept` gave back.
+#[derive(Default, Debug, Clone)]
+pub struct Kept {
+    /// Nets that have the copper they had again: pulled tight, they cost a link or a clearance.
+    pub back: Vec<usize>,
+    /// Everything was given back: the board still checked worse.
+    pub all: bool,
+}
+
+/// `tighten`, keeping what holds: when the board checks worse for it (a link open, copper too
+/// near, at the edge, in a keep-out, an end left loose), the nets the new faults and open links
+/// are on get the copper they had, and the rest keep what they gained. A net given back may
+/// uncover a fault of another that was laid against its new copper: that one goes back too, until
+/// the board checks no worse than it did. `counted` are the kinds of fault that count.
+pub fn tighten_kept(b: &mut Board, nets: &[usize], counted: &[&str]) -> (Report, Kept, crate::drc::Report) {
+    let before = b.clone();
+    let chk0 = crate::drc::check(&before);
+    let mut rep = tighten(b, nets);
+    let mut chk = crate::drc::check(b);
+    let mut kept = Kept::default();
+    let errs = |r: &crate::drc::Report| r.violations.iter().filter(|v| counted.contains(&v.kind)).count();
+    let worse = |r: &crate::drc::Report| errs(r) > errs(&chk0) || r.missing_links() > chk0.missing_links();
+    if rep.nets == 0 || !worse(&chk) {
+        return (rep, kept, chk);
+    }
+    let same = |b: &Board, n: usize| {
+        let mine = |x: &Board| {
+            let mut v: Vec<(i64, i64, i64, i64, usize)> = x.tracks.iter().filter(|t| t.net == n).map(|t| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer)).collect();
+            v.sort_unstable();
+            v
+        };
+        mine(b) == mine(&before)
+    };
+    let fault = |v: &crate::drc::Violation| (v.kind, v.nets, (v.at.x * 1e3).round() as i64, (v.at.y * 1e3).round() as i64);
+    let old: HashSet<_> = chk0.violations.iter().filter(|v| counted.contains(&v.kind)).map(fault).collect();
+    let open0: HashMap<usize, usize> = chk0.unconnected.iter().copied().collect();
+    for _ in 0..12 {
+        // The nets the new faults are on and those with more links open, of those that changed.
+        let mut blame: Vec<usize> = chk.violations.iter().filter(|v| counted.contains(&v.kind) && !old.contains(&fault(v))).flat_map(|v| [v.nets.0, v.nets.1]).collect();
+        blame.extend(chk.unconnected.iter().filter(|u| u.1 > open0.get(&u.0).copied().unwrap_or(0)).map(|u| u.0));
+        blame.sort_unstable();
+        blame.dedup();
+        blame.retain(|&n| n != crate::board::NO_NET && !kept.back.contains(&n) && !same(b, n));
+        if blame.is_empty() {
+            break;
+        }
+        b.tracks.retain(|t| !blame.contains(&t.net));
+        b.vias.retain(|v| !blame.contains(&v.net));
+        b.tracks.extend(before.tracks.iter().filter(|t| blame.contains(&t.net)).cloned());
+        b.vias.extend(before.vias.iter().filter(|v| blame.contains(&v.net)).cloned());
+        kept.back.extend(blame);
+        chk = crate::drc::check(b);
+        if !worse(&chk) {
+            break;
+        }
+    }
+    if worse(&chk) {
+        *b = before;
+        kept.all = true;
+        rep = Report { before_mm: rep.before_mm, after_mm: rep.before_mm, ..Report::default() };
+        return (rep, kept, chk0);
+    }
+    rep.nets = rep.nets.saturating_sub(kept.back.len());
+    let asked: Vec<usize> = if nets.is_empty() { (1..b.nets.len()).collect() } else { nets.to_vec() };
+    rep.after_mm = b.tracks.iter().filter(|t| asked.contains(&t.net)).map(|t| t.a.dist(t.b)).sum();
+    (rep, kept, chk)
 }

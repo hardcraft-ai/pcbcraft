@@ -913,7 +913,7 @@ impl Shared {
 
     /// The runs of this machine as the database has them, or None when there is none to ask or
     /// it does not answer (the files are asked then).
-    fn db_jobs(&self, limit: usize, batch: Option<f64>, parent: Option<u64>, trials: bool, board: Option<&str>) -> Option<Vec<Json>> {
+    fn db_jobs(&self, limit: usize, batch: Option<f64>, parent: Option<u64>, trials: bool, board: Option<&str>, below: Option<u64>) -> Option<Vec<Json>> {
         let mut db = self.db_ask.as_ref()?.lock().ok()?;
         let num = |n: Option<f64>| n.map(Json::Num).unwrap_or(Json::Null);
         let req = Json::obj(vec![
@@ -923,6 +923,7 @@ impl Shared {
             ("parent", num(parent.map(|p| p as f64))),
             ("trials", trials.into()),
             ("board", board.map(Json::str).unwrap_or(Json::Null)),
+            ("below", num(below.map(|b| b as f64))),
         ]);
         let ans = db.ask(&req, Duration::from_secs(5)).ok()?;
         Some(ans.get("jobs")?.as_arr().to_vec())
@@ -2057,9 +2058,11 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             let batch = req.query.get("batch").and_then(|v| v.parse::<f64>().ok());
             let parent = req.query.get("parent").and_then(|v| v.parse::<u64>().ok());
             let trials = req.query.get("trials").map(String::as_str) != Some("0");
-            if parent.is_some() || !trials {
-                ids.retain(|i| sh.job(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
-            }
+            // ?below=N: the runs older than run N, for a list read a page at a time.
+            let below = req.query.get("below").and_then(|v| v.parse::<u64>().ok());
+            // A run is asked of its file only until the page is full: a store has thousands of
+            // trials, and a run made by another is newer than its maker.
+            let wanted = |i: &u64| below.is_none_or(|b| *i < b) && ((trials && parent.is_none()) || sh.job(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
             // ?board=NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
             // Each is looked for in the whole store, not among the newest only.
             let board = req.query.get("board").filter(|b| !b.is_empty());
@@ -2070,18 +2073,18 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             let fits = |j: &Json| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b)) && of_board(j);
             // With a database the runs are asked of it: the whole history at once, not file by
             // file. The runs this daemon has on hand are taken as it has them, being newer.
-            if let Some(found) = sh.db_jobs(limit, batch, parent, trials, board.map(String::as_str)) {
+            if let Some(found) = sh.db_jobs(limit, batch, parent, trials, board.map(String::as_str), below) {
                 let live: Vec<u64> = sh.inner.lock().map(|g| g.jobs.keys().copied().collect()).unwrap_or_default();
                 let mut all: BTreeMap<u64, Json> = found.into_iter().filter_map(|j| Some((j.get("id")?.as_f64()? as u64, j))).collect();
                 for id in live {
-                    if let Some(j) = sh.job(id).filter(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
+                    if let Some(j) = Some(id).filter(wanted).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
                         all.insert(id, j);
                     }
                 }
                 let jobs: Vec<Json> = all.into_values().rev().take(limit).collect();
                 return respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs)), ("from", "database".into())]));
             }
-            let jobs: Vec<Json> = ids.into_iter().filter_map(|i| job_json(sh, i)).filter(|j| fits(j)).take(limit).collect();
+            let jobs: Vec<Json> = ids.into_iter().take_while(|i| parent.is_none_or(|p| *i > p)).filter(wanted).filter_map(|i| job_json(sh, i)).filter(|j| fits(j)).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
         ("POST", ["api", "jobs"]) => {

@@ -587,6 +587,12 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
         groups.entry(root(&mut uf, ti)).or_default().push(ti);
     }
     let mut extra: HashMap<usize, Vec<(u32, Pt)>> = HashMap::new();
+    // Where the way from a grid point to the free end of a stub bends: (cell, bend, the end).
+    let mut bends: HashMap<usize, Vec<(u32, Pt, Pt)>> = HashMap::new();
+    let cell_at = |c: u32| {
+        let r = c as usize % plane;
+        Pt::new(x0 + (r % nx) as f64 * g, y0 + (r / nx) as f64 * g)
+    };
     let mut stubbed: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let nearest = |p: Pt, a: Pt, e: Pt| {
         let d = e - a;
@@ -622,7 +628,37 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
                 }
             }
             match free_end {
-                Some(e) => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (p.dist(e) <= reach + 1e-9).then_some(e), extra.entry(r).or_default()),
+                Some(e) => {
+                    // The grid points ahead of the end, within 45 degrees of the way the stub
+                    // leads, are where it is met: the stub goes straight on and then aside at 45
+                    // degrees onto the grid, as a hand would lay it. A grid point beside the end or
+                    // behind it would be joined by a short piece at any angle, with a sharp corner
+                    // at the end of the stub; those only where none ahead is free.
+                    let u = {
+                        let o = if e.dist(tr.b) < 1e-9 { tr.a } else { tr.b };
+                        let d = e - o;
+                        d * (1.0 / d.len().max(1e-12))
+                    };
+                    let far = reach.max(g * 1.5);
+                    let mut near: Vec<(u32, Pt)> = Vec::new();
+                    on_copper(bb.grow(far), 1 << tr.layer, &|p| (p.dist(e) <= far + 1e-9).then_some(e), &mut near);
+                    let lead = |c: u32| {
+                        let d = cell_at(c) - e;
+                        (d.dot(u), d.cross(u))
+                    };
+                    let ahead: Vec<(u32, Pt)> = near.iter().copied().filter(|&(c, _)| { let (a, s) = lead(c); a >= s.abs() - 1e-9 }).collect();
+                    if ahead.is_empty() {
+                        extra.entry(r).or_default().extend(near.into_iter().filter(|&(c, _)| cell_at(c).dist(e) <= reach + 1e-9));
+                    } else {
+                        for &(c, _) in &ahead {
+                            let (a, s) = lead(c);
+                            if s.abs() > 1e-6 && a - s.abs() > 1e-6 {
+                                bends.entry(r).or_default().push((c, e + u * (a - s.abs()), e));
+                            }
+                        }
+                        extra.entry(r).or_default().extend(ahead);
+                    }
+                }
                 None => on_copper(bb.grow(reach), 1 << tr.layer, &|p| (dist_pt_seg(p, tr.a, tr.b) <= reach + 1e-9).then(|| nearest(p, tr.a, tr.b)), extra.entry(r).or_default()),
             }
         }
@@ -670,6 +706,11 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             if let std::collections::hash_map::Entry::Vacant(e) = anchors.entry(c) {
                 e.insert(to);
                 first.cells.push(c);
+            }
+        }
+        for (c, k, end) in bends.remove(&r).unwrap_or_default() {
+            if anchors.get(&c).is_some_and(|to| to.dist(end) < 1e-9) {
+                first.elbows.insert(c, k);
             }
         }
         first.cells.sort_unstable();

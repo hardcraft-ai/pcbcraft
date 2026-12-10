@@ -15,7 +15,13 @@
 //! Corner tags are for a camera too, the frame's corner codes without the frame: a small Data
 //! Matrix saying F1 … F4 (B1 … B4 on the back, mirrored) in the clear spot nearest each corner of
 //! the board, so that a camera or glasses find where the board lies, how it is turned and which
-//! side is up. A corner without room is told, and the board goes without that tag.
+//! side is up. A corner without room is told, and the board goes without that tag. A tag says
+//! its corner (1: top left as the front is seen, then round as a clock goes), so three of them, or
+//! tags moved by hand, still tell a reader which corner it sees.
+//!
+//! Marks keep clear of pads and holes, open vias, the parts and their print, the outline with the
+//! notches footprints cut into it, filled print such as a logo, and the bare ring round the
+//! marks of the assembly machine (`fiducial`), which in turn keeps clear of these.
 
 use crate::board::{Board, Mark, PadKind};
 use crate::code2d::{self, Kind};
@@ -74,6 +80,27 @@ pub struct MarkParams {
     pub tags: Option<[bool; 2]>,
     /// Side of one square of a corner tag, mm. None: as the board has it, else 0.3.
     pub tag_module: Option<f64>,
+    /// The corners that get a tag: top left, then round the board as a clock goes. None: all.
+    pub tag_corners: Option<[bool; 4]>,
+}
+
+/// The corners named in words: `tl,tr,br,bl` (or `1,2,3,4`, as the tags are numbered).
+pub fn parse_corners(s: &str) -> Result<[bool; 4], String> {
+    let mut on = [false; 4];
+    for w in s.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        let k = match w.to_lowercase().as_str() {
+            "tl" | "1" => 0,
+            "tr" | "2" => 1,
+            "br" | "3" => 2,
+            "bl" | "4" => 3,
+            _ => return Err(format!("--corners {w}: a corner is tl, tr, br or bl (top or bottom, left or right, as the front is seen)")),
+        };
+        on[k] = true;
+    }
+    if on.iter().all(|c| !c) {
+        return Err("--corners: name the corners, as in tl,tr,bl (--tags none for no tags at all)".into());
+    }
+    Ok(on)
 }
 
 /// The corner tags: kind of the mark, what it says, on the back, the corner (0: top left, then
@@ -212,6 +239,20 @@ fn ground(board: &Board, names: bool, staying: &[RBoxOn]) -> [Field; 2] {
         for t in board.texts.iter().filter(|t| t.back == back && !t.hidden && (names || !t.placed)) {
             fields[side].add(t.bounds(Pt::default(), 0.0));
         }
+        // Filled shapes of ink: a logo drawn on the board.
+        for a in board.ink.iter().filter(|a| a.back == back && !a.pts.is_empty()) {
+            let mut bb = Aabb::empty();
+            a.pts.iter().for_each(|p| bb.add(*p));
+            fields[side].add(RBox { c: bb.center(), hx: bb.w() / 2.0, hy: bb.h() / 2.0, r: 0.0, rot: 0.0 });
+        }
+        // The marks of the assembly machine: its camera wants bare board round the copper, as
+        // far out again as the mark is wide, or as far as the mark's own keep-out goes.
+        let keepouts = board.abs_keepouts();
+        for part in board.parts.iter().filter(|p| p.back == back && crate::fiducial::is_fid(p)) {
+            let (at, dia) = (part.to_abs(part.pads[0].pos), 2.0 * part.pads[0].hx.min(part.pads[0].hy));
+            let own = keepouts.iter().filter(|k| k.poly.len() > 2 && k.poly.iter().all(|q| q.dist(at) < 3.0 * dia + 0.1)).flat_map(|k| k.poly.iter().map(|q| q.dist(at))).fold(0.0, f64::max);
+            fields[side].add(RBox::circle(at, dia.max(own) + GAP));
+        }
         for s in staying.iter().filter(|s| s.back == back) {
             fields[side].add(grown(&s.b, GAP));
         }
@@ -326,7 +367,8 @@ pub fn apply(board: &Board, doc: &mut Doc, p: &MarkParams) -> Result<MarkReport,
     let mut tag_codes: Vec<(&'static str, code2d::Code)> = Vec::new();
     let bb = board.bbox();
     let corners_of = [bb.lo, Pt::new(bb.hi.x, bb.lo.y), bb.hi, Pt::new(bb.lo.x, bb.hi.y)];
-    for &(kind, says, back, k) in TAGS.iter().filter(|t| sides_tagged[t.2 as usize]) {
+    let corners_tagged = p.tag_corners.unwrap_or([true; 4]);
+    for &(kind, says, back, k) in TAGS.iter().filter(|t| sides_tagged[t.2 as usize] && corners_tagged[t.3]) {
         let c = code2d::datamatrix(says)?;
         let half = (c.size + 2 * c.quiet) as f64 * tag_module / 2.0;
         // A tag stays where it stands only on its own side.

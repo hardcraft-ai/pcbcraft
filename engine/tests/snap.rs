@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Parts snapped to the routing grid: a part whose small pads stand off the grid moves by less
-//! than half a step so that their middles stand on its points; a locked part, and a part that
-//! would come onto another, stay.
+//! Parts snapped to the routing grid: a part whose pads stand off the grid moves by less than
+//! half a step so that their middles stand on its points; a locked part, a part that would come
+//! onto another and a part with locked copper on its pads stay.
 
 use pcbcraft::kicad;
 use pcbcraft::place::snap_to_grid;
@@ -47,7 +47,7 @@ fn small_pads_come_onto_the_routing_grid_and_locked_parts_stay() {
     let mut b = board();
     let u2_before = b.parts[1].pos;
     assert_eq!(on_grid(&b, "U1", 0.1), 0);
-    let s = snap_to_grid(&mut b, 0.1);
+    let s = snap_to_grid(&mut b, 0.1, None);
     assert_eq!(on_grid(&b, "U1", 0.1), 6, "every pad of U1 on the grid: {s:?}");
     let u1 = b.parts.iter().find(|q| q.refdes == "U1").unwrap();
     assert!((u1.pos.x - 10.0).abs() < 0.051 && (u1.pos.y - 10.0).abs() < 0.051, "moved by less than half a step: {:?}", u1.pos);
@@ -67,11 +67,36 @@ fn a_part_that_would_come_onto_another_stays() {
     let j = b.parts.iter().position(|q| q.refdes == "U4").unwrap();
     b.parts[i].pos.x = 20.08;
     b.parts[j].pos.x = 20.08 + 3.2;
-    snap_to_grid(&mut b, 0.1);
+    snap_to_grid(&mut b, 0.1, None);
     assert!((b.parts[i].pos.x - 20.05).abs() < 1e-9, "{:?}", b.parts[i].pos);
     // Off by -0.03 with U4 touching on the right: snapping would move it by +0.03 onto U4.
     b.parts[i].pos.x = 20.02;
     b.parts[j].pos.x = 20.02 + 3.2;
-    snap_to_grid(&mut b, 0.1);
+    snap_to_grid(&mut b, 0.1, None);
     assert!((b.parts[i].pos.x - 20.02).abs() < 1e-9, "U3 stays where moving would bring it onto U4: {:?}", b.parts[i].pos);
+}
+
+/// A part with large pads only is snapped too (GitHub #25): a track meets a pad that stands off
+/// the grid through a short piece at a slant. Only the parts named move when some are named, and
+/// a part with locked copper on a pad stays.
+#[test]
+fn large_pads_are_snapped_too_and_locked_copper_holds_its_part() {
+    let mut b = board();
+    let j = b.parts.iter().position(|q| q.refdes == "U4").unwrap();
+    b.parts[j].pos = pcbcraft::geom::Pt::new(30.03, 24.96);
+    let only = [j];
+    let s = snap_to_grid(&mut b, 0.1, Some(&only));
+    assert_eq!((s.moved, s.pads, s.on_after), (1, 1, 1), "{s:?}");
+    assert!((b.parts[j].pos.x - 30.0).abs() < 1e-9 && (b.parts[j].pos.y - 25.0).abs() < 1e-9, "{:?}", b.parts[j].pos);
+    assert_eq!(on_grid(&b, "U1", 0.1), 0, "U1 was not named and stays");
+    // Locked copper that ends on the pad holds the part.
+    b.parts[j].pos = pcbcraft::geom::Pt::new(30.03, 24.96);
+    b.tracks.push(pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(30.03, 24.96), b: pcbcraft::geom::Pt::new(33.0, 24.96), width: 0.2, layer: 0, net: 1, locked: true });
+    let s = snap_to_grid(&mut b, 0.1, Some(&only));
+    assert_eq!((s.moved, s.held), (0, 1), "{s:?}");
+    // Copper that is not locked stays where it lay, and the part moves: told.
+    b.tracks[0].locked = false;
+    let s = snap_to_grid(&mut b, 0.1, Some(&only));
+    assert_eq!((s.moved, s.with_copper), (1, 1), "{s:?}");
+    assert!(pcbcraft::place::snap_lines(&s, 0.1).iter().any(|l| l.contains("copper")), "{:?}", pcbcraft::place::snap_lines(&s, 0.1));
 }

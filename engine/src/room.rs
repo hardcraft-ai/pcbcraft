@@ -77,7 +77,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
 
     // Only what stands near the search area is looked at.
     let others: Vec<&Part> = board.parts.iter().enumerate().filter(|(i, q)| Some(*i) != skip && near(&q.abs_body())).map(|(_, q)| q).collect();
-    let bodies: Vec<(Aabb, bool, bool)> = others.iter().map(|q| (q.abs_body(), q.back, q.is_through())).collect();
+    let bodies: Vec<(&Part, bool, bool)> = others.iter().map(|q| (*q, q.back, q.is_through())).collect();
     let body_refs: Vec<&str> = others.iter().map(|q| q.refdes.as_str()).collect();
     let clear: Vec<(Aabb, &str, f64)> = p.clear.iter().map(|&(i, d)| (board.parts[i].abs_body(), board.parts[i].refdes.as_str(), d)).collect();
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|a| Some(a.part) != skip && near(&a.shape.aabb())).collect();
@@ -111,7 +111,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     // Why the part does not fit as `cand` stands: what kind, and what is in the way.
     let refuse = |cand: &Part| -> Option<(&'static str, String)> {
         let body = cand.abs_body();
-        if let Some(i) = bodies.iter().position(|(b, back, thru)| (*back == cand.back || *thru || cand.is_through()) && body.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL)) > 0.0) {
+        if let Some(i) = bodies.iter().position(|(q, back, thru)| (*back == cand.back || *thru || cand.is_through()) && cand.shares(q, COURTYARD_TOL) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
         }
         if let Some((_, net, what)) = exits.iter().find(|(lane, net, _)| body.overlap(lane) > 1e-6 && !cand.pads.iter().any(|d| d.net == *net)) {
@@ -587,7 +587,11 @@ pub fn standing_in_the_way(b: &Board) -> Vec<usize> {
             if p.back != q.back && !p.is_through() && !q.is_through() {
                 continue;
             }
-            if p.abs_body().grow(-tol).overlap(&q.abs_body().grow(-tol)) > 0.0 {
+            // Two locked parts stay as they are whatever is done here: not in each other's way.
+            if p.locked && q.locked {
+                continue;
+            }
+            if p.shares(q, tol) > 0.0 {
                 out.extend([i, j]);
             }
         }
@@ -645,7 +649,7 @@ pub fn free_parts(b: &mut Board, m: &MakeRoom, say: &dyn Fn(String)) -> Result<F
     if m.from_here {
         let big: Vec<&str> = trouble.iter().filter(|&&i| !crate::names::small(&b.parts[i]) || b.parts[i].locked).map(|&i| b.parts[i].refdes.as_str()).collect();
         if trouble.is_empty() {
-            return Err("--from-here: no part stands in another's way; nothing to do".into());
+            return Err("--from-here: no part stands in another's way; nothing to do (pcbcraft snap BOARD puts the parts on the routing grid and does nothing else)".into());
         }
         if !big.is_empty() {
             say(format!("in the way {}: chips, connectors or locked parts; they stay, so move them first (pcbcraft move) if they overlap one another", big.join(" ")));

@@ -518,7 +518,7 @@ fn jobs(c: &mut Client, s: &str, host: &str, q: &Value) -> Res<Vec<Value>> {
     let parent = q.get("parent").and_then(|v| v.as_f64()).map(|b| b as i64);
     let trials = q.get("trials").and_then(|v| v.as_bool()).unwrap_or(true);
     let board = q.get("board").and_then(|v| v.as_str()).filter(|b| !b.is_empty()).map(|b| b.strip_suffix(".kicad_pcb").unwrap_or(b).to_string());
-    let below = q.get("below").and_then(|v| v.as_i64());
+    let below = q.get("below").and_then(|v| v.as_f64()).map(|b| b as i64);
     let sql = format!(
         r#"select job, record from {s}.jobs
            where host = $1

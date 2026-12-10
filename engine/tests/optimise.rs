@@ -87,6 +87,43 @@ fn pushes_are_planned_near_the_open_links_and_leave_locked_parts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A push that cannot be made is not handed out as a trial: the set is made shorter until its
+/// part fits, or left out, and what is left can be done as it stands.
+#[test]
+fn a_push_that_would_be_refused_is_not_handed_out() {
+    use pcbcraft::geom::Pt;
+    use pcbcraft::optimise::Nudge;
+    let dir = boards("fit", 30);
+    let (b, _) = kicad::load(&dir.join("placed.kicad_pcb")).unwrap();
+    // A part that is free, and its nearest neighbour: pushed right onto it the part is refused.
+    let (i, p) = b.parts.iter().enumerate().find(|(_, p)| !p.locked && !p.pads.is_empty()).unwrap();
+    let q = b.parts.iter().enumerate().filter(|(k, q)| *k != i && !q.pads.is_empty()).min_by(|x, y| x.1.pos.dist(p.pos).total_cmp(&y.1.pos.dist(p.pos))).unwrap().1;
+    let onto = Nudge { part: p.refdes.clone(), dx: q.pos.x - p.pos.x, dy: q.pos.y - p.pos.y };
+    let mut tried = b.clone();
+    assert!(pcbcraft::rework::move_part_unrouted(&mut tried, i, q.pos, p.rot).is_err(), "the made-up push is one that is refused");
+    let nowhere = Nudge { part: "NO_SUCH_PART".into(), dx: 0.5, dy: 0.0 };
+    let still = Nudge { part: p.refdes.clone(), dx: 0.0, dy: 0.0 };
+    let rep = drc::check(&b);
+    let planned = optimise::nudges(&b, &rep, 3, 30);
+    let mut sets = vec![vec![onto.clone()], vec![nowhere], vec![still.clone()]];
+    sets.extend(planned.iter().cloned());
+    let fit = optimise::fitting(&b, sets, 12);
+    assert!(!fit.is_empty() && fit.len() <= 12);
+    assert!(!fit.contains(&vec![onto]), "the refused push is not among them as it was");
+    assert!(fit.iter().flatten().all(|n| n.part != "NO_SUCH_PART"));
+    // Every set that is left can be made on the board.
+    for set in &fit {
+        let mut t = b.clone();
+        for n in set {
+            let k = t.parts.iter().position(|x| x.refdes == n.part).unwrap();
+            let (to, rot) = (t.parts[k].pos + Pt::new(n.dx, n.dy), t.parts[k].rot);
+            pcbcraft::rework::move_part_unrouted(&mut t, k, to, rot).unwrap_or_else(|e| panic!("{set:?}: {e}"));
+        }
+    }
+    assert_eq!(fit, optimise::fitting(&b, { let mut s = vec![vec![Nudge { part: p.refdes.clone(), dx: q.pos.x - p.pos.x, dy: q.pos.y - p.pos.y }], vec![Nudge { part: "NO_SUCH_PART".into(), dx: 0.5, dy: 0.0 }], vec![still]]; s.extend(planned); s }, 12), "the same sets give the same trials");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Done here and now on a board routed in full: the nets laid again one by one leave a board
 /// that is better as the weights count it, with nothing open and no fault more, and the board
 /// read is not touched.

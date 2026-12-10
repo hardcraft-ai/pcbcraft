@@ -634,7 +634,8 @@ pub fn check(board: &Board) -> Report {
                 continue;
             }
             let (a, b) = (p.abs_body(), q.abs_body());
-            let ov = a.grow(-COURTYARD_TOL).overlap(&b.grow(-COURTYARD_TOL));
+            // What stands wholly inside a frame (a shield's walls) is not on it.
+            let ov = p.shares(q, COURTYARD_TOL);
             if ov > 0.0 {
                 rep.violations.push(Violation {
                     kind: "courtyard",
