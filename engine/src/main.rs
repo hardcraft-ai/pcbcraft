@@ -918,6 +918,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            wires, labels and sheet boxes, each on its net by the
                                            board's names (KiCad's netlist; --no-kicad: from the
                                            labels). --svg DIR draws each sheet there (kicad-cli)
+  pcbcraft schematic same A B [--names] [--json] [--no-kicad]
+  pcbcraft schematic same FILE --rev REV [--names] [--json] [--no-kicad]
+                                           whether two schematics, or a schematic and a board
+                                           (.kicad_pcb), are the same circuit: the same parts with the
+                                           same values and footprints, and every net joining the same
+                                           pins. Nets are matched by their pins, so a net renamed is
+                                           told as a name, not as a change (--names: a name counts
+                                           too). --rev REV compares FILE with what git has of its
+                                           project at REV (HEAD: before the edits not committed).
+                                           Exit 1 when they differ: for checking that tidying a
+                                           drawing or moving parts into a sheet changed no wire
   pcbcraft schematic symbols WORDS... [--project DIR] [--limit N] [--json]
                                            find symbols in KiCad's libraries (and the project's):
                                            every word in the name, description, key words or
@@ -7218,6 +7229,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
         return schematic_edit(verb, &argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("same") {
+        return schematic_same(&argv[1..]);
+    }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
     if !file.is_file() {
@@ -9923,4 +9937,94 @@ mod tests {
         assert_eq!(edit_distance("lnk", "link"), 1);
         assert_eq!(edit_distance("pich", "pitch"), 1);
     }
+}
+
+/// One side of `schematic same`: a schematic or a board, as its netlist.
+fn netlist_of(file: &Path, kicad: bool) -> Result<pcbcraft::same::Netlist, String> {
+    if !file.is_file() {
+        return Err(format!("{}: no such file", file.display()));
+    }
+    if file.extension().is_some_and(|x| x == "kicad_pcb") {
+        let (b, _) = pcbcraft::kicad::load(file)?;
+        Ok(pcbcraft::same::of_board(&b))
+    } else {
+        let root = pcbcraft::schematic::root_of(file);
+        Ok(pcbcraft::same::of_schematic(&pcbcraft::schematic::load(&root, kicad)?))
+    }
+}
+
+/// The folder a file is in (with the folders under it), as git has it at REV, written out to a
+/// folder of its own: the file's path there.
+fn file_at_rev(file: &Path, rev: &str, into: &Path) -> Result<PathBuf, String> {
+    let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let git = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let o = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+        if !o.status.success() {
+            return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        Ok(o.stdout)
+    };
+    // Run in the file's folder, git archive writes that folder's paths from there.
+    let tar = git(&["archive", "--format=tar", rev, "--", "."])?;
+    std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new("tar").arg("-x").arg("-C").arg(into).stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("tar: {e}"))?;
+    {
+        use std::io::Write;
+        child.stdin.take().ok_or("tar: no input")?.write_all(&tar).map_err(|e| format!("tar: {e}"))?;
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("tar could not write out the old files".into());
+    }
+    let name = file.file_name().ok_or("which file?")?;
+    let old = into.join(name);
+    if !old.is_file() {
+        return Err(format!("{} is not in git at {rev}", file.display()));
+    }
+    Ok(old)
+}
+
+fn schematic_same(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "no-kicad", "names"])?;
+    let kicad = !a.has("no-kicad");
+    let names = a.has("names");
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-same-{}", std::process::id()));
+    let (fa, fb, rev) = match (a.pos.first(), a.pos.get(1), a.get("rev")) {
+        (Some(f), None, Some(rev)) => {
+            let f = PathBuf::from(f);
+            (file_at_rev(&f, rev, &tmp)?, f, Some(rev.to_string()))
+        }
+        (Some(x), Some(y), None) => (PathBuf::from(x), PathBuf::from(y), None),
+        _ => return Err("pcbcraft schematic same A B, or pcbcraft schematic same FILE --rev REV".into()),
+    };
+    let sides = netlist_of(&fa, kicad).and_then(|na| netlist_of(&fb, kicad).map(|nb| (na, nb)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (na, nb) = sides?;
+    let d = pcbcraft::same::compare(&na, &nb);
+    let same = d.same(names);
+    if a.has("json") {
+        println!("{}", d.to_json(names).write());
+        return Ok(same);
+    }
+    let a_name = match &rev {
+        Some(r) => format!("{} at {r}", fb.display()),
+        None => fa.display().to_string(),
+    };
+    println!("A          {a_name}");
+    println!("B          {}", fb.display());
+    for (side, n) in [("A", &na), ("B", &nb)] {
+        if !n.board_only.is_empty() {
+            println!("board only {side}: {} (no symbol stands for them: not compared)", n.board_only.join(", "));
+        }
+    }
+    for l in pcbcraft::same::lines(&d, names) {
+        println!("{l}");
+    }
+    let renamed = if d.renamed.is_empty() { String::new() } else { format!(", {} under another name", d.renamed.len()) };
+    if same {
+        println!("same       the same circuit: {} parts, {} nets joining the same pins{renamed}", na.parts.len(), d.same_nets);
+    } else {
+        let n = d.only_a.len() + d.only_b.len() + d.values.len() + d.footprints.len() + d.pins_only_a.len() + d.pins_only_b.len() + d.nets.len() + if names { d.renamed.len() } else { 0 };
+        println!("differs    {n} difference(s); {} nets the same{renamed}", d.same_nets);
+    }
+    Ok(same)
 }
