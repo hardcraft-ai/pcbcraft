@@ -5089,10 +5089,31 @@ fn kicad_cannot_read(file: &Path) -> Option<String> {
     if std::env::var_os("PCBCRAFT_NO_KICAD_CHECK").is_some() {
         return None;
     }
-    let cli = CLI.get_or_init(|| kicad::cli().ok()).as_ref()?;
+    // KiCad that does not answer is said once, and the check is left out: the board is not held
+    // back for a question nobody is there to answer.
+    let skip = |e: String| eprintln!("  kicad      not checked whether KiCad reads the board: {e}");
+    let cli = CLI
+        .get_or_init(|| match kicad::cli() {
+            Ok(c) => Some(c),
+            Err(e) if e.starts_with(kicad::NO_ANSWER) => {
+                skip(e);
+                None
+            }
+            Err(_) => None,
+        })
+        .as_ref()?;
     // Any export loads the board first; the placement list is the lightest of them.
     let tmp = std::env::temp_dir().join(format!("pcbcraft-reads-{}.csv", std::process::id()));
-    let o = std::process::Command::new(cli).args(["pcb", "export", "pos", "--format", "csv", "-o"]).arg(&tmp).arg(file).output().ok()?;
+    let mut c = std::process::Command::new(cli);
+    c.args(["pcb", "export", "pos", "--format", "csv", "-o"]).arg(&tmp).arg(file);
+    let o = match kicad::output_within(&mut c, std::time::Duration::from_secs(60)) {
+        Ok(o) => o,
+        Err(e) if e.starts_with(kicad::NO_ANSWER) => {
+            skip(e);
+            return None;
+        }
+        Err(_) => return None,
+    };
     let _ = std::fs::remove_file(&tmp);
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     said.lines().find(|l| l.contains("Failed to load board")).map(|l| l.trim().to_string())

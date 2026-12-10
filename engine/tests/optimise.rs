@@ -197,6 +197,8 @@ struct Daemon {
 
 impl Daemon {
     fn start(dir: &Path, load: f64, hour: u32) -> Daemon {
+        // The runs the daemon starts are the test's own, and do not ask KiCad either.
+        std::env::set_var("PCBCRAFT_NO_KICAD_CHECK", "1");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let opts = Options { listen: String::new(), capacity: 2, store: dir.join("store"), exe: Some(PathBuf::from(EXE)), hours: Hours::default(), gauge: Some((Some(load), hour)), settle: Duration::ZERO, ..Options::new() };
         let thread = std::thread::spawn(move || service::run_on(listener, opts));
@@ -328,7 +330,7 @@ fn a_busy_machine_gives_no_cores_and_other_runs_do_not_wait() {
     let id = d.client().submit_as(&argv, &dir, Path::new(EXE), false).unwrap();
     let t0 = Instant::now();
     while d.client().job(id).unwrap().get("state").and_then(|s| s.as_str()) != Some("done") {
-        assert!(t0.elapsed() < Duration::from_secs(60), "the route waited behind the flagged board");
+        assert!(t0.elapsed() < Duration::from_secs(60), "the route waited behind the flagged board: {}", d.client().job(id).unwrap().pretty());
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(d.client().job(id).unwrap().get("idle").and_then(|v| v.as_bool()), Some(false));
