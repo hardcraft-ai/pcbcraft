@@ -65,6 +65,7 @@ pub mod rng;
 pub mod route;
 pub mod scene;
 pub mod schematic;
+pub mod same;
 pub mod schedit;
 pub mod schstyle;
 pub mod service;

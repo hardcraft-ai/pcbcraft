@@ -132,6 +132,17 @@ another way.
 
 After a series of changes run `pcbcraft erc FILE` and tell the person what is left.
 
+## Checking that the circuit did not change
+
+`pcbcraft schematic same FILE --rev HEAD` compares the schematic with what git has of it: the same parts, values
+and footprints, and every net joining the same pins. Nets are matched by their pins, so a renamed net shows as a
+`name` line and does not count (`--names` makes it count). `pcbcraft schematic same A B` compares two schematics,
+or a schematic and its board (`B.kicad_pcb`; the board's holes and logos with no symbol are left out). Exit 1
+when they differ, with each difference on a line: a part only on one side, a value or footprint changed, a pin
+the part has on one side only, and `nets A … ≠ B …` for pins that moved between nets, with `(loose)` for a pin
+joined to nothing. Run it after tidying a drawing or moving parts about, before the work is committed, and show
+the person what it says.
+
 ## Checking each part's package
 
 A part's package is said twice: by its footprint's name (`Capacitor_SMD:C_0603_1608Metric` is a plain 0603 chip)
