@@ -11,8 +11,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { registerBox } = require('./box');
+const install = require('./install');
 
 let diagnostics;
+// The extension's own context, for what is asked from places that are not handed it.
+let ours;
 const panels = new Map();
 // Schematic tabs, by the file opened.
 const schPanels = new Map();
@@ -21,6 +24,8 @@ const bomPanels = new Map();
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
+  ours = context;
+  startup(context).catch((e) => log().appendLine(`startup: ${e}`));
   skills(context, false).catch((e) => log().appendLine(`skills: ${e}`));
   registerBox(context, { run, page, log, whichBoard });
   context.subscriptions.push(
@@ -31,6 +36,7 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
     vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
     vscode.commands.registerCommand('pcbcraft.skills', () => skills(context, true)),
+    vscode.commands.registerCommand('pcbcraft.install', () => fetchProgram(context, true)),
     vscode.commands.registerCommand('pcbcraft.schematic', (uri) => openSchematic(context, uri?.fsPath)),
     vscode.commands.registerCommand('pcbcraft.bom', async (uri) => {
       const file = await whichBoard(uri);
@@ -60,7 +66,7 @@ function activate(context) {
           try {
             schPanels.set(file, new SchematicPanel(context, file, panel));
           } catch (e) {
-            vscode.window.showErrorMessage(String(e.message || e));
+            tell(e);
           }
         },
       },
@@ -77,7 +83,7 @@ function activate(context) {
           try {
             panels.set(file, new BoardPanel(context, file, panel));
           } catch (e) {
-            vscode.window.showErrorMessage(String(e.message || e));
+            tell(e);
           }
         },
       },
@@ -165,7 +171,7 @@ async function openSchematic(context, file) {
   try {
     schPanels.set(sch, new SchematicPanel(context, sch));
   } catch (e) {
-    vscode.window.showErrorMessage(String(e.message || e));
+    tell(e);
   }
 }
 
@@ -181,17 +187,101 @@ async function openBoardOf(context, sch) {
   await open(context, vscode.Uri.file(board));
 }
 
-/// The pcbcraft program: as set, or found where it is usually installed.
-function program() {
+/// The pcbcraft program is not on this machine.
+class Missing extends Error {}
+
+/// The pcbcraft program: as set, or found where it is usually installed. Where there is none it is
+/// offered from the releases, unless `quiet`.
+function program(quiet) {
   const set = vscode.workspace.getConfiguration('pcbcraft').get('path');
   if (set) return set;
   const name = process.platform === 'win32' ? 'pcbcraft.exe' : 'pcbcraft';
-  const dirs = (process.env.PATH || '').split(path.delimiter).concat([path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.cargo', 'bin')]);
+  const dirs = (process.env.PATH || '').split(path.delimiter).concat([path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.cargo', 'bin'), install.home()]);
   for (const d of dirs) {
     const p = path.join(d, name);
     if (d && fs.existsSync(p)) return p;
   }
-  throw new Error('pcbcraft was not found: install it (github.com/hardcraft-ai/pcbcraft/releases) or set pcbcraft.path');
+  if (!quiet && ours) fetchProgram(ours, false, 'the pcbcraft program, which does the work behind the tabs, was not found on this machine.');
+  throw new Missing('pcbcraft was not found: install it (PCBCraft: Install or update the pcbcraft program) or set pcbcraft.path');
+}
+
+/// What went wrong, said once: that the program is missing is said by the offer to fetch it.
+function tell(e) {
+  if (!(e instanceof Missing)) vscode.window.showErrorMessage(String(e.message || e));
+}
+
+/// At the start: the program looked for, put where the terminals find it, and compared with the
+/// engine this extension's page was made beside.
+async function startup(context) {
+  let exe;
+  try {
+    exe = program(true);
+  } catch (e) {
+    return fetchProgram(context, false, 'the pcbcraft program, which does the work behind the tabs, was not found on this machine.');
+  }
+  onPath(context, exe);
+  // A program the person set themselves is theirs to keep up.
+  if (vscode.workspace.getConfiguration('pcbcraft').get('path')) return;
+  const made = path.join(context.extensionPath, 'media', 'needs');
+  if (!fs.existsSync(made)) return;
+  const needs = fs.readFileSync(made, 'utf8').trim();
+  const have = await install.version(exe);
+  const pair = `${have}<${needs}`;
+  // Asked once for each pair of versions: "Not now" is an answer.
+  if (!install.older(have, needs) || context.globalState.get('updateOffered') === pair) return;
+  await context.globalState.update('updateOffered', pair);
+  // Only the program this extension's own folder holds is replaced; one found elsewhere (a build
+  // of the person's own, a package) is theirs, and a newer one put beside it would not be the one found.
+  if (path.dirname(exe) !== install.home()) return vscode.window.showWarningMessage(`PCBCraft: ${exe} is pcbcraft ${have}, older than the ${needs} this extension was made with. Some of the tabs may not work until it is updated.`);
+  await fetchProgram(context, false, `pcbcraft ${have} on this machine is older than the ${needs} this extension was made with.`);
+}
+
+/// The folder of the program on the PATH of VS Code's terminals, where an AI and the person run
+/// it, when it is not there already (~/.local/bin is not, on a Mac as it comes).
+function onPath(context, exe) {
+  const dir = path.dirname(exe);
+  const env = context.environmentVariableCollection;
+  if ((process.env.PATH || '').split(path.delimiter).includes(dir)) return env.delete('PATH');
+  env.description = 'pcbcraft, where the PCBCraft extension found it';
+  env.append('PATH', path.delimiter + dir);
+}
+
+let fetching = null;
+// When the person last said no to the offer: it is not made again on its own for a while.
+let declined = 0;
+/// The program fetched from the project's releases into its usual folder: asked first (`why` says
+/// what for), or at once when the person asked for it themselves. One question at a time, and
+/// after a no not again for five minutes: every tab and check that needs the program comes here.
+function fetchProgram(context, asked, why) {
+  if (!asked && Date.now() - declined < 300000) return Promise.resolve();
+  fetching ||= (async () => {
+    const where = install.home();
+    const shown = where.startsWith(os.homedir()) && process.platform !== 'win32' ? `~${where.slice(os.homedir().length)}` : where;
+    if (!install.asset()) {
+      const how = await vscode.window.showErrorMessage(`PCBCraft: there is no ready-made pcbcraft for ${process.platform} ${process.arch}. It builds from the source with Rust alone.`, 'How to build it');
+      if (how) vscode.env.openExternal(vscode.Uri.parse('https://github.com/hardcraft-ai/pcbcraft#with-claude-code'));
+      return;
+    }
+    const go = asked ? 'Install' : await vscode.window.showInformationMessage(`PCBCraft: ${why} Fetch the latest release from github.com/hardcraft-ai/pcbcraft into ${shown}?`, 'Install', 'Set the path', 'Not now');
+    if (go === 'Set the path') return vscode.commands.executeCommand('workbench.action.openSettings', 'pcbcraft.path');
+    if (go !== 'Install') {
+      declined = Date.now();
+      return;
+    }
+    try {
+      const exe = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'PCBCraft: fetching the pcbcraft program' }, () => install.install({ dir: where }));
+      const v = await install.version(exe);
+      onPath(context, exe);
+      log().appendLine(`pcbcraft ${v} → ${exe}`);
+      vscode.window.showInformationMessage(`PCBCraft: pcbcraft ${v} is in ${shown}. Tabs opened from now on use it; a new terminal finds it too.`);
+    } catch (e) {
+      const page = await vscode.window.showErrorMessage(`PCBCraft: the program was not fetched: ${e.message || e}`, 'Open the releases');
+      if (page) vscode.env.openExternal(vscode.Uri.parse('https://github.com/hardcraft-ai/pcbcraft/releases/latest'));
+    }
+  })().finally(() => {
+    fetching = null;
+  });
+  return fetching;
 }
 
 function run(args) {
@@ -244,7 +334,7 @@ async function open(context, uri) {
   try {
     panels.set(file, new BoardPanel(context, file));
   } catch (e) {
-    vscode.window.showErrorMessage(String(e.message || e));
+    tell(e);
   }
 }
 

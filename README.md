@@ -92,7 +92,7 @@ curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.
 ```
 
 That puts the `pcbcraft` command into `~/.local/bin` (it says if that is not on your PATH) and the skills into
-`~/.claude/skills`, from the latest release (macOS on Apple silicon, Linux x86-64; `PCBCRAFT_VERSION=v0.0.5` for a
+`~/.claude/skills`, from the latest release (macOS, Linux x86-64; `PCBCRAFT_VERSION=v0.0.5` for a
 given one). The same line updates both. `pcbcraft version` says which you have; say it in an issue. Restore points
 are git commits, so git must know who you are (`git config --global user.name`).
 
@@ -131,8 +131,10 @@ name the assistant it may start: `pcbcraft home --assistant "claude -p {task} --
 
 ## In VS Code
 
-The board in a tab beside your code and Claude: `pcbcraft-X.vsix` from the release, installed with
-`code --install-extension pcbcraft-X.vsix` (it asks once to put the skills into `~/.claude/skills`). Open a
+The board in a tab beside your code and Claude: the extension **PCBCraft** (`hardcraft.pcbcraft`) from the VS Code
+Marketplace, or from Open VSX in the editors made from VS Code; the same as `pcbcraft-X.vsix` in each release
+(`code --install-extension pcbcraft-X.vsix`). It fetches the `pcbcraft` command when the machine has none, and
+asks once to put the skills into `~/.claude/skills`. Open a
 `.kicad_pcb` with **PCBCraft: Open the board** or Open With. The tab works on the board where it lies, in your own git
 repository, and draws it again whenever the file is written; **Show Claude** puts what you see and have picked into
 the chat, and Claude changes the board with `pcbcraft`. **What changed on the board** shows a commit, or what is not

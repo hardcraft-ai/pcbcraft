@@ -122,6 +122,32 @@ jobs:
             engine/target/release/pcbcraft
             engine/target/release/pcbcraft-store
             out/routed.svg
+      # The same for Macs with an Intel processor, built across on this one. Where the machine can
+      # run it (Rosetta), the made-up board goes through the whole chain with it as well.
+      - name: engine for Intel Macs
+        working-directory: engine
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          (cd ../store && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/engine/target" cargo build --release --target x86_64-apple-darwin)
+          x="$PWD/target/x86_64-apple-darwin/release/pcbcraft"
+          file "$x" | grep -q x86_64
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            mkdir -p ../out-x86 && cd ../out-x86
+            "$x" version
+            "$x" synth -o demo.kicad_pcb --parts 80
+            "$x" place demo.kicad_pcb -o placed.kicad_pcb --quiet
+            "$x" route placed.kicad_pcb -o routed.kicad_pcb --quiet
+            "$x" check routed.kicad_pcb
+          else
+            echo "no Rosetta on this machine: built, not run"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcbcraft-macos-x86_64
+          path: |
+            engine/target/x86_64-apple-darwin/release/pcbcraft
+            engine/target/x86_64-apple-darwin/release/pcbcraft-store
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -151,6 +177,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The VS Code Marketplace takes this run's own identity in place of a token (below).
+      id-token: write
     env:
       TAG: ${{ inputs.release || github.ref_name }}
     steps:
@@ -163,6 +191,8 @@ jobs:
           mkdir -p rel
           tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft pcbcraft-store
           if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft pcbcraft-store; fi
+          # Two files of one folder: the artifact holds them without the folders above.
+          if [ -d art/pcbcraft-macos-x86_64 ]; then tar -czf rel/pcbcraft-macos-x86_64.tar.gz -C art/pcbcraft-macos-x86_64 pcbcraft pcbcraft-store; fi
           (cd art/pcbcraft-windows-x86_64/engine/target/release && zip -q ../../../../../rel/pcbcraft-windows-x86_64.zip pcbcraft.exe pcbcraft-store.exe)
           if [ -d art/pcbcraft-app-macos ]; then cp art/pcbcraft-app-macos/*.dmg rel/PCBCraft-macos.dmg; fi
       # The VS Code extension, the app's page and the skills packed in it: made here so that no
@@ -172,8 +202,8 @@ jobs:
           node-version: 22
       - name: the VS Code extension
         run: |
-          sh rakenna.sh vscode
-          cp vscode/pcbcraft-*.vsix rel/
+          sh rakenna.sh vscode "${TAG#v}"
+          cp "vscode/pcbcraft-${TAG#v}.vsix" rel/
       # The skills and recipes, and the app's page with its libraries (fetched by the step before)
       # for pcbcraft review, which copies the viewers into every review.
       - name: the skills, recipes and page
@@ -186,13 +216,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "Install, or update, the command and the skills (macOS on Apple silicon, Linux):"
+            echo "Install, or update, the command and the skills (macOS, Linux):"
             echo
             echo '```sh'
             echo 'curl -fsSL https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/install.sh | sh'
             echo '```'
             echo
             echo "Windows: unpack pcbcraft-windows-x86_64.zip onto your PATH. The app for macOS is the disk image; it is not signed yet, so open it the first time with a right click and Open."
+            echo
+            echo "In VS Code, and the editors made from it: the extension PCBCraft (hardcraft.pcbcraft) from the Marketplace or Open VSX; it fetches the command when there is none. The .vsix here is the same."
           } > notes.md
           # Run again after the Mac job was run again (its runner came late): the release is there
           # already, and gets the files it lacks.
@@ -209,3 +241,14 @@ jobs:
             fi
             gh release create "$TAG" rel/* --title "PCBCraft $TAG" --notes-file notes.md --verify-tag
           fi
+      # The extension to the two places editors fetch it from, after the release is out: a fault
+      # here leaves the release as it is, and running the job again passes over what is there already.
+      # The Marketplace trusts this workflow of this repository (Trusted Publishing, set at the
+      # publisher hardcraft), so no token is kept for it. Open VSX takes a token (the secret OVSX_PAT).
+      - name: the extension to the VS Code Marketplace
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath "rel/pcbcraft-${TAG#v}.vsix"
+      - name: the extension to Open VSX
+        if: ${{ success() || failure() }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx@1.5.0 publish --skip-duplicate --packagePath "rel/pcbcraft-${TAG#v}.vsix"

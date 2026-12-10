@@ -8,6 +8,7 @@ repo=hardcraft-ai/pcbcraft
 ver="${PCBCRAFT_VERSION:-latest}"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) asset=pcbcraft-macos-arm64.tar.gz ;;
+  Darwin-x86_64) asset=pcbcraft-macos-x86_64.tar.gz ;;
   Linux-x86_64) asset=pcbcraft-linux-x86_64.tar.gz ;;
   *) echo "no ready-made pcbcraft for $(uname -s) $(uname -m): build it from the source (README, 'From source')"; exit 1 ;;
 esac

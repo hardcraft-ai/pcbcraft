@@ -1,13 +1,22 @@
 {
   "name": "pcbcraft",
   "displayName": "PCBCraft",
-  "description": "The board in a tab beside your code and your AI: PCBCraft's 3D view of a KiCad board, drawn again whenever the file is written, with its check in the Problems panel, and its bill of materials in a tab of its own, and a printed box for it in a tab of its own (.pc_box).",
+  "description": "A KiCad board in a tab beside your code and your AI: drawn again in 3D whenever the file is written, its check in the Problems panel, what changed since a commit, the bill of materials, the schematic, and a printed box for it.",
   "version": "0.0.45",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/hardcraft-ai/pcbcraft"
+  },
+  "homepage": "https://github.com/hardcraft-ai/pcbcraft/blob/main/vscode/README.md",
+  "bugs": {
+    "url": "https://github.com/hardcraft-ai/pcbcraft/issues"
+  },
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#0b0e14",
+    "theme": "dark"
   },
   "engines": {
     "vscode": "^1.90.0"
@@ -20,7 +29,18 @@
     "pcb",
     "kicad",
     "electronics",
-    "routing"
+    "hardware",
+    "eda",
+    "routing",
+    "autorouter",
+    "placement",
+    "schematic",
+    "bom",
+    "gerber",
+    "3d",
+    "enclosure",
+    "ai",
+    "claude"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -32,6 +52,16 @@
     "onCustomEditor:pcbcraft.box",
     "workspaceContains:**/*.pc_box"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "PCBCraft runs the pcbcraft program and git in the folder of the board, and takes the paths of programs from the settings: a folder is to be trusted first."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "The pcbcraft program reads and writes the board as a file on this machine."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -68,6 +98,11 @@
       {
         "command": "pcbcraft.skills",
         "title": "Install the skills for Claude",
+        "category": "PCBCraft"
+      },
+      {
+        "command": "pcbcraft.install",
+        "title": "Install or update the pcbcraft program",
         "category": "PCBCraft"
       },
       {
@@ -193,7 +228,7 @@
         "pcbcraft.path": {
           "type": "string",
           "default": "",
-          "description": "The pcbcraft program. Empty: looked for on the PATH, in ~/.local/bin and in ~/.cargo/bin."
+          "description": "The pcbcraft program. Empty: looked for on the PATH, in ~/.local/bin and in ~/.cargo/bin, and offered from the project's releases when it is not found."
         },
         "pcbcraft.printerHost": {
           "type": "string",
