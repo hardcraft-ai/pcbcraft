@@ -263,6 +263,22 @@ impl Project {
                 files.push(f.to_string_lossy().to_string());
             }
         }
+        // The schematic's other sheets, and the project's JSON files git already keeps (classes,
+        // measuring points: an update carries renamed nets into them), go with the board.
+        let dir = self.board_file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut beside: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        beside.sort();
+        for f in beside {
+            let s = f.to_string_lossy().to_string();
+            if files.contains(&s) {
+                continue;
+            }
+            let sheet = f.extension().is_some_and(|x| x == "kicad_sch");
+            let kept = f.extension().is_some_and(|x| x == "json") && self.git(&["ls-files", "--", &s]).is_ok_and(|o| !o.trim().is_empty());
+            if sheet || kept {
+                files.push(s);
+            }
+        }
         let mut add = vec!["add", "--"];
         add.extend(files.iter().map(|s| s.as_str()));
         self.git(&add)?;

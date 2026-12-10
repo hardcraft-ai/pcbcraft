@@ -30,6 +30,9 @@ pub enum Change {
     /// symbol, `exclude_from_bom` only comes (a footprint may keep itself out of the bill of
     /// materials on its own: a test point, a hole).
     Attr { part: String, attr: &'static str, on: bool },
+    /// The symbol moved to another sheet: the footprint's link to it (path, sheet name and file)
+    /// follows. Its place and copper stay.
+    Sheet { part: String, from: String, to: String },
 }
 
 impl Change {
@@ -45,6 +48,7 @@ impl Change {
             Change::Attr { part, attr: "dnp", on: true } => format!("not fitted {part}: the symbol says it is not populated (out of the BOM and the placement list)"),
             Change::Attr { part, attr: "dnp", .. } => format!("fitted     {part}: the symbol no longer says it is not populated"),
             Change::Attr { part, attr, .. } => format!("off BOM    {part}: the symbol is kept out of the bill of materials ({attr})"),
+            Change::Sheet { part, from, to } => format!("sheet      {part}: {from} → {to} (its place and copper stay)"),
         }
     }
 }
@@ -120,6 +124,10 @@ pub fn plan(board: &Board, netlist: &Sx) -> Plan {
             }
             continue;
         };
+        let sheet = s.comp.child("sheetpath").and_then(|x| x.child("names")).and_then(|t| t.text(1)).unwrap_or("/");
+        if !part.sheet.is_empty() && part.sheet != sheet {
+            p.changes.push(Change::Sheet { part: r.clone(), from: part.sheet.clone(), to: sheet.to_string() });
+        }
         if s.value != part.value {
             p.changes.push(Change::Value { part: r.clone(), from: part.value.clone(), to: s.value.clone() });
         }
@@ -354,6 +362,28 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
                 let at = items.iter().rposition(|c| c.head() == "footprint").map_or(items.len(), |i| i + 1);
                 items.insert(at, fp);
             }
+            Change::Sheet { part, to, .. } => {
+                let s = &syms[part];
+                let stamps = s.comp.child("sheetpath").and_then(|x| x.child("tstamps")).and_then(|t| t.text(1)).unwrap_or("/");
+                let stamp = s.comp.child("tstamps").and_then(|t| t.text(1)).unwrap_or("");
+                let file = s.comp.children("property").find(|x| x.child("name").and_then(|v| v.text(1)) == Some("Sheetfile")).and_then(|x| x.child("value")).and_then(|v| v.text(1)).map(String::from);
+                let items = doc.root.items_mut().ok_or("bad board file")?;
+                let Some(v) = items.iter_mut().find(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())).and_then(|f| f.items_mut()) else { continue };
+                let mut set = |head: &str, val: String| match v.iter_mut().find(|x| x.head() == head).and_then(|x| x.items_mut()) {
+                    Some(list) => list[1] = Sx::str(val),
+                    None => {
+                        let at = v.iter().position(|x| matches!(x.head(), "attr" | "property" | "pad" | "fp_line" | "fp_text" | "model")).unwrap_or(v.len());
+                        v.insert(at, Sx::list(head, vec![Sx::str(val)]));
+                    }
+                };
+                if !stamp.is_empty() {
+                    set("path", format!("{stamps}{stamp}"));
+                }
+                set("sheetname", to.clone());
+                if let Some(f) = file {
+                    set("sheetfile", f);
+                }
+            }
             Change::Value { .. } | Change::Rename { .. } | Change::Attr { .. } => {}
         }
     }
@@ -485,4 +515,110 @@ pub fn update(path: &Path, schematic: &Path, apply: bool) -> Result<(Board, Doc,
     let (mut now, ndoc) = kicad::reparse(&doc, path)?;
     let done = take_up(&board, &mut now, &p);
     Ok((now, ndoc, p, done))
+}
+
+/// The project's own files after nets were renamed: the net class patterns in the .kicad_pro
+/// (a pattern of the old name alone is written for the new one; a wider pattern that no longer
+/// takes the net gets the new name beside it), the classes assigned outright, and every JSON file
+/// beside the board that names nets (classes.json, measuring points, logic analyser headers).
+/// With `write` false only what would change is said. One line each.
+pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> Result<Vec<String>, String> {
+    use crate::json::Json;
+    use crate::kicad::class_match;
+    let mut out = Vec::new();
+    if renames.is_empty() {
+        return Ok(out);
+    }
+    let pro = board.with_extension("kicad_pro");
+    if let Ok(text) = std::fs::read_to_string(&pro) {
+        let mut j = Json::parse(&text).map_err(|e| format!("{}: {e}", pro.display()))?;
+        let mut settings = j.get("net_settings").cloned().unwrap_or(Json::obj(vec![]));
+        let mut pats: Vec<Json> = settings.get("netclass_patterns").map(|p| p.as_arr().to_vec()).unwrap_or_default();
+        let field = |p: &Json, k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut changed = false;
+        let mut add: Vec<Json> = Vec::new();
+        for (from, to) in renames {
+            // A pattern added for an earlier name may take this one too.
+            if add.iter().any(|x| class_match(&field(x, "pattern"), to)) {
+                continue;
+            }
+            for p in pats.iter_mut() {
+                let (pat, class) = (field(p, "pattern"), field(p, "netclass"));
+                if !class_match(&pat, from) || class_match(&pat, to) {
+                    continue;
+                }
+                if pat == *from || pat == crate::classes::exact(from) {
+                    *p = Json::obj(vec![("netclass", class.as_str().into()), ("pattern", crate::classes::exact(to).into())]);
+                    out.push(format!("class      {class}: {from} → {to}"));
+                } else {
+                    // The same pattern under the sheet the net went into, when it takes the new
+                    // name: /EC_* becomes /EC/EC_* once for all the nets it took; else the name.
+                    let under = from.strip_prefix('/').and_then(|rest| to.strip_suffix(rest)).filter(|p| p.ends_with('/')).map(|p| format!("{p}{}", pat.trim_start_matches('/')));
+                    let new = match under {
+                        Some(u) if class_match(&u, to) => u,
+                        _ => crate::classes::exact(to),
+                    };
+                    if add.iter().any(|x| field(x, "netclass") == class && field(x, "pattern") == new) {
+                        continue;
+                    }
+                    if new == crate::classes::exact(to) {
+                        out.push(format!("class      {class}: {to} added, the pattern {pat} took {from} but not its new name"));
+                    } else {
+                        out.push(format!("class      {class}: {new} added beside {pat}, for the nets now in that sheet"));
+                    }
+                    add.push(Json::obj(vec![("netclass", class.as_str().into()), ("pattern", new.into())]));
+                }
+                changed = true;
+            }
+        }
+        pats.extend(add);
+        if let Some(Json::Obj(v)) = settings.get("netclass_assignments").cloned() {
+            let mut v2 = v.clone();
+            for (k, _) in v2.iter_mut() {
+                if let Some((_, to)) = renames.iter().find(|(f, _)| f == k) {
+                    out.push(format!("class      assigned outright: {k} → {to}"));
+                    *k = to.clone();
+                    changed = true;
+                }
+            }
+            settings.set("netclass_assignments", Json::Obj(v2));
+        }
+        if changed && write {
+            settings.set("netclass_patterns", Json::Arr(pats));
+            j.set("net_settings", settings);
+            std::fs::write(&pro, j.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
+        }
+    }
+    // Net names as JSON strings in the project's other files.
+    let dir = board.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect()).unwrap_or_default();
+    files.sort();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let mut now = text.clone();
+        let mut n = 0;
+        for (from, to) in renames {
+            let (a, b) = (Json::from(from.as_str()).write(), Json::from(to.as_str()).write());
+            let k = now.matches(&a).count();
+            if k > 0 {
+                now = now.replace(&a, &b);
+                n += k;
+            }
+        }
+        if n > 0 {
+            out.push(format!("names      {}: {n} net name(s)", f.file_name().unwrap_or_default().to_string_lossy()));
+            if write {
+                std::fs::write(&f, now).map_err(|e| format!("{}: {e}", f.display()))?;
+            }
+        }
+    }
+    // Notes are the person's words: only said.
+    for f in std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect::<Vec<_>>()).unwrap_or_default() {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let hits: Vec<&String> = renames.iter().map(|(from, _)| from).filter(|from| text.contains(from.as_str())).collect();
+        if !hits.is_empty() {
+            out.push(format!("note       {} names {} by the old name: not changed", f.file_name().unwrap_or_default().to_string_lossy(), hits.iter().take(4).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    Ok(out)
 }

@@ -190,7 +190,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            Update PCB from Schematic: values, footprints (exchanged in
                                            place), pads onto other nets, nets renamed (their copper stays),
                                            parts new (beside the board) or gone, parts the symbol says are
-                                           not populated or kept out of the BOM. Without --apply only the
+                                           not populated or kept out of the BOM, symbols moved to another
+                                           sheet (the footprint's link follows; renamed nets take their
+                                           class patterns and names in the project's JSON files along).
+                                           Without --apply only the
                                            list. With it the copper that ends in a changed pad is taken up
                                            and its nets are left open for route --link; the rest stays
   pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
@@ -918,6 +921,16 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            wires, labels and sheet boxes, each on its net by the
                                            board's names (KiCad's netlist; --no-kicad: from the
                                            labels). --svg DIR draws each sheet there (kicad-cli)
+  pcbcraft schematic sheet FILE --new NAME --parts REF,REF… [--file F.kicad_sch] [--at X,Y] [--sheet S] [--json]
+                                           move parts with their wires off a sheet into a new sheet of
+                                           their own (NAME.kicad_sch beside it), its box where they
+                                           stood (--at puts it elsewhere). Each net that crosses the
+                                           box's edge gets a pin and keeps the name it had (an unnamed
+                                           one is named after a moved pin), a net wholly inside gets
+                                           the sheet's path (/NAME/…), a supply gets its own symbol
+                                           inside. The circuit is compared before and after: when it
+                                           is not the same, nothing is kept. Then pcbcraft update
+                                           takes the new names and paths into the board
   pcbcraft schematic same A B [--names] [--json] [--no-kicad]
   pcbcraft schematic same FILE --rev REV [--names] [--json] [--no-kicad]
                                            whether two schematics, or a schematic and a board
@@ -6097,11 +6110,27 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
         println!("nothing to do: the board is as the schematic says");
         return Ok(true);
     }
+    let renames: Vec<(String, String)> = plan.changes.iter().filter_map(|c| match c {
+        pcbcraft::update::Change::Rename { from, to } => Some((from.clone(), to.clone())),
+        _ => None,
+    }).collect();
     if !apply {
+        for l in pcbcraft::update::carry_names(&path, &renames, false)? {
+            println!("  {l}");
+        }
         println!("next       --apply writes them; the copper that ends in a changed pad is taken up and its nets left open");
         return Ok(true);
     }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    // The project's files follow the names when the board written is the project's own.
+    let mut b = b;
+    if out == path && !renames.is_empty() {
+        for l in pcbcraft::update::carry_names(&path, &renames, true)? {
+            println!("  {l}");
+        }
+        // The classes as the project now has them, for the check.
+        b = kicad::load(&out)?.0;
+    }
     let chk = drc::check(&b);
     println!("copper     {} track(s) and {} via(s) taken up where pads changed", done.tracks, done.vias);
     print_check(&b, &chk);
@@ -7231,6 +7260,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if argv.first().map(|s| s.as_str()) == Some("same") {
         return schematic_same(&argv[1..]);
+    }
+    if argv.first().map(|s| s.as_str()) == Some("sheet") {
+        return schematic_sheet(&argv[1..]);
     }
     let a = Args::parse(argv, &["json", "no-kicad"])?;
     let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic FILE.kicad_sch")?;
@@ -10027,4 +10059,46 @@ fn schematic_same(argv: &[String]) -> Result<bool, String> {
         println!("differs    {n} difference(s); {} nets the same{renamed}", d.same_nets);
     }
     Ok(same)
+}
+
+fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheet FILE --new NAME --parts REF,REF…")?;
+    let name = a.get("new").ok_or("--new NAME: the new sheet's name")?.to_string();
+    let parts: Vec<String> = a.get("parts").ok_or("--parts REF,REF…: the parts that go into it")?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let at = match a.get("at") {
+        Some(s) => {
+            let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("--at {s}: X,Y in mm"))).collect::<Result<_, _>>()?;
+            if v.len() != 2 {
+                return Err(format!("--at {s}: X,Y in mm"));
+            }
+            Some((v[0], v[1]))
+        }
+        None => None,
+    };
+    let o = pcbcraft::schedit::SheetOptions { name, file: a.get("file").map(String::from), at };
+    let done = pcbcraft::schedit::make_sheet(&file, a.get("sheet"), &parts, &o)?;
+    if a.has("json") {
+        let j = Json::obj(vec![
+            ("file", done.file.to_string_lossy().to_string().into()),
+            ("parts", Json::Arr(done.parts.iter().map(|s| s.as_str().into()).collect())),
+            ("pins", Json::Arr(done.pins.iter().map(|(n, s)| Json::obj(vec![("name", n.as_str().into()), ("shape", s.as_str().into())])).collect())),
+            ("renamed", Json::Arr(done.renamed.iter().map(|(x, y)| Json::obj(vec![("from", x.as_str().into()), ("to", y.as_str().into())])).collect())),
+        ]);
+        println!("{}", j.write());
+        return Ok(true);
+    }
+    println!("sheet      {} with {} part(s): {}", done.file.display(), done.parts.len(), done.parts.join(", "));
+    for (n, s) in &done.pins {
+        println!("pin        {n} ({s})");
+    }
+    for l in &done.said {
+        println!("{l}");
+    }
+    for (x, y) in &done.renamed {
+        println!("name       {x} → {y}");
+    }
+    println!("same       the circuit is the same as before");
+    println!("next       pcbcraft erc {}; pcbcraft update BOARD takes the names and paths into the board", file.display());
+    Ok(true)
 }

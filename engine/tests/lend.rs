@@ -358,13 +358,24 @@ fn a_machine_that_follows_takes_the_pcbcraft_the_daemon_holds() {
         let cmd = own.join("command");
         std::fs::copy(EXE, &cmd).unwrap();
         let out = dir.join("command.log");
-        let mut child = std::process::Command::new(&cmd)
-            .args(["lend", &d.addr(), "--key", KEY, "--name", "command", "--follow", "--store"])
-            .arg(dir.join("command-store"))
-            .stdout(std::fs::File::create(&out).unwrap())
-            .stderr(std::fs::File::create(dir.join("command.err")).unwrap())
-            .spawn()
-            .unwrap();
+        // A file just written may still be open for writing in a process another test thread
+        // forked meanwhile: Linux will not run it ("text file busy") until that one has gone.
+        let mut tries = 0;
+        let mut child = loop {
+            let r = std::process::Command::new(&cmd)
+                .args(["lend", &d.addr(), "--key", KEY, "--name", "command", "--follow", "--store"])
+                .arg(dir.join("command-store"))
+                .stdout(std::fs::File::create(&out).unwrap())
+                .stderr(std::fs::File::create(dir.join("command.err")).unwrap())
+                .spawn();
+            match r {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                r => break r.unwrap(),
+            }
+        };
         let started = |text: &str| text.lines().filter(|l| l.starts_with("lend       command:")).count();
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while started(&std::fs::read_to_string(&out).unwrap_or_default()) < 2 && std::time::Instant::now() < until {

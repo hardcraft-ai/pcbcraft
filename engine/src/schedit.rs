@@ -13,6 +13,10 @@ use crate::sexpr::Sx;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+#[path = "schsheet.rs"]
+mod sheet;
+pub use sheet::{make_sheet, SheetDone, SheetOptions};
+
 // ---------------------------------------------------------------- libraries
 
 fn home() -> PathBuf {
@@ -1422,12 +1426,17 @@ impl Doc {
 
     /// A power symbol at the end of a pin's stub, turned to point out of the pin.
     fn power_at(&mut self, p: &Placed, q: &PinAt, name: &str) -> Result<(), String> {
+        self.power_id_at(p, q, &format!("power:{name}"), name)
+    }
+
+    /// The power symbol `id` with the value `name` (the net it stands for) at a pin.
+    fn power_id_at(&mut self, p: &Placed, q: &PinAt, id: &str, name: &str) -> Result<(), String> {
         let pts = self.points();
         let here = self.at_pin(q, &pts);
         if here.iter().any(|s| s == &format!("label {name}")) {
             return Ok(());
         }
-        let id = format!("power:{name}");
+        let id = id.to_string();
         let lib = match self.lib(&id) {
             Some(l) => l.clone(),
             None => match library_symbol(&self.project_dir, &id) {
