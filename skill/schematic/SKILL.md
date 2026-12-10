@@ -293,7 +293,7 @@ The commands place parts where there is room; the layout is your judgement, foll
 `pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM]` does the mechanical part of a
 page: each hierarchical label goes out to the edge it faces, with a wire from the pin it stood at (a second label
 of the same name joins the first port by a wire and goes); the smallest paper the drawing fits is chosen (or
-`--paper`), and the drawing is moved to the middle of it, on the 2.54 mm grid. Where no clear wire of `--max`
+`--paper`), and the drawing is moved to the middle of it, by whole steps of twice the style's grid (2.54 mm). Where no clear wire of `--max`
 (127 mm) reaches, the label stays by its pin and is said: move the parts in its way, or leave it. Parts keep their
 places to each other, so the grouping stays yours. A sheet split off with `sheet`, in order:
 
@@ -306,6 +306,50 @@ places to each other, so the grouping stays yours. A sheet split off with `sheet
 
 Each step checks that the circuit is the same and keeps the sheet as it was when it is not; a second run of
 `layout` finds nothing to do.
+
+`layout` and `rewire` draw their wires as `connect` does: on the style's grid, round other wires where the style
+says `crossings: avoid`. A port or a label that only a wire across another would reach stays where it is and is
+said.
+
+## Shapes a reader knows
+
+A style's rules say in words how its sheets are drawn (`pcbcraft schematic style FILE` prints them). Most rules
+come to a few shapes, and a reader finds their way on a sheet by them. Place the parts for the shape first
+(`add --at`, `set REF --at X,Y --rot 90`), then join: `connect --as wires` draws the short clear way between two
+pins and goes round what stands between them, so where the parts stand decides the shape.
+
+- **Stage after stage.** Signals go from left to right, a stage beside the next with two or three grid steps
+  between them. Inputs come in as ports at the left edge, the output leaves as a port at the right, straight on from
+  the last stage's output pin. A line from a port to its pin has one step in it at most: put the part at the
+  port's height.
+- **A pull-up or pull-down** stands upright right beside the port or pin it serves, above or below the line, with
+  a dot on the line and its supply or ground straight above or below it.
+- **Feedback round a part** (a gate made an oscillator, the resistor over an amplifier): a short loop round the
+  symbol. From the output side straight down or up, level under or over the symbol clear of its reference and
+  value, and in at the pin on the other side; the part in the loop lies in the level run. Join it pin by pin in
+  the order of the loop.
+- **A flip-flop halving a clock** (its inverted output back to its data input): a rectangle over the symbol and
+  its supply's name; the output goes on level to its port, from a dot on the line.
+- **A net with several ends** leaves the line at a dot, and each branch goes to the height of its pin before it
+  turns in. Join the pins in the order they lie along the line, nearest first: branches then do not cross.
+- **Supplies up, grounds down.** A supply pin gets a short upright stub with the supply's name at its end, a
+  ground pin the ground symbol under it. No supply wire runs across the sheet.
+- **The supply in a row of its own** along the bottom of the sheet: the power unit of a part drawn in several
+  units, its bypass capacitors side by side on one level rail with their grounds under them, the bead or regulator
+  that feeds the rail at its left end, the power flag and a test point onto the rail from above.
+- **Channels alike, one above the other.** Channels that do the same (a measuring one and its reference, left and
+  right) are drawn the same, at the same x, one above the other; the stage that takes them both stands after
+  them, halfway between them in height. Draw one, then give the parts of the next the same places a fixed step
+  lower.
+- **A name only where it tells something** (an oscillator's output, a test point's net): level, on the wire right
+  after the pin. Texts level; a reference and a value beside their symbol (right of an upright resistor), never on
+  a wire or another text.
+
+Two things hold whatever the style: wires of two nets do not cross where a way round is to be had, however long,
+and everything stands on the grid. When `connect` says that a wire crosses, or draws the loop the wrong way round,
+the parts stand wrong for the shape: `disconnect` the pin, move the part (`set --by`) so that the way wanted is
+the short one, and join again. After each shape run `pcbcraft schematic check FILE BOARD --sheet S`; the sheet is
+done when it finds nothing.
 
 ## The drawing style
 

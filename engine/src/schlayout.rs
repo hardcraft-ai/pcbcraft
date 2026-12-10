@@ -23,10 +23,10 @@ const PAPERS: [(&str, f64, f64); 5] = [("A4", 297.0, 210.0), ("A3", 420.0, 297.0
 /// From the paper's edge to the drawing, and the strip at the bottom the title block takes.
 const MARGIN: f64 = 15.0;
 const TITLE: f64 = 35.0;
-const GRID: f64 = 2.54;
-
-fn grid(v: f64) -> f64 {
-    (v / GRID).round() * GRID
+/// To the nearest of every second line of the style's grid (2.54 mm on the usual one): where
+/// ports stand and how far the drawing moves.
+fn grid(v: f64, step: f64) -> f64 {
+    (v / step).round() * step
 }
 
 fn grow(b: &mut [f64; 4], r: [f64; 4]) {
@@ -133,6 +133,7 @@ impl Doc {
     /// of `max` or less reaches.
     fn ports_to_edges(&mut self, max: f64) -> (Vec<String>, Vec<String>) {
         let (mut moved, mut stayed) = (Vec::new(), Vec::new());
+        let step = 2.0 * self.style.grid;
         let Some(b) = self.extent(false, true) else { return (moved, stayed) };
         let Some(parts) = self.extent(false, false) else { return (moved, stayed) };
         let cx = (b[0] + b[2]) / 2.0;
@@ -140,9 +141,9 @@ impl Doc {
         // ports join the column of those there, or go three steps out of everything.
         let all: Vec<P> = self.items().iter().filter(|it| it.head() == "hierarchical_label").map(|it| (at3(it).0, at3(it).1)).collect();
         let xl = all.iter().map(|p| p.0).filter(|x| *x < parts[0] - 1.0).fold(f64::INFINITY, f64::min);
-        let xl = if xl.is_finite() { xl } else { grid(b[0] - 3.0 * GRID) };
+        let xl = if xl.is_finite() { xl } else { grid(b[0] - 3.0 * step, step) };
         let xr = all.iter().map(|p| p.0).filter(|x| *x > parts[2] + 1.0).fold(f64::NEG_INFINITY, f64::max);
-        let xr = if xr.is_finite() { xr } else { grid(b[2] + 3.0 * GRID) };
+        let xr = if xr.is_finite() { xr } else { grid(b[2] + 3.0 * step, step) };
         let ports: Vec<(usize, String, P)> = self
             .items()
             .iter()
@@ -204,10 +205,10 @@ impl Doc {
             let uuid = old.child("uuid").cloned().unwrap_or_else(|| self.uuid());
             let mut done = false;
             'sides: for (ex, d) in sides {
-                for step in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0] {
-                    let e = (ex, p.1 + step * GRID);
+                for n in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0] {
+                    let e = (ex, p.1 + n * step);
                     // Not near another port, not on anything, not on a wire's middle.
-                    if taken.iter().any(|t| (t.0 - e.0).abs() < 0.01 && (t.1 - e.1).abs() < 2.0 * GRID - 0.01)
+                    if taken.iter().any(|t| (t.0 - e.0).abs() < 0.01 && (t.1 - e.1).abs() < 2.0 * step - 0.01)
                         || self.points().contains_key(&k(e.0, e.1))
                         || self.wire_segs().iter().any(|(a, b)| on_segment(e, *a, *b))
                     {
@@ -256,8 +257,9 @@ pub fn layout(file: &Path, sheet: Option<&str>, paper: Option<&str>, edges: bool
     if !fits(pw, ph) {
         return Err(format!("the drawing is {} × {} mm and does not fit {name}: a bigger paper, or the sheet split", fmt(w), fmt(h)));
     }
-    let dx = grid(MARGIN + (pw - 2.0 * MARGIN - w) / 2.0 - b[0]);
-    let dy = grid(MARGIN + (ph - 2.0 * MARGIN - TITLE - h) / 2.0 - b[1]);
+    let step = 2.0 * doc.style.grid;
+    let dx = grid(MARGIN + (pw - 2.0 * MARGIN - w) / 2.0 - b[0], step);
+    let dy = grid(MARGIN + (ph - 2.0 * MARGIN - TITLE - h) / 2.0 - b[1], step);
     {
         let v = doc.root.items_mut().ok_or("the sheet is empty")?;
         if dx != 0.0 || dy != 0.0 {
