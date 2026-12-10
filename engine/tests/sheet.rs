@@ -90,3 +90,19 @@ fn a_part_not_there_is_refused_and_nothing_is_written() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), was);
     assert!(!f.with_file_name("X.kicad_sch").exists());
 }
+
+#[test]
+fn a_free_text_is_taken_away_by_its_words() {
+    let f = flat("text");
+    let mut d = pcbcraft::schedit::open(&f, None).unwrap();
+    d.text("Power", 20.0, 20.0, 2.0);
+    d.text("Power", 100.0, 20.0, 2.0);
+    d.save().unwrap();
+    let mut d = pcbcraft::schedit::open(&f, None).unwrap();
+    assert!(d.remove_text("Nothing", None).is_err());
+    assert_eq!(d.remove_text("Power", Some((99.0, 21.0))).unwrap(), 1);
+    d.save().unwrap();
+    let text = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(text.matches("\"Power\"").count(), 1);
+    assert!(text.contains("(at 20.32 20.32"), "the far one went, the near one to (20, 20) stays: {text}");
+}

@@ -155,6 +155,15 @@ controller, a measuring front end):
   `/EC_*` gets `/EC/EC_*` beside it), and so do net names in the project's JSON files (classes.json, measuring
   points, logic analyser headers). Notes are only named. Run `check` after: it should say what it said before.
 
+## Texts that lie over each other
+
+`pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over another part, a wire
+or another text the least way to where it is clear, near its own part; a free text (a heading) may go further.
+It reads where KiCad draws each text (kicad-cli), so it needs KiCad. `--dry-run` lists the collisions without
+writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
+names: what is left is said, and is for moving the wires or the parts (`set --at`). A free text no longer wanted:
+`pcbcraft schematic text FILE "Words" --remove [--at X,Y]`.
+
 ## Checking that the circuit did not change
 
 `pcbcraft schematic same FILE --rev HEAD` compares the schematic with what git has of it: the same parts, values
