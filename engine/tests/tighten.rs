@@ -208,3 +208,45 @@ fn a_routed_board_has_no_piece_twice_and_no_loose_stub() {
     assert_eq!((chk.missing_links(), chk.count("dangling")), (0, 0), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The straight piece out of a pad that stands off the routing grid, met by the router from the
+/// grid point beside its end: the short piece at a slant goes, and no sharp corner is left where
+/// it was (GitHub #25).
+#[test]
+fn the_joint_at_the_end_of_a_stub_off_the_grid_goes() {
+    // The pad's middle line at y = 10.005; the track from the grid point behind the stub's end.
+    let pts = [(5.0, 10.005), (6.075, 10.005), (6.0, 10.1), (6.0, 12.0), (5.0, 13.0)];
+    let mut b = board(&(pad("P1", 5.0, 10.005, 1.55, 0.6, 1) + &pad("P2", 5.0, 13.0, 1.0, 1.0, 1) + &run(1, &pts)));
+    let before = whole(&b);
+    assert_eq!(before.acute_corners, 1, "{:?}", before.corners);
+    let rep = tighten::tighten(&mut b, &[]);
+    let after = whole(&b);
+    assert_eq!(after.acute_corners, 0, "{rep:?} {:?}", b.tracks);
+    assert!(entries::entries(&b).is_empty(), "the entry still leaves the pad from its middle along its length");
+}
+
+/// A track that leaves its pad by the straight piece, turns round and comes back over the pad:
+/// the loop goes, and the track starts on the pad (GitHub #25).
+#[test]
+fn a_track_that_comes_back_over_its_pad_loses_the_loop() {
+    let pts = [(10.0, 10.005), (8.925, 10.005), (8.9, 10.0), (13.0, 10.0), (15.0, 12.0)];
+    let mut b = board(&(pad("P1", 10.0, 10.005, 1.55, 0.6, 1) + &pad("P2", 15.0, 12.0, 1.0, 1.0, 1) + &run(1, &pts)));
+    let before = whole(&b);
+    assert_eq!(before.acute_corners, 1, "{:?}", before.corners);
+    let rep = tighten::tighten(&mut b, &[]);
+    let after = whole(&b);
+    assert_eq!(after.acute_corners, 0, "{rep:?} {:?}", b.tracks);
+    assert!(b.tracks.iter().all(|t| t.a.x.min(t.b.x) > 9.9), "nothing left of the piece out of the pad's far end: {:?}", b.tracks);
+}
+
+/// Pulled tight with its faults given back: a board that checks no worse keeps everything, and
+/// names no net.
+#[test]
+fn what_holds_is_kept_and_no_net_is_given_back() {
+    let detour = [(5.0, 10.0), (8.0, 10.0), (10.0, 8.0), (10.0, 6.0), (10.2, 6.0), (14.2, 10.0), (15.0, 10.0)];
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &run(1, &detour)));
+    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &[], &["clearance", "edge", "keepout", "via_pad"]);
+    assert!(rep.nets == 1 && kept.back.is_empty() && !kept.all, "{rep:?} {kept:?}");
+    assert_eq!(chk.missing_links(), 0);
+    assert!((rep.after_mm - 10.0).abs() < 1e-3, "{rep:?}");
+}

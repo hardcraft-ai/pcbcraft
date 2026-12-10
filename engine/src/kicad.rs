@@ -1172,6 +1172,18 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
     };
     let mut body = extent(["F.CrtYd", "B.CrtYd"]);
     let mut margin = 0.0;
+    let drawn = !(body.is_empty() || body.area() < 0.01);
+    // A frame, inside which other parts may stand: a courtyard drawn as a ring (a rectangle
+    // within its outline), or, with no courtyard at all, pads of one net round an empty middle.
+    let hollow = if drawn {
+        let mut segs = Vec::new();
+        for g in fp.items().iter().filter(|g| g.head().starts_with("fp_") && g.head() != "fp_text" && ["F.CrtYd", "B.CrtYd"].contains(&layer_name(g).unwrap_or(""))) {
+            outline(g, &mut segs);
+        }
+        ring_hollow(&segs)
+    } else {
+        pad_hollow(&pads).map(|h| h.grow(-0.25))
+    };
     if body.is_empty() || body.area() < 0.01 {
         body = extent(["F.Fab", "B.Fab"]);
         margin = 0.25;
@@ -1215,7 +1227,99 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         locked: fp.flag("locked"),
         pads,
         body,
+        hollow,
     }
+}
+
+/// The inner rectangle of a courtyard drawn as a ring: the lines in loops (pieces that share
+/// their ends), the largest loop that is a rectangle along the axes and lies within the outline
+/// of the whole.
+fn ring_hollow(segs: &[(Pt, Pt)]) -> Option<Aabb> {
+    let key = |p: Pt| ((p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64);
+    let mut group: Vec<usize> = (0..segs.len()).collect();
+    let mut at: HashMap<(i64, i64), usize> = HashMap::new();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for (i, s) in segs.iter().enumerate() {
+        for p in [s.0, s.1] {
+            match at.get(&key(p)) {
+                Some(&j) => {
+                    let (a, b) = (root(&mut group, i), root(&mut group, j));
+                    group[a] = b;
+                }
+                None => {
+                    at.insert(key(p), i);
+                }
+            }
+        }
+    }
+    let mut loops: HashMap<usize, (Aabb, f64, bool)> = HashMap::new();
+    for i in 0..segs.len() {
+        let r = root(&mut group, i);
+        let e = loops.entry(r).or_insert((Aabb::empty(), 0.0, true));
+        e.0.add(segs[i].0);
+        e.0.add(segs[i].1);
+        e.1 += segs[i].0.dist(segs[i].1);
+        e.2 &= (segs[i].0.x - segs[i].1.x).abs() < 1e-6 || (segs[i].0.y - segs[i].1.y).abs() < 1e-6;
+    }
+    if loops.len() < 2 {
+        return None;
+    }
+    let mut whole = Aabb::empty();
+    for l in loops.values() {
+        whole.add(l.0.lo);
+        whole.add(l.0.hi);
+    }
+    loops
+        .values()
+        .filter(|(b, len, straight)| *straight && (len - 2.0 * (b.w() + b.h())).abs() < 1e-3 && b.w() >= 1.0 && b.h() >= 1.0)
+        .filter(|(b, ..)| b.lo.x > whole.lo.x + 0.05 && b.lo.y > whole.lo.y + 0.05 && b.hi.x < whole.hi.x - 0.05 && b.hi.y < whole.hi.y - 0.05)
+        .map(|l| l.0)
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+}
+
+/// The empty middle of a footprint whose pads, all of one net, stand round it (the walls of a
+/// shield): the largest box about the middle of the pads that none of them reaches into, when it
+/// is a good part of what the pads span.
+fn pad_hollow(pads: &[Pad]) -> Option<Aabb> {
+    let copper: Vec<&Pad> = pads.iter().filter(|p| p.kind != PadKind::NpThru).collect();
+    if copper.len() < 2 || copper[0].net == NO_NET || copper.iter().any(|p| p.net != copper[0].net) {
+        return None;
+    }
+    let boxes: Vec<Aabb> = copper.iter().map(|p| RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb()).collect();
+    let mut span = Aabb::empty();
+    for a in &boxes {
+        span.add(a.lo);
+        span.add(a.hi);
+    }
+    let c = span.center();
+    let mut inner = span;
+    for a in &boxes {
+        if inner.overlap(a) <= 0.0 {
+            continue;
+        }
+        // The box gives way on the side that costs it least, its middle staying in it.
+        let mut ways: Vec<Aabb> = Vec::new();
+        if a.hi.x <= c.x {
+            ways.push(Aabb { lo: Pt::new(a.hi.x, inner.lo.y), hi: inner.hi });
+        }
+        if a.lo.x >= c.x {
+            ways.push(Aabb { lo: inner.lo, hi: Pt::new(a.lo.x, inner.hi.y) });
+        }
+        if a.hi.y <= c.y {
+            ways.push(Aabb { lo: Pt::new(inner.lo.x, a.hi.y), hi: inner.hi });
+        }
+        if a.lo.y >= c.y {
+            ways.push(Aabb { lo: inner.lo, hi: Pt::new(inner.hi.x, a.lo.y) });
+        }
+        inner = ways.into_iter().max_by(|x, y| x.area().total_cmp(&y.area()))?;
+    }
+    (inner.w() >= 2.0 && inner.h() >= 2.0 && inner.area() >= 0.4 * span.area()).then_some(inner)
 }
 
 /// Design rules from a KiCad project file: board minimums, net classes and which net is in which class.

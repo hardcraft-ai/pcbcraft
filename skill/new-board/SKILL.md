@@ -67,7 +67,8 @@ One point at a time, each with the figures you found and a proposal; the user sa
 6. **Does the routing grid suit the parts?** Most fine pitches are metric now: at 0.5 and 0.8 mm every pad can
    stand on a 0.1 mm grid, at 0.65 mm every other one (all on 0.05 mm); inch pitches are mostly coarse and have room
    inside their pads. Where a part comes in several packages, prefer a metric one that suits the grid. `place`
-   snaps the parts it moves to the grid (`--snap`, the grid `route --grid` will use).
+   snaps the parts it moves to the grid (`--snap`, the grid `route --grid` will use); `pcbcraft snap BOARD` does
+   the same to a board that is placed already, without placing anything again.
 7. **Are the narrow passages of the outline wide enough?** For a tongue, bridge or neck of the board: add up the
    tracks and clearances of every net that must cross it, per layer, plus the edge clearance on both sides. Widen it
    in the outline when they do not fit; outlines drawn by guess are the usual cause.

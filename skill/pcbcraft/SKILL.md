@@ -117,8 +117,13 @@ conversation. The checklist, in this order, with figures for each:
    When a part comes in several packages, prefer a metric pitch that suits the board's grid (and the other
    parts): one grid then serves the whole board.
    `place` snaps the parts it moves to the routing grid at the end (`--snap 0.1`, the default; give the grid
-   `route --grid` will use): each moves by less than half a step so that the middles of its small pads stand on
-   grid points, and says how many do. Locked parts stay where they are: snap them by hand if they should.
+   `route --grid` will use): each moves by less than half a step so that the middles of its pads stand on
+   grid points, the small pads first, and says how many do. Locked parts stay where they are.
+   On a board that is placed already (by hand, or an old one to be routed again), `pcbcraft snap BOARD
+   [--grid 0.127] [REF…]` does this and nothing else: no part is placed again. Snap before routing: the router
+   meets a pad that stands off the grid through a short piece aside, and where many pads stand off it the board
+   comes out with more corners. A part stays when locked copper ends on its pads or the move would bring its
+   courtyard onto another's; other copper stays where it lay, still joined, and the line says so.
 
 Then the details:
 
@@ -339,6 +344,13 @@ rules (courtyards, clearance of its pads to other nets' copper, the edge, keep-o
 Capacitor_SMD:C_0805_2012Metric` (or a `.kicad_mod` file). The `nearest` line says why the closest place did not fit
 and what is in the way; `--json` gives the same as data. Ask this before moving a part, rather than moving and checking.
 
+A frame is a part that others may stand inside: the walls of a shield round what it covers. pcbcraft takes a part
+for one when its courtyard is drawn as a ring (an inner rectangle within the outline), or when it has no courtyard
+at all and its pads, all of one net, stand round an empty middle. `check` names them in a `frames` line with the
+room inside and how many parts stand there; `room`, `place` and the courtyard check then count a part wholly inside
+as clear of the frame (its pads keep their clearance as ever). A shield whose footprint draws one whole courtyard
+is taken at its word, as KiCad's own check takes it: draw the courtyard as a ring if parts belong inside.
+
 A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pad, not its middle:
 `room board.kicad_pcb C12 --near U1.E5 --pad 1` puts pad 1 of C12 as near the centre of U1.E5 as it fits.
 `--clear U1:0.3` keeps the courtyard that far from U1's, to leave the ways out of the pins at its rim free
@@ -397,7 +409,10 @@ being the copper of a net from one point that holds it (a pad, a via, a branch) 
 - **Copper that joins nothing more** is taken away: a piece lying on another piece of its net or wholly on one
   of its pads, a stretch running
   along other copper of its net between points that are joined without it, a loop that leaves a pad and comes
-  back into it. The dead end this leaves is cut back to where something holds the track.
+  back into it or over it. The dead end this leaves is cut back to where something holds the track.
+- **A short joint goes**: the piece of a tenth of a millimetre or so, at any angle, by which a track met the
+  straight piece out of a pad that stands off the routing grid. The two pieces it joined are drawn out to where
+  their lines cross, or the way out of the pad is laid again; the sharp corner at the pad goes with it.
 - **A detour is cut short**: from a corner, or a point along a piece, one straight piece goes on or 45 degrees
   aside to where it meets the stretch again, when that is shorter and keeps clear. The corner of 90 degrees
   between two pieces is cut the same way.
@@ -414,8 +429,9 @@ It routes nothing: every stretch stays between the same two points, on its layer
 is not moved. New copper keeps the clearance, and the distance two classes wish to keep apart (an entry among
 the pads of other classes, where the pads themselves stand nearer than the wish, keeps the clearance only).
 Locked copper stays, and so does a piece that something of its net touches part-way along. A stretch that was
-widened (`widen`) and is laid again is widened again where it then lies. The whole is refused if the board would
-check worse.
+widened (`widen`) and is laid again is widened again where it then lies. A net that would cost a link or a
+clearance when pulled tight keeps the copper it had, and the line `as it was` names it; the other nets keep what
+they gained (`given_back` in `--json`). Lay such a net again (`route --link NET --anew`) if its corners matter.
 
 - Read its line to the user: `tighten N net(s): … detours cut short, … corners eased, … entries laid along their
   pads, … pieces … taken away; copper A → B mm`, and `corners sharp A → B, right angles A → B`. `--json` has the
@@ -559,6 +575,9 @@ revision has them (`move`, then `lock`), set the rest near where they belong, an
 `pcbcraft place BOARD --from-here [--radius 2] -o TRY.kicad_pcb`: only the small parts that stand in one another's
 way (courtyards, pads too near) and those within the radius of them are put back as `--make-room` does, by the pins
 they serve; everything else stays. Chips that overlap one another are named and stay: move them first.
+Two locked parts whose courtyards overlap were put so on purpose and are not counted as in one another's way,
+nor is a part inside a frame. To put the parts of such a board on the routing grid and move nothing else, use
+`pcbcraft snap BOARD`, not `place --from-here --snap`.
 
 ## A small change to a routed board
 

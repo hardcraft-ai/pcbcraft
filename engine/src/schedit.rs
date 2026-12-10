@@ -828,6 +828,16 @@ impl Doc {
 
     // ------------------------------------------------------------ pins by name
 
+    /// The pins named, as `save_apart` knows them: the part's reference here and the pin's
+    /// number, whatever they were named by (U1.PA9 is U1.30), and the words as given.
+    pub fn pin_numbers(&self, specs: &[String]) -> Vec<String> {
+        let mut v: Vec<String> = specs.to_vec();
+        v.extend(specs.iter().filter_map(|s| self.pins_of(s).ok()).flatten().map(|(p, q)| format!("{}.{}", p.reference, q.number)));
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// Pins named REF.PIN: by number, else by name (every pin of that name: U1.GND is all of them).
     pub fn pins_of(&self, spec: &str) -> Result<Vec<(Placed, PinAt)>, String> {
         let (r, p) = spec.split_once('.').ok_or_else(|| format!("{spec}: a pin is REF.PIN, as U1.12 or U1.PA9"))?;

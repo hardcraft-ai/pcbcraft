@@ -248,6 +248,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            gone, the board as the remote has it. The history as it was is
                                            kept first in a bundle in the git folder. --dry-run says what
                                            would go and come. Other branches stay
+  pcbcraft snap   BOARD [PART]... [--grid MM] [--json] [-o OUT]
+                                           put the parts on the routing grid and do nothing else: each
+                                           part not locked (those named, J1 or R*, else all) moves by
+                                           less than half a step of the grid (default 0.1, as route
+                                           --grid) so that the middles of its pads stand on grid
+                                           points, the small pads first. A track meets a pad that stands
+                                           off the grid through a short piece at a slant, and leaves a
+                                           sharp corner there: snap before routing. A part stays when
+                                           locked copper ends on its pads, or when the move would bring
+                                           its courtyard onto another's; other copper stays where it
+                                           lay, joined still (route again, or tighten)
   pcbcraft lock   BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
   pcbcraft unlock BOARD [PART]... [--class NAME]... [--net-class NAME]... [--net NAME]... [-o OUT]
                                            lock parts where they stand, or free them: by reference (J1,
@@ -290,7 +301,10 @@ pcbcraft: automatic placement and routing for KiCad boards
       --spacing MM         free space between courtyards, default 0.5
       --snap MM            the routing grid the parts are snapped to at the end, default 0.1: each
                            part not locked moves by less than half a step so that the middles of its
-                           small pads stand on grid points (route --grid MM for another grid; 0 = off)
+                           pads stand on grid points, the small pads first (route --grid MM for
+                           another grid; 0 = off). With --make-room, --from-here and --area only
+                           when given, and then every part not locked is snapped, those that
+                           stayed too. To snap a board and do nothing else: pcbcraft snap
       --sides front        bring the unlocked parts on the back to the front first (needs KiCad);
                            without it every part stays on the side it is on
       --style NAME         balanced (default), compact, roomy, grouped, grid
@@ -403,7 +417,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            board where some nets were taken up by hand, or did not get through
       --svg FILE           picture of the result
       --no-tighten         leave the copper as routed: route, route --link, --rest and a move that
-                           routes pull what they laid tight (tighten) when the board checks no worse
+                           routes pull what they laid tight (tighten); a net that costs a link or a
+                           clearance when pulled tight keeps the copper it was routed with, and is named
                            for it; the copper the board had before, pairs, nets held to a length and
                            lines laid with --width or --gap stay as they are
 
@@ -910,7 +925,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            copper the same way). Each where it keeps its clearance; what
                                            has no room stays and check names it. Nothing is routed: every
                                            stretch stays between the pads, vias and branches that hold
-                                           it. Locked copper stays. Refused if the board would check worse
+                                           it. Locked copper stays. Also taken out: the short piece at a
+                                           slant by which a track met the straight piece out of a pad
+                                           that stands off the routing grid, with its sharp corner, and a
+                                           track that left a pad and came back over it. A net that would
+                                           cost a link or a clearance when pulled tight keeps the copper
+                                           it had and is named; the others keep what they gained
   pcbcraft style  BOARD [--json]
                                            how the copper looks beside boards routed by hand: vias for
                                            each link, detour, sharp corners, odd angles, tracks laid
@@ -1421,6 +1441,7 @@ fn main() -> ExitCode {
         "db" => db_cmd(&argv[1..]),
         "place" => place_cmd(&argv[1..]),
         "point" => point_cmd(&argv[1..]),
+        "snap" => snap_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
         "start-over" => start_over_cmd(&argv[1..]),
         "reset" => reset_cmd(&argv[1..]),
@@ -1624,6 +1645,20 @@ fn print_check(b: &Board, rep: &drc::Report) {
         rep.count("via_pad"),
         rep.count("dangling")
     );
+    // Frames: parts that other parts may stand inside, and how many do.
+    let frames: Vec<String> = b
+        .parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let h = f.abs_hollow()?;
+            let inside = b.parts.iter().enumerate().filter(|(j, q)| *j != i && h.contains(q.abs_body().lo) && h.contains(q.abs_body().hi)).count();
+            Some(format!("{} ({:.1} x {:.1} mm free, {inside} part(s) inside)", f.refdes, h.w(), h.h()))
+        })
+        .collect();
+    if !frames.is_empty() {
+        println!("frames     {}: a courtyard drawn as a ring, or no courtyard and pads of one net round an empty middle; parts may stand inside, clear of the pads", frames.join(", "));
+    }
     println!(
         "copper     {:.1} mm, {} vias, corners: {} acute, {} right angle",
         rep.track_length, rep.vias, rep.acute_corners, rep.right_corners
@@ -4905,6 +4940,12 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         // Not annealed: each freed part, one at a time, on the nearest place that fits by its pin.
         let t0 = std::time::Instant::now();
         let (placed, missed) = pcbcraft::room::place_freed(&mut b, &m, freed, &say);
+        // --snap given outright: every part not locked onto the routing grid, those that stayed too.
+        if let Some(g) = a.num("snap")?.filter(|g| *g > 0.0) {
+            for l in place::snap_lines(&place::snap_to_grid(&mut b, g, None), g) {
+                println!("{l}");
+            }
+        }
         save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
         let chk = drc::check(&b);
         let fixed = chk.courtyard_fixed(&b);
@@ -4958,9 +4999,8 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
             println!("  warning  {r} stands outside {a}, the area named for it: give it room there, or move it by hand and lock it");
         }
     }
-    if rep.snapped.pads > 0 {
-        let sn = rep.snapped;
-        println!("snapped    {} part(s) moved by less than half a step onto the {} mm routing grid: {} of {} small pads stand on a grid point with their middles (were {})", sn.moved, p.snap, sn.on_after, sn.pads, sn.on_before);
+    for l in place::snap_lines(&rep.snapped, p.snap) {
+        println!("{l}");
     }
     let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
     if let Some(r) = &opts.outline {
@@ -5416,6 +5456,63 @@ fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json
     let pt = Project::of(board).save_point(stage, note, params, metrics)?;
     println!("point      #{} saved ({})", pt.id, pt.stage);
     Ok(())
+}
+
+/// `pcbcraft snap`: the parts onto the routing grid, and nothing else.
+fn snap_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (mut b, doc) = kicad::load(&path)?;
+    let g = a.num("grid")?.or(a.num("snap")?).unwrap_or(0.1);
+    if g <= 0.0 {
+        return Err("--grid: the step of the routing grid in mm, as 0.1".into());
+    }
+    let patterns: Vec<String> = a.pos[1..].iter().flat_map(|w| w.split(',')).map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    let unknown: Vec<&str> = patterns.iter().filter(|p| !b.parts.iter().any(|q| kicad::glob(p, &q.refdes))).map(String::as_str).collect();
+    if !unknown.is_empty() {
+        return Err(format!("no part on the board is called {}: nothing moved", unknown.join(", ")));
+    }
+    let only: Option<Vec<usize>> = (!patterns.is_empty()).then(|| (0..b.parts.len()).filter(|&i| patterns.iter().any(|p| kicad::glob(p, &b.parts[i].refdes))).collect());
+    let was: Vec<pcbcraft::geom::Pt> = b.parts.iter().map(|q| q.pos).collect();
+    let sn = place::snap_to_grid(&mut b, g, only.as_deref());
+    if a.has("json") {
+        let moved: Vec<Json> = b.parts.iter().zip(&was).filter(|(q, w)| q.pos.dist(**w) > 1e-9).map(|(q, w)| Json::obj(vec![("ref", q.refdes.as_str().into()), ("dx", (((q.pos.x - w.x) * 1e4).round() / 1e4).into()), ("dy", (((q.pos.y - w.y) * 1e4).round() / 1e4).into())])).collect();
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("grid", g.into()),
+                ("moved", sn.moved.into()),
+                ("pads", sn.pads.into()),
+                ("on_grid_before", sn.on_before.into()),
+                ("on_grid", sn.on_after.into()),
+                ("held_by_locked_copper", sn.held.into()),
+                ("held_by_courtyard", sn.blocked.into()),
+                ("moved_with_copper", sn.with_copper.into()),
+                ("farthest_mm", ((sn.farthest * 1e4).round() / 1e4).into()),
+                ("parts", Json::Arr(moved)),
+            ])
+            .pretty()
+        );
+    } else {
+        for l in place::snap_lines(&sn, g) {
+            println!("{l}");
+        }
+        if sn.pads == 0 {
+            println!("snapped    nothing: {}", if only.is_some() { "the parts named have no pads with copper" } else { "the board has no part with pads" });
+        }
+    }
+    if sn.moved == 0 {
+        return Ok(true);
+    }
+    save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let chk = drc::check(&b);
+    if !a.has("json") {
+        println!("check      courtyard overlaps {}{}, clearance {}, open links {}", chk.count("courtyard"), fixed_note(chk.courtyard_fixed(&b)), chk.count("clearance"), chk.missing_links());
+    }
+    println!("wrote {}", out.display());
+    record(&a, &out, &b, &chk, "snap", &format!("{} part(s) onto the {g} mm grid", sn.moved), Json::Null)?;
+    Ok(true)
 }
 
 fn lock_cmd(argv: &[String], lock: bool) -> Result<bool, String> {
@@ -6913,7 +7010,6 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
     if nets.is_empty() {
         return;
     }
-    let was = drc::check(b);
     // What the board had before this run stays as it was: locked while it is pulled tight.
     let old: std::collections::HashSet<String> = before.tracks.iter().map(|t| format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)).collect();
     let mut tight = b.clone();
@@ -6922,21 +7018,35 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
     for &i in &held {
         tight.tracks[i].locked = true;
     }
-    let rep = pcbcraft::tighten::tighten(&mut tight, &nets);
+    let (rep, kept, _) = pcbcraft::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "dangling"]);
     for t in tight.tracks.iter_mut().filter(|t| t.locked) {
         if keys.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)) {
             t.locked = false;
         }
     }
+    if kept.all {
+        println!("tighten    nothing kept: pulled tight, the board checked worse whichever nets were given back their copper (pcbcraft tighten BOARD NET... tries nets by name)");
+        return;
+    }
     if rep.nets == 0 {
         return;
     }
-    let now = drc::check(&tight);
-    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad") + r.count("dangling");
-    if errs(&now) <= errs(&was) && now.missing_links() <= was.missing_links() {
-        *b = tight;
-        println!("tighten    {} (--no-tighten leaves it as routed)", tighten_line(&rep));
+    *b = tight;
+    println!("tighten    {} (--no-tighten leaves it as routed)", tighten_line(&rep));
+    if let Some(l) = given_back(b, &kept) {
+        println!("{l}");
     }
+}
+
+/// The nets that `tighten` gave their copper back, in a line; nothing when there were none.
+fn given_back(b: &Board, kept: &pcbcraft::tighten::Kept) -> Option<String> {
+    if kept.back.is_empty() || kept.all {
+        return None;
+    }
+    let mut names: Vec<&str> = kept.back.iter().map(|&n| b.net_name(n)).collect();
+    names.sort_unstable();
+    let more = names.len().saturating_sub(12);
+    Some(format!("  as it was  {} net(s) keep the copper they had: pulled tight they cost a link or a clearance ({}{})", names.len(), names.iter().take(12).copied().collect::<Vec<_>>().join(" "), if more > 0 { format!(" … {more} more") } else { String::new() }))
 }
 
 fn style_cmd(argv: &[String]) -> Result<bool, String> {
@@ -6970,11 +7080,9 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
     let nets: Vec<usize> = if a.pos.len() > 1 { net_list(&b, &a.pos[1..])? } else { Vec::new() };
     let out = a.out(&path)?;
     let chk0 = drc::check(&b);
-    let rep = tighten::tighten(&mut b, &nets);
-    let chk = drc::check(&b);
-    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
-    if errs(&chk) > errs(&chk0) || chk.missing_links() > chk0.missing_links() {
-        return Err(format!("tightening brought {} fault(s) and {} open link(s) more: nothing written", errs(&chk).saturating_sub(errs(&chk0)), chk.missing_links().saturating_sub(chk0.missing_links())));
+    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &nets, &["clearance", "edge", "keepout", "via_pad"]);
+    if kept.all {
+        return Err("tightening made the board check worse (a fault or an open link more), and giving the nets at fault their copper back did not mend it: nothing written. Name the nets to pull tight (pcbcraft tighten BOARD NET...) to find which".into());
     }
     let wrong = |b: &Board| pcbcraft::entries::entries(b).len();
     if a.has("json") {
@@ -6995,6 +7103,7 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
                 ("right_before", chk0.right_corners.into()),
                 ("right", chk.right_corners.into()),
                 ("entries_left", wrong(&b).into()),
+                ("given_back", Json::Arr(kept.back.iter().map(|&n| b.net_name(n).into()).collect())),
             ])
             .pretty()
         );
@@ -7003,6 +7112,11 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
     } else {
         println!("tighten    {}", tighten_line(&rep));
         println!("  corners    sharp {} → {}, right angles {} → {}", chk0.acute_corners, chk.acute_corners, chk0.right_corners, chk.right_corners);
+    }
+    if !a.has("json") {
+        if let Some(l) = given_back(&b, &kept) {
+            println!("{l}");
+        }
     }
     if rep.nets == 0 {
         return Ok(true);
@@ -7171,6 +7285,9 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     // another wire runs them together, and KiCad's check does not say so). The pins `connect`
     // names go where it is told.
     let joins_before = d.sch.clone();
+    // The pins a connect names, as the part's reference and the pin's number: a pin may be named
+    // by its name (U1.PA9), and what was joined is told by number (GitHub #25).
+    let named: Vec<String> = if verb == "connect" { d.pin_numbers(&a.pos[1..]) } else { Vec::new() };
     match verb {
         "pins" => {
             let r = &d.first_ref(a.pos.get(1).ok_or("pins of which part? pcbcraft schematic pins FILE REF")?);
@@ -7274,7 +7391,6 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         _ => unreachable!(),
     }
     // Written, unless the change joined nets that were apart.
-    let named: Vec<String> = if verb == "connect" { a.pos[1..].to_vec() } else { Vec::new() };
     let after = d.save_apart(&joins_before, &named)?;
     for s in &d.said {
         println!("{s}");

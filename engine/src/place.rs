@@ -57,8 +57,8 @@ pub struct PlaceParams {
     /// What a millimetre missing from a wished distance between two parts costs, in mm of wiring.
     /// Parts whose component classes wish to stand apart do, where the board has the room.
     pub shy: f64,
-    /// The routing grid the parts are snapped to at the end, so that the middles of their small
-    /// pads stand on its points (0 = not snapped).
+    /// The routing grid the parts are snapped to at the end, so that the middles of their pads
+    /// stand on its points (0 = not snapped).
     pub snap: f64,
 }
 
@@ -570,11 +570,12 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         .collect();
 
     // A fixed part the size of the board (an outline or edge connector footprint) is no obstacle
-    // as a whole: its pads are.
+    // as a whole: its pads are. The same for a fixed frame (the walls of a shield): parts may
+    // stand inside it.
     let board_area = if board.edges.is_empty() { f64::INFINITY } else { board.bbox().area() };
     let n_parts = items.len();
     for i in 0..n_parts {
-        if items[i].movable || items[i].bb.area() < 0.4 * board_area {
+        if items[i].movable || (items[i].bb.area() < 0.4 * board_area && board.parts[i].hollow.is_none()) {
             continue;
         }
         items[i].side = 0;
@@ -974,7 +975,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         ];
     }
     write_back(&st, board);
-    let snapped = if p.snap > 0.0 { snap_to_grid(board, p.snap) } else { Snapped::default() };
+    let snapped = if p.snap > 0.0 { snap_to_grid(board, p.snap, None) } else { Snapped::default() };
     let (small, in_line) = st.lined_up();
     let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
     let homes: Vec<(usize, usize)> = (0..board.parts.len()).filter(|&i| st.items[i].movable).filter_map(|i| home_of(board, i).map(|h| (i, h))).collect();
@@ -1006,21 +1007,34 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Snapped {
     pub moved: usize,
+    /// Of the pads with copper of the parts looked at: how many stand on a grid point with their
+    /// middles, after and before.
     pub on_after: usize,
     pub on_before: usize,
     pub pads: usize,
+    /// Parts that stay because locked copper ends on their pads.
+    pub held: usize,
+    /// Parts that stay because the move would bring their courtyard onto another's.
+    pub blocked: usize,
+    /// Parts moved that have copper at their pads: it stays where it lay.
+    pub with_copper: usize,
+    /// The longest move, mm.
+    pub farthest: f64,
 }
 
-/// A pad small enough that where its middle stands on the routing grid counts: narrower than
-/// this, a track at its class's width may find no grid point inside it.
+/// A pad small enough that where its middle stands on the routing grid counts the most: narrower
+/// than this, a track at its class's width may find no grid point inside it.
 const SNAP_SMALL: f64 = 0.6;
 
 /// Each part that is not locked moved by less than half a step of the routing grid `g`, each
-/// axis on its own, so that as many middles of its small pads as can stand on the grid's points
-/// (a small pad with no grid point in it is entered from off the grid: slower and tighter). The
-/// grid is the router's: points at whole multiples of `g` from the origin. A part whose move would
-/// bring its courtyard onto another's stays.
-pub fn snap_to_grid(board: &mut Board, g: f64) -> Snapped {
+/// axis on its own, so that as many middles of its pads as can stand on the grid's points: its
+/// small pads first (a small pad with no grid point in it is entered from off the grid: slower
+/// and tighter), then the others (a track meets a pad off the grid through a short piece at a
+/// slant, which leaves a sharp corner at the pad). The grid is the router's: points at whole
+/// multiples of `g` from the origin. A part whose move would bring its courtyard onto another's
+/// stays, and so does one with locked copper on its pads. `only` names the parts looked at
+/// (all when None).
+pub fn snap_to_grid(board: &mut Board, g: f64, only: Option<&[usize]>) -> Snapped {
     let mut out = Snapped::default();
     if g <= 0.0 {
         return out;
@@ -1031,43 +1045,92 @@ pub fn snap_to_grid(board: &mut Board, g: f64) -> Snapped {
         let d = (v / g).round() * g - v;
         (d * 1e4).round() / 1e4
     };
-    let bodies: Vec<Aabb> = board.parts.iter().map(|q| q.abs_body()).collect();
+    let nl = board.layers.len();
+    // Copper that ends on a pad of the part: any, and locked.
+    let copper_at = |i: usize, locked_only: bool| -> bool {
+        pads.iter().filter(|ap| ap.part == i && ap.net != crate::board::NO_NET).any(|ap| {
+            board.tracks.iter().any(|t| t.net == ap.net && (t.locked || !locked_only) && t.layer < nl && ap.holds_end(t, 1e-6))
+                || board.vias.iter().any(|v| v.net == ap.net && (v.locked || !locked_only) && ap.layers & v.layer_mask(nl) != 0 && ap.shape.sdf(v.pos) <= 1e-6)
+        })
+    };
     for i in 0..board.parts.len() {
-        let small: Vec<Pt> = pads.iter().filter(|ap| ap.part == i && ap.kind == PadKind::Smd && 2.0 * ap.shape.hx.min(ap.shape.hy) < SNAP_SMALL).map(|ap| ap.shape.c).collect();
-        if small.is_empty() {
+        if only.is_some_and(|o| !o.contains(&i)) {
             continue;
         }
-        out.pads += small.len();
-        let before = small.iter().filter(|c| on(c.x) && on(c.y)).count();
+        let mine: Vec<(Pt, bool)> = pads
+            .iter()
+            .filter(|ap| ap.part == i && ap.kind != PadKind::NpThru)
+            .map(|ap| (ap.shape.c, ap.kind == PadKind::Smd && 2.0 * ap.shape.hx.min(ap.shape.hy) < SNAP_SMALL))
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        out.pads += mine.len();
+        let before = mine.iter().filter(|(c, _)| on(c.x) && on(c.y)).count();
         out.on_before += before;
         if board.parts[i].locked {
             out.on_after += before;
             continue;
         }
-        // Per axis: the shift that puts the most middles on a grid line, the smallest of those.
-        let best = |vals: Vec<f64>| -> f64 {
-            let mut cand: Vec<f64> = vals.iter().map(|&v| residue(v)).collect();
+        // Per axis: the shift that puts the most middles on a grid line, those of the small pads
+        // counted first, and the smallest of such shifts.
+        let best = |vals: Vec<(f64, bool)>| -> f64 {
+            let mut cand: Vec<f64> = vals.iter().map(|&(v, _)| residue(v)).collect();
             cand.push(0.0);
-            let score = |d: f64| vals.iter().filter(|&&v| on(v + d)).count();
+            let score = |d: f64| (vals.iter().filter(|&&(v, small)| small && on(v + d)).count(), vals.iter().filter(|&&(v, _)| on(v + d)).count());
             cand.iter().copied().max_by(|a, b| score(*a).cmp(&score(*b)).then(b.abs().total_cmp(&a.abs()))).unwrap_or(0.0)
         };
-        let d = Pt::new(best(small.iter().map(|c| c.x).collect()), best(small.iter().map(|c| c.y).collect()));
-        let after = small.iter().filter(|c| on(c.x + d.x) && on(c.y + d.y)).count();
-        if after <= before || (d.x.abs() < 1e-9 && d.y.abs() < 1e-9) {
+        let d = Pt::new(best(mine.iter().map(|(c, s)| (c.x, *s)).collect()), best(mine.iter().map(|(c, s)| (c.y, *s)).collect()));
+        let count = |d: Pt| (mine.iter().filter(|(c, small)| *small && on(c.x + d.x) && on(c.y + d.y)).count(), mine.iter().filter(|(c, _)| on(c.x + d.x) && on(c.y + d.y)).count());
+        let after = count(d);
+        if after <= count(Pt::new(0.0, 0.0)) || (d.x.abs() < 1e-9 && d.y.abs() < 1e-9) {
             out.on_after += before;
             continue;
         }
-        let moved = Aabb { lo: bodies[i].lo + d, hi: bodies[i].hi + d };
-        let hits = |b: &Aabb| (0..bodies.len()).filter(|&j| j != i && board.parts[j].back == board.parts[i].back && b.overlap(&bodies[j]) > 1e-9).count();
-        if hits(&moved) > hits(&bodies[i]) {
+        if copper_at(i, true) {
+            out.held += 1;
             out.on_after += before;
             continue;
         }
+        let hits = |parts: &[crate::board::Part]| (0..parts.len()).filter(|&j| j != i && parts[j].back == parts[i].back && parts[i].shares(&parts[j], 0.0) > 1e-9).count();
+        let had = hits(&board.parts);
+        let with_copper = copper_at(i, false);
         board.parts[i].pos = board.parts[i].pos + d;
+        if hits(&board.parts) > had {
+            board.parts[i].pos = board.parts[i].pos - d;
+            out.blocked += 1;
+            out.on_after += before;
+            continue;
+        }
+        out.with_copper += with_copper as usize;
         out.moved += 1;
-        out.on_after += after;
+        out.farthest = out.farthest.max(d.len());
+        out.on_after += after.1;
     }
     out
+}
+
+/// What snapping did, as lines to tell.
+pub fn snap_lines(sn: &Snapped, g: f64) -> Vec<String> {
+    let mut l = Vec::new();
+    if sn.pads == 0 {
+        return l;
+    }
+    if sn.moved == 0 {
+        l.push(format!("snapped    no part moved: {} of {} pads stand on a point of the {g} mm routing grid with their middles, and no move of less than half a step brings more of them there", sn.on_before, sn.pads));
+    } else {
+        l.push(format!("snapped    {} part(s) moved by less than half a step ({:.3} mm at the most) onto the {g} mm routing grid: {} of {} pads stand on a grid point with their middles (were {})", sn.moved, sn.farthest, sn.on_after, sn.pads, sn.on_before));
+    }
+    if sn.held > 0 {
+        l.push(format!("  held       {} part(s) have locked copper on their pads and stay", sn.held));
+    }
+    if sn.blocked > 0 {
+        l.push(format!("  held       {} part(s) stay: the move would bring their courtyard onto another's", sn.blocked));
+    }
+    if sn.with_copper > 0 {
+        l.push(format!("  copper     {} of the parts moved have tracks or vias at their pads: the copper stays where it lay, joined still, and meets the pads up to {:.3} mm off their middles (route again, or pcbcraft tighten lays the entries again)", sn.with_copper, sn.farthest));
+    }
+    l
 }
 
 /// Remove the last overlaps: each part still in trouble goes to the nearest free spot,

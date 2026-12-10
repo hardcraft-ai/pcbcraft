@@ -98,6 +98,10 @@ pub struct Part {
     pub pads: Vec<Pad>,
     /// Courtyard in the part's own frame.
     pub body: Aabb,
+    /// A frame: the box in its middle, in the part's own frame, where other parts may stand (the
+    /// walls of a shield round what it covers). From a courtyard drawn as a ring, or, for a
+    /// footprint with no courtyard, from pads of one net that ring an empty middle.
+    pub hollow: Option<Aabb>,
 }
 
 impl Part {
@@ -112,6 +116,30 @@ impl Part {
             b.add(self.to_abs(p));
         }
         b
+    }
+
+    /// The hollow of a frame on the board, as an axis aligned box.
+    pub fn abs_hollow(&self) -> Option<Aabb> {
+        let h = self.hollow?;
+        let mut b = Aabb::empty();
+        for p in [h.lo, h.hi, Pt::new(h.lo.x, h.hi.y), Pt::new(h.hi.x, h.lo.y)] {
+            b.add(self.to_abs(p));
+        }
+        // Turned by other than a quarter turn, the box of the corners is larger than the hollow.
+        let quarter = (self.rot / 90.0 - (self.rot / 90.0).round()).abs() < 1e-6;
+        quarter.then_some(b)
+    }
+
+    /// The area the courtyards of the two parts share, each drawn in by `tol`: none when one
+    /// stands wholly in the hollow of the other. The sides they are on are not looked at.
+    pub fn shares(&self, o: &Part, tol: f64) -> f64 {
+        let (a, b) = (self.abs_body().grow(-tol), o.abs_body().grow(-tol));
+        let ov = a.overlap(&b);
+        if ov <= 0.0 {
+            return 0.0;
+        }
+        let within = |x: &Aabb, h: Option<Aabb>| h.is_some_and(|h| x.lo.x >= h.lo.x - 1e-9 && x.lo.y >= h.lo.y - 1e-9 && x.hi.x <= h.hi.x + 1e-9 && x.hi.y <= h.hi.y + 1e-9);
+        if within(&a, o.abs_hollow()) || within(&b, self.abs_hollow()) { 0.0 } else { ov }
     }
 
     /// Middle of the part in its own frame: the middle of its pads, which is what the eye lines
