@@ -290,7 +290,8 @@ when the part turned or a new wire or name came onto them, and a part whose text
 or apart, back as that block, measured from KiCad's drawing; any other reference or value that lies over a part's
 body, a pin, a wire or another text goes the least way to where it is clear, near its own part; a free text (a
 heading) may go further.
-It reads where KiCad draws each text (kicad-cli), so it needs KiCad. `--dry-run` lists the collisions without
+It reads where KiCad draws each text (kicad-cli), so it needs KiCad. A supply symbol's name that touches a wire goes the least way clear, within 2.54 mm of where it was.
+`--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
 names: what is left is said, and is for moving the wires or the parts (`set --at`). `\n` in the words of `text` starts a new line. A free text no longer wanted:
 `pcbcraft schematic text FILE "Words" --remove [--at X,Y]`.

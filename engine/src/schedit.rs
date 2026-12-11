@@ -563,7 +563,7 @@ pub fn open(file: &Path, sheet: Option<&str>) -> Result<Doc, String> {
             let hit = sch
                 .sheets
                 .iter()
-                .find(|sh| sh.names.join("/") == s || sh.names.last().is_some_and(|n| n == s) || sh.file.file_name().is_some_and(|f| f.to_string_lossy() == s))
+                .find(|sh| sh.names.join("/") == s || sh.names.is_empty() && matches!(s, "/" | "(top)") || sh.names.last().is_some_and(|n| n == s) || sh.file.file_name().is_some_and(|f| f.to_string_lossy() == s))
                 .ok_or_else(|| format!("{s}: no such sheet; {}", sch.sheets.iter().map(|sh| if sh.names.is_empty() { "(top)".to_string() } else { sh.names.join("/") }).collect::<Vec<_>>().join(", ")))?;
             hit.file.clone()
         }
