@@ -29,6 +29,7 @@ pub mod explore;
 pub mod fiducial;
 pub mod follow;
 pub mod fab;
+pub mod fabdrawing;
 pub mod frame;
 pub mod geom;
 pub mod hdi;

@@ -840,6 +840,12 @@ ordered, kept under the git tag). In it, all named after the board and its revis
   not fitted crossed out; the title block names the variant, lists the parts left out and the values it changes,
   and counts the parts on each face. A variant gets its own (`fab/NAME/`). The references come from the
   footprints' F.Fab text: a footprint without one shows its body only;
+- `…-fabrication.pdf`: the fabrication drawing for the board house, drawn by KiCad from what the board file
+  says - the outline with its width and height, every hole at its size, the table of holes (size, plated or not,
+  how many, for vias or parts), the layer build-up of the file's setup, and notes: size, thickness, copper layers,
+  dielectrics, copper weight, the finest track, gap and hole, the vias and whether the mask covers them, the
+  finish when the file names one. Set the build-up first (the board-setup skill): what the file does not say,
+  the drawing does not say either;
 - `…-schematic.pdf`: every sheet of the schematic;
 - `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer;
 - `…-report.pdf`: the report of the board, told from the notes (above).

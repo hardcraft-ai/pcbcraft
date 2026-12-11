@@ -238,6 +238,9 @@ fn what_of(name: &str) -> (&'static str, bool) {
     if n.ends_with("-assembly-bottom.pdf") {
         return ("assembly drawing, bottom, seen from below", false);
     }
+    if n.ends_with("-fabrication.pdf") {
+        return ("fabrication drawing: outline and size, holes, layer build-up, notes for the board house", false);
+    }
     if n.ends_with("-report.pdf") {
         return ("the report of the board: purpose, decisions, standing", false);
     }

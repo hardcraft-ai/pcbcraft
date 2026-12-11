@@ -690,7 +690,7 @@ fn silk_lines(node: &Sx) -> Vec<SilkLine> {
 
 /// Are the vias open in the solder mask, front and back? Newer files say which sides are covered
 /// in the board setup; older ones say in the plot settings whether vias get an opening.
-fn open_vias(root: &Sx) -> [bool; 2] {
+pub fn open_vias(root: &Sx) -> [bool; 2] {
     let Some(setup) = root.child("setup") else { return [false; 2] };
     if let Some(t) = setup.child("tenting") {
         // KiCad 9: `(tenting front back)`; KiCad 10: `(tenting (front yes) (back yes))`.
