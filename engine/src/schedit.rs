@@ -555,6 +555,11 @@ fn way(d: (f64, f64)) -> &'static str {
 
 /// Open one sheet of the schematic `file` belongs to for changing: `sheet` names it by its
 /// place in the hierarchy (Power, Power/Charger) or its file; without, `file` itself.
+/// A schematic file's tree as KiCad writes it, keeping the layout of `base` where nothing changed.
+pub fn kicad_text(root: &Sx, base: &str) -> String {
+    form::as_kicad(root).write_like(base)
+}
+
 pub fn open(file: &Path, sheet: Option<&str>) -> Result<Doc, String> {
     let sch = schematic::load(file, false)?;
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());

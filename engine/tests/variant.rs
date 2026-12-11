@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+// Design variants as KiCad 10 keeps them: added, parts changed in them, written to the board file
+// and read back, and the board as fitted in one.
+
+use pcbcraft::kicad;
+use pcbcraft::sexpr::Sx;
+use pcbcraft::synth::{self, SynthParams};
+use pcbcraft::variant::{self, Change};
+
+#[test]
+fn a_variant_leaves_parts_out_and_changes_values() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-variant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join("koe.kicad_pcb");
+    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut b, mut doc) = kicad::load(&file).unwrap();
+    let (r0, r1) = (b.parts[0].refdes.clone(), b.parts[1].refdes.clone());
+    let value1 = b.parts[1].value.clone();
+
+    assert!(variant::all(&b).is_empty());
+    assert!(variant::find(&b, "Lite").is_err());
+    assert_eq!(variant::add(&mut b, &mut doc, "Lite", None).unwrap(), "Lite");
+    assert!(variant::add(&mut b, &mut doc, "lite", None).is_err(), "a name once, without case");
+    assert!(variant::check_name("default").is_err() && variant::check_name("").is_err());
+    variant::set(&mut b, &mut doc, "Lite", std::slice::from_ref(&r0), &Change { dnp: Some(true), ..Default::default() }).unwrap();
+    variant::set(&mut b, &mut doc, "LITE", std::slice::from_ref(&r1), &Change { fields: vec![("Value".into(), "0R".into())], ..Default::default() }).unwrap();
+    assert!(variant::set(&mut b, &mut doc, "Lite", &["NOPE9".into()], &Change { dnp: Some(true), ..Default::default() }).is_err());
+    assert!(variant::set(&mut b, &mut doc, "", std::slice::from_ref(&r0), &Change { dnp: Some(true), ..Default::default() }).is_err(), "the default is the board itself");
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+
+    // Written as KiCad writes it, and read back the same.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let root = Sx::parse(&text).unwrap();
+    assert_eq!(variant::names_of(&root), ["Lite"]);
+    let (b, mut doc) = kicad::load(&file).unwrap();
+    assert_eq!(b.variants, ["Lite"]);
+    let p0 = b.parts.iter().find(|p| p.refdes == r0).unwrap();
+    assert_eq!((p0.variants[0].name.as_str(), p0.variants[0].dnp), ("Lite", Some(true)));
+    assert!(!p0.has_attr("dnp"), "the part itself stays fitted");
+
+    // As fitted in the variant: the one left out, the other with its new value; the default as is.
+    let lite = variant::apply(&b, "lite").unwrap();
+    assert!(!pcbcraft::fab::fitted(lite.parts.iter().find(|p| p.refdes == r0).unwrap()));
+    assert_eq!(lite.parts.iter().find(|p| p.refdes == r1).unwrap().value, "0R");
+    assert_eq!(variant::apply(&b, "").unwrap().parts.iter().find(|p| p.refdes == r1).unwrap().value, value1);
+    let diff = variant::differences(&b, "Lite");
+    assert_eq!(diff.len(), 2, "{diff:?}");
+
+    // Written into a copy, the variant is the board KiCad's exports and PCBCraft's own read.
+    variant::into_doc(&lite, &mut doc, "Lite");
+    let copy = d.join("copy.kicad_pcb");
+    kicad::save(&lite, &doc, &copy, &Default::default()).unwrap();
+    let (c, _) = kicad::load(&copy).unwrap();
+    assert!(c.parts.iter().find(|p| p.refdes == r0).unwrap().has_attr("dnp"));
+    assert_eq!(c.parts.iter().find(|p| p.refdes == r1).unwrap().value, "0R");
+
+    // Renamed and taken away: the list and every part.
+    let (mut b, mut doc) = kicad::load(&file).unwrap();
+    variant::rename(&mut b, &mut doc, "Lite", "Mittaus").unwrap();
+    assert!(b.parts.iter().all(|p| p.variants.iter().all(|v| v.name != "Lite")));
+    variant::remove(&mut b, &mut doc, "Mittaus").unwrap();
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("(variant"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_schematic_s_variant_is_read_as_the_board_s() {
+    // In a symbol's instance KiCad says in_bom and in_pos_files where the board says exclude_from_….
+    let inst = Sx::parse("(path \"/x\" (reference \"R1\") (unit 1) (variant (name \"Lite\") (dnp yes) (in_bom no) (field (name \"Value\") (value \"0R\"))))").unwrap();
+    let fp = Sx::parse("(footprint \"x\" (variant (name \"Lite\") (dnp yes) (exclude_from_bom yes) (field (name \"Value\") (value \"0R\"))))").unwrap();
+    assert_eq!(variant::of_node(&inst), variant::of_node(&fp));
+    assert_eq!(variant::of_node(&fp)[0].in_bom, Some(false));
+}

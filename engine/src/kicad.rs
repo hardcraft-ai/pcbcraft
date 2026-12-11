@@ -514,6 +514,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
         board.title = t.child("title").and_then(|c| c.text(1)).unwrap_or("").to_string();
         board.rev = t.child("rev").and_then(|c| c.text(1)).unwrap_or("").to_string();
     }
+    board.variants = crate::variant::names_of(&root);
 
     for n in root.children("net") {
         let id = n.f64(1).unwrap_or(0.0) as usize;
@@ -1211,6 +1212,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         sheet: fp.child("sheetname").and_then(|c| c.text(1)).unwrap_or("").to_string(),
         fields,
         attrs,
+        variants: crate::variant::of_node(fp),
         classes,
         keepouts,
         zone_polys: zone_outlines,
