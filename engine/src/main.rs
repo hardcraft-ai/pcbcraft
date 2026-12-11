@@ -1060,7 +1060,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            the grid, wires of two nets across each other, wires
                                            through a part or over a label, labels on each other, texts
                                            over something. Each thing found with its sheet and place;
-                                           exit 1 if any. Changes nothing
+                                           exit 1 if any. Wires that turn more than once on the way
+                                           are told too (bends), not counted. Changes nothing
   pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM] [--dry-run] [--json]
                                            the page put in order: hierarchical labels out to the
                                            edge they face with a wire from where they stood (they
@@ -10570,6 +10571,8 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
 
     // kind, sheet, what, place.
     let mut found: Vec<(&str, String, String, (f64, f64))> = Vec::new();
+    // Wires that turn more than once: said, not counted as something wrong.
+    let mut bends: Vec<(String, String, (f64, f64))> = Vec::new();
     let mut grid = 0.0;
     for (name, f) in &files {
         let g = pcbcraft::schedit::to_grid(f, None, a.num("grid")?, false)?;
@@ -10578,6 +10581,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         let d = pcbcraft::schedit::open(f, None)?;
         found.extend(d.wires_through().into_iter().map(|x| ("through", named(name), x.what, x.at)));
         found.extend(d.parts_on_each_other().into_iter().map(|x| ("through", named(name), x.what, x.at)));
+        bends.extend(d.bends().into_iter().map(|x| (named(name), x.what, x.at)));
         if kicad {
             // As KiCad draws them: every text, the labels among them, to the stroke.
             let t = pcbcraft::schedit::tidy(f, None, false)?;
@@ -10621,6 +10625,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
             ("grid", grid.into()),
             ("sheets", Json::Arr(files.iter().map(|(n, _)| named(n).as_str().into()).collect())),
             ("found", Json::Arr(found.iter().map(|(k, sh, what, at)| Json::obj(vec![("kind", (*k).into()), ("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
+            ("bends", Json::Arr(bends.iter().map(|(sh, what, at)| Json::obj(vec![("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
         ];
         if let Some(e) = &erc {
             j.push(("erc", Json::obj(vec![("errors", strs(&e.errors)), ("warnings", strs(&e.warned))])));
@@ -10684,6 +10689,14 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         println!("{head:<10} {} {some}", these.len());
         for (_, sheet, what, at) in these {
             println!("  {kind:<8} {sheet}: {what} at {}", if *kind == "off grid" { fine(*at) } else { pt(*at) });
+        }
+    }
+    if bends.is_empty() {
+        println!("bends      every wire runs straight or with one corner from one thing to the next");
+    } else {
+        println!("bends      {} wire(s) that turn more than once on the way (not counted as wrong: a part moved in line makes each straight)", bends.len());
+        for (sheet, what, at) in &bends {
+            println!("  bend     {sheet}: {what}, first at {}", pt(*at));
         }
     }
     let on = if files.len() == 1 { format!("the sheet {}", named(&files[0].0)) } else { format!("the {} sheets", files.len()) };
