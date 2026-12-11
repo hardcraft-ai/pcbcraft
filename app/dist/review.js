@@ -22,7 +22,35 @@ if (!R) {
 const key = `pcbcraft-review:${R.id || location.pathname}`;
 document.title = `${R.title} · review`;
 $('title').textContent = R.title;
-$('meta').textContent = [R.revision, R.made && new Date(R.made).toLocaleDateString(), R.by && `by ${R.by}`].filter(Boolean).join(' · ');
+$('meta').textContent = [
+  R.candidate ? `candidate ${R.candidate.tag} (${String(R.candidate.commit || '').slice(0, 10)})` : R.revision,
+  R.made && new Date(R.made).toLocaleDateString(),
+  R.by && `by ${R.by}`,
+].filter(Boolean).join(' · ');
+
+// A newer review of the board: this one stays to be looked at, the answers belong to that one.
+if (R.superseded?.url) {
+  $('newer').style.display = 'block';
+  $('newer').innerHTML = `A newer review of this board is out${R.superseded.revision ? ` (${esc(R.superseded.revision)})` : ''}: <a href="${esc(R.superseded.url)}">go to it</a>. This one stays here to be looked at.`;
+}
+
+// The time the review is open for answers, and whether it still is.
+const until = R.deadline ? new Date(R.deadline) : null;
+const closed = () => !!(until && Date.now() > until.getTime()) || !!R.superseded?.url;
+function term() {
+  if (!until && !R.superseded?.url) return;
+  const day = until?.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  if (closed()) {
+    $('term').className = 'closed';
+    $('term').textContent = R.superseded?.url ? 'This review is closed: a newer one has taken its place.' : `The review closed on ${day}. The board can still be looked at; answers are no longer taken.`;
+    $('send').disabled = true;
+    return;
+  }
+  const left = (until.getTime() - Date.now()) / 864e5;
+  const say = left >= 2 ? `${Math.floor(left)} days left` : left >= 1 ? '1 day left' : `${Math.max(1, Math.round(left * 24))} hours left`;
+  $('term').className = 'open';
+  $('term').textContent = `Open for answers until ${day} (${say}).`;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Tabs: frames are made when first shown, the Gerbers read then too.
@@ -206,7 +234,7 @@ function count() {
 function asText(full = true) {
   const qs = R.questions || [];
   const n = qs.filter((q) => answers[q.id]?.a).length;
-  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ''];
+  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}${R.candidate?.commit ? ` (${R.candidate.commit.slice(0, 10)})` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ''];
   let group = null;
   for (const q of qs) {
     const a = answers[q.id] || {};
@@ -232,6 +260,7 @@ if (send?.widget) {
 }
 if (!send?.url) $('send').textContent = 'Save the review as a file';
 $('send').addEventListener('click', async () => {
+  if (closed()) return term();
   const text = asText();
   if (!send?.url) {
     const a = document.createElement('a');
@@ -252,6 +281,8 @@ $('send').addEventListener('click', async () => {
   body.set('board', R.board || R.title);
   body.set('revision', R.revision || '');
   body.set('review', R.id || '');
+  if (R.candidate) { body.set('candidate', R.candidate.tag || ''); body.set('commit', R.candidate.commit || ''); }
+  if (R.deadline) body.set('deadline', R.deadline);
   body.set('link', location.href.split('#')[0]);
   body.set('name', $('who').value);
   body.set('email', $('email').value);
@@ -386,6 +417,8 @@ function onPointer(p, e, kind) {
 
 questions();
 count();
+term();
+setInterval(term, 60e3);
 // First the board and its schematic side by side when there are both and the room for them.
 const first = location.hash.slice(1);
 const wide = !matchMedia('(max-width: 820px)').matches;

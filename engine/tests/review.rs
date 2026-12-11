@@ -96,3 +96,55 @@ const s = './not a path.js'; const t = 'x.js'; const u = './style.css'; import('
     assert!(m.contains(r#""./vendor/three.module.js?v=1.2.3-abc""#), "{m}");
     assert!(m.contains("'./not a path.js'") && m.contains("'x.js'") && m.contains("'./style.css'") && m.contains("'../up.js'"), "{m}");
 }
+
+/// A candidate: the project is tagged r1-rc1 before the review is made of it, the boards say so,
+/// the same board again is the same candidate, and a changed one the next.
+#[cfg(unix)]
+#[test]
+fn a_candidate_is_tagged_and_said() {
+    use pcbcraft::project::Project;
+    std::env::set_var("PCBCRAFT_HOME", std::env::temp_dir());
+    let d = std::env::temp_dir().join(format!("pcbcraft-review-rc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&d).args(args).status().unwrap().success());
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "test"]);
+    git(&["config", "user.email", "test@example.org"]);
+    std::fs::write(d.join(".gitignore"), "/fab/\n").unwrap();
+    let board = d.join("koe.kicad_pcb");
+    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true })).unwrap();
+    let out = d.join("fab/review");
+    let opt = Options { page: Some(page()), rc: true, days: Some(7.0), no_models: true, ..Default::default() };
+
+    let made = review::make(&board, &out, &opt).unwrap();
+    let c = made.candidate.clone().unwrap();
+    assert_eq!((c.tag.as_str(), c.new), ("r1-rc1", true));
+    assert_eq!(c.commit.len(), 40);
+    let r = Json::parse(&std::fs::read_to_string(out.join("review.json")).unwrap()).unwrap();
+    assert_eq!(r.get("revision").and_then(|v| v.as_str()), Some("r1-rc1"));
+    assert_eq!(r.path(&["candidate", "tag"]).and_then(|v| v.as_str()), Some("r1-rc1"));
+    let until = r.get("deadline").and_then(|v| v.as_str()).unwrap().to_string();
+    assert!(until > pcbcraft::project::now_iso() && until.ends_with('Z'), "{until}");
+    let names: Vec<String> = std::fs::read_dir(out.join("files")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert!(names.iter().any(|n| n.contains("r1-rc1")), "the files are made as the candidate: {names:?}");
+    let proj = Project::of(&board);
+    assert_eq!(proj.candidate_now().as_deref(), Some("r1-rc1"));
+    assert_eq!(proj.next_rev(), "r1", "a candidate is no release");
+
+    // Unchanged: the same candidate. Changed: the next one.
+    let again = review::make(&board, &out, &opt).unwrap().candidate.unwrap();
+    assert_eq!((again.tag.as_str(), again.new, again.commit.as_str()), ("r1-rc1", false, c.commit.as_str()));
+    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 6, layers: 2, placed: true })).unwrap();
+    assert_eq!(proj.candidate_now(), None);
+    let next = review::make(&board, &out, &opt).unwrap().candidate.unwrap();
+    assert_eq!((next.tag.as_str(), next.new), ("r1-rc2", true));
+    assert_eq!(proj.candidates(), [1, 2]);
+
+    assert!(review::make(&board, &out, &Options { days: Some(0.0), ..opt }).is_err(), "no review open for no days");
+    assert_eq!(pcbcraft::project::candidate_of("r2-rc3"), Some(("r2".to_string(), 3)));
+    for no in ["r2", "r2-rc", "r2-rc0", "r2-rc01", "x2-rc1", "r2-rc1x"] {
+        assert_eq!(pcbcraft::project::candidate_of(no), None, "{no}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
