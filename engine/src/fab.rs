@@ -250,6 +250,12 @@ pub fn placement(board: &Board) -> (String, usize) {
 
 /// Write everything a board house and an assembly line need into `out_dir`.
 pub fn fab(board_file: &Path, out_dir: &Path) -> Result<FabReport, String> {
+    fab_with(board_file, out_dir, "", None)
+}
+
+/// The same for a board fitted as the design variant `variant` ("" for the board itself), with
+/// `base`, the board without it, to tell the assembly drawing which values the variant changes.
+pub fn fab_with(board_file: &Path, out_dir: &Path, variant: &str, base: Option<&Board>) -> Result<FabReport, String> {
     let (board, _) = kicad::load(board_file)?;
     let name = board_file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "board".into());
     let gerber_dir = out_dir.join("gerber");
@@ -304,6 +310,11 @@ pub fn fab(board_file: &Path, out_dir: &Path) -> Result<FabReport, String> {
     std::fs::write(&cpl_file, cpl_csv).map_err(|e| e.to_string())?;
     rep.files.push(bom_file);
     rep.files.push(cpl_file);
+    // A drawing that cannot be made (a KiCad before 9 has no crossed-out parts) is a warning.
+    match crate::assembly::write(board_file, &board, out_dir, &name, variant, base) {
+        Ok(f) => rep.files.extend(f),
+        Err(e) => rep.warnings.push(format!("no assembly drawing: {e}")),
+    }
     rep.bom_lines = lines;
     rep.placed = placed;
     rep.no_part_number = none;

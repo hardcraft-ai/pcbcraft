@@ -232,6 +232,12 @@ fn what_of(name: &str) -> (&'static str, bool) {
     if n.ends_with("cpl.csv") {
         return ("where each part is placed (pick and place)", false);
     }
+    if n.ends_with("-assembly-top.pdf") {
+        return ("assembly drawing, top: where each part goes, parts not fitted crossed out", false);
+    }
+    if n.ends_with("-assembly-bottom.pdf") {
+        return ("assembly drawing, bottom, seen from below", false);
+    }
     if n.ends_with("-report.pdf") {
         return ("the report of the board: purpose, decisions, standing", false);
     }

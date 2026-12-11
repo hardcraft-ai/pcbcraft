@@ -76,6 +76,7 @@ pub fn fab_as(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev
 /// and named after it (board-r2-Lite-bom.csv). The print on the board is the same for all.
 pub fn fab_as_variant(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev: &str, variant: &str) -> Result<(FabReport, MarkReport), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let base = board;
     let fitted = crate::variant::apply(board, variant)?;
     let variant = crate::variant::find(board, variant)?;
     let mut doc = doc.clone();
@@ -97,7 +98,7 @@ pub fn fab_as_variant(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &
             beside.push(copy.with_extension(ext));
         }
     }
-    let made = crate::fab::fab(&copy, dir);
+    let made = crate::fab::fab_with(&copy, dir, &variant, (!variant.is_empty()).then_some(base));
     for f in beside {
         let _ = std::fs::remove_file(f);
     }

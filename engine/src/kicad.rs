@@ -283,6 +283,37 @@ impl Doc {
         Ok(())
     }
 
+    /// The comments of the title block, comment 1 first: an empty one is taken away.
+    pub fn set_comments(&mut self, comments: &[&str]) -> Result<(), String> {
+        let items = self.root.items_mut().ok_or("bad board file")?;
+        let at = match items.iter().position(|c| c.head() == "title_block") {
+            Some(i) => i,
+            None => {
+                let i = items.iter().position(|c| c.head() == "paper").or_else(|| items.iter().position(|c| c.head() == "general")).map(|i| i + 1).unwrap_or(1.min(items.len()));
+                items.insert(i, Sx::list("title_block", vec![]));
+                for n in self.part_nodes.iter_mut().filter(|n| **n >= i) {
+                    *n += 1;
+                }
+                i
+            }
+        };
+        let block = items[at].items_mut().ok_or("bad title block")?;
+        for (k, text) in comments.iter().enumerate() {
+            let no = (k + 1).to_string();
+            let here = block.iter().position(|c| c.head() == "comment" && c.text(1) == Some(no.as_str()));
+            let node = Sx::list("comment", vec![Sx::atom(no.clone()), Sx::str(*text)]);
+            match (here, text.is_empty()) {
+                (Some(i), true) => {
+                    block.remove(i);
+                }
+                (Some(i), false) => block[i] = node,
+                (None, false) => block.push(node),
+                (None, true) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The footprint of part `i` in the file tree.
     pub fn part_node(&self, i: usize) -> Option<&Sx> {
         self.part_nodes.get(i).and_then(|&n| self.root.items().get(n))
