@@ -237,7 +237,7 @@ pub fn review_excusing(board: &Board, s: &Settings, excused: &[[f64; 4]]) -> Acc
         if is_logic_header(q) {
             a.headers.push(q.refdes.clone());
             if crate::fab::fitted(q) {
-                a.notes.push(format!("{} (logic header) is fitted at assembly: leave it unfitted (dnp) and solder it to the boards that are measured", q.refdes));
+                a.notes.push(format!("{} (logic header) is fitted at assembly: leave it unfitted (dnp) and fit it in a variant for the boards that are measured (pcbcraft variant BOARD Measured --add, then --set {} --fit), or solder it on by hand", q.refdes, q.refdes));
             }
         } else if crate::jig::is_point(q) {
             a.points += 1;

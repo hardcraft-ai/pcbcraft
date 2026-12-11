@@ -1050,6 +1050,28 @@ The numbers `bom` reads are the fields on the board's footprints. A field taken 
 ones away where the symbol has none. Do this after a part was changed for another (a size, a value), before the
 bill of materials is priced or handed on: the old part's number would otherwise price and order the wrong part.
 
+## Variants: one board fitted in several ways
+
+A board often goes out in more than one fitting: the measured boards with their logic header and test loops, a
+cheaper one without the radio, a sensor with another resistor. That is a design variant: the copper and the print
+are the same, the parts fitted and their values are not. PCBCraft keeps them as KiCad 10 does, in the board and its
+schematic both, so KiCad shows and changes them too (and `pcbcraft update` carries them from the schematic):
+
+```
+pcbcraft variant BOARD                                  # the variants and what each does differently
+pcbcraft variant BOARD Measured --add                   # a new one (--from OTHER: as that one)
+pcbcraft variant BOARD Measured --set J5,TP1-TP9 --fit  # fitted in it (the default leaves them out)
+pcbcraft variant BOARD Lite --set U4,C20 --dnp          # left out in it
+pcbcraft variant BOARD Lite --set R12 --value 0R        # another value (--field NAME=VALUE for a part number)
+pcbcraft fab BOARD --variant Lite                       # its files in fab/Lite, named …-r2-x-Lite-bom.csv
+pcbcraft fab BOARD --variant all                        # the default and every variant
+```
+
+The default variant is the board as it is: change its parts themselves (`pcbcraft schematic set REF --dnp`).
+A part left out may be the only link of a net (a 0 Ω bridge, a series resistor): say so to the user when one is.
+The variant's name is not printed on the board; the label on the board or the box tells which it is.
+Variants need KiCad 10: files written by KiCad 9 open only in KiCad 10 once they hold one.
+
 ## What the fab will ask for it
 
 `pcbcraft quote BOARD` reads from the board what a fab's price depends on, in the words of an order form: the

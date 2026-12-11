@@ -69,8 +69,22 @@ pub fn moved_on(board: &Board, doc: &Doc, path: &Path) -> Result<Option<(Board, 
 /// Manufacturing files of a board under the name and revision it is to carry: a copy of the
 /// board is made in `dir` by that name, marked so, plotted and taken away again.
 pub fn fab_as(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev: &str) -> Result<(FabReport, MarkReport), String> {
+    fab_as_variant(board, doc, path, dir, name, rev, "")
+}
+
+/// The same for a design variant of the board: the files are made of the board as fitted in it,
+/// and named after it (board-r2-Lite-bom.csv). The print on the board is the same for all.
+pub fn fab_as_variant(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev: &str, variant: &str) -> Result<(FabReport, MarkReport), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let stem: String = format!("{name}-{rev}").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    let fitted = crate::variant::apply(board, variant)?;
+    let variant = crate::variant::find(board, variant)?;
+    let mut doc = doc.clone();
+    if !variant.is_empty() {
+        crate::variant::into_doc(&fitted, &mut doc, &variant);
+    }
+    let (board, doc) = (&fitted, &doc);
+    let named = if variant.is_empty() { format!("{name}-{rev}") } else { format!("{name}-{rev}-{variant}") };
+    let stem: String = named.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
     let copy = dir.join(format!("{stem}.kicad_pcb"));
     let mut doc = doc.clone();
     doc.set_identity(name, rev, &today())?;
@@ -94,16 +108,21 @@ pub fn fab_as(board: &Board, doc: &Doc, path: &Path, dir: &Path, name: &str, rev
 /// it is: a released revision as that, anything else as a trial of the next, and the boards say
 /// so in print. Returns the revision they carry and whether it is a release.
 pub fn fab(path: &Path, dir: &Path) -> Result<(String, bool, FabReport, MarkReport), String> {
+    fab_variant(path, dir, "")
+}
+
+/// Manufacturing files of a design variant of the board ("" for the default).
+pub fn fab_variant(path: &Path, dir: &Path, variant: &str) -> Result<(String, bool, FabReport, MarkReport), String> {
     let (b, doc) = kicad::load(path)?;
     let name = marks::name_of(&b, path);
-    if !workspace::holds(path) {
+    if !workspace::holds(path) && crate::variant::find(&b, variant)?.is_empty() {
         let mut made = crate::fab::fab(path, dir)?;
         papers(&b, path, &name, &b.rev, false, dir, &mut made);
         return Ok((b.rev.clone(), false, made, MarkReport::default()));
     }
-    let (rev, released) = standing(&b, path);
-    let (mut made, marked) = fab_as(&b, &doc, path, dir, &name, &rev)?;
-    papers(&b, path, &name, &rev, released, dir, &mut made);
+    let (rev, released) = if workspace::holds(path) { standing(&b, path) } else { (b.rev.clone(), false) };
+    let (mut made, marked) = fab_as_variant(&b, &doc, path, dir, &name, &rev, variant)?;
+    papers(&crate::variant::apply(&b, variant)?, path, &name, &rev, released, dir, &mut made);
     Ok((rev, released, made, marked))
 }
 

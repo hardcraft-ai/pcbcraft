@@ -59,6 +59,7 @@ pub mod release;
 pub mod report;
 pub mod review;
 pub mod reviewers;
+pub mod variant;
 pub mod rework;
 pub mod room;
 pub mod project;

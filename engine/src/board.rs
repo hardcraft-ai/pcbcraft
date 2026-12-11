@@ -68,6 +68,17 @@ pub struct Model3d {
     pub rotate: [f64; 3],
 }
 
+/// What a design variant changes on a part (KiCad 10's `(variant …)` in a footprint, and in a
+/// symbol's instance): None keeps the part's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartVariant {
+    pub name: String,
+    pub dnp: Option<bool>,
+    pub in_bom: Option<bool>,
+    pub in_pos: Option<bool>,
+    pub fields: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Part {
     pub refdes: String,
@@ -79,6 +90,8 @@ pub struct Part {
     pub fields: Vec<(String, String)>,
     /// Footprint attributes such as `smd`, `dnp`, `exclude_from_bom`.
     pub attrs: Vec<String>,
+    /// What each design variant changes on it.
+    pub variants: Vec<PartVariant>,
     /// Component classes the footprint carries: what kind of part it is (analog, fast, radio).
     pub classes: Vec<String>,
     /// 3D model named by the footprint, when it has one.
@@ -384,6 +397,8 @@ pub struct Board {
     /// Net names, index is the net number, 0 is "no net".
     pub nets: Vec<String>,
     pub parts: Vec<Part>,
+    /// The design variants of the board besides the default one (KiCad 10 `(variants …)`).
+    pub variants: Vec<String>,
     pub tracks: Vec<Track>,
     pub vias: Vec<Via>,
     /// Board outline as line segments.

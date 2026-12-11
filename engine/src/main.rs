@@ -675,7 +675,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            check then counts what a pour joins: a ground pour on an outer
                                            layer connects pads no track goes to. A pour is dropped again
                                            when tracks, vias or parts change, since it no longer fits
-  pcbcraft fab    BOARD [-o DIR]           manufacturing files for JLCPCB: Gerbers and drills in a zip,
+  pcbcraft fab    BOARD [-o DIR] [--variant NAME|all]
+                                           manufacturing files for JLCPCB: Gerbers and drills in a zip,
                                            bill of materials, placement list (default DIR: fab), and
                                            the papers for whoever reviews the design: the schematic as
                                            a PDF, the board on paper at its true size and the report
@@ -770,6 +771,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --days N: open for answers N days; the page says until when.
                                            Whoever has the folder's address sees the board: put it
                                            where only those you give the address find it
+  pcbcraft variant BOARD [NAME [--add [--from OTHER] | --remove | --rename NEW]] [--set REFS (--dnp | --fit |
+                 --value V | --field NAME=VALUE)] [--json]
+                                           design variants: one board fitted in several ways (KiCad 10's
+                                           own, kept in the board and its schematic). Without NAME the
+                                           variants and what each does differently from the default;
+                                           --set changes parts in NAME (REFS: R1,R2 or TP1-TP9).
+                                           pcbcraft fab --variant NAME|all makes each one's files
   pcbcraft reviewers BOARD [--add NAME [--required] [--area GROUP …] | --remove NAME] [--json]
                                            the named reviewers of the project (reviewers.json, names
                                            only): each review gives each of them a link of their own
@@ -1479,6 +1487,7 @@ fn main() -> ExitCode {
         "report" => report_cmd(&argv[1..]),
         "review" => review_cmd(&argv[1..]),
         "reviewers" => reviewers_cmd(&argv[1..]),
+        "variant" | "variants" => variant_cmd(&argv[1..]),
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -9172,6 +9181,124 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(made.warnings.is_empty())
 }
 
+/// References as asked: R1,R2 and ranges TP1-TP9.
+fn refs_asked(spec: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let split = |r: &str| {
+            let k = r.find(|c: char| c.is_ascii_digit()).unwrap_or(r.len());
+            (r[..k].to_string(), r[k..].parse::<u32>().ok())
+        };
+        match item.split_once('-') {
+            Some((a, b)) => {
+                let (pa, na) = split(a);
+                let (pb, nb) = split(b);
+                let pb = if pb.is_empty() { pa.clone() } else { pb };
+                match (na, nb) {
+                    (Some(x), Some(y)) if pa == pb && x <= y && y - x < 1000 => out.extend((x..=y).map(|n| format!("{pa}{n}"))),
+                    _ => return Err(format!("'{item}' is no range of references: as in TP1-TP9")),
+                }
+            }
+            None => out.push(item.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+fn variant_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::variant::{self, Change};
+    let a = Args::parse(argv, &["json", "add", "remove", "dnp", "fit"])?;
+    let path = a.board()?;
+    let (mut b, mut doc) = kicad::load(&path)?;
+    let name = a.pos.get(1).cloned();
+    let mut wrote: Option<String> = None;
+    let mut gone: Vec<String> = Vec::new();
+    if let Some(n) = &name {
+        if a.has("add") {
+            let made = variant::add(&mut b, &mut doc, n, a.get("from"))?;
+            wrote = Some(format!("variant {made} added{}", a.get("from").map(|f| format!(", as {f}")).unwrap_or_default()));
+        } else if a.has("remove") {
+            let old = variant::remove(&mut b, &mut doc, n)?;
+            gone.push(old.clone());
+            wrote = Some(format!("variant {old} taken away"));
+        } else if let Some(new) = a.get("rename") {
+            let (old, new) = variant::rename(&mut b, &mut doc, n, new)?;
+            gone.push(old.clone());
+            wrote = Some(format!("variant {old} is {new} now"));
+        }
+        if let Some(spec) = a.get("set") {
+            if a.has("dnp") && a.has("fit") {
+                return Err("--dnp or --fit, not both".into());
+            }
+            let mut fields: Vec<(String, String)> = Vec::new();
+            if let Some(v) = a.get("value") {
+                fields.push(("Value".into(), v.to_string()));
+            }
+            for f in a.all("field") {
+                let (k, v) = f.split_once('=').ok_or_else(|| format!("--field {f}: NAME=VALUE"))?;
+                fields.push((k.trim().to_string(), v.trim().to_string()));
+            }
+            // Fitted or not, and the value and fields: what KiCad 10 keeps of a variant in both files.
+            let change = Change { dnp: if a.has("dnp") { Some(true) } else if a.has("fit") { Some(false) } else { None }, fields, ..Default::default() };
+            if change.dnp.is_none() && change.fields.is_empty() {
+                return Err("--set REFS with what changes: --dnp, --fit, --value V, --field NAME=VALUE".into());
+            }
+            let done = variant::set(&mut b, &mut doc, n, &refs_asked(spec)?, &change)?;
+            wrote = Some(format!("{}{} part(s) changed in {}", wrote.map(|w| format!("{w}; ")).unwrap_or_default(), done.len(), variant::find(&b, n)?));
+        }
+    }
+    if let Some(w) = &wrote {
+        workspace::guard(&path)?;
+        keep_original(&path, &path)?;
+        kicad::save(&b, &doc, &path, &kicad::SaveOptions::default())?;
+        let sch = variant::to_schematic(&b, &path, &gone)?;
+        println!("variant    {w}; wrote {}{}", path.display(), sch.iter().map(|f| format!(", {}", f.display())).collect::<String>());
+        if variant::before_kicad10(&path.with_extension("kicad_sch")) || variant::before_kicad10(&path) {
+            println!("  note     the files were written by KiCad 9 or older: with design variants in them, only KiCad 10 opens them");
+        }
+        let (nb, _) = kicad::load(&path)?;
+        save_point(&path, "variant", w, Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+        b = nb;
+    }
+    let names = variant::all(&b);
+    if a.has("json") {
+        let one = |n: &str| {
+            let fitted = variant::apply(&b, n).unwrap_or_else(|_| b.clone());
+            Json::obj(vec![
+                ("name", n.into()),
+                ("fitted", fitted.parts.iter().filter(|p| pcbcraft::fab::fitted(p)).count().into()),
+                ("differences", Json::Arr(variant::differences(&b, n).into_iter().map(|(r, w)| Json::obj(vec![("ref", r.into()), ("what", w.into())])).collect())),
+            ])
+        };
+        println!("{}", Json::obj(vec![("variants", Json::Arr(std::iter::once(String::new()).chain(names.iter().cloned()).map(|n| one(&n)).collect()))]).pretty());
+        return Ok(true);
+    }
+    if wrote.is_some() && name.is_some() {
+        if let Ok(n) = variant::find(&b, name.as_deref().unwrap_or("")) {
+            if !n.is_empty() {
+                for (r, what) in variant::differences(&b, &n) {
+                    println!("  {r:<8} {what}");
+                }
+            }
+        }
+        return Ok(true);
+    }
+    let fitted = |n: &str| variant::apply(&b, n).map(|f| f.parts.iter().filter(|p| pcbcraft::fab::fitted(p)).count()).unwrap_or(0);
+    println!("variants   {} besides the default (KiCad's design variants, in the board and its schematic)", names.len());
+    println!("  default  {} part(s) fitted: the board as it is", fitted(""));
+    for n in &names {
+        let d = variant::differences(&b, n);
+        println!("  {n:<8} {} part(s) fitted, {} difference(s) from the default", fitted(n), d.len());
+        for (r, what) in d.iter().take(if name.is_some() { usize::MAX } else { 12 }) {
+            println!("    {r:<8} {what}");
+        }
+        if name.is_none() && d.len() > 12 {
+            println!("    … {} more: pcbcraft variant BOARD {n}", d.len() - 12);
+        }
+    }
+    Ok(true)
+}
+
 fn reviewers_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::reviewers::{self, Reviewer};
     let a = Args::parse(argv, &["json", "required"])?;
@@ -9261,6 +9388,33 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
     let chk = drc::check(&b);
     print_check(&b, &chk);
     let behind = behind_schematic(&path, &b);
+    // Design variants: each into a folder of its own, named after it; "all" is every one.
+    let mut variants: Vec<String> = Vec::new();
+    for v in a.all("variant") {
+        if v.eq_ignore_ascii_case("all") {
+            variants.push(String::new());
+            variants.extend(pcbcraft::variant::all(&b));
+        } else {
+            variants.push(pcbcraft::variant::find(&b, &v)?);
+        }
+    }
+    variants.dedup();
+    for v in variants.iter().filter(|v| !v.is_empty()) {
+        let vdir = dir.join(v);
+        let (_, _, rep, _) = pcbcraft::release::fab_variant(&path, &vdir, v)?;
+        let fitted = pcbcraft::variant::apply(&b, v)?;
+        let n = fitted.parts.iter().filter(|p| pcbcraft::fab::fitted(p)).count();
+        println!("variant    {v}: {n} part(s) fitted, files in {}", vdir.display());
+        for (r, what) in pcbcraft::variant::differences(&b, v) {
+            println!("  {r:<8} {what}");
+        }
+        for w in &rep.warnings {
+            println!("  warning  {w}");
+        }
+    }
+    if !variants.is_empty() && !variants.iter().any(|v| v.is_empty()) {
+        return Ok(true);
+    }
     let (rev, released, rep, marked) = pcbcraft::release::fab(&path, &dir)?;
     if !behind.is_empty() {
         println!("schematic  {} difference(s) between the schematic and the board, so these files are not what the schematic says (pcbcraft update {} shows them, --apply brings them over):", behind.len(), path.display());
