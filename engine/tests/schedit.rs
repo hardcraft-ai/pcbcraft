@@ -792,6 +792,20 @@ fn a_port_gets_its_place_and_a_wire_to_it() {
     )
     .unwrap();
 
+    // Joined by name to a pin whose wire reaches the port already: that pin gets no second one.
+    let mut said = Vec::new();
+    edit(&file, |d| {
+        d.connect(&["R1.2".into(), "R3.2".into()], None, Some("labels"), &[])?;
+        said = d.said.clone();
+        Ok(())
+    })
+    .unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert!(said.iter().any(|s| s.contains("R1.2 is on PORT_A already")), "{said:?}");
+    assert!(out.contains("(at 67.31 81.28 0)"), "{out}");
+    assert_eq!(net(&file, "R3", "2"), "PORT_A");
+    edit(&file, |d| d.disconnect(&["R3.2".into()])).unwrap();
+
     // Not onto a pin's end: it would be joined there.
     let e = edit(&file, |d| d.move_many(&["PORT_A@87.63,81.28".into()])).unwrap_err();
     assert!(e.contains("joined there already"), "{e}");

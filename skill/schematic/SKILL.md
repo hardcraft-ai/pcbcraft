@@ -271,7 +271,9 @@ other are named by pcbcraft's own, rougher measure. A sheet is done when this sa
 Every text has a box the size KiCad draws it, and no box may lie over another, a part's body, a pin or a wire.
 The texts of a small part (a resistor, a capacitor, a test point: up to three pins) stand as one block beside it,
 level, the reference above the value: right of the part, else left, above or below, a side without pins first.
-They stand upright only where no level place is clear. `add` places them so, `move` and `connect` place them again
+They stand upright only where no level place is clear. A value that only repeats the symbol's name
+(`SolderJumper_2_Bridged`, `TestPoint`) is hidden when the texts are placed; a resistor's, capacitor's or
+inductor's value never is. `add` places them so, `move` and `connect` place them again
 when the part turned or a new wire or name came onto them, and a part whose texts stay clear is left as it is.
 
 `pcbcraft schematic tidy FILE [--sheet S]` puts the texts of a small part that lie over something, stand upright
@@ -378,13 +380,17 @@ said.
 When the parts of a sheet are to stand somewhere else altogether, do it in this order; `--sheet S` on each.
 
 1. `disconnect` every pin of the parts that move. Each net's port stays at one of its pins, and a flag joined by
-   a label keeps the label.
+   a label keeps the label. A pin flagged as not connected loses the flag: `disconnect` names those pins, and
+   `noconnect FILE PIN…` flags them again once they stand in their places.
 2. `move --plan FILE`: every part to its new place in one change, and every port to the place it is to have
-   (`PWR_EN@109.22,91.44`). A port left hanging at a pin stands in the way of other nets' wires, and two of them
+   (`PWR_EN@109.22,91.44`). A port given no turn is turned to the wire that comes to it, unless coming from
+   behind it is no more than two grid steps longer; give the turn (`PWR_EN@109.22,91.44/180`) to have it read
+   one way. A port left hanging at a pin stands in the way of other nets' wires, and two of them
    can shut each other's nets out whatever the order. A refusal names the part or the pin in the way; nothing has
    moved, so mend the plan and run it again. Put flags and supply symbols that stood alone into the plan too.
 3. Join again: the signal nets first, pin to pin (`connect A B`), then each port's net to its port (`connect PIN
-   --net NAME`), with `--via` where the way matters.
+   --net NAME`), with `--via` where the way matters. A pin whose wires reach the port or a label of the net
+   already gets no second one, also in `connect A B --as labels`.
 4. Then the rails and long runs, then the short joins, then supplies and grounds (`connect … --net +3V3`,
    `--net GND`).
 5. `tidy`, then `check FILE BOARD`: the same circuit, nothing crossing, nothing on anything.

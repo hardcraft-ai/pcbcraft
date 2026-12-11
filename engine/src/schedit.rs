@@ -1455,11 +1455,31 @@ impl Doc {
             }
         }
         for (p, q) in &pins {
+            // A pin whose wires reach the name already (a port given its place, a label on the
+            // line) is on the net: a second one would only stand beside the first.
+            if self.named_on_wires(q, &n) {
+                self.said.push(format!("label      {}.{} is on {n} already by its wires", p.reference, pin_word(q)));
+                continue;
+            }
             self.label_at_stub(p, q, &n)?;
             self.one_name(q, &n);
         }
         self.nets.push(n);
         Ok(())
+    }
+
+    /// Whether the wires that lead from a pin reach a label or a port of `name`.
+    fn named_on_wires(&self, q: &PinAt, name: &str) -> bool {
+        let segs = self.wire_segs();
+        let led = wired_from(&segs, &[(q.x, q.y)]);
+        if !led.iter().any(|l| *l) {
+            return false;
+        }
+        let on_led = |p: P| k(p.0, p.1) == k(q.x, q.y) || segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment(p, *a, *b));
+        self.items().iter().filter(|it| matches!(it.head(), "label" | "hierarchical_label" | "global_label") && it.text(1) == Some(name)).any(|it| {
+            let (x, y, _) = at3(it);
+            on_led((x, y))
+        })
     }
 
     /// A port of `name` on this sheet with nothing at it: no pin, no wire, no other label.
@@ -1506,16 +1526,33 @@ impl Doc {
                 90 => (0.0, -1.0),
                 _ => (0.0, 1.0),
             };
+            // A way round to come from behind is taken only when it is short: a port given a place
+            // and no turn is turned to the wire rather than the wire led round it.
             let behind = (x - reads.0 * GRID, y - reads.1 * GRID);
             let (root, said) = (self.root.clone(), self.said.len());
-            match self.wire_via(std::slice::from_ref(pin), &[behind, (x, y)]) {
-                Ok((_, d)) if (angle_of(d) - a).abs() < 1.0 => a,
-                _ => {
-                    self.root = root;
-                    self.said.truncate(said);
-                    let (_, d) = self.wire_via(std::slice::from_ref(pin), &[(x, y)]).map_err(|e| format!("the port {name} stands at ({}, {}), and {e}", fmt(x), fmt(y)))?;
-                    angle_of(d)
+            let drawn = |d: &Self| {
+                let segs = d.wire_segs();
+                segs.iter().map(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs()).sum::<f64>() + segs.len() as f64 * GRID
+            };
+            let before = drawn(self);
+            let round = match self.wire_via(std::slice::from_ref(pin), &[behind, (x, y)]) {
+                Ok((_, d)) if (angle_of(d) - a).abs() < 1.0 => Some((self.root.clone(), self.said.clone(), drawn(self) - before)),
+                _ => None,
+            };
+            self.root = root.clone();
+            self.said.truncate(said);
+            let straight = self.wire_via(std::slice::from_ref(pin), &[(x, y)]).map(|(_, d)| (d, drawn(self) - before));
+            match (round, straight) {
+                (Some((r, n, cost)), Ok((_, c))) if cost <= c + 2.0 * GRID => {
+                    (self.root, self.said) = (r, n);
+                    a
                 }
+                (_, Ok((d, _))) => angle_of(d),
+                (Some((r, n, _)), Err(_)) => {
+                    (self.root, self.said) = (r, n);
+                    a
+                }
+                (None, Err(e)) => return Err(format!("the port {name} stands at ({}, {}), and {e}", fmt(x), fmt(y))),
             }
         };
         let angle = self.level_if_clear(&name, (x, y), angle, label_size(&port));
@@ -2819,8 +2856,12 @@ impl Doc {
         // cut has left only two wires at a branch (it is still the others' join).
         let stops = self.branches();
         let loose_before = self.loose_ends();
+        let mut unflagged: Vec<String> = Vec::new();
         for s in specs {
             for (p, q) in self.pins_of(s)? {
+                if self.points().get(&k(q.x, q.y)).is_some_and(|v| v.iter().any(|x| x == "no-connect")) {
+                    unflagged.push(format!("{}.{}", p.reference, q.number));
+                }
                 let was = self.named_net(&p.reference, &q.number);
                 let n = self.cut_at_stopping(q.x, q.y, &p.reference, &stops);
                 let back = was.map(|w| format!(" (it was on {w}: connect … --net {w} joins it back by that name)")).unwrap_or_default();
@@ -2832,6 +2873,15 @@ impl Doc {
         let n = self.prune_loose(&loose_before);
         if n > 0 {
             self.said.push(format!("cut        {n} wire(s) left leading to nothing"));
+        }
+        // A pin flagged as not connected is open once the flag goes, and the electrical check
+        // counts it: said, with the way to put the flags back once the pins stand where they go.
+        if !unflagged.is_empty() {
+            self.said.push(format!(
+                "note       {} had the flag 'not connected', which went with the rest: the electrical check counts an open pin as an error. pcbcraft schematic noconnect FILE {} flags them again",
+                unflagged.join(" "),
+                unflagged.join(" ")
+            ));
         }
         Ok(())
     }
