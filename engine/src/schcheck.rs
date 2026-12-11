@@ -145,6 +145,36 @@ impl Doc {
     /// Wires drawn through a part, through a sheet's box, or over the name of a label that is
     /// not theirs. A wire that leaves a pin the way the pin points is on its way out, wherever
     /// in the symbol's drawing the pin ends.
+    /// Pins with nothing at them standing near the free end of a wire: a part moved off the wire
+    /// that led to it (dragged in KiCad without its wires). Each with how far and where.
+    pub fn pins_off_wires(&self) -> Vec<Seen> {
+        let pts = self.points();
+        let segs = self.wire_segs();
+        let free: Vec<P> = pts
+            .iter()
+            .filter(|(_, v)| v.len() == 1 && v[0] == "wire")
+            .map(|(key, _)| (key.0 as f64 / 100.0, key.1 as f64 / 100.0))
+            .filter(|e| !segs.iter().any(|(a, b)| k(a.0, a.1) != k(e.0, e.1) && k(b.0, b.1) != k(e.0, e.1) && on_segment(*e, *a, *b)))
+            .collect();
+        let mut out = Vec::new();
+        for p in self.placed().iter().filter(|p| !p.power) {
+            for q in &p.pins {
+                let alone = pts.get(&k(q.x, q.y)).is_some_and(|v| v.len() == 1) && !segs.iter().any(|(a, b)| on_segment((q.x, q.y), *a, *b));
+                if !alone {
+                    continue;
+                }
+                let near = free.iter().map(|e| (*e, (e.0 - q.x).abs() + (e.1 - q.y).abs())).filter(|(_, d)| *d <= 5.08).min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((e, d)) = near {
+                    out.push(Seen {
+                        what: format!("{}.{} stands {} mm from the free end of a wire at ({}, {}): moved off it? pcbcraft schematic connect FILE {}.{} PIN joins it again", p.reference, q.number, fmt(d), fmt(e.0), fmt(e.1), p.reference, q.number),
+                        at: (q.x, q.y),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     pub fn wires_through(&self) -> Vec<Seen> {
         let segs = self.wire_segs();
         let mut out = Vec::new();
@@ -184,10 +214,18 @@ impl Doc {
                     let (x, y, _) = at3(it);
                     let room = tight(drawn(it));
                     for (a, b) in &segs {
-                        if on_segment((x, y), *a, *b) {
-                            continue;
-                        }
-                        if let Some(at) = inside(*a, *b, &room) {
+                        // A wire through the name's own point is its wire: what of it runs on
+                        // past that point lies under the name's text as much as a stranger's.
+                        let pieces: Vec<(P, P)> = if on_segment((x, y), *a, *b) {
+                            let past = |e: &P| {
+                                let d = ((e.0 - x).abs() + (e.1 - y).abs()).max(0.001);
+                                ((x + (e.0 - x) / d * 0.2, y + (e.1 - y) / d * 0.2), *e)
+                            };
+                            [a, b].into_iter().filter(|e| k(e.0, e.1) != k(x, y)).map(past).collect()
+                        } else {
+                            vec![(*a, *b)]
+                        };
+                        if let Some(at) = pieces.iter().find_map(|(a, b)| inside(*a, *b, &room)) {
                             out.push(Seen { what: format!("a wire goes over the label {}", it.text(1).unwrap_or("")), at });
                         }
                     }

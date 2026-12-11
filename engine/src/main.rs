@@ -10581,6 +10581,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         let d = pcbcraft::schedit::open(f, None)?;
         found.extend(d.wires_through().into_iter().map(|x| ("through", named(name), x.what, x.at)));
         found.extend(d.parts_on_each_other().into_iter().map(|x| ("through", named(name), x.what, x.at)));
+        found.extend(d.pins_off_wires().into_iter().map(|x| ("loose", named(name), x.what, x.at)));
         bends.extend(d.bends().into_iter().map(|x| (named(name), x.what, x.at)));
         if kicad {
             // As KiCad draws them: every text, the labels among them, to the stroke.
@@ -10664,13 +10665,14 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         _ => println!("same       no board named: pcbcraft schematic check FILE BOARD compares the circuit with the board's"),
     }
     let g = format!("{grid:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
-    let heads: [(&str, &str, String, String); 6] = [
+    let heads: [(&str, &str, String, String); 7] = [
         ("off grid", "grid", format!("everything that joins stands on the {g} mm grid"), format!("off the {g} mm grid (pcbcraft schematic snap FILE puts them back)")),
         ("cross", "crossings", "no wires across each other".into(), "place(s) where wires of two nets cross".into()),
         ("through", "through", "no wire through a part or over a label, no part on another".into(), "wire(s) through a part or over a label, or part(s) on each other".into()),
         ("on top", "labels", "no labels on each other".into(), "label(s) on another, by a rough measure of their names".into()),
         ("text", "texts", "every text and label clear of the others, the parts and the wires".into(), "text(s) or label(s) over something (pcbcraft schematic tidy FILE moves references and values clear)".into()),
         ("open", "pins", "every pin joined or flagged".into(), "pin(s) with nothing at them".into()),
+        ("loose", "moved off", "no pin stands loose beside the free end of a wire".into(), "pin(s) loose beside the free end of a wire, as if moved off it".into()),
     ];
     for (kind, head, none, some) in &heads {
         // Texts are measured from KiCad's drawing; without it the labels are by a rough measure,

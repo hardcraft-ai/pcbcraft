@@ -1565,6 +1565,11 @@ impl Doc {
     /// A port's name reads level: one that would stand upright at the end of an upright wire is
     /// turned level, to the right or else to the left, where its frame lies on nothing there.
     fn level_if_clear(&self, name: &str, e: P, angle: f64, size: f64) -> f64 {
+        self.level_if_clear_as(name, e, angle, size, true)
+    }
+
+    /// The same for a name drawn framed (a port, a global label) or plain.
+    fn level_if_clear_as(&self, name: &str, e: P, angle: f64, size: f64, framed: bool) -> f64 {
         if (angle.round() as i64).rem_euclid(180) != 90 {
             return angle;
         }
@@ -1573,7 +1578,7 @@ impl Doc {
         taken.extend(self.field_boxes(&[]));
         let segs = self.wire_segs();
         for level in [0.0, 180.0] {
-            let r = label_room(true, name, e, level, size);
+            let r = label_room(framed, name, e, level, size);
             let r = [r[0] + 0.3, r[1] + 0.15, r[2] - 0.3, r[3] - 0.15];
             if !taken.iter().any(|t| overlaps(&r, t)) && !segs.iter().any(|(a, b)| check::inside(*a, *b, &r).is_some()) {
                 return level;
@@ -2039,6 +2044,13 @@ impl Doc {
     }
 
     fn label(&mut self, name: &str, e: (f64, f64), d: (f64, f64), global: bool) -> Sx {
+        // A name at the end of an upright wire reads level where it has room.
+        let framed = global || self.hier_here(name);
+        let d = match self.level_if_clear_as(name, e, angle_of(d), 1.27, framed).round() as i64 {
+            0 => (1.0, 0.0),
+            180 => (-1.0, 0.0),
+            _ => d,
+        };
         // A name the sheet has as a hierarchical label is one too: a local label of it would
         // be joined just the same, but KiCad would name the whole net after the local one.
         if !global && self.hier_here(name) {
