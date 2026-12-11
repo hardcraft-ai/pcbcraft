@@ -206,6 +206,31 @@ controller, a measuring front end):
   `/EC_*` gets `/EC/EC_*` beside it), and so do net names in the project's JSON files (classes.json, measuring
   points, logic analyser headers). Notes are only named. Run `check` after: it should say what it said before.
 
+### The top sheet: boxes round the one most joined
+
+Once the circuit is in sheets, the sheet that holds their boxes is drawn as a block diagram:
+
+`pcbcraft schematic sheets FILE --layout [--hub NAME] [--size W,H] [--no-colours] [--rename] [--sheet S] [--dry-run] [--json]`
+
+- The box joined to the others by the most nets goes in the middle (`--hub` names another), and up to four
+  boxes most joined to it stand at its sides, right, left, below and above in that order; others go to the
+  corners. Every box gets the same size, at least 60.96 × 50.8 mm and larger when its pins need it (`--size`
+  sets it; a size too small for a side's pins is refused), and a fill colour of its own, the middle one light
+  blue (`--no-colours` keeps the fills).
+- The pins a box and its neighbour share go on their facing sides, opposite each other, joined by straight
+  wires. A pin that goes elsewhere too, or to a part on the sheet, gets a short stub and a label along it.
+  Other pins go on the side away from the neighbours.
+- The wires and labels that joined the boxes before are taken away and drawn anew; what else is on the sheet
+  (connectors, notes, a part or two) is moved in its groups below or beside the boxes, whichever fits the
+  smaller paper, and the paper is set.
+- A net that had a label on the sheet keeps its name, even where a straight wire alone would join it: net
+  classes and the board go by the names. `--rename` lets a net joined by a plain wire lose its label (KiCad
+  then names it after a pin): run `update BOARD` after.
+- The circuit is compared before and after and nothing is written when it is not the same. `--dry-run` prints
+  where each box would go and the links. Run it again after adding a sheet: boxes stay where they were when
+  nothing else changed. Run `pcbcraft erc FILE` and look at the sheet after: long notes that overlapped
+  something before still do, and they set the paper size; move them into a box or make them shorter.
+
 ## Labels that could be wires
 
 `pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM]` joins the labels of a net on one sheet by

@@ -37,9 +37,14 @@ fn grow(b: &mut [f64; 4], r: [f64; 4]) {
 }
 
 /// Everything top-level that is not drawn on the page.
-const NOT_DRAWN: [&str; 11] = ["version", "generator", "generator_version", "uuid", "paper", "title_block", "lib_symbols", "sheet_instances", "symbol_instances", "embedded_fonts", "bus_alias"];
+pub(super) const NOT_DRAWN: [&str; 11] = ["version", "generator", "generator_version", "uuid", "paper", "title_block", "lib_symbols", "sheet_instances", "symbol_instances", "embedded_fonts", "bus_alias"];
 
-fn shift(it: &mut Sx, dx: f64, dy: f64) {
+/// Which paper a drawing of this size fits, as an index into the papers from A4 up.
+pub(super) fn paper_for(size: (f64, f64)) -> usize {
+    PAPERS.iter().position(|x| size.0 <= x.1 - 2.0 * MARGIN && size.1 <= x.2 - 2.0 * MARGIN - TITLE).unwrap_or(PAPERS.len())
+}
+
+pub(super) fn shift(it: &mut Sx, dx: f64, dy: f64) {
     let head = it.head().to_string();
     let xy = (it.f64(1), it.f64(2));
     let Some(v) = it.items_mut() else { return };
