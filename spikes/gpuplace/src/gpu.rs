@@ -52,15 +52,15 @@ pub struct Out {
     pub ms: f64,
 }
 
-/// The buffers a window needs to draw the candidates straight from the GPU.
+/// The buffers a window needs to draw the candidates straight from the GPU. `pos` holds both
+/// halves of the ping-pong; `flip` says which one is now.
 pub struct Views<'a> {
-    pub params: &'a wgpu::Buffer,
     pub ext: &'a wgpu::Buffer,
     pub part: &'a wgpu::Buffer,
+    pub halo: &'a wgpu::Buffer,
     pub turn: &'a wgpu::Buffer,
-    pub pos: &'a wgpu::Buffer,
+    pub pos: [&'a wgpu::Buffer; 2],
     pub heat: &'a wgpu::Buffer,
-    pub score: &'a wgpu::Buffer,
 }
 
 pub struct Session<'g> {
@@ -75,8 +75,8 @@ pub struct Session<'g> {
     pub k: usize,
     pub ka: usize,
     flip: usize,
-    b_params: wgpu::Buffer,
     b_ext: wgpu::Buffer,
+    b_halo: wgpu::Buffer,
     b_part: wgpu::Buffer,
     b_turn: wgpu::Buffer,
     b_pos: [wgpu::Buffer; 2],
@@ -236,8 +236,8 @@ impl Gpu {
             agg_grid: grid(c * nn),
             part_grid: grid(c * np),
             groups,
-            b_params,
             b_ext,
+            b_halo,
             b_part,
             b_turn,
             b_pos,
@@ -267,15 +267,11 @@ impl Gpu {
 
 impl Session<'_> {
     pub fn views(&self) -> Views<'_> {
-        Views {
-            params: &self.b_params,
-            ext: &self.b_ext,
-            part: &self.b_part,
-            turn: &self.b_turn,
-            pos: &self.b_pos[self.flip],
-            heat: &self.b_heat,
-            score: &self.b_score,
-        }
+        Views { ext: &self.b_ext, part: &self.b_part, halo: &self.b_halo, turn: &self.b_turn, pos: [&self.b_pos[0], &self.b_pos[1]], heat: &self.b_heat }
+    }
+
+    pub fn flip(&self) -> usize {
+        self.flip
     }
 
     /// Up to n steps of the smooth placement; false when it is done.

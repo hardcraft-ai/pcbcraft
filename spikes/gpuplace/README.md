@@ -4,7 +4,14 @@ A spike for [docs/placement-funnel.md](../../docs/placement-funnel.md): one real
 ways at once on the GPU, in Rust with wgpu (Metal on a Mac), and compared with the engine's own placer.
 It is a crate of its own with the engine as a library, so the engine gets no new dependencies.
 
-    cargo run --release -- [BOARD] [--cands 1000] [--iters 1500] [--legal 200] [--polish 10] [--out DIR]
+    cargo run --release -- [BOARD] [--cands 1000] [--iters 1500] [--asteps 300] [--legal 200] [--polish 10] [--out DIR]
+    cargo run --release -- --view [--secs 8] [--shots DIR]
+
+`--view` opens a window onto the run: every candidate a board in a grid, drawn straight from the GPU's
+buffers between pieces of the run, each part coloured by how much it moves now (blue still, through red
+and orange to white hot). At the end the weak ones fade, the best ten are framed in gold and the winner is
+drawn large. R runs again from new starts, F fills the screen, Esc closes. `--shots DIR` keeps three
+pictures (smooth placement, annealing, the winner) and closes the window after the last.
 
 Without BOARD it takes `~/PCBCraft/PGM2023/kicad/PGM2023.kicad_pcb`. Pictures (SVG) and boards
 (`.kicad_pcb`) of the best results go to `--out`; the board read is not written.
@@ -30,37 +37,36 @@ Without BOARD it takes `~/PCBCraft/PGM2023/kicad/PGM2023.kicad_pcb`. Pictures (S
 
 Board 87 x 49 mm, 86 parts of which 76 move, 415 pins, 111 nets. The parts cover 43 % of the room inside the
 edge margin, 61 % with their halos. The board has no wishes of component classes (edges, distances,
-areas).
+areas). By default the race is fair: the engine is run without what the GPU does not weigh (lining up of
+small parts); `--wishes` gives the engine its defaults.
 
-By default the race is fair: the engine is run without what the GPU does not weigh (lining up of small
-parts, `align_weight`; class wishes, none on this board anyway). `--wishes` gives the engine its defaults.
+Stage 1 on the GPU is two parts: the smooth placement (gradient, overlap allowed and pushed out by a
+growing weight), then annealing that never lets overlap grow, a workgroup of 64 threads per candidate.
+The result is legal boards, measured here with the engine's own wire (minimum spanning trees):
 
-| | time | wire (HPWL, ours) best / median | engine's own wire (MST) best / median |
-|---|---|---|---|
-| engine `place`, 10 seeds side by side | 5.0 s | 2117 / 2690 | 2278 / 2890 |
-| GPU, 1000 x 1500 steps (not legal) | 1.2 s | 2390 / 1972 | |
-| + legalizing 200 | 0.59 s | 2351 / 3059 | 2571 / 2819 (given to polish) |
-| + engine refine 0.9, 10 best | 0.39 s | 2268 / 2744 | 2463 / 2964 |
+| equal time | engine `place` alone, best | GPU stage 1, best legal |
+|---|---|---|
+| ~2.3 s (300 candidates / 10 seeds) | 2278 | 2320 |
+| ~4.8 s (1000 candidates / 20 seeds) | 2278 | **2233** |
 
-With `--wishes` (the engine lines up small parts) the engine alone gave 2201 / 3070 of its own wire in
-3.0 s; its time varies from run to run, so read the times loosely.
+- The engine's annealing as polish makes the GPU's boards worse (2233 -> 2351): the GPU's result stands
+  as it is.
+- The engine's own results spread widely from seed to seed (2278 ... 4496 over 20 seeds); the GPU's best
+  ten lie close together.
+- **Speed:** the smooth placement runs at 1.3 M candidate-steps a second, about 8x the same sums on all
+  10 CPU cores. The annealing (30 000 moves per candidate) takes 3.7 s for 1000 candidates and grows with
+  their number: it is bound by work per move, not by parallelism. Most of it is the large nets (ground,
+  supply) read anew on every move.
 
-- **Speed:** 1.3 M candidate-steps a second on the GPU, about 8x the same sums on all 10 CPU cores. The
-  shader is plain (each thread loops over all parts for overlap); there is room.
-- **The shader is right:** the wire of the same starts on GPU and CPU differs by 2.5 % (median); runs
-  drift apart because turns are chosen in parallel on the GPU and in order on the CPU.
-- **The candidates are good, the hand-over is the problem.** Before legalizing, the engine measures the
-  GPU's best candidates at 2071-2230 of its own wire, as good as its own best. Polished with `refine 0.7`
-  straight from the GPU they came out at 2671 / 3640: with overlap left and a strong weight on it, the
-  annealer clears it by trading parts across the board. Hence the legalizer between the stages. With it,
-  on equal terms, the median is level with the engine alone and the best about 8 % behind; the loss is in
-  the legalizer (parts left without a spot, wire longer by some 15 %).
+Earlier, without the annealing: the GPU's smooth placements were good (the engine measured its best at
+2071-2230) but kept 7-50 mm² of overlap; the engine's annealing cleared it by trading parts across the
+board (2671 / 3640), and a least-movement legalizer between them cost some 15 % of wire.
 
 ## Next
 
-- A better legalizer: it now leaves parts unplaced on a crowded board (388 of 200 x 76) and loses about
-  15 % of the wire. Abacus-style rows, or a few GPU steps with the wire weight faded out before it.
-- Rank for legalizing by what survives it, not by the smooth score.
+- Bounding boxes of the nets kept per candidate, updated on a move (a pin inside the box does not need the
+  net read again): the annealing several times faster, and then more moves or more candidates.
+- Swaps of two parts as an annealing move, as the engine has.
 - Edge wishes and line-up into the GPU energy (the engine's EDGE_PULL and align terms), for boards
   that have them and for the race with `--wishes`.
 - Population search over the GPU candidates (cross-over of good ones) instead of independent starts.

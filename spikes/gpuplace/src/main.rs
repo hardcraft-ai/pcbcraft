@@ -10,6 +10,7 @@ mod cpu;
 mod gpu;
 mod legal;
 mod problem;
+mod view;
 
 use pcbcraft::{kicad, place, svg};
 use problem::Problem;
@@ -138,21 +139,34 @@ fn main() -> Result<(), String> {
     line("the board as drawn", cpu::score(&pr, &hpos, &hturn, run.penalty));
 
     // Random starts: middles anywhere on the board, half the parts turned.
-    let mut rng = Rng(seed);
     let (c, np) = (run.cands, pr.np);
-    let mut pos0 = Vec::with_capacity(c * np);
-    let mut turn0 = Vec::with_capacity(c * np);
-    let inner = pr.inner;
-    for _ in 0..c {
-        for i in 0..np {
-            if pr.movable[i] {
-                pos0.push([inner[0] + rng.f() * (inner[2] - inner[0]), inner[1] + rng.f() * (inner[3] - inner[1])]);
-                turn0.push(if rng.f() < 0.5 { 0 } else { (rng.next() % 4) as u32 });
-            } else {
-                pos0.push(hpos[i]);
-                turn0.push(0);
+    let starts = |seed: u64| {
+        let mut rng = Rng(seed);
+        let mut pos0 = Vec::with_capacity(c * np);
+        let mut turn0 = Vec::with_capacity(c * np);
+        let inner = pr.inner;
+        for _ in 0..c {
+            for i in 0..np {
+                if pr.movable[i] {
+                    pos0.push([inner[0] + rng.f() * (inner[2] - inner[0]), inner[1] + rng.f() * (inner[3] - inner[1])]);
+                    turn0.push(if rng.f() < 0.5 { 0 } else { (rng.next() % 4) as u32 });
+                } else {
+                    pos0.push(hpos[i]);
+                    turn0.push(0);
+                }
             }
         }
+        (pos0, turn0)
+    };
+    let (pos0, turn0) = starts(seed);
+
+    // The window: the run to watch, nothing else.
+    if a.iter().any(|x| x == "--view") {
+        let g = gpu::Gpu::new()?;
+        println!("GPU {}; R again from new starts, F full screen, Esc close", g.name);
+        let outline = [bb.lo.x as f32, bb.lo.y as f32, bb.hi.x as f32, bb.hi.y as f32];
+        let shots = a.iter().position(|x| x == "--shots").and_then(|i| a.get(i + 1)).map(PathBuf::from);
+        return view::show(&g, &pr, &run, &starts, seed, outline, arg(&a, "--secs", 8.0), shots);
     }
 
     // The engine's placer from scratch, one seed per core, as the yardstick.
