@@ -988,6 +988,20 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            inside. The circuit is compared before and after: when it
                                            is not the same, nothing is kept. Then pcbcraft update
                                            takes the new names and paths into the board
+  pcbcraft schematic sheet FILE --add SRC.kicad_sch [--name NAME] [--at X,Y] [--sheet S] [--nets PORT=NET,…] [--json]
+                                           take a sheet drawn elsewhere (a sheet archive) in as a
+                                           hierarchical sheet: a copy NAME.kicad_sch (SRC's name
+                                           without --name) beside the sheet it goes on, its symbols'
+                                           uses rewritten for this project, a reference taken
+                                           anywhere in the design given the next free number (R1 →
+                                           R7), and a box with a pin for each hierarchical label of
+                                           SRC, at --at or in free room. The box keeps where the copy
+                                           came from, hidden: Source (git remote, path@commit, or the
+                                           path), Source_sha256, Source_version (sheet.toml beside
+                                           SRC). --nets puts pins on nets: a supply by its power
+                                           symbol, any other name by a label; the rest stay open and
+                                           are listed. The schematic is read back to see each pin on
+                                           its net; on any failure the files are as they were
   pcbcraft schematic same A B [--names] [--json] [--no-kicad]
   pcbcraft schematic same FILE --rev REV [--names] [--json] [--no-kicad]
                                            whether two schematics, or a schematic and a board
@@ -10734,7 +10748,10 @@ fn schematic_same(argv: &[String]) -> Result<bool, String> {
 
 fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
-    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheet FILE --new NAME --parts REF,REF…")?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheet FILE --new NAME --parts REF,REF…, or --add SHEET.kicad_sch")?;
+    if let Some(src) = a.get("add") {
+        return schematic_sheet_add(&a, &file, Path::new(src));
+    }
     let name = a.get("new").ok_or("--new NAME: the new sheet's name")?.to_string();
     let parts: Vec<String> = a.get("parts").ok_or("--parts REF,REF…: the parts that go into it")?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let at = match a.get("at") {
@@ -10832,6 +10849,72 @@ fn schematic_sheets(argv: &[String]) -> Result<bool, String> {
     } else {
         println!("next       pcbcraft schematic check {}; pcbcraft update BOARD when names changed", file.display());
     }
+    Ok(true)
+}
+
+/// `schematic sheet FILE --add SHEET.kicad_sch`: a sheet drawn elsewhere taken in as a copy.
+fn schematic_sheet_add(a: &Args, file: &Path, src: &Path) -> Result<bool, String> {
+    if a.get("new").is_some() || a.get("parts").is_some() {
+        return Err("--add takes a sheet in; --new NAME --parts makes one of parts drawn here: one of the two".into());
+    }
+    let at = match a.get("at") {
+        Some(s) => {
+            let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("--at {s}: X,Y in mm"))).collect::<Result<_, _>>()?;
+            if v.len() != 2 {
+                return Err(format!("--at {s}: X,Y in mm"));
+            }
+            Some((v[0], v[1]))
+        }
+        None => None,
+    };
+    let mut nets = Vec::new();
+    for pair in a.get("nets").unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (port, net) = pair.split_once('=').ok_or_else(|| format!("--nets {pair}: PORT=NET"))?;
+        nets.push((port.trim().to_string(), net.trim().to_string()));
+    }
+    let o = pcbcraft::schedit::AddSheetOptions { name: a.get("name").map(String::from), at, nets };
+    let done = pcbcraft::schedit::add_sheet(file, a.get("sheet"), src, &o)?;
+    let open: Vec<&str> = done.pins.iter().filter(|p| p.2.is_none()).map(|p| p.0.as_str()).collect();
+    if a.has("json") {
+        let mut v = vec![
+            ("name", done.name.as_str().into()),
+            ("file", done.file.to_string_lossy().to_string().into()),
+            ("from", done.source_file.to_string_lossy().to_string().into()),
+            ("parts", done.parts.into()),
+            ("pins", Json::Arr(done.pins.iter().map(|(n, s, net)| Json::obj(vec![("name", n.as_str().into()), ("shape", s.as_str().into()), ("net", net.as_deref().map(Json::from).unwrap_or(Json::Null))])).collect())),
+            ("refs", Json::Arr(done.refs.iter().map(|(x, y)| Json::obj(vec![("from", x.as_str().into()), ("to", y.as_str().into())])).collect())),
+            ("source", done.source.as_str().into()),
+            ("source_sha256", done.sha256.as_str().into()),
+            ("open", Json::Arr(open.iter().map(|s| (*s).into()).collect())),
+        ];
+        if let Some(ver) = &done.version {
+            v.push(("source_version", ver.as_str().into()));
+        }
+        println!("{}", Json::obj(v).write());
+        return Ok(true);
+    }
+    println!("sheet      {} from {} ({} parts)", done.file.file_name().unwrap_or_default().to_string_lossy(), done.source_file.display(), done.parts);
+    for (n, s, net) in &done.pins {
+        match net {
+            Some(net) => println!("pin        {n} ({s}) → {net}"),
+            None => println!("pin        {n} ({s})"),
+        }
+    }
+    for (x, y) in &done.refs {
+        println!("ref        {x} → {y}");
+    }
+    for l in &done.said {
+        println!("{l}");
+    }
+    println!("source     {}", done.source);
+    println!("sha256     {}", done.sha256);
+    if let Some(ver) = &done.version {
+        println!("version    {ver}");
+    }
+    if !open.is_empty() {
+        println!("open       {}", open.join(", "));
+    }
+    println!("next       pcbcraft erc {}; pcbcraft update BOARD", file.display());
     Ok(true)
 }
 

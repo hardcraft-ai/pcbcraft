@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 #[path = "schsheet.rs"]
 mod sheet;
 pub use sheet::{make_sheet, SheetDone, SheetOptions};
+#[path = "schadd.rs"]
+mod add_sheet;
+pub use add_sheet::{add_sheet, source_of, version_beside, AddSheetDone, AddSheetOptions};
 #[path = "schtidy.rs"]
 mod tidy;
 pub use tidy::{tidy, TidyDone};
