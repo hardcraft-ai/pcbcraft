@@ -34,6 +34,18 @@ pub struct Params {
     pub r1: f32,
 }
 
+/// One child of a generation: parents a and b (both of the elite), its slot, and the rectangle of
+/// the board (mm) inside which it takes a's parts.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Breed {
+    pub a: u32,
+    pub b: u32,
+    pub child: u32,
+    pub pad: u32,
+    pub rect: [f32; 4],
+}
+
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -52,6 +64,10 @@ pub struct Out {
     pub ms: f64,
     /// Largest difference between the net boxes the annealing kept and boxes read anew, mm.
     pub cache_err: f32,
+    /// Evolution: the figures of the best candidate before each generation and at the end, and
+    /// the time of all generations.
+    pub history: Vec<[f32; 4]>,
+    pub ms_evolve: f64,
 }
 
 /// The buffers a window needs to draw the candidates straight from the GPU. `pos` holds both
@@ -93,7 +109,15 @@ pub struct Session<'g> {
     p_anneal: wgpu::ComputePipeline,
     p_tick_a: wgpu::ComputePipeline,
     p_nbox: wgpu::ComputePipeline,
+    p_breed: wgpu::ComputePipeline,
     b_nbox: wgpu::Buffer,
+    b_breeds: wgpu::Buffer,
+    b_frozen: wgpu::Buffer,
+    b_params: wgpu::Buffer,
+    b_it: wgpu::Buffer,
+    params: Params,
+    /// Generations done.
+    pub gen: usize,
     nn: usize,
     agg_grid: (u32, u32),
     part_grid: (u32, u32),
@@ -156,7 +180,7 @@ impl Gpu {
         let buf = |label: &str, data: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: data, usage });
         // A storage buffer may not be empty.
         let nz = |v: &[u8]| if v.is_empty() { vec![0u8; 16] } else { v.to_vec() };
-        let b_params = buf("params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
+        let b_params = buf("params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let b_it = buf("it", bytemuck::cast_slice(&[0u32; 4]), rw);
         let b_ext = buf("ext", bytemuck::cast_slice(&pr.ext), ro);
         let b_part = buf("part", bytemuck::cast_slice(&part), ro);
@@ -179,6 +203,8 @@ impl Gpu {
         let b_pnr = buf("pnr", bytemuck::cast_slice(&pr.part_net_range), ro);
         let b_pnl = buf("pnl", &nz(bytemuck::cast_slice(&pr.part_nets)), ro);
         let b_nbox = buf("nbox", &vec![0u8; (c * nn * 16).max(16)], rw);
+        let b_breeds = buf("breeds", &vec![0u8; c * 32], rw);
+        let b_frozen = buf("frozen", &vec![0u8; c * 4], rw);
 
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("place.wgsl"),
@@ -191,8 +217,8 @@ impl Gpu {
             count: None,
         };
         let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
-        for b in 1..21 {
-            let read_only = (2..=9).contains(&b) || b == 18 || b == 19;
+        for b in 1..23 {
+            let read_only = (2..=9).contains(&b) || (18..=19).contains(&b) || (21..=22).contains(&b);
             entries.push(entry(b, wgpu::BufferBindingType::Storage { read_only }));
         }
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
@@ -210,7 +236,7 @@ impl Gpu {
         let group = |cur: &wgpu::Buffer, nxt: &wgpu::Buffer| {
             let all = [
                 &b_params, &b_it, &b_ext, &b_part, &b_halo, &b_pins, &b_pinoff, &b_netr, &b_netw, &b_netpins, &b_turn, cur, nxt, &b_adam, &b_agg, &b_score, &b_rng,
-                &b_heat, &b_pnr, &b_pnl, &b_nbox,
+                &b_heat, &b_pnr, &b_pnl, &b_nbox, &b_breeds, &b_frozen,
             ];
             let e: Vec<wgpu::BindGroupEntry> = all.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &e })
@@ -244,12 +270,19 @@ impl Gpu {
             p_anneal: pipe("anneal"),
             p_tick_a: pipe("tick_anneal"),
             p_nbox: pipe("net_box"),
+            p_breed: pipe("breed"),
             agg_grid: grid(c * nn),
             part_grid: grid(c * np),
             groups,
             b_ext,
             b_halo,
             b_nbox,
+            b_breeds,
+            b_frozen,
+            b_params,
+            b_it,
+            params,
+            gen: 0,
             nn,
             b_part,
             b_turn,
@@ -270,6 +303,20 @@ impl Gpu {
         while s.anneal(20) {}
         s.wait();
         let ms_anneal = t1.elapsed().as_secs_f64() * 1000.0;
+        let t2 = Instant::now();
+        let mut history = Vec::new();
+        let mut evo = crate::evo::Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64);
+        evo.cross = run.cross;
+        evo.islands = run.islands;
+        for _ in 0..evo.gens {
+            let sc = s.scores();
+            let plan = evo.plan(&sc, pr.inner);
+            history.push(sc[plan.order[0]]);
+            s.begin_generation(&plan.breeds, &plan.frozen, evo.rounds, evo.t);
+            while s.anneal(50) {}
+        }
+        s.wait();
+        let ms_evolve = t2.elapsed().as_secs_f64() * 1000.0;
         let ms_total = t0.elapsed().as_secs_f64() * 1000.0;
         let boxes = if run.asteps > 0 { s.net_boxes() } else { Vec::new() };
         let mut o = s.finish();
@@ -298,6 +345,13 @@ impl Gpu {
         }
         o.ms_descent = ms_descent;
         o.ms_anneal = ms_anneal;
+        o.ms_evolve = ms_evolve;
+        if !history.is_empty() {
+            let mut best = o.score.clone();
+            best.sort_by(|a, b| a[3].total_cmp(&b[3]));
+            history.push(best[0]);
+        }
+        o.history = history;
         o
     }
 }
@@ -386,6 +440,44 @@ impl Session<'_> {
         self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
     }
 
+    /// The figures of every candidate now (a small read back).
+    pub fn scores(&self) -> Vec<[f32; 4]> {
+        self.score();
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let b = self.read::<[f32; 4]>(&mut enc, &self.b_score, self.c);
+        self.gpu.queue.submit([enc.finish()]);
+        b.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+        self.wait();
+        let v = b.get_mapped_range(..).expect("range").to_vec();
+        bytemuck::cast_slice(&v).to_vec()
+    }
+
+    /// Start a generation: the children made from their parents, the elite frozen, and then
+    /// `rounds` rounds of annealing for the children (run them with `anneal`), cooling from t0 to t1
+    /// with the reach from r0 to r1.
+    pub fn begin_generation(&mut self, breeds: &[Breed], frozen: &[u32], rounds: usize, t: [f32; 4]) {
+        let q = &self.gpu.queue;
+        q.write_buffer(&self.b_breeds, 0, bytemuck::cast_slice(breeds));
+        q.write_buffer(&self.b_frozen, 0, bytemuck::cast_slice(frozen));
+        self.params.pad1 = breeds.len() as u32;
+        self.params.asteps = rounds as u32;
+        [self.params.t0, self.params.t1, self.params.r0, self.params.r1] = t;
+        q.write_buffer(&self.b_params, 0, bytemuck::bytes_of(&self.params));
+        q.write_buffer(&self.b_it, 4, bytemuck::bytes_of(&0u32));
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.groups[self.flip], &[]);
+            pass.set_pipeline(&self.p_breed);
+            let g = (breeds.len() * self.np).div_ceil(64) as u32;
+            pass.dispatch_workgroups(g.min(65535), g.div_ceil(65535), 1);
+        }
+        q.submit([enc.finish()]);
+        self.asteps = rounds;
+        self.ka = 0;
+        self.gen += 1;
+    }
+
     /// The boxes of the nets as the annealing kept them, for checking against boxes read anew.
     pub fn net_boxes(&self) -> Vec<[f32; 4]> {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -418,6 +510,8 @@ impl Session<'_> {
             ms_anneal: 0.0,
             ms: 0.0,
             cache_err: 0.0,
+            history: Vec::new(),
+            ms_evolve: 0.0,
         }
     }
 

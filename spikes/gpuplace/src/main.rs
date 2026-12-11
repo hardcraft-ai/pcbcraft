@@ -7,6 +7,7 @@
 //!   cargo run --release -- [BOARD] [--cands N] [--iters I] [--cpu N] [--polish K] [--out DIR]
 
 mod cpu;
+mod evo;
 mod gpu;
 mod legal;
 mod problem;
@@ -39,6 +40,19 @@ pub struct Run {
     pub t1: f32,
     pub r0: f32,
     pub r1: f32,
+    /// Evolution after the annealing: generations, rounds of annealing for each generation's
+    /// children, the share kept as the elite, and the children's temperature and reach.
+    pub gens: usize,
+    pub grounds: usize,
+    pub elite: f32,
+    pub gt0: f32,
+    pub gt1: f32,
+    pub gr0: f32,
+    pub gr1: f32,
+    /// Cross parents (1) or only copy the first (0), for comparison.
+    pub cross: bool,
+    /// Islands of the population, each evolving on its own.
+    pub islands: usize,
 }
 
 struct Rng(u64);
@@ -70,7 +84,7 @@ fn main() -> Result<(), String> {
     let out: PathBuf = arg(&a, "--out", "out".to_string()).into();
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let run = Run {
-        cands: arg(&a, "--cands", 1000),
+        cands: arg(&a, "--cands", 1024),
         iters: arg(&a, "--iters", 1500),
         gamma0: arg(&a, "--gamma0", 4.0),
         gamma1: arg(&a, "--gamma1", 0.3),
@@ -88,6 +102,15 @@ fn main() -> Result<(), String> {
         t1: arg(&a, "--t1", 0.02),
         r0: arg(&a, "--r0", 3.0),
         r1: arg(&a, "--r1", 0.25),
+        gens: arg(&a, "--gens", 10),
+        grounds: arg(&a, "--grounds", 100),
+        elite: arg(&a, "--elite", 0.1),
+        gt0: arg(&a, "--gt0", 1.0),
+        gt1: arg(&a, "--gt1", 0.02),
+        gr0: arg(&a, "--gr0", 2.0),
+        gr1: arg(&a, "--gr1", 0.25),
+        cross: arg(&a, "--cross", 0) != 0,
+        islands: arg(&a, "--islands", 1),
     };
     let n_cpu: usize = arg(&a, "--cpu", 32);
     let polish: usize = arg(&a, "--polish", cores());
@@ -188,7 +211,7 @@ fn main() -> Result<(), String> {
     // The GPU.
     let g = gpu::Gpu::new()?;
     // A small first run, to leave the compiling of the shader out of the timing.
-    let warm = Run { cands: 8, iters: 10, ..run };
+    let warm = Run { cands: 8, iters: 10, gens: 1, ..run };
     let _ = g.run(&pr, &warm, &pos0[..8 * np], &turn0[..8 * np]);
     let go = g.run(&pr, &run, &pos0, &turn0);
     let steps = (c * run.iters) as f64;
@@ -204,6 +227,16 @@ fn main() -> Result<(), String> {
         go.ms_anneal
     );
     println!("  net boxes kept by the annealing vs read anew: largest difference {:.4} mm", go.cache_err);
+    if !go.history.is_empty() {
+        println!(
+            "  evolution: {} generations ({} elite, children {} rounds of annealing) in {:.0} ms; best wire by generation:",
+            run.gens,
+            ((c as f32 * run.elite).round() as usize).clamp(2, c),
+            run.grounds,
+            go.ms_evolve
+        );
+        println!("    {}", go.history.iter().map(|h| format!("{:.0}", h[3])).collect::<Vec<_>>().join(" "));
+    }
     let mut order: Vec<usize> = (0..c).collect();
     order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
     let legal = go.score.iter().filter(|s| s[1] + s[2] < 1.0).count();
@@ -218,7 +251,7 @@ fn main() -> Result<(), String> {
         let n = n_cpu.min(c);
         let co = cpu::run(&pr, &Run { cands: n, ..run }, &pos0, &turn0, n);
         // The CPU has only the smooth placement: the GPU the same, for the check.
-        let gs = g.run(&pr, &Run { cands: n, asteps: 0, ..run }, &pos0[..n * np], &turn0[..n * np]);
+        let gs = g.run(&pr, &Run { cands: n, asteps: 0, gens: 0, ..run }, &pos0[..n * np], &turn0[..n * np]);
         let per = co.ms / n as f64;
         println!(
             "\nCPU {} threads: {} candidates in {:.0} ms ({:.1} ms each; {} would take {:.1} s, the GPU {:.1}x faster)",

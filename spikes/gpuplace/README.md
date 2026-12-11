@@ -4,7 +4,7 @@ A spike for [docs/placement-funnel.md](../../docs/placement-funnel.md): one real
 ways at once on the GPU, in Rust with wgpu (Metal on a Mac), and compared with the engine's own placer.
 It is a crate of its own with the engine as a library, so the engine gets no new dependencies.
 
-    cargo run --release -- [BOARD] [--cands 1000] [--iters 1500] [--asteps 300] [--legal 200] [--polish 10] [--out DIR]
+    cargo run --release -- [BOARD] [--cands 1024] [--iters 1500] [--asteps 300] [--gens 10] [--legal 200] [--polish 10] [--out DIR]
     sh run.sh --view [--secs 8] [--shots DIR]      (run.sh: Rust from the HOMEROS disk on minix)
 
 `--view` opens a window onto the run: every candidate a board in a grid, drawn straight from the GPU's
@@ -83,10 +83,44 @@ Earlier, without the annealing: the GPU's smooth placements were good (the engin
 2071-2230) but kept 7-50 mm² of overlap; the engine's annealing cleared it by trading parts across the
 board (2671 / 3640), and a least-movement legalizer between them cost some 15 % of wire.
 
+**Evolution** (`evo.rs`, kernel `breed`). After the annealing the candidates are a population. Each
+generation the best tenth (the elite) is kept as it is; every other slot gets a child of two parents
+picked by tournament (the better of two at random), and the children get a short annealing of their own
+(`--grounds 100` rounds, hotter at the start: `--gt0 1.0 --gr0 2.0`). Default 1024 candidates, 10
+generations.
+
+- Cross-over (`--cross 1`: the parts inside a random rectangle from parent a, the rest from b) makes
+  children with overlap that the short annealing does not clear: after 5 generations only 150-300 of
+  1024 were legal, and the best stood still. A copy of a good parent annealed again (the default,
+  "go with the winners") was better on all three seeds:
+
+  | seed | cross-over, best HPWL | copy + annealing, best HPWL |
+  |---|---|---|
+  | 1 | 2052 -> 2052 (152 legal) | 2142 -> 2040 (all legal) |
+  | 2 | 2088 -> 2046 (197 legal) | 2045 -> 2004 (all legal) |
+  | 3 | 2154 -> 2095 (295 legal) | 2065 -> 2006 (all legal) |
+
+- Equal time with the engine, its own wire measured from what each gave:
+
+  | | engine `place`, best | GPU + evolution, best |
+  |---|---|---|
+  | ~5 s (20 seeds / 1024 candidates, 5 generations) | 2278 | **2154** |
+  | ~15 s (60 seeds / 1024 candidates, 30 generations) | 2278 | 2293 |
+
+  Five generations beat the engine by some 5 %. Thirty did not do better than five: the population
+  becomes copies of a few lines and stops finding new ground.
+- Islands (`--islands N`: the population in N parts, each with its own elite) to keep it varied did not
+  help over three seeds, 30 generations: 1 island 2325 / 2211 / 2066, 8 islands 2268 / 2234 / 2188, 32
+  islands 2294 / 2250 / 2138. The spread between seeds is larger than the difference; default 1.
+
 ## Next
 
 - Swaps of two parts as an annealing move, as the engine has.
 - Edge wishes and line-up into the GPU energy (the engine's EDGE_PULL and align terms), for boards
   that have them and for the race with `--wishes`.
-- Population search over the GPU candidates (cross-over of good ones) instead of independent starts.
+- Variety in the population: restarts of the weakest from fresh smooth placements, or a distance
+  between candidates in the choice of parents.
+- A cross-over that keeps children legal (take a cluster of connected parts, not a rectangle, and
+  place it into the free room of the other parent).
+- Generations in `--view`: children born hot, the elite marked.
 - Larger boards: the overlap loop is all pairs (np² per candidate); a grid of bins at 300+ parts.

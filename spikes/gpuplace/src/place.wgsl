@@ -35,6 +35,13 @@ struct Params {
 @group(0) @binding(19) var<storage, read> pnl: array<vec4<u32>>;          // net, the part's pins on it (k0, k1)
 @group(0) @binding(20) var<storage, read_write> nbox: array<vec4<f32>>;  // cand*nn + net: the net's box, lo.xy hi.xy
 
+// Evolution: a child is made from parents a and b: the parts that stand inside rect on a come from a,
+// the others from b where b has them outside rect, else from a too. So nothing of b lands in the
+// rectangle a fills. Parents are of the elite, which is frozen (not annealed, not overwritten).
+struct Breed { a: u32, b: u32, child: u32, pad: u32, rect: vec4<f32> }
+@group(0) @binding(21) var<storage, read> breeds: array<Breed>;          // P.pad1 of them
+@group(0) @binding(22) var<storage, read> frozen: array<u32>;            // per candidate
+
 // gamma (smoothing of wire length, mm), lambda (weight of overlap), step (mm), progress 0..1
 fn sched() -> vec4<f32> {
     let t = f32(it[0]) / f32(P.iters);
@@ -329,7 +336,7 @@ fn s_pin_moved(k: u32, i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
 @compute @workgroup_size(WG)
 fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l: u32) {
     let c = wg.x + wg.y * 65535u;
-    if (c >= P.c) { return; }
+    if (c >= P.c || frozen[c] == 1u) { return; }
     for (var j = l; j < P.np; j += WG) {
         s_pos[j] = cur[c * P.np + j];
         s_turn[j] = turn[c * P.np + j];
@@ -479,6 +486,24 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         nbox[c * P.nn + n] = s_box[n];
     }
     if (l == 0u) { rng[c] = s; }
+}
+
+@compute @workgroup_size(64)
+fn breed(@builtin(global_invocation_id) g: vec3<u32>) {
+    let id = g.x + g.y * 65535u * 64u;
+    if (id >= P.pad1 * P.np) { return; }
+    let br = breeds[id / P.np];
+    let i = id % P.np;
+    let pa = cur[br.a * P.np + i];
+    let pb = cur[br.b * P.np + i];
+    let in_a = all(pa >= br.rect.xy) && all(pa <= br.rect.zw);
+    let in_b = all(pb >= br.rect.xy) && all(pb <= br.rect.zw);
+    let src = select(br.b, br.a, in_a || in_b) * P.np + i;
+    let dst = br.child * P.np + i;
+    cur[dst] = cur[src];
+    turn[dst] = turn[src];
+    // A new child glows, so the view shows each generation being born.
+    heat[dst] = select(0.0, 2.0, part[i].y == 1u);
 }
 
 @compute @workgroup_size(1)
