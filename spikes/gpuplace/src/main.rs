@@ -80,6 +80,22 @@ fn main() -> Result<(), String> {
 
     let (mut board, doc) = kicad::load(std::path::Path::new(&path))?;
     board.drop_copper();
+    // What the GPU does not weigh, the engine must not either, for a fair race: the edges and
+    // distances wished for by component classes, and the lining up of small parts. Ties and sheet
+    // groups both have. --wishes keeps them for the engine.
+    let wishes = a.iter().any(|x| x == "--wishes");
+    println!(
+        "wishes on the board: {} edge, {} apart, {} out of areas; for the engine {}",
+        board.part_edge.len(),
+        board.part_apart.len(),
+        board.part_out_of.len(),
+        if wishes { "kept" } else { "taken away, and no lining up" }
+    );
+    if !wishes {
+        board.part_edge.clear();
+        board.part_apart.clear();
+        board.part_out_of.clear();
+    }
     let pr = Problem::from_board(&board);
     let bb = board.bbox();
     println!("{path}");
@@ -126,7 +142,12 @@ fn main() -> Result<(), String> {
     }
 
     // The engine's placer from scratch, one seed per core, as the yardstick.
-    let pp = place::PlaceParams { weak_nets: board.zone_nets(), seed, ..Default::default() };
+    let mut pp = place::PlaceParams { weak_nets: board.zone_nets(), seed, ..Default::default() };
+    if !wishes {
+        pp.align_weight = 0.0;
+        pp.shy = 0.0;
+        pp.orient_weight = 0.0;
+    }
     let seeds: usize = arg(&a, "--seeds", cores());
     let t = Instant::now();
     let jobs: Vec<_> = (0..seeds).map(|k| (board.clone(), place::PlaceParams { seed: seed + k as u64, ..pp.clone() })).collect();
