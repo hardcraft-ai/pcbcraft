@@ -148,6 +148,8 @@ pub struct Erc {
     pub warnings: usize,
     /// One line per warning, as for the errors.
     pub warned: Vec<String>,
+    /// Warnings by kind, most frequent first.
+    pub warning_kinds: Vec<(String, usize)>,
 }
 
 /// Run KiCad's electrical rules check on a schematic. A board made from a schematic with errors
@@ -161,6 +163,7 @@ pub fn erc(schematic: &Path) -> Result<Erc, String> {
     let j = crate::json::Json::parse(&txt)?;
     let mut out = Erc::default();
     let mut kinds: HashMap<String, usize> = HashMap::new();
+    let mut warning_kinds: HashMap<String, usize> = HashMap::new();
     for sheet in j.get("sheets").map(|s| s.as_arr()).unwrap_or(&[]) {
         let path = sheet.get("path").and_then(|p| p.as_str()).unwrap_or("/");
         for v in sheet.get("violations").map(|v| v.as_arr()).unwrap_or(&[]) {
@@ -176,14 +179,20 @@ pub fn erc(schematic: &Path) -> Result<Erc, String> {
             if text("severity") != "error" {
                 out.warnings += 1;
                 out.warned.push(line);
+                *warning_kinds.entry(text("type").to_string()).or_default() += 1;
                 continue;
             }
             out.errors.push(line);
             *kinds.entry(text("type").to_string()).or_default() += 1;
         }
     }
-    out.kinds = kinds.into_iter().collect();
-    out.kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let by_count = |m: HashMap<String, usize>| {
+        let mut v: Vec<(String, usize)> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v
+    };
+    out.kinds = by_count(kinds);
+    out.warning_kinds = by_count(warning_kinds);
     Ok(out)
 }
 

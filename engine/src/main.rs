@@ -54,7 +54,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            over to that branch, after committing everything as it
                                            stands to the one being left; --new starts a branch from
                                            where the board stands now
-  pcbcraft erc    SCHEMATIC [--json]       KiCad's electrical rules check on a schematic: every error listed
+  pcbcraft erc    SCHEMATIC [--json]       KiCad's electrical rules check on a schematic: every error and
+                                           warning listed, and how many of each kind
   pcbcraft new    SCHEMATIC [-o BOARD] [--layers N] [--like OLD_BOARD] [--accept-erc] [--force]
                                            board file from a KiCad schematic: every footprint and net,
                                            ready for placing (needs KiCad installed). The schematic is
@@ -4049,11 +4050,13 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
 
 fn print_erc(erc: &pcbcraft::import::Erc, most: usize) {
     let kinds: Vec<String> = erc.kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    let warned: Vec<String> = erc.warning_kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
     println!(
-        "erc        {} error(s), {} warning(s){}",
+        "erc        {} error(s), {} warning(s){}{}",
         erc.errors.len(),
         erc.warnings,
-        if kinds.is_empty() { String::new() } else { format!(": {}", kinds.join(", ")) }
+        if kinds.is_empty() { String::new() } else { format!(": {}", kinds.join(", ")) },
+        if warned.is_empty() { String::new() } else { format!("; warnings: {}", warned.join(", ")) }
     );
     for e in erc.errors.iter().take(most) {
         println!("  error    {e}");
@@ -4077,10 +4080,15 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
             ("errors", Json::Arr(erc.errors.iter().map(|e| e.as_str().into()).collect())),
             ("kinds", Json::Arr(erc.kinds.iter().map(|(k, n)| Json::obj(vec![("kind", k.as_str().into()), ("count", (*n).into())])).collect())),
             ("warnings", erc.warnings.into()),
+            ("warning_kinds", Json::Arr(erc.warning_kinds.iter().map(|(k, n)| Json::obj(vec![("kind", k.as_str().into()), ("count", (*n).into())])).collect())),
+            ("warned", Json::Arr(erc.warned.iter().map(|e| e.as_str().into()).collect())),
         ]);
         println!("{}", j.pretty());
     } else {
         print_erc(&erc, usize::MAX);
+        for w in &erc.warned {
+            println!("  warning  {w}");
+        }
     }
     Ok(erc.errors.is_empty())
 }

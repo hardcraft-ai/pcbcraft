@@ -835,3 +835,48 @@ fn a_port_gets_its_place_and_a_wire_to_it() {
     assert!(d.wires_through().is_empty(), "{:?}", d.wires_through());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sheet pcbcraft saves is the sheet KiCad saves: KiCad's own save of it changes no byte, so
+/// what the user changes there is all that shows in the file. Needs KiCad 10's command.
+#[test]
+fn kicad_saves_the_sheet_as_it_was_written() {
+    if schedit::search(Path::new("."), &["Amplifier_Operational".into(), "LM358".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-schform-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::remove_file(&file).ok();
+    schedit::create(&file, "test", "A4").unwrap();
+    let kicad_save = |f: &Path| pcbcraft::kicad::run_cli(&["sch", "upgrade", "--force", &f.to_string_lossy()]).is_ok();
+    let newer = |f: &Path| std::fs::read_to_string(f).unwrap().lines().nth(1).is_some_and(|l| l.trim() > "(version 20250114)");
+    if !kicad_save(&file) || !newer(&file) {
+        eprintln!("no KiCad 10 here to save the sheet: skipped");
+        std::fs::remove_dir_all(&dir).ok();
+        return;
+    }
+    edit(&file, |d| {
+        d.add("Device:R", &AddOptions { value: Some("1k".into()), at: Some((100.33, 80.01)), rot: 90.0, ..Default::default() })?;
+        d.add("Device:LED", &AddOptions { at: Some((100.33, 100.33)), ..Default::default() })?;
+        d.add("Transistor_FET:2N7002", &AddOptions { at: Some((130.81, 100.33)), ..Default::default() })?;
+        d.add("Amplifier_Operational:LM358", &AddOptions { at: Some((160.02, 60.96)), ..Default::default() }).map(|_| ())
+    })
+    .unwrap();
+    edit(&file, |d| d.connect(&["R1.2".into(), "D1.2".into()], None, Some("wires"), &[])).unwrap();
+    edit(&file, |d| d.connect(&["D1.1".into(), "Q1.3".into()], None, Some("wires"), &[])).unwrap();
+    edit(&file, |d| d.connect(&["Q1.1".into()], Some("DRIVE"), Some("labels"), &[])).unwrap();
+    edit(&file, |d| d.connect(&["Q1.2".into()], Some("GND"), None, &[])).unwrap();
+    edit(&file, |d| d.connect(&["R1.1".into()], Some("+3V3"), None, &[])).unwrap();
+    edit(&file, |d| {
+        d.text("A note", 50.8, 50.8, 2.0);
+        Ok(())
+    })
+    .unwrap();
+    let ours = std::fs::read_to_string(&file).unwrap();
+    assert!(kicad_save(&file));
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    let differ: Vec<(&str, &str)> = ours.lines().zip(theirs.lines()).filter(|(a, b)| a != b).take(6).collect();
+    assert!(ours == theirs, "KiCad wrote it otherwise, {} lines to {}: {differ:#?}", ours.lines().count(), theirs.lines().count());
+    std::fs::remove_dir_all(&dir).ok();
+}

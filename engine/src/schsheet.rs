@@ -498,7 +498,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
         Sx::atom("kicad_sch"),
         version,
         Sx::list("generator", vec![Sx::str("eeschema")]),
-        Sx::list("generator_version", vec![Sx::str("9.0")]),
+        src.root.child("generator_version").cloned().unwrap_or(Sx::list("generator_version", vec![Sx::str("9.0")])),
         Sx::list("uuid", vec![Sx::str(file_uuid.as_str())]),
         paper,
         Sx::list("title_block", vec![Sx::list("title", vec![Sx::str(name)])]),
@@ -506,7 +506,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     ];
     nv.extend(moved);
     nv.push(Sx::list("embedded_fonts", vec![yes_no(false)]));
-    let new_text = Sx::List(nv).write();
+    let new_text = super::form::as_kicad(&Sx::List(nv)).write();
 
     let put_back = |why: String| -> String {
         let _ = std::fs::write(&src.file, &src_text);

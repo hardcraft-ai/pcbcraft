@@ -228,12 +228,22 @@ would differ: two pins less than a step apart that are not joined are then named
 user to move apart. `--dry-run` lists what is off the grid and where (exit 1 if anything is). Run on the top file
 without `--sheet` it goes through every sheet below it as well, and says under which sheet each thing is.
 
+## The file as KiCad writes it
+
+A sheet pcbcraft saves is written the way KiCad 10 itself saves it: the items in KiCad's order (by kind, then by
+uuid), points side by side on a line, each new part, name and field in KiCad's form. When the user then opens the
+sheet in KiCad, moves a few things and saves, the difference between the two files is what they moved and
+nothing else. A sheet that an older pcbcraft wrote is put in this form the next time something on it changes:
+that one change is larger than what was asked for, and says nothing about the circuit. Files of KiCad 9 are left
+in their own form.
+
 ## Checking a sheet: everything in one run
 
 `pcbcraft schematic check FILE [BOARD] [--sheet S]` looks at every sheet of the schematic and changes nothing. Run
 it after drawing, and after the user has tidied a sheet by hand:
 
-- `erc`: KiCad's electrical check, each error and warning with its place.
+- `erc`: KiCad's electrical check, each error and warning with its place (`pcbcraft erc FILE --json` alone gives
+  the same as data: `errors` and `kinds`, `warned` and `warning_kinds`).
 - `same`: with BOARD named, that the schematic is still the circuit the board was made from.
 - `grid`: what joins and stands off the grid (`snap` puts it back).
 - `crossings`: wires of two nets across each other.
@@ -401,6 +411,17 @@ pins and goes round what stands between them, so where the parts stand decides t
   right) are drawn the same, at the same x, one above the other; the stage that takes them both stands after
   them, halfway between them in height. Draw one, then give the parts of the next the same places a fixed step
   lower.
+- **A connector's lines.** Each line leaves its connector pin level, at the pin's height, and stays at that
+  height; its port stands at the end of the line where the line stops, not at the edge of the page (give the port
+  that place in the plan, `NAME@X,Y`). Pull-ups hang from the supply symbol straight down onto their own lines,
+  one a few steps further along than the next, so that no pull-up's wire crosses another line. A resistor in
+  series lies level in the line; a pull-down goes straight down from a dot on it. The supply pin rises to a level
+  rail above the lines: the rail goes on to the switch or regulator, capacitors hang down from it, the test point
+  and the power flag stand on it from above.
+- **A part between two pins of a chip** (a timing capacitor, a divider) stands level at the height of the pin it
+  serves; its other end goes by one upright to the rail, and a part in parallel with it shares that upright.
+- **Room for a name.** A name takes its length in letters times 1.27 mm and a step at each end. Where a line is to
+  carry a name, put the parts at its ends that far apart before joining: no name then lies on a part.
 - **A name only where it tells something** (an oscillator's output, a test point's net): level, on the wire right
   after the pin. Texts level; a reference and a value beside their symbol (right of an upright resistor), never on
   a wire or another text.

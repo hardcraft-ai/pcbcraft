@@ -32,6 +32,8 @@ mod check;
 pub use check::Seen;
 #[path = "schlayout.rs"]
 mod layout;
+#[path = "schform.rs"]
+mod form;
 pub use layout::{layout, LayoutDone};
 
 // ---------------------------------------------------------------- libraries
@@ -399,10 +401,13 @@ fn merge(base: &Sx, derived: &Sx, base_name: &str, name: &str) -> Sx {
             _ => out.push(it.clone()),
         }
     }
+    // What only the derived one has follows the fields they share, as KiCad writes it.
+    let mut at = out.iter().rposition(|x| x.head() == "property").map_or(out.len(), |i| i + 1);
     for p in own {
         let k = p.prop_name().unwrap_or("");
         if !base.children("property").any(|q| q.prop_name() == Some(k)) {
-            out.push(p.clone());
+            out.insert(at, p.clone());
+            at += 1;
         }
     }
     Sx::List(out)
@@ -581,7 +586,7 @@ impl Doc {
     /// The sheet's text as `save` writes it. What did not change keeps its layout, so that a small
     /// change makes a small diff.
     pub fn written(&self) -> String {
-        self.root.write_like(&self.base)
+        form::as_kicad(&self.root).write_like(&self.base)
     }
 
     /// The whole schematic as it will be when this sheet is written: its nets, and what is loose.
@@ -1210,6 +1215,14 @@ impl Doc {
                     if !numbers.contains(&n.to_string()) {
                         numbers.push(n.to_string());
                     }
+                }
+            }
+        }
+        // KiCad lists with each unit the pins of the whole part: this unit's first, then the rest.
+        for it in lib.children("symbol").flat_map(|u| u.children("pin")) {
+            if let Some(n) = it.child("number").and_then(|n| n.text(1)) {
+                if !numbers.contains(&n.to_string()) {
+                    numbers.push(n.to_string());
                 }
             }
         }
