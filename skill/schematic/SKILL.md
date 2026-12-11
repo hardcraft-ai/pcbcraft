@@ -231,6 +231,31 @@ Once the circuit is in sheets, the sheet that holds their boxes is drawn as a bl
   nothing else changed. Run `pcbcraft erc FILE` and look at the sheet after: long notes that overlapped
   something before still do, and they set the paper size; move them into a box or make them shorter.
 
+### A sheet drawn elsewhere
+
+A tested block kept in a sheet archive (a `.kicad_sch` with a `sheet.toml` beside it) comes in as a hierarchical
+sheet of its own:
+
+`pcbcraft schematic sheet FILE --add SRC.kicad_sch [--name NAME] [--at X,Y] [--sheet S] [--nets PORT=NET,…]`
+
+- A copy `NAME.kicad_sch` (SRC's file name without `--name`) goes beside the sheet it is added to. The archive is
+  only read. Each symbol is used by this project under the new box, so KiCad shows its reference, not `R?`.
+- A reference taken anywhere in the design gets the next free number of its letters (`ref R1 → R7`), power
+  symbols too; the units of one part keep one reference. Tell the person the renumbering it prints.
+- The box gets a pin for each hierarchical label of SRC, shaped like the label, at `--at` or in free room.
+- Hidden fields on the box say where the copy came from: `Source` (the git remote, the path in the repository and
+  the last commit that changed it, ` (modified)` when the file differs from it; the absolute path when git does not
+  keep it), `Source_sha256` (of the bytes read) and `Source_version` (from `sheet.toml`). Comparing them with the
+  archive later tells whether it moved on.
+- `--nets 5V=+5V,SIG=IR_TX` draws a stub out of each named pin with the net at its end: a supply by its power
+  symbol, any other name by a label, as `connect` does. Pins not named stay open and are listed (`open`); join them
+  later with labels of the port's net above. A port the sheet does not have is refused. The schematic is read back
+  (KiCad's netlist where KiCad is) to see each pin on its net; on any failure every file is as it was.
+- A second use of one sheet (the same file twice) is not made yet: a copy under another `--name` is a sheet apart.
+  A sheet with sheets inside is not taken in yet.
+- KiCad's check reports a label above that reaches nothing but the box as `Label not connected` (or as connected
+  to one pin) until a part on that sheet is joined to it; the nets are right, the netlist shows them.
+
 ## Labels that could be wires
 
 `pcbcraft schematic rewire FILE [--sheet S] [--nets A,B] [--max MM]` joins the labels of a net on one sheet by

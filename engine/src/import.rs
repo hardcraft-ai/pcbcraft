@@ -431,7 +431,10 @@ pub fn exchange_footprint(old: &Sx, mut new: Sx, id: &str) -> Sx {
 
 /// The schematic's netlist, as KiCad exports it (needs kicad-cli).
 pub fn netlist(schematic: &Path) -> Result<Sx, String> {
-    let tmp = std::env::temp_dir().join(format!("pcbcraft-netlist-{}.net", std::process::id()));
+    // One file per call: threads of one process (the tests, the daemon) may ask at once.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("pcbcraft-netlist-{}-{n}.net", std::process::id()));
     kicad::run_cli(&["sch", "export", "netlist", "--format", "kicadsexpr", "-o", &tmp.to_string_lossy(), &schematic.to_string_lossy()])?;
     let text = std::fs::read_to_string(&tmp).map_err(|e| format!("netlist: {e}"))?;
     let _ = std::fs::remove_file(&tmp);
