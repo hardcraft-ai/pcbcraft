@@ -185,12 +185,18 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     }
     // A power symbol's name stays with the symbol: it is the symbol.
     let power_items: HashSet<usize> = doc.placed().iter().filter(|p| p.power).map(|p| p.item).collect();
+    // Its name may still be moved off a wire it touches: the owner kept aside for that.
+    let mut power_texts: Vec<(usize, Owner)> = Vec::new();
     let texts_init: Vec<Drawn> = drawn
         .into_iter()
         .zip(owner_of)
-        .map(|((text, bbox), c)| {
+        .enumerate()
+        .map(|(j, ((text, bbox), c))| {
             let owner = match c.map(|c| cands[c].2.clone()) {
-                Some(Owner::Field(i, ..)) if power_items.contains(&i) => Owner::Other,
+                Some(o @ Owner::Field(i, ..)) if power_items.contains(&i) => {
+                    power_texts.push((j, o));
+                    Owner::Other
+                }
                 Some(o) => o,
                 None => Owner::Other,
             };
@@ -397,6 +403,31 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
                 done.moved.push(format!("{what} by ({}, {}) mm", fmt(d.0), fmt(d.1)));
             }
             None => done.left.push(format!("{what}: no clear place within {} mm", if matches!(texts[k].owner, Owner::Text(_)) { "50.8" } else { "12.7" })),
+        }
+    }
+    // A supply's name on a wire or touching one goes the least way clear, near its symbol.
+    for (k, owner) in &power_texts {
+        let Owner::Field(_, _, r) = owner else { continue };
+        let grow = |b: &[f64; 4]| [b[0] - 0.3, b[1] - 0.3, b[2] + 0.3, b[3] + 0.3];
+        let b = texts[*k].bbox;
+        let wires: Vec<[f64; 4]> = solid.iter().zip(&solid_name).filter(|(_, n)| n.contains("wire")).map(|(o, _)| *o).collect();
+        if !wires.iter().any(|o| area(&grow(&b), o) > 0.0) {
+            continue;
+        }
+        let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| j != k).map(|(_, t)| t.bbox).chain(solid.iter().zip(&solid_name).filter(|(_, n)| !n.ends_with(r.as_str()) && *n != r).map(|(o, _)| *o)).collect();
+        let what = format!("{r} value \"{}\"", texts[*k].text);
+        let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        done.found.push((format!("{what} touches a wire"), mid));
+        match near.iter().copied().filter(|d| d.0.abs() + d.1.abs() <= 2.54).find(|d| {
+            let nb = moved(&b, *d);
+            nb[0] >= frame[0] && nb[1] >= frame[1] && nb[2] <= frame[2] && nb[3] <= frame[3] && !wires.iter().any(|o| area(&grow(&nb), o) > 0.0) && !hits(&nb, &others, 0.3)
+        }) {
+            Some(d) => {
+                texts[*k].bbox = moved(&b, d);
+                shifts.push((owner.clone(), d));
+                done.moved.push(format!("{what} by ({}, {}) mm", fmt(d.0), fmt(d.1)));
+            }
+            None => done.left.push(format!("{what}: no clear place within 2.54 mm")),
         }
     }
     if !write || shifts.is_empty() && spots.is_empty() && hidden.is_empty() {
