@@ -72,7 +72,8 @@ clicks it and the board flies there). `--no-checklist` leaves the checklist out 
 
 - `--send URL`: the page posts the answers to that address as a form (fields `board`, `revision`, `review`, `link`,
   `name`, `email`, `answers`; with `--rc` also `candidate` and `commit`, with `--days` `deadline`, with an own link
-  `key`). The form service decides where they end up: a mailbox, a ticket, a database. A
+  `key`, and `items`: the answers as JSON, `[{id, group, text, a, remark, refs}]`, `a` one of ok, issue, unsure, na or
+  null). The form service decides where they end up: a mailbox, a ticket, a database. A
   service that asks for a proof of work (ALTCHA) takes `--challenge URL` and `--widget URL` too.
 - Without `--send`, the reviewer saves the answers as a text file and sends it back by hand. Good enough for one
   colleague; say so to the user.

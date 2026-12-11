@@ -312,6 +312,13 @@ $('send').addEventListener('click', async () => {
   if (mykey) body.set('key', mykey);
   body.set('email', $('email').value);
   body.set('answers', asText(false));
+  // The same as data, for a service that files each issue on its own: only what was answered or remarked.
+  const items = (R.questions || [])
+    .map((q) => [q, answers[q.id] || {}])
+    .filter(([, a]) => a.a || a.text?.trim() || a.refs?.length)
+    .map(([q, a]) => ({ id: q.id, group: q.group || '', text: q.text, a: a.a || null, remark: (a.text || '').trim(), refs: a.refs || [] }));
+  if ($('general').value.trim()) items.push({ id: '_general', group: 'Remarks', text: 'General remarks', a: null, remark: $('general').value.trim(), refs: [] });
+  body.set('items', JSON.stringify(items));
   $('send').disabled = true;
   $('sent').className = '';
   $('sent').textContent = 'Sending…';
