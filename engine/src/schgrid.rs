@@ -143,6 +143,14 @@ pub fn to_grid(file: &Path, sheet: Option<&str>, grid: Option<f64>, write: bool)
         }
     }
     if done.moved.is_empty() || !write {
+        // On the grid already: the dots a join lacks are still put in.
+        if write {
+            let dots = doc.dots_missing();
+            if !dots.is_empty() {
+                doc.save()?;
+                done.moved.extend(dots.into_iter().map(|p| Off { what: "dot at a join of three lines".into(), from: p, to: p }));
+            }
+        }
         return Ok(done);
     }
 

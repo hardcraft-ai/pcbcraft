@@ -10573,6 +10573,8 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
     let mut found: Vec<(&str, String, String, (f64, f64))> = Vec::new();
     // Wires that turn more than once: said, not counted as something wrong.
     let mut bends: Vec<(String, String, (f64, f64))> = Vec::new();
+    // Pins on a line where it branches: said, not counted.
+    let mut tees: Vec<(String, String, (f64, f64))> = Vec::new();
     let mut grid = 0.0;
     for (name, f) in &files {
         let g = pcbcraft::schedit::to_grid(f, None, a.num("grid")?, false)?;
@@ -10582,6 +10584,8 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         found.extend(d.wires_through().into_iter().map(|x| ("through", named(name), x.what, x.at)));
         found.extend(d.parts_on_each_other().into_iter().map(|x| ("through", named(name), x.what, x.at)));
         found.extend(d.pins_off_wires().into_iter().map(|x| ("loose", named(name), x.what, x.at)));
+        tees.extend(d.pins_on_lines().into_iter().map(|x| (named(name), x.what, x.at)));
+        found.extend(d.dots_missing().into_iter().map(|at| ("dot", named(name), "three or more lines join with no dot".to_string(), at)));
         bends.extend(d.bends().into_iter().map(|x| (named(name), x.what, x.at)));
         if kicad {
             // As KiCad draws them: every text, the labels among them, to the stroke.
@@ -10627,6 +10631,7 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
             ("sheets", Json::Arr(files.iter().map(|(n, _)| named(n).as_str().into()).collect())),
             ("found", Json::Arr(found.iter().map(|(k, sh, what, at)| Json::obj(vec![("kind", (*k).into()), ("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
             ("bends", Json::Arr(bends.iter().map(|(sh, what, at)| Json::obj(vec![("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
+            ("branches", Json::Arr(tees.iter().map(|(sh, what, at)| Json::obj(vec![("sheet", sh.as_str().into()), ("what", what.as_str().into()), ("at", Json::Arr(vec![at.0.into(), at.1.into()]))])).collect())),
         ];
         if let Some(e) = &erc {
             j.push(("erc", Json::obj(vec![("errors", strs(&e.errors)), ("warnings", strs(&e.warned))])));
@@ -10665,13 +10670,14 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         _ => println!("same       no board named: pcbcraft schematic check FILE BOARD compares the circuit with the board's"),
     }
     let g = format!("{grid:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
-    let heads: [(&str, &str, String, String); 7] = [
+    let heads: [(&str, &str, String, String); 8] = [
         ("off grid", "grid", format!("everything that joins stands on the {g} mm grid"), format!("off the {g} mm grid (pcbcraft schematic snap FILE puts them back)")),
         ("cross", "crossings", "no wires across each other".into(), "place(s) where wires of two nets cross".into()),
         ("through", "through", "no wire through a part or over a label, no part on another".into(), "wire(s) through a part or over a label, or part(s) on each other".into()),
         ("on top", "labels", "no labels on each other".into(), "label(s) on another, by a rough measure of their names".into()),
         ("text", "texts", "every text and label clear of the others, the parts and the wires".into(), "text(s) or label(s) over something (pcbcraft schematic tidy FILE moves references and values clear)".into()),
         ("open", "pins", "every pin joined or flagged".into(), "pin(s) with nothing at them".into()),
+        ("dot", "dots", "a dot at every join of three or more lines".into(), "join(s) of three or more lines with no dot (pcbcraft schematic snap FILE, or any change pcbcraft makes to the sheet, puts them in)".into()),
         ("loose", "moved off", "no pin stands loose beside the free end of a wire".into(), "pin(s) loose beside the free end of a wire, as if moved off it".into()),
     ];
     for (kind, head, none, some) in &heads {
@@ -10699,6 +10705,14 @@ fn schematic_check(argv: &[String]) -> Result<bool, String> {
         println!("bends      {} wire(s) that turn more than once on the way (not counted as wrong: a part moved in line makes each straight)", bends.len());
         for (sheet, what, at) in &bends {
             println!("  bend     {sheet}: {what}, first at {}", pt(*at));
+        }
+    }
+    if tees.is_empty() {
+        println!("branches   every part leaves a line by a short wire from a dot");
+    } else {
+        println!("branches   {} pin(s) on a line where it branches (not counted as wrong: a short wire from the dot to the pin reads better)", tees.len());
+        for (sheet, what, at) in &tees {
+            println!("  branch   {sheet}: {what} at {}", pt(*at));
         }
     }
     let on = if files.len() == 1 { format!("the sheet {}", named(&files[0].0)) } else { format!("the {} sheets", files.len()) };
