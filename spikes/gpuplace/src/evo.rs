@@ -21,6 +21,13 @@ pub struct Evo {
     /// Islands: the population is split into this many parts, each with its own elite and its own
     /// children, so that one line does not take over all of it.
     pub islands: usize,
+    /// Share of the population (best first) the parents come from; 0: the elite.
+    pub pool: f32,
+    /// Most of the population one line (the descendants of one candidate after the annealing) may
+    /// hold; 0: no limit.
+    pub cap: f32,
+    /// The line of every candidate: whose descendant it is.
+    pub line: Vec<u32>,
     rng: u64,
 }
 
@@ -34,7 +41,7 @@ pub struct Plan {
 
 impl Evo {
     pub fn new(gens: usize, rounds: usize, elite: f32, t: [f32; 4], seed: u64) -> Evo {
-        Evo { gens, rounds, elite, t, cross: true, islands: 1, rng: seed ^ 0x45564F }
+        Evo { gens, rounds, elite, t, cross: true, islands: 1, pool: 0.0, cap: 0.0, line: Vec::new(), rng: seed ^ 0x45564F }
     }
 
     fn next(&mut self) -> u64 {
@@ -49,16 +56,30 @@ impl Evo {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Of two elite members drawn at random, the better: good parents more often, not only the best.
-    fn parent(&mut self, n_elite: usize) -> usize {
-        let a = (self.next() % n_elite as u64) as usize;
-        let b = (self.next() % n_elite as u64) as usize;
+    /// Of two of the first `n` drawn at random, the better: good parents more often, not only the best.
+    fn parent(&mut self, n: usize) -> usize {
+        let a = (self.next() % n as u64) as usize;
+        let b = (self.next() % n as u64) as usize;
         a.min(b)
+    }
+
+    /// How many lines are still alive.
+    pub fn lines(&self) -> usize {
+        let mut v = self.line.clone();
+        v.sort_unstable();
+        v.dedup();
+        v.len()
     }
 
     /// The next generation from the figures of this one (`inner`: where parts may stand, mm).
     pub fn plan(&mut self, scores: &[[f32; 4]], inner: [f32; 4]) -> Plan {
         let c = scores.len();
+        if self.line.len() != c {
+            self.line = (0..c as u32).collect();
+        }
+        let old = self.line.clone();
+        let limit = if self.cap > 0.0 { ((self.cap * c as f32).ceil() as usize).max(1) } else { usize::MAX };
+        let mut count = vec![0usize; c];
         let rank = |v: &mut Vec<usize>| v.sort_by(|a, b| scores[*a][3].total_cmp(&scores[*b][3]));
         let mut order: Vec<usize> = (0..c).collect();
         rank(&mut order);
@@ -74,12 +95,31 @@ impl Evo {
             n_elite += ne;
             for &e in &isl[..ne] {
                 frozen[e] = 1;
+                count[old[e] as usize] += 1;
             }
+            let np = if self.pool > 0.0 { ((isl.len() as f32 * self.pool).round() as usize).clamp(2, isl.len()) } else { ne };
             for &child in &isl[ne..] {
-                let pa = self.parent(ne);
-                let mut pb = self.parent(ne);
+                let mut pa = self.parent(np);
+                // A line that holds its share already gives way: another draw, and at last the best of
+                // a line that has room.
+                if count[old[isl[pa]] as usize] >= limit {
+                    let mut found = false;
+                    for _ in 0..20 {
+                        pa = self.parent(np);
+                        if count[old[isl[pa]] as usize] < limit {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if !found {
+                        pa = (0..isl.len()).find(|&r| count[old[isl[r]] as usize] < limit).unwrap_or(pa);
+                    }
+                }
+                count[old[isl[pa]] as usize] += 1;
+                self.line[child] = old[isl[pa]];
+                let mut pb = self.parent(np);
                 if pb == pa {
-                    pb = (pa + 1) % ne;
+                    pb = (pa + 1) % np;
                 }
                 let (rw, rh) = (w * (0.3 + 0.5 * self.unit()), h * (0.3 + 0.5 * self.unit()));
                 let x = inner[0] + self.unit() * (w - rw);

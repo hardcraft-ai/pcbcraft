@@ -53,6 +53,13 @@ pub struct Run {
     pub cross: bool,
     /// Islands of the population, each evolving on its own.
     pub islands: usize,
+    /// Share of the population the parents come from (0: the elite).
+    pub pool: f32,
+    /// Most of the population one line may hold (0: no limit).
+    pub cap: f32,
+    /// Share of the time the GPU works: below 1 it rests after every piece as long as the piece
+    /// took in proportion (0.5: as long as it worked), so the machine stays light.
+    pub duty: f32,
 }
 
 struct Rng(u64);
@@ -111,6 +118,9 @@ fn main() -> Result<(), String> {
         gr1: arg(&a, "--gr1", 0.25),
         cross: arg(&a, "--cross", 0) != 0,
         islands: arg(&a, "--islands", 1),
+        pool: arg(&a, "--pool", 0.0),
+        cap: arg(&a, "--cap", 0.0),
+        duty: arg(&a, "--duty", 1.0),
     };
     let n_cpu: usize = arg(&a, "--cpu", 32);
     let polish: usize = arg(&a, "--polish", cores());
@@ -134,7 +144,32 @@ fn main() -> Result<(), String> {
         board.part_apart.clear();
         board.part_out_of.clear();
     }
-    let pr = Problem::from_board(&board);
+    let mut pr = Problem::from_board(&board);
+    // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
+    // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
+    // longer, by its number of pins (a table of the kind RISA uses), so that the GPU sees large nets
+    // as the engine does.
+    if arg(&a, "--mstw", 0) != 0 {
+        const Q: [(f32, f32); 16] = [
+            (3.0, 1.0), (4.0, 1.08), (5.0, 1.15), (6.0, 1.22), (7.0, 1.28), (8.0, 1.34), (9.0, 1.40), (10.0, 1.45),
+            (15.0, 1.69), (20.0, 1.89), (25.0, 2.07), (30.0, 2.23), (35.0, 2.39), (40.0, 2.54), (45.0, 2.66), (50.0, 2.79),
+        ];
+        let q = |k: f32| {
+            if k <= 3.0 {
+                return 1.0;
+            }
+            if k >= 50.0 {
+                return 2.79 + 0.026 * (k - 50.0);
+            }
+            let j = Q.iter().position(|x| x.0 >= k).unwrap();
+            let (a, b) = (Q[j - 1], Q[j]);
+            a.1 + (b.1 - a.1) * (k - a.0) / (b.0 - a.0)
+        };
+        for n in 0..pr.net_w.len() {
+            let [s, e] = pr.net_range[n];
+            pr.net_w[n] *= q((e - s) as f32);
+        }
+    }
     let bb = board.bbox();
     println!("{path}");
     println!(
@@ -189,7 +224,7 @@ fn main() -> Result<(), String> {
         println!("GPU {}; R again from new starts, F full screen, Esc close", g.name);
         let outline = [bb.lo.x as f32, bb.lo.y as f32, bb.hi.x as f32, bb.hi.y as f32];
         let shots = a.iter().position(|x| x == "--shots").and_then(|i| a.get(i + 1)).map(PathBuf::from);
-        return view::show(&g, &pr, &run, &starts, seed, outline, arg(&a, "--secs", 8.0), shots);
+        return view::show(&g, &pr, &run, &starts, seed, outline, arg(&a, "--secs", if run.gens > 0 { 14.0 } else { 8.0 }), shots);
     }
 
     // The engine's placer from scratch, one seed per core, as the yardstick.
@@ -236,6 +271,7 @@ fn main() -> Result<(), String> {
             go.ms_evolve
         );
         println!("    {}", go.history.iter().map(|h| format!("{:.0}", h[3])).collect::<Vec<_>>().join(" "));
+        println!("  lines alive: {}", go.lines.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" "));
     }
     let mut order: Vec<usize> = (0..c).collect();
     order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
@@ -336,8 +372,9 @@ pub fn faults(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) {
     }
 }
 
+/// Cores for the engine's runs: all, or `GP_CORES` of them (lighter on a machine in use).
 fn cores() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+    std::env::var("GP_CORES").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)).max(1)
 }
 
 /// The engine's placer on many boards, as many at a time as there are cores.

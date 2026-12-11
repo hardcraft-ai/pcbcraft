@@ -68,6 +68,8 @@ pub struct Out {
     /// the time of all generations.
     pub history: Vec<[f32; 4]>,
     pub ms_evolve: f64,
+    /// Lines still alive after each generation.
+    pub lines: Vec<usize>,
 }
 
 /// The buffers a window needs to draw the candidates straight from the GPU. `pos` holds both
@@ -295,12 +297,27 @@ impl Gpu {
     /// The whole of stage 1 at full speed, timed.
     pub fn run(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32]) -> Out {
         let mut s = self.session(pr, run, pos0, turn0);
+        // Rest between pieces when asked to work only part of the time.
+        let mut since = Instant::now();
+        let mut rest = |s: &Session| {
+            if run.duty < 1.0 {
+                s.wait();
+                let busy = since.elapsed();
+                let r = busy.mul_f32((1.0 - run.duty.max(0.05)) / run.duty.max(0.05));
+                std::thread::sleep(r);
+                since = Instant::now();
+            }
+        };
         let t0 = Instant::now();
-        while s.descend(50) {}
+        while s.descend(50) {
+            rest(&s);
+        }
         s.wait();
         let ms_descent = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        while s.anneal(20) {}
+        while s.anneal(20) {
+            rest(&s);
+        }
         s.wait();
         let ms_anneal = t1.elapsed().as_secs_f64() * 1000.0;
         let t2 = Instant::now();
@@ -308,12 +325,18 @@ impl Gpu {
         let mut evo = crate::evo::Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64);
         evo.cross = run.cross;
         evo.islands = run.islands;
+        evo.pool = run.pool;
+        evo.cap = run.cap;
+        let mut lines = Vec::new();
         for _ in 0..evo.gens {
             let sc = s.scores();
             let plan = evo.plan(&sc, pr.inner);
+            lines.push(evo.lines());
             history.push(sc[plan.order[0]]);
             s.begin_generation(&plan.breeds, &plan.frozen, evo.rounds, evo.t);
-            while s.anneal(50) {}
+            while s.anneal(50) {
+                rest(&s);
+            }
         }
         s.wait();
         let ms_evolve = t2.elapsed().as_secs_f64() * 1000.0;
@@ -352,6 +375,7 @@ impl Gpu {
             history.push(best[0]);
         }
         o.history = history;
+        o.lines = lines;
         o
     }
 }
@@ -512,6 +536,7 @@ impl Session<'_> {
             cache_err: 0.0,
             history: Vec::new(),
             ms_evolve: 0.0,
+            lines: Vec::new(),
         }
     }
 

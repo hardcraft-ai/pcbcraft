@@ -41,6 +41,7 @@ enum Phase {
     Wait,
     Descend,
     Anneal,
+    Evolve,
     Done,
 }
 
@@ -75,6 +76,9 @@ struct App<'g> {
     /// Where to keep pictures of the run, and how many are taken; the window closes after the last.
     shots: Option<std::path::PathBuf>,
     taken: usize,
+    /// Evolution after the annealing: the plan maker, and the best wire before each generation.
+    evo: Option<crate::evo::Evo>,
+    history: Vec<f32>,
 }
 
 pub fn show(gpu: &Gpu, pr: &Problem, run: &Run, starts: &Starts<'_>, seed: u64, board: [f32; 4], secs: f32, shots: Option<std::path::PathBuf>) -> Result<(), String> {
@@ -101,6 +105,8 @@ pub fn show(gpu: &Gpu, pr: &Problem, run: &Run, starts: &Starts<'_>, seed: u64, 
         legal: 0,
         shots,
         taken: 0,
+        evo: None,
+        history: Vec::new(),
     };
     el.run_app(&mut app).map_err(|e| e.to_string())
 }
@@ -132,6 +138,51 @@ impl<'g> App<'g> {
         self.draw = Some(Draw { groups, view, cand });
         self.session = Some(s);
         self.phase = Phase::Wait;
+        self.since = Instant::now();
+        self.evo = None;
+        self.history.clear();
+        self.winner = 0;
+    }
+
+    /// The figures of every candidate for the drawing: rank share, place among the best ten (at the
+    /// end), elite (1), the hue of its line (-1 before the evolution).
+    fn mark(&mut self, scores: &[[f32; 4]], frozen: Option<&[u32]>, ten: bool) -> Vec<usize> {
+        let c = scores.len();
+        let mut order: Vec<usize> = (0..c).collect();
+        order.sort_by(|a, b| scores[*a][3].total_cmp(&scores[*b][3]));
+        let mut cand = vec![[0f32; 4]; c];
+        for (r, &k) in order.iter().enumerate() {
+            let hue = self.evo.as_ref().map_or(-1.0, |e| ((e.line[k] as f32 * 0.618_034) % 1.0));
+            let elite = frozen.map_or(0.0, |f| f[k] as f32);
+            cand[k] = [r as f32 / c as f32, if ten && r < 10 { r as f32 + 1.0 } else { 0.0 }, elite, hue];
+        }
+        self.gpu.queue.write_buffer(&self.draw.as_ref().unwrap().cand, 0, bytemuck::cast_slice(&cand));
+        order
+    }
+
+    /// The next generation, or the end when all are run.
+    fn generation(&mut self) {
+        let s = self.session.as_ref().unwrap();
+        let sc = s.scores();
+        let evo = self.evo.as_mut().unwrap();
+        if self.history.len() >= evo.gens {
+            self.history.push(sc.iter().map(|x| x[3]).fold(f32::MAX, f32::min));
+            self.end(&sc);
+            return;
+        }
+        let plan = evo.plan(&sc, self.pr.inner);
+        self.history.push(sc[plan.order[0]][3]);
+        let (rounds, t) = (evo.rounds, evo.t);
+        self.mark(&sc, Some(&plan.frozen), false);
+        self.session.as_mut().unwrap().begin_generation(&plan.breeds, &plan.frozen, rounds, t);
+    }
+
+    fn end(&mut self, sc: &[[f32; 4]]) {
+        let order = self.mark(sc, None, true);
+        self.winner = order[0] as u32;
+        self.best = sc[order[0]][0];
+        self.legal = sc.iter().filter(|x| x[1] + x[2] < 0.01).count();
+        self.phase = Phase::Done;
         self.since = Instant::now();
     }
 
@@ -173,7 +224,8 @@ impl<'g> App<'g> {
     fn frame(&mut self) {
         let now = self.since.elapsed().as_secs_f32();
         let s = self.session.as_mut().unwrap();
-        // Of the time asked for, a third for the smooth placement and two thirds for the annealing.
+        // Of the time asked for: the smooth placement, the annealing, the generations.
+        let share = if self.run.gens > 0 { [0.2, 0.3, 0.5] } else { [1.0 / 3.0, 2.0 / 3.0, 0.0] };
         let frames = |secs: f32| (secs * 60.0).max(1.0);
         match self.phase {
             Phase::Wait => {
@@ -182,28 +234,34 @@ impl<'g> App<'g> {
                 }
             }
             Phase::Descend => {
-                let n = (s.iters as f32 / frames(self.secs / 3.0)).ceil() as usize;
+                let n = (s.iters as f32 / frames(self.secs * share[0])).ceil() as usize;
                 if !s.descend(n.max(1)) {
                     self.phase = Phase::Anneal;
                 }
             }
             Phase::Anneal => {
-                let n = (s.asteps as f32 / frames(self.secs * 2.0 / 3.0)).ceil() as usize;
+                let n = (s.asteps as f32 / frames(self.secs * share[1])).ceil() as usize;
                 if !s.anneal(n.max(1)) {
-                    let out = s.finish();
-                    let c = out.score.len();
-                    let mut order: Vec<usize> = (0..c).collect();
-                    order.sort_by(|a, b| out.score[*a][3].total_cmp(&out.score[*b][3]));
-                    let mut cand = vec![[0f32; 4]; c];
-                    for (r, &k) in order.iter().enumerate() {
-                        cand[k] = [r as f32 / c as f32, if r < 10 { r as f32 + 1.0 } else { 0.0 }, 0.0, 0.0];
+                    if self.run.gens > 0 {
+                        let r = self.run;
+                        let mut e = crate::evo::Evo::new(r.gens, r.grounds, r.elite, [r.gt0, r.gt1, r.gr0, r.gr1], self.seed);
+                        e.cross = r.cross;
+                        e.islands = r.islands;
+                        e.pool = r.pool;
+                        e.cap = r.cap;
+                        self.evo = Some(e);
+                        self.phase = Phase::Evolve;
+                        self.generation();
+                    } else {
+                        let sc = s.scores();
+                        self.end(&sc);
                     }
-                    self.gpu.queue.write_buffer(&self.draw.as_ref().unwrap().cand, 0, bytemuck::cast_slice(&cand));
-                    self.winner = order[0] as u32;
-                    self.best = out.score[order[0]][0];
-                    self.legal = out.score.iter().filter(|x| x[1] + x[2] < 0.01).count();
-                    self.phase = Phase::Done;
-                    self.since = Instant::now();
+                }
+            }
+            Phase::Evolve => {
+                let n = (s.asteps as f32 / frames(self.secs * share[2] / self.run.gens as f32)).ceil() as usize;
+                if !s.anneal(n.max(1)) {
+                    self.generation();
                 }
             }
             Phase::Done => {}
@@ -214,7 +272,20 @@ impl<'g> App<'g> {
             Phase::Wait => format!("gpuplace: {} boards, {} parts each, from random starts", s.c, self.pr.n_movable()),
             Phase::Descend => format!("gpuplace: smooth placement, step {} of {}", s.k, s.iters),
             Phase::Anneal => format!("gpuplace: annealing without overlap, round {} of {}", s.ka, s.asteps),
-            Phase::Done => format!("gpuplace: the winner {}, wire {:.0} mm, {} of {} legal  (R again, Esc close)", self.winner, self.best, self.legal, s.c),
+            Phase::Evolve => {
+                let e = self.evo.as_ref().unwrap();
+                format!(
+                    "gpuplace: generation {} of {}, best {:.0}, {} lines alive  (gold: the elite, kept; the rest children of theirs, born hot)",
+                    self.history.len(),
+                    e.gens,
+                    self.history.last().unwrap_or(&0.0),
+                    e.lines()
+                )
+            }
+            Phase::Done => {
+                let h = self.history.iter().map(|x| format!("{x:.0}")).collect::<Vec<_>>().join(" ");
+                format!("gpuplace: the winner {}, wire {:.0} mm, {} of {} legal  {}  (R again, Esc close)", self.winner, self.best, self.legal, s.c, h)
+            }
         });
 
         let config = self.config.as_ref().unwrap();
@@ -291,12 +362,13 @@ impl<'g> App<'g> {
                 pass.draw(0..6, 0..self.pr.np as u32);
             }
         }
-        // Pictures: half way through the smooth placement, half way through the annealing, and
-        // the winner.
+        // Pictures: half way through the smooth placement, half way through the annealing, half way
+        // through the generations (just after a birth), and the winner.
         let want = match (self.taken, self.phase) {
             (0, Phase::Descend) => s.k >= s.iters / 2,
             (1, Phase::Anneal) => s.ka >= s.asteps / 2,
-            (2, Phase::Done) => done > 3.0,
+            (2, Phase::Evolve) => self.history.len() > self.run.gens / 2 && s.ka >= s.asteps / 3,
+            (t, Phase::Done) if t == if self.run.gens > 0 { 3 } else { 2 } => done > 3.0,
             _ => false,
         };
         let shot = if self.shots.is_some() && want {
@@ -376,7 +448,7 @@ impl ApplicationHandler for App<'_> {
             },
             WindowEvent::RedrawRequested => {
                 self.frame();
-                if self.shots.is_some() && self.taken >= 3 {
+                if self.shots.is_some() && self.taken >= if self.run.gens > 0 { 4 } else { 3 } {
                     el.exit();
                 }
                 self.window.as_ref().unwrap().request_redraw();

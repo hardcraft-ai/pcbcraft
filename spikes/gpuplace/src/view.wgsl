@@ -23,12 +23,13 @@ struct View {
 @group(0) @binding(4) var<storage, read> turn: array<u32>;
 @group(0) @binding(5) var<storage, read> pos: array<vec2<f32>>;
 @group(0) @binding(6) var<storage, read> heat: array<f32>;
-@group(0) @binding(7) var<storage, read> cand: array<vec4<f32>>;   // rank share 0..1 (0 best), place among the best ten (1..10, 0 none)
+@group(0) @binding(7) var<storage, read> cand: array<vec4<f32>>;   // rank share 0..1 (0 best), place among the best ten (1..10, 0 none), elite (1), hue of its line (-1 none)
 
 struct Out {
     @builtin(position) at: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) frame: f32,
 }
 
 const CORNERS = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -67,6 +68,11 @@ fn hot(t: f32) -> vec3<f32> {
     return mix(d, e, (x - 0.75) / 0.25);
 }
 
+fn hue(h: f32) -> vec3<f32> {
+    let k = vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0);
+    return clamp(abs(fract(vec3<f32>(h) + k) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // How bright a candidate stays at the end: the best ten fully, the rest by their rank.
 fn keep(c: u32) -> f32 {
     let k = cand[c];
@@ -90,12 +96,16 @@ fn board_quad(r: vec4<f32>, v: u32, color: vec4<f32>) -> Out {
 fn vs_board(@builtin(vertex_index) v: u32, @builtin(instance_index) c: u32) -> Out {
     let k = cand[c];
     var col = vec4<f32>(0.04, 0.16, 0.10, 1.0) * keep(c);
+    // In the evolution the board takes the colour of its line: whose descendant it is.
+    if (k.w >= 0.0) {
+        col = vec4<f32>(mix(vec3<f32>(0.03, 0.05, 0.05), hue(k.w), 0.32) * keep(c), 1.0);
+    }
     if (k.y > 0.0) {
         col = mix(col, vec4<f32>(0.95, 0.75, 0.2, 1.0), V.fade * (0.35 + 0.65 * select(0.0, 1.0, k.y == 1.0)));
     }
     col.a = 1.0;
     var o = board_quad(cell_rect(c), v, col);
-    o.uv = vec2<f32>(o.uv.x, o.uv.y);
+    o.frame = k.z;
     return o;
 }
 
@@ -170,6 +180,10 @@ fn vs_focus(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O
 fn fs(in: Out) -> @location(0) vec4<f32> {
     // A soft edge on every box, so a part reads as a part and not as a blur.
     let d = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+    // The elite's board: a thin gold frame.
+    if (in.frame > 0.5 && d < 0.035) {
+        return vec4<f32>(0.95, 0.75, 0.2, 1.0);
+    }
     let edge = smoothstep(0.0, 0.12, d);
     return vec4<f32>(in.color.rgb * (0.65 + 0.35 * edge), in.color.a);
 }
