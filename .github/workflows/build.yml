@@ -227,9 +227,16 @@ jobs:
             echo "In VS Code, and the editors made from it: the extension PCBCraft (hardcraft.pcbcraft) from the Marketplace or Open VSX; it fetches the command when there is none. The .vsix here is the same."
           } > notes.md
           # Run again after the Mac job was run again (its runner came late): the release is there
-          # already, and gets the files it lacks.
+          # already, and gets only the files it lacks. Those it has stay as they are: they were made
+          # from the same commit, and loading them again over themselves was refused (v0.0.43, HTTP 422
+          # "already exists"). A file that is there when its upload is refused counts as loaded.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" rel/* --clobber
+            have="$(gh release view "$TAG" --json assets -q '.assets[] | select(.state == "uploaded") | .name')"
+            for f in rel/*; do
+              n="$(basename "$f")"
+              if printf '%s\n' "$have" | grep -xF "$n" >/dev/null; then echo "there already: $n"; continue; fi
+              gh release upload "$TAG" "$f" || gh release view "$TAG" --json assets -q '.assets[] | select(.state == "uploaded") | .name' | grep -xF "$n" >/dev/null
+            done
           else
             # Asked for by hand: the tag is made here, on the commit that was checked. A tag pushed
             # with the run's own token starts no run of its own.
