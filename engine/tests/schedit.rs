@@ -900,6 +900,48 @@ fn a_line_runs_straight_under_a_test_point() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wire that runs on past a port's own point lies under its frame, and is told; a pin moved off
+/// the end of its wire is told with the wire's end.
+#[test]
+fn a_wire_under_its_own_port_and_a_pin_moved_off_are_told() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-under-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let part = |r: &str, x: f64, y: f64| format!(r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (uuid "u-{r}") (property "Reference" "{r}" (at {x} {} 0)) (property "Value" "1k" (at {x} {} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#, y - 2.54, y + 2.54);
+    std::fs::write(
+        &file,
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2")))))
+  {} {}
+  (wire (pts (xy 64.77 81.28) (xy 80.01 81.28)) (uuid "w1"))
+  (hierarchical_label "PORT_A" (shape input) (at 67.31 81.28 0) (effects (font (size 1.27 1.27)) (justify left)) (uuid "h1"))
+  (wire (pts (xy 64.77 101.6) (xy 76.2 101.6)) (uuid "w2")))"#,
+            part("R1", 60.96, 81.28),
+            part("R2", 60.96, 101.6)
+        ),
+    )
+    .unwrap();
+    let d = schedit::open(&file, None).unwrap();
+    let t = d.wires_through();
+    assert!(t.iter().any(|x| x.what.contains("over the label PORT_A")), "{:?}", t.iter().map(|x| &x.what).collect::<Vec<_>>());
+    let off = d.pins_off_wires();
+    assert_eq!(off.len(), 0, "{:?}", off.iter().map(|x| &x.what).collect::<Vec<_>>());
+    // R2 moved off the wire at its pin 2 by a grid step and a half.
+    let s = std::fs::read_to_string(&file).unwrap().replace("(at 60.96 101.6 0)", "(at 57.15 101.6 0)");
+    std::fs::write(&file, s).unwrap();
+    let d = schedit::open(&file, None).unwrap();
+    let off = d.pins_off_wires();
+    assert_eq!(off.len(), 1, "{:?}", off.iter().map(|x| &x.what).collect::<Vec<_>>());
+    assert!(off[0].what.starts_with("R2.2 stands 3.81 mm from the free end of a wire at (64.77, 101.6)"), "{}", off[0].what);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sheet pcbcraft saves is the sheet KiCad saves: KiCad's own save of it changes no byte, so
 /// what the user changes there is all that shows in the file. Needs KiCad 10's command.
 #[test]

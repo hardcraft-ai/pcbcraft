@@ -247,8 +247,11 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `same`: with BOARD named, that the schematic is still the circuit the board was made from.
 - `grid`: what joins and stands off the grid (`snap` puts it back).
 - `crossings`: wires of two nets across each other.
-- `through`: a wire through a part, through a sheet's box, or over the name of a label that is not its own; and
-  a part drawn on another (`R3 lies on the PWR_FLAG symbol #PWR86`).
+- `through`: a wire through a part, through a sheet's box, or over the text of a label or port, its own
+  included (a wire that runs on past a port's point lies under its frame: end the wire at the port, or put the
+  port at the end of the line); and a part drawn on another (`R3 lies on the PWR_FLAG symbol #PWR86`).
+- `moved off`: a pin with nothing at it standing next to the free end of a wire, as a part dragged in KiCad
+  without its wires leaves it; join it again with `connect`.
 - `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
   measured from KiCad's drawing. Each line names what the text is over and by how much (`R4 value "4k7" lies over
   R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
@@ -443,8 +446,8 @@ pins and goes round what stands between them, so where the parts stand decides t
 - **A part between two pins of a chip** (a timing capacitor, a divider) stands level at the height of the pin it
   serves; its other end goes by one upright to the rail, and a part in parallel with it shares that upright.
 - **Room for a name.** A name takes its length in letters times 1.27 mm and a step at each end. Where a line is to
-  carry a name, put the parts at its ends that far apart before joining: no name then lies on a part. A port at the
-  end of an upright wire reads level where its frame has room.
+  carry a name, put the parts at its ends that far apart before joining: no name then lies on a part. A name or a port at
+  the end of an upright wire reads level where it has room.
 - **A name only where it tells something** (an oscillator's output, a test point's net): level, on the wire right
   after the pin. Texts level; a reference and a value beside their symbol (right of an upright resistor), never on
   a wire or another text.
