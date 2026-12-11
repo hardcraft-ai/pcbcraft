@@ -5,7 +5,7 @@ ways at once on the GPU, in Rust with wgpu (Metal on a Mac), and compared with t
 It is a crate of its own with the engine as a library, so the engine gets no new dependencies.
 
     cargo run --release -- [BOARD] [--cands 1000] [--iters 1500] [--asteps 300] [--legal 200] [--polish 10] [--out DIR]
-    cargo run --release -- --view [--secs 8] [--shots DIR]
+    sh run.sh --view [--secs 8] [--shots DIR]      (run.sh: Rust from the HOMEROS disk on minix)
 
 `--view` opens a window onto the run: every candidate a board in a grid, drawn straight from the GPU's
 buffers between pieces of the run, each part coloured by how much it moves now (blue still, through red
