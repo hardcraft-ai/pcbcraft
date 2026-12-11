@@ -145,6 +145,51 @@ impl Doc {
     /// Wires drawn through a part, through a sheet's box, or over the name of a label that is
     /// not theirs. A wire that leaves a pin the way the pin points is on its way out, wherever
     /// in the symbol's drawing the pin ends.
+    /// Pins that sit on a line where it branches: two wire ends at the pin, or a wire running on
+    /// past it. A short wire from a dot on the line to the pin shows the join better.
+    pub fn pins_on_lines(&self) -> Vec<Seen> {
+        let segs = self.wire_segs();
+        let mut out = Vec::new();
+        for p in self.placed().iter().filter(|p| !p.power) {
+            for q in &p.pins {
+                let at = k(q.x, q.y);
+                let ends = segs.iter().filter(|(a, b)| k(a.0, a.1) == at || k(b.0, b.1) == at).count();
+                let past = segs.iter().any(|(a, b)| on_segment((q.x, q.y), *a, *b) && k(a.0, a.1) != at && k(b.0, b.1) != at);
+                if ends >= 2 || past {
+                    let away = (-q.out.0 * 2.54, -q.out.1 * 2.54);
+                    out.push(Seen {
+                        what: format!("{}.{} sits on a line where it branches: a short wire from a dot on the line reads better (pcbcraft schematic move FILE {}+{},{} keeps the line and draws it)", p.reference, q.number, p.reference, fmt(away.0 + 0.0), fmt(away.1 + 0.0)),
+                        at: (q.x, q.y),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Points where three or more lines meet with no dot there: wire ends and pins together (a
+    /// wire running past through the point counts as two). A dot says the lines are joined.
+    pub fn dots_missing(&self) -> Vec<P> {
+        let pts = self.points();
+        let segs = self.wire_segs();
+        let mut out: Vec<P> = pts
+            .iter()
+            .filter(|(_, v)| !v.iter().any(|x| x == "junction") && v.iter().any(|x| x == "wire"))
+            .filter_map(|(key, v)| {
+                let p = (key.0 as f64 / 100.0, key.1 as f64 / 100.0);
+                // Pins of one part on one point (a chip's ground pins stacked) are one line.
+                let mut parts: Vec<&str> = v.iter().filter_map(|x| x.strip_prefix("pin ")).map(|x| x.rsplit_once('.').map_or(x, |r| r.0)).collect();
+                parts.sort();
+                parts.dedup();
+                let ends = v.iter().filter(|x| *x == "wire").count() + parts.len();
+                let through = segs.iter().filter(|(a, b)| on_segment(p, *a, *b) && k(a.0, a.1) != *key && k(b.0, b.1) != *key).count();
+                (ends + 2 * through >= 3).then_some(p)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        out
+    }
+
     /// Pins with nothing at them standing near the free end of a wire: a part moved off the wire
     /// that led to it (dragged in KiCad without its wires). Each with how far and where.
     pub fn pins_off_wires(&self) -> Vec<Seen> {
@@ -195,6 +240,25 @@ impl Doc {
                 }
                 if let Some(at) = inside(*a, *b, &r) {
                     out.push(Seen { what: format!("a wire goes through {}", p.reference), at });
+                }
+            }
+        }
+        // A supply symbol and its name are a drawing of their own: a wire runs to its point, not
+        // across it.
+        for p in self.placed().iter().filter(|p| p.power) {
+            // Touching counts: a wire along the tip of the arrow or just under the name reads as
+            // going through them.
+            let grow = |r: [f64; 4]| [r[0] - 0.3, r[1] - 0.3, r[2] + 0.3, r[3] + 0.3];
+            let body = grow(p.bbox);
+            let texts: Vec<[f64; 4]> = super::shown_fields(&self.items()[p.item]).into_iter().map(grow).collect();
+            for (a, b) in &segs {
+                let own = p.pins.iter().any(|q| k(q.x, q.y) == k(a.0, a.1) || k(q.x, q.y) == k(b.0, b.1));
+                if own && !texts.iter().any(|t| inside(*a, *b, t).is_some()) {
+                    continue;
+                }
+                let hit = (!own).then(|| inside(*a, *b, &body)).flatten().or_else(|| texts.iter().find_map(|t| inside(*a, *b, t)));
+                if let Some(at) = hit {
+                    out.push(Seen { what: format!("a wire goes over the supply symbol {} ({})", p.value, p.reference), at });
                 }
             }
         }

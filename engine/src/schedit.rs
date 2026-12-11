@@ -468,6 +468,9 @@ struct Lifted {
     name: String,
     hangs: Vec<(String, Vec<Hang>)>,
     long: Vec<(String, usize, String)>,
+    /// Pins that sat on a line where it branches (two wire ends or more, or a wire running past):
+    /// the line stays, and a short wire joins it to the pin where the pin goes.
+    tees: Vec<(String, P)>,
 }
 
 /// What is drawn of a placed part: the box of its body without the pins, and each pin's line
@@ -588,7 +591,19 @@ impl Doc {
     /// The sheet's text as `save` writes it. What did not change keeps its layout, so that a small
     /// change makes a small diff.
     pub fn written(&self) -> String {
-        form::as_kicad(&self.root).write_like(&self.base)
+        let missing = self.dots_missing();
+        if missing.is_empty() {
+            return form::as_kicad(&self.root).write_like(&self.base);
+        }
+        // Every join of three or more lines gets its dot, whatever made it.
+        let mut root = self.root.clone();
+        if let Some(v) = root.items_mut() {
+            let at = v.iter().position(|x| matches!(x.head(), "sheet_instances" | "symbol_instances" | "embedded_fonts")).unwrap_or(v.len());
+            for (i, p) in missing.iter().enumerate() {
+                v.insert(at + i, Sx::list("junction", vec![Sx::list("at", vec![Sx::num(p.0), Sx::num(p.1)]), Sx::list("diameter", vec![Sx::num(0.0)]), Sx::list("color", vec![Sx::num(0.0), Sx::num(0.0), Sx::num(0.0), Sx::num(0.0)]), Sx::list("uuid", vec![Sx::str(dot_uuid(&self.file, *p))])]));
+            }
+        }
+        form::as_kicad(&root).write_like(&self.base)
     }
 
     /// The whole schematic as it will be when this sheet is written: its nets, and what is loose.
@@ -2715,8 +2730,15 @@ impl Doc {
     /// wire is not drawn through. Those lying over one of `free` (a pin the wire starts from) are
     /// left out: such a text is for `tidy` to move.
     pub(crate) fn field_boxes(&self, free: &[P]) -> Vec<[f64; 4]> {
-        let mut v = Vec::new();
-        for it in self.items().iter().filter(|it| it.head() == "symbol") {
+        self.items().iter().filter(|it| it.head() == "symbol").flat_map(|it| shown_fields(it).into_iter().filter(|r| !free.iter().any(|p| p.0 > r[0] && p.0 < r[2] && p.1 > r[1] && p.1 < r[3]))).collect()
+    }
+}
+
+/// Where a symbol's shown texts lie, by their length in letters.
+pub(crate) fn shown_fields(it: &Sx) -> Vec<[f64; 4]> {
+    let mut v = Vec::new();
+    {
+        {
             let (_, _, turn) = at3(it);
             let turned = (turn.round() as i64).rem_euclid(180) == 90;
             let flipped = it.child("mirror").and_then(|m| m.text(1)) == Some("y");
@@ -2739,14 +2761,14 @@ impl Doc {
                 };
                 let upright = ((a.round() as i64).rem_euclid(180) == 90) != turned;
                 let r = if upright { [x - half, y - to, x + half, y - from] } else { [x + from, y - half, x + to, y + half] };
-                if !free.iter().any(|p| p.0 > r[0] && p.0 < r[2] && p.1 > r[1] && p.1 < r[3]) {
-                    v.push(r);
-                }
+                v.push(r);
             }
         }
-        v
     }
+    v
+}
 
+impl Doc {
     /// The way for a new wire from `e` to one of `targets`: its corner points, the target met,
     /// and how many wires it crosses. A way of one or two corners that is clear, else the way
     /// round on the grid; `direct` is what the first keeps off, `round` what the second does.
@@ -2798,6 +2820,13 @@ impl Doc {
             }
             b
         }));
+        // Nor over a supply symbol or its name, nor touching them, but for one at the wire's
+        // own ends.
+        for p in self.placed().iter().filter(|x| x.power && !x.pins.iter().any(&mine)) {
+            let grow = |r: [f64; 4]| [r[0] - 0.3, r[1] - 0.3, r[2] + 0.3, r[3] + 0.3];
+            texts.push(grow(p.bbox));
+            texts.extend(shown_fields(&self.items()[p.item]).into_iter().map(grow));
+        }
         let direct: Vec<[f64; 4]> = direct.iter().chain(texts.iter()).copied().collect();
         let round: Vec<[f64; 4]> = round.iter().chain(texts.iter()).copied().collect();
         let avoid = self.style.crossings != "free";
@@ -3327,6 +3356,29 @@ impl Doc {
                 self.dot_if_needed(t);
             }
         }
+        // A pin that sat on a line: the line stays, with a dot, and a short wire to the pin.
+        for (l, n) in lifted.iter().zip(&now) {
+            for (number, was) in &l.tees {
+                let Some(q) = n.pins.iter().find(|q| &q.number == number) else { continue };
+                if k(q.x, q.y) == k(was.0, was.1) {
+                    continue;
+                }
+                let mut pts = self.points();
+                pts.remove(&k(q.x, q.y));
+                let wires = self.wire_segs();
+                let round = self.wire_obstacles(&[*was, (q.x, q.y)]);
+                let Some((path, _, _)) = self.way(*was, &[(q.x, q.y)], &round, &round, &pts, &wires, &[(q.x, q.y)], f64::INFINITY, false) else {
+                    return Err(format!("{}.{number} sat on a line at ({}, {}), and no wire reaches it from there at its new place: nothing changed", n.reference, fmt(was.0), fmt(was.1)));
+                };
+                for s in path.windows(2) {
+                    if s[0] != s[1] {
+                        let x = self.wire(s[0], s[1]);
+                        self.push(x);
+                    }
+                }
+                self.said.push(format!("wire       {}.{number}: the line it sat on stays, a wire from ({}, {}) leads to it", n.reference, fmt(was.0), fmt(was.1)));
+            }
+        }
         // Put back what hung off each pin.
         for (l, n) in lifted.into_iter().zip(&now) {
             for (number, h) in l.hangs {
@@ -3523,6 +3575,7 @@ impl Doc {
     /// to be hung back where the pins come to; the wires that go further are named, to follow.
     fn lift(&mut self, p: &Placed) -> Lifted {
         let mut hangs: Vec<(String, Vec<Hang>)> = Vec::new();
+        let mut tees: Vec<(String, P)> = Vec::new();
         let placed_all = self.placed();
         let is_label = |it: &Sx| matches!(it.head(), "label" | "global_label" | "hierarchical_label");
         let hang_of = |it: &Sx| {
@@ -3582,6 +3635,14 @@ impl Doc {
                     _ => {}
                 }
             }
+            // On a line: the line is not the part's to take along.
+            let segs = self.wire_segs();
+            let ends = segs.iter().filter(|(a, b)| k(a.0, a.1) == k(q.x, q.y) || k(b.0, b.1) == k(q.x, q.y)).count();
+            let past = segs.iter().any(|(a, b)| on_segment((q.x, q.y), *a, *b) && k(a.0, a.1) != k(q.x, q.y) && k(b.0, b.1) != k(q.x, q.y));
+            if ends >= 2 || past {
+                tees.push((q.number.clone(), (q.x, q.y)));
+                h.clear();
+            }
             hangs.push((q.number.clone(), h));
         }
         // Long wires are kept and stretched: their items found again after the cut by their uuids.
@@ -3590,11 +3651,11 @@ impl Doc {
             .flat_map(|(n, h)| h.iter().filter_map(|x| if let Hang::Wire(i, e) = x { Some((self.items()[*i].child("uuid").and_then(|u| u.text(1)).unwrap_or("").to_string(), *e, n.clone())) } else { None }).collect::<Vec<_>>())
             .collect();
         let keep: HashSet<String> = long.iter().map(|l| l.0.clone()).collect();
-        // Cut the stubs (not the long wires).
-        for q in &p.pins {
+        // Cut the stubs (not the long wires, and nothing of a line the pin sat on).
+        for q in p.pins.iter().filter(|q| !tees.iter().any(|t| t.0 == q.number)) {
             self.cut_stubs(q.x, q.y, &keep);
         }
-        Lifted { name: p.reference.clone(), hangs, long }
+        Lifted { name: p.reference.clone(), hangs, long, tees }
     }
 
     /// A lifted part at its new place and turn: where it and its pins are now.
@@ -3766,6 +3827,8 @@ impl Doc {
 
     /// Text on the sheet: a heading for an area, a note.
     pub fn text(&mut self, words: &str, x: f64, y: f64, size: f64) {
+        // `\n` typed in the words is a new line, as KiCad keeps it.
+        let words = &words.replace("\\n", "\n");
         let u = self.uuid();
         let mut e = effects(&["left", "bottom"], false);
         if let Some(f) = e.items_mut().and_then(|v| v.iter_mut().find(|x| x.head() == "font")) {
@@ -3869,6 +3932,19 @@ fn label_size(it: &Sx) -> f64 {
 fn label_box(it: &Sx) -> [f64; 4] {
     let (x, y, a) = at3(it);
     label_room(it.head() != "label", it.text(1).unwrap_or(""), (x, y), a, label_size(it))
+}
+
+/// A dot's uuid from its sheet and place: the same dot written twice is the same item.
+fn dot_uuid(file: &Path, p: P) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.file_name().hash(&mut h);
+    k(p.0, p.1).hash(&mut h);
+    let a = h.finish();
+    a.hash(&mut h);
+    let b = h.finish();
+    let x = format!("{a:016x}{b:016x}");
+    format!("{}-{}-4{}-a{}-{}", &x[0..8], &x[8..12], &x[13..16], &x[17..20], &x[20..32])
 }
 
 /// Whether a pin is the only one on its side of its part: no other pin of it points the same way.

@@ -250,6 +250,9 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `through`: a wire through a part, through a sheet's box, or over the text of a label or port, its own
   included (a wire that runs on past a port's point lies under its frame: end the wire at the port, or put the
   port at the end of the line); and a part drawn on another (`R3 lies on the PWR_FLAG symbol #PWR86`).
+- `dots`: a join of three or more lines (wire ends and pins, a wire running on past counting twice) with no
+  dot. pcbcraft puts the dot in at every join whenever it writes a sheet; `snap` does it for a sheet tidied by hand.
+- A wire over a supply symbol or its name, or touching them, is told under `through`; `connect` keeps off them.
 - `moved off`: a pin with nothing at it standing next to the free end of a wire, as a part dragged in KiCad
   without its wires leaves it; join it again with `connect`.
 - `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
@@ -262,6 +265,10 @@ it after drawing, and after the user has tidied a sheet by hand:
   a way round says that something stands in the way. These are told but not counted as wrong (a loop round a part
   turns by its nature); move the part in line (`set REF --by 0,-1.27`) and join again, or join a rail's pins in the
   order they lie along it.
+
+Told but not counted: `bends` (a wire that turns more than once) and `branches` (a pin that sits on a line where
+the line branches: a pull-up, a capacitor between two lines). A part reads as joined to a line by a short wire from
+a dot on the line; `move REF+0,-2.54` lifts it off and draws that wire, the line staying whole.
 
 Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
 to and put right; the last line counts them, and the exit code is 1 if there are any (warnings alone do not
@@ -285,7 +292,7 @@ body, a pin, a wire or another text goes the least way to where it is clear, nea
 heading) may go further.
 It reads where KiCad draws each text (kicad-cli), so it needs KiCad. `--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
-names: what is left is said, and is for moving the wires or the parts (`set --at`). A free text no longer wanted:
+names: what is left is said, and is for moving the wires or the parts (`set --at`). `\n` in the words of `text` starts a new line. A free text no longer wanted:
 `pcbcraft schematic text FILE "Words" --remove [--at X,Y]`.
 
 ## Checking that the circuit did not change
@@ -413,8 +420,10 @@ pins and goes round what stands between them, so where the parts stand decides t
   between them. Inputs come in as ports at the left edge, the output leaves as a port at the right, straight on from
   the last stage's output pin. A line from a port to its pin has one step in it at most: put the part at the
   port's height.
-- **A pull-up or pull-down** stands upright right beside the port or pin it serves, above or below the line, with
-  a dot on the line and its supply or ground straight above or below it.
+- **A pull-up or pull-down** stands upright right beside the port or pin it serves, above or below the line, a
+  grid step or two off it: a short wire from a dot on the line to its pin, its supply or ground straight above or
+  below it. Plan its pin 2.54 mm off the line, or `move` it off after joining: the line stays and the short wire
+  is drawn.
 - **Feedback round a part** (a gate made an oscillator, the resistor over an amplifier): a short loop round the
   symbol. From the output side straight down or up, level under or over the symbol clear of its reference and
   value, and in at the pin on the other side; the part in the loop lies in the level run. Join it pin by pin in

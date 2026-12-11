@@ -942,6 +942,55 @@ fn a_wire_under_its_own_port_and_a_pin_moved_off_are_told() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part whose pin sits on a line where it branches is told; moved off the line, the line stays
+/// whole and a short wire leads from a dot on it to the pin.
+#[test]
+fn a_part_moved_off_a_line_leaves_the_line_and_a_dot() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-tee-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let part = |r: &str, x: f64, y: f64, a: f64| format!(r#"(symbol (lib_id "Device:R") (at {x} {y} {a}) (unit 1) (uuid "u-{r}") (property "Reference" "{r}" (at {} {y} 0)) (property "Value" "1k" (at {} {} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#, x + 2.54, x + 2.54, y + 2.54);
+    std::fs::write(
+        &file,
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2")))))
+  {} {} {}
+  (wire (pts (xy 64.77 81.28) (xy 76.2 81.28)) (uuid "w1"))
+  (wire (pts (xy 76.2 81.28) (xy 87.63 81.28)) (uuid "w2")))"#,
+            part("R1", 60.96, 81.28, 0.0),
+            part("R3", 91.44, 81.28, 0.0),
+            part("R2", 76.2, 77.47, 90.0)
+        ),
+    )
+    .unwrap();
+    let d = schedit::open(&file, None).unwrap();
+    assert_eq!(d.pins_on_lines().len(), 1, "{:?}", d.pins_on_lines().iter().map(|x| &x.what).collect::<Vec<_>>());
+    assert_eq!(d.dots_missing(), vec![(76.2, 81.28)]);
+    let r2 = d.placed().into_iter().find(|p| p.reference == "R2").unwrap();
+    let q = r2.pins.iter().find(|q| (q.y - 81.28).abs() < 0.01).unwrap().clone();
+    let by = format!("R2+{},{}", -q.out.0 * 2.54 + 0.0, -q.out.1 * 2.54 + 0.0);
+    let before = net(&file, "R1", "2");
+    edit(&file, |d| d.move_many(&[by.clone()])).unwrap();
+    let out = std::fs::read_to_string(&file).unwrap();
+    assert!(out.contains("(junction") && out.contains("(at 76.2 81.28)"), "{out}");
+    let s = schematic::load(&file, false).unwrap();
+    let w: Vec<_> = s.sheets[0].wires.iter().map(|w| (w.a, w.b)).collect();
+    let on_line: f64 = w.iter().filter(|(a, b)| (a.1 - 81.28).abs() < 0.01 && (b.1 - 81.28).abs() < 0.01).map(|(a, b)| (a.0 - b.0).abs()).sum();
+    assert!((on_line - 22.86).abs() < 0.01, "{w:?}");
+    assert!(w.iter().any(|(a, b)| (a.0 - 76.2).abs() < 0.01 && (b.0 - 76.2).abs() < 0.01 && ((a.1 - b.1).abs() - 2.54).abs() < 0.01), "{w:?}");
+    assert_eq!(net(&file, "R2", &q.number), before);
+    assert_eq!(net(&file, "R3", "1"), before);
+    let d = schedit::open(&file, None).unwrap();
+    assert!(d.pins_on_lines().is_empty() && d.dots_missing().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sheet pcbcraft saves is the sheet KiCad saves: KiCad's own save of it changes no byte, so
 /// what the user changes there is all that shows in the file. Needs KiCad 10's command.
 #[test]
