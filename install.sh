@@ -36,6 +36,20 @@ echo "installed: $("$bin/pcbcraft" version)"
 echo "  command  $bin/pcbcraft"
 echo "  skills   $share/skill (linked into ~/.claude/skills), recipes in $share/recipes"
 echo "  page     $share/page (the viewers pcbcraft review puts into a review)"
-case ":$PATH:" in *":$bin:"*) ;; *) echo "  note     $bin is not on PATH: add it, or set PCBCRAFT_BIN to a folder that is" ;; esac
+# What pcbcraft on PATH is, followed through links: a link elsewhere on PATH to the installed command is that command.
+resolve() {
+  p="$1"
+  while [ -L "$p" ]; do
+    l="$(readlink "$p")"
+    case "$l" in /*) p="$l" ;; *) p="$(dirname "$p")/$l" ;; esac
+  done
+  echo "$(cd -P "$(dirname "$p")" && pwd -P)/$(basename "$p")"
+}
+found="$(command -v pcbcraft 2>/dev/null || true)"
+if [ -z "$found" ]; then
+  echo "  note     $bin is not on PATH: add it, or set PCBCRAFT_BIN to a folder that is"
+elif [ "$(resolve "$found")" != "$(resolve "$bin/pcbcraft")" ]; then
+  echo "  note     pcbcraft on PATH is $found, not the one installed: put $bin before it on PATH, or remove that one"
+fi
 command -v git >/dev/null || echo "  note     git is needed: restore points are commits"
 [ -d /Applications/KiCad ] || command -v kicad-cli >/dev/null || echo "  note     KiCad 9 is needed for schematics, fills, manufacturing files and KiCad's own check"
