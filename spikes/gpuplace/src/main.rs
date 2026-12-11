@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Spike: stage 1 of the placement funnel (docs/placement-funnel.md). A thousand placements of one
+//! real board at once on the GPU, the same sums on the CPU to check them and to see the gain, and
+//! the engine's own placer (simulated annealing) as the yardstick, from scratch and as the polish
+//! of the GPU's best.
+//!
+//!   cargo run --release -- [BOARD] [--cands N] [--iters I] [--cpu N] [--polish K] [--out DIR]
+
+mod cpu;
+mod gpu;
+mod legal;
+mod problem;
+
+use pcbcraft::{kicad, place, svg};
+use problem::Problem;
+use std::path::PathBuf;
+use std::time::Instant;
+
+pub struct Run {
+    pub cands: usize,
+    pub iters: usize,
+    pub gamma0: f32,
+    pub gamma1: f32,
+    pub lam0: f32,
+    pub lam1: f32,
+    pub lr0: f32,
+    pub lr1: f32,
+    pub mu: f32,
+    pub penalty: f32,
+    /// Turns are chosen every so many steps, until this share of the run.
+    pub rot_every: usize,
+    pub rot_until: f32,
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn f(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn arg<T: std::str::FromStr>(a: &[String], name: &str, def: T) -> T {
+    a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(def)
+}
+
+fn line(name: &str, s: [f32; 4]) {
+    println!("  {name:<28} wire {:>8.1}  overlap {:>7.1} mm²  outside {:>6.1} mm²  total {:>8.1}", s[0], s[1], s[2], s[3]);
+}
+
+fn main() -> Result<(), String> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = a.first().filter(|x| !x.starts_with("--")).cloned().unwrap_or(format!("{home}/PCBCraft/PGM2023/kicad/PGM2023.kicad_pcb"));
+    let out: PathBuf = arg(&a, "--out", "out".to_string()).into();
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let run = Run {
+        cands: arg(&a, "--cands", 1000),
+        iters: arg(&a, "--iters", 1500),
+        gamma0: arg(&a, "--gamma0", 4.0),
+        gamma1: arg(&a, "--gamma1", 0.3),
+        lam0: arg(&a, "--lam0", 0.02),
+        lam1: arg(&a, "--lam1", 1000.0),
+        lr0: arg(&a, "--lr0", 2.0),
+        lr1: arg(&a, "--lr1", 0.02),
+        mu: arg(&a, "--mu", 5.0),
+        penalty: arg(&a, "--penalty", 100.0),
+        rot_every: arg(&a, "--rot-every", 40),
+        rot_until: arg(&a, "--rot-until", 0.8),
+    };
+    let n_cpu: usize = arg(&a, "--cpu", 32);
+    let polish: usize = arg(&a, "--polish", cores());
+    let seed: u64 = arg(&a, "--seed", 1);
+
+    let (mut board, doc) = kicad::load(std::path::Path::new(&path))?;
+    board.drop_copper();
+    let pr = Problem::from_board(&board);
+    let bb = board.bbox();
+    println!("{path}");
+    println!(
+        "board {:.1} x {:.1} mm, parts {} ({} move), pins {}, nets {} (ties and sheets included)",
+        bb.w(),
+        bb.h(),
+        pr.np,
+        pr.n_movable(),
+        pr.npin(),
+        pr.nn()
+    );
+    let area = |halo: bool| -> f32 {
+        (0..pr.np)
+            .filter(|i| pr.movable[*i])
+            .map(|i| {
+                let (e, h) = (pr.ext[i * 4], if halo { 0.0 } else { pr.halo[i] });
+                (e[2] - e[0] - 2.0 * h) * (e[3] - e[1] - 2.0 * h)
+            })
+            .sum()
+    };
+    let room = (pr.inner[2] - pr.inner[0]) * (pr.inner[3] - pr.inner[1]);
+    println!("parts cover {:.0} % of the room inside the edge margin, {:.0} % with their halos", 100.0 * area(false) / room, 100.0 * area(true) / room);
+    let (hpos, hturn) = pr.read(&board);
+    println!("\nyardsticks");
+    line("the board as drawn", cpu::score(&pr, &hpos, &hturn, run.penalty));
+
+    // Random starts: middles anywhere on the board, half the parts turned.
+    let mut rng = Rng(seed);
+    let (c, np) = (run.cands, pr.np);
+    let mut pos0 = Vec::with_capacity(c * np);
+    let mut turn0 = Vec::with_capacity(c * np);
+    let inner = pr.inner;
+    for _ in 0..c {
+        for i in 0..np {
+            if pr.movable[i] {
+                pos0.push([inner[0] + rng.f() * (inner[2] - inner[0]), inner[1] + rng.f() * (inner[3] - inner[1])]);
+                turn0.push(if rng.f() < 0.5 { 0 } else { (rng.next() % 4) as u32 });
+            } else {
+                pos0.push(hpos[i]);
+                turn0.push(0);
+            }
+        }
+    }
+
+    // The engine's placer from scratch, one seed per core, as the yardstick.
+    let pp = place::PlaceParams { weak_nets: board.zone_nets(), seed, ..Default::default() };
+    let seeds: usize = arg(&a, "--seeds", cores());
+    let t = Instant::now();
+    let jobs: Vec<_> = (0..seeds).map(|k| (board.clone(), place::PlaceParams { seed: seed + k as u64, ..pp.clone() })).collect();
+    let eng = engine_many(jobs);
+    let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let ebest = summary(&pr, &run, &format!("engine place x{seeds} ({engine_ms:.0} ms)"), &eng);
+    std::fs::write(out.join("engine.svg"), svg::render(&eng[ebest].0, &[])).map_err(|e| e.to_string())?;
+    kicad::save(&eng[ebest].0, &doc, &out.join("engine.kicad_pcb"), &Default::default())?;
+
+    // The GPU.
+    let g = gpu::Gpu::new()?;
+    // A small first run, to leave the compiling of the shader out of the timing.
+    let warm = Run { cands: 8, iters: 10, ..run };
+    let _ = g.run(&pr, &warm, &pos0[..8 * np], &turn0[..8 * np]);
+    let go = g.run(&pr, &run, &pos0, &turn0);
+    let steps = (c * run.iters) as f64;
+    println!("\nGPU {}: {} candidates x {} steps in {:.0} ms = {:.2} M candidate-steps/s", g.name, c, run.iters, go.ms, steps / go.ms / 1000.0);
+    let mut order: Vec<usize> = (0..c).collect();
+    order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
+    let legal = go.score.iter().filter(|s| s[1] + s[2] < 1.0).count();
+    line("best", go.score[order[0]]);
+    faults(&pr, &go.pos[order[0] * np..(order[0] + 1) * np], &go.turn[order[0] * np..(order[0] + 1) * np]);
+    line("10th", go.score[order[9.min(c - 1)]]);
+    line("median", go.score[order[c / 2]]);
+    println!("  nearly legal (overlap + outside < 1 mm²): {legal} of {c}");
+
+    // The CPU, the same sums for the first candidates.
+    if n_cpu > 0 {
+        let n = n_cpu.min(c);
+        let co = cpu::run(&pr, &Run { cands: n, ..run }, &pos0, &turn0, n);
+        let per = co.ms / n as f64;
+        println!(
+            "\nCPU {} threads: {} candidates in {:.0} ms ({:.1} ms each; {} would take {:.1} s, the GPU {:.1}x faster)",
+            std::thread::available_parallelism().map(|x| x.get()).unwrap_or(0),
+            n,
+            co.ms,
+            per,
+            c,
+            per * c as f64 / 1000.0,
+            per * c as f64 / go.ms
+        );
+        let mut diff: Vec<f32> = (0..n).map(|k| (co.score[k][0] - go.score[k][0]).abs() / co.score[k][0].max(1.0)).collect();
+        diff.sort_by(f32::total_cmp);
+        println!("  wire GPU vs CPU, same starts: median difference {:.2} %, largest {:.2} %", diff[n / 2] * 100.0, diff[n - 1] * 100.0);
+    }
+
+    // Stage 2 begins: the best candidates made legal with the least movement, all cores at once.
+    let n_legal: usize = arg(&a, "--legal", 200).min(c);
+    let t = Instant::now();
+    let picks: Vec<usize> = order.iter().take(n_legal).copied().collect();
+    let mut lpos: Vec<Vec<[f32; 2]>> = picks.iter().map(|&k| go.pos[k * np..(k + 1) * np].to_vec()).collect();
+    let mut lstuck = vec![0usize; n_legal];
+    std::thread::scope(|s| {
+        let per = n_legal.div_ceil(cores()).max(1);
+        for ((chunk, st), ks) in lpos.chunks_mut(per).zip(lstuck.chunks_mut(per)).zip(picks.chunks(per)) {
+            let (pr, go) = (&pr, &go);
+            s.spawn(move || {
+                for ((p, stk), &k) in chunk.iter_mut().zip(st.iter_mut()).zip(ks) {
+                    *stk = legal::legalize(pr, p, &go.turn[k * np..(k + 1) * np]);
+                }
+            });
+        }
+    });
+    let legal_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let lsc: Vec<[f32; 4]> = (0..n_legal).map(|m| cpu::score(&pr, &lpos[m], &go.turn[picks[m] * np..(picks[m] + 1) * np], run.penalty)).collect();
+    let mut lord: Vec<usize> = (0..n_legal).collect();
+    lord.sort_by(|x, y| lsc[*x][3].total_cmp(&lsc[*y][3]));
+    println!("\nlegalized, {} best of the GPU ({:.0} ms; {} parts found no spot)", n_legal, legal_ms, lstuck.iter().sum::<usize>());
+    line("best", lsc[lord[0]]);
+    line("10th", lsc[lord[9.min(n_legal - 1)]]);
+    line("median", lsc[lord[n_legal / 2]]);
+    let to_board = |m: usize| {
+        let mut b = board.clone();
+        pr.apply(&mut b, &lpos[m], &go.turn[picks[m] * np..(picks[m] + 1) * np]);
+        b
+    };
+    let gb = to_board(lord[0]);
+    std::fs::write(out.join("gpu-legal.svg"), svg::render(&gb, &[])).map_err(|e| e.to_string())?;
+    kicad::save(&gb, &doc, &out.join("gpu-legal.kicad_pcb"), &Default::default())?;
+
+    // Then the engine's annealing as polish (refine: only the end of its cooling).
+    if polish > 0 {
+        let refine: f64 = arg(&a, "--refine", 0.9);
+        let t = Instant::now();
+        let jobs: Vec<_> = lord.iter().take(polish).enumerate().map(|(r, &m)| (to_board(m), place::PlaceParams { refine, seed: seed + r as u64, ..pp.clone() })).collect();
+        let pol = engine_many(jobs);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!();
+        let pbest = summary(&pr, &run, &format!("{polish} best legal + engine refine {refine} ({ms:.0} ms)"), &pol);
+        println!("  GPU, legalizing and polish together {:.0} ms; the engine alone {:.0} ms", go.ms + legal_ms + ms, engine_ms);
+        std::fs::write(out.join("polished-best.svg"), svg::render(&pol[pbest].0, &[])).map_err(|e| e.to_string())?;
+        kicad::save(&pol[pbest].0, &doc, &out.join("polished-best.kicad_pcb"), &Default::default())?;
+    }
+    println!("\npictures and boards in {}", out.display());
+    Ok(())
+}
+
+/// Parts of a candidate that stand outside the board or on others, for finding faults.
+#[allow(dead_code)]
+pub fn faults(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) {
+    for i in 0..pr.np {
+        if !pr.movable[i] {
+            continue;
+        }
+        let e = pr.ext[i * 4 + turn[i] as usize];
+        let h = pr.halo[i];
+        let (lo, hi) = ([pos[i][0] + e[0] + h, pos[i][1] + e[1] + h], [pos[i][0] + e[2] - h, pos[i][1] + e[3] - h]);
+        let d = [(pr.inner[0] - lo[0]).max(0.0), (pr.inner[1] - lo[1]).max(0.0), (hi[0] - pr.inner[2]).max(0.0), (hi[1] - pr.inner[3]).max(0.0)];
+        if d.iter().any(|v| *v > 0.05) {
+            println!("    outside {:<6} {:.1}x{:.1} mm, by {:?}", pr.refdes[i], hi[0] - lo[0], hi[1] - lo[1], d.map(|v| (v * 10.0).round() / 10.0));
+        }
+    }
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+/// The engine's placer on many boards, as many at a time as there are cores.
+fn engine_many(jobs: Vec<(pcbcraft::board::Board, place::PlaceParams)>) -> Vec<(pcbcraft::board::Board, place::PlaceReport)> {
+    let n = jobs.len();
+    let jobs = std::sync::Mutex::new(jobs.into_iter().enumerate().collect::<Vec<_>>());
+    let done = std::sync::Mutex::new(Vec::with_capacity(n));
+    std::thread::scope(|s| {
+        for _ in 0..cores().min(n) {
+            s.spawn(|| loop {
+                let Some((k, (mut b, p))) = jobs.lock().unwrap().pop() else { break };
+                let rep = place::place(&mut b, &p, &mut |_, _| true);
+                done.lock().unwrap().push((k, b, rep));
+            });
+        }
+    });
+    let mut d = done.into_inner().unwrap();
+    d.sort_by_key(|x| x.0);
+    d.into_iter().map(|(_, b, r)| (b, r)).collect()
+}
+
+/// Best and median of placements by the engine: our figures and the engine's own wire (its
+/// minimum spanning trees). Returns the best.
+fn summary(pr: &Problem, run: &Run, name: &str, res: &[(pcbcraft::board::Board, place::PlaceReport)]) -> usize {
+    let sc: Vec<[f32; 4]> = res
+        .iter()
+        .map(|(b, _)| {
+            let (p, t) = pr.read(b);
+            cpu::score(pr, &p, &t, run.penalty)
+        })
+        .collect();
+    let mut o: Vec<usize> = (0..res.len()).collect();
+    o.sort_by(|x, y| sc[*x][3].total_cmp(&sc[*y][3]));
+    let mut own: Vec<f64> = res.iter().map(|r| r.1.wire_after).collect();
+    own.sort_by(f64::total_cmp);
+    println!("{name}");
+    line("best", sc[o[0]]);
+    line("median", sc[o[o.len() / 2]]);
+    println!("  engine's own wire: best {:.1}, median {:.1}", own[0], own[own.len() / 2]);
+    let mut before: Vec<f64> = res.iter().map(|r| r.1.wire_before).collect();
+    before.sort_by(f64::total_cmp);
+    println!("  engine's own wire of what it was given: best {:.1}, median {:.1}", before[0], before[before.len() / 2]);
+    o[0]
+}

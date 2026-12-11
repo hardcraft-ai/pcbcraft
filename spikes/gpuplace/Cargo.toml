@@ -1,0 +1,20 @@
+[package]
+name = "gpuplace"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: a thousand placements of one board at once on the GPU (placement funnel, stage 1)"
+license = "Apache-2.0"
+
+# Not part of any workspace: a spike of its own, with the engine as a library.
+[workspace]
+
+[dependencies]
+pcbcraft = { path = "../../engine" }
+wgpu = "31"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+debug = 1

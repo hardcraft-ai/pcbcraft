@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The board as flat arrays, the same for the GPU and the CPU: parts as boxes round their middle in
+//! four turns, pins as offsets from that middle, nets as lists of pins.
+
+use pcbcraft::board::{Board, NO_NET};
+use pcbcraft::geom::{rot, Aabb, Pt};
+
+/// Spacing and pin room as the engine's placer has them by default (place.rs, PlaceParams).
+pub const SPACING: f64 = 0.5;
+pub const PIN_SPACE: f64 = 0.12;
+pub const EDGE_MARGIN: f64 = 1.5;
+pub const WEAK: f32 = 0.2;
+pub const TIE_WEIGHT: f32 = 3.0;
+pub const GROUP_WEIGHT: f32 = 0.5;
+
+pub struct Problem {
+    /// Parts (all of them, fixed ones too).
+    pub np: usize,
+    pub movable: Vec<bool>,
+    /// 1 front, 2 back, 3 both; 0 no obstacle (a fixed part the size of the board).
+    pub side: Vec<u32>,
+    pub halo: Vec<f32>,
+    /// Per part and turn r (0..4): the box with its halo round the middle, lo.x lo.y hi.x hi.y.
+    pub ext: Vec<[f32; 4]>,
+    /// Middle of every part as the board has it, and the turn of a fixed part (always 0: its
+    /// boxes and pins are those of the board in all four slots).
+    pub start: Vec<[f32; 2]>,
+    /// The angle of turn 0 of a part, degrees: the angle on the board.
+    pub base_rot: Vec<f64>,
+    /// Pins sorted by part: (part, net), and per pin and turn the offset from the middle.
+    pub pin_part: Vec<u32>,
+    pub pin_net: Vec<u32>,
+    pub pin_off: Vec<[f32; 2]>,
+    pub part_pins: Vec<[u32; 2]>,
+    /// Nets: their pins, and weight.
+    pub net_pins: Vec<u32>,
+    pub net_range: Vec<[u32; 2]>,
+    pub net_w: Vec<f32>,
+    /// Where the bodies must stay: the outline drawn in by the edge margin.
+    pub inner: [f32; 4],
+    pub refdes: Vec<String>,
+}
+
+impl Problem {
+    pub fn npin(&self) -> usize {
+        self.pin_part.len()
+    }
+    pub fn nn(&self) -> usize {
+        self.net_range.len()
+    }
+    pub fn n_movable(&self) -> usize {
+        self.movable.iter().filter(|m| **m).count()
+    }
+
+    pub fn from_board(board: &Board) -> Problem {
+        let outline = board.bbox();
+        let board_area = outline.area();
+        let np = board.parts.len();
+        let mut p = Problem {
+            np,
+            movable: Vec::new(),
+            side: Vec::new(),
+            halo: Vec::new(),
+            ext: Vec::new(),
+            start: Vec::new(),
+            base_rot: Vec::new(),
+            pin_part: Vec::new(),
+            pin_net: Vec::new(),
+            pin_off: Vec::new(),
+            part_pins: Vec::new(),
+            net_pins: Vec::new(),
+            net_range: Vec::new(),
+            net_w: Vec::new(),
+            inner: [0.0; 4],
+            refdes: Vec::new(),
+        };
+        let weak = board.zone_nets();
+        // Per part, its pins: (offset from the middle in the frame of the part, net id).
+        let mut net_of: Vec<Option<usize>> = vec![None; board.nets.len()];
+        let mut nets: Vec<(Vec<(usize, Pt)>, f32)> = Vec::new();
+        let mut net_for = |nets: &mut Vec<(Vec<(usize, Pt)>, f32)>, board_net: Option<usize>, w: f32| -> usize {
+            if let Some(b) = board_net {
+                if let Some(i) = net_of[b] {
+                    return i;
+                }
+                net_of[b] = Some(nets.len());
+            }
+            nets.push((Vec::new(), w));
+            nets.len() - 1
+        };
+        for (i, part) in board.parts.iter().enumerate() {
+            let mid = part.center_local();
+            let movable = !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
+            let halo = SPACING / 2.0 + PIN_SPACE * (part.pads.len() as f64).sqrt();
+            let big = !movable && part.abs_body().area() > 0.4 * board_area;
+            p.movable.push(movable);
+            p.side.push(if big { 0 } else if part.is_through() { 3 } else if part.back { 2 } else { 1 });
+            p.halo.push(halo as f32);
+            p.base_rot.push(part.rot);
+            p.refdes.push(part.refdes.clone());
+            let c = part.center();
+            p.start.push([c.x as f32, c.y as f32]);
+            for r in 0..4 {
+                let a = if movable { part.rot + 90.0 * r as f64 } else { part.rot };
+                let mut b = Aabb::empty();
+                let body = part.body;
+                for q in [body.lo, body.hi, Pt::new(body.lo.x, body.hi.y), Pt::new(body.hi.x, body.lo.y)] {
+                    b.add(rot(q - mid, a));
+                }
+                let b = b.grow(halo);
+                p.ext.push([b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32]);
+            }
+            for d in part.pads.iter().filter(|d| d.net != NO_NET) {
+                let w = if weak.contains(&d.net) { WEAK } else { 1.0 };
+                let n = net_for(&mut nets, Some(d.net), w);
+                nets[n].0.push((i, d.pos - mid));
+            }
+        }
+        // A part that serves a chip at the pin it serves: a net of those two pads (as the engine).
+        for t in pcbcraft::support::ties(board) {
+            let (a, b) = (&board.parts[t.part], &board.parts[t.to]);
+            let n = net_for(&mut nets, None, TIE_WEIGHT);
+            nets[n].0.push((t.part, a.pads[t.pad].pos - a.center_local()));
+            nets[n].0.push((t.to, b.pads[t.to_pad].pos - b.center_local()));
+        }
+        // Parts of one schematic sheet hold together by their middles.
+        let with_nets = board.parts.iter().filter(|q| q.has_nets()).count();
+        let mut sheets: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (i, part) in board.parts.iter().enumerate() {
+            if part.sheet.is_empty() || !part.has_nets() {
+                continue;
+            }
+            match sheets.iter_mut().find(|s| s.0 == part.sheet) {
+                Some(s) => s.1.push(i),
+                None => sheets.push((&part.sheet, vec![i])),
+            }
+        }
+        for (_, members) in sheets {
+            if members.len() < 2 || members.len() * 10 > with_nets * 6 {
+                continue;
+            }
+            let n = net_for(&mut nets, None, GROUP_WEIGHT);
+            nets[n].0.extend(members.into_iter().map(|i| (i, Pt::default())));
+        }
+        // Only nets that reach two pins and a part that moves.
+        nets.retain(|(pins, _)| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]));
+
+        // Pins sorted by part, each pin of one net; then the nets as lists of pin numbers.
+        let mut by_part: Vec<Vec<(usize, Pt)>> = vec![Vec::new(); np];
+        for (n, (pins, _)) in nets.iter().enumerate() {
+            for (i, off) in pins {
+                by_part[*i].push((n, *off));
+            }
+        }
+        let mut net_members: Vec<Vec<u32>> = vec![Vec::new(); nets.len()];
+        for (i, pins) in by_part.iter().enumerate() {
+            let s = p.pin_part.len() as u32;
+            for (n, off) in pins {
+                net_members[*n].push(p.pin_part.len() as u32);
+                p.pin_part.push(i as u32);
+                p.pin_net.push(*n as u32);
+                for r in 0..4 {
+                    let a = if p.movable[i] { 90.0 * r as f64 } else { 0.0 };
+                    let o = rot(*off, board.parts[i].rot + a);
+                    p.pin_off.push([o.x as f32, o.y as f32]);
+                }
+            }
+            p.part_pins.push([s, p.pin_part.len() as u32]);
+        }
+        for (n, m) in net_members.into_iter().enumerate() {
+            let s = p.net_pins.len() as u32;
+            p.net_pins.extend(m);
+            p.net_range.push([s, p.net_pins.len() as u32]);
+            p.net_w.push(nets[n].1);
+        }
+        let inner = outline.grow(-EDGE_MARGIN);
+        p.inner = [inner.lo.x as f32, inner.lo.y as f32, inner.hi.x as f32, inner.hi.y as f32];
+        p
+    }
+
+    /// Put a candidate on the board: middles and turns of the parts that move.
+    pub fn apply(&self, board: &mut Board, pos: &[[f32; 2]], turn: &[u32]) {
+        for i in 0..self.np {
+            if !self.movable[i] {
+                continue;
+            }
+            let part = &mut board.parts[i];
+            let a = pcbcraft::geom::norm_angle(self.base_rot[i] + 90.0 * turn[i] as f64);
+            let mid = part.center_local();
+            part.rot = a;
+            part.pos = Pt::new(pos[i][0] as f64, pos[i][1] as f64) - rot(mid, a);
+        }
+    }
+
+    /// A placement on the board as a candidate: middles, and the turn nearest each part's angle.
+    pub fn read(&self, board: &Board) -> (Vec<[f32; 2]>, Vec<u32>) {
+        let mut pos = Vec::with_capacity(self.np);
+        let mut turn = Vec::with_capacity(self.np);
+        for (i, part) in board.parts.iter().enumerate() {
+            let c = part.center();
+            pos.push([c.x as f32, c.y as f32]);
+            let d = (part.rot - self.base_rot[i]) / 90.0;
+            turn.push(if self.movable[i] { (d.round() as i64).rem_euclid(4) as u32 } else { 0 });
+        }
+        (pos, turn)
+    }
+}
