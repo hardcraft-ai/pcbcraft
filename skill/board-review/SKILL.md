@@ -111,8 +111,11 @@ with the user in an afternoon, in whatever the place already runs:
   with the same key replaces the earlier one. Answer with any 2xx status, best with JSON `{"ok": true, "nro": N}` (the number is
   shown to the reviewer); `{"ok": false, "error": "…"}` or a 4xx/5xx shows the reviewer that it failed, and their
   answers stay in their browser to send again.
-- **Keeping and telling**: write each answer where the team reads it (a file per answer, a ticket, a mail, a chat
-  message) with the board, revision and link, and keep them with the project.
+- **Keeping and telling**: keep each answer (a database row, a file per answer) and tell the owner of the board
+  (a mail, a chat message), with the board, revision and link. The service needs no account in the team's git
+  and should not have one: the owner turns the answers into issues with their own login (7).
+- **Handing them back**: a way for the owner to get the answers of one review, as the fields were sent (`items`
+  parsed), the newest per reviewer.
 - **Making a review**: a script that runs `pcbcraft review BOARD -o TMP --send /answers --json`, copies the folder
   under its `id` and prints the address; and the opposite, deleting a folder, to withdraw a link.
 
@@ -122,8 +125,26 @@ a real one goes in.
 
 ## 7. When the answers come
 
-Read them with the user. Each issue becomes a note of the project (`pcbcraft notes BOARD --add "…" --kind open
---about U3`), or a fix at once; a question answered OK that settles an open note closes it (`pcbcraft notes BOARD --done N --say "…"`). Make
-the next review from the changed board: a new candidate, a new folder, a new address. The old review can stay
-to be looked at, closed: add `"superseded": {"url": "NEW ADDRESS", "revision": "r2-rc2"}` to its `review.json`
-and its page points to the new one and takes no more answers.
+Get the answers of the review (from the service as it hands them back) and go through them with the user, the
+owner of the board. They decide on each; nothing is filed before they have seen it.
+
+Issues are made with the user's own login, in whatever the project's repository lives in: `gh issue create` for
+GitHub, `glab` for GitLab, the API with the user's own token for Forgejo or Gitea. Never with an account of the
+review service. Keep it plain:
+
+- one milestone per candidate (`r2-rc1`), due when the review closes, if the place uses milestones;
+- one issue for each answer marked Issue or Not sure and each remark that is not an OK, titled with the
+  candidate and the question, the body saying who reported it ("Reported by Matti in the review of r2-rc1"), the
+  question, the remark, the parts and nets it is tied to, and the link of the review (never a reviewer's key);
+- in each body a hidden line `<!-- pcbcraft-review REVIEW-ID REVIEWER QUESTION-ID -->`: before making an issue,
+  search for it, and update the one found instead of making a second when a reviewer answers again.
+
+What the user settles at once needs no issue: a fix, or a note of the project (`pcbcraft notes BOARD --add "…"
+--kind open --about U3`); a question answered OK that settles an open note closes it (`pcbcraft notes BOARD
+--done N --say "…"`).
+
+Then, when the issues of the candidate are dealt with: either a fix and the next candidate (a new review, a new
+address; the old one closed: add `"superseded": {"url": "NEW ADDRESS", "revision": "r2-rc2"}` to its
+`review.json` and its page points to the new one and takes no more answers), or `pcbcraft release`, the branch
+merged and the revision raised. Before releasing, check with the user that the required reviewers
+(`pcbcraft reviewers BOARD`) have answered.
