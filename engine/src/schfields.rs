@@ -190,6 +190,30 @@ pub(super) fn put(sym: &mut Sx, field: &str, spot: &Spot) {
     }
 }
 
+/// Whether a part's value only repeats the name of its symbol (`SolderJumper_2_Bridged`,
+/// `TestPoint`): it tells the reader nothing the reference does not. A resistor's, a
+/// capacitor's or an inductor's value must be given, so theirs is never taken for one.
+pub(super) fn names_itself(sym: &Sx, reference: &str) -> bool {
+    let kind: String = reference.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    if matches!(kind.as_str(), "R" | "C" | "L" | "FB" | "RN") {
+        return false;
+    }
+    let name = sym.child("lib_id").and_then(|l| l.text(1)).map(|l| l.rsplit(':').next().unwrap_or(l)).unwrap_or("");
+    let value = sym.children("property").find(|p| p.prop_name() == Some("Value")).and_then(|p| p.prop_value()).unwrap_or("");
+    !name.is_empty() && value == name
+}
+
+/// Hide a field of a symbol: KiCad's own mark in its text effects.
+pub(super) fn hide(sym: &mut Sx, field: &str) {
+    let Some(v) = sym.items_mut() else { return };
+    let Some(p) = v.iter_mut().find(|x| x.head() == "property" && x.text(1) == Some(field)) else { return };
+    if let Some(fx) = p.child_mut("effects").and_then(|f| f.items_mut()) {
+        if !fx.iter().any(|x| x.head() == "hide") {
+            fx.push(Sx::list("hide", vec![Sx::atom("yes")]));
+        }
+    }
+}
+
 impl Doc {
     /// The texts a symbol shows and where each lies, by its length in letters: near enough to
     /// keep things off each other without asking KiCad to draw the sheet.
@@ -252,6 +276,12 @@ impl Doc {
     pub(super) fn settle_fields(&mut self, items: &[usize], always: bool) {
         let [pw, ph] = self.sch.sheets.iter().find(|s| s.path == self.paths[0]).map(|s| s.paper).unwrap_or([297.0, 210.0]);
         for d in self.drawings().into_iter().filter(|d| items.contains(&d.item) && small(d)) {
+            let sym = &self.items()[d.item];
+            if names_itself(sym, &d.reference) && self.shown(sym).iter().any(|f| f.name == "Value") {
+                let value = sym.children("property").find(|p| p.prop_name() == Some("Value")).and_then(|p| p.prop_value()).unwrap_or("").to_string();
+                hide(&mut self.root.items_mut().unwrap()[d.item], "Value");
+                self.said.push(format!("texts      {}: value \"{value}\" is the symbol's own name, hidden (set {} --value gives one that tells something)", d.reference, d.reference));
+            }
             let shown = self.shown(&self.items()[d.item]);
             if shown.is_empty() {
                 continue;

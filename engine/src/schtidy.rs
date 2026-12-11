@@ -296,8 +296,9 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     // upright or stands apart from the other are put beside the part as a block: level, one
     // under the other, on the side where they are clear.
     let mut spots: Vec<(usize, String, fields::Spot)> = Vec::new();
+    let mut hidden: Vec<usize> = Vec::new();
     for d in doc.drawings().into_iter().filter(fields::small) {
-        let mine: Vec<usize> = (0..texts.len()).filter(|k| matches!(&texts[*k].owner, Owner::Field(i, ..) if *i == d.item)).collect();
+        let mut mine: Vec<usize> = (0..texts.len()).filter(|k| matches!(&texts[*k].owner, Owner::Field(i, ..) if *i == d.item)).collect();
         if mine.is_empty() {
             continue;
         }
@@ -307,6 +308,16 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         if over.is_empty() && !boxes.iter().any(upright) && !fields::apart(&boxes) {
             continue;
         }
+        // A value that only repeats the symbol's name goes from sight rather than take room.
+        if fields::names_itself(&doc.items()[d.item], &d.reference) {
+            if let Some(at) = mine.iter().position(|k| matches!(&texts[*k].owner, Owner::Field(_, n, _) if n == "Value")) {
+                let k = mine.remove(at);
+                done.moved.push(format!("{} value \"{}\": the symbol's own name, hidden", d.reference, texts[k].text));
+                texts[k].bbox = [0.0; 4];
+                hidden.push(d.item);
+            }
+        }
+        let boxes: Vec<[f64; 4]> = mine.iter().map(|k| texts[*k].bbox).collect();
         let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| !mine.contains(j)).map(|(_, t)| t.bbox).chain(solid.iter().copied()).chain(supplies.iter().map(|s| s.1)).collect();
         let hit = |b: &[f64; 4]| b[0] < frame[0] || b[1] < frame[1] || b[2] > frame[2] || b[3] > frame[3] || area(b, &title) > 0.0 || hits(b, &others, fields::ROOM);
         let sizes: Vec<(f64, f64)> = boxes.iter().map(|b| (if upright(b) { b[3] - b[1] } else { b[2] - b[0] }, fields::LINE)).collect();
@@ -388,10 +399,13 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             None => done.left.push(format!("{what}: no clear place within {} mm", if matches!(texts[k].owner, Owner::Text(_)) { "50.8" } else { "12.7" })),
         }
     }
-    if !write || shifts.is_empty() && spots.is_empty() {
+    if !write || shifts.is_empty() && spots.is_empty() && hidden.is_empty() {
         return Ok(done);
     }
     let v = doc.root.items_mut().ok_or("the sheet is empty")?;
+    for item in &hidden {
+        fields::hide(&mut v[*item], "Value");
+    }
     for (item, name, spot) in &spots {
         fields::put(&mut v[*item], name, spot);
     }
