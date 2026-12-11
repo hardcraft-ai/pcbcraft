@@ -60,6 +60,10 @@ pub struct Run {
     /// Share of the time the GPU works: below 1 it rests after every piece as long as the piece
     /// took in proportion (0.5: as long as it worked), so the machine stays light.
     pub duty: f32,
+    /// Length of a net's box on the GPU: 0 Manhattan, 1 mean of Manhattan and straight, 2 octilinear.
+    pub metric: u32,
+    /// With metric 1: the share of a net's length that runs straight.
+    pub diag: f32,
 }
 
 struct Rng(u64);
@@ -121,6 +125,8 @@ fn main() -> Result<(), String> {
         pool: arg(&a, "--pool", 0.0),
         cap: arg(&a, "--cap", 0.0),
         duty: arg(&a, "--duty", 1.0),
+        metric: arg(&a, "--metric", 0),
+        diag: arg(&a, "--diag", 0.5),
     };
     let n_cpu: usize = arg(&a, "--cpu", 32);
     let polish: usize = arg(&a, "--polish", cores());
@@ -276,6 +282,18 @@ fn main() -> Result<(), String> {
     let mut order: Vec<usize> = (0..c).collect();
     order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
     let legal = go.score.iter().filter(|s| s[1] + s[2] < 1.0).count();
+    {
+        // A judge of our own: each net's minimum spanning tree in each measure, best of the top 20.
+        let top: Vec<usize> = order.iter().take(20).copied().collect();
+        let names = ["Manhattan", "mixed", "octilinear"];
+        let v: Vec<String> = (0..3u32)
+            .map(|m| {
+                let b = top.iter().map(|&k| judge(&pr, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np], m, run.diag)).fold(f32::MAX, f32::min);
+                format!("{} {:.1}", names[m as usize], b)
+            })
+            .collect();
+        println!("  judge, trees in each measure, best of the top 20: {}", v.join(", "));
+    }
     line("best", go.score[order[0]]);
     faults(&pr, &go.pos[order[0] * np..(order[0] + 1) * np], &go.turn[order[0] * np..(order[0] + 1) * np]);
     line("10th", go.score[order[9.min(c - 1)]]);
@@ -421,4 +439,54 @@ fn summary(pr: &Problem, run: &Run, name: &str, res: &[(pcbcraft::board::Board, 
     before.sort_by(f64::total_cmp);
     println!("  engine's own wire of what it was given: best {:.1}, median {:.1}", before[0], before[before.len() / 2]);
     o[0]
+}
+
+/// Weighted minimum spanning trees of all nets of one candidate, in one measure (0 Manhattan, 1 a
+/// share `diag` straight and the rest Manhattan, 2 octilinear).
+pub fn judge(pr: &Problem, pos: &[[f32; 2]], turn: &[u32], metric: u32, diag: f32) -> f32 {
+    let d = |a: [f32; 2], b: [f32; 2]| {
+        let (x, y) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+        match metric {
+            1 => (1.0 - diag) * (x + y) + diag * (x * x + y * y).sqrt(),
+            2 => x.max(y) + 0.414_213_56 * x.min(y),
+            _ => x + y,
+        }
+    };
+    let mut total = 0.0;
+    for n in 0..pr.net_w.len() {
+        let [s, e] = pr.net_range[n];
+        let pts: Vec<[f32; 2]> = (s..e)
+            .map(|q| {
+                let k = pr.net_pins[q as usize] as usize;
+                let i = pr.pin_part[k] as usize;
+                let o = pr.pin_off[k * 4 + turn[i] as usize];
+                [pos[i][0] + o[0], pos[i][1] + o[1]]
+            })
+            .collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        // Prim.
+        let mut best = vec![f32::MAX; pts.len()];
+        let mut done = vec![false; pts.len()];
+        best[0] = 0.0;
+        let mut len = 0.0;
+        for _ in 0..pts.len() {
+            let mut u = usize::MAX;
+            for j in 0..pts.len() {
+                if !done[j] && (u == usize::MAX || best[j] < best[u]) {
+                    u = j;
+                }
+            }
+            done[u] = true;
+            len += best[u];
+            for j in 0..pts.len() {
+                if !done[j] {
+                    best[j] = best[j].min(d(pts[u], pts[j]));
+                }
+            }
+        }
+        total += pr.net_w[n] * len;
+    }
+    total
 }

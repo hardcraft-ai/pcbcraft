@@ -9,8 +9,9 @@ struct Params {
     inner: vec4<f32>,
     gamma0: f32, gamma1: f32, lam0: f32, lam1: f32,
     lr0: f32, lr1: f32, mu: f32, penalty: f32,
-    amoves: u32, asteps: u32, pad0: u32, pad1: u32,
+    amoves: u32, asteps: u32, metric: u32, pad1: u32,
     t0: f32, t1: f32, r0: f32, r1: f32,
+    diag: f32, e1: f32, e2: f32, e3: f32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -53,6 +54,22 @@ fn pin_pos(c: u32, k: u32) -> vec2<f32> {
     let i = pins[k].x;
     let id = c * P.np + i;
     return cur[id] + pinoff[k * 4u + turn[id]];
+}
+
+// The length a net's box stands for (d: its width and height): 0 Manhattan (across, a via, along),
+// 1 a share P.diag of it straight (on layers that allow lines at any slope) and the rest Manhattan,
+// 2 lines at 45 degrees (octilinear).
+fn blen(d: vec2<f32>) -> f32 {
+    if (P.metric == 1u) { return (1.0 - P.diag) * (d.x + d.y) + P.diag * length(d); }
+    if (P.metric == 2u) { return max(d.x, d.y) + 0.41421356 * min(d.x, d.y); }
+    return d.x + d.y;
+}
+
+// The slope of blen by width and by height.
+fn blen_slope(d: vec2<f32>) -> vec2<f32> {
+    if (P.metric == 1u) { return (1.0 - P.diag) * vec2<f32>(1.0) + P.diag * d / max(length(d), 1e-6); }
+    if (P.metric == 2u) { return select(vec2<f32>(0.41421356, 1.0), vec2<f32>(1.0, 0.41421356), d.x >= d.y); }
+    return vec2<f32>(1.0);
 }
 
 fn quad(p: vec2<f32>) -> vec4<f32> {
@@ -98,7 +115,13 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
         let p = pc + pinoff[k * 4u + r];
         let a = (c * P.nn + n) * 2u;
         let e = exp((quad(p) - agg[a]) * ig) / agg[a + 1u];
-        gr += netw[n] * vec2<f32>(e.x - e.y, e.z - e.w);
+        var f = vec2<f32>(1.0);
+        if (P.metric != 0u) {
+            // The smooth width and height of the net (log-sum-exp of both ends).
+            let m = agg[a] + s.x * log(agg[a + 1u]);
+            f = blen_slope(max(vec2<f32>(m.x + m.y, m.z + m.w), vec2<f32>(0.0)));
+        }
+        gr += netw[n] * f * vec2<f32>(e.x - e.y, e.z - e.w);
     }
     // Overlap: pushed apart along the axis where they overlap least, in proportion to the other.
     let ea = ext[i * 4u + r];
@@ -173,7 +196,7 @@ fn part_wire(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
             lo = min(lo, x);
             hi = max(hi, x);
         }
-        cost += netw[n] * (hi.x - lo.x + hi.y - lo.y);
+        cost += netw[n] * blen(hi - lo);
     }
     return cost;
 }
@@ -236,7 +259,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             lo = min(lo, p);
             hi = max(hi, p);
         }
-        wire += netw[n] * (hi.x - lo.x + hi.y - lo.y);
+        wire += netw[n] * blen(hi - lo);
     }
     var ov = 0.0;
     var oh = 0.0;
@@ -458,7 +481,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
                 let n = pnl[t].x;
                 let d0 = s_box[n].zw - s_box[n].xy;
                 let d1 = nb[t - pn.x].zw - nb[t - pn.x].xy;
-                w01 += netw[n] * vec2<f32>(d0.x + d0.y, d1.x + d1.y);
+                w01 += netw[n] * vec2<f32>(blen(d0), blen(d1));
             }
             let ov = red[0];
             if (ov.y <= ov.x + 1e-6) {

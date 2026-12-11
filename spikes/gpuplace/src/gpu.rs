@@ -26,12 +26,14 @@ pub struct Params {
     pub penalty: f32,
     pub amoves: u32,
     pub asteps: u32,
-    pub pad0: u32,
+    pub metric: u32,
     pub pad1: u32,
     pub t0: f32,
     pub t1: f32,
     pub r0: f32,
     pub r1: f32,
+    pub diag: f32,
+    pub e: [f32; 3],
 }
 
 /// One child of a generation: parents a and b (both of the elite), its slot, and the rectangle of
@@ -168,7 +170,9 @@ impl Gpu {
             penalty: run.penalty,
             amoves: run.amoves as u32,
             asteps: run.asteps as u32,
-            pad0: 0,
+            metric: run.metric,
+            diag: run.diag,
+            e: [0.0; 3],
             pad1: 0,
             t0: run.t0,
             t1: run.t1,
