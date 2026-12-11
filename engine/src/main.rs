@@ -1087,6 +1087,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            over something. Each thing found with its sheet and place;
                                            exit 1 if any. Wires that turn more than once on the way
                                            are told too (bends), not counted. Changes nothing
+  pcbcraft schematic sheets FILE --layout [--sheet S] [--hub NAME] [--size W,H] [--no-colours] [--rename] [--dry-run] [--json]
+                                           the sheet boxes of a sheet (the top one without --sheet) as
+                                           a block diagram: the box with the most links in the middle
+                                           (--hub names it), the boxes it joins round it, the rest in
+                                           the corners, all one size, each a colour; pins on the side
+                                           that faces the box they join, opposite each other, each
+                                           link one straight wire. A net that goes on elsewhere, or
+                                           had a name on the sheet, gets its name on the wire (--rename:
+                                           only where it goes on); what else is on the sheet moves below
+                                           the boxes, a part wired to a box gets its net's name. The
+                                           circuit is compared before and after: when it is not the
+                                           same, nothing is written. The smallest paper then
   pcbcraft schematic layout FILE [--sheet S] [--paper A4] [--no-edges] [--max MM] [--dry-run] [--json]
                                            the page put in order: hierarchical labels out to the
                                            edge they face with a wire from where they stood (they
@@ -7602,6 +7614,9 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if argv.first().map(|s| s.as_str()) == Some("layout") {
         return schematic_layout(&argv[1..]);
     }
+    if argv.first().map(|s| s.as_str()) == Some("sheets") {
+        return schematic_sheets(&argv[1..]);
+    }
     if argv.first().map(|s| s.as_str()) == Some("snap") {
         return schematic_snap(&argv[1..]);
     }
@@ -10756,6 +10771,67 @@ fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
     }
     println!("same       the circuit is the same as before");
     println!("next       pcbcraft erc {}; pcbcraft update BOARD takes the names and paths into the board", file.display());
+    Ok(true)
+}
+
+/// The sheet boxes of a sheet laid out as a block diagram (PCB-324).
+fn schematic_sheets(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json", "dry-run", "layout", "no-colours", "rename"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheets FILE --layout [--sheet S] [--hub NAME] [--size W,H]")?;
+    if !a.has("layout") {
+        return Err("pcbcraft schematic sheets FILE --layout: the sheet boxes as a block diagram (pcbcraft schematic FILE lists the sheets)".into());
+    }
+    let size = match a.get("size") {
+        Some(s) => {
+            let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 2 || v.iter().any(|x| *x <= 0.0) {
+                return Err(format!("--size {s}: W,H in mm"));
+            }
+            Some((v[0], v[1]))
+        }
+        None => None,
+    };
+    let write = !a.has("dry-run");
+    let o = pcbcraft::schedit::BoxesOptions { hub: a.get("hub").map(String::from), size, colours: !a.has("no-colours"), rename: a.has("rename"), write };
+    let done = pcbcraft::schedit::lay_out_boxes(&file, a.get("sheet"), &o)?;
+    if a.has("json") {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("hub", done.hub.as_str().into()),
+                ("size", Json::Arr(vec![done.size.0.into(), done.size.1.into()])),
+                ("places", Json::Arr(done.places.iter().map(|(b, p)| Json::obj(vec![("sheet", b.as_str().into()), ("place", p.as_str().into())])).collect())),
+                ("links", Json::Arr(done.links.iter().map(|(x, y, n)| Json::obj(vec![("a", x.as_str().into()), ("b", y.as_str().into()), ("nets", (*n).into())])).collect())),
+                ("named", Json::Arr(done.named.iter().map(|s| s.as_str().into()).collect())),
+                ("renamed", Json::Arr(done.renamed.iter().map(|(x, y)| Json::Arr(vec![x.as_str().into(), y.as_str().into()])).collect())),
+                ("written", write.into()),
+            ])
+            .write()
+        );
+        return Ok(true);
+    }
+    for (b, p) in &done.places {
+        println!("box        {b}: {p}");
+    }
+    for (x, y, n) in &done.links {
+        println!("link       {x} - {y}: {n} net(s)");
+    }
+    println!("size       every box {} × {} mm", done.size.0, done.size.1);
+    if !done.named.is_empty() {
+        println!("named      {}", done.named.join(", "));
+    }
+    for l in &done.said {
+        println!("{l}");
+    }
+    for (x, y) in &done.renamed {
+        println!("name       {x} → {y}");
+    }
+    println!("same       the circuit is the same as before");
+    if !write {
+        println!("dry run    nothing written");
+    } else {
+        println!("next       pcbcraft schematic check {}; pcbcraft update BOARD when names changed", file.display());
+    }
     Ok(true)
 }
 

@@ -37,6 +37,9 @@ mod form;
 #[path = "schfields.rs"]
 mod fields;
 pub use layout::{layout, LayoutDone};
+#[path = "schboxes.rs"]
+mod boxes;
+pub use boxes::{lay_out_boxes, BoxesDone, BoxesOptions};
 
 // ---------------------------------------------------------------- libraries
 
