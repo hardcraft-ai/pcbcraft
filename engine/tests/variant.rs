@@ -73,3 +73,31 @@ fn a_schematic_s_variant_is_read_as_the_board_s() {
     assert_eq!(variant::of_node(&inst), variant::of_node(&fp));
     assert_eq!(variant::of_node(&fp)[0].in_bom, Some(false));
 }
+
+/// A review of a variant shows the board as fitted in it, and says so.
+#[test]
+fn a_review_of_a_variant_is_of_the_board_as_fitted_in_it() {
+    use pcbcraft::json::Json;
+    use pcbcraft::review::{self, Options};
+    let d = std::env::temp_dir().join(format!("pcbcraft-variant-review-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join("koe.kicad_pcb");
+    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut b, mut doc) = kicad::load(&file).unwrap();
+    let r0 = b.parts[0].refdes.clone();
+    variant::add(&mut b, &mut doc, "Lite", None).unwrap();
+    variant::set(&mut b, &mut doc, "Lite", &[r0], &Change { dnp: Some(true), ..Default::default() }).unwrap();
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+    let all = b.parts.iter().filter(|p| pcbcraft::fab::fitted(p)).count();
+
+    let out = d.join("review");
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/dist");
+    review::make(&file, &out, &Options { page: Some(page), no_models: true, variant: Some("lite".into()), ..Default::default() }).unwrap();
+    let r = Json::parse(&std::fs::read_to_string(out.join("review.json")).unwrap()).unwrap();
+    assert_eq!(r.get("variant").and_then(|v| v.as_str()), Some("Lite"));
+    let parts = r.path(&["facts", "parts"]).and_then(|v| v.as_str()).unwrap().to_string();
+    assert!(parts.contains(&format!("({} fitted)", all - 1)), "{parts}");
+    assert!(review::make(&file, &out, &Options { page: None, variant: Some("Nope".into()), ..Default::default() }).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}

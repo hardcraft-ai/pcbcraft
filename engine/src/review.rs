@@ -38,6 +38,8 @@ pub struct Options {
     pub rc: bool,
     /// How many days the review is open for answers; the page says until when.
     pub days: Option<f64>,
+    /// A design variant of the board: its parts as fitted in it, its files, its name on the page.
+    pub variant: Option<String>,
 }
 
 /// The candidate a review was made of: its tag, its commit, and whether the tag was made now.
@@ -442,13 +444,15 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
     let data = out.join("data");
     std::fs::create_dir_all(data.join("models")).map_err(|e| format!("{}: {e}", data.display()))?;
     let mut warnings = Vec::new();
-    let (board, _) = crate::kicad::load(path)?;
+    let (whole, _) = crate::kicad::load(path)?;
+    let variant = crate::variant::find(&whole, opt.variant.as_deref().unwrap_or(""))?;
+    let board = crate::variant::apply(&whole, &variant)?;
     let name = crate::marks::name_of(&board, path);
 
     // The manufacturing files and papers, as fab makes them.
     let files_dir = out.join("files");
     let standing = crate::release::standing(&board, path).0;
-    let rev = match crate::release::fab(path, &files_dir) {
+    let rev = match crate::release::fab_variant(path, &files_dir, &variant) {
         Ok((rev, _, rep, _)) => {
             warnings.extend(rep.warnings.iter().map(|w| format!("fab: {w}")));
             if rev.trim().is_empty() { standing } else { rev }
@@ -568,7 +572,8 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
     let n_q = qs.len();
     let review = Json::obj(vec![
         ("id", id.as_str().into()),
-        ("title", name.as_str().into()),
+        ("title", if variant.is_empty() { name.clone() } else { format!("{name} ({variant})") }.into()),
+        ("variant", if variant.is_empty() { Json::Null } else { variant.as_str().into() }),
         ("board", name.as_str().into()),
         ("revision", rev.as_str().into()),
         ("made", crate::project::now_iso().into()),
@@ -576,7 +581,13 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
         ("pcbcraft", env!("CARGO_PKG_VERSION").into()),
         ("page", page_mark.as_str().into()),
         ("about", about.into()),
-        ("facts", facts(&board, &scene, &rev)),
+        ("facts", {
+            let mut f = facts(&board, &scene, &rev);
+            if !variant.is_empty() {
+                f.set("variant", format!("{variant}: {} part(s) differ from the default", crate::variant::differences(&whole, &variant).len()).into());
+            }
+            f
+        }),
         ("scene", "data/scene.json".into()),
         ("schematic", schematic),
         ("files", Json::Arr(files)),

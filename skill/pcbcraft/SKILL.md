@@ -1065,7 +1065,13 @@ pcbcraft variant BOARD Lite --set U4,C20 --dnp          # left out in it
 pcbcraft variant BOARD Lite --set R12 --value 0R        # another value (--field NAME=VALUE for a part number)
 pcbcraft fab BOARD --variant Lite                       # its files in fab/Lite, named …-r2-x-Lite-bom.csv
 pcbcraft fab BOARD --variant all                        # the default and every variant
+pcbcraft quote BOARD --variant Lite --prices            # what it costs fitted so
+pcbcraft parts BOARD --variant Lite [--apply]           # part numbers for the values it changes, kept in it
+pcbcraft review BOARD --variant Lite --rc               # a review of it (the board-review skill)
 ```
+
+`pcbcraft release` releases every variant with the revision: the copper is one, so a revision is one; each
+variant's files go beside the default's, in `releases/r2/NAME/`.
 
 The default variant is the board as it is: change its parts themselves (`pcbcraft schematic set REF --dnp`).
 A part left out may be the only link of a net (a 0 Ω bridge, a series resistor): say so to the user when one is.
