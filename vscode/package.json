@@ -2,7 +2,7 @@
   "name": "pcbcraft",
   "displayName": "PCBCraft",
   "description": "A KiCad board in a tab beside your code and your AI: drawn again in 3D whenever the file is written, its check in the Problems panel, what changed since a commit, the bill of materials, the schematic, and a printed box for it.",
-  "version": "0.0.45",
+  "version": "0.1.0",
   "publisher": "hardcraft",
   "license": "Apache-2.0",
   "repository": {
