@@ -345,11 +345,50 @@ pub fn rename(board: &mut Board, doc: &mut Doc, old: &str, new: &str) -> Result<
     Ok((old, new))
 }
 
+/// Fit or leave out parts in the default variant: the parts themselves (`dnp` on the footprint, and
+/// on the symbol by `to_schematic` with them named in `own`).
+pub fn set_default(board: &mut Board, doc: &mut Doc, refs: &[String], dnp: bool) -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+    for r in refs {
+        let idx: Vec<usize> = board.parts.iter().enumerate().filter(|(_, p)| p.refdes == *r).map(|(i, _)| i).collect();
+        if idx.is_empty() {
+            return Err(format!("no part {r} on the board"));
+        }
+        for i in idx {
+            let p = &mut board.parts[i];
+            p.attrs.retain(|a| a != "dnp");
+            if dnp {
+                p.attrs.push("dnp".into());
+            }
+            let attrs = p.attrs.clone();
+            if let Some(items) = doc.part_node_mut(i).and_then(|fp| fp.items_mut()) {
+                let attr = Sx::list("attr", attrs.iter().map(|a| Sx::atom(a.clone())).collect());
+                match items.iter().position(|c| c.head() == "attr") {
+                    Some(k) if attrs.is_empty() => {
+                        items.remove(k);
+                    }
+                    Some(k) => items[k] = attr,
+                    None if !attrs.is_empty() => {
+                        let at = items.iter().position(|c| matches!(c.head(), "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_text" | "pad")).unwrap_or(items.len());
+                        items.insert(at, attr);
+                    }
+                    None => {}
+                }
+            }
+        }
+        done.push(r.clone());
+    }
+    Ok(done)
+}
+
 /// Change parts in a variant. Returns the references changed.
 pub fn set(board: &mut Board, doc: &mut Doc, name: &str, refs: &[String], change: &Change) -> Result<Vec<String>, String> {
     let name = find(board, name)?;
     if name.is_empty() {
-        return Err("the default variant is the board as it is: change the parts themselves (pcbcraft schematic set REF --dnp)".into());
+        return match (change.dnp, change.fields.is_empty() && change.in_bom.is_none() && change.in_pos.is_none()) {
+            (Some(d), true) => set_default(board, doc, refs, d),
+            _ => Err("in the default variant only fitted or not: a value of the part itself is changed with pcbcraft schematic set REF --value V".into()),
+        };
     }
     let mut done = Vec::new();
     for r in refs {
@@ -391,6 +430,11 @@ fn sheet_files(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// gets the variants of the footprint with its reference, as the schematic writes them. Returns
 /// the files written; none when the board has no schematic.
 pub fn to_schematic(board: &Board, board_path: &Path, gone: &[String]) -> Result<Vec<PathBuf>, String> {
+    to_schematic_with(board, board_path, gone, &[])
+}
+
+/// The same, and the parts named in `own` get their own fitting (the symbol's `dnp`) from the board.
+pub fn to_schematic_with(board: &Board, board_path: &Path, gone: &[String], own: &[String]) -> Result<Vec<PathBuf>, String> {
     let root = board_path.with_extension("kicad_sch");
     if !root.is_file() {
         return Ok(Vec::new());
@@ -402,6 +446,26 @@ pub fn to_schematic(board: &Board, board_path: &Path, gone: &[String]) -> Result
         let mut tree = Sx::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         let mut changed = false;
         for sym in tree.items_mut().into_iter().flatten().filter(|c| c.head() == "symbol") {
+            let named: Vec<String> = sym.children("instances").flat_map(|i| i.children("project")).flat_map(|p| p.children("path")).filter_map(|p| p.child("reference").and_then(|r| r.text(1)).map(String::from)).collect();
+            if let Some(r) = named.iter().find(|r| own.contains(r)) {
+                if let Some(p) = board.parts.iter().find(|p| &p.refdes == r) {
+                    let want = Sx::list("dnp", vec![yn(p.has_attr("dnp"))]);
+                    if let Some(items) = sym.items_mut() {
+                        match items.iter().position(|c| c.head() == "dnp") {
+                            Some(k) if items[k] != want => {
+                                items[k] = want;
+                                changed = true;
+                            }
+                            Some(_) => {}
+                            None => {
+                                let at = items.iter().position(|c| matches!(c.head(), "uuid" | "property")).unwrap_or(items.len());
+                                items.insert(at, want);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
             for proj in sym.items_mut().into_iter().flatten().filter(|c| c.head() == "instances").flat_map(|c| c.items_mut().into_iter().flatten()).filter(|c| c.head() == "project") {
                 for path in proj.items_mut().into_iter().flatten().filter(|c| c.head() == "path") {
                     let Some(r) = path.child("reference").and_then(|r| r.text(1)).map(String::from) else { continue };
@@ -535,4 +599,58 @@ pub fn from_schematic(root: &mut Sx, schematic: &Path) -> Result<usize, String> 
         changed += 1;
     }
     Ok(changed)
+}
+
+/// A link a variant cuts: a part left out in it (a 0 Ω bridge, a series resistor, a jumper) that was
+/// the only way from a net to the rest of the board, so that the net reaches no more than one part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    /// The variant; "" is the default.
+    pub variant: String,
+    pub part: String,
+    pub net: String,
+    /// The one part the net still reaches, if any.
+    pub left: Option<String>,
+}
+
+impl Cut {
+    pub fn say(&self) -> String {
+        let v = if self.variant.is_empty() { "the default".to_string() } else { self.variant.clone() };
+        match &self.left {
+            Some(l) => format!("{} left out in {v}: the net {} reaches only {l} then", self.part, self.net),
+            None => format!("{} left out in {v}: the net {} reaches no part then", self.part, self.net),
+        }
+    }
+}
+
+/// The links each variant (and the default) cuts. A part of two pads on two nets that is not
+/// fitted cuts a net when the net reached two parts or more with every part fitted, and reaches one
+/// or none in the variant.
+pub fn cuts(board: &Board) -> Vec<Cut> {
+    use crate::board::NO_NET;
+    let mut out = Vec::new();
+    for v in std::iter::once(String::new()).chain(all(board)) {
+        let Ok(fitted) = apply(board, &v) else { continue };
+        for (i, p) in fitted.parts.iter().enumerate() {
+            if crate::fab::fitted(p) || p.has_attr("board_only") {
+                continue;
+            }
+            let mut nets: Vec<usize> = p.pads.iter().map(|d| d.net).filter(|&n| n != NO_NET).collect();
+            nets.sort();
+            nets.dedup();
+            if p.pads.len() != 2 || nets.len() != 2 {
+                continue;
+            }
+            for &n in &nets {
+                let on = |q: &crate::board::Part| q.pads.iter().any(|d| d.net == n);
+                let with_all = board.parts.iter().enumerate().filter(|(k, q)| *k != i && on(q) && !q.has_attr("board_only")).count();
+                let still: Vec<&str> = fitted.parts.iter().filter(|q| on(q) && crate::fab::fitted(q)).map(|q| q.refdes.as_str()).collect();
+                if with_all >= 1 && still.len() <= 1 {
+                    let net = fitted.nets.get(n).cloned().unwrap_or_default();
+                    out.push(Cut { variant: v.clone(), part: p.refdes.clone(), net, left: still.first().map(|s| s.to_string()) });
+                }
+            }
+        }
+    }
+    out
 }

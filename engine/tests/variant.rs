@@ -26,7 +26,6 @@ fn a_variant_leaves_parts_out_and_changes_values() {
     variant::set(&mut b, &mut doc, "Lite", std::slice::from_ref(&r0), &Change { dnp: Some(true), ..Default::default() }).unwrap();
     variant::set(&mut b, &mut doc, "LITE", std::slice::from_ref(&r1), &Change { fields: vec![("Value".into(), "0R".into())], ..Default::default() }).unwrap();
     assert!(variant::set(&mut b, &mut doc, "Lite", &["NOPE9".into()], &Change { dnp: Some(true), ..Default::default() }).is_err());
-    assert!(variant::set(&mut b, &mut doc, "", std::slice::from_ref(&r0), &Change { dnp: Some(true), ..Default::default() }).is_err(), "the default is the board itself");
     kicad::save(&b, &doc, &file, &Default::default()).unwrap();
 
     // Written as KiCad writes it, and read back the same.
@@ -99,5 +98,49 @@ fn a_review_of_a_variant_is_of_the_board_as_fitted_in_it() {
     let parts = r.path(&["facts", "parts"]).and_then(|v| v.as_str()).unwrap().to_string();
     assert!(parts.contains(&format!("({} fitted)", all - 1)), "{parts}");
     assert!(review::make(&file, &out, &Options { page: None, variant: Some("Nope".into()), ..Default::default() }).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A two-pad part left out that was a net's only way to the rest of the board is told; a variant
+/// that leaves nothing cut tells nothing.
+#[test]
+fn a_part_left_out_that_was_a_net_s_only_link_is_told() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-variant-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join("koe.kicad_pcb");
+    std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed: 7, layers: 2, placed: true })).unwrap();
+    let (mut b, mut doc) = kicad::load(&file).unwrap();
+    assert!(variant::cuts(&b).is_empty(), "every part fitted cuts nothing");
+    // A part of two pads on two nets, and one of its nets.
+    let (i, net) = b
+        .parts
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| {
+            let mut n: Vec<usize> = p.pads.iter().map(|d| d.net).filter(|&n| n != 0).collect();
+            n.dedup();
+            (p.pads.len() == 2 && n.len() == 2).then(|| (i, n[0]))
+        })
+        .expect("a two-pad part");
+    let p = b.parts[i].refdes.clone();
+    let others: Vec<String> = b.parts.iter().filter(|q| q.refdes != p && q.pads.iter().any(|d| d.net == net)).map(|q| q.refdes.clone()).collect();
+    assert!(!others.is_empty());
+    // Everything else on the net but one left out too, then the part: the net reaches that one only.
+    variant::add(&mut b, &mut doc, "Lite", None).unwrap();
+    let mut out: Vec<String> = others[1..].to_vec();
+    out.push(p.clone());
+    variant::set(&mut b, &mut doc, "Lite", &out, &Change { dnp: Some(true), ..Default::default() }).unwrap();
+    let cuts = variant::cuts(&b);
+    let name = b.nets[net].clone();
+    assert!(cuts.iter().any(|c| c.variant == "Lite" && c.part == p && c.net == name && c.left.as_deref() == Some(others[0].as_str())), "{cuts:?}");
+    assert!(cuts.iter().all(|c| c.variant == "Lite"), "the default cuts nothing");
+
+    // The default: the part itself left out, in the board file too.
+    variant::set(&mut b, &mut doc, "default", std::slice::from_ref(&p), &Change { dnp: Some(true), ..Default::default() }).unwrap();
+    assert!(variant::set(&mut b, &mut doc, "", std::slice::from_ref(&p), &Change { fields: vec![("Value".into(), "1k".into())], ..Default::default() }).is_err());
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+    let (b, _) = kicad::load(&file).unwrap();
+    assert!(b.parts.iter().find(|q| q.refdes == p).unwrap().has_attr("dnp"));
     let _ = std::fs::remove_dir_all(&d);
 }

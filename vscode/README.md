@@ -42,6 +42,11 @@ manufacturing files"): it runs `pcbcraft` in the terminal, and the tab shows wha
   [SourceCraft](https://github.com/hardcraft-ai/sourcecraft) installed, each line is seen through your parts
   catalogue: your sellers' offers, the pieces on your shelf, preferred parts, the watch's warnings (end of life, a
   single source, too little stock) and the public facts of the part. Out as CSV, JLCPCB's assembly BOM or JSON.
+- **PCBCraft: Assembly variants** (the button on the board's tab, right click, or Open With…): which parts each
+  build of the board fits, as a table of ticks - a part a row, a variant a column, the board itself first. Untick a
+  part to leave it out of that build, click under a tick to give it another value there, add, rename or take away a
+  variant. The variants are KiCad 10's own, written into the board and its schematic alike. A part left out that was
+  a net's only way to the rest of the board is warned of above the table.
 - **PCBCraft: Make a box for the board** (right click on a `.kicad_pcb`, or the button on the board's tab): a printed
   box for the board, a tray and a lid held by its screws, in a `.pc_box` file beside it that opens in a tab of its
   own. The tab shows the box round the board in 3D (open, closed, the tray alone, cut through, seen through), its

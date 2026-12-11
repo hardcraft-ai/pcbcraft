@@ -776,7 +776,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            design variants: one board fitted in several ways (KiCad 10's
                                            own, kept in the board and its schematic). Without NAME the
                                            variants and what each does differently from the default;
-                                           --set changes parts in NAME (REFS: R1,R2 or TP1-TP9).
+                                           --set changes parts in NAME (REFS: R1,R2 or TP1-TP9; NAME
+                                           default: the parts themselves, --dnp or --fit). --json: the
+                                           variants, every part fitted or not in each, and the links a
+                                           variant cuts (also told by pcbcraft check).
                                            pcbcraft fab --variant NAME|all makes each one's files
   pcbcraft reviewers BOARD [--add NAME [--required] [--area GROUP …] | --remove NAME] [--json]
                                            the named reviewers of the project (reviewers.json, names
@@ -1915,6 +1918,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
         j.set("probe", pcbcraft::access::review_excusing(&b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(&a.board()?)).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
+        j.set("variant_cuts", cuts_json(&pcbcraft::variant::cuts(&b)));
         println!("{}", j.pretty());
     } else {
         print_check(&b, &rep);
@@ -1930,6 +1934,9 @@ fn check(argv: &[String]) -> Result<bool, String> {
         print_access(&b, &a.board()?);
         print_fiducials(&b, &doc);
         print_maker(&b, &a)?;
+        for c in pcbcraft::variant::cuts(&b) {
+            println!("  variant    {}", c.say());
+        }
     }
     Ok(rep.clean() && skews.is_empty())
 }
@@ -9191,6 +9198,14 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(made.warnings.is_empty())
 }
 
+fn cuts_json(cuts: &[pcbcraft::variant::Cut]) -> Json {
+    Json::Arr(
+        cuts.iter()
+            .map(|c| Json::obj(vec![("variant", c.variant.as_str().into()), ("part", c.part.as_str().into()), ("net", c.net.as_str().into()), ("left", c.left.clone().map(Json::from).unwrap_or(Json::Null)), ("text", c.say().into())]))
+            .collect(),
+    )
+}
+
 /// References as asked: R1,R2 and ranges TP1-TP9.
 fn refs_asked(spec: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
@@ -9223,6 +9238,7 @@ fn variant_cmd(argv: &[String]) -> Result<bool, String> {
     let name = a.pos.get(1).cloned();
     let mut wrote: Option<String> = None;
     let mut gone: Vec<String> = Vec::new();
+    let mut own: Vec<String> = Vec::new();
     if let Some(n) = &name {
         if a.has("add") {
             let made = variant::add(&mut b, &mut doc, n, a.get("from"))?;
@@ -9254,14 +9270,18 @@ fn variant_cmd(argv: &[String]) -> Result<bool, String> {
                 return Err("--set REFS with what changes: --dnp, --fit, --value V, --field NAME=VALUE".into());
             }
             let done = variant::set(&mut b, &mut doc, n, &refs_asked(spec)?, &change)?;
-            wrote = Some(format!("{}{} part(s) changed in {}", wrote.map(|w| format!("{w}; ")).unwrap_or_default(), done.len(), variant::find(&b, n)?));
+            let in_v = variant::find(&b, n)?;
+            if in_v.is_empty() {
+                own = done.clone();
+            }
+            wrote = Some(format!("{}{} part(s) changed in {}", wrote.map(|w| format!("{w}; ")).unwrap_or_default(), done.len(), if in_v.is_empty() { "the default" } else { &in_v }));
         }
     }
     if let Some(w) = &wrote {
         workspace::guard(&path)?;
         keep_original(&path, &path)?;
         kicad::save(&b, &doc, &path, &kicad::SaveOptions::default())?;
-        let sch = variant::to_schematic(&b, &path, &gone)?;
+        let sch = variant::to_schematic_with(&b, &path, &gone, &own)?;
         println!("variant    {w}; wrote {}{}", path.display(), sch.iter().map(|f| format!(", {}", f.display())).collect::<String>());
         if variant::before_kicad10(&path.with_extension("kicad_sch")) || variant::before_kicad10(&path) {
             println!("  note     the files were written by KiCad 9 or older: with design variants in them, only KiCad 10 opens them");
@@ -9280,7 +9300,36 @@ fn variant_cmd(argv: &[String]) -> Result<bool, String> {
                 ("differences", Json::Arr(variant::differences(&b, n).into_iter().map(|(r, w)| Json::obj(vec![("ref", r.into()), ("what", w.into())])).collect())),
             ])
         };
-        println!("{}", Json::obj(vec![("variants", Json::Arr(std::iter::once(String::new()).chain(names.iter().cloned()).map(|n| one(&n)).collect()))]).pretty());
+        // Part by part, fitted or not in each (the default by its name ""), and the values a variant
+        // gives it: the table a tool shows to tick.
+        let fitted: Vec<(String, pcbcraft::board::Board)> = std::iter::once(String::new()).chain(names.iter().cloned()).filter_map(|n| variant::apply(&b, &n).ok().map(|f| (n, f))).collect();
+        let mut parts: Vec<&pcbcraft::board::Part> = b.parts.iter().filter(|p| !p.pads.is_empty() && !p.has_attr("board_only")).collect();
+        parts.sort_by_key(|p| pcbcraft::fab::ref_key(&p.refdes));
+        let rows: Vec<Json> = parts
+            .iter()
+            .map(|p| {
+                let mut fit = Json::obj(vec![]);
+                let mut values = Json::obj(vec![]);
+                for (n, f) in &fitted {
+                    if let Some(q) = f.parts.iter().find(|q| q.refdes == p.refdes) {
+                        fit.set(n, pcbcraft::fab::fitted(q).into());
+                        if q.value != p.value {
+                            values.set(n, q.value.as_str().into());
+                        }
+                    }
+                }
+                Json::obj(vec![("ref", p.refdes.as_str().into()), ("value", p.value.as_str().into()), ("footprint", p.footprint.rsplit(':').next().unwrap_or("").into()), ("fitted", fit), ("values", values)])
+            })
+            .collect();
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("variants", Json::Arr(std::iter::once(String::new()).chain(names.iter().cloned()).map(|n| one(&n)).collect())),
+                ("parts", Json::Arr(rows)),
+                ("cuts", cuts_json(&variant::cuts(&b))),
+            ])
+            .pretty()
+        );
         return Ok(true);
     }
     if wrote.is_some() && name.is_some() {
@@ -9305,6 +9354,9 @@ fn variant_cmd(argv: &[String]) -> Result<bool, String> {
         if name.is_none() && d.len() > 12 {
             println!("    … {} more: pcbcraft variant BOARD {n}", d.len() - 12);
         }
+    }
+    for c in variant::cuts(&b) {
+        println!("  warning  {}", c.say());
     }
     Ok(true)
 }
