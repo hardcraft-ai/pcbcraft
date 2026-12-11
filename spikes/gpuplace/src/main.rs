@@ -30,6 +30,14 @@ pub struct Run {
     /// Turns are chosen every so many steps, until this share of the run.
     pub rot_every: usize,
     pub rot_until: f32,
+    /// Annealing at the end of stage 1: rounds, moves per candidate in a round, temperature and
+    /// reach (mm) from start to end.
+    pub asteps: usize,
+    pub amoves: usize,
+    pub t0: f32,
+    pub t1: f32,
+    pub r0: f32,
+    pub r1: f32,
 }
 
 struct Rng(u64);
@@ -73,6 +81,12 @@ fn main() -> Result<(), String> {
         penalty: arg(&a, "--penalty", 100.0),
         rot_every: arg(&a, "--rot-every", 40),
         rot_until: arg(&a, "--rot-until", 0.8),
+        asteps: arg(&a, "--asteps", 300),
+        amoves: arg(&a, "--amoves", 100),
+        t0: arg(&a, "--t0", 3.0),
+        t1: arg(&a, "--t1", 0.02),
+        r0: arg(&a, "--r0", 3.0),
+        r1: arg(&a, "--r1", 0.25),
     };
     let n_cpu: usize = arg(&a, "--cpu", 32);
     let polish: usize = arg(&a, "--polish", cores());
@@ -164,7 +178,17 @@ fn main() -> Result<(), String> {
     let _ = g.run(&pr, &warm, &pos0[..8 * np], &turn0[..8 * np]);
     let go = g.run(&pr, &run, &pos0, &turn0);
     let steps = (c * run.iters) as f64;
-    println!("\nGPU {}: {} candidates x {} steps in {:.0} ms = {:.2} M candidate-steps/s", g.name, c, run.iters, go.ms, steps / go.ms / 1000.0);
+    println!(
+        "\nGPU {}: {} candidates, {} smooth steps in {:.0} ms ({:.2} M candidate-steps/s), then {} x {} annealing moves in {:.0} ms",
+        g.name,
+        c,
+        run.iters,
+        go.ms_descent,
+        steps / go.ms_descent / 1000.0,
+        run.asteps,
+        run.amoves,
+        go.ms_anneal
+    );
     let mut order: Vec<usize> = (0..c).collect();
     order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
     let legal = go.score.iter().filter(|s| s[1] + s[2] < 1.0).count();
@@ -178,6 +202,8 @@ fn main() -> Result<(), String> {
     if n_cpu > 0 {
         let n = n_cpu.min(c);
         let co = cpu::run(&pr, &Run { cands: n, ..run }, &pos0, &turn0, n);
+        // The CPU has only the smooth placement: the GPU the same, for the check.
+        let gs = g.run(&pr, &Run { cands: n, asteps: 0, ..run }, &pos0[..n * np], &turn0[..n * np]);
         let per = co.ms / n as f64;
         println!(
             "\nCPU {} threads: {} candidates in {:.0} ms ({:.1} ms each; {} would take {:.1} s, the GPU {:.1}x faster)",
@@ -187,9 +213,9 @@ fn main() -> Result<(), String> {
             per,
             c,
             per * c as f64 / 1000.0,
-            per * c as f64 / go.ms
+            per * c as f64 / go.ms_descent
         );
-        let mut diff: Vec<f32> = (0..n).map(|k| (co.score[k][0] - go.score[k][0]).abs() / co.score[k][0].max(1.0)).collect();
+        let mut diff: Vec<f32> = (0..n).map(|k| (co.score[k][0] - gs.score[k][0]).abs() / co.score[k][0].max(1.0)).collect();
         diff.sort_by(f32::total_cmp);
         println!("  wire GPU vs CPU, same starts: median difference {:.2} %, largest {:.2} %", diff[n / 2] * 100.0, diff[n - 1] * 100.0);
     }
@@ -298,6 +324,9 @@ fn summary(pr: &Problem, run: &Run, name: &str, res: &[(pcbcraft::board::Board, 
     let mut o: Vec<usize> = (0..res.len()).collect();
     o.sort_by(|x, y| sc[*x][3].total_cmp(&sc[*y][3]));
     let mut own: Vec<f64> = res.iter().map(|r| r.1.wire_after).collect();
+    if std::env::var("GP_ALL").is_ok() {
+        println!("  all: {:?}", own.iter().map(|w| w.round()).collect::<Vec<_>>());
+    }
     own.sort_by(f64::total_cmp);
     println!("{name}");
     line("best", sc[o[0]]);

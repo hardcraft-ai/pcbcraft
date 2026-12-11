@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The candidates on the GPU (wgpu: Metal on a Mac, Vulkan or DX12 elsewhere).
+//! The candidates on the GPU (wgpu: Metal on a Mac, Vulkan or DX12 elsewhere). A session keeps the
+//! buffers on the GPU and runs the stages a piece at a time, so a window can draw between pieces.
 
 use crate::problem::Problem;
 use crate::Run;
@@ -23,11 +24,21 @@ pub struct Params {
     pub lr1: f32,
     pub mu: f32,
     pub penalty: f32,
+    pub amoves: u32,
+    pub asteps: u32,
+    pub pad0: u32,
+    pub pad1: u32,
+    pub t0: f32,
+    pub t1: f32,
+    pub r0: f32,
+    pub r1: f32,
 }
 
 pub struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
     pub name: String,
 }
 
@@ -35,14 +46,65 @@ pub struct Out {
     pub pos: Vec<[f32; 2]>,
     pub turn: Vec<u32>,
     pub score: Vec<[f32; 4]>,
+    /// Time of the smooth placement, of the annealing, and in all.
+    pub ms_descent: f64,
+    pub ms_anneal: f64,
     pub ms: f64,
+}
+
+/// The buffers a window needs to draw the candidates straight from the GPU.
+pub struct Views<'a> {
+    pub params: &'a wgpu::Buffer,
+    pub ext: &'a wgpu::Buffer,
+    pub part: &'a wgpu::Buffer,
+    pub turn: &'a wgpu::Buffer,
+    pub pos: &'a wgpu::Buffer,
+    pub heat: &'a wgpu::Buffer,
+    pub score: &'a wgpu::Buffer,
+}
+
+pub struct Session<'g> {
+    gpu: &'g Gpu,
+    pub c: usize,
+    pub np: usize,
+    pub iters: usize,
+    pub asteps: usize,
+    rot_every: usize,
+    rot_until: f32,
+    /// Steps done of the smooth placement and of the annealing.
+    pub k: usize,
+    pub ka: usize,
+    flip: usize,
+    b_params: wgpu::Buffer,
+    b_ext: wgpu::Buffer,
+    b_part: wgpu::Buffer,
+    b_turn: wgpu::Buffer,
+    b_pos: [wgpu::Buffer; 2],
+    b_heat: wgpu::Buffer,
+    b_score: wgpu::Buffer,
+    groups: [wgpu::BindGroup; 2],
+    p_agg: wgpu::ComputePipeline,
+    p_step: wgpu::ComputePipeline,
+    p_rot: wgpu::ComputePipeline,
+    p_score: wgpu::ComputePipeline,
+    p_tick: wgpu::ComputePipeline,
+    p_anneal: wgpu::ComputePipeline,
+    p_tick_a: wgpu::ComputePipeline,
+    agg_grid: (u32, u32),
+    part_grid: (u32, u32),
 }
 
 impl Gpu {
     pub fn new() -> Result<Gpu, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Gpu::with(instance, None)
+    }
+
+    /// On an instance that may draw into a window, with an adapter that can.
+    pub fn with(instance: wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<Gpu, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU: {e}"))?;
@@ -53,10 +115,10 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("GPU: {e}"))?;
-        Ok(Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend) })
+        Ok(Gpu { instance, adapter, device, queue, name: format!("{} ({:?})", info.name, info.backend) })
     }
 
-    pub fn run(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32]) -> Out {
+    pub fn session(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32]) -> Session<'_> {
         let d = &self.device;
         let (c, np, nn) = (run.cands, pr.np, pr.nn());
         let params = Params {
@@ -73,6 +135,14 @@ impl Gpu {
             lr1: run.lr1,
             mu: run.mu,
             penalty: run.penalty,
+            amoves: run.amoves as u32,
+            asteps: run.asteps as u32,
+            pad0: 0,
+            pad1: 0,
+            t0: run.t0,
+            t1: run.t1,
+            r0: run.r0,
+            r1: run.r1,
         };
         let part: Vec<[u32; 4]> = (0..np).map(|i| [pr.side[i], pr.movable[i] as u32, pr.part_pins[i][0], pr.part_pins[i][1]]).collect();
         let pins: Vec<[u32; 2]> = (0..pr.npin()).map(|k| [pr.pin_part[k], pr.pin_net[k]]).collect();
@@ -92,11 +162,13 @@ impl Gpu {
         let b_netw = buf("netw", &nz(bytemuck::cast_slice(&pr.net_w)), ro);
         let b_netpins = buf("netpins", &nz(bytemuck::cast_slice(&pr.net_pins)), ro);
         let b_turn = buf("turn", bytemuck::cast_slice(turn0), rw);
-        let b_a = buf("posA", bytemuck::cast_slice(pos0), rw);
-        let b_b = buf("posB", bytemuck::cast_slice(pos0), rw);
+        let b_pos = [buf("posA", bytemuck::cast_slice(pos0), rw), buf("posB", bytemuck::cast_slice(pos0), rw)];
         let b_adam = buf("adam", &vec![0u8; c * np * 16], rw);
         let b_agg = buf("agg", &vec![0u8; (c * nn * 2 * 16).max(16)], rw);
         let b_score = buf("score", &vec![0u8; c * 16], rw);
+        let seeds: Vec<u32> = (0..c as u32).map(|k| k.wrapping_mul(2654435761).wrapping_add(12345)).collect();
+        let b_rng = buf("rng", bytemuck::cast_slice(&seeds), rw);
+        let b_heat = buf("heat", &vec![0u8; c * np * 4], rw);
 
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("place.wgsl"),
@@ -109,7 +181,7 @@ impl Gpu {
             count: None,
         };
         let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
-        for b in 1..16 {
+        for b in 1..18 {
             let read_only = (2..=9).contains(&b);
             entries.push(entry(b, wgpu::BufferBindingType::Storage { read_only }));
         }
@@ -125,80 +197,183 @@ impl Gpu {
                 cache: None,
             })
         };
-        let (p_agg, p_step, p_rot, p_score, p_tick) = (pipe("net_agg"), pipe("step"), pipe("rotate"), pipe("score_all"), pipe("tick"));
         let group = |cur: &wgpu::Buffer, nxt: &wgpu::Buffer| {
-            let all = [&b_params, &b_it, &b_ext, &b_part, &b_halo, &b_pins, &b_pinoff, &b_netr, &b_netw, &b_netpins, &b_turn, cur, nxt, &b_adam, &b_agg, &b_score];
+            let all = [
+                &b_params, &b_it, &b_ext, &b_part, &b_halo, &b_pins, &b_pinoff, &b_netr, &b_netw, &b_netpins, &b_turn, cur, nxt, &b_adam, &b_agg, &b_score, &b_rng,
+                &b_heat,
+            ];
             let e: Vec<wgpu::BindGroupEntry> = all.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &e })
         };
-        let groups = [group(&b_a, &b_b), group(&b_b, &b_a)];
+        let groups = [group(&b_pos[0], &b_pos[1]), group(&b_pos[1], &b_pos[0])];
         // Threads in groups of 64, more than 65535 groups spread over y.
         let grid = |n: usize| -> (u32, u32) {
             let g = n.div_ceil(64) as u32;
-            if g <= 65535 { (g, 1) } else { (65535, g.div_ceil(65535)) }
-        };
-        let (ax, ay) = grid(c * nn);
-        let (sx, sy) = grid(c * np);
-
-        let t0 = Instant::now();
-        let mut flip = 0;
-        let chunk = 50;
-        let mut k = 0;
-        while k < run.iters {
-            let mut enc = d.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                for _ in 0..chunk.min(run.iters - k) {
-                    pass.set_bind_group(0, &groups[flip], &[]);
-                    pass.set_pipeline(&p_agg);
-                    pass.dispatch_workgroups(ax, ay, 1);
-                    pass.set_pipeline(&p_step);
-                    pass.dispatch_workgroups(sx, sy, 1);
-                    flip ^= 1;
-                    pass.set_bind_group(0, &groups[flip], &[]);
-                    if run.rot_every > 0 && k % run.rot_every == run.rot_every - 1 && (k as f32) < run.rot_until * run.iters as f32 {
-                        pass.set_pipeline(&p_rot);
-                        pass.dispatch_workgroups(sx, sy, 1);
-                    }
-                    pass.set_pipeline(&p_tick);
-                    pass.dispatch_workgroups(1, 1, 1);
-                    k += 1;
-                }
+            if g <= 65535 {
+                (g, 1)
+            } else {
+                (65535, g.div_ceil(65535))
             }
-            self.queue.submit([enc.finish()]);
+        };
+        Session {
+            gpu: self,
+            c,
+            np,
+            iters: run.iters,
+            asteps: run.asteps,
+            rot_every: run.rot_every,
+            rot_until: run.rot_until,
+            k: 0,
+            ka: 0,
+            flip: 0,
+            p_agg: pipe("net_agg"),
+            p_step: pipe("step"),
+            p_rot: pipe("rotate"),
+            p_score: pipe("score_all"),
+            p_tick: pipe("tick"),
+            p_anneal: pipe("anneal"),
+            p_tick_a: pipe("tick_anneal"),
+            agg_grid: grid(c * nn),
+            part_grid: grid(c * np),
+            groups,
+            b_params,
+            b_ext,
+            b_part,
+            b_turn,
+            b_pos,
+            b_heat,
+            b_score,
         }
+    }
+
+    /// The whole of stage 1 at full speed, timed.
+    pub fn run(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32]) -> Out {
+        let mut s = self.session(pr, run, pos0, turn0);
+        let t0 = Instant::now();
+        while s.descend(50) {}
+        s.wait();
+        let ms_descent = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = Instant::now();
+        while s.anneal(20) {}
+        s.wait();
+        let ms_anneal = t1.elapsed().as_secs_f64() * 1000.0;
+        let mut o = s.finish();
+        o.ms_descent = ms_descent;
+        o.ms_anneal = ms_anneal;
+        o.ms = t0.elapsed().as_secs_f64() * 1000.0;
+        o
+    }
+}
+
+impl Session<'_> {
+    pub fn views(&self) -> Views<'_> {
+        Views {
+            params: &self.b_params,
+            ext: &self.b_ext,
+            part: &self.b_part,
+            turn: &self.b_turn,
+            pos: &self.b_pos[self.flip],
+            heat: &self.b_heat,
+            score: &self.b_score,
+        }
+    }
+
+    /// Up to n steps of the smooth placement; false when it is done.
+    pub fn descend(&mut self, n: usize) -> bool {
+        if self.k >= self.iters {
+            return false;
+        }
+        let d = &self.gpu.device;
         let mut enc = d.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &groups[flip], &[]);
-            pass.set_pipeline(&p_score);
-            pass.dispatch_workgroups(c.div_ceil(64) as u32, 1, 1);
+            for _ in 0..n.min(self.iters - self.k) {
+                pass.set_bind_group(0, &self.groups[self.flip], &[]);
+                pass.set_pipeline(&self.p_agg);
+                pass.dispatch_workgroups(self.agg_grid.0, self.agg_grid.1, 1);
+                pass.set_pipeline(&self.p_step);
+                pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
+                self.flip ^= 1;
+                pass.set_bind_group(0, &self.groups[self.flip], &[]);
+                let k = self.k;
+                if self.rot_every > 0 && k % self.rot_every == self.rot_every - 1 && (k as f32) < self.rot_until * self.iters as f32 {
+                    pass.set_pipeline(&self.p_rot);
+                    pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
+                }
+                pass.set_pipeline(&self.p_tick);
+                pass.dispatch_workgroups(1, 1, 1);
+                self.k += 1;
+            }
         }
-        let cur = if flip == 0 { &b_a } else { &b_b };
-        let pos = self.read::<[f32; 2]>(&mut enc, cur, c * np);
-        let turn = self.read::<u32>(&mut enc, &b_turn, c * np);
-        let score = self.read::<[f32; 4]>(&mut enc, &b_score, c);
-        self.queue.submit([enc.finish()]);
-        let get = |b: &wgpu::Buffer| {
+        self.gpu.queue.submit([enc.finish()]);
+        true
+    }
+
+    /// Up to n rounds of the annealing that never adds overlap; false when it is done.
+    pub fn anneal(&mut self, n: usize) -> bool {
+        if self.ka >= self.asteps {
+            return false;
+        }
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.groups[self.flip], &[]);
+            for _ in 0..n.min(self.asteps - self.ka) {
+                pass.set_pipeline(&self.p_anneal);
+                // One workgroup per candidate.
+                let c = self.c as u32;
+                pass.dispatch_workgroups(c.min(65535), c.div_ceil(65535), 1);
+                pass.set_pipeline(&self.p_tick_a);
+                pass.dispatch_workgroups(1, 1, 1);
+                self.ka += 1;
+            }
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        true
+    }
+
+    /// The figures of every candidate, into the score buffer (for the view too).
+    pub fn score(&self) {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.groups[self.flip], &[]);
+            pass.set_pipeline(&self.p_score);
+            pass.dispatch_workgroups((self.c as u32).div_ceil(64), 1, 1);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+    }
+
+    pub fn wait(&self) {
+        self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
+    }
+
+    pub fn finish(&self) -> Out {
+        self.score();
+        let d = &self.gpu.device;
+        let mut enc = d.create_command_encoder(&Default::default());
+        let pos = self.read::<[f32; 2]>(&mut enc, &self.b_pos[self.flip], self.c * self.np);
+        let turn = self.read::<u32>(&mut enc, &self.b_turn, self.c * self.np);
+        let score = self.read::<[f32; 4]>(&mut enc, &self.b_score, self.c);
+        self.gpu.queue.submit([enc.finish()]);
+        for b in [&pos, &turn, &score] {
             b.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
-        };
-        get(&pos);
-        get(&turn);
-        get(&score);
-        d.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        self.wait();
         let take = |b: &wgpu::Buffer| b.get_mapped_range(..).expect("range").to_vec();
         Out {
             pos: bytemuck::cast_slice(&take(&pos)).to_vec(),
             turn: bytemuck::cast_slice(&take(&turn)).to_vec(),
             score: bytemuck::cast_slice(&take(&score)).to_vec(),
-            ms,
+            ms_descent: 0.0,
+            ms_anneal: 0.0,
+            ms: 0.0,
         }
     }
 
     fn read<T>(&self, enc: &mut wgpu::CommandEncoder, src: &wgpu::Buffer, n: usize) -> wgpu::Buffer {
         let size = (n * std::mem::size_of::<T>()) as u64;
-        let b = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let b = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
