@@ -21,6 +21,7 @@ const panels = new Map();
 const schPanels = new Map();
 // Bills of materials, by the board.
 const bomPanels = new Map();
+const variantPanels = new Map();
 
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('pcbcraft');
@@ -42,6 +43,23 @@ function activate(context) {
       const file = await whichBoard(uri);
       if (file) await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'pcbcraft.bom', { viewColumn: vscode.ViewColumn.Beside });
     }),
+    vscode.commands.registerCommand('pcbcraft.variants', async (uri) => {
+      const file = await whichBoard(uri);
+      if (file) await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'pcbcraft.variants', { viewColumn: vscode.ViewColumn.Beside });
+    }),
+    // Open With… on a board file: which parts each assembly variant fits, ticked in a table.
+    vscode.window.registerCustomEditorProvider(
+      'pcbcraft.variants',
+      {
+        openCustomDocument: (uri) => ({ uri, dispose() {} }),
+        resolveCustomEditor: (doc, panel) => {
+          const file = doc.uri.fsPath;
+          variantPanels.get(file)?.panel.dispose();
+          variantPanels.set(file, new VariantPanel(context, file, panel));
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
     // Open With… on a board file: its bill of materials as a view of its own.
     vscode.window.registerCustomEditorProvider(
       'pcbcraft.bom',
@@ -1117,6 +1135,108 @@ class BomPanel {
     clearInterval(this.timer);
     clearTimeout(this.later);
     for (const [k, v] of bomPanels) if (v === this) bomPanels.delete(k);
+  }
+}
+
+/// The assembly variants of a board (KiCad 10's own, in the board and its schematic): a part a
+/// row, a variant a column, ticked where it is fitted. Every change goes through `pcbcraft variant`,
+/// which writes both files; the table is read again when the board is written by anyone.
+class VariantPanel {
+  constructor(context, file, panel) {
+    this.file = file;
+    this.panel = panel;
+    const media = vscode.Uri.file(context.extensionPath);
+    panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    panel.title = `Variants · ${path.basename(file, '.kicad_pcb')}`;
+    const nonce = Math.random().toString(36).slice(2);
+    const src = (f) => panel.webview.asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, f)));
+    panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}'">
+<link rel="stylesheet" href="${src('bom.css')}"><link rel="stylesheet" href="${src('variants.css')}"></head><body>
+<div class="bar">
+  <b>${path.basename(file)}</b>
+  <input id="q" type="search" placeholder="Filter">
+  <span id="busy" class="muted"></span>
+  <span class="grow"></span>
+  <button id="add" title="A new build of the same board, fitting what the default fits until you untick">Add variant</button>
+</div>
+<div id="summary"></div><div id="cuts"></div><div id="table"></div>
+<script nonce="${nonce}" src="${src('variants.js')}"></script></body></html>`;
+    panel.webview.onDidReceiveMessage((m) => this.message(m).catch((e) => this.fail(e)));
+    panel.onDidDispose(() => this.dispose());
+    this.last = mtime(file);
+    this.timer = setInterval(() => {
+      const now = mtime(file);
+      if (now && now !== this.last) {
+        this.last = now;
+        clearTimeout(this.later);
+        this.later = setTimeout(() => this.load(), 800);
+      }
+    }, 1500);
+  }
+
+  fail(e) {
+    vscode.window.showErrorMessage(`pcbcraft variant: ${e}`);
+    this.load();
+  }
+
+  async change(args) {
+    const out = await run(['variant', this.file, ...args]);
+    log().appendLine(out.trim());
+    this.last = mtime(this.file);
+    await this.load();
+  }
+
+  async name(prompt, value) {
+    return vscode.window.showInputBox({
+      prompt,
+      value,
+      placeHolder: 'Lite, Measure, Base…',
+      validateInput: (s) => (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(s.trim()) ? null : 'A short name: letters, digits, - _ . (it goes into file names)'),
+    });
+  }
+
+  async message(m) {
+    if (m.ready) return this.load();
+    if (m.set) return this.change([m.set.variant === '' ? 'default' : m.set.variant, '--set', m.set.ref, m.set.fit ? '--fit' : '--dnp']);
+    if (m.add) {
+      const n = await this.name('Name of the new variant');
+      if (n) return this.change([n.trim(), '--add']);
+    }
+    if (m.rename) {
+      const n = await this.name(`New name for ${m.rename}`, m.rename);
+      if (n && n.trim() !== m.rename) return this.change([m.rename, '--rename', n.trim()]);
+    }
+    if (m.remove) {
+      const yes = await vscode.window.showWarningMessage(`Take variant ${m.remove} away from the board and the schematic?`, { modal: true }, 'Take away');
+      if (yes) return this.change([m.remove, '--remove']);
+    }
+    if (m.value) {
+      const v = await vscode.window.showInputBox({ prompt: `Value of ${m.value.ref} in ${m.value.variant}`, value: m.value.was });
+      if (v !== undefined && v.trim()) return this.change([m.value.variant, '--set', m.value.ref, '--value', v.trim()]);
+    }
+  }
+
+  async load() {
+    const post = (x) => this.panel.webview.postMessage(x);
+    post({ busy: 'reading…' });
+    let text;
+    try {
+      text = await run(['variant', this.file, '--json']);
+    } catch (e) {
+      return post({ error: `pcbcraft variant: ${e}` });
+    }
+    try {
+      post({ data: JSON.parse(text) });
+    } catch (e) {
+      post({ error: `the variants could not be read (a newer pcbcraft is needed: PCBCraft: Install or update the pcbcraft program): ${e.message}` });
+    }
+  }
+
+  dispose() {
+    clearInterval(this.timer);
+    clearTimeout(this.later);
+    for (const [k, v] of variantPanels) if (v === this) variantPanels.delete(k);
   }
 }
 

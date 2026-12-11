@@ -49,6 +49,7 @@
     "onCustomEditor:pcbcraft.schematic",
     "workspaceContains:**/*.kicad_sch",
     "onCustomEditor:pcbcraft.bom",
+    "onCustomEditor:pcbcraft.variants",
     "onCustomEditor:pcbcraft.box",
     "workspaceContains:**/*.pc_box"
   ],
@@ -112,6 +113,12 @@
         "icon": "$(list-flat)"
       },
       {
+        "command": "pcbcraft.variants",
+        "title": "Assembly variants",
+        "category": "PCBCraft",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "pcbcraft.box",
         "title": "Make a box for the board",
         "category": "PCBCraft",
@@ -141,6 +148,11 @@
           "group": "navigation"
         },
         {
+          "command": "pcbcraft.variants",
+          "when": "resourceExtname == '.kicad_pcb'",
+          "group": "navigation"
+        },
+        {
           "command": "pcbcraft.box",
           "when": "resourceExtname == '.kicad_pcb'",
           "group": "navigation"
@@ -156,6 +168,10 @@
           "when": "resourceExtname == '.kicad_pcb'"
         },
         {
+          "command": "pcbcraft.variants",
+          "when": "resourceExtname == '.kicad_pcb'"
+        },
+        {
           "command": "pcbcraft.box",
           "when": "resourceExtname == '.kicad_pcb'"
         }
@@ -168,6 +184,11 @@
         },
         {
           "command": "pcbcraft.bom",
+          "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
+        },
+        {
+          "command": "pcbcraft.variants",
           "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
           "group": "navigation"
         },
@@ -285,6 +306,16 @@
       {
         "viewType": "pcbcraft.bom",
         "displayName": "PCBCraft bill of materials",
+        "selector": [
+          {
+            "filenamePattern": "*.kicad_pcb"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "pcbcraft.variants",
+        "displayName": "PCBCraft assembly variants",
         "selector": [
           {
             "filenamePattern": "*.kicad_pcb"

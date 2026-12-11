@@ -1073,8 +1073,11 @@ pcbcraft review BOARD --variant Lite --rc               # a review of it (the bo
 `pcbcraft release` releases every variant with the revision: the copper is one, so a revision is one; each
 variant's files go beside the default's, in `releases/r2/NAME/`.
 
-The default variant is the board as it is: change its parts themselves (`pcbcraft schematic set REF --dnp`).
-A part left out may be the only link of a net (a 0 Ω bridge, a series resistor): say so to the user when one is.
+The default variant is the board as it is: `pcbcraft variant BOARD default --set REFS --dnp|--fit` leaves its
+parts out or fits them, in the board and the schematic. A part left out that was a net's only link (a 0 Ω bridge, a
+series resistor) is warned of by `pcbcraft variant` and `pcbcraft check`: read each warning to the user.
+`pcbcraft variant BOARD --json` gives the table of parts fitted in each; in VS Code it is **PCBCraft: Assembly
+variants**, with ticks. The `variants` skill has the conversation that finds the builds and names them.
 The variant's name is not printed on the board; the label on the board or the box tells which it is.
 Variants need KiCad 10: files written by KiCad 9 open only in KiCad 10 once they hold one.
 
