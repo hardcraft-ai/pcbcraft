@@ -285,7 +285,7 @@ pub fn run(pr: &Problem, run: &Run, pos0: &[V2], turn0: &[u32], cands: usize) ->
         }
     });
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let mut out = Out { pos: Vec::new(), turn: Vec::new(), score: Vec::new(), ms_descent: ms, ms_anneal: 0.0, ms };
+    let mut out = Out { pos: Vec::new(), turn: Vec::new(), score: Vec::new(), ms_descent: ms, ms_anneal: 0.0, ms, cache_err: 0.0 };
     for (p, t, s) in res {
         out.pos.extend(p);
         out.turn.extend(t);

@@ -50,6 +50,8 @@ pub struct Out {
     pub ms_descent: f64,
     pub ms_anneal: f64,
     pub ms: f64,
+    /// Largest difference between the net boxes the annealing kept and boxes read anew, mm.
+    pub cache_err: f32,
 }
 
 /// The buffers a window needs to draw the candidates straight from the GPU. `pos` holds both
@@ -90,6 +92,9 @@ pub struct Session<'g> {
     p_tick: wgpu::ComputePipeline,
     p_anneal: wgpu::ComputePipeline,
     p_tick_a: wgpu::ComputePipeline,
+    p_nbox: wgpu::ComputePipeline,
+    b_nbox: wgpu::Buffer,
+    nn: usize,
     agg_grid: (u32, u32),
     part_grid: (u32, u32),
 }
@@ -169,6 +174,11 @@ impl Gpu {
         let seeds: Vec<u32> = (0..c as u32).map(|k| k.wrapping_mul(2654435761).wrapping_add(12345)).collect();
         let b_rng = buf("rng", bytemuck::cast_slice(&seeds), rw);
         let b_heat = buf("heat", &vec![0u8; c * np * 4], rw);
+        // The annealing holds a candidate in workgroup memory: MAX_NP, MAX_NN, MAX_PART_NETS in place.wgsl.
+        assert!(np <= 96 && nn <= 128 && pr.max_part_nets() <= 48, "board too large for the annealing's workgroup memory ({np} parts, {nn} nets, {} nets on one part)", pr.max_part_nets());
+        let b_pnr = buf("pnr", bytemuck::cast_slice(&pr.part_net_range), ro);
+        let b_pnl = buf("pnl", &nz(bytemuck::cast_slice(&pr.part_nets)), ro);
+        let b_nbox = buf("nbox", &vec![0u8; (c * nn * 16).max(16)], rw);
 
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("place.wgsl"),
@@ -181,8 +191,8 @@ impl Gpu {
             count: None,
         };
         let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
-        for b in 1..18 {
-            let read_only = (2..=9).contains(&b);
+        for b in 1..21 {
+            let read_only = (2..=9).contains(&b) || b == 18 || b == 19;
             entries.push(entry(b, wgpu::BufferBindingType::Storage { read_only }));
         }
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
@@ -200,7 +210,7 @@ impl Gpu {
         let group = |cur: &wgpu::Buffer, nxt: &wgpu::Buffer| {
             let all = [
                 &b_params, &b_it, &b_ext, &b_part, &b_halo, &b_pins, &b_pinoff, &b_netr, &b_netw, &b_netpins, &b_turn, cur, nxt, &b_adam, &b_agg, &b_score, &b_rng,
-                &b_heat,
+                &b_heat, &b_pnr, &b_pnl, &b_nbox,
             ];
             let e: Vec<wgpu::BindGroupEntry> = all.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &e })
@@ -233,11 +243,14 @@ impl Gpu {
             p_tick: pipe("tick"),
             p_anneal: pipe("anneal"),
             p_tick_a: pipe("tick_anneal"),
+            p_nbox: pipe("net_box"),
             agg_grid: grid(c * nn),
             part_grid: grid(c * np),
             groups,
             b_ext,
             b_halo,
+            b_nbox,
+            nn,
             b_part,
             b_turn,
             b_pos,
@@ -257,10 +270,34 @@ impl Gpu {
         while s.anneal(20) {}
         s.wait();
         let ms_anneal = t1.elapsed().as_secs_f64() * 1000.0;
+        let ms_total = t0.elapsed().as_secs_f64() * 1000.0;
+        let boxes = if run.asteps > 0 { s.net_boxes() } else { Vec::new() };
         let mut o = s.finish();
+        o.ms = ms_total;
+        if !boxes.is_empty() {
+            for c in 0..run.cands {
+                for n in 0..pr.nn() {
+                    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                    let [a, b] = pr.net_range[n];
+                    for q in a..b {
+                        let k = pr.net_pins[q as usize] as usize;
+                        let i = pr.pin_part[k] as usize;
+                        let id = c * pr.np + i;
+                        let off = pr.pin_off[k * 4 + o.turn[id] as usize];
+                        let x = [o.pos[id][0] + off[0], o.pos[id][1] + off[1]];
+                        for d in 0..2 {
+                            lo[d] = lo[d].min(x[d]);
+                            hi[d] = hi[d].max(x[d]);
+                        }
+                    }
+                    let kept = boxes[c * pr.nn() + n];
+                    let e = (kept[0] - lo[0]).abs().max((kept[1] - lo[1]).abs()).max((kept[2] - hi[0]).abs()).max((kept[3] - hi[1]).abs());
+                    o.cache_err = o.cache_err.max(e);
+                }
+            }
+        }
         o.ms_descent = ms_descent;
         o.ms_anneal = ms_anneal;
-        o.ms = t0.elapsed().as_secs_f64() * 1000.0;
         o
     }
 }
@@ -314,6 +351,11 @@ impl Session<'_> {
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &self.groups[self.flip], &[]);
+            if self.ka == 0 {
+                // The boxes of the nets as the smooth placement left them.
+                pass.set_pipeline(&self.p_nbox);
+                pass.dispatch_workgroups(self.agg_grid.0, self.agg_grid.1, 1);
+            }
             for _ in 0..n.min(self.asteps - self.ka) {
                 pass.set_pipeline(&self.p_anneal);
                 // One workgroup per candidate.
@@ -344,6 +386,17 @@ impl Session<'_> {
         self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
     }
 
+    /// The boxes of the nets as the annealing kept them, for checking against boxes read anew.
+    pub fn net_boxes(&self) -> Vec<[f32; 4]> {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let b = self.read::<[f32; 4]>(&mut enc, &self.b_nbox, self.c * self.nn);
+        self.gpu.queue.submit([enc.finish()]);
+        b.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+        self.wait();
+        let v = b.get_mapped_range(..).expect("range").to_vec();
+        bytemuck::cast_slice(&v).to_vec()
+    }
+
     pub fn finish(&self) -> Out {
         self.score();
         let d = &self.gpu.device;
@@ -364,6 +417,7 @@ impl Session<'_> {
             ms_descent: 0.0,
             ms_anneal: 0.0,
             ms: 0.0,
+            cache_err: 0.0,
         }
     }
 

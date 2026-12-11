@@ -203,6 +203,7 @@ fn main() -> Result<(), String> {
         run.amoves,
         go.ms_anneal
     );
+    println!("  net boxes kept by the annealing vs read anew: largest difference {:.4} mm", go.cache_err);
     let mut order: Vec<usize> = (0..c).collect();
     order.sort_by(|x, y| go.score[*x][3].total_cmp(&go.score[*y][3]));
     let legal = go.score.iter().filter(|s| s[1] + s[2] < 1.0).count();

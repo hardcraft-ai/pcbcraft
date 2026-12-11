@@ -36,6 +36,10 @@ pub struct Problem {
     pub net_pins: Vec<u32>,
     pub net_range: Vec<[u32; 2]>,
     pub net_w: Vec<f32>,
+    /// Per part, its distinct nets (each once), as a range into part_nets; each entry the net and
+    /// the range of the part's pins on it (a part's pins are sorted by net).
+    pub part_net_range: Vec<[u32; 2]>,
+    pub part_nets: Vec<[u32; 4]>,
     /// Where the bodies must stay: the outline drawn in by the edge margin.
     pub inner: [f32; 4],
     pub refdes: Vec<String>,
@@ -47,6 +51,10 @@ impl Problem {
     }
     pub fn nn(&self) -> usize {
         self.net_range.len()
+    }
+    /// The most distinct nets of one part: the annealing keeps that many boxes in workgroup memory.
+    pub fn max_part_nets(&self) -> usize {
+        self.part_net_range.iter().map(|r| (r[1] - r[0]) as usize).max().unwrap_or(0)
     }
     pub fn n_movable(&self) -> usize {
         self.movable.iter().filter(|m| **m).count()
@@ -71,6 +79,8 @@ impl Problem {
             net_pins: Vec::new(),
             net_range: Vec::new(),
             net_w: Vec::new(),
+            part_net_range: Vec::new(),
+            part_nets: Vec::new(),
             inner: [0.0; 4],
             refdes: Vec::new(),
         };
@@ -152,6 +162,9 @@ impl Problem {
                 by_part[*i].push((n, *off));
             }
         }
+        for pins in by_part.iter_mut() {
+            pins.sort_by_key(|(n, _)| *n);
+        }
         let mut net_members: Vec<Vec<u32>> = vec![Vec::new(); nets.len()];
         for (i, pins) in by_part.iter().enumerate() {
             let s = p.pin_part.len() as u32;
@@ -172,6 +185,19 @@ impl Problem {
             p.net_pins.extend(m);
             p.net_range.push([s, p.net_pins.len() as u32]);
             p.net_w.push(nets[n].1);
+        }
+        for i in 0..np {
+            let [a, b] = p.part_pins[i];
+            let s = p.part_nets.len() as u32;
+            for k in a..b {
+                let n = p.pin_net[k as usize];
+                let len = p.part_nets.len() as u32;
+                match p.part_nets.last_mut() {
+                    Some(e) if len > s && e[0] == n => e[2] = k + 1,
+                    _ => p.part_nets.push([n, k, k + 1, 0]),
+                }
+            }
+            p.part_net_range.push([s, p.part_nets.len() as u32]);
         }
         let inner = outline.grow(-EDGE_MARGIN);
         p.inner = [inner.lo.x as f32, inner.lo.y as f32, inner.hi.x as f32, inner.hi.y as f32];

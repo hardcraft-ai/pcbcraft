@@ -31,6 +31,9 @@ struct Params {
 @group(0) @binding(15) var<storage, read_write> score: array<vec4<f32>>; // wire, overlap, overhang, total
 @group(0) @binding(16) var<storage, read_write> rng: array<u32>;         // per candidate
 @group(0) @binding(17) var<storage, read_write> heat: array<f32>;        // cand*np + part: how much it moves, for the view
+@group(0) @binding(18) var<storage, read> pnr: array<vec2<u32>>;         // part: range of its distinct nets in pnl
+@group(0) @binding(19) var<storage, read> pnl: array<vec4<u32>>;          // net, the part's pins on it (k0, k1)
+@group(0) @binding(20) var<storage, read_write> nbox: array<vec4<f32>>;  // cand*nn + net: the net's box, lo.xy hi.xy
 
 // gamma (smoothing of wire length, mm), lambda (weight of overlap), step (mm), progress 0..1
 fn sched() -> vec4<f32> {
@@ -269,20 +272,72 @@ fn unit(s: ptr<function, u32>) -> f32 {
 }
 
 // The end of stage 1: annealing that never lets overlap grow. A workgroup of 64 threads is one
-// candidate: thread 0 proposes a move, all 64 weigh it (overlap with every other part, the wire of
-// every net of the part) and thread 0 takes it or not. A move that adds overlap is refused; one
-// that takes it away is welcome, and a jump anywhere on the board lets a crowded part find room.
+// candidate, and the candidate's own state (middles, turns, the boxes of its nets) is held in the
+// workgroup's memory for the round: only the board's shared tables are read from the GPU's memory.
+// Thread 0 proposes a move; all threads weigh its overlap; thread 0 weighs its wire from the kept
+// boxes of the nets (a net is read again only when a moving pin stood on the edge of its box, a
+// large one by all threads); thread 0 takes the move or not. A move that adds overlap is refused,
+// one that takes it away is welcome, and a jump anywhere lets a crowded part find room.
+// The sizes here are checked against the board in gpu.rs.
+const MAX_NP = 96u;
+const MAX_NN = 128u;
+const MAX_PART_NETS = 48u;
+// Nets of at most this many pins are read again by thread 0 alone.
+const SMALL_NET = 16u;
+// Threads per candidate in the annealing: one SIMD group on Apple GPUs.
+const WG = 32u;
+// A pin nearer the edge of its net's box than this counts as on it.
+const ON_EDGE = 1e-4;
+
+var<workgroup> s_pos: array<vec2<f32>, MAX_NP>;
+var<workgroup> s_turn: array<u32, MAX_NP>;
+var<workgroup> s_box: array<vec4<f32>, MAX_NN>;
 var<workgroup> w_i: u32;
 var<workgroup> w_r: u32;
 var<workgroup> w_p: vec2<f32>;
-var<workgroup> red: array<vec4<f32>, 64>;
-var<workgroup> rlo: array<vec4<f32>, 64>;
-var<workgroup> rhi: array<vec4<f32>, 64>;
+var<workgroup> w_flag: u32;
+var<workgroup> red: array<vec2<f32>, WG>;
+var<workgroup> rlo: array<vec2<f32>, WG>;
+var<workgroup> rhi: array<vec2<f32>, WG>;
+var<workgroup> nb: array<vec4<f32>, MAX_PART_NETS>;
+var<workgroup> bigs: array<u32, MAX_PART_NETS>;
 
+// The box of every net of every candidate, before the annealing keeps it up to date.
 @compute @workgroup_size(64)
+fn net_box(@builtin(global_invocation_id) g: vec3<u32>) {
+    let id = g.x + g.y * 65535u * 64u;
+    if (id >= P.c * P.nn) { return; }
+    let c = id / P.nn;
+    let r = netr[id % P.nn];
+    var lo = vec2<f32>(1e30);
+    var hi = vec2<f32>(-1e30);
+    for (var k = r.x; k < r.y; k++) {
+        let x = pin_pos(c, netpins[k]);
+        lo = min(lo, x);
+        hi = max(hi, x);
+    }
+    nbox[id] = vec4<f32>(lo, hi);
+}
+
+// A pin where the candidate in the workgroup's memory has it, part i moved to p turned r.
+fn s_pin_moved(k: u32, i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
+    let j = pins[k].x;
+    if (j == i) { return p + pinoff[k * 4u + r]; }
+    return s_pos[j] + pinoff[k * 4u + s_turn[j]];
+}
+
+@compute @workgroup_size(WG)
 fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l: u32) {
     let c = wg.x + wg.y * 65535u;
     if (c >= P.c) { return; }
+    for (var j = l; j < P.np; j += WG) {
+        s_pos[j] = cur[c * P.np + j];
+        s_turn[j] = turn[c * P.np + j];
+    }
+    for (var n = l; n < P.nn; n += WG) {
+        s_box[n] = nbox[c * P.nn + n];
+    }
+    workgroupBarrier();
     let t = f32(it[1]) / f32(max(P.asteps, 1u));
     let temp = P.t0 * pow(P.t1 / P.t0, t);
     let reach = P.r0 * pow(P.r1 / P.r0, t);
@@ -291,9 +346,8 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         if (l == 0u) {
             var i = pcg(&s) % P.np;
             for (var tries = 0u; tries < 8u && part[i].y == 0u; tries++) { i = pcg(&s) % P.np; }
-            let id = c * P.np + i;
-            let old = cur[id];
-            var nr = turn[id];
+            let old = s_pos[i];
+            var nr = s_turn[i];
             var p = old;
             let kind = unit(&s);
             if (kind < 0.1) {
@@ -310,85 +364,119 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         let i = workgroupUniformLoad(&w_i);
         let nr = w_r;
         let p = w_p;
-        let id = c * P.np + i;
-        let old = cur[id];
-        let oldr = turn[id];
+        let old = s_pos[i];
+        let oldr = s_turn[i];
         let info = part[i];
+        let pn = pnr[i];
         let e0 = ext[i * 4u + oldr];
         let e1 = ext[i * 4u + nr];
         // Overlap before and after, over the other parts in parallel.
-        var acc = vec4<f32>(0.0);
-        for (var j = l; j < P.np; j += 64u) {
+        var acc = vec2<f32>(0.0);
+        for (var j = l; j < P.np; j += WG) {
             if (j == i || (info.x & part[j].x) == 0u) { continue; }
-            let jd = c * P.np + j;
-            let q = cur[jd];
-            let eb = ext[j * 4u + turn[jd]];
+            let q = s_pos[j];
+            let eb = ext[j * 4u + s_turn[j]];
             acc.x += box_overlap(old + e0.xy, old + e0.zw, q + eb.xy, q + eb.zw);
             acc.y += box_overlap(p + e1.xy, p + e1.zw, q + eb.xy, q + eb.zw);
         }
         red[l] = acc;
         workgroupBarrier();
-        for (var st = 32u; st > 0u; st >>= 1u) {
+        for (var st = WG / 2u; st > 0u; st >>= 1u) {
             if (l < st) { red[l] += red[l + st]; }
             workgroupBarrier();
         }
-        let ov = red[0].xy;
-        workgroupBarrier();
-        // Wire before and after: the part's nets one by one, each net's pins in parallel.
-        var w01 = vec2<f32>(0.0);
-        for (var k = info.z; k < info.w; k++) {
-            let n = pins[k].y;
-            var seen = false;
-            for (var k2 = info.z; k2 < k; k2++) { if (pins[k2].y == n) { seen = true; break; } }
-            if (seen) { continue; }
-            var lo = vec4<f32>(1e30);
-            var hi = vec4<f32>(-1e30);
-            let rg = netr[n];
-            for (var q = rg.x + l; q < rg.y; q += 64u) {
-                let pk = netpins[q];
-                var a = vec2<f32>(0.0);
-                var b = vec2<f32>(0.0);
-                if (pins[pk].x == i) {
-                    a = old + pinoff[pk * 4u + oldr];
-                    b = p + pinoff[pk * 4u + nr];
-                } else {
-                    a = pin_pos(c, pk);
-                    b = a;
+        // Wire: the new box of each of the part's nets, by thread 0 where it can.
+        let pend = pn.y;
+        if (l == 0u) {
+            var big = 0u;
+            for (var t = pn.x; t < pend; t++) {
+                let pe = pnl[t];
+                let n = pe.x;
+                let ob = s_box[n];
+                var inside = true;
+                var bx = ob;
+                for (var k = pe.y; k < pe.z; k++) {
+                    let a0 = old + pinoff[k * 4u + oldr];
+                    let b0 = p + pinoff[k * 4u + nr];
+                    if (any(a0 <= ob.xy + ON_EDGE) || any(a0 >= ob.zw - ON_EDGE)) { inside = false; }
+                    bx = vec4<f32>(min(bx.xy, b0), max(bx.zw, b0));
                 }
-                lo = min(lo, vec4<f32>(a, b));
-                hi = max(hi, vec4<f32>(a, b));
+                let rg = netr[n];
+                if (!inside) {
+                    if (rg.y - rg.x <= SMALL_NET) {
+                        var lo = vec2<f32>(1e30);
+                        var hi = vec2<f32>(-1e30);
+                        for (var q = rg.x; q < rg.y; q++) {
+                            let b0 = s_pin_moved(netpins[q], i, p, nr);
+                            lo = min(lo, b0);
+                            hi = max(hi, b0);
+                        }
+                        bx = vec4<f32>(lo, hi);
+                    } else {
+                        bigs[big] = t;
+                        big += 1u;
+                    }
+                }
+                nb[t - pn.x] = bx;
+            }
+            w_flag = big;
+        }
+        let nbig = workgroupUniformLoad(&w_flag);
+        for (var u = 0u; u < nbig; u++) {
+            let t = workgroupUniformLoad(&bigs[u]);
+            let rg = netr[pnl[t].x];
+            var lo = vec2<f32>(1e30);
+            var hi = vec2<f32>(-1e30);
+            for (var q = rg.x + l; q < rg.y; q += WG) {
+                let b0 = s_pin_moved(netpins[q], i, p, nr);
+                lo = min(lo, b0);
+                hi = max(hi, b0);
             }
             rlo[l] = lo;
             rhi[l] = hi;
             workgroupBarrier();
-            for (var st = 32u; st > 0u; st >>= 1u) {
+            for (var st = WG / 2u; st > 0u; st >>= 1u) {
                 if (l < st) {
                     rlo[l] = min(rlo[l], rlo[l + st]);
                     rhi[l] = max(rhi[l], rhi[l + st]);
                 }
                 workgroupBarrier();
             }
-            let d = rhi[0] - rlo[0];
-            w01 += netw[n] * vec2<f32>(d.x + d.y, d.z + d.w);
+            if (l == 0u) { nb[t - pn.x] = vec4<f32>(rlo[0], rhi[0]); }
             workgroupBarrier();
         }
-        let a = vec4<f32>(ov, w01);
-        if (l == 0u && part[i].y == 1u) {
-            if (a.y <= a.x + 1e-6) {
-                let d = a.w - a.z + P.penalty * (a.y - a.x);
+        if (l == 0u && info.y == 1u) {
+            var w01 = vec2<f32>(0.0);
+            for (var t = pn.x; t < pend; t++) {
+                let n = pnl[t].x;
+                let d0 = s_box[n].zw - s_box[n].xy;
+                let d1 = nb[t - pn.x].zw - nb[t - pn.x].xy;
+                w01 += netw[n] * vec2<f32>(d0.x + d0.y, d1.x + d1.y);
+            }
+            let ov = red[0];
+            if (ov.y <= ov.x + 1e-6) {
+                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x);
                 if (d <= 0.0 || unit(&s) < exp(-d / temp)) {
-                    cur[id] = p;
-                    turn[id] = nr;
+                    s_pos[i] = p;
+                    s_turn[i] = nr;
+                    let id = c * P.np + i;
                     heat[id] = min(heat[id] + 0.3 + length(p - old) / max(reach, 0.1), 3.0);
+                    for (var t = pn.x; t < pend; t++) {
+                        s_box[pnl[t].x] = nb[t - pn.x];
+                    }
                 }
             }
         }
-        storageBarrier();
         workgroupBarrier();
     }
-    // Heat fades, so the view shows where the moves are now.
-    for (var i = l; i < P.np; i += 64u) {
-        heat[c * P.np + i] *= 0.85;
+    // Back to the GPU's memory; heat fades, so the view shows where the moves are now.
+    for (var j = l; j < P.np; j += WG) {
+        cur[c * P.np + j] = s_pos[j];
+        turn[c * P.np + j] = s_turn[j];
+        heat[c * P.np + j] *= 0.85;
+    }
+    for (var n = l; n < P.nn; n += WG) {
+        nbox[c * P.nn + n] = s_box[n];
     }
     if (l == 0u) { rng[c] = s; }
 }

@@ -41,22 +41,43 @@ areas). By default the race is fair: the engine is run without what the GPU does
 small parts); `--wishes` gives the engine its defaults.
 
 Stage 1 on the GPU is two parts: the smooth placement (gradient, overlap allowed and pushed out by a
-growing weight), then annealing that never lets overlap grow, a workgroup of 64 threads per candidate.
-The result is legal boards, measured here with the engine's own wire (minimum spanning trees):
+growing weight), then annealing that never lets overlap grow. The result is legal boards, measured here
+with the engine's own wire (minimum spanning trees); for the GPU the best and the median of its best ten:
 
-| equal time | engine `place` alone, best | GPU stage 1, best legal |
-|---|---|---|
-| ~2.3 s (300 candidates / 10 seeds) | 2278 | 2320 |
-| ~4.8 s (1000 candidates / 20 seeds) | 2278 | **2233** |
+| equal time | engine `place` alone, best | GPU best | GPU best ten, median |
+|---|---|---|---|
+| ~2.5 s (10 seeds / 1000 candidates, 300 rounds) | 2278 | 2340 | 2491 |
+| ~5 s (20 seeds / 1000 candidates, 900 rounds) | 2278 | 2295 | 2404 |
+| ~5-7 s (20 seeds / 3000 candidates) | 2278 | 2255 | 2356 |
 
-- The engine's annealing as polish makes the GPU's boards worse (2233 -> 2351): the GPU's result stands
+- The GPU's best is level with the engine's best (within 3 %); runs differ by a few per cent (an earlier
+  run gave 2233). The engine's results spread widely from seed to seed (2278 ... 4496 over 20 seeds);
+  the GPU's best ten lie close together.
+- The engine's annealing as polish makes the GPU's boards worse (2295 -> 2430): the GPU's result stands
   as it is.
-- The engine's own results spread widely from seed to seed (2278 ... 4496 over 20 seeds); the GPU's best
-  ten lie close together.
-- **Speed:** the smooth placement runs at 1.3 M candidate-steps a second, about 8x the same sums on all
-  10 CPU cores. The annealing (30 000 moves per candidate) takes 3.7 s for 1000 candidates and grows with
-  their number: it is bound by work per move, not by parallelism. Most of it is the large nets (ground,
-  supply) read anew on every move.
+
+**The annealing on the GPU.** A workgroup of 32 threads (one SIMD group) is one candidate. Its state,
+the middles, turns and the box of every net, is held in workgroup memory for a round. Thread 0
+proposes a move (a shift, a quarter turn, or a jump anywhere for a crowded part); all threads weigh its
+overlap; thread 0 weighs its wire from the kept boxes: when none of the moving pins stands on the edge
+of a net's box, the box only grows to take the moved pins in; a small net is read again by thread 0, a
+large one by all threads. After the run the kept boxes are checked against boxes read anew: they agree
+to 0.0000 mm.
+
+How it got fast, 1000 candidates x 30 000 moves, measured by leaving parts of a move out:
+
+| | annealing |
+|---|---|
+| one thread per candidate | 4.4 s |
+| 64 threads per candidate, nets read anew | 3.7 s |
+| net boxes kept (small nets still read anew: both pins of a two-pin net are on its edge) | 4.5 s |
+| small nets by thread 0, large ones by all | 3.3 s |
+| the candidate in workgroup memory, sized to the board | 3.3 s |
+| 32 threads per candidate | 2.8 s |
+| a part's pins sorted by net (no search for the pins of a net) | **1.45 s** |
+
+The wire was 85 % of the time; the overlap is little. The smooth placement takes 1.1 s for 1000
+candidates and is now the larger half.
 
 Earlier, without the annealing: the GPU's smooth placements were good (the engine measured its best at
 2071-2230) but kept 7-50 mm² of overlap; the engine's annealing cleared it by trading parts across the
@@ -64,8 +85,6 @@ board (2671 / 3640), and a least-movement legalizer between them cost some 15 % 
 
 ## Next
 
-- Bounding boxes of the nets kept per candidate, updated on a move (a pin inside the box does not need the
-  net read again): the annealing several times faster, and then more moves or more candidates.
 - Swaps of two parts as an annealing move, as the engine has.
 - Edge wishes and line-up into the GPU energy (the engine's EDGE_PULL and align terms), for boards
   that have them and for the race with `--wishes`.
