@@ -189,6 +189,8 @@ jobs:
       - name: pack
         run: |
           mkdir -p rel
+          # An artifact keeps no file modes: the commands are made executable again before they are packed.
+          chmod +x art/pcbcraft-*/engine/target/release/pcbcraft art/pcbcraft-*/engine/target/release/pcbcraft-store art/pcbcraft-macos-x86_64/pcbcraft* 2>/dev/null || true
           tar -czf rel/pcbcraft-linux-x86_64.tar.gz -C art/pcbcraft-linux-x86_64/engine/target/release pcbcraft pcbcraft-store
           if [ -d art/pcbcraft-macos-arm64 ]; then tar -czf rel/pcbcraft-macos-arm64.tar.gz -C art/pcbcraft-macos-arm64/engine/target/release pcbcraft pcbcraft-store; fi
           # Two files of one folder: the artifact holds them without the folders above.
