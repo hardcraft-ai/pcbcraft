@@ -315,6 +315,10 @@ pub fn fab_with(board_file: &Path, out_dir: &Path, variant: &str, base: Option<&
         Ok(f) => rep.files.extend(f),
         Err(e) => rep.warnings.push(format!("no assembly drawing: {e}")),
     }
+    match crate::fabdrawing::write(board_file, out_dir, &name) {
+        Ok(f) => rep.files.push(f),
+        Err(e) => rep.warnings.push(format!("no fabrication drawing: {e}")),
+    }
     rep.bom_lines = lines;
     rep.placed = placed;
     rep.no_part_number = none;

@@ -170,3 +170,28 @@ fn each_build_has_an_assembly_drawing() {
     assert!(!d.join("fab").read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".kicad_pcb")), "the copy drawn from is taken away");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The fabrication drawing goes with the manufacturing files: its table of holes counts every
+/// via and every hole of a part, and its notes say what the board is.
+#[test]
+fn the_fabrication_drawing_tells_the_holes_and_the_board() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-fabdwg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join("koe.kicad_pcb");
+    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true })).unwrap();
+    let (b, doc) = kicad::load(&file).unwrap();
+    let holes: usize = pcbcraft::fabdrawing::hole_table(&b).iter().map(|r| r.2).sum();
+    let thru = b.parts.iter().flat_map(|p| p.pads.iter()).filter(|p| p.kind != pcbcraft::board::PadKind::Smd && p.drill > 0.0).count();
+    assert_eq!(holes, b.vias.iter().filter(|v| v.drill > 0.0).count() + thru);
+    let notes = pcbcraft::fabdrawing::notes(&b, &doc);
+    assert!(notes[0].starts_with("Board ") && notes[0].contains("2 copper layers"), "{notes:?}");
+    if pcbcraft::kicad::run_cli(&["version"]).is_err() {
+        eprintln!("no kicad-cli here: the drawing is not made");
+        return;
+    }
+    let f = pcbcraft::fabdrawing::write(&file, &d, "koe").unwrap();
+    assert!(std::fs::read(&f).unwrap().starts_with(b"%PDF"));
+    assert!(!d.join("koe-fabrication.kicad_pcb").exists(), "the copy drawn from is taken away");
+    let _ = std::fs::remove_dir_all(&d);
+}
