@@ -61,6 +61,8 @@ pub struct Made {
     pub warnings: Vec<String>,
     pub candidate: Option<Candidate>,
     pub deadline: Option<String>,
+    /// The named reviewers of the project, each with the key of their own link (`#k=KEY`).
+    pub keys: Vec<(crate::reviewers::Reviewer, String)>,
 }
 
 /// The checklist every review starts from: what goes wrong on boards most often, in the order a
@@ -544,6 +546,24 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
             send.set("widget", w.as_str().into());
         }
     }
+    // Every named reviewer gets a key of their own; the review keeps only its hash.
+    let keys: Vec<(crate::reviewers::Reviewer, String)> = crate::reviewers::read(path)
+        .unwrap_or_else(|e| {
+            warnings.push(format!("reviewers: {e}"));
+            Vec::new()
+        })
+        .into_iter()
+        .map(|r| (r, new_id()))
+        .collect();
+    let reviewers = Json::Arr(
+        keys.iter()
+            .map(|(r, k)| {
+                let mut j = r.to_json();
+                j.set("key", crate::reviewers::key_hash(k).into());
+                j
+            })
+            .collect(),
+    );
     let n_files = files.len();
     let n_q = qs.len();
     let review = Json::obj(vec![
@@ -563,6 +583,7 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
         ("questions", Json::Arr(qs)),
         ("send", send),
         ("deadline", deadline.clone().map(Json::from).unwrap_or(Json::Null)),
+        ("reviewers", reviewers),
         (
             "candidate",
             candidate
@@ -575,5 +596,5 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
     let mut all = Vec::new();
     walk(out, &mut all);
     let total: u64 = all.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
-    Ok(Made { dir: out.to_path_buf(), id, files: n_files, bytes: total, questions: n_q, models, sheets, warnings, candidate, deadline })
+    Ok(Made { dir: out.to_path_buf(), id, files: n_files, bytes: total, questions: n_q, models, sheets, warnings, candidate, deadline, keys })
 }

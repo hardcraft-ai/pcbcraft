@@ -148,3 +148,36 @@ fn a_candidate_is_tagged_and_said() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Named reviewers: kept by name in the project, each given a key of their own in a review, of
+/// which the review keeps only the hash the page tells them by.
+#[test]
+fn each_named_reviewer_has_a_link_of_their_own() {
+    use pcbcraft::reviewers::{self, Reviewer};
+    let d = dir("reviewers");
+    let board = d.join("koe.kicad_pcb");
+    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 2, layers: 2, placed: true })).unwrap();
+    pcbcraft::workspace::work_here(&board);
+    reviewers::add(&board, Reviewer { name: "Matti".into(), required: true, areas: vec!["Power".into()] }).unwrap();
+    reviewers::add(&board, Reviewer { name: "Liisa".into(), required: false, areas: vec![] }).unwrap();
+    reviewers::add(&board, Reviewer { name: "matti".into(), required: true, areas: vec!["Power".into(), "Radio".into()] }).unwrap();
+    let list = reviewers::read(&board).unwrap();
+    assert_eq!(list.len(), 2, "a name once, told apart without case");
+    assert_eq!(list[0].areas, ["Power", "Radio"]);
+    assert!(reviewers::remove(&board, "Nobody").is_err());
+
+    let out = d.join("review");
+    let made = review::make(&board, &out, &Options { page: Some(page()), no_models: true, ..Default::default() }).unwrap();
+    assert_eq!(made.keys.len(), 2);
+    assert_ne!(made.keys[0].1, made.keys[1].1);
+    let text = std::fs::read_to_string(out.join("review.json")).unwrap();
+    let r = Json::parse(&text).unwrap();
+    let rs = r.get("reviewers").unwrap().as_arr();
+    assert_eq!(rs[0].get("name").and_then(|v| v.as_str()), Some("matti"));
+    assert_eq!(rs[0].get("key").and_then(|v| v.as_str()), Some(reviewers::key_hash(&made.keys[0].1).as_str()));
+    for (_, k) in &made.keys {
+        assert!(!text.contains(k.as_str()), "the key itself is not in the review");
+    }
+    // The page hashes as the browser does: SHA-256 in lower-case hex.
+    assert_eq!(reviewers::key_hash("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}

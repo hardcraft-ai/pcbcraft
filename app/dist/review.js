@@ -20,6 +20,22 @@ if (!R) {
   throw new Error('no review.json');
 }
 const key = `pcbcraft-review:${R.id || location.pathname}`;
+
+// A link of one's own (ADDRESS#k=KEY): the page knows who answers by the hash the review keeps of
+// each key, and the key goes with the answers. Kept in this browser, so the plain address does too.
+const KEYED = `${key}:k`;
+let mykey = new URLSearchParams(location.hash.slice(1)).get('k');
+try {
+  if (mykey) localStorage.setItem(KEYED, mykey);
+  else mykey = localStorage.getItem(KEYED);
+} catch { /* private window: for this visit */ }
+if (location.hash.includes('k=')) history.replaceState(null, '', location.pathname + location.search);
+let me = null;
+if (mykey && (R.reviewers || []).length && crypto.subtle) {
+  const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(mykey)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  me = R.reviewers.find((r) => r.key === h) || null;
+}
+const mine = (group) => !!me?.areas?.some((a) => a.toLowerCase() === String(group || '').toLowerCase());
 document.title = `${R.title} · review`;
 $('title').textContent = R.title;
 $('meta').textContent = [
@@ -166,11 +182,12 @@ const keep = () => {
   count();
 };
 function questions() {
-  const qs = R.questions || [];
+  // The reviewer's own groups first, the rest as they come.
+  const qs = (R.questions || []).map((q, i) => [q, i]).sort((a, b) => (mine(b[0].group) - mine(a[0].group)) || a[1] - b[1]).map(([q]) => q);
   let group = null;
   const html = [];
   for (const q of qs) {
-    if (q.group !== group) { group = q.group; html.push(`<div class="group">${esc(group || 'Questions')}</div>`); }
+    if (q.group !== group) { group = q.group; html.push(`<div class="group">${esc(group || 'Questions')}${mine(group) ? ' · yours' : ''}</div>`); }
     const a = answers[q.id] || {};
     const about = (q.about || []).length ? ` <span class="about" data-about="${esc(q.about.join('|'))}" title="Show on the board">${esc(q.about.join(', '))}</span>` : '';
     html.push(`<div class="q ${a.a || ''} ${a.text ? 'open' : ''}" data-q="${esc(q.id)}">
@@ -221,6 +238,12 @@ for (const id of ['general', 'who', 'email']) {
   $(id).value = saved[id] || '';
   $(id).addEventListener('input', keep);
 }
+if (me) {
+  $('who').value = me.name;
+  $('who').closest('label').style.display = 'none';
+  const areas = (me.areas || []).length ? ` Yours first: ${me.areas.map(esc).join(', ')}.` : '';
+  $('intro').innerHTML = `Reviewing as <b>${esc(me.name)}</b>, with your own link: your answers go under your name.${areas} ${$('intro').innerHTML}`;
+}
 function count() {
   const qs = R.questions || [];
   const n = qs.filter((q) => answers[q.id]?.a).length;
@@ -234,7 +257,8 @@ function count() {
 function asText(full = true) {
   const qs = R.questions || [];
   const n = qs.filter((q) => answers[q.id]?.a).length;
-  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}${R.candidate?.commit ? ` (${R.candidate.commit.slice(0, 10)})` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ''];
+  const by = me?.name || $('who').value.trim();
+  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}${R.candidate?.commit ? ` (${R.candidate.commit.slice(0, 10)})` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ...(by ? [`By ${by}${me ? ' (own link)' : ''}`] : []), ''];
   let group = null;
   for (const q of qs) {
     const a = answers[q.id] || {};
@@ -284,7 +308,8 @@ $('send').addEventListener('click', async () => {
   if (R.candidate) { body.set('candidate', R.candidate.tag || ''); body.set('commit', R.candidate.commit || ''); }
   if (R.deadline) body.set('deadline', R.deadline);
   body.set('link', location.href.split('#')[0]);
-  body.set('name', $('who').value);
+  body.set('name', me?.name || $('who').value);
+  if (mykey) body.set('key', mykey);
   body.set('email', $('email').value);
   body.set('answers', asText(false));
   $('send').disabled = true;

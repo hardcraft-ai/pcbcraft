@@ -770,6 +770,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --days N: open for answers N days; the page says until when.
                                            Whoever has the folder's address sees the board: put it
                                            where only those you give the address find it
+  pcbcraft reviewers BOARD [--add NAME [--required] [--area GROUP …] | --remove NAME] [--json]
+                                           the named reviewers of the project (reviewers.json, names
+                                           only): each review gives each of them a link of their own
+                                           (ADDRESS#k=KEY), so the page and the answers say who it
+                                           is. --required: their answer is needed before a release.
+                                           --area: the groups of questions that are theirs, shown
+                                           to them first
   pcbcraft enclosure BOARD [--all] [--json]
                                            what the board asks of a box around it, for whoever designs
                                            one: the outline, the thickness, the mounting holes, how
@@ -1471,6 +1478,7 @@ fn main() -> ExitCode {
         "proof" => proof_cmd(&argv[1..]),
         "report" => report_cmd(&argv[1..]),
         "review" => review_cmd(&argv[1..]),
+        "reviewers" => reviewers_cmd(&argv[1..]),
         "mark" => mark_cmd(&argv[1..]),
         "release" => release_cmd(&argv[1..]),
         "testpoints" => testpoints_cmd(&argv[1..]),
@@ -9116,6 +9124,20 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
                 ("warnings", Json::Arr(made.warnings.iter().map(|w| w.as_str().into()).collect())),
                 ("candidate", made.candidate.as_ref().map(|c| Json::obj(vec![("tag", c.tag.as_str().into()), ("commit", c.commit.as_str().into()), ("new", c.new.into()), ("branch", c.branch.as_str().into())])).unwrap_or(Json::Null)),
                 ("deadline", made.deadline.clone().map(Json::from).unwrap_or(Json::Null)),
+                (
+                    "reviewers",
+                    Json::Arr(
+                        made.keys
+                            .iter()
+                            .map(|(r, k)| {
+                                let mut j = r.to_json();
+                                j.set("key", k.as_str().into());
+                                j.set("link", format!("#k={k}").into());
+                                j
+                            })
+                            .collect(),
+                    ),
+                ),
             ])
             .pretty()
         );
@@ -9133,6 +9155,12 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(d) = &made.deadline {
         println!("  open     for answers until {d} (UTC); the page says so and takes none after");
     }
+    for (r, k) in &made.keys {
+        println!("  reviewer {}{}: ADDRESS#k={k}", r.name, if r.required { " (required)" } else { "" });
+    }
+    if !made.keys.is_empty() {
+        println!("           each their own link: the review's address and the key after it. The key is not kept anywhere else: send the links now");
+    }
     for w in &made.warnings {
         println!("  warning  {w}");
     }
@@ -9142,6 +9170,35 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
     }
     println!("  look     python3 -m http.server -d {} 8000, then http://localhost:8000/", made.dir.display());
     Ok(made.warnings.is_empty())
+}
+
+fn reviewers_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::reviewers::{self, Reviewer};
+    let a = Args::parse(argv, &["json", "required"])?;
+    let path = a.board()?;
+    let (list, wrote) = if let Some(name) = a.get("add") {
+        let areas = a.all("area").iter().flat_map(|s| s.split(',')).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let (l, f) = reviewers::add(&path, Reviewer { name: name.trim().to_string(), required: a.has("required"), areas })?;
+        (l, Some(f))
+    } else if let Some(name) = a.get("remove") {
+        let (l, f) = reviewers::remove(&path, name)?;
+        (l, Some(f))
+    } else {
+        (reviewers::read(&path)?, None)
+    };
+    if a.has("json") {
+        println!("{}", Json::obj(vec![("file", reviewers::file_of(&path).to_string_lossy().to_string().into()), ("reviewers", Json::Arr(list.iter().map(Reviewer::to_json).collect()))]).pretty());
+        return Ok(true);
+    }
+    if list.is_empty() {
+        println!("reviewers  none named: a review is open to whoever has its address, each writes their name (pcbcraft reviewers BOARD --add NAME)");
+    } else {
+        println!("reviewers  {} named{}", list.len(), wrote.map(|f| format!(", kept in {}", f.display())).unwrap_or_default());
+        for r in &list {
+            println!("  {}{}{}", r.name, if r.required { "  required" } else { "" }, if r.areas.is_empty() { String::new() } else { format!("  {}", r.areas.join(", ")) });
+        }
+    }
+    Ok(true)
 }
 
 fn code_cmd(argv: &[String]) -> Result<bool, String> {
