@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod alike;
+pub mod assembly;
 pub mod board;
 pub mod calc;
 pub mod bench;

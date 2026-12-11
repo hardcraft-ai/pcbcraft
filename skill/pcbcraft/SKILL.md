@@ -835,6 +835,11 @@ ordered, kept under the git tag). In it, all named after the board and its revis
 
 - `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the fab takes them;
 - `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
+- `…-assembly-top.pdf` (and `…-assembly-bottom.pdf`, seen from below, when parts go on the back): the assembly
+  drawing, drawn by KiCad from the fabrication layers - each part's body, pads and reference, pin 1 marked, a part
+  not fitted crossed out; the title block names the variant, lists the parts left out and the values it changes,
+  and counts the parts on each face. A variant gets its own (`fab/NAME/`). The references come from the
+  footprints' F.Fab text: a footprint without one shows its body only;
 - `…-schematic.pdf`: every sheet of the schematic;
 - `…-proof-a4.pdf` (or `a3`): the board at its true size: where the parts stand, each face, each copper layer;
 - `…-report.pdf`: the report of the board, told from the notes (above).

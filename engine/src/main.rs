@@ -677,7 +677,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR] [--variant NAME|all]
                                            manufacturing files for JLCPCB: Gerbers and drills in a zip,
-                                           bill of materials, placement list (default DIR: fab), and
+                                           bill of materials, placement list, assembly drawings (a
+                                           page a face with parts, not fitted crossed out; default
+                                           DIR: fab), and
                                            the papers for whoever reviews the design: the schematic as
                                            a PDF, the board on paper at its true size and the report
                                            of the board (pcbcraft report). Says where

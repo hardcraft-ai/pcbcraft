@@ -144,3 +144,29 @@ fn a_part_left_out_that_was_a_net_s_only_link_is_told() {
     assert!(b.parts.iter().find(|q| q.refdes == p).unwrap().has_attr("dnp"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Each build has an assembly drawing of its own, made by KiCad with the manufacturing files;
+/// references in a title block are joined into runs.
+#[test]
+fn each_build_has_an_assembly_drawing() {
+    assert_eq!(pcbcraft::assembly::ranges(&["R5".into(), "R3".into(), "C1".into(), "R4".into(), "R9".into(), "C2".into(), "U1A".into()]), vec!["C1, C2", "R3-R5", "R9", "U1A"]);
+    if pcbcraft::kicad::run_cli(&["version"]).is_err() {
+        eprintln!("no kicad-cli here: the drawing is not made");
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("pcbcraft-variant-asm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let file = d.join("koe.kicad_pcb");
+    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 3, layers: 2, placed: true })).unwrap();
+    let (mut b, mut doc) = kicad::load(&file).unwrap();
+    let r = b.parts[0].refdes.clone();
+    variant::add(&mut b, &mut doc, "Lite", None).unwrap();
+    variant::set(&mut b, &mut doc, "Lite", std::slice::from_ref(&r), &Change { dnp: Some(true), ..Default::default() }).unwrap();
+    kicad::save(&b, &doc, &file, &Default::default()).unwrap();
+    let (_, _, made, _) = pcbcraft::release::fab_variant(&file, &d.join("fab"), "Lite").unwrap();
+    let drawing = made.files.iter().find(|f| f.to_string_lossy().ends_with("-Lite-assembly-top.pdf"));
+    assert!(drawing.is_some_and(|f| std::fs::read(f).unwrap().starts_with(b"%PDF")), "{:?} {:?}", made.files, made.warnings);
+    assert!(!d.join("fab").read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".kicad_pcb")), "the copy drawn from is taken away");
+    let _ = std::fs::remove_dir_all(&d);
+}
