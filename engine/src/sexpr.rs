@@ -135,7 +135,7 @@ impl Sx {
     fn emit_like(&self, old: &str, out: &mut String, depth: usize) {
         let Sx::List(v) = self else { return self.emit(out, depth) };
         let Ok(was) = Sx::parse(old) else { return self.emit(out, depth) };
-        if was == *self {
+        if was == *self && !loose_points(old) {
             out.push_str(old);
             return;
         }
@@ -146,9 +146,13 @@ impl Sx {
         let mut broke = false;
         for (k, x) in v.iter().enumerate() {
             if let Sx::List(_) = x {
-                out.push('\n');
-                for _ in 0..=depth {
-                    out.push('\t');
+                if on_the_line(v, k, out) {
+                    out.push(' ');
+                } else {
+                    out.push('\n');
+                    for _ in 0..=depth {
+                        out.push('\t');
+                    }
                 }
                 let same = (0..spans.len()).find(|&i| !used[i] && spans[i].1 == *x);
                 let like = same.or_else(|| {
@@ -200,9 +204,13 @@ impl Sx {
                 let mut broke = false;
                 for (k, x) in v.iter().enumerate() {
                     if let Sx::List(_) = x {
-                        out.push('\n');
-                        for _ in 0..=depth {
-                            out.push('\t');
+                        if on_the_line(v, k, out) {
+                            out.push(' ');
+                        } else {
+                            out.push('\n');
+                            for _ in 0..=depth {
+                                out.push('\t');
+                            }
                         }
                         x.emit(out, depth + 1);
                         broke = true;
@@ -223,6 +231,31 @@ impl Sx {
             }
         }
     }
+}
+
+/// The longest line KiCad adds another point to.
+const POINTS_LINE: usize = 99;
+
+/// KiCad writes every list on a line of its own, but for points: an `(xy …)` after another stays
+/// on its line until the line is 99 long. Written the same way here, a file KiCad saves again
+/// comes out as it went in.
+fn on_the_line(v: &[Sx], k: usize, out: &str) -> bool {
+    let point = |x: &Sx| matches!(x, Sx::List(_)) && x.head() == "xy";
+    k > 0 && point(&v[k]) && point(&v[k - 1]) && out.len() - out.rfind('\n').map_or(0, |i| i + 1) < POINTS_LINE
+}
+
+/// True when the text has a point on a line of its own where KiCad would have put it after the
+/// one before: such text is written anew, not kept.
+fn loose_points(old: &str) -> bool {
+    let mut before: Option<&str> = None;
+    for l in old.lines() {
+        let point = |l: &str| l.trim_start().starts_with("(xy ");
+        if point(l) && before.is_some_and(|b| point(b) && b.len() < POINTS_LINE) {
+            return true;
+        }
+        before = Some(l);
+    }
+    false
 }
 
 /// The text of each list directly inside the outermost one.
@@ -382,5 +415,22 @@ mod layout_tests {
         assert!(text.contains("(wire (pts (xy 0 0) (xy 1 0)) (uuid \"w\"))"), "{text}");
         assert!(text.contains("(version 1)"), "{text}");
         assert_eq!(Sx::parse(&text).unwrap(), x);
+    }
+
+    /// Points stand on one line as KiCad writes them, a new line begun when the line is 99 long;
+    /// text that has each point on a line of its own is written anew, though nothing changed.
+    #[test]
+    fn points_share_a_line() {
+        let wire = Sx::parse("(wire (pts (xy 1 2) (xy 3 4)) (uuid \"w\"))").unwrap();
+        assert_eq!(wire.write(), "(wire\n\t(pts\n\t\t(xy 1 2) (xy 3 4)\n\t)\n\t(uuid \"w\")\n)\n");
+        let many = Sx::list("pts", (0..12).map(|i| Sx::list("xy", vec![Sx::num(100.25 + i as f64), Sx::num(-20.5)])).collect());
+        let text = many.write();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert!(lines[1].len() >= 99 && lines[1].len() < 99 + 20, "{text}");
+        let old = "(wire\n\t(pts\n\t\t(xy 1 2)\n\t\t(xy 3 4)\n\t)\n\t(uuid \"w\")\n)";
+        assert_eq!(wire.write_like(old), wire.write());
+        let kept = "(wire (pts (xy 1 2) (xy 3 4)) (uuid \"w\"))";
+        assert_eq!(wire.write_like(kept), format!("{kept}\n"));
     }
 }
