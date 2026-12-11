@@ -20,9 +20,53 @@ if (!R) {
   throw new Error('no review.json');
 }
 const key = `pcbcraft-review:${R.id || location.pathname}`;
+
+// A link of one's own (ADDRESS#k=KEY): the page knows who answers by the hash the review keeps of
+// each key, and the key goes with the answers. Kept in this browser, so the plain address does too.
+const KEYED = `${key}:k`;
+let mykey = new URLSearchParams(location.hash.slice(1)).get('k');
+try {
+  if (mykey) localStorage.setItem(KEYED, mykey);
+  else mykey = localStorage.getItem(KEYED);
+} catch { /* private window: for this visit */ }
+if (location.hash.includes('k=')) history.replaceState(null, '', location.pathname + location.search);
+let me = null;
+if (mykey && (R.reviewers || []).length && crypto.subtle) {
+  const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(mykey)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  me = R.reviewers.find((r) => r.key === h) || null;
+}
+const mine = (group) => !!me?.areas?.some((a) => a.toLowerCase() === String(group || '').toLowerCase());
 document.title = `${R.title} · review`;
 $('title').textContent = R.title;
-$('meta').textContent = [R.revision, R.made && new Date(R.made).toLocaleDateString(), R.by && `by ${R.by}`].filter(Boolean).join(' · ');
+$('meta').textContent = [
+  R.candidate ? `candidate ${R.candidate.tag} (${String(R.candidate.commit || '').slice(0, 10)})` : R.revision,
+  R.made && new Date(R.made).toLocaleDateString(),
+  R.by && `by ${R.by}`,
+].filter(Boolean).join(' · ');
+
+// A newer review of the board: this one stays to be looked at, the answers belong to that one.
+if (R.superseded?.url) {
+  $('newer').style.display = 'block';
+  $('newer').innerHTML = `A newer review of this board is out${R.superseded.revision ? ` (${esc(R.superseded.revision)})` : ''}: <a href="${esc(R.superseded.url)}">go to it</a>. This one stays here to be looked at.`;
+}
+
+// The time the review is open for answers, and whether it still is.
+const until = R.deadline ? new Date(R.deadline) : null;
+const closed = () => !!(until && Date.now() > until.getTime()) || !!R.superseded?.url;
+function term() {
+  if (!until && !R.superseded?.url) return;
+  const day = until?.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  if (closed()) {
+    $('term').className = 'closed';
+    $('term').textContent = R.superseded?.url ? 'This review is closed: a newer one has taken its place.' : `The review closed on ${day}. The board can still be looked at; answers are no longer taken.`;
+    $('send').disabled = true;
+    return;
+  }
+  const left = (until.getTime() - Date.now()) / 864e5;
+  const say = left >= 2 ? `${Math.floor(left)} days left` : left >= 1 ? '1 day left' : `${Math.max(1, Math.round(left * 24))} hours left`;
+  $('term').className = 'open';
+  $('term').textContent = `Open for answers until ${day} (${say}).`;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Tabs: frames are made when first shown, the Gerbers read then too.
@@ -138,11 +182,12 @@ const keep = () => {
   count();
 };
 function questions() {
-  const qs = R.questions || [];
+  // The reviewer's own groups first, the rest as they come.
+  const qs = (R.questions || []).map((q, i) => [q, i]).sort((a, b) => (mine(b[0].group) - mine(a[0].group)) || a[1] - b[1]).map(([q]) => q);
   let group = null;
   const html = [];
   for (const q of qs) {
-    if (q.group !== group) { group = q.group; html.push(`<div class="group">${esc(group || 'Questions')}</div>`); }
+    if (q.group !== group) { group = q.group; html.push(`<div class="group">${esc(group || 'Questions')}${mine(group) ? ' · yours' : ''}</div>`); }
     const a = answers[q.id] || {};
     const about = (q.about || []).length ? ` <span class="about" data-about="${esc(q.about.join('|'))}" title="Show on the board">${esc(q.about.join(', '))}</span>` : '';
     html.push(`<div class="q ${a.a || ''} ${a.text ? 'open' : ''}" data-q="${esc(q.id)}">
@@ -193,6 +238,12 @@ for (const id of ['general', 'who', 'email']) {
   $(id).value = saved[id] || '';
   $(id).addEventListener('input', keep);
 }
+if (me) {
+  $('who').value = me.name;
+  $('who').closest('label').style.display = 'none';
+  const areas = (me.areas || []).length ? ` Yours first: ${me.areas.map(esc).join(', ')}.` : '';
+  $('intro').innerHTML = `Reviewing as <b>${esc(me.name)}</b>, with your own link: your answers go under your name.${areas} ${$('intro').innerHTML}`;
+}
 function count() {
   const qs = R.questions || [];
   const n = qs.filter((q) => answers[q.id]?.a).length;
@@ -206,7 +257,8 @@ function count() {
 function asText(full = true) {
   const qs = R.questions || [];
   const n = qs.filter((q) => answers[q.id]?.a).length;
-  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ''];
+  const by = me?.name || $('who').value.trim();
+  const lines = [`Review of ${R.title}${R.revision ? ` ${R.revision}` : ''}${R.candidate?.commit ? ` (${R.candidate.commit.slice(0, 10)})` : ''}`, `${location.href.split('#')[0]}`, `${n} of ${qs.length} questions answered`, ...(by ? [`By ${by}${me ? ' (own link)' : ''}`] : []), ''];
   let group = null;
   for (const q of qs) {
     const a = answers[q.id] || {};
@@ -232,6 +284,7 @@ if (send?.widget) {
 }
 if (!send?.url) $('send').textContent = 'Save the review as a file';
 $('send').addEventListener('click', async () => {
+  if (closed()) return term();
   const text = asText();
   if (!send?.url) {
     const a = document.createElement('a');
@@ -252,8 +305,11 @@ $('send').addEventListener('click', async () => {
   body.set('board', R.board || R.title);
   body.set('revision', R.revision || '');
   body.set('review', R.id || '');
+  if (R.candidate) { body.set('candidate', R.candidate.tag || ''); body.set('commit', R.candidate.commit || ''); }
+  if (R.deadline) body.set('deadline', R.deadline);
   body.set('link', location.href.split('#')[0]);
-  body.set('name', $('who').value);
+  body.set('name', me?.name || $('who').value);
+  if (mykey) body.set('key', mykey);
   body.set('email', $('email').value);
   body.set('answers', asText(false));
   $('send').disabled = true;
@@ -386,6 +442,8 @@ function onPointer(p, e, kind) {
 
 questions();
 count();
+term();
+setInterval(term, 60e3);
 // First the board and its schematic side by side when there are both and the room for them.
 const first = location.hash.slice(1);
 const wide = !matchMedia('(max-width: 820px)').matches;

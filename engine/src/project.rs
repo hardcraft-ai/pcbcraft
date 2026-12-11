@@ -636,6 +636,14 @@ pub fn rev_number(rev: &str) -> Option<u32> {
     rev.strip_prefix('r').filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?.parse().ok().filter(|n| *n > 0)
 }
 
+/// The revision and number of a candidate written as r2-rc1.
+pub fn candidate_of(tag: &str) -> Option<(String, u32)> {
+    let (rev, k) = tag.split_once("-rc")?;
+    rev_number(rev)?;
+    let k: u32 = k.parse().ok().filter(|k| *k > 0)?;
+    (format!("{rev}-rc{k}") == tag).then(|| (rev.to_string(), k))
+}
+
 impl Project {
     /// The revisions released so far, ascending. A release is a tag r1, r2 … in the repository.
     pub fn revs(&self) -> Vec<u32> {
@@ -673,6 +681,46 @@ impl Project {
         } else {
             rev.trim().to_string()
         }
+    }
+
+    /// The candidates of the next revision tagged so far (r2-rc1, r2-rc2 …), by number, ascending.
+    pub fn candidates(&self) -> Vec<u32> {
+        let next = self.next_rev();
+        let mut v: Vec<u32> = self
+            .git(&["tag", "--list", &format!("{next}-rc*")])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|t| candidate_of(t).filter(|(r, _)| *r == next).map(|(_, k)| k))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The candidate the board file on disk is: the newest tag of the next revision whose board
+    /// file is the same as this one. None when the board has changed since, or there is none.
+    pub fn candidate_now(&self) -> Option<String> {
+        let next = self.next_rev();
+        let file = self.board_file.to_string_lossy().to_string();
+        self.candidates().into_iter().rev().map(|k| format!("{next}-rc{k}")).find(|t| self.git(&["diff", "--quiet", t, "--", &file]).is_ok())
+    }
+
+    /// Name the project as it stands a candidate of the next revision, for others to review: the
+    /// project is committed and the commit tagged r2-rc1, r2-rc2 … A board that has not changed
+    /// since the last candidate is that candidate still. Returns the tag, whether it is new, and
+    /// its commit.
+    pub fn candidate(&self, note: &str) -> Result<(String, bool, String), String> {
+        self.ensure_repo()?;
+        if let Some(tag) = self.candidate_now() {
+            let commit = self.git(&["rev-list", "-n", "1", &tag])?;
+            return Ok((tag, false, commit));
+        }
+        let next = self.next_rev();
+        let tag = format!("{next}-rc{}", self.candidates().last().copied().unwrap_or(0) + 1);
+        let subject = format!("pcbcraft: candidate {tag} for review{}", if note.is_empty() { String::new() } else { format!(" ({note})") });
+        self.keep_all(&subject)?;
+        self.git(&["tag", "-a", &tag, "-m", &subject])?;
+        let commit = self.git(&["rev-list", "-n", "1", &tag])?;
+        Ok((tag, true, commit))
     }
 
     /// Release: commit the files in `folder` (the manufacturing files made from the board as

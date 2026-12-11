@@ -25,7 +25,34 @@ Check what the reviewer would trip over first, and say it to the user:
   (`pcbcraft notes BOARD --add "…" --kind purpose`).
 - `pcbcraft models BOARD`: parts without a 3D model are drawn as boxes. That is fine for a review; say so.
 
-## 2. The questions
+## 2. A candidate, a time and the reviewers
+
+A review of a board that is to be ordered is best made of a **candidate** of its next revision:
+`--rc` commits the project and tags it r2-rc1 (r2-rc2 after changes, the same tag again while the board
+is unchanged). The boards of the review say r2-rc1 in print, so a prototype ordered from it is never taken
+for r2, and the tag says what every comment was about. Work towards the revision in a branch of its own
+(`git switch -c rev/r2`), candidates tagged on it; `pcbcraft release` once the answers are dealt with.
+
+`--days N` keeps the review open for answers N days: the page shows the time left and takes no
+answers after it. Agree on the time with the user; a week is usual, two for a busy reviewer.
+
+**Named reviewers** are kept with the project, by name only (no addresses: a project may be public):
+
+```
+pcbcraft reviewers BOARD --add "Matti" --required --area Power --area Radio
+pcbcraft reviewers BOARD --add "Liisa"
+pcbcraft reviewers BOARD            # the list
+```
+
+Each review then gives each of them a key of their own: their link is the review's address followed by
+`#k=KEY` (printed by `pcbcraft review`, under `reviewers` with `--json`). The page greets them by name,
+shows their areas first, and sends the key with their answers; the review keeps only a SHA-256 hash of each
+key, so the service taking the answers tells who sent them by hashing the key and finding it among the
+`reviewers` of the review's `review.json`. The keys are not kept anywhere: send the links when the review is
+made. A link passed on lets the next person answer under the same name: say so to the user.
+`--required` means their answer is wanted before the revision is released.
+
+## 3. The questions
 
 Every review carries a short checklist that comes with PCBCraft (fit, parts, circuit, making). Talk through with
 the user what else this board needs answered, and write it into a text file of the project:
@@ -41,18 +68,19 @@ the user what else this board needs answered, and write it into a text file of t
 One question a line, `# name` starts a group, `@U3` or `@net:VCC` ties a question to a part or net (the reviewer
 clicks it and the board flies there). `--no-checklist` leaves the checklist out when the user's list covers it.
 
-## 3. Where the answers go
+## 4. Where the answers go
 
 - `--send URL`: the page posts the answers to that address as a form (fields `board`, `revision`, `review`, `link`,
-  `name`, `email`, `answers`). The form service decides where they end up: a mailbox, a ticket, a database. A
+  `name`, `email`, `answers`; with `--rc` also `candidate` and `commit`, with `--days` `deadline`, with an own link
+  `key`). The form service decides where they end up: a mailbox, a ticket, a database. A
   service that asks for a proof of work (ALTCHA) takes `--challenge URL` and `--widget URL` too.
 - Without `--send`, the reviewer saves the answers as a text file and sends it back by hand. Good enough for one
   colleague; say so to the user.
 
-## 4. Making and publishing
+## 5. Making and publishing
 
 ```
-pcbcraft review BOARD [-o DIR] [--questions FILE] [--by "NAME"] [--send URL …]
+pcbcraft review BOARD [-o DIR] [--rc] [--days N] [--questions FILE] [--by "NAME"] [--send URL …]
 ```
 
 Without `-o` the review goes into the project's fab folder (`fab/review`). It makes the manufacturing files the
@@ -64,7 +92,7 @@ meant for that): `https://host/<id>/`. Any static host does: a company web serve
 with a web front. The folder has a `robots.txt` that keeps it out of search engines and pages that say the same;
 the server should not list its folders. To withdraw a review, delete its folder.
 
-## 5. A review service of one's own
+## 6. A review service of one's own
 
 Inside a company the reviews often have to stay on its own network. What a service needs is small enough to make
 with the user in an afternoon, in whatever the place already runs:
@@ -76,7 +104,10 @@ with the user in an afternoon, in whatever the place already runs:
   would need CORS): an HTTP `POST` of an ordinary form, `application/x-www-form-urlencoded`, with the fields
   `board`, `revision`, `review` (the id), `link`, `name`, `email` and `answers` (plain text, every answered or
   remarked question on its own line, a few kilobytes at most), and `website`, a trap that a person leaves empty:
-  drop what has it filled. Answer with any 2xx status, best with JSON `{"ok": true, "nro": N}` (the number is
+  drop what has it filled. A candidate's answers carry `candidate` and `commit`; refuse them after `deadline`
+  (the page does, but a page can be fooled). With `key`: hash it (SHA-256, lower-case hex), find it among the
+  `reviewers` of that review's `review.json`, and take the name from there, not from the form; a later answer
+  with the same key replaces the earlier one. Answer with any 2xx status, best with JSON `{"ok": true, "nro": N}` (the number is
   shown to the reviewer); `{"ok": false, "error": "…"}` or a 4xx/5xx shows the reviewer that it failed, and their
   answers stay in their browser to send again.
 - **Keeping and telling**: write each answer where the team reads it (a file per answer, a ticket, a mail, a chat
@@ -88,9 +119,10 @@ A proof-of-work check against robots (`--challenge`, `--widget`) is for a servic
 internal network the trap field is enough. Try the whole way once with a made-up board (`pcbcraft synth`) before
 a real one goes in.
 
-## 6. When the answers come
+## 7. When the answers come
 
 Read them with the user. Each issue becomes a note of the project (`pcbcraft notes BOARD --add "…" --kind open
 --about U3`), or a fix at once; a question answered OK that settles an open note closes it (`pcbcraft notes BOARD --done N --say "…"`). Make
-the next review from the changed board: a new folder, a new address, the old one deleted when it is no longer
-needed.
+the next review from the changed board: a new candidate, a new folder, a new address. The old review can stay
+to be looked at, closed: add `"superseded": {"url": "NEW ADDRESS", "revision": "r2-rc2"}` to its `review.json`
+and its page points to the new one and takes no more answers.

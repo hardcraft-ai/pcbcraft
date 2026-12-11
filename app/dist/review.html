@@ -10,7 +10,7 @@
 :root { --bg: #0b0e14; --panel: #121722; --panel2: #171d2b; --line: #26304a; --dim: #8a96ad; --text: #d7deea; --neon: #7dd3fc; --brass: #d9b45a; --good: #4ade80; --bad: #f87171; --warn: #fbbf24; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-body { display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr 380px; grid-template-areas: "head head" "main side"; overflow: hidden; }
+body { display: grid; grid-template-rows: auto auto 1fr; grid-template-columns: 1fr 380px; grid-template-areas: "head head" "newer newer" "main side"; overflow: hidden; }
 body.wide { grid-template-columns: 1fr 0; }
 header { grid-area: head; display: flex; align-items: center; gap: 16px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
 header h1 { font-size: 16px; margin: 0; font-weight: 650; }
@@ -63,6 +63,11 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
 #sent { margin-top: 10px; font-size: 13px; }
 #sent.err { color: var(--bad); }
 #sent.ok { color: var(--good); }
+#term { border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; margin: 0 0 10px; font-size: 13px; display: none; }
+#term.open { display: block; border-color: var(--brass); }
+#term.closed { display: block; border-color: var(--bad); color: var(--bad); }
+#newer { grid-area: newer; display: none; padding: 7px 14px; background: var(--warn); color: #241a00; font-size: 13px; }
+#newer a { color: inherit; font-weight: 650; }
 .count { color: var(--dim); font-size: 13px; }
 .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 #picked { position: sticky; top: -12px; z-index: 2; background: var(--panel); padding: 6px 0; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); margin: -4px 0 6px; display: none; }
@@ -98,7 +103,7 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
 #gstat b { color: var(--neon); font-weight: 600; }
 .empty { display: grid; place-items: center; height: 100%; color: var(--dim); padding: 30px; text-align: center; }
 @media (max-width: 820px) {
-  body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; grid-template-areas: "head" "main"; }
+  body { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; grid-template-areas: "head" "newer" "main"; }
   #side { display: none; }
   body.review #side { display: block; grid-area: main; border: 0; }
   body.review main { display: none; }
@@ -123,6 +128,7 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
     <button data-tab="review" id="t_review" title="The questions of the review, beside what you look at">Review</button>
   </nav>
 </header>
+<div id="newer"></div>
 <main>
   <div id="splitter" title="Drag to share the room between board and schematic; double-click for half and half"></div>
   <section id="board"></section>
@@ -144,6 +150,7 @@ label.f { display: block; font-size: 12px; color: var(--dim); margin-top: 10px; 
 </main>
 <aside id="side">
   <h2>Review</h2>
+  <div id="term"></div>
   <p class="intro" id="intro">Answer what you can; a remark goes with any answer. Pick a part or a net on the board or the schematic to tie it to a remark.</p>
   <div id="picked"></div>
   <div id="questions"></div>

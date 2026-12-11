@@ -32,6 +32,10 @@ pub fn standing(board: &Board, path: &Path) -> (String, bool) {
     if proj.is_release(&board.rev) {
         return (board.rev.clone(), true);
     }
+    // A candidate under review, unchanged since: boards made from it say which.
+    if let Some(c) = proj.candidate_now() {
+        return (c, false);
+    }
     let w = proj.working_rev(&board.rev);
     (if w.ends_with("-x") { w } else { format!("{w}-x") }, false)
 }

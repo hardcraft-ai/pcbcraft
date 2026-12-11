@@ -33,6 +33,20 @@ pub struct Options {
     pub by: Option<String>,
     /// The folder of PCBCraft's page (app/dist); found by itself when not given.
     pub page: Option<PathBuf>,
+    /// A candidate of the next revision: the project is committed and tagged r2-rc1 … first, and
+    /// the boards of the review say so in print.
+    pub rc: bool,
+    /// How many days the review is open for answers; the page says until when.
+    pub days: Option<f64>,
+}
+
+/// The candidate a review was made of: its tag, its commit, and whether the tag was made now.
+#[derive(Clone, Debug, Default)]
+pub struct Candidate {
+    pub tag: String,
+    pub commit: String,
+    pub new: bool,
+    pub branch: String,
 }
 
 /// What was made.
@@ -45,6 +59,10 @@ pub struct Made {
     pub models: usize,
     pub sheets: usize,
     pub warnings: Vec<String>,
+    pub candidate: Option<Candidate>,
+    pub deadline: Option<String>,
+    /// The named reviewers of the project, each with the key of their own link (`#k=KEY`).
+    pub keys: Vec<(crate::reviewers::Reviewer, String)>,
 }
 
 /// The checklist every review starts from: what goes wrong on boards most often, in the order a
@@ -407,6 +425,20 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
             let _ = std::fs::remove_file(out.join(f));
         }
     }
+    // A candidate is named before anything is made of it: the files are made as the candidate.
+    let candidate = if opt.rc {
+        crate::workspace::guard(path).map_err(|e| format!("a candidate is a tag in the project's repository: {e}"))?;
+        let proj = crate::project::Project::of(path);
+        let (tag, new, commit) = proj.candidate("")?;
+        Some(Candidate { tag, commit, new, branch: proj.branch().unwrap_or_default() })
+    } else {
+        None
+    };
+    let deadline = match opt.days {
+        Some(d) if !(d > 0.0 && d < 3650.0) => return Err(format!("--days {d}: a number of days, more than none")),
+        Some(d) => Some(crate::project::iso(std::time::SystemTime::now() + std::time::Duration::from_secs_f64(d * 86400.0))),
+        None => None,
+    };
     let data = out.join("data");
     std::fs::create_dir_all(data.join("models")).map_err(|e| format!("{}: {e}", data.display()))?;
     let mut warnings = Vec::new();
@@ -514,6 +546,24 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
             send.set("widget", w.as_str().into());
         }
     }
+    // Every named reviewer gets a key of their own; the review keeps only its hash.
+    let keys: Vec<(crate::reviewers::Reviewer, String)> = crate::reviewers::read(path)
+        .unwrap_or_else(|e| {
+            warnings.push(format!("reviewers: {e}"));
+            Vec::new()
+        })
+        .into_iter()
+        .map(|r| (r, new_id()))
+        .collect();
+    let reviewers = Json::Arr(
+        keys.iter()
+            .map(|(r, k)| {
+                let mut j = r.to_json();
+                j.set("key", crate::reviewers::key_hash(k).into());
+                j
+            })
+            .collect(),
+    );
     let n_files = files.len();
     let n_q = qs.len();
     let review = Json::obj(vec![
@@ -532,10 +582,19 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
         ("files", Json::Arr(files)),
         ("questions", Json::Arr(qs)),
         ("send", send),
+        ("deadline", deadline.clone().map(Json::from).unwrap_or(Json::Null)),
+        ("reviewers", reviewers),
+        (
+            "candidate",
+            candidate
+                .as_ref()
+                .map(|c| Json::obj(vec![("tag", c.tag.as_str().into()), ("commit", c.commit.as_str().into()), ("branch", c.branch.as_str().into())]))
+                .unwrap_or(Json::Null),
+        ),
     ]);
     std::fs::write(out.join("review.json"), review.pretty()).map_err(|e| e.to_string())?;
     let mut all = Vec::new();
     walk(out, &mut all);
     let total: u64 = all.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
-    Ok(Made { dir: out.to_path_buf(), id, files: n_files, bytes: total, questions: n_q, models, sheets, warnings })
+    Ok(Made { dir: out.to_path_buf(), id, files: n_files, bytes: total, questions: n_q, models, sheets, warnings, candidate, deadline, keys })
 }
