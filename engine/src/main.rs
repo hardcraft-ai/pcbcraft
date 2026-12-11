@@ -61,7 +61,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            ready for placing (needs KiCad installed). The schematic is
                                            checked first, and no board is made from one with electrical
                                            rule errors unless --accept-erc is given
-  pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--apply]
+  pcbcraft parts  BOARD [--policy cheapest|stocked|best] [--passive-size 0402] [--only R1,C3] [--variant NAME] [--apply]
                  [--interval S]
                                            find a part to buy for every part, from JLCPCB's part search
                                            (asked slowly, answers kept on disk); what JLCPCB does not have
@@ -174,7 +174,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            its part (SourceCraft's). --catalogue: the JSON with each line
                                            as the SourceCraft catalogue sees it (part, offers, shelf,
                                            warnings, facts), as PCBCraft's view of the BOM shows it
-  pcbcraft quote  BOARD [--boards N] [--thickness MM] [--prices] [--json]
+  pcbcraft quote  BOARD [--boards N] [--thickness MM] [--prices] [--variant NAME] [--json]
                                            what a fab's price for the board depends on, as its order
                                            form asks: size, shape and what the mill cuts, layers,
                                            thickness, the narrowest track and smallest hole, vias; for
@@ -754,7 +754,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            project's notes; says which part of it nobody has written.
                                            --text prints the words of the report and writes nothing
   pcbcraft review BOARD [-o DIR] [--send URL] [--challenge URL] [--widget URL] [--questions FILE]
-                 [--no-checklist] [--no-models] [--by NAME] [--page DIR] [--rc] [--days N] [--json]
+                 [--no-checklist] [--no-models] [--by NAME] [--page DIR] [--rc] [--days N] [--variant NAME] [--json]
                                            the board for others to review, as a folder of plain files
                                            that any web server serves as it is (default: review in the
                                            fab folder): the board to turn in 3D and 2D, the schematic,
@@ -6446,6 +6446,12 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["prices", "json"])?;
     let path = a.board()?;
     let (b, doc) = kicad::load(&path)?;
+    // A design variant: the parts as fitted in it; the board itself is the same.
+    let variant = pcbcraft::variant::find(&b, a.get("variant").unwrap_or(""))?;
+    let b = pcbcraft::variant::apply(&b, &variant)?;
+    if !variant.is_empty() && !a.has("json") {
+        println!("variant    {variant}: {} part(s) fitted", b.parts.iter().filter(|p| pcbcraft::fab::fitted(p)).count());
+    }
     let boards = a.num("boards")?.unwrap_or(5.0).max(1.0) as usize;
     // A fab's form lets the thickness be chosen: a quote asked for another one than the board
     // file says is kept with the thickness it was asked for.
@@ -6457,6 +6463,9 @@ fn quote_cmd(argv: &[String]) -> Result<bool, String> {
     let f = pcbcraft::quote::figures(&b, thickness);
     let (lines, none) = pcbcraft::fab::bom_lines(&b);
     let mut j = Json::obj(vec![("board", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()), ("boards", boards.into()), ("figures", f.to_json())]);
+    if !variant.is_empty() {
+        j.set("variant", variant.as_str().into());
+    }
     // The fab's own view of the parts: which kinds cost a set-up fee, and what the parts cost.
     let mut parts_line = String::new();
     if a.has("prices") {
@@ -9117,6 +9126,7 @@ fn review_cmd(argv: &[String]) -> Result<bool, String> {
         page: a.get("page").map(PathBuf::from),
         rc: a.has("rc"),
         days,
+        variant: a.get("variant").map(String::from),
     };
     let made = review::make(&path, &out, &opt)?;
     if a.has("json") {
@@ -10368,6 +10378,56 @@ fn calc_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Part numbers for what a design variant changes: the parts whose value or fields it sets, looked
+/// up as fitted in it; with --apply the numbers go into the variant, not onto the parts.
+fn parts_of_variant(a: &Args, path: &Path, b: &mut Board, doc: &mut kicad::Doc, name: &str, mut p: pcbcraft::parts::PartsParams) -> Result<bool, String> {
+    use pcbcraft::variant::{self, Change};
+    let name = variant::find(b, name)?;
+    if name.is_empty() {
+        return Err("--variant default: that is the board itself, pcbcraft parts BOARD".into());
+    }
+    let fitted = variant::apply(b, &name)?;
+    if p.only.is_empty() {
+        p.only = b.parts.iter().filter(|q| q.variants.iter().any(|v| v.name == name && !v.fields.is_empty())).map(|q| q.refdes.clone()).collect();
+    }
+    if p.only.is_empty() {
+        println!("parts      {name} changes no value or field: its parts are the board's own (pcbcraft parts BOARD)");
+        return Ok(true);
+    }
+    let mut lines = pcbcraft::parts::lines(&fitted, &p);
+    println!("parts      {} different part(s) of {name} to find, policy {}", lines.len(), p.policy.name());
+    for line in lines.iter_mut() {
+        pcbcraft::parts::find(line, &p)?;
+        match line.found.first() {
+            Some(c) => println!("  {:<18} {:<14} -> {}{} {}", line.refs.join(","), line.query, if line.sure { "" } else { "? " }, c.code, c.mpn),
+            None => println!("  {:<18} {:<14} -> nothing  {}", line.refs.join(","), line.query, line.note),
+        }
+    }
+    if a.has("json") {
+        println!("{}", Json::Arr(lines.iter().map(|l| l.to_json()).collect()).pretty());
+    }
+    if !a.has("apply") {
+        return Ok(true);
+    }
+    let mut n = 0;
+    for line in lines.iter().filter(|l| l.sure) {
+        let Some(best) = line.found.first() else { continue };
+        let field = if best.supplier == "DigiKey" { pcbcraft::parts::digikey::FIELD } else { "LCSC" };
+        let change = Change { fields: vec![(field.to_string(), best.code.clone()), ("Supplier".into(), best.supplier.clone())], ..Default::default() };
+        n += variant::set(b, doc, &name, &line.refs, &change)?.len();
+    }
+    if n > 0 {
+        workspace::guard(path)?;
+        keep_original(path, path)?;
+        kicad::save(b, doc, path, &kicad::SaveOptions::default())?;
+        variant::to_schematic(b, path, &[])?;
+        let (nb, _) = kicad::load(path)?;
+        save_point(path, "parts", &format!("{n} number(s) in variant {name}"), Json::Null, project::characterize(&nb, &drc::check(&nb)))?;
+    }
+    println!("parts      {n} part(s) numbered in {name} (another size than the board's footprint is not taken in a variant)");
+    Ok(true)
+}
+
 fn parts_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::parts::{self, PartsParams, Policy};
     let a = Args::parse(argv, &["apply", "json"])?;
@@ -10382,6 +10442,9 @@ fn parts_cmd(argv: &[String]) -> Result<bool, String> {
     }
     p.passive_size = a.get("passive-size").map(String::from);
     p.only = a.get("only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default();
+    if let Some(v) = a.get("variant") {
+        return parts_of_variant(&a, &path, &mut b, &mut doc, v, p);
+    }
     let mut lines = parts::lines(&b, &p);
     println!("parts      {} different parts to find, policy {}; asking at most once every {} s", lines.len(), p.policy.name(), p.interval);
     let total = lines.len();

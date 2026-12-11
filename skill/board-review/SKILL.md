@@ -81,8 +81,12 @@ clicks it and the board flies there). `--no-checklist` leaves the checklist out 
 ## 5. Making and publishing
 
 ```
-pcbcraft review BOARD [-o DIR] [--rc] [--days N] [--questions FILE] [--by "NAME"] [--send URL …]
+pcbcraft review BOARD [-o DIR] [--rc] [--days N] [--variant NAME] [--questions FILE] [--by "NAME"] [--send URL …]
 ```
+
+A board with design variants (`pcbcraft variant BOARD`) is reviewed one variant at a time: `--variant NAME` shows
+the parts as fitted in it and gives its files. One review of the default is often enough; a variant that
+changes what the board does (another sensor, no radio) is worth its own.
 
 Without `-o` the review goes into the project's fab folder (`fab/review`). It makes the manufacturing files the
 same way as `pcbcraft fab`, so a review shows exactly what would be ordered. Look at it before it goes out:

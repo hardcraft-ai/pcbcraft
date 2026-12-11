@@ -245,6 +245,16 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
     if made.files.iter().any(|f| f.extension().is_some_and(|e| e == "zip")) {
         let _ = std::fs::remove_dir_all(dir.join("gerber"));
     }
+    // Every design variant is released with it: the copper is the same, each its own files beside.
+    for v in crate::variant::all(&nb) {
+        let vdir = dir.join(&v);
+        let (vmade, _) = fab_as_variant(&nb, &nd, path, &vdir, &name, &rev, &v).map_err(|e| format!("variant {v}: {e}\nThe board says {rev} now but is not released: release it again when this is put right"))?;
+        if vmade.files.iter().any(|f| f.extension().is_some_and(|e| e == "zip")) {
+            let _ = std::fs::remove_dir_all(vdir.join("gerber"));
+        }
+        made.warnings.extend(vmade.warnings.into_iter().map(|w| format!("{v}: {w}")));
+        made.files.extend(vmade.files);
+    }
     // And the papers of what was released: the schematic and the board at its true size.
     let (shown, _) = kicad::load(path)?;
     papers(&shown, path, &name, &rev, true, &dir, &mut made);
