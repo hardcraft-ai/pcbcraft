@@ -836,6 +836,56 @@ fn a_port_gets_its_place_and_a_wire_to_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A test point standing on a line is met at its tip from the side: the line runs straight under
+/// it. A wire with a step in it is told by `bends`, one with a corner or none is not.
+#[test]
+fn a_line_runs_straight_under_a_test_point() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-tip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    let part = |r: &str, x: f64, y: f64| format!(r#"(symbol (lib_id "Device:R") (at {x} {y} 0) (unit 1) (uuid "u-{r}") (property "Reference" "{r}" (at {x} {} 0)) (property "Value" "1k" (at {x} {} 0)) (instances (project "t" (path "/root" (reference "{r}") (unit 1)))))"#, y - 2.54, y + 2.54);
+    std::fs::write(
+        &file,
+        format!(
+            r#"(kicad_sch (version 20231120) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_0_1" (rectangle (start -2.54 -1.016) (end 2.54 1.016)))
+      (symbol "R_1_1"
+        (pin passive line (at -3.81 0 0) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "~") (number "2"))))
+    (symbol "Connector:TestPoint"
+      (symbol "TestPoint_0_1" (circle (center 0 3.302) (radius 0.762)))
+      (symbol "TestPoint_1_1"
+        (pin passive line (at 0 0 90) (length 2.54) (name "1") (number "1")))))
+  {} {} {} {}
+  (symbol (lib_id "Connector:TestPoint") (at 76.2 81.28 0) (unit 1) (uuid "u-TP1") (property "Reference" "TP1" (at 78.74 76.2 0)) (property "Value" "TP" (at 78.74 78.74 0)) (instances (project "t" (path "/root" (reference "TP1") (unit 1))))))"#,
+            part("R1", 60.96, 81.28),
+            part("R2", 91.44, 81.28),
+            part("R3", 60.96, 101.6),
+            part("R4", 91.44, 104.14)
+        ),
+    )
+    .unwrap();
+
+    edit(&file, |d| d.connect(&["R1.2".into(), "TP1.1".into(), "R2.1".into()], None, Some("wires"), &[])).unwrap();
+    let s = schematic::load(&file, false).unwrap();
+    let w: Vec<_> = s.sheets[0].wires.iter().map(|w| (w.a, w.b)).collect();
+    assert!(w.iter().all(|(a, b)| (a.1 - 81.28).abs() < 0.001 && (b.1 - 81.28).abs() < 0.001), "{w:?}");
+    assert_eq!(net(&file, "R1", "2"), net(&file, "TP1", "1"));
+    assert_eq!(net(&file, "R2", "1"), net(&file, "TP1", "1"));
+    let d = schedit::open(&file, None).unwrap();
+    assert!(d.bends().is_empty(), "{:?}", d.bends().iter().map(|b| &b.what).collect::<Vec<_>>());
+
+    // Two pins a grid step out of line: the wire between them steps aside, and is told so.
+    edit(&file, |d| d.connect(&["R3.2".into(), "R4.1".into()], None, Some("wires"), &[])).unwrap();
+    let d = schedit::open(&file, None).unwrap();
+    let b = d.bends();
+    assert_eq!(b.len(), 1, "{:?}", b.iter().map(|b| &b.what).collect::<Vec<_>>());
+    assert!(b[0].what.contains("R3.2") && b[0].what.contains("R4.1") && b[0].what.contains("steps aside by 2.54 mm"), "{}", b[0].what);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sheet pcbcraft saves is the sheet KiCad saves: KiCad's own save of it changes no byte, so
 /// what the user changes there is all that shows in the file. Needs KiCad 10's command.
 #[test]

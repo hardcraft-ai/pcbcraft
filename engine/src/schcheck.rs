@@ -73,6 +73,75 @@ impl Doc {
         out
     }
 
+    /// Wires that turn more than once on their way from one thing to the next: a pin, a name, a
+    /// dot where wires meet. A line with no corner or one reads at a glance; a step or a way
+    /// round says that something stands out of line. Each with its two ends by name, how often
+    /// it turns, and its first corner.
+    pub fn bends(&self) -> Vec<Seen> {
+        let pts = self.points();
+        let at = |key: &(i64, i64)| (key.0 as f64 / 100.0, key.1 as f64 / 100.0);
+        // Every wire cut at each point where something is, so that a wire ending on the middle
+        // of another meets it at a point of both.
+        let mut next: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
+        for (a, b) in self.wire_segs() {
+            let mut on: Vec<(i64, i64)> = pts.keys().filter(|key| on_segment(at(key), a, b)).copied().collect();
+            on.sort_by(|p, q| ((p.0 as f64 / 100.0 - a.0).abs() + (p.1 as f64 / 100.0 - a.1).abs()).total_cmp(&((q.0 as f64 / 100.0 - a.0).abs() + (q.1 as f64 / 100.0 - a.1).abs())));
+            for w in on.windows(2) {
+                next.entry(w[0]).or_default().push(w[1]);
+                next.entry(w[1]).or_default().push(w[0]);
+            }
+        }
+        let is_end = |key: &(i64, i64)| next.get(key).is_none_or(|n| n.len() != 2) || pts.get(key).is_some_and(|h| h.iter().any(|x| x != "wire"));
+        let supplies: HashMap<String, String> = self.placed().into_iter().filter(|p| p.power).map(|p| (p.reference, p.value)).collect();
+        let called = |key: &(i64, i64)| {
+            let here = pts.get(key).map(|h| h.as_slice()).unwrap_or(&[]);
+            let pin = here.iter().find_map(|x| x.strip_prefix("pin "));
+            let name = here.iter().find_map(|x| x.strip_prefix("label "));
+            match (pin, name) {
+                (Some(p), _) => match supplies.get(p.split('.').next().unwrap_or(p)) {
+                    Some(v) => format!("the {v} symbol"),
+                    None => p.to_string(),
+                },
+                (None, Some(n)) => format!("the name {n}"),
+                _ => {
+                    let p = at(key);
+                    format!("the join at ({}, {})", fmt(p.0), fmt(p.1))
+                }
+            }
+        };
+        let mut out = Vec::new();
+        let mut ends: Vec<&(i64, i64)> = next.keys().filter(|key| is_end(key)).collect();
+        ends.sort();
+        for e in ends {
+            for n in &next[e] {
+                let (mut before, mut here) = (*e, *n);
+                let mut corners: Vec<(i64, i64)> = Vec::new();
+                let mut steps = 0;
+                while !is_end(&here) && steps < 10_000 {
+                    let Some(on) = next[&here].iter().find(|x| **x != before).copied() else { break };
+                    if (before.0 == here.0) != (here.0 == on.0) {
+                        corners.push(here);
+                    }
+                    (before, here) = (here, on);
+                    steps += 1;
+                }
+                // Each way once, from the end that sorts first.
+                if corners.len() < 2 || *e >= here {
+                    continue;
+                }
+                let (a, b) = (at(e), at(&here));
+                let step = (a.0 - b.0).abs().min((a.1 - b.1).abs());
+                let how = if corners.len() == 2 && step > 0.0 && step <= 2.55 {
+                    format!("steps aside by {} mm: with one of them moved that much it runs straight", fmt(step))
+                } else {
+                    format!("turns {} times: with one of them in line with the other it has one corner or none", corners.len())
+                };
+                out.push(Seen { what: format!("the wire from {} to {} {how}", called(e), called(&here)), at: at(&corners[0]) });
+            }
+        }
+        out
+    }
+
     /// Wires drawn through a part, through a sheet's box, or over the name of a label that is
     /// not theirs. A wire that leaves a pin the way the pin points is on its way out, wherever
     /// in the symbol's drawing the pin ends.

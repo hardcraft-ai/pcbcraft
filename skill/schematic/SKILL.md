@@ -254,6 +254,11 @@ it after drawing, and after the user has tidied a sheet by hand:
   R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
   a text beside a body between two pins is in free room. A label over a part's body or a supply symbol is told as well. `tidy` moves references and values clear; labels and
   wires are for moving by hand or with `disconnect` and `connect`.
+- `bends`: a wire that turns more than once between two things (pins, names, supply symbols, dots), with its two
+  ends and its first corner: a step of a grid step or two says that one of the parts stands out of line by that much,
+  a way round says that something stands in the way. These are told but not counted as wrong (a loop round a part
+  turns by its nature); move the part in line (`set REF --by 0,-1.27`) and join again, or join a rail's pins in the
+  order they lie along it.
 
 Each thing found is one line with its sheet and place, `at (x, y)` in the sheet's millimetres, so it can be gone
 to and put right; the last line counts them, and the exit code is 1 if there are any (warnings alone do not
@@ -263,9 +268,16 @@ other are named by pcbcraft's own, rougher measure. A sheet is done when this sa
 
 ## Texts that lie over each other
 
-`pcbcraft schematic tidy FILE [--sheet S]` moves a part's reference or value that lies over a part's body, a
-pin, a wire or another text the least way to where it is clear, near its own part; a free text (a heading) may go
-further.
+Every text has a box the size KiCad draws it, and no box may lie over another, a part's body, a pin or a wire.
+The texts of a small part (a resistor, a capacitor, a test point: up to three pins) stand as one block beside it,
+level, the reference above the value: right of the part, else left, above or below, a side without pins first.
+They stand upright only where no level place is clear. `add` places them so, `move` and `connect` place them again
+when the part turned or a new wire or name came onto them, and a part whose texts stay clear is left as it is.
+
+`pcbcraft schematic tidy FILE [--sheet S]` puts the texts of a small part that lie over something, stand upright
+or apart, back as that block, measured from KiCad's drawing; any other reference or value that lies over a part's
+body, a pin, a wire or another text goes the least way to where it is clear, near its own part; a free text (a
+heading) may go further.
 It reads where KiCad draws each text (kicad-cli), so it needs KiCad. `--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
 names: what is left is said, and is for moving the wires or the parts (`set --at`). A free text no longer wanted:
@@ -403,7 +415,9 @@ pins and goes round what stands between them, so where the parts stand decides t
 - **A net with several ends** leaves the line at a dot, and each branch goes to the height of its pin before it
   turns in. Join the pins in the order they lie along the line, nearest first: branches then do not cross.
 - **Supplies up, grounds down.** A supply pin gets a short upright stub with the supply's name at its end, a
-  ground pin the ground symbol under it. No supply wire runs across the sheet.
+  ground pin the ground symbol under it. No supply wire runs across the sheet. A pin that points sideways (a
+  connector's) gets a stub out and a short leg up or down, so the symbol stands upright as on any other pin; only
+  where that has no room does it lie on its side.
 - **The supply in a row of its own** along the bottom of the sheet: the power unit of a part drawn in several
   units, its bypass capacitors side by side on one level rail with their grounds under them, the bead or regulator
   that feeds the rail at its left end, the power flag and a test point onto the rail from above.
@@ -417,11 +431,14 @@ pins and goes round what stands between them, so where the parts stand decides t
   one a few steps further along than the next, so that no pull-up's wire crosses another line. A resistor in
   series lies level in the line; a pull-down goes straight down from a dot on it. The supply pin rises to a level
   rail above the lines: the rail goes on to the switch or regulator, capacitors hang down from it, the test point
-  and the power flag stand on it from above.
+  and the power flag stand on it from above. Join the rail's pins in the order they lie along it (`connect J1.1 TP6.1
+  --via X,Y`, then `TP6.1 '#PWR86.1'`, then on to the regulator): the line runs straight under the test point and the
+  flag, meeting each at its tip.
 - **A part between two pins of a chip** (a timing capacitor, a divider) stands level at the height of the pin it
   serves; its other end goes by one upright to the rail, and a part in parallel with it shares that upright.
 - **Room for a name.** A name takes its length in letters times 1.27 mm and a step at each end. Where a line is to
-  carry a name, put the parts at its ends that far apart before joining: no name then lies on a part.
+  carry a name, put the parts at its ends that far apart before joining: no name then lies on a part. A port at the
+  end of an upright wire reads level where its frame has room.
 - **A name only where it tells something** (an oscillator's output, a test point's net): level, on the wire right
   after the pin. Texts level; a reference and a value beside their symbol (right of an upright resistor), never on
   a wire or another text.

@@ -275,26 +275,69 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     };
     let near = ring(0.635, 12.7);
     let far = ring(1.27, 50.8);
+    // What a text is over, with how much of it: other texts first (and how many those are),
+    // then what is drawn.
+    let over_of = |k: usize, texts: &[Drawn]| -> (Vec<String>, usize) {
+        let b = texts[k].bbox;
+        let core = inner(&b);
+        let mut over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
+        let on_text = over.len();
+        over.extend(solid.iter().zip(&solid_name).filter(|(o, _)| area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))));
+        (over, on_text)
+    };
+    let list = |v: &[String]| format!("{}{}", v.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if v.len() > 3 { format!(" and {} more", v.len() - 3) } else { String::new() });
+    let what_of = |t: &Drawn| match &t.owner {
+        Owner::Field(_, name, r) => format!("{r} {} \"{}\"", name.to_lowercase(), t.text),
+        Owner::Text(_) => format!("text \"{}\"", t.text),
+        Owner::Label(_) => format!("label {}", t.text),
+        Owner::Other => format!("\"{}\"", t.text),
+    };
+    // Small parts first. The texts of one whose reference or value lies on something, stands
+    // upright or stands apart from the other are put beside the part as a block: level, one
+    // under the other, on the side where they are clear.
+    let mut spots: Vec<(usize, String, fields::Spot)> = Vec::new();
+    for d in doc.drawings().into_iter().filter(fields::small) {
+        let mine: Vec<usize> = (0..texts.len()).filter(|k| matches!(&texts[*k].owner, Owner::Field(i, ..) if *i == d.item)).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let boxes: Vec<[f64; 4]> = mine.iter().map(|k| texts[*k].bbox).collect();
+        let upright = |b: &[f64; 4]| b[3] - b[1] > (b[2] - b[0]).max(1.6);
+        let over: Vec<(usize, Vec<String>)> = mine.iter().map(|k| (*k, over_of(*k, &texts).0)).filter(|(_, o)| !o.is_empty()).collect();
+        if over.is_empty() && !boxes.iter().any(upright) && !fields::apart(&boxes) {
+            continue;
+        }
+        let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| !mine.contains(j)).map(|(_, t)| t.bbox).chain(solid.iter().copied()).chain(supplies.iter().map(|s| s.1)).collect();
+        let hit = |b: &[f64; 4]| b[0] < frame[0] || b[1] < frame[1] || b[2] > frame[2] || b[3] > frame[3] || area(b, &title) > 0.0 || hits(b, &others, fields::ROOM);
+        let sizes: Vec<(f64, f64)> = boxes.iter().map(|b| (if upright(b) { b[3] - b[1] } else { b[2] - b[0] }, fields::LINE)).collect();
+        let pins: Vec<(P, P)> = d.pins.iter().map(|(_, a, b)| (*a, *b)).collect();
+        // No clear side: each text is then moved on its own below, as far as it must.
+        let Some(found) = fields::settle(&fields::body_of(&d), &pins, &sizes, &hit) else { continue };
+        for (k, o) in &over {
+            let b = texts[*k].bbox;
+            done.found.push((format!("{} lies over {}", what_of(&texts[*k]), list(o)), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)));
+        }
+        let mut names = Vec::new();
+        for ((k, s), (w, h)) in mine.iter().zip(&found).zip(&sizes) {
+            texts[*k].bbox = s.bbox(*w, *h);
+            if let Owner::Field(_, name, _) = &texts[*k].owner {
+                names.push(name.to_lowercase());
+                spots.push((d.item, name.clone(), *s));
+            }
+        }
+        done.moved.push(format!("{} {}: level beside it", d.reference, names.join(" and ")));
+    }
     for k in 0..texts.len() {
         let movable = matches!(texts[k].owner, Owner::Field(..) | Owner::Text(_));
         let b = texts[k].bbox;
         let core = inner(&b);
-        // What it is over, with how much of it: other texts first, then what is drawn.
-        let mut over: Vec<String> = texts.iter().enumerate().filter(|(j, t)| *j != k && area(&core, &t.bbox) > 0.02).map(|(_, t)| format!("{} by {}", called(t), by(&b, &t.bbox))).collect();
-        let on_text = over.len();
-        over.extend(solid.iter().zip(&solid_name).filter(|(o, _)| area(&core, o) > 0.02).map(|(o, n)| format!("{n} by {}", by(&b, o))));
+        let (over, on_text) = over_of(k, &texts);
         // A label over a supply symbol's drawing is something found as well.
         let on_supply = matches!(texts[k].owner, Owner::Label(_)) && supplies.iter().any(|(_, o)| area(&core, o) > 0.02);
         if over.is_empty() && !on_supply {
             continue;
         }
-        let list = |v: &[String]| format!("{}{}", v.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if v.len() > 3 { format!(" and {} more", v.len() - 3) } else { String::new() });
-        let what = match &texts[k].owner {
-            Owner::Field(_, name, r) => format!("{r} {} \"{}\"", name.to_lowercase(), texts[k].text),
-            Owner::Text(_) => format!("text \"{}\"", texts[k].text),
-            Owner::Label(_) => format!("label {}", texts[k].text),
-            Owner::Other => format!("\"{}\"", texts[k].text),
-        };
+        let what = what_of(&texts[k]);
         let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         if !movable {
             // A label stays on its wire, and is said when it is over another text. Two labels on
@@ -345,10 +388,13 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             None => done.left.push(format!("{what}: no clear place within {} mm", if matches!(texts[k].owner, Owner::Text(_)) { "50.8" } else { "12.7" })),
         }
     }
-    if !write || shifts.is_empty() {
+    if !write || shifts.is_empty() && spots.is_empty() {
         return Ok(done);
     }
     let v = doc.root.items_mut().ok_or("the sheet is empty")?;
+    for (item, name, spot) in &spots {
+        fields::put(&mut v[*item], name, spot);
+    }
     let shift_at = |node: &mut Sx, d: (f64, f64)| {
         if let Some(a) = node.child_mut("at").and_then(|a| a.items_mut()) {
             let x = a.get(1).and_then(|s| if let Sx::Atom(t) = s { t.parse::<f64>().ok() } else { None }).unwrap_or(0.0);
