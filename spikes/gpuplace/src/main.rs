@@ -11,6 +11,7 @@ mod evo;
 mod gpu;
 mod legal;
 mod problem;
+mod stage2;
 mod view;
 
 use pcbcraft::{kicad, place, svg};
@@ -342,6 +343,90 @@ fn main() -> Result<(), String> {
             kicad::save(&b, &doc, &out.join(format!("gpu-{:02}.kicad_pcb", r + 1)), &Default::default())?;
         }
         println!("  kept {} boards of the GPU as gpu-NN.kicad_pcb", kept.len());
+    }
+
+    // `--quick N`: stage 2 quick. The GPU's N best (clones left out), the engine's boards and the
+    // board as drawn, each routed a few rounds (`--qrounds`, default 5) side by side: how much
+    // still overlaps says how easy the placement is to route.
+    let nq: usize = arg(&a, "--quick", 0);
+    if nq > 0 {
+        let rounds: usize = arg(&a, "--qrounds", 5);
+        let mut picks: Vec<usize> = Vec::new();
+        for &k in &order {
+            if picks.len() >= nq {
+                break;
+            }
+            if go.score[k][1] + go.score[k][2] > 0.01 || picks.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
+                continue;
+            }
+            picks.push(k);
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut boards: Vec<pcbcraft::board::Board> = Vec::new();
+        let mut gpu_fig: Vec<Option<f32>> = Vec::new();
+        for (r, &k) in picks.iter().enumerate() {
+            let mut b = board.clone();
+            pr.apply(&mut b, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np]);
+            names.push(format!("gpu {:2}", r + 1));
+            boards.push(b);
+            gpu_fig.push(Some(go.score[k][3]));
+        }
+        for (r, (b, _)) in eng.iter().enumerate() {
+            names.push(format!("engine {r}"));
+            boards.push(b.clone());
+            gpu_fig.push(None);
+        }
+        names.push("as drawn".into());
+        boards.push(board.clone());
+        gpu_fig.push(None);
+        let t = Instant::now();
+        let qs = stage2::quick_many(&boards, rounds, cores());
+        println!("
+stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(), rounds, cores(), t.elapsed().as_secs_f64());
+        println!("  {:<10} {:>7} {:>7} {:>8} {:>8} {:>5} {:>5} {:>7} {:>5} {:>6}", "board", "GPU", "tree", "overlap1", "overlapN", "nets", "open", "length", "vias", "s");
+        let tree: Vec<f32> = boards.iter().map(|b| {
+            let (p, t) = pr.read(b);
+            judge(&pr, &p, &t, 0, 0.0)
+        }).collect();
+        let mut idx: Vec<usize> = (0..boards.len()).collect();
+        idx.sort_by_key(|&i| qs[i].overlaps);
+        for &i in &idx {
+            let q = qs[i];
+            println!(
+                "  {:<10} {:>7} {:>7.0} {:>8} {:>8} {:>5} {:>5} {:>7.0} {:>5} {:>6.1}",
+                names[i],
+                gpu_fig[i].map_or("".into(), |g| format!("{g:.0}")),
+                tree[i],
+                q.first,
+                q.overlaps,
+                q.nets,
+                q.open,
+                q.length,
+                q.vias,
+                q.ms / 1000.0
+            );
+        }
+        // Does the wire predict the ease? Rank correlation over all boards.
+        let rank = |v: &[f64]| {
+            let mut o: Vec<usize> = (0..v.len()).collect();
+            o.sort_by(|a, b| v[*a].total_cmp(&v[*b]));
+            let mut r = vec![0.0; v.len()];
+            for (k, &i) in o.iter().enumerate() {
+                r[i] = k as f64;
+            }
+            r
+        };
+        let spear = |x: &[f64], y: &[f64]| {
+            let (rx, ry) = (rank(x), rank(y));
+            let n = x.len() as f64;
+            let m = (n - 1.0) / 2.0;
+            let c: f64 = rx.iter().zip(&ry).map(|(a, b)| (a - m) * (b - m)).sum();
+            let v: f64 = rx.iter().map(|a| (a - m) * (a - m)).sum();
+            c / v
+        };
+        let ov: Vec<f64> = qs.iter().map(|q| q.overlaps as f64).collect();
+        let tr: Vec<f64> = tree.iter().map(|&x| x as f64).collect();
+        println!("  rank correlation, tree length vs overlaps after {rounds} rounds: {:.2}", spear(&tr, &ov));
     }
 
     // Stage 2 begins: the best candidates made legal with the least movement, all cores at once.
