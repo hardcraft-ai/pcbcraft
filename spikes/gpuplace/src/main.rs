@@ -744,14 +744,18 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
     if polish > 0 {
         let refine: f64 = arg(&a, "--refine", 0.9);
         let t = Instant::now();
-        let jobs: Vec<_> = lord.iter().take(polish).enumerate().map(|(r, &m)| (to_board(m), place::PlaceParams { refine, seed: seed + r as u64, ..pp.clone() })).collect();
+        // On the board as it is, every member a part of its own with its own courtyard: a macro as
+        // one part is a box round all of them, which is not its outline. The groups stay together
+        // by the schematic's fields, as the engine's own placing keeps them.
+        let jobs: Vec<_> = lord.iter().take(polish).enumerate().map(|(r, &m)| (ex(&to_board(m)), place::PlaceParams { refine, seed: seed + r as u64, ..pp.clone() })).collect();
         let pol = engine_many(jobs);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!();
-        let pbest = summary(&pr, &run, &format!("{polish} best legal + engine refine {refine} ({ms:.0} ms)"), &pol);
+        let whole = (!seats.is_empty()).then(|| Problem::from_board(&full, arg(&a, "--room", 1.0)));
+        let pbest = summary(whole.as_ref().unwrap_or(&pr), &run, &format!("{polish} best legal + engine refine {refine} ({ms:.0} ms)"), &pol);
         println!("  GPU, legalizing and polish together {:.0} ms; the engine alone {:.0} ms", go.ms + legal_ms + ms, engine_ms);
-        std::fs::write(out.join("polished-best.svg"), svg::render(&ex(&pol[pbest].0), &[])).map_err(|e| e.to_string())?;
-        kicad::save(&ex(&pol[pbest].0), &doc, &out.join("polished-best.kicad_pcb"), &Default::default())?;
+        std::fs::write(out.join("polished-best.svg"), svg::render(&pol[pbest].0, &[])).map_err(|e| e.to_string())?;
+        kicad::save(&pol[pbest].0, &doc, &out.join("polished-best.kicad_pcb"), &Default::default())?;
     }
     println!("\npictures and boards in {}", out.display());
     Ok(())

@@ -163,6 +163,9 @@ fn moved(b: Aabb, off: Pt, a: f64) -> Aabb {
 /// clear of the anchor by `gap_anchor` and of the others by `gap`, and further by `link_pitch` for
 /// each link beyond `free` it has with that part (nets they share, pours left out): room for the
 /// tracks between them. Members on the other side of the board are left out (they stay single).
+/// How far a member of a locked anchor's macro keeps its courtyard from the board's edge, mm.
+const EDGE_KEEP: f64 = 0.5;
+
 pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64, link_pitch: f64, free: usize) -> Vec<Seat> {
     let a = &board.parts[m.anchor];
     let zones = board.zone_nets();
@@ -171,6 +174,31 @@ pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64,
     let mut laid: Vec<(Pt, usize)> = a.pads.iter().filter(|d| d.net != NO_NET).map(|d| (d.pos, d.net)).collect();
     let abody = body_of(a);
     let mut boxes: Vec<Aabb> = vec![abody.grow(gap_anchor - gap)];
+    // A locked anchor stands where it is: its members must then keep off the other parts that stay
+    // (fiducials, mounting holes, locked parts) and inside the board, all in the anchor's frame.
+    // A free anchor's macro is moved whole by the placer, which keeps it clear of them.
+    let mut fixed: Vec<Aabb> = Vec::new();
+    let mut inside: Option<Aabb> = None;
+    if a.locked {
+        let to_local = |q: Pt| rot(q - a.pos, -a.rot);
+        let local = |b: Aabb| {
+            let mut o = Aabb::empty();
+            for q in [b.lo, b.hi, Pt::new(b.lo.x, b.hi.y), Pt::new(b.hi.x, b.lo.y)] {
+                o.add(to_local(q));
+            }
+            o
+        };
+        for (j, q) in board.parts.iter().enumerate() {
+            let moves = !q.locked && q.pads.iter().any(|d| d.net != NO_NET);
+            if j != m.anchor && !m.members.contains(&j) && !moves && q.back == a.back {
+                fixed.push(local(q.abs_body()));
+            }
+        }
+        let o = board.bbox();
+        if !o.is_empty() {
+            inside = Some(local(o.grow(-EDGE_KEEP)));
+        }
+    }
     let mut order: Vec<usize> = m.members[1..].iter().copied().filter(|&i| board.parts[i].back == a.back).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(board.parts[i].pads.len()));
     let mut seats = Vec::new();
@@ -206,6 +234,10 @@ pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64,
                     let off = c - rot(mid, ang);
                     let bx = moved(pb, off, ang).grow(gap);
                     if boxes.iter().zip(&extra).any(|(b, e)| b.grow(*e).overlap(&bx) > 0.0) {
+                        continue;
+                    }
+                    let body = moved(pb, off, ang);
+                    if fixed.iter().any(|f| f.overlap(&body.grow(gap)) > 0.0) || inside.is_some_and(|o| !(o.contains(body.lo) && o.contains(body.hi))) {
                         continue;
                     }
                     let mut grown = hull;
