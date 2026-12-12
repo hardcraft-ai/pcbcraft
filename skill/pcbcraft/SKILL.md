@@ -720,6 +720,11 @@ of its own with its own skill: `skill/netclasses/SKILL.md`. Do it when the board
 and on the footprints from then on.
 The board's make-up (layers, build-up, planes, the direction per layer, default rules, tented vias) is set up with
 the user in its own skill too: `skill/board-setup/SKILL.md`. `pcbcraft info` shows it.
+Which parts are placed together (a regulator with its capacitors, a connector with its protection) and which
+connectors stand at which edge is agreed with the user before placing too, with its own skill:
+`skill/placement-groups/SKILL.md`. `pcbcraft groups BOARD` proposes them with the reason for each part; what is
+agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge`, which `place` follows and the
+app shows on the schematic and the board.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.

@@ -13,6 +13,7 @@ import { recolour, pageOf, isLight } from './schstyle.js';
 import { fly } from './fly.js';
 import { PICK, PICK_DASH } from './mark.js';
 import { partTip, placeTip } from './tip.js';
+import { fieldOf, isNone, groupCss, setGroupNames, NONE_CSS, EDGE_CSS, EDGE_DIR, GROUP_FIELD, EDGE_FIELD } from './groups.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -54,6 +55,8 @@ function load(data, urls, keep) {
   sch = data;
   svgs = urls || {};
   setStyle(data.style, data.styles);
+  // The groups of every sheet in one order, so that each wears the colour it has on the board.
+  setGroupNames(data.sheets.flatMap((s) => s.symbols.map((y) => fieldOf(y.fields, GROUP_FIELD))).filter(Boolean));
   sch.board = boardLike(sch);
   // Parts of more than one unit are on several symbols: a part is its reference.
   $('empty').style.display = 'none';
@@ -433,31 +436,51 @@ function draw() {
   if (flashBox) box(o, flashBox, '#ffd76a', 1, '');
 }
 
-// What the symbols' fields ask of placement: a placement group (PCBCraft Group, one colour a name,
-// its name on each of its parts) and an edge of the board (PCBCraft Edge, an arrow out that way).
-const fieldOf = (y, k) => (y.fields || []).find((f) => f[0].toLowerCase() === k.toLowerCase())?.[1]?.trim();
-function hueOf(name) {
-  let h = 0;
-  for (const c of name) h = (h * 31 + c.codePointAt(0)) % 360;
-  return `hsl(${h}, 75%, ${paper ? 38 : 68}%)`;
-}
+// What the symbols' fields ask of placement (groups.js): a placement group (one colour a name, the
+// same as on the board, its name on each of its parts) and an edge of the board (an arrow out that way).
 function marks(o, sh) {
   // Texts with a rim of the page's colour, to be read over the drawing.
   const halo = { 'font-family': 'sans-serif', stroke: paper ? '#f5f4ef' : '#0b0e14', 'stroke-width': 0.45, 'paint-order': 'stroke', 'stroke-linejoin': 'round' };
+  // The members of a group on this sheet tied to its anchor (the one at an edge, else the one of
+  // most pins) by a faint line, so that a group spread over the sheet reads as one.
+  const byGroup = new Map();
+  const anchors = new Map();
   for (const y of sh.symbols) {
-    const g = fieldOf(y, 'PCBCraft Group');
-    const e = fieldOf(y, 'PCBCraft Edge')?.toLowerCase();
+    const g = fieldOf(y.fields, GROUP_FIELD);
+    if (!g || isNone(g)) continue;
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(y);
+  }
+  for (const [g, ys] of byGroup) {
+    if (ys.length < 2) continue;
+    // As the engine picks it (classes::field_groups): at an edge, then a connector, then most pins.
+    const rank = (y) => (fieldOf(y.fields, EDGE_FIELD) ? 1e6 : 0) + (/^(J|P|CN|X|SW|S|TP|H|MH|BT|USB)\d/.test(y.ref) ? 1e4 : 0) + y.pins.length;
+    const anchor = ys.reduce((a, y) => (rank(y) > rank(a) ? y : a));
+    const mid = (y) => [(y.bbox[0] + y.bbox[2]) / 2, (y.bbox[1] + y.bbox[3]) / 2];
+    const [ax, ay] = mid(anchor);
+    const line = el('g', { stroke: groupCss(g, paper, 0.4), 'stroke-width': 0.3, 'stroke-dasharray': '0.25 1.1', 'stroke-linecap': 'round' }, o);
+    for (const y of ys) if (y !== anchor) el('line', { x1: ax, y1: ay, x2: mid(y)[0], y2: mid(y)[1] }, line);
+    anchors.set(g, anchor);
+  }
+  // A group's name and size (on this sheet) on its anchor only; `none` on each part kept out.
+  const count = new Map([...byGroup].map(([g, ys]) => [g, ys.length]));
+  for (const y of sh.symbols) {
+    const g = fieldOf(y.fields, GROUP_FIELD);
+    const e = fieldOf(y.fields, EDGE_FIELD)?.toLowerCase();
     const [x0, y0, x1, y1] = y.bbox;
     if (g) {
-      const out = g.toLowerCase() === 'none';
-      const c = out ? (paper ? '#64748b' : '#94a3b8') : hueOf(g);
+      const out = isNone(g);
+      const c = out ? NONE_CSS(paper) : groupCss(g, paper);
       box(o, y.bbox, c, 0.3, out ? '0.4 0.8' : '1.6 0.8');
-      const t = el('text', { x: x0 - 0.6, y: y0 - 1.1, 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo }, o);
-      t.textContent = out ? 'no group' : `group ${g}`;
+      const lone = !out && (count.get(g) || 0) < 2;
+      if (out || lone || anchors.get(g) === y) {
+        const t = el('text', { x: x0 - 0.6, y: y0 - 1.1, 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo }, o);
+        t.textContent = out ? 'no group' : lone ? `group ${g}` : `group ${g} · ${count.get(g)}`;
+      }
     }
-    const dir = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[e];
+    const dir = EDGE_DIR[e];
     if (dir) {
-      const c = paper ? '#0f766e' : '#5eead4';
+      const c = EDGE_CSS(paper);
       const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
       // From the side of the symbol that way, an arrow 3 mm out, and the edge named at its tip.
       const sx = dir[0] ? (dir[0] < 0 ? x0 : x1) + dir[0] * 0.8 : cx;

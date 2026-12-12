@@ -148,7 +148,8 @@ another way.
   group's name, an arrow to the edge), and `pcbcraft fields BOARD` carries them to the footprints, where
   `pcbcraft place` pulls a group together and puts an edge part at its edge. Group a connector with its own
   protection or level shifter, a regulator with its capacitors, a relay with its driver; ask before grouping
-  across what the sheet keeps apart.
+  across what the sheet keeps apart. A part is found on whichever sheet it is drawn. To agree the groups of a whole
+  board with the user, from a proposal (`pcbcraft groups BOARD`), use the skill placement-groups.
 - `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels, ports and power symbols at its
   pins go with it. A longer wire at a pin follows the pin with square corners, round what is in its way; when it
   cannot without crossing or touching something the move is refused and says which pin to `disconnect` first.

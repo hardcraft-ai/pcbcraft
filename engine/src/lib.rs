@@ -32,6 +32,7 @@ pub mod fab;
 pub mod fabdrawing;
 pub mod frame;
 pub mod geom;
+pub mod groups;
 pub mod hdi;
 pub mod habits;
 pub mod import;
