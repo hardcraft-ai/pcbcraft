@@ -123,7 +123,7 @@ fn main() -> Result<(), String> {
         cross: arg(&a, "--cross", 0) != 0,
         islands: arg(&a, "--islands", 1),
         pool: arg(&a, "--pool", 0.0),
-        cap: arg(&a, "--cap", 0.0),
+        cap: arg(&a, "--cap", 0.1),
         duty: arg(&a, "--duty", 1.0),
         metric: arg(&a, "--metric", 0),
         diag: arg(&a, "--diag", 0.5),

@@ -113,6 +113,57 @@ generations.
   help over three seeds, 30 generations: 1 island 2325 / 2211 / 2066, 8 islands 2268 / 2234 / 2188, 32
   islands 2294 / 2250 / 2138. The spread between seeds is larger than the difference; default 1.
 
+**Lines.** Each candidate after the annealing starts a line; a child belongs to its parent's line.
+With the greedy choice the population is one line by the fourth generation (alive: 102, 6, 2, 1). The
+cap (`--cap 0.1`, now the default) lets one line hold at most a tenth of the population, so ten or more
+stay alive; `--pool` lets parents come from a wider share than the elite. In `--view` each board is
+drawn in the colour of its line, the elite with a gold frame, so the take-over is plain to see.
+
+Measured over a night (12.12.2026), the engine's own wire of the best of the GPU's top 20; at half power
+(`light.sh`), so the times are some 2.8 x those at full power:
+
+| 10 generations, 10 seeds | mean |
+|---|---|
+| cap 10 % | **2214** |
+| greedy | 2226 |
+| hotter children (`--gt0 2 --gr0 4`) | 2254 |
+| annealing only, as long (1200 rounds) | 2274 |
+| elite 25 % | 2286 |
+
+| generations, 5 seeds | greedy | cap 10 % |
+|---|---|---|
+| 5 | 2275 | |
+| 20 | 2161 | |
+| 40 | 2191 | |
+| 80 | 2202 | **2046** |
+| 1300 (seed 1, half an hour) | 2272 | 2110 |
+
+- Greedy evolution gets better to some 20 generations and then worse: one line polishes the GPU's own
+  measure (box half perimeters) past where it agrees with the engine's trees. At 1300 generations its
+  box wire is the lowest of all (1888) and the engine's measure of it among the worst (2272).
+- With the cap, more time pays: 80 generations (some 40 s at full power) give 2046 on average, better
+  than greedy on four seeds of five, and some 10 % better than the engine's best (2278).
+- Over ten seeds the choices at 10 generations lie within the spread; the cap is no worse there.
+
+**Measure of a net.** `--metric 1 --diag a`: a net's box counted as (1 - a) Manhattan + a straight,
+for boards where some layers allow lines at any slope; `--metric 2` lines at 45 degrees. A judge of
+our own measures the weighted trees of every net in all three measures. Over five seeds the mean
+(a = 0.5) looked better in every measure (Manhattan 2200 vs 2235); over ten seeds it was not:
+
+| GPU measure, 10 seeds | judge Manhattan | judge 45 degrees |
+|---|---|---|
+| Manhattan | **2193** | 1923 |
+| a 0.25 | 2213 | 1934 |
+| a 0.5 | 2225 | 1939 |
+| a 0.75 | 2210 | 1921 |
+| a 1 (straight) | 2240 | 1936 |
+
+The default stays Manhattan. `--mstw 1` (nets weighed by a table of their pin count, as the trees of
+large nets are longer than their boxes) did not help either (2330 vs 2178 over five seeds).
+
+`light.sh` runs at about half power for a machine in use: the GPU rests as long as it works
+(`--duty 0.5`), the engine's runs on five cores (`GP_CORES`), all at background priority.
+
 ## Next
 
 - Swaps of two parts as an annealing move, as the engine has.
@@ -122,5 +173,6 @@ generations.
   between candidates in the choice of parents.
 - A cross-over that keeps children legal (take a cluster of connected parts, not a rectangle, and
   place it into the free room of the other parent).
-- Generations in `--view`: children born hot, the elite marked.
+- The GPU's measure and the engine's part ways when pushed far: the real judge is routing; route the
+  top candidates of a long run (stage 2) and see which measure tracks routed length.
 - Larger boards: the overlap loop is all pairs (np² per candidate); a grid of bins at 300+ parts.
