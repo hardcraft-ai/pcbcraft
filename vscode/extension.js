@@ -907,6 +907,36 @@ class SchematicPanel {
     }
     if (m.type === 'kicad') return this.kicad().catch(fail);
     if (m.type === 'show') return this.showClaude(m).catch(fail);
+    if (m.type === 'group' || m.type === 'edge') return this.placement(m).catch(fail);
+  }
+
+  /// The picked parts into a placement group, out of one or kept out, or one part bound to an edge:
+  /// the fields PCBCraft Group and PCBCraft Edge, written by `pcbcraft schematic group / edge`. The
+  /// page is told what came of it and drawn again.
+  async placement(m) {
+    const word = (w) => typeof w === 'string' && /^[A-Za-z0-9_#+.][A-Za-z0-9_#+.\-]*$/.test(w);
+    const refs = (m.type === 'edge' ? [m.ref] : m.refs || []).filter(word);
+    if (!refs.length) return;
+    const file = this.root || this.file;
+    let args;
+    if (m.type === 'edge') {
+      if (!['top', 'bottom', 'left', 'right', 'none'].includes(m.edge)) return;
+      args = ['schematic', 'edge', file, refs[0], m.edge];
+    } else if (m.how === 'remove') args = ['schematic', 'group', file, '--remove', ...refs];
+    else {
+      const name = m.how === 'none' ? 'none' : m.name;
+      if (!word(name)) return this.emit('said', `A group's name is one word of letters, digits and - (not "${name}").`);
+      args = ['schematic', 'group', file, name, ...refs];
+    }
+    try {
+      const out = await run(args);
+      const said = out.split('\n').filter((l) => /^(group|edge) /.test(l)).map((l) => l.replace(/\s+/g, ' ').trim());
+      this.emit('said', `${said.join(' · ') || 'Written.'} — pcbcraft fields carries it onto the board.`);
+      this.refresh(true);
+    } catch (e) {
+      this.emit('said', `Not written: ${e.message || e}`);
+      throw e;
+    }
   }
 
   /// Read the schematic and have KiCad draw its sheets; the page gets both.

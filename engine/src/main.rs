@@ -7792,12 +7792,13 @@ fn schematic_placement(verb: &str, argv: &[String]) -> Result<bool, String> {
             Some(g) if !g.eq_ignore_ascii_case("none") => {
                 if told.insert(g.clone()) {
                     let mut all: Vec<String> = syms.iter().filter(|z| fld(z, field).as_deref() == Some(g.as_str())).map(|z| z.reference.clone()).collect();
+                    all.sort_by_key(|r| pcbcraft::fab::ref_key(r));
                     all.dedup();
                     println!("group      {g}: {}", all.join(" "));
                 }
             }
             Some(_) => println!("group      {r}: kept out of groups"),
-            None => println!("group      {r}: in none"),
+            None => println!("group      {r}: in no group"),
         }
     }
     println!("then       pcbcraft fields BOARD carries the fields onto the footprints");
