@@ -195,7 +195,10 @@ fn main() -> Result<(), String> {
         // `--preroute`: each macro's own links routed once; the copper rides with the macro.
         if a.iter().any(|s| s == "--preroute") {
             let t = Instant::now();
-            let anchors: Vec<usize> = ms.iter().map(|m| m.anchor).collect();
+            // Macros with a part of very fine pitch (vias in pads) are left to the main routing.
+            let anchors: Vec<usize> = ms.iter().filter(|m| !m.members.iter().any(|&i| macros::fine_pitch(&full.parts[i]))).map(|m| m.anchor).collect();
+            let skipped: Vec<&str> = ms.iter().filter(|m| !anchors.contains(&m.anchor)).map(|m| full.parts[m.anchor].refdes.as_str()).collect();
+            println!("  not prerouted (fine pitch): {}", skipped.join(" "));
             let next = std::sync::atomic::AtomicUsize::new(0);
             let res = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|sc| {

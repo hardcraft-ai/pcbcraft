@@ -399,7 +399,9 @@ pub fn preroute(full: &Board, anchor: usize, seats: &[Seat]) -> Copper {
     let h = ring.grow(0.6);
     b.edges = vec![(h.lo, Pt::new(h.hi.x, h.lo.y)), (Pt::new(h.hi.x, h.lo.y), h.hi), (h.hi, Pt::new(h.lo.x, h.hi.y)), (Pt::new(h.lo.x, h.hi.y), h.lo)];
     b.parts = parts;
-    let p = RouteParams { rescue_seconds: 2.0, rescue_jobs: 1, ..Default::default() };
+    // Nets with a pour on the board join through it: left out here (their copper would stand
+    // alone on the full board).
+    let p = RouteParams { rescue_seconds: 2.0, rescue_jobs: 1, skip_nets: zones.clone(), ..Default::default() };
     let _r: Router = route::route(&mut b, &p, &mut |_: &Router, _: &IterStat| true);
     let open = pcbcraft::drc::check(&b).unconnected.len();
     let back = |q: Pt| q - c;
@@ -510,4 +512,20 @@ pub fn shape(full: &Board, anchor: usize, seats: &[Seat], copper: &[Copper], roo
     let edge = boxes.iter().map(|b| b.1).fold(0.0, f64::max);
     let _ = bodies;
     crate::problem::Shape { boxes, halo: edge }
+}
+
+/// Whether a part's pins stand so close (0.45 mm or less) that they want vias in their pads: such a
+/// macro is not routed beforehand (its fan-out is the main router's business, with the board's
+/// rules round it).
+pub fn fine_pitch(p: &pcbcraft::board::Part) -> bool {
+    let pads: Vec<Pt> = p.pads.iter().filter(|d| d.net != NO_NET).map(|d| d.pos).collect();
+    for a in 0..pads.len() {
+        for b in a + 1..pads.len() {
+            let d = (pads[a].x - pads[b].x).abs().max((pads[a].y - pads[b].y).abs());
+            if d > 1e-3 && d <= 0.45 {
+                return true;
+            }
+        }
+    }
+    false
 }
