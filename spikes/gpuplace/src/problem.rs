@@ -60,7 +60,9 @@ impl Problem {
         self.movable.iter().filter(|m| **m).count()
     }
 
-    pub fn from_board(board: &Board) -> Problem {
+    /// `room`: the room round a part's pins, as a multiple of the engine's (`PIN_SPACE` per square
+    /// root of its pads); above 1 the parts stand apart, leaving way for tracks.
+    pub fn from_board(board: &Board, room: f64) -> Problem {
         let outline = board.bbox();
         let board_area = outline.area();
         let np = board.parts.len();
@@ -101,7 +103,7 @@ impl Problem {
         for (i, part) in board.parts.iter().enumerate() {
             let mid = part.center_local();
             let movable = !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
-            let halo = SPACING / 2.0 + PIN_SPACE * (part.pads.len() as f64).sqrt();
+            let halo = SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
             let big = !movable && part.abs_body().area() > 0.4 * board_area;
             p.movable.push(movable);
             p.side.push(if big { 0 } else if part.is_through() { 3 } else if part.back { 2 } else { 1 });

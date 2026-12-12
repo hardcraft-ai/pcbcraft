@@ -151,7 +151,7 @@ fn main() -> Result<(), String> {
         board.part_apart.clear();
         board.part_out_of.clear();
     }
-    let mut pr = Problem::from_board(&board);
+    let mut pr = Problem::from_board(&board, arg(&a, "--room", 1.0));
     // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
     // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
     // longer, by its number of pins (a table of the kind RISA uses), so that the GPU sees large nets
@@ -351,12 +351,14 @@ fn main() -> Result<(), String> {
     let nq: usize = arg(&a, "--quick", 0);
     if nq > 0 {
         let rounds: usize = arg(&a, "--qrounds", 5);
+        // How much overlap of the rooms round the parts (mm²) a board may keep and still be routed.
+        let qmax: f32 = arg(&a, "--qmax", 1.0);
         let mut picks: Vec<usize> = Vec::new();
         for &k in &order {
             if picks.len() >= nq {
                 break;
             }
-            if go.score[k][1] + go.score[k][2] > 1.0 || picks.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
+            if go.score[k][1] + go.score[k][2] > qmax || picks.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
                 continue;
             }
             picks.push(k);
@@ -429,14 +431,22 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         let tr: Vec<f64> = tree.iter().map(|&x| x as f64).collect();
         println!("  rank correlation, tree length vs overlaps after {rounds} rounds: {:.2}", spear(&tr, &ov));
         // Measures of crowding the GPU could weigh, against the router's verdict.
-        let figs: Vec<[f64; 6]> = boards.iter().map(|b| {
+        let figs: Vec<[f64; 8]> = boards.iter().map(|b| {
             let (p, t) = pr.read(b);
-            rudy(&pr, &p, &t)
+            let r = rudy(&pr, &p, &t);
+            let (c, cl) = crossings(&pr, &p, &t);
+            [r[0], r[1], r[2], r[3], r[4], r[5], c, cl]
         }).collect();
-        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)"];
+        let names_b = names.clone();
+        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)", "crossings of net trees", "crossings, near ends weighed"];
         for (m, n) in names.iter().enumerate() {
             let v: Vec<f64> = figs.iter().map(|f| f[m]).collect();
             println!("  rank correlation, {n} vs overlaps: {:.2}", spear(&v, &ov));
+        }
+        println!("  {:<10} {:>8} {:>9} {:>9} {:>10} {:>9}", "board", "overlapN", "crossings", "weighted", "RUDY+pins", "RUDY sq");
+        for &i in &idx {
+            let f = figs[i];
+            println!("  {:<10} {:>8} {:>9.0} {:>9.1} {:>10.0} {:>9.0}", names_b[i], qs[i].overlaps, f[6], f[7], f[4], f[1] / 1000.0);
         }
     }
 
@@ -687,4 +697,67 @@ pub fn rudy(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 6] {
         }
     }
     [over, sq, mx, pover, both, ((hi[0] - lo[0]) * (hi[1] - lo[1])) as f64]
+}
+
+/// Crossings between the edges of the signal nets' spanning trees (Manhattan Prim, edges drawn
+/// straight): two links that cross must part on two layers or go round each other. Returns the
+/// count, and the count where each crossing weighs by how short the two edges are (crossings of
+/// short links, in tight places, are the dear ones).
+pub fn crossings(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> (f64, f64) {
+    let pin_at = |k: usize| {
+        let i = pr.pin_part[k] as usize;
+        let o = pr.pin_off[k * 4 + turn[i] as usize];
+        [pos[i][0] + o[0], pos[i][1] + o[1]]
+    };
+    let mut segs: Vec<([f32; 2], [f32; 2], usize)> = Vec::new();
+    for n in 0..pr.net_w.len() {
+        if (pr.net_w[n] - 1.0).abs() > 1e-6 {
+            continue;
+        }
+        let [s, e] = pr.net_range[n];
+        let pts: Vec<[f32; 2]> = (s..e).map(|q| pin_at(pr.net_pins[q as usize] as usize)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let m = pts.len();
+        let mut best = vec![(f32::MAX, 0usize); m];
+        let mut done = vec![false; m];
+        best[0].0 = 0.0;
+        for _ in 0..m {
+            let mut u = usize::MAX;
+            for j in 0..m {
+                if !done[j] && (u == usize::MAX || best[j].0 < best[u].0) {
+                    u = j;
+                }
+            }
+            done[u] = true;
+            if u != 0 {
+                segs.push((pts[best[u].1], pts[u], n));
+            }
+            for j in 0..m {
+                let d = (pts[u][0] - pts[j][0]).abs() + (pts[u][1] - pts[j][1]).abs();
+                if !done[j] && d < best[j].0 {
+                    best[j] = (d, u);
+                }
+            }
+        }
+    }
+    let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]| {
+        let o = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+        let (d1, d2, d3, d4) = (o(a, b, c), o(a, b, d), o(c, d, a), o(c, d, b));
+        d1 * d2 < 0.0 && d3 * d4 < 0.0
+    };
+    let len = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+    let (mut n, mut w) = (0.0, 0.0);
+    for i in 0..segs.len() {
+        for j in i + 1..segs.len() {
+            let (a, b, na) = segs[i];
+            let (c, d, nb) = segs[j];
+            if na != nb && cross(a, b, c, d) {
+                n += 1.0;
+                w += 1.0 / (1.0 + len(a, b).min(len(c, d)) as f64);
+            }
+        }
+    }
+    (n, w)
 }
