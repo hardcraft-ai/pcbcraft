@@ -144,7 +144,7 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     let t = f32(it[0] + 1u);
     let mh = mm / (1.0 - pow(0.9, t));
     let vh = vv / (1.0 - pow(0.999, t));
-    let np_ = keep_in(pc - s.z * mh / (sqrt(vh) + 1e-6), ea, h);
+    let np_ = hold(i, pc - s.z * mh / (sqrt(vh) + 1e-6), r);
     nxt[id] = np_;
     heat[id] = 0.8 * heat[id] + 0.2 * length(np_ - pc) / max(s.z, 1e-3);
     adam[id] = vec4<f32>(mm, vv);
@@ -155,6 +155,27 @@ fn keep_in(p: vec2<f32>, e: vec4<f32>, h: f32) -> vec2<f32> {
     let lo = P.inner.xy - (e.xy + h);
     let hi = P.inner.zw - (e.zw - h);
     return select(clamp(p, lo, hi), (lo + hi) * 0.5, lo > hi);
+}
+
+// Part i's place held inside the board, and flush with its edge if it is bound to one.
+fn hold(i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
+    let e = ext[i * 4u + r];
+    let h = halo[i];
+    var q = keep_in(p, e, h);
+    let ed = u32(ext[P.np * 4u + i].z);
+    let lo = P.inner.xy - (e.xy + h);
+    let hi = P.inner.zw - (e.zw - h);
+    if (ed == 1u) { q.x = lo.x; }
+    if (ed == 2u) { q.y = lo.y; }
+    if (ed == 3u) { q.x = hi.x; }
+    if (ed == 4u) { q.y = hi.y; }
+    return q;
+}
+
+// The turn part i must keep, or 4 if it may turn.
+fn fixed_turn(i: u32) -> u32 {
+    let f = u32(ext[P.np * 4u + i].w);
+    return select(4u, f - 1u, f > 0u);
 }
 
 fn box_overlap(alo: vec2<f32>, ahi: vec2<f32>, blo: vec2<f32>, bhi: vec2<f32>) -> f32 {
@@ -273,7 +294,7 @@ fn rotate(@builtin(global_invocation_id) g: vec3<u32>) {
     if (id >= P.c * P.np) { return; }
     let c = id / P.np;
     let i = id % P.np;
-    if (part[i].y == 0u) { return; }
+    if (part[i].y == 0u || fixed_turn(i) < 4u) { return; }
     let lam = sched().y;
     let now = turn[id] & 3u;
     var best = now;
@@ -433,6 +454,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             let kind = unit(&s);
             if (kind < 0.1) {
                 nr = pcg(&s) % 4u;
+                if (fixed_turn(i) < 4u) { nr = fixed_turn(i); }
             } else if (kind < 0.25) {
                 p = mix(P.inner.xy, P.inner.zw, vec2<f32>(unit(&s), unit(&s)));
             } else {
@@ -440,7 +462,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             }
             w_i = i;
             w_r = nr;
-            w_p = keep_in(p, ext[i * 4u + nr], halo[i]);
+            w_p = hold(i, p, nr);
         }
         let i = workgroupUniformLoad(&w_i);
         let nr = w_r;

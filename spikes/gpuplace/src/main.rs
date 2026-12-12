@@ -153,6 +153,15 @@ fn main() -> Result<(), String> {
         board.part_apart.clear();
         board.part_out_of.clear();
     }
+    // `--lock R1,R2`: these parts stay where the board has them (as a designer locks them).
+    if let Some(l) = a.iter().position(|s| s == "--lock").and_then(|k| a.get(k + 1)) {
+        let want: Vec<&str> = l.split(',').collect();
+        for p in board.parts.iter_mut().filter(|p| want.contains(&p.refdes.as_str())) {
+            p.locked = true;
+        }
+    }
+    let locked: Vec<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
+    println!("locked parts: {}", locked.join(" "));
     // `--macros S`: show the parts that belong together (share S of a part's own nets to one other).
     if let Some(sh) = a.iter().position(|s| s == "--macros").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
         let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
@@ -174,7 +183,7 @@ fn main() -> Result<(), String> {
     if let Some(sh) = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
         let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
         for m in &ms {
-            seats.extend(macros::arrange(&board, m, arg(&a, "--mgap", 0.25), arg(&a, "--mgapa", 1.0), arg(&a, "--marea", 1.0)));
+            seats.extend(macros::arrange(&board, m, arg(&a, "--mgap", 0.25), arg(&a, "--mgapa", 1.0), arg(&a, "--marea", 1.0), arg(&a, "--mlink", 0.0), arg(&a, "--mfree", 2)));
         }
         let built = macros::build(&board, &seats);
         for m in &ms {
@@ -232,6 +241,29 @@ fn main() -> Result<(), String> {
         }
     }
     let mut pr = Problem::from_board_shaped(&board, arg(&a, "--room", 1.0), &shapes);
+    // `--edges-as-drawn`: connectors whose body lies within `--edge-near` mm (default 1) of the edge
+    // margin on the board as drawn are bound to that edge, turned as drawn, free to slide along it.
+    // (On a real board the designer says which, as KiCad's component classes do for the engine.)
+    if a.iter().any(|s| s == "--edges-as-drawn") {
+        let near: f64 = arg(&a, "--edge-near", 1.0);
+        let inner = full.bbox().grow(-problem::EDGE_MARGIN);
+        let mut bound = Vec::new();
+        for (i, p) in board.parts.iter().enumerate() {
+            if !pr.movable[i] || !matches!(pcbcraft::names::prefix(&p.refdes).as_str(), "J" | "P" | "CN" | "X" | "USB") {
+                continue;
+            }
+            let Some(f) = full.parts.iter().find(|q| q.refdes == p.refdes) else { continue };
+            let b = f.abs_body();
+            let d = [b.lo.x - inner.lo.x, b.lo.y - inner.lo.y, inner.hi.x - b.hi.x, inner.hi.y - b.hi.y];
+            let (k, dk) = d.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap();
+            if *dk < near {
+                pr.edge[i] = k as u32 + 1;
+                pr.fix_turn[i] = 0;
+                bound.push(format!("{} {}", p.refdes, ["left", "top", "right", "bottom"][k]));
+            }
+        }
+        println!("bound to edges: {}", bound.join(", "));
+    }
     // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
     // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
     // longer, by its number of pins (a table of the kind RISA uses), so that the GPU sees large nets
@@ -294,7 +326,8 @@ fn main() -> Result<(), String> {
             for i in 0..np {
                 if pr.movable[i] {
                     pos0.push([inner[0] + rng.f() * (inner[2] - inner[0]), inner[1] + rng.f() * (inner[3] - inner[1])]);
-                    turn0.push(if rng.f() < 0.5 { 0 } else { (rng.next() % 4) as u32 });
+                    let t = if rng.f() < 0.5 { 0 } else { (rng.next() % 4) as u32 };
+                    turn0.push(if pr.fix_turn[i] >= 0 { pr.fix_turn[i] as u32 } else { t });
                 } else {
                     pos0.push(hpos[i]);
                     turn0.push(0);

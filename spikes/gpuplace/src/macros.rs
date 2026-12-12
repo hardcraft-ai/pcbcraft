@@ -144,10 +144,14 @@ fn moved(b: Aabb, off: Pt, a: f64) -> Aabb {
 
 /// Lay a macro out round its anchor (in the anchor's frame), the biggest members first: each on a
 /// 0.25 mm grid in four turns where its pads come nearest the pads already laid on their nets,
-/// clear of the anchor by `gap_anchor` and of the others by `gap`. Members on the other side of
-/// the board are left out (they stay single).
-pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64) -> Vec<Seat> {
+/// clear of the anchor by `gap_anchor` and of the others by `gap`, and further by `link_pitch` for
+/// each link beyond `free` it has with that part (nets they share, pours left out): room for the
+/// tracks between them. Members on the other side of the board are left out (they stay single).
+pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64, link_pitch: f64, free: usize) -> Vec<Seat> {
     let a = &board.parts[m.anchor];
+    let zones = board.zone_nets();
+    let nets_of = |i: usize| -> std::collections::BTreeSet<usize> { board.parts[i].pads.iter().map(|d| d.net).filter(|&n| n != NO_NET && !zones.contains(&n)).collect() };
+    let mut owner: Vec<usize> = vec![m.anchor];
     let mut laid: Vec<(Pt, usize)> = a.pads.iter().filter(|d| d.net != NO_NET).map(|d| (d.pos, d.net)).collect();
     let abody = body_of(a);
     let mut boxes: Vec<Aabb> = vec![abody.grow(gap_anchor - gap)];
@@ -157,6 +161,8 @@ pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64)
     for i in order {
         let p = &board.parts[i];
         let pb = body_of(p);
+        let mine = nets_of(i);
+        let extra: Vec<f64> = owner.iter().map(|&j| link_pitch * nets_of(j).intersection(&mine).count().saturating_sub(free) as f64).collect();
         let reach = pb.w().max(pb.h()) + 4.0;
         let mut area = Aabb::empty();
         for b in &boxes {
@@ -183,7 +189,7 @@ pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64)
                     let c = Pt::new(area.lo.x + gx as f64 * 0.25, area.lo.y + gy as f64 * 0.25);
                     let off = c - rot(mid, ang);
                     let bx = moved(pb, off, ang).grow(gap);
-                    if boxes.iter().any(|b| b.overlap(&bx) > 0.0) {
+                    if boxes.iter().zip(&extra).any(|(b, e)| b.grow(*e).overlap(&bx) > 0.0) {
                         continue;
                     }
                     let mut grown = hull;
@@ -205,6 +211,7 @@ pub fn arrange(board: &Board, m: &Macro, gap: f64, gap_anchor: f64, area_w: f64)
         }
         let Some((_, off, ang)) = best else { continue };
         boxes.push(moved(pb, off, ang));
+        owner.push(i);
         for d in p.pads.iter().filter(|d| d.net != NO_NET) {
             laid.push((off + rot(d.pos, ang), d.net));
         }

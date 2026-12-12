@@ -48,6 +48,11 @@ pub struct Problem {
     /// sub[start + r*count ..][..count], each already with its own halo.
     pub sub_range: Vec<[u32; 2]>,
     pub sub: Vec<[f32; 4]>,
+    /// Per part, the board edge it is bound to: 0 none, 1 left (x low), 2 top (y low), 3 right,
+    /// 4 bottom. A bound part's body stays flush with that edge and slides along it.
+    pub edge: Vec<u32>,
+    /// Per part, a turn it must keep (a connector facing out), or -1.
+    pub fix_turn: Vec<i32>,
 }
 
 /// The shape of a macro in its anchor's own frame: boxes with each its halo (mm), and the halo
@@ -105,6 +110,8 @@ impl Problem {
             refdes: Vec::new(),
             sub_range: Vec::new(),
             sub: Vec::new(),
+            edge: vec![0; np],
+            fix_turn: vec![-1; np],
         };
         let weak = board.zone_nets();
         // Per part, its pins: (offset from the middle in the frame of the part, net id).
@@ -282,13 +289,33 @@ impl Problem {
         for i in 0..self.np {
             let [s, n] = self.sub_range[i];
             if n == 0 {
-                v.push([(i * 4) as f32, 1.0, 0.0, 0.0]);
+                v.push([(i * 4) as f32, 1.0, self.edge[i] as f32, (self.fix_turn[i] + 1) as f32]);
             } else {
-                v.push([(base + s) as f32, n as f32, 0.0, 0.0]);
+                v.push([(base + s) as f32, n as f32, self.edge[i] as f32, (self.fix_turn[i] + 1) as f32]);
             }
         }
         v.extend(&self.sub);
         v
+    }
+
+    /// Where part i may stand turned r: inside the board, and on its edge if it is bound to one.
+    pub fn hold(&self, i: usize, p: [f32; 2], r: u32) -> [f32; 2] {
+        let e = self.ext[i * 4 + r as usize];
+        let h = self.halo[i];
+        let lo = [self.inner[0] - (e[0] + h), self.inner[1] - (e[1] + h)];
+        let hi = [self.inner[2] - (e[2] - h), self.inner[3] - (e[3] - h)];
+        let mut q = [0.0; 2];
+        for a in 0..2 {
+            q[a] = if lo[a] > hi[a] { (lo[a] + hi[a]) * 0.5 } else { p[a].clamp(lo[a], hi[a]) };
+        }
+        match self.edge[i] {
+            1 => q[0] = lo[0],
+            2 => q[1] = lo[1],
+            3 => q[0] = hi[0],
+            4 => q[1] = hi[1],
+            _ => {}
+        }
+        q
     }
 
     /// Put a candidate on the board: middles and turns of the parts that move.
