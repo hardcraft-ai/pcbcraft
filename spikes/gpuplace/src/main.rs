@@ -11,6 +11,7 @@ mod evo;
 mod gpu;
 mod legal;
 mod macros;
+mod plan;
 mod problem;
 mod stage2;
 mod view;
@@ -153,6 +154,22 @@ fn main() -> Result<(), String> {
         board.part_apart.clear();
         board.part_out_of.clear();
     }
+    // `--plan FILE`: macros, edges and locks as a person (or an AI with them) set them; see plan.rs.
+    let plan_in: Option<plan::Plan> = match a.iter().position(|s| s == "--plan").and_then(|k| a.get(k + 1)) {
+        Some(f) => Some(plan::parse(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?)?),
+        None => None,
+    };
+    if let Some(pl) = &plan_in {
+        for p in board.parts.iter_mut().filter(|p| pl.locks.contains(&p.refdes)) {
+            p.locked = true;
+        }
+        let known: std::collections::HashSet<&str> = board.parts.iter().map(|p| p.refdes.as_str()).collect();
+        let names = pl.locks.iter().chain(pl.edges.iter().map(|e| &e.0)).chain(pl.macros.iter().flat_map(|m| std::iter::once(&m.0).chain(m.1.iter())));
+        let unknown: Vec<&String> = names.filter(|r| !known.contains(r.as_str())).collect();
+        if !unknown.is_empty() {
+            return Err(format!("the plan names parts the board does not have: {unknown:?}"));
+        }
+    }
     // `--lock R1,R2`: these parts stay where the board has them (as a designer locks them).
     if let Some(l) = a.iter().position(|s| s == "--lock").and_then(|k| a.get(k + 1)) {
         let want: Vec<&str> = l.split(',').collect();
@@ -180,8 +197,17 @@ fn main() -> Result<(), String> {
     let full = board.clone();
     let mut seats: Vec<macros::Seat> = Vec::new();
     let mut copper: Vec<macros::Copper> = Vec::new();
-    if let Some(sh) = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
-        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32));
+    let mplace = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok());
+    let from_plan = plan_in.as_ref().is_some_and(|p| p.has_macros);
+    let mut ms_used: Vec<macros::Macro> = Vec::new();
+    if mplace.is_some() || from_plan {
+        let ms = if from_plan {
+            let idx = |r: &str| board.parts.iter().position(|p| p.refdes == r).unwrap();
+            plan_in.as_ref().unwrap().macros.iter().map(|(an, mem)| macros::Macro { anchor: idx(an), members: std::iter::once(idx(an)).chain(mem.iter().map(|r| idx(r))).collect() }).filter(|m| m.members.len() >= 2).collect()
+        } else {
+            macros::find(&board, mplace.unwrap(), arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32))
+        };
+        ms_used = ms.clone();
         for m in &ms {
             seats.extend(macros::arrange(&board, m, arg(&a, "--mgap", 0.25), arg(&a, "--mgapa", 1.0), arg(&a, "--marea", 1.0), arg(&a, "--mlink", 0.0), arg(&a, "--mfree", 2)));
         }
@@ -247,12 +273,14 @@ fn main() -> Result<(), String> {
     // `--edges-as-drawn`: connectors whose body lies within `--edge-near` mm (default 1) of the edge
     // margin on the board as drawn are bound to that edge, turned as drawn, free to slide along it.
     // (On a real board the designer says which, as KiCad's component classes do for the engine.)
-    if a.iter().any(|s| s == "--edges-as-drawn") {
+    let mut edges: Vec<(String, u32)> = Vec::new();
+    if let Some(pl) = plan_in.as_ref().filter(|p| p.has_edges) {
+        edges = pl.edges.clone();
+    } else if a.iter().any(|s| s == "--edges-as-drawn") {
         let near: f64 = arg(&a, "--edge-near", 1.0);
         let inner = full.bbox().grow(-problem::EDGE_MARGIN);
-        let mut bound = Vec::new();
-        for (i, p) in board.parts.iter().enumerate() {
-            if !pr.movable[i] || !matches!(pcbcraft::names::prefix(&p.refdes).as_str(), "J" | "P" | "CN" | "X" | "USB") {
+        for p in &board.parts {
+            if p.locked || !matches!(pcbcraft::names::prefix(&p.refdes).as_str(), "J" | "P" | "CN" | "X" | "USB") {
                 continue;
             }
             let Some(f) = full.parts.iter().find(|q| q.refdes == p.refdes) else { continue };
@@ -260,12 +288,50 @@ fn main() -> Result<(), String> {
             let d = [b.lo.x - inner.lo.x, b.lo.y - inner.lo.y, inner.hi.x - b.hi.x, inner.hi.y - b.hi.y];
             let (k, dk) = d.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap();
             if *dk < near {
-                pr.edge[i] = k as u32 + 1;
-                pr.fix_turn[i] = 0;
-                bound.push(format!("{} {}", p.refdes, ["left", "top", "right", "bottom"][k]));
+                edges.push((p.refdes.clone(), k as u32 + 1));
             }
         }
+    }
+    let mut bound = Vec::new();
+    for (r, k) in &edges {
+        // A member of a macro is bound through its anchor (the macro moves as one).
+        let Some(i) = board.parts.iter().position(|p| &p.refdes == r) else {
+            println!("  edge {r}: in a macro of another anchor, not bound");
+            continue;
+        };
+        if pr.movable[i] {
+            pr.edge[i] = *k;
+            pr.fix_turn[i] = 0;
+            bound.push(format!("{r} {}", plan::EDGES[*k as usize - 1]));
+        }
+    }
+    if !bound.is_empty() {
         println!("bound to edges: {}", bound.join(", "));
+    }
+    // `--plan-out FILE`: what is used now (inferred or given), for a person to look over and change.
+    if let Some(f) = a.iter().position(|s| s == "--plan-out").and_then(|k| a.get(k + 1)) {
+        use std::fmt::Write;
+        let mut t = String::from("# Placement plan: change it and run with --plan FILE.\n# macro ANCHOR: MEMBERS  (laid out once round the anchor, placed as one)\n");
+        if ms_used.is_empty() {
+            t.push_str("macros none\n");
+        }
+        for m in &ms_used {
+            let an = &full.parts[m.anchor];
+            let mem: Vec<&str> = m.members[1..].iter().map(|&i| full.parts[i].refdes.as_str()).collect();
+            let vals: Vec<String> = m.members.iter().map(|&i| format!("{} {}", full.parts[i].refdes, full.parts[i].value)).collect();
+            let _ = writeln!(t, "macro {}: {}    # {}", an.refdes, mem.join(" "), vals.join(", "));
+        }
+        t.push_str("# edge REF left|top|right|bottom  (flush with that edge, turned as drawn, free along it)\n");
+        if edges.is_empty() {
+            t.push_str("edges none\n");
+        }
+        for (r, k) in &edges {
+            let _ = writeln!(t, "edge {r} {}", plan::EDGES[*k as usize - 1]);
+        }
+        let locked: Vec<&str> = full.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
+        let _ = writeln!(t, "# lock REF ...  (stay where the board has them)\nlock {}", locked.join(" "));
+        std::fs::write(f, t).map_err(|e| e.to_string())?;
+        println!("plan written to {f}");
     }
     // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
     // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
