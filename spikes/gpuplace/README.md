@@ -283,3 +283,26 @@ The skill `skill/placement-plan` walks a person through it.
 - The GPU's measure and the engine's part ways when pushed far: the real judge is routing; route the
   top candidates of a long run (stage 2) and see which measure tracks routed length.
 - Larger boards: the overlap loop is all pairs (np² per candidate); a grid of bins at 300+ parts.
+
+## The right outlines, and routed (PGM2023 with the user's groups, 12.12.2026)
+
+The schematic's groups (12, J9 at the right edge), K1 and K2 locked. Two faults made the GPU's "legal"
+boards wrong: a locked anchor's macro was laid out without looking at the parts that stay (J8 of the K1
+macro on fiducial FID3, a courtyard fault on every board), and the polish ran the engine on the macro
+board, where a macro is one box round all its members with a halo for all their pins (the engine saw
+177-261 of overlap in a layout the GPU called legal, and pushed it apart: 2450 mm became 3300-3900).
+Now a locked anchor's members keep off the parts that stay and inside the edge, and the polish runs on
+the board as it is, every part with its own courtyard, the groups held by their fields.
+
+Routed with `route --link open` through the queue (links left open; DRC clean on all):
+
+| | GPU legal (snapped) | + engine polish |
+| --- | --- | --- |
+| 4096 candidates | 2026 mm, 11 open | 2467 mm, 6 open |
+| 32768 candidates | 1903 mm, 5 open | 2477 mm, **3 open** |
+| engine `place`, 12 seeds, no groups | | best 2, median 5 |
+| engine `place`, 12 seeds, groups | | best 4, median 6.5 |
+
+A GPU board must be snapped to the routing grid before it is routed (the engine's place snaps; the
+spike wrote its boards as they came): unsnapped, 1024 candidates left 8 open, snapped 5. The shortest
+wire is not the best routed: the polish lengthens the GPU's wire by a quarter and routes better.
