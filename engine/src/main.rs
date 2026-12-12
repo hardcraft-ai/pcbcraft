@@ -5594,11 +5594,15 @@ fn keep_original(from: &Path, out: &Path) -> Result<(), String> {
 
 /// A restore point of the board just written, when it went to the project's own board: with -o
 /// the board went elsewhere and the project has nothing to take back.
+/// The figures go to the service's record of the run either way, so that `queue --rank` can set
+/// the run among the others (a run of the queue always writes with -o).
 fn record(a: &Args, out: &Path, b: &Board, chk: &drc::Report, stage: &str, note: &str, params: Json) -> Result<(), String> {
+    let metrics = project::characterize(b, chk);
     if a.has("o") {
+        pcbcraft::service::note_result(stage, &params, &metrics);
         return Ok(());
     }
-    save_point(out, stage, note, params, project::characterize(b, chk))
+    save_point(out, stage, note, params, metrics)
 }
 
 fn save_point(board: &Path, stage: &str, note: &str, params: Json, metrics: Json) -> Result<(), String> {
