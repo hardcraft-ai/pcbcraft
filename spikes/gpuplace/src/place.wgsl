@@ -53,7 +53,7 @@ fn sched() -> vec4<f32> {
 fn pin_pos(c: u32, k: u32) -> vec2<f32> {
     let i = pins[k].x;
     let id = c * P.np + i;
-    return cur[id] + pinoff[k * 4u + turn[id]];
+    return cur[id] + pinoff[k * 4u + (turn[id] & 3u)];
 }
 
 // The length a net's box stands for (d: its width and height): 0 Manhattan (across, a via, along),
@@ -254,7 +254,7 @@ fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     for (var j = 0u; j < P.np; j++) {
         if (j == i || (side & part[j].x) == 0u) { continue; }
         let jd = c * P.np + j;
-        ov += pair_ov(i, p, r, j, cur[jd], turn[jd]);
+        ov += pair_ov(i, p, r, j, cur[jd], turn[jd] & 3u);
     }
     return ov;
 }
@@ -275,7 +275,7 @@ fn rotate(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = id % P.np;
     if (part[i].y == 0u) { return; }
     let lam = sched().y;
-    let now = turn[id];
+    let now = turn[id] & 3u;
     var best = now;
     var bc = part_cost(c, i, now, lam) - 1e-3;
     for (var r = 0u; r < 4u; r++) {
@@ -283,7 +283,18 @@ fn rotate(@builtin(global_invocation_id) g: vec3<u32>) {
         let k = part_cost(c, i, r, lam);
         if (k < bc) { bc = k; best = r; }
     }
-    turn[id] = best;
+    // The new turn waits in the high bits while the others still read the old one in the low
+    // bits; rot_commit puts it in place once all have chosen (so the result does not hang on
+    // which thread runs first).
+    turn[id] = now | ((best + 1u) << 8u);
+}
+
+@compute @workgroup_size(64)
+fn rot_commit(@builtin(global_invocation_id) g: vec3<u32>) {
+    let id = g.x + g.y * 65535u * 64u;
+    if (id >= P.c * P.np) { return; }
+    let t = turn[id];
+    if (t > 255u) { turn[id] = (t >> 8u) - 1u; }
 }
 
 @compute @workgroup_size(64)

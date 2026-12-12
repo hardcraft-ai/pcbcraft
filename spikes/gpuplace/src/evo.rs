@@ -129,6 +129,18 @@ impl Evo {
                 breeds.push(Breed { a: isl[pa] as u32, b: isl[pb] as u32, child: child as u32, pad: 0, rect: [x, y, x + rw, y + rh] });
             }
         }
+        // A child that is also some parent's source this generation would be read and written at
+        // once on the GPU: it lives on unchanged instead (frozen), and its own breed is dropped.
+        let sources: std::collections::HashSet<u32> = breeds.iter().flat_map(|b| [b.a, b.b]).collect();
+        breeds.retain(|b| {
+            if sources.contains(&b.child) {
+                frozen[b.child as usize] = 1;
+                self.line[b.child as usize] = old[b.child as usize];
+                false
+            } else {
+                true
+            }
+        });
         Plan { breeds, frozen, order, n_elite }
     }
 }

@@ -108,6 +108,7 @@ pub struct Session<'g> {
     p_agg: wgpu::ComputePipeline,
     p_step: wgpu::ComputePipeline,
     p_rot: wgpu::ComputePipeline,
+    p_rot_commit: wgpu::ComputePipeline,
     p_score: wgpu::ComputePipeline,
     p_tick: wgpu::ComputePipeline,
     p_anneal: wgpu::ComputePipeline,
@@ -272,6 +273,7 @@ impl Gpu {
             p_agg: pipe("net_agg"),
             p_step: pipe("step"),
             p_rot: pipe("rotate"),
+            p_rot_commit: pipe("rot_commit"),
             p_score: pipe("score_all"),
             p_tick: pipe("tick"),
             p_anneal: pipe("anneal"),
@@ -414,6 +416,8 @@ impl Session<'_> {
                 let k = self.k;
                 if self.rot_every > 0 && k % self.rot_every == self.rot_every - 1 && (k as f32) < self.rot_until * self.iters as f32 {
                     pass.set_pipeline(&self.p_rot);
+                    pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
+                    pass.set_pipeline(&self.p_rot_commit);
                     pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
                 }
                 pass.set_pipeline(&self.p_tick);

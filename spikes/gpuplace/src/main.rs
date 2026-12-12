@@ -200,6 +200,7 @@ fn main() -> Result<(), String> {
                 }
             });
             copper = res.into_inner().unwrap();
+            copper.sort_by_key(|c| c.anchor);
             for cu in &copper {
                 println!("  prerouted {:<5} {:>3} tracks {:>2} vias, {} open, {:.0} ms", full.parts[cu.anchor].refdes, cu.tracks.len(), cu.vias.len(), cu.open, cu.ms);
             }
