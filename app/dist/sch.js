@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // A schematic to look at beside its board: KiCad's own drawing of each sheet, and over it what is
 // under the pointer, what is picked and the nets lit. Clicked parts and nets are shown on the board
-// too, and what is picked on the board is shown here. Not an editor: the schematic is changed in
-// KiCad, or by the AI in its file, and drawn again when the file changes.
+// too, and what is picked on the board is shown here. The placement groups and edges the symbols'
+// fields ask for are marked. Not an editor: the schematic is changed in KiCad, or by the AI in its
+// file (pcbcraft schematic group / edge), and drawn again when the file changes.
 //
 // The data is `pcbcraft schematic FILE --json --svg DIR` (engine/src/schematic.rs): every sheet as
 // it is used, with its symbols, pins, wires and labels in page mm, each on its net.
@@ -408,6 +409,7 @@ function draw() {
     for (const l of sh.labels) if (nets.has(l[4])) el('circle', { cx: l[2], cy: l[3], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
     for (const b of sh.boxes) for (const q of b.pins) if (nets.has(q[3])) el('circle', { cx: q[1], cy: q[2], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
   }
+  marks(o, sh);
   for (const y of sh.symbols) {
     const isPicked = picked.refs.has(y.ref);
     const isFound = !isPicked && found.refs.has(y.ref);
@@ -429,6 +431,45 @@ function draw() {
     }
   }
   if (flashBox) box(o, flashBox, '#ffd76a', 1, '');
+}
+
+// What the symbols' fields ask of placement: a placement group (PCBCraft Group, one colour a name,
+// its name on each of its parts) and an edge of the board (PCBCraft Edge, an arrow out that way).
+const fieldOf = (y, k) => (y.fields || []).find((f) => f[0].toLowerCase() === k.toLowerCase())?.[1]?.trim();
+function hueOf(name) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.codePointAt(0)) % 360;
+  return `hsl(${h}, 75%, ${paper ? 38 : 68}%)`;
+}
+function marks(o, sh) {
+  // Texts with a rim of the page's colour, to be read over the drawing.
+  const halo = { 'font-family': 'sans-serif', stroke: paper ? '#f5f4ef' : '#0b0e14', 'stroke-width': 0.45, 'paint-order': 'stroke', 'stroke-linejoin': 'round' };
+  for (const y of sh.symbols) {
+    const g = fieldOf(y, 'PCBCraft Group');
+    const e = fieldOf(y, 'PCBCraft Edge')?.toLowerCase();
+    const [x0, y0, x1, y1] = y.bbox;
+    if (g) {
+      const out = g.toLowerCase() === 'none';
+      const c = out ? (paper ? '#64748b' : '#94a3b8') : hueOf(g);
+      box(o, y.bbox, c, 0.3, out ? '0.4 0.8' : '1.6 0.8');
+      const t = el('text', { x: x0 - 0.6, y: y0 - 1.1, 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo }, o);
+      t.textContent = out ? 'no group' : `group ${g}`;
+    }
+    const dir = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[e];
+    if (dir) {
+      const c = paper ? '#0f766e' : '#5eead4';
+      const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
+      // From the side of the symbol that way, an arrow 3 mm out, and the edge named at its tip.
+      const sx = dir[0] ? (dir[0] < 0 ? x0 : x1) + dir[0] * 0.8 : cx;
+      const sy = dir[1] ? (dir[1] < 0 ? y0 : y1) + dir[1] * 0.8 : cy;
+      const [tx, ty] = [sx + dir[0] * 4.5, sy + dir[1] * 4.5];
+      el('line', { x1: sx, y1: sy, x2: tx, y2: ty, stroke: c, 'stroke-width': 0.5 }, o);
+      const [px, py] = [-dir[1], dir[0]];
+      el('path', { d: `M${tx + dir[0] * 1.2},${ty + dir[1] * 1.2} L${tx + px * 0.8},${ty + py * 0.8} L${tx - px * 0.8},${ty - py * 0.8} Z`, fill: c }, o);
+      const t = el('text', { x: tx + dir[0] * 1.8, y: ty + dir[1] * 1.8 + (dir[1] ? (dir[1] > 0 ? 1.2 : 0) : 0.5), 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo, 'text-anchor': dir[0] < 0 ? 'end' : dir[0] > 0 ? 'start' : 'middle' }, o);
+      t.textContent = `${e} edge`;
+    }
+  }
 }
 
 let flashBox = null;

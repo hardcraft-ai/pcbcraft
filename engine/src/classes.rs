@@ -136,6 +136,36 @@ pub struct PartSpec {
 /// The edges a class may wish for, as the board is seen from its front.
 pub const EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
 
+/// A symbol field that puts parts together for placement: the parts with the same name are placed
+/// as one group, round their anchor (the part bound to an edge if there is one, else the one of
+/// most pins). `none` keeps a part out of every group a placer would make on its own.
+pub const GROUP_FIELD: &str = "PCBCraft Group";
+/// A symbol field that binds a part to an edge of the board: one of `EDGES`.
+pub const EDGE_FIELD: &str = "PCBCraft Edge";
+
+/// The edge a part's own field binds it to, as an index into `EDGES`.
+pub fn field_edge(part: &crate::board::Part) -> Option<u8> {
+    let e = part.field(EDGE_FIELD)?.trim().to_ascii_lowercase();
+    EDGES.iter().position(|x| *x == e).map(|k| k as u8)
+}
+
+/// The groups the parts' fields make, each with its anchor first. A group of one is none.
+pub fn field_groups(board: &Board) -> Vec<(String, Vec<usize>)> {
+    let mut g: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (i, p) in board.parts.iter().enumerate() {
+        if let Some(n) = p.field(GROUP_FIELD).map(str::trim).filter(|n| !n.eq_ignore_ascii_case("none")) {
+            g.entry(n.to_string()).or_default().push(i);
+        }
+    }
+    g.into_iter()
+        .filter(|(_, m)| m.len() >= 2)
+        .map(|(n, mut m)| {
+            m.sort_by_key(|&i| (field_edge(&board.parts[i]).is_none(), std::cmp::Reverse(board.parts[i].pads.len()), board.parts[i].refdes.clone()));
+            (n, m)
+        })
+        .collect()
+}
+
 /// Read the component classes asked for:
 /// `{"component_classes": [{"name": "Analog", "parts": ["U3", "R2?"],
 ///   "apart": {"from": ["Fast"], "by": 5.0}, "why": "..."}]}`. None is no mistake.
@@ -1013,6 +1043,32 @@ pub fn close(board: &Board) -> Vec<Close> {
 mod tests {
     use super::*;
     use crate::kicad::class_match;
+
+    #[test]
+    fn groups_and_edges_from_fields() {
+        let fp = |r: &str, extra: &str, pads: usize| {
+            let p: String = (1..=pads).map(|k| format!(r#"(pad "{k}" smd rect (at {k} 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "A"))"#)).collect();
+            format!(r#"(footprint "x" (layer "F.Cu") (at 10 10) (property "Reference" "{r}") {extra} {p})"#)
+        };
+        let text = format!(
+            r#"(kicad_pcb (version 20240108) (net 0 "") (net 1 "A") {} {} {} {} {})"#,
+            fp("U5", r#"(property "PCBCraft Group" "lvl")"#, 20),
+            fp("J1", r#"(property "PCBCraft Group" "lvl") (property "PCBCraft Edge" "Right")"#, 10),
+            fp("C1", r#"(property "PCBCraft Group" "lvl")"#, 2),
+            fp("U2", r#"(property "PCBCraft Group" "none")"#, 20),
+            fp("R1", r#"(property "PCBCraft Group" "alone") (property "PCBCraft Edge" "up")"#, 2),
+        );
+        let (b, _) = crate::kicad::from_texts(&text, None, None).unwrap();
+        let name = |i: usize| b.parts[i].refdes.as_str();
+        let g = field_groups(&b);
+        // One group (a group of one is none, `none` is no group), its edge part the anchor.
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].1.iter().map(|&i| name(i)).collect::<Vec<_>>(), ["J1", "U5", "C1"]);
+        let edge = |r: &str| field_edge(b.parts.iter().find(|p| p.refdes == r).unwrap());
+        assert_eq!(edge("J1"), Some(3));
+        assert_eq!(edge("R1"), None);
+        assert_eq!(edge("U5"), None);
+    }
 
     #[test]
     fn pairs_by_name() {
