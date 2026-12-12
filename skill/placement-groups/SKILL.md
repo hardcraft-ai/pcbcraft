@@ -87,6 +87,13 @@ the schematic comes along), as KiCad's update from the schematic does.
 Each part is found on whichever sheet it is drawn. The fields are hidden on the sheet. `pcbcraft groups` prints
 the commands for its whole proposal; run the ones agreed, with the names agreed, not all of them blindly.
 
+The user can do the same by hand in the schematic view of the editor (the PCBCraft extension): pick parts
+(Shift-click adds), and a panel at the bottom offers a name (the group they share, else the connector's or the
+biggest part's), `G` to type one, Enter or **Group** to write it; **Take out** and **Keep out** do `--remove` and
+`none`; with one part picked, the edge buttons bind it. The view runs the same `pcbcraft schematic group / edge`
+and draws the sheet again. When the user says "I grouped these in the view", read them back with
+`pcbcraft groups BOARD` rather than asking.
+
 ## 5. Place and look
 
 Place as usual (skill pcbcraft). The app shows what was set, in one colour per group on both sides:
