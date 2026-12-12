@@ -725,6 +725,9 @@ connectors stand at which edge is agreed with the user before placing too, with 
 `skill/placement-groups/SKILL.md`. `pcbcraft groups BOARD` proposes them with the reason for each part; what is
 agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge`, which `place` follows and the
 app shows on the schematic and the board.
+A board that leaves links open after a fair try is not tuned for hours: first find the layer stack-ups it routes
+on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few placements
+through the queue, show them and let the user choose or hone the cheapest: `skill/stackup-search/SKILL.md`.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
