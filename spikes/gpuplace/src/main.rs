@@ -13,6 +13,7 @@ mod legal;
 mod problem;
 mod stage2;
 mod view;
+mod xanneal;
 
 use pcbcraft::{kicad, place, svg};
 use problem::Problem;
@@ -372,6 +373,39 @@ fn main() -> Result<(), String> {
             names.push(format!("gpu {:2}", r + 1));
             boards.push(b);
             gpu_fig.push(Some(go.score[k][3]));
+        }
+        // `--xlam 0,20,50`: the first `--xn` GPU picks annealed on the CPU with tree + λ · weighted
+        // crossings (`--xsteps` moves each), so the router can say whether the term helps.
+        let xlam: Vec<f32> = a.iter().position(|s| s == "--xlam").and_then(|k| a.get(k + 1)).map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
+        if !xlam.is_empty() {
+            let xn: usize = arg(&a, "--xn", 4).min(picks.len());
+            let xsteps: usize = arg(&a, "--xsteps", 4000);
+            let jobs: Vec<(usize, f32)> = (0..xn).flat_map(|r| xlam.iter().map(move |&l| (r, l))).collect();
+            let t = Instant::now();
+            let res = std::sync::Mutex::new(Vec::new());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..cores().min(jobs.len()) {
+                    s.spawn(|| loop {
+                        let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(r, l)) = jobs.get(j) else { break };
+                        let k = picks[r];
+                        let (p, tt) = xanneal::anneal(&pr, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np], l, xsteps, seed + j as u64);
+                        res.lock().unwrap().push((j, p, tt));
+                    });
+                }
+            });
+            let mut res = res.into_inner().unwrap();
+            res.sort_by_key(|x| x.0);
+            println!("\nCPU anneal of {} GPU boards × λ {:?}, {} moves each: {:.1} s", xn, xlam, xsteps, t.elapsed().as_secs_f64());
+            for (j, p, tt) in res {
+                let (r, l) = jobs[j];
+                let mut b = board.clone();
+                pr.apply(&mut b, &p, &tt);
+                names.push(format!("g{} λ{}", r + 1, l));
+                boards.push(b);
+                gpu_fig.push(None);
+            }
         }
         for (r, (b, _)) in eng.iter().enumerate() {
             names.push(format!("engine {r}"));
