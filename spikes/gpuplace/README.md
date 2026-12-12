@@ -239,6 +239,25 @@ connector J7 with its ESD array U9: as tetris it makes the boards much harder, p
 all. The macro's members are laid 0.25 mm apart, with no room for the eight links between them; routed
 beforehand, their copper is already there. The layout of a macro should leave room for its own links.
 
+### Connectors bound to the edges as drawn (`--edges-as-drawn`, six seeds, 20 generations)
+
+Nine connectors bound (J5 J11 J2 J4 top, J6 J10 J8 bottom, J1 left, J9 right). Best quick overlap per
+seed (seeds 8–13), mean:
+
+| variant | 8 | 9 | 10 | 11 | 12 | 13 | mean | free edges (earlier) |
+|---|---|---|---|---|---|---|---|---|
+| no macros | 1071 | 927 | 1117 | 1223 | 965 | 964 | **1045** | 1119 |
+| macros 0.8, tetris | 1214 | 1198 | 1185 | 990 | 1237 | 1141 | 1161 | 1014 |
+| 0.8 + connector rule 0.4, tetris (± preroute) | – | – | – | – | – | – | no legal board | |
+
+Binding the connectors costs the plain placement nothing (it gets a little easier: the GPU no longer
+puts connectors inside), but it takes away the gain of the tetris macros: a macro is stiff, and with
+nine parts held at the edges there is less room to fit stiff shapes. With the connector rule the
+level shifters ride with their connectors into the edge bands, 56 parts in 13 macros, and no layout
+of 1024 is legal (two or so parts find no spot). Macros with a bound connector need room along
+the edge, or the shifter should be a loose member pulled to its connector (as the engine now does
+with `PCBCraft Group`) rather than a stiff part of it.
+
 ### The plan: file and schematic fields
 
 `--plan-out FILE` writes the macros, edges and locks in use as text a person changes; `--plan FILE`
