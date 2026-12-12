@@ -226,6 +226,19 @@ Six seeds, 20 generations, the GPU's 8 best per run, overlaps after 5 quick roun
 
 Macros as tetris help some 9 %; prerouting adds nothing yet (one seed failed outright).
 
+The share S varied (same six seeds; 0.9 gives the same macros as 0.8, and the same figures to the cell):
+
+| S | macros / parts | tetris: best, mean / mean of all | tetris + prerouted |
+|---|---|---|---|
+| 0.5 | 12 / 53 | 1711 / 1956 | 1281 / 1571 |
+| 0.65 | 13 / 43 | 1430 / 1553 | **1019 / 1141** (best 879) |
+| 0.8 | 12 / 42 | **1014 / 1159** (best 900) | 1083 / 1197 |
+
+0.5 pulls too much in (the MCU's series resistors). 0.65 differs from 0.8 by one macro only, the
+connector J7 with its ESD array U9: as tetris it makes the boards much harder, prerouted the best of
+all. The macro's members are laid 0.25 mm apart, with no room for the eight links between them; routed
+beforehand, their copper is already there. The layout of a macro should leave room for its own links.
+
 ## Next
 
 - Swaps of two parts as an annealing move, as the engine has.
