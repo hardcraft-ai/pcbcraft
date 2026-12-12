@@ -5,10 +5,11 @@
 //! No copper is kept, nothing is written: a board in a few seconds, many side by side.
 
 use pcbcraft::board::Board;
+use pcbcraft::geom::Pt;
 use pcbcraft::route::{self, IterStat, RouteParams, Router};
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Quick {
     /// Cells still taken by more than one net after the last round, and the nets in them.
     pub overlaps: usize,
@@ -22,6 +23,8 @@ pub struct Quick {
     pub ms: f64,
     /// Of it, making the router (its maps of the board).
     pub ms_setup: f64,
+    /// Cells still overlapping after the last round: layer and place on the board.
+    pub points: Vec<(usize, Pt)>,
 }
 
 /// Negotiate `rounds` rounds on the board as it is placed (its copper taken up).
@@ -33,7 +36,7 @@ pub fn quick(board: &Board, rounds: usize) -> Quick {
     let mut r = Router::new(&b, &p);
     let mut q = Quick { ms_setup: t.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
     let mut seen = false;
-    r.negotiate(&mut |_: &Router, st: &IterStat| {
+    r.negotiate(&mut |r: &Router, st: &IterStat| {
         if std::env::var("GP_QDBG").is_ok() {
             eprintln!("  {} {} {} ms (at {:.0} ms)", st.stage, st.iter, st.ms, t.elapsed().as_secs_f64() * 1000.0);
         }
@@ -50,6 +53,11 @@ pub fn quick(board: &Board, rounds: usize) -> Quick {
         q.vias = st.vias;
         if st.iter >= rounds {
             seen = true;
+            q.points = r.conflict_points();
+            if std::env::var("GP_QOPEN").is_ok() {
+                let f: Vec<String> = r.failed().iter().map(|(n, m)| format!("{}×{}", b.net_name(*n), m)).collect();
+                eprintln!("  open: {}", f.join(" "));
+            }
         }
         true
     });

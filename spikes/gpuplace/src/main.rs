@@ -10,6 +10,7 @@ mod cpu;
 mod evo;
 mod gpu;
 mod legal;
+mod macros;
 mod problem;
 mod stage2;
 mod view;
@@ -152,6 +153,73 @@ fn main() -> Result<(), String> {
         board.part_apart.clear();
         board.part_out_of.clear();
     }
+    // `--macros S`: show the parts that belong together (share S of a part's own nets to one other).
+    if let Some(sh) = a.iter().position(|s| s == "--macros").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
+        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
+        let n: usize = ms.iter().map(|m| m.members.len()).sum();
+        println!("macros at share {sh}: {} macros, {} of {} parts in them", ms.len(), n, board.parts.len());
+        for m in &ms {
+            let r: Vec<String> = m.members.iter().map(|&i| format!("{} ({})", board.parts[i].refdes, board.parts[i].value)).collect();
+            println!("  {}", r.join(" + "));
+        }
+        if a.iter().any(|s| s == "--macros-only") {
+            return Ok(());
+        }
+    }
+    // `--mplace S`: macros at share S laid out once round their anchors, and the board placed with
+    // each macro as one part; the boards are expanded to the full board for routing and saving.
+    let full = board.clone();
+    let mut seats: Vec<macros::Seat> = Vec::new();
+    let mut copper: Vec<macros::Copper> = Vec::new();
+    if let Some(sh) = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
+        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
+        for m in &ms {
+            seats.extend(macros::arrange(&board, m, arg(&a, "--mgap", 0.25), arg(&a, "--mgapa", 1.0), arg(&a, "--marea", 1.0)));
+        }
+        let built = macros::build(&board, &seats);
+        for m in &ms {
+            let parts: f64 = m.members.iter().map(|&i| board.parts[i].body.area()).sum();
+            let (_, total) = macros::fill(&board, &built, m.anchor);
+            println!("  macro {:<5} {:>2} parts, box {:>6.1} mm², bodies fill {:>3.0} %", board.parts[m.anchor].refdes, m.members.len(), total, 100.0 * parts / total.max(1e-9));
+        }
+        board = built;
+        // `--preroute`: each macro's own links routed once; the copper rides with the macro.
+        if a.iter().any(|s| s == "--preroute") {
+            let t = Instant::now();
+            let anchors: Vec<usize> = ms.iter().map(|m| m.anchor).collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let res = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|sc| {
+                for _ in 0..cores().min(anchors.len()) {
+                    sc.spawn(|| loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&an) = anchors.get(k) else { break };
+                        let cu = macros::preroute(&full, an, &seats);
+                        res.lock().unwrap().push(cu);
+                    });
+                }
+            });
+            copper = res.into_inner().unwrap();
+            for cu in &copper {
+                println!("  prerouted {:<5} {:>3} tracks {:>2} vias, {} open, {:.0} ms", full.parts[cu.anchor].refdes, cu.tracks.len(), cu.vias.len(), cu.open, cu.ms);
+            }
+            println!("  macros prerouted in {:.1} s", t.elapsed().as_secs_f64());
+            macros::cover_copper(&full, &mut board, &copper);
+        }
+        println!("macro board: {} macros, {} parts folded into them, {} parts left to place", ms.len(), seats.len(), board.parts.len());
+        if let Some(o) = a.iter().position(|s| s == "--out").and_then(|k| a.get(k + 1)) {
+            let _ = std::fs::create_dir_all(o);
+            let _ = std::fs::write(std::path::Path::new(o).join("macros-as-drawn.svg"), svg::render(&macros::expand(&full, &board, &seats), &[]));
+        }
+    }
+    let ex = |b: &pcbcraft::board::Board| {
+        if seats.is_empty() {
+            return b.clone();
+        }
+        let mut e = macros::expand(&full, b, &seats);
+        macros::lay_copper(&full, &mut e, &copper);
+        e
+    };
     let mut pr = Problem::from_board(&board, arg(&a, "--room", 1.0));
     // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
     // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
@@ -248,8 +316,8 @@ fn main() -> Result<(), String> {
     let eng = engine_many(jobs);
     let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
     let ebest = summary(&pr, &run, &format!("engine place x{seeds} ({engine_ms:.0} ms)"), &eng);
-    std::fs::write(out.join("engine.svg"), svg::render(&eng[ebest].0, &[])).map_err(|e| e.to_string())?;
-    kicad::save(&eng[ebest].0, &doc, &out.join("engine.kicad_pcb"), &Default::default())?;
+    std::fs::write(out.join("engine.svg"), svg::render(&ex(&eng[ebest].0), &[])).map_err(|e| e.to_string())?;
+    kicad::save(&ex(&eng[ebest].0), &doc, &out.join("engine.kicad_pcb"), &Default::default())?;
 
     // The GPU.
     let g = gpu::Gpu::new()?;
@@ -341,7 +409,7 @@ fn main() -> Result<(), String> {
         for (r, &k) in kept.iter().enumerate() {
             let mut b = board.clone();
             pr.apply(&mut b, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np]);
-            kicad::save(&b, &doc, &out.join(format!("gpu-{:02}.kicad_pcb", r + 1)), &Default::default())?;
+            kicad::save(&ex(&b), &doc, &out.join(format!("gpu-{:02}.kicad_pcb", r + 1)), &Default::default())?;
         }
         println!("  kept {} boards of the GPU as gpu-NN.kicad_pcb", kept.len());
     }
@@ -371,7 +439,7 @@ fn main() -> Result<(), String> {
             let mut b = board.clone();
             pr.apply(&mut b, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np]);
             names.push(format!("gpu {:2}", r + 1));
-            boards.push(b);
+            boards.push(ex(&b));
             gpu_fig.push(Some(go.score[k][3]));
         }
         // `--xlam 0,20,50`: the first `--xn` GPU picks annealed on the CPU with tree + λ · weighted
@@ -403,31 +471,33 @@ fn main() -> Result<(), String> {
                 let mut b = board.clone();
                 pr.apply(&mut b, &p, &tt);
                 names.push(format!("g{} λ{}", r + 1, l));
-                boards.push(b);
+                boards.push(ex(&b));
                 gpu_fig.push(None);
             }
         }
         for (r, (b, _)) in eng.iter().enumerate() {
             names.push(format!("engine {r}"));
-            boards.push(b.clone());
+            boards.push(ex(b));
             gpu_fig.push(None);
         }
         names.push("as drawn".into());
-        boards.push(board.clone());
+        boards.push(full.clone());
         gpu_fig.push(None);
+        // Measures on the full boards, macros opened.
+        let prf = Problem::from_board(&full, 1.0);
         let t = Instant::now();
         let qs = stage2::quick_many(&boards, rounds, cores());
         println!("
 stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(), rounds, cores(), t.elapsed().as_secs_f64());
         println!("  {:<10} {:>7} {:>7} {:>8} {:>8} {:>5} {:>5} {:>7} {:>5} {:>6} {:>6}", "board", "GPU", "tree", "overlap1", "overlapN", "nets", "open", "length", "vias", "s", "setup");
         let tree: Vec<f32> = boards.iter().map(|b| {
-            let (p, t) = pr.read(b);
-            judge(&pr, &p, &t, 0, 0.0)
+            let (p, t) = prf.read(b);
+            judge(&prf, &p, &t, 0, 0.0)
         }).collect();
         let mut idx: Vec<usize> = (0..boards.len()).collect();
         idx.sort_by_key(|&i| qs[i].overlaps);
         for &i in &idx {
-            let q = qs[i];
+            let q = &qs[i];
             println!(
                 "  {:<10} {:>7} {:>7.0} {:>8} {:>8} {:>5} {:>5} {:>7.0} {:>5} {:>6.1} {:>6.1}",
                 names[i],
@@ -465,27 +535,30 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         let tr: Vec<f64> = tree.iter().map(|&x| x as f64).collect();
         println!("  rank correlation, tree length vs overlaps after {rounds} rounds: {:.2}", spear(&tr, &ov));
         // Measures of crowding the GPU could weigh, against the router's verdict.
-        let figs: Vec<[f64; 15]> = boards.iter().map(|b| {
-            let (p, t) = pr.read(b);
-            let r = rudy(&pr, &p, &t);
-            let (c, cl) = crossings(&pr, &p, &t);
-            let e = escape(&pr, &p, &t);
-            let g = through(&pr, &p, &t);
-            [r[0], r[1], r[2], r[3], r[4], r[5], c, cl, e[0], e[1], e[2], g[0], g[1], g[2], g[3]]
+        let figs: Vec<[f64; 16]> = boards.iter().map(|b| {
+            let (p, t) = prf.read(b);
+            let r = rudy(&prf, &p, &t);
+            let (c, cl) = crossings(&prf, &p, &t);
+            let e = escape(&prf, &p, &t);
+            let g = through(&prf, &p, &t);
+            [r[0], r[1], r[2], r[3], r[4], r[5], c, cl, e[0], e[1], e[2], g[0], g[1], g[2], g[3], e[3]]
         }).collect();
-        let vp = via_pins(&pr);
-        let vparts: std::collections::BTreeSet<&str> = (0..pr.npin()).filter(|&k| vp[k]).map(|k| pr.refdes[pr.pin_part[k] as usize].as_str()).collect();
+        if let Some(dir) = a.iter().position(|s| s == "--qmap").and_then(|k| a.get(k + 1)) {
+            conflict_maps(std::path::Path::new(dir), &names, &boards, &qs)?;
+        }
+        let vp = via_pins(&prf);
+        let vparts: std::collections::BTreeSet<&str> = (0..prf.npin()).filter(|&k| vp[k]).map(|k| prf.refdes[prf.pin_part[k] as usize].as_str()).collect();
         println!("  pins with a via in the pad: {} ({:?})", vp.iter().filter(|x| **x).count(), vparts);
         let names_b = names.clone();
-        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)", "crossings of net trees", "crossings, near ends weighed", "links leaving pins backwards", "backwards, weighed (1-cos)/2", "escape shortfall mm", "bodies passed by links", "share over bodies, straight", "share over bodies, best L", "length over bodies, best L"];
+        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)", "crossings of net trees", "crossings, near ends weighed", "links leaving pins backwards", "backwards, weighed (1-cos)/2", "escape shortfall mm", "bodies passed by links", "share over bodies, straight", "share over bodies, best L", "length over bodies, best L", "pins facing a near edge"];
         for (m, n) in names.iter().enumerate() {
             let v: Vec<f64> = figs.iter().map(|f| f[m]).collect();
             println!("  rank correlation, {n} vs overlaps: {:.2}", spear(&v, &ov));
         }
-        println!("  {:<10} {:>8} {:>9} {:>9} {:>10} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "board", "overlapN", "crossings", "weighted", "RUDY+pins", "RUDY sq", "back", "backw", "short", "passed", "shareS", "shareL", "mmL");
+        println!("  {:<10} {:>8} {:>9} {:>9} {:>10} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "board", "overlapN", "crossings", "weighted", "RUDY+pins", "RUDY sq", "back", "backw", "short", "passed", "shareS", "shareL", "mmL", "edge");
         for &i in &idx {
             let f = figs[i];
-            println!("  {:<10} {:>8} {:>9.0} {:>9.1} {:>10.0} {:>9.0} {:>6.0} {:>6.1} {:>6.1} {:>6.0} {:>6.3} {:>6.3} {:>6.0}", names_b[i], qs[i].overlaps, f[6], f[7], f[4], f[1] / 1000.0, f[8], f[9], f[10], f[11], f[12], f[13], f[14]);
+            println!("  {:<10} {:>8} {:>9.0} {:>9.1} {:>10.0} {:>9.0} {:>6.0} {:>6.1} {:>6.1} {:>6.0} {:>6.3} {:>6.3} {:>6.0} {:>6.1}", names_b[i], qs[i].overlaps, f[6], f[7], f[4], f[1] / 1000.0, f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
         }
     }
 
@@ -520,8 +593,8 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         b
     };
     let gb = to_board(lord[0]);
-    std::fs::write(out.join("gpu-legal.svg"), svg::render(&gb, &[])).map_err(|e| e.to_string())?;
-    kicad::save(&gb, &doc, &out.join("gpu-legal.kicad_pcb"), &Default::default())?;
+    std::fs::write(out.join("gpu-legal.svg"), svg::render(&ex(&gb), &[])).map_err(|e| e.to_string())?;
+    kicad::save(&ex(&gb), &doc, &out.join("gpu-legal.kicad_pcb"), &Default::default())?;
 
     // Then the engine's annealing as polish (refine: only the end of its cooling).
     if polish > 0 {
@@ -533,8 +606,8 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         println!();
         let pbest = summary(&pr, &run, &format!("{polish} best legal + engine refine {refine} ({ms:.0} ms)"), &pol);
         println!("  GPU, legalizing and polish together {:.0} ms; the engine alone {:.0} ms", go.ms + legal_ms + ms, engine_ms);
-        std::fs::write(out.join("polished-best.svg"), svg::render(&pol[pbest].0, &[])).map_err(|e| e.to_string())?;
-        kicad::save(&pol[pbest].0, &doc, &out.join("polished-best.kicad_pcb"), &Default::default())?;
+        std::fs::write(out.join("polished-best.svg"), svg::render(&ex(&pol[pbest].0), &[])).map_err(|e| e.to_string())?;
+        kicad::save(&ex(&pol[pbest].0), &doc, &out.join("polished-best.kicad_pcb"), &Default::default())?;
     }
     println!("\npictures and boards in {}", out.display());
     Ok(())
@@ -807,7 +880,7 @@ pub fn crossings(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> (f64, f64) {
 /// same weighed by how far backwards (1 − cos), and the escape shortfall: per side of a part, the
 /// room its pins need in front of them (`PITCH` per pin) less the gap to the nearest other body or
 /// the board edge, summed where short (mm).
-pub fn escape(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 3] {
+pub fn escape(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 4] {
     const PITCH: f32 = 0.5;
     let body = |i: usize| {
         let e = pr.ext[i * 4 + turn[i] as usize];
@@ -918,7 +991,29 @@ pub fn escape(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 3] {
             short += (need - gap).max(0.0) as f64;
         }
     }
-    [back, backw, short]
+    // Pins whose way out faces the board's edge close by (within 3 mm of the outline): each
+    // weighs by how close, 1 at the edge margin and 0 at 3 mm beyond it.
+    let mut edge = 0.0f64;
+    for i in 0..pr.np {
+        if !pr.movable[i] {
+            continue;
+        }
+        let b = bodies[i];
+        for w in 0..4 {
+            let n = on_side[i][w];
+            if n == 0 {
+                continue;
+            }
+            let face = match w {
+                0 => b[0] - pr.inner[0],
+                1 => b[1] - pr.inner[1],
+                2 => pr.inner[2] - b[2],
+                _ => pr.inner[3] - b[3],
+            };
+            edge += n as f64 * (1.0 - (face as f64 / 3.0)).clamp(0.0, 1.0);
+        }
+    }
+    [back, backw, short, edge]
 }
 
 /// How much of the nets' way lies over other parts. For each link of a signal net's spanning
@@ -1059,4 +1154,47 @@ pub fn via_pins(pr: &Problem) -> Vec<bool> {
 fn pin_sides(pr: &Problem, vias: &[bool], k: usize) -> u32 {
     let s = pr.side[pr.pin_part[k] as usize];
     if vias[k] || s == 0 { 3 } else { s }
+}
+
+/// The router's map of where it still fights: per board an SVG of the board with the cells that
+/// overlap after the quick rounds as hot squares (1 mm bins, both layers), the parts named; and
+/// per board the parts with most overlapping cells over or next to them (0.5 mm round the body).
+fn conflict_maps(dir: &std::path::Path, names: &[String], boards: &[pcbcraft::board::Board], qs: &[stage2::Quick]) -> Result<(), String> {
+    use std::fmt::Write;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for ((name, b), q) in names.iter().zip(boards).zip(qs) {
+        let mut bins: std::collections::HashMap<(i32, i32), usize> = Default::default();
+        for (_, p) in &q.points {
+            *bins.entry(((p.x).floor() as i32, (p.y).floor() as i32)).or_default() += 1;
+        }
+        let top = bins.values().copied().max().unwrap_or(1).max(1) as f64;
+        let mut g = String::from(r##"<g>"##);
+        for ((x, y), n) in &bins {
+            let t = (*n as f64 / top).sqrt();
+            let _ = write!(g, r##"<rect x="{x}" y="{y}" width="1" height="1" fill="rgb(255,{:.0},40)" fill-opacity="{:.2}"/>"##, 220.0 * (1.0 - t), 0.25 + 0.7 * t);
+        }
+        g.push_str(r##"</g><g fill="#c8d3e6" font-family="Helvetica" text-anchor="middle">"##);
+        let mut per: Vec<(usize, &str)> = Vec::new();
+        for p in &b.parts {
+            let (lo, hi) = (p.to_abs(p.body.lo), p.to_abs(p.body.hi));
+            let (x0, x1, y0, y1) = (lo.x.min(hi.x), lo.x.max(hi.x), lo.y.min(hi.y), lo.y.max(hi.y));
+            let size = ((x1 - x0) * (y1 - y0)).sqrt();
+            let _ = write!(g, r#"<text x="{:.2}" y="{:.2}" font-size="{:.2}" dominant-baseline="middle">{}</text>"#, (x0 + x1) / 2.0, (y0 + y1) / 2.0, (size * 0.35).clamp(0.6, 2.0), p.refdes);
+            let n = q.points.iter().filter(|(_, c)| c.x > x0 - 0.5 && c.x < x1 + 0.5 && c.y > y0 - 0.5 && c.y < y1 + 0.5).count();
+            if n > 0 {
+                per.push((n, &p.refdes));
+            }
+        }
+        g.push_str("</g>");
+        let mut svg = svg::render(b, &[]);
+        if let Some(k) = svg.rfind("</svg>") {
+            svg.insert_str(k, &g);
+        }
+        let file = name.replace(' ', "").replace('λ', "l");
+        std::fs::write(dir.join(format!("{file}.svg")), svg).map_err(|e| e.to_string())?;
+        per.sort_by(|a, b| b.0.cmp(&a.0));
+        let list: Vec<String> = per.iter().take(10).map(|(n, r)| format!("{r} {n}")).collect();
+        println!("  {:<10} {:>5} cells; most at: {}", name, q.points.len(), list.join(", "));
+    }
+    Ok(())
 }
