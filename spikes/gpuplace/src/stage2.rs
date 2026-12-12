@@ -20,18 +20,23 @@ pub struct Quick {
     /// Overlaps after the first round: how much the nets fight before any yields.
     pub first: usize,
     pub ms: f64,
+    /// Of it, making the router (its maps of the board).
+    pub ms_setup: f64,
 }
 
 /// Negotiate `rounds` rounds on the board as it is placed (its copper taken up).
 pub fn quick(board: &Board, rounds: usize) -> Quick {
     let t = Instant::now();
     let mut b = board.clone();
-    let mut p = RouteParams { max_iter: rounds, optimize_passes: 0, rescue_seconds: 0.001, rescue_jobs: 1, centre: false, ..Default::default() };
+    let mut p = RouteParams { max_iter: rounds, optimize_passes: 0, rescue_seconds: 0.001, rescue_jobs: 1, centre: false, negotiate_only: true, ..Default::default() };
     route::clear_for(&mut b, &mut p);
     let mut r = Router::new(&b, &p);
-    let mut q = Quick::default();
+    let mut q = Quick { ms_setup: t.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
     let mut seen = false;
     r.negotiate(&mut |_: &Router, st: &IterStat| {
+        if std::env::var("GP_QDBG").is_ok() {
+            eprintln!("  {} {} {} ms (at {:.0} ms)", st.stage, st.iter, st.ms, t.elapsed().as_secs_f64() * 1000.0);
+        }
         if st.stage != "negotiate" || seen {
             return true;
         }

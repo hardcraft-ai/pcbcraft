@@ -332,7 +332,7 @@ fn main() -> Result<(), String> {
             if kept.len() >= keep {
                 break;
             }
-            if go.score[k][1] + go.score[k][2] > 0.01 || kept.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
+            if go.score[k][1] + go.score[k][2] > 1.0 || kept.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
                 continue;
             }
             kept.push(k);
@@ -356,7 +356,7 @@ fn main() -> Result<(), String> {
             if picks.len() >= nq {
                 break;
             }
-            if go.score[k][1] + go.score[k][2] > 0.01 || picks.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
+            if go.score[k][1] + go.score[k][2] > 1.0 || picks.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
                 continue;
             }
             picks.push(k);
@@ -383,7 +383,7 @@ fn main() -> Result<(), String> {
         let qs = stage2::quick_many(&boards, rounds, cores());
         println!("
 stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(), rounds, cores(), t.elapsed().as_secs_f64());
-        println!("  {:<10} {:>7} {:>7} {:>8} {:>8} {:>5} {:>5} {:>7} {:>5} {:>6}", "board", "GPU", "tree", "overlap1", "overlapN", "nets", "open", "length", "vias", "s");
+        println!("  {:<10} {:>7} {:>7} {:>8} {:>8} {:>5} {:>5} {:>7} {:>5} {:>6} {:>6}", "board", "GPU", "tree", "overlap1", "overlapN", "nets", "open", "length", "vias", "s", "setup");
         let tree: Vec<f32> = boards.iter().map(|b| {
             let (p, t) = pr.read(b);
             judge(&pr, &p, &t, 0, 0.0)
@@ -393,7 +393,7 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         for &i in &idx {
             let q = qs[i];
             println!(
-                "  {:<10} {:>7} {:>7.0} {:>8} {:>8} {:>5} {:>5} {:>7.0} {:>5} {:>6.1}",
+                "  {:<10} {:>7} {:>7.0} {:>8} {:>8} {:>5} {:>5} {:>7.0} {:>5} {:>6.1} {:>6.1}",
                 names[i],
                 gpu_fig[i].map_or("".into(), |g| format!("{g:.0}")),
                 tree[i],
@@ -403,7 +403,8 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
                 q.open,
                 q.length,
                 q.vias,
-                q.ms / 1000.0
+                q.ms / 1000.0,
+                q.ms_setup / 1000.0
             );
         }
         // Does the wire predict the ease? Rank correlation over all boards.
@@ -427,6 +428,16 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         let ov: Vec<f64> = qs.iter().map(|q| q.overlaps as f64).collect();
         let tr: Vec<f64> = tree.iter().map(|&x| x as f64).collect();
         println!("  rank correlation, tree length vs overlaps after {rounds} rounds: {:.2}", spear(&tr, &ov));
+        // Measures of crowding the GPU could weigh, against the router's verdict.
+        let figs: Vec<[f64; 6]> = boards.iter().map(|b| {
+            let (p, t) = pr.read(b);
+            rudy(&pr, &p, &t)
+        }).collect();
+        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)"];
+        for (m, n) in names.iter().enumerate() {
+            let v: Vec<f64> = figs.iter().map(|f| f[m]).collect();
+            println!("  rank correlation, {n} vs overlaps: {:.2}", spear(&v, &ov));
+        }
     }
 
     // Stage 2 begins: the best candidates made legal with the least movement, all cores at once.
@@ -596,4 +607,84 @@ pub fn judge(pr: &Problem, pos: &[[f32; 2]], turn: &[u32], metric: u32, diag: f3
         total += pr.net_w[n] * len;
     }
     total
+}
+
+/// Crowding of one placement on a grid of 2 mm bins over the room inside the edge margin: RUDY (each
+/// signal net's box half perimeter spread evenly over its box) against what two routing layers
+/// carry in a bin (a track and its gap 0.4 mm), and pins per bin. Returns: overflow of RUDY, sum of
+/// squares of RUDY, largest RUDY, overflow of pins, overflow of RUDY with pins, area of the box
+/// round all movable parts (less is tighter).
+pub fn rudy(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 6] {
+    const B: f32 = 2.0;
+    let [x0, y0, x1, y1] = pr.inner;
+    let (nx, ny) = (((x1 - x0) / B).ceil() as usize, ((y1 - y0) / B).ceil() as usize);
+    let cap = 2.0 * B * B / 0.4;
+    let mut d = vec![0f32; nx * ny];
+    let mut pins = vec![0f32; nx * ny];
+    let pin_at = |k: usize| {
+        let i = pr.pin_part[k] as usize;
+        let o = pr.pin_off[k * 4 + turn[i] as usize];
+        [pos[i][0] + o[0], pos[i][1] + o[1]]
+    };
+    for k in 0..pr.pin_part.len() {
+        let p = pin_at(k);
+        let bx = (((p[0] - x0) / B).floor().max(0.0) as usize).min(nx - 1);
+        let by = (((p[1] - y0) / B).floor().max(0.0) as usize).min(ny - 1);
+        pins[by * nx + bx] += 1.0;
+    }
+    for n in 0..pr.net_w.len() {
+        if (pr.net_w[n] - 1.0).abs() > 1e-6 {
+            continue;
+        }
+        let [s, e] = pr.net_range[n];
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for q in s..e {
+            let p = pin_at(pr.net_pins[q as usize] as usize);
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        if e - s < 2 {
+            continue;
+        }
+        // A box thinner than a bin is taken as a bin wide, round its middle.
+        for a in 0..2 {
+            if hi[a] - lo[a] < B {
+                let m = (hi[a] + lo[a]) / 2.0;
+                lo[a] = m - B / 2.0;
+                hi[a] = m + B / 2.0;
+            }
+        }
+        let wire = (hi[0] - lo[0]) + (hi[1] - lo[1]) - B;
+        let dens = wire.max(0.5) / ((hi[0] - lo[0]) * (hi[1] - lo[1]));
+        let bx0 = (((lo[0] - x0) / B).floor().max(0.0) as usize).min(nx - 1);
+        let bx1 = (((hi[0] - x0) / B).floor().max(0.0) as usize).min(nx - 1);
+        let by0 = (((lo[1] - y0) / B).floor().max(0.0) as usize).min(ny - 1);
+        let by1 = (((hi[1] - y0) / B).floor().max(0.0) as usize).min(ny - 1);
+        for by in by0..=by1 {
+            for bx in bx0..=bx1 {
+                let (cx0, cy0) = (x0 + bx as f32 * B, y0 + by as f32 * B);
+                let ox = (hi[0].min(cx0 + B) - lo[0].max(cx0)).max(0.0);
+                let oy = (hi[1].min(cy0 + B) - lo[1].max(cy0)).max(0.0);
+                d[by * nx + bx] += dens * ox * oy;
+            }
+        }
+    }
+    let over: f64 = d.iter().map(|&v| (v - cap).max(0.0) as f64).sum();
+    let sq: f64 = d.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    let mx = d.iter().cloned().fold(0f32, f32::max) as f64;
+    let pover: f64 = pins.iter().map(|&v| (v - 6.0).max(0.0) as f64).sum();
+    let both: f64 = d.iter().zip(&pins).map(|(&v, &p)| (v + 1.0 * p - cap).max(0.0) as f64).sum();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for i in 0..pr.np {
+        if !pr.movable[i] {
+            continue;
+        }
+        for a in 0..2 {
+            lo[a] = lo[a].min(pos[i][a]);
+            hi[a] = hi[a].max(pos[i][a]);
+        }
+    }
+    [over, sq, mx, pover, both, ((hi[0] - lo[0]) * (hi[1] - lo[1])) as f64]
 }

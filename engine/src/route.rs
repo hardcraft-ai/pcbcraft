@@ -168,6 +168,10 @@ pub struct RouteParams {
     /// Threads the rescue tries nets in, side by side; 0: the cores and memory decide, 1: one
     /// after another (what each branch of an explore does, the branches being side by side).
     pub rescue_jobs: usize,
+    /// Stop after the negotiation rounds: no settling of what still overlaps, no release of unused
+    /// escapes, no rescue. The router is then a measure of how hard a placement is to route (the
+    /// overlaps left after a few rounds), not a maker of copper.
+    pub negotiate_only: bool,
 }
 
 impl Default for RouteParams {
@@ -203,6 +207,7 @@ impl Default for RouteParams {
             in_pad: Vec::new(),
             rescue_seconds: 0.0,
             rescue_jobs: 0,
+            negotiate_only: false,
         }
     }
 }
@@ -3035,6 +3040,9 @@ impl Router {
             if !cb(self, &st) || cells == 0 || iter - best.1 >= self.p.patience {
                 break;
             }
+        }
+        if self.p.negotiate_only {
+            return;
         }
         self.legalize(cb);
         self.release_fans(cb);
