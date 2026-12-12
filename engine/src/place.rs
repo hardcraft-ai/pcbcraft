@@ -668,6 +668,30 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             items[t.to].nets.push(n);
         }
     }
+    // The groups of the parts' fields (PCBCraft Group): each member pulled to its anchor at the
+    // pin of a net they share (else at their first pins), as a tie pulls, and fetched back after
+    // the room is made.
+    let groups = crate::classes::field_groups(board);
+    if !groups.is_empty() && tie_from == usize::MAX {
+        tie_from = nets.len();
+    }
+    for (_, m) in &groups {
+        let an = m[0];
+        let netted = |part: usize| board.parts[part].pads.iter().filter(|d| d.net != NO_NET).map(|d| d.net).collect::<Vec<_>>();
+        let an_nets = netted(an);
+        for &i in &m[1..] {
+            let mine = netted(i);
+            if mine.is_empty() || an_nets.is_empty() {
+                continue;
+            }
+            let shared = mine.iter().enumerate().find_map(|(k, n)| an_nets.iter().position(|x| x == n).map(|ka| (k, ka)));
+            let (k, ka) = shared.unwrap_or((0, 0));
+            let n = nets.len();
+            nets.push(NetP { pins: vec![(i, k), (an, ka)], w: p.tie_weight.max(3.0), len: 0.0 });
+            items[i].nets.push(n);
+            items[an].nets.push(n);
+        }
+    }
 
     // Placement area: the outline, or a rectangle sized for the parts.
     let fit = p.fit || p.size.is_some() || board.edges.is_empty();
@@ -723,7 +747,8 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             .flat_map(|w| board.areas.iter().filter(move |a| a.0 == w.1))
             .map(|a| a.1.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }))
             .collect();
-        let edge = board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8);
+        // The part's own field (PCBCraft Edge, from its symbol) before its classes' wish.
+        let edge = crate::classes::field_edge(&board.parts[i]).or_else(|| board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8));
         items[i].shut = shut;
         items[i].home = home_of(board, i).map(|h| board.areas[h].1.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }));
         items[i].edge = edge;

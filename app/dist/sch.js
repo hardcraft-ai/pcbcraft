@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // A schematic to look at beside its board: KiCad's own drawing of each sheet, and over it what is
 // under the pointer, what is picked and the nets lit. Clicked parts and nets are shown on the board
-// too, and what is picked on the board is shown here. Not an editor: the schematic is changed in
-// KiCad, or by the AI in its file, and drawn again when the file changes.
+// too, and what is picked on the board is shown here. The placement groups and edges the symbols'
+// fields ask for are marked. Not a drawing editor: the schematic is changed in KiCad, or by the AI in
+// its file, and drawn again when the file changes. One thing is written from here, in the editor's
+// extension only: picked parts into a placement group, or one bound to an edge (pcbcraft schematic
+// group / edge, run by the host).
 //
 // The data is `pcbcraft schematic FILE --json --svg DIR` (engine/src/schematic.rs): every sheet as
 // it is used, with its symbols, pins, wires and labels in page mm, each on its net.
@@ -12,6 +15,7 @@ import { recolour, pageOf, isLight } from './schstyle.js';
 import { fly } from './fly.js';
 import { PICK, PICK_DASH } from './mark.js';
 import { partTip, placeTip } from './tip.js';
+import { fieldOf, isNone, groupCss, setGroupNames, NONE_CSS, EDGE_CSS, EDGE_DIR, GROUP_FIELD, EDGE_FIELD } from './groups.js';
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -53,6 +57,8 @@ function load(data, urls, keep) {
   sch = data;
   svgs = urls || {};
   setStyle(data.style, data.styles);
+  // The groups of every sheet in one order, so that each wears the colour it has on the board.
+  setGroupNames(data.sheets.flatMap((s) => s.symbols.map((y) => fieldOf(y.fields, GROUP_FIELD))).filter(Boolean));
   sch.board = boardLike(sch);
   // Parts of more than one unit are on several symbols: a part is its reference.
   $('empty').style.display = 'none';
@@ -408,6 +414,7 @@ function draw() {
     for (const l of sh.labels) if (nets.has(l[4])) el('circle', { cx: l[2], cy: l[3], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
     for (const b of sh.boxes) for (const q of b.pins) if (nets.has(q[3])) el('circle', { cx: q[1], cy: q[2], r: 0.7, fill: paper ? '#d97706' : '#ffd76a', stroke: 'none' }, o);
   }
+  marks(o, sh);
   for (const y of sh.symbols) {
     const isPicked = picked.refs.has(y.ref);
     const isFound = !isPicked && found.refs.has(y.ref);
@@ -431,6 +438,65 @@ function draw() {
   if (flashBox) box(o, flashBox, '#ffd76a', 1, '');
 }
 
+// What the symbols' fields ask of placement (groups.js): a placement group (one colour a name, the
+// same as on the board, its name on each of its parts) and an edge of the board (an arrow out that way).
+function marks(o, sh) {
+  // Texts with a rim of the page's colour, to be read over the drawing.
+  const halo = { 'font-family': 'sans-serif', stroke: paper ? '#f5f4ef' : '#0b0e14', 'stroke-width': 0.45, 'paint-order': 'stroke', 'stroke-linejoin': 'round' };
+  // The members of a group on this sheet tied to its anchor (the one at an edge, else the one of
+  // most pins) by a faint line, so that a group spread over the sheet reads as one.
+  const byGroup = new Map();
+  const anchors = new Map();
+  for (const y of sh.symbols) {
+    const g = fieldOf(y.fields, GROUP_FIELD);
+    if (!g || isNone(g)) continue;
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(y);
+  }
+  for (const [g, ys] of byGroup) {
+    if (ys.length < 2) continue;
+    // As the engine picks it (classes::field_groups): at an edge, then a connector, then most pins.
+    const rank = (y) => (fieldOf(y.fields, EDGE_FIELD) ? 1e6 : 0) + (/^(J|P|CN|X|SW|S|TP|H|MH|BT|USB)\d/.test(y.ref) ? 1e4 : 0) + y.pins.length;
+    const anchor = ys.reduce((a, y) => (rank(y) > rank(a) ? y : a));
+    const mid = (y) => [(y.bbox[0] + y.bbox[2]) / 2, (y.bbox[1] + y.bbox[3]) / 2];
+    const [ax, ay] = mid(anchor);
+    const line = el('g', { stroke: groupCss(g, paper, 0.4), 'stroke-width': 0.3, 'stroke-dasharray': '0.25 1.1', 'stroke-linecap': 'round' }, o);
+    for (const y of ys) if (y !== anchor) el('line', { x1: ax, y1: ay, x2: mid(y)[0], y2: mid(y)[1] }, line);
+    anchors.set(g, anchor);
+  }
+  // A group's name and size (on this sheet) on its anchor only; `none` on each part kept out.
+  const count = new Map([...byGroup].map(([g, ys]) => [g, ys.length]));
+  for (const y of sh.symbols) {
+    const g = fieldOf(y.fields, GROUP_FIELD);
+    const e = fieldOf(y.fields, EDGE_FIELD)?.toLowerCase();
+    const [x0, y0, x1, y1] = y.bbox;
+    if (g) {
+      const out = isNone(g);
+      const c = out ? NONE_CSS(paper) : groupCss(g, paper);
+      box(o, y.bbox, c, 0.3, out ? '0.4 0.8' : '1.6 0.8');
+      const lone = !out && (count.get(g) || 0) < 2;
+      if (out || lone || anchors.get(g) === y) {
+        const t = el('text', { x: x0 - 0.6, y: y0 - 1.1, 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo }, o);
+        t.textContent = out ? 'no group' : lone ? `group ${g}` : `group ${g} · ${count.get(g)}`;
+      }
+    }
+    const dir = EDGE_DIR[e];
+    if (dir) {
+      const c = EDGE_CSS(paper);
+      const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
+      // From the side of the symbol that way, an arrow 3 mm out, and the edge named at its tip.
+      const sx = dir[0] ? (dir[0] < 0 ? x0 : x1) + dir[0] * 0.8 : cx;
+      const sy = dir[1] ? (dir[1] < 0 ? y0 : y1) + dir[1] * 0.8 : cy;
+      const [tx, ty] = [sx + dir[0] * 4.5, sy + dir[1] * 4.5];
+      el('line', { x1: sx, y1: sy, x2: tx, y2: ty, stroke: c, 'stroke-width': 0.5 }, o);
+      const [px, py] = [-dir[1], dir[0]];
+      el('path', { d: `M${tx + dir[0] * 1.2},${ty + dir[1] * 1.2} L${tx + px * 0.8},${ty + py * 0.8} L${tx - px * 0.8},${ty - py * 0.8} Z`, fill: c }, o);
+      const t = el('text', { x: tx + dir[0] * 1.8, y: ty + dir[1] * 1.8 + (dir[1] ? (dir[1] > 0 ? 1.2 : 0) : 0.5), 'font-size': 1.9, 'font-weight': 600, fill: c, ...halo, 'text-anchor': dir[0] < 0 ? 'end' : dir[0] > 0 ? 'start' : 'middle' }, o);
+      t.textContent = `${e} edge`;
+    }
+  }
+}
+
 let flashBox = null;
 function flash(b) {
   flashBox = b;
@@ -446,11 +512,97 @@ function box(o, b, colour, w, dash = '', fill = 'none') {
   el('rect', { x: b[0] - m, y: b[1] - m, width: b[2] - b[0] + 2 * m, height: b[3] - b[1] + 2 * m, rx: 0.9, fill, stroke: colour, 'stroke-width': w, 'stroke-dasharray': dash }, o);
 }
 
+// ---------------------------------------------------------------- placement groups
+
+// The parts picked here put into a placement group, taken out or kept out, or one bound to an edge:
+// written into the schematic by the host (the editor's extension runs `pcbcraft schematic group /
+// edge`), which then draws the schematic again. Not in a review, nor in a plain browser.
+const editing = !!window.__pcbcraftHost && !reviewing;
+let grpKey = '';
+const symbolOf = (ref) => {
+  for (const sh of sch.sheets) for (const y of sh.symbols) if (y.ref === ref) return y;
+  return null;
+};
+function allGroups() {
+  const g = new Map();
+  const seen = new Set();
+  for (const sh of sch.sheets)
+    for (const y of sh.symbols) {
+      const n = fieldOf(y.fields, GROUP_FIELD);
+      if (!n || isNone(n) || seen.has(y.ref)) continue;
+      seen.add(y.ref);
+      if (!g.has(n)) g.set(n, []);
+      g.get(n).push(y.ref);
+    }
+  return g;
+}
+function pickedParts() {
+  return [...picked.refs].filter((r) => symbolOf(r) && !symbolOf(r).power && !r.startsWith('#')).sort(natural);
+}
+function groupPanel() {
+  const p = $('grp');
+  const refs = sch && editing ? pickedParts() : [];
+  if (!refs.length) {
+    p.classList.remove('on');
+    grpKey = '';
+    return;
+  }
+  const groups = allGroups();
+  $('grp_names').innerHTML = [...groups.keys()].map((n) => `<option value="${esc(n)}">`).join('');
+  const sw = (n) => `<i class="sw" style="background:${groupCss(n)}"></i>`;
+  const of = refs.map((r) => [r, fieldOf(symbolOf(r).fields, GROUP_FIELD)]);
+  const shown = refs.length > 8 ? `${refs.slice(0, 8).join(' ')} …` : refs.join(' ');
+  const inGroups = [...new Set(of.map((x) => x[1]).filter(Boolean))];
+  $('grp_what').innerHTML = `<span><b>${refs.length}</b> picked: ${esc(shown)}</span>${inGroups.length ? `<span>· now in ${inGroups.map((n) => (isNone(n) ? 'none (kept out)' : `${sw(n)}${esc(n)}`)).join(', ')}</span>` : '<span>· in no group</span>'}<span class="hint">Shift-click adds a part · Esc or a click on nothing clears</span>`;
+  // A new pick offers the group they share, else a name from the part the group would gather round.
+  const key = refs.join(' ');
+  if (key !== grpKey) {
+    grpKey = key;
+    const shared = inGroups.length === 1 && !isNone(inGroups[0]) ? inGroups[0] : '';
+    $('grp_name').value = shared;
+    const conn = refs.find((r) => /^(J|P|CN|X|USB)\d/.test(r));
+    const big = refs.reduce((a, r) => (symbolOf(r).pins.length > symbolOf(a).pins.length ? r : a));
+    $('grp_name').placeholder = `name, e.g. ${(conn || big).toLowerCase()}`;
+  }
+  // One part: its edge.
+  $('grp_edge').style.display = refs.length === 1 ? 'flex' : 'none';
+  const edge = refs.length === 1 ? (fieldOf(symbolOf(refs[0]).fields, EDGE_FIELD) || 'none').toLowerCase() : '';
+  for (const b of $('grp_edge').querySelectorAll('button')) b.classList.toggle('on', b.dataset.edge === edge);
+  p.classList.add('on');
+}
+function writeGroup(how) {
+  const refs = pickedParts();
+  if (!refs.length) return;
+  let name = '';
+  if (how === 'set') {
+    name = $('grp_name').value.trim().replace(/\s+/g, '-');
+    if (!name) name = $('grp_name').placeholder.replace(/^name, e\.g\. /, '');
+    if (isNone(name)) how = 'none';
+  }
+  host.post({ type: 'group', how, name, refs });
+  status(`<span class="busy">Writing into the schematic: ${how === 'set' ? `group ${esc(name)}` : how === 'none' ? 'kept out of groups' : 'out of their groups'} for ${esc(refs.join(' '))}…</span>`);
+}
+$('grp_set').addEventListener('click', () => writeGroup('set'));
+$('grp_out').addEventListener('click', () => writeGroup('remove'));
+$('grp_none').addEventListener('click', () => writeGroup('none'));
+$('grp_name').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') writeGroup('set');
+  if (e.key === 'Escape') e.target.blur();
+});
+for (const b of $('grp_edge').querySelectorAll('button'))
+  b.addEventListener('click', () => {
+    const refs = pickedParts();
+    if (refs.length !== 1) return;
+    host.post({ type: 'edge', ref: refs[0], edge: b.dataset.edge });
+    status(`<span class="busy">Writing into the schematic: ${esc(refs[0])} ${b.dataset.edge === 'none' ? 'at no edge' : `at the ${b.dataset.edge} edge`}…</span>`);
+  });
+
 // ---------------------------------------------------------------- picking
 
 function tell() {
   sheetList();
   draw();
+  groupPanel();
   if (quiet) return;
   // A net goes with one of its pins: the board may name an unnamed net otherwise.
   const nets = [...picked.nets].map((n) => {
@@ -466,14 +618,22 @@ function tell() {
 
 function pick(h, add) {
   if (!add) picked = { refs: new Set(), nets: new Set() };
+  // A plain click on nothing clears what a search or the AI marked too, as Esc does.
+  if (!h && !add) found = { refs: new Set(), nets: new Set() };
   if (!h) return tell();
   if (h.kind === 'symbol') {
     if (h.y.power) picked.nets.add(h.y.pins[0]?.[4]);
-    else picked.refs.add(h.y.ref);
+    else {
+      if (add) picked.nets.clear();
+      picked.refs.add(h.y.ref);
+    }
     say(h);
   } else if (h.kind === 'pin') {
+    // Shift adds parts, for a group: a pin then stands for its part, and its net is not lit (the
+    // sheet would step back round it). A plain click on a pin shows the part and its net.
+    if (add) picked.nets.clear();
     picked.refs.add(h.y.ref);
-    if (h.net) picked.nets.add(h.net);
+    if (h.net && !add) picked.nets.add(h.net);
     say(h);
   } else if (h.net) {
     picked.nets.add(h.net);
@@ -647,6 +807,10 @@ window.addEventListener('keydown', (e) => {
     space = true;
     stage.className = 'grab';
     e.preventDefault();
+  } else if ((e.key === 'g' || e.key === 'G') && $('grp').classList.contains('on')) {
+    e.preventDefault();
+    $('grp_name').focus();
+    $('grp_name').select();
   } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home') fitPage(true);
   else if (e.key === 'PageDown' || e.key === 'PageUp') {
     e.preventDefault();
@@ -657,7 +821,9 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     up();
   } else if (e.key === 'Escape') {
+    // Everything lit goes: the pick, and what a search or the AI marked.
     picked = { refs: new Set(), nets: new Set() };
+    found = { refs: new Set(), nets: new Set() };
     tell();
   } else if (e.key === '+' || e.key === '=') zoomCentre(1.4);
   else if (e.key === '-') zoomCentre(1 / 1.4);
@@ -774,7 +940,9 @@ async function showClaude() {
 
 // ---------------------------------------------------------------- from the extension
 
-host.on('schematic', ({ payload }) => load(payload.data, payload.svgs, payload.keep));
+host.on('schematic', ({ payload }) => (load(payload.data, payload.svgs, payload.keep), groupPanel()));
+// What a change written into the schematic came to (the extension ran `pcbcraft schematic group / edge`).
+host.on('said', ({ payload }) => status(esc(payload)));
 host.on('probe', ({ payload }) => sch && show(payload.refs, payload.nets, 'board'));
 host.on('ai', ({ payload }) => {
   if (!sch || !payload.highlight) return;

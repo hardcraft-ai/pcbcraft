@@ -139,6 +139,18 @@ another way.
 
 - `pcbcraft schematic set FILE REF --value 4k7 --footprint … --field LCSC=C25900 --ref R10 --dnp yes`;
   `--field NAME=` takes a field away.
+- What placement needs from the person, kept in the schematic so that no one says it twice:
+  `pcbcraft schematic group FILE regu U6 C1 C14 C18` puts parts in one placement group (they are placed together,
+  round the one bound to an edge, else the one of most pins; `group FILE none U2` keeps a part out of every group a
+  placer infers, `group FILE --remove U6` takes it out), `pcbcraft schematic edge FILE J1 right` binds a part to
+  that edge of the board (`none` frees it). They are the fields `PCBCraft Group` and `PCBCraft Edge`, hidden on
+  the sheet; `pcbcraft schematic FILE` lists them, the app's schematic view marks them (a coloured frame with the
+  group's name, an arrow to the edge; in the editor the user can pick parts there and group them or bind one to an
+  edge from the panel at the bottom), and `pcbcraft fields BOARD` carries them to the footprints, where
+  `pcbcraft place` pulls a group together and puts an edge part at its edge. Group a connector with its own
+  protection or level shifter, a regulator with its capacitors, a relay with its driver; ask before grouping
+  across what the sheet keeps apart. A part is found on whichever sheet it is drawn. To agree the groups of a whole
+  board with the user, from a proposal (`pcbcraft groups BOARD`), use the skill placement-groups.
 - `set FILE REF --at X,Y | --by DX,DY | --rot 90 | --mirror none`: the stubs, labels, ports and power symbols at its
   pins go with it. A longer wire at a pin follows the pin with square corners, round what is in its way; when it
   cannot without crossing or touching something the move is refused and says which pin to `disconnect` first.

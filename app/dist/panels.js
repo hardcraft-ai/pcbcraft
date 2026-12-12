@@ -6,6 +6,7 @@ import { classColours, cssOf, rimOf, shown } from './classes.js';
 import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { fly } from './fly.js';
+import { groupLayout, groupCss, outlineBox, edgeArrowOf, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
 import { PICK, PICK_SHADE, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, roundPath } from './mark.js';
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -601,6 +602,120 @@ export class LayerPanels {
     return true;
   }
 
+  // The placement groups the schematic asks for (groups.js), made again on every drawing so that
+  // they follow a drag. A group whose parts lie close is a hull round them, grown a little; one
+  // spread over the board is its parts' outlines, tied to the anchor by lines.
+  groupHulls() {
+    return groupLayout(this.data.parts);
+  }
+
+  centre(part) {
+    const [bx0, by0, bx1, by1] = part.body;
+    return this.abs(part, (bx0 + bx1) / 2, (by0 + by1) / 2);
+  }
+
+  groupShape(g, gr) {
+    const parts = this.data.parts;
+    if (gr.compact) {
+      roundPath(g, gr.hull, 0.8);
+      g.fillStyle = groupCss(gr.name, false, 0.1);
+      g.fill();
+      g.setLineDash([0.9, 0.5]);
+      g.strokeStyle = groupCss(gr.name, false, 0.9);
+      g.lineWidth = 0.16;
+      g.stroke();
+      g.setLineDash([]);
+      return;
+    }
+    // Spread: a line from the anchor to each part, then each part's own outline.
+    const a = this.centre(parts[gr.anchor]);
+    g.strokeStyle = groupCss(gr.name, false, 0.55);
+    g.lineWidth = 0.14;
+    g.setLineDash([0.25, 0.45]);
+    g.beginPath();
+    for (const i of gr.members) {
+      if (i === gr.anchor) continue;
+      const c = this.centre(parts[i]);
+      g.moveTo(a[0], a[1]);
+      g.lineTo(c[0], c[1]);
+    }
+    g.stroke();
+    g.setLineDash([]);
+    for (const i of gr.members) {
+      const part = parts[i];
+      const [bx0, by0, bx1, by1] = part.body;
+      const m = 0.45;
+      roundPath(g, [[bx0 - m, by0 - m], [bx1 + m, by0 - m], [bx1 + m, by1 + m], [bx0 - m, by1 + m]].map(([x, y]) => this.abs(part, x, y)), 0.4);
+      g.fillStyle = groupCss(gr.name, false, 0.12);
+      g.fill();
+      g.strokeStyle = groupCss(gr.name, false, 0.9);
+      g.lineWidth = i === gr.anchor ? 0.2 : 0.12;
+      g.stroke();
+    }
+  }
+
+  // The group's name and its number of parts above it (above its anchor when spread), at a size that reads
+  // whatever the zoom.
+  groupName(g, gr, s, dpr) {
+    let at;
+    if (gr.compact) {
+      const top = Math.min(...gr.hull.map((q) => q[1]));
+      const xs = gr.hull.map((q) => q[0]);
+      at = [(Math.min(...xs) + Math.max(...xs)) / 2, top];
+    } else {
+      const part = this.data.parts[gr.anchor];
+      const [bx0, by0, bx1, by1] = part.body;
+      const c = [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]].map(([x, y]) => this.abs(part, x, y));
+      at = [(Math.min(...c.map((q) => q[0])) + Math.max(...c.map((q) => q[0]))) / 2, Math.min(...c.map((q) => q[1])) - 0.45];
+    }
+    g.save();
+    g.translate(at[0], at[1]);
+    g.scale(1 / s, 1 / s);
+    g.font = `600 ${11 * dpr}px system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'bottom';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(11, 14, 20, 0.85)';
+    g.lineJoin = 'round';
+    const label = `${gr.name} · ${gr.members.length}`;
+    g.strokeText(label, 0, -3 * dpr);
+    g.fillStyle = groupCss(gr.name, false, 1);
+    g.fillText(label, 0, -3 * dpr);
+    g.restore();
+  }
+
+  outlineBox() {
+    return outlineBox(this.data);
+  }
+
+  // A part bound to an edge (PCBCraft Edge): an arrow from its body out towards that edge; whole
+  // when the part stands at it, dashed in red while it does not yet.
+  edgeArrow(g, part, outline) {
+    const a = edgeArrowOf(part, outline);
+    if (!a) return;
+    const { dir, at } = a;
+    const [sx, sy] = a.from;
+    const len = 2.2;
+    const [tx, ty] = [sx + dir[0] * len, sy + dir[1] * len];
+    const [px, py] = [-dir[1], dir[0]];
+    const colour = at ? EDGE_CSS(false) : EDGE_MISS_CSS(false);
+    g.strokeStyle = colour;
+    g.fillStyle = colour;
+    g.lineWidth = 0.22;
+    g.setLineDash(at ? [] : [0.35, 0.3]);
+    g.beginPath();
+    g.moveTo(sx, sy);
+    g.lineTo(tx, ty);
+    g.stroke();
+    g.setLineDash([]);
+    g.beginPath();
+    g.moveTo(tx + dir[0] * 0.9, ty + dir[1] * 0.9);
+    g.lineTo(tx + px * 0.55, ty + py * 0.55);
+    g.lineTo(tx - px * 0.55, ty - py * 0.55);
+    g.closePath();
+    g.fill();
+  }
+
   drawPlacement(g, p, s, dpr) {
     const data = this.data;
     if (this.drag?.heat) {
@@ -612,6 +727,8 @@ export class LayerPanels {
       g.restore();
     }
     const order = data.parts.map((part, i) => i).sort((a, b) => (data.parts[b].back ? 1 : 0) - (data.parts[a].back ? 1 : 0));
+    const groups = this.showClasses ? this.groupHulls() : [];
+    for (const gr of groups) this.groupShape(g, gr);
     for (const i of order) {
       const part = data.parts[i];
       const picked = this.selection.has(i);
@@ -632,6 +749,11 @@ export class LayerPanels {
       this.lockMark(g, part);
       if (picked) this.pickMark(g, part);
     }
+    if (this.showClasses) {
+      const outline = this.outlineBox();
+      for (const part of data.parts) this.edgeArrow(g, part, outline);
+    }
+    for (const gr of groups) this.groupName(g, gr, s, dpr);
     for (const l of this.drag?.snap?.lines || []) {
       // The lines of the neighbours: grey, and bright where the part sits on one.
       g.strokeStyle = l[4] ? 'rgba(235, 240, 250, 0.95)' : 'rgba(150, 160, 178, 0.55)';

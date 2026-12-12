@@ -36,6 +36,22 @@ select { background: var(--panel); color: var(--text); border: 1px solid var(--l
 #tip b { color: var(--neon); }
 #tip i { color: var(--dim); font-style: normal; }
 #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); }
+/* The placement group of what is picked (PCBCraft Group, PCBCraft Edge), written into the schematic. */
+#grp { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 6; display: none; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 8px; background: rgba(18,23,34,.95); border: 1px solid var(--line); box-shadow: 0 6px 24px rgba(0,0,0,.45); min-width: 340px; max-width: 80vw; }
+#grp.on { display: flex; }
+#grp .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#grp .what { color: var(--dim); }
+#grp .what b { color: var(--text); font-weight: 600; }
+#grp .what .hint { margin-left: auto; opacity: 0.7; }
+#grp input { width: 150px; background: #0e131d; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; }
+#grp input:focus { outline: none; border-color: var(--neon); }
+#grp button { border: 1px solid var(--line); background: #172033; color: var(--text); border-radius: 5px; padding: 4px 9px; font: inherit; cursor: pointer; }
+#grp button:hover { color: var(--neon); border-color: var(--neon); }
+#grp button.go { background: var(--brass); color: #17130a; border-color: var(--brass); font-weight: 600; }
+#grp button.go:hover { color: #17130a; filter: brightness(1.1); }
+#grp button.on { background: #0f766e; border-color: #5eead4; color: #e6fffb; }
+#grp .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+#grp .busy { color: var(--neon); }
 </style>
 </head>
 <body>
@@ -49,6 +65,14 @@ select { background: var(--panel); color: var(--text); border: 1px solid var(--l
   <div class="seg"><button id="b_board" title="The board beside, linked: what you click here is shown there">Board</button><button id="b_kicad" title="The project in KiCad">KiCad</button><button id="b_claude" title="What you see and picked here, into the chat with Claude">Show Claude</button></div>
 </div>
 <div class="find" id="find" style="display:none"><input id="find_q" placeholder="R5, 10k, gnd · U1.12 a pin · >D1 what it is wired to" spellcheck="false" autocomplete="off"><span id="find_n"></span></div>
+<div id="grp">
+  <div class="row what" id="grp_what"></div>
+  <div class="row"><span>Group</span><input id="grp_name" list="grp_names" placeholder="name: buck, usb-in" spellcheck="false" autocomplete="off"><datalist id="grp_names"></datalist>
+    <button class="go" id="grp_set" title="Put the picked parts in this placement group (Enter)">Group</button>
+    <button id="grp_out" title="Take the picked parts out of their groups">Take out</button>
+    <button id="grp_none" title="Keep the picked parts out of every group a proposal makes (PCBCraft Group = none)">Keep out</button></div>
+  <div class="row" id="grp_edge"><span>Edge</span><button data-edge="top">↑ top</button><button data-edge="left">← left</button><button data-edge="right">→ right</button><button data-edge="bottom">↓ bottom</button><button data-edge="none">none</button></div>
+</div>
 <div id="tip"></div>
 <div class="status"><span id="status">Click a part or a wire: the board beside shows it. Double-click a sheet to go in.</span><span id="coords"></span></div>
 <script type="module" src="./sch.js"></script>

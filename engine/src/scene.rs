@@ -111,6 +111,9 @@ pub fn scene(board: &Board) -> Json {
                             ("package", crate::package::json(&p.footprint)),
                             ("sheet", p.sheet.as_str().into()),
                             ("classes", Json::Arr(p.classes.iter().map(|c| c.as_str().into()).collect())),
+                            // What the schematic asks of placement: a group, an edge (PCBCraft Group, PCBCraft Edge).
+                            ("group", p.field(crate::classes::GROUP_FIELD).map_or(Json::Null, |g| g.trim().into())),
+                            ("edge", crate::classes::field_edge(p).map_or(Json::Null, |k| crate::classes::EDGES[k as usize].into())),
                             ("x", n(p.pos.x)),
                             ("y", n(p.pos.y)),
                             ("rot", n(p.rot)),

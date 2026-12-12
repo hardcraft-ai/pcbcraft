@@ -4,6 +4,7 @@
 // inches, engine/src/package.rs), the footprint's own name only when the package could not be told
 // from it for sure, a few fields. The less there is to read, the sooner a fault stands out.
 
+import { placementLines, fieldOf, GROUP_FIELD, EDGE_FIELD } from './groups.js';
 const esc = (s) => String(s ?? '').replace(/[<&>]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' })[c]);
 
 // The package line: `0603  chip 1.6 × 0.8 mm (1608 metric)`; a `?` when the name could be read
@@ -19,7 +20,8 @@ export function partTip(p) {
   const pkg = packageLine(p.package);
   if (pkg) lines.push(pkg);
   if (!p.package?.sure) lines.push(`<i>${esc(p.footprint || 'no footprint')}</i>`);
-  for (const [k, v] of (p.fields || []).filter(([k]) => !/^(Datasheet|Description|ki_|Sim\.)/.test(k)).slice(0, 4)) lines.push(`<i>${esc(k)}</i> ${esc(v)}`);
+  for (const [k, v] of (p.fields || []).filter(([k]) => !/^(Datasheet|Description|ki_|Sim\.|PCBCraft (Group|Edge)$)/.test(k)).slice(0, 4)) lines.push(`<i>${esc(k)}</i> ${esc(v)}`);
+  lines.push(...placementLines(esc(p.group || fieldOf(p.fields, GROUP_FIELD) || ''), p.edge || fieldOf(p.fields, EDGE_FIELD)));
   for (const m of p.more || []) lines.push(m);
   if (p.dnp) lines.push('<b>not fitted</b>');
   return lines.join('<br>');

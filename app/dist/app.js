@@ -7,6 +7,7 @@ import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
 import { Finder } from './find.js';
 import { partTip, placeTip } from './tip.js';
+import { groupsOf, groupCss } from './groups.js';
 
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__;
@@ -1553,9 +1554,31 @@ function legend(data) {
   };
   const count = (r) => [r.nets ? `${r.nets} net${r.nets === 1 ? '' : 's'}` : '', r.parts ? `${r.parts} part${r.parts === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
   const el = $('legend');
-  el.innerHTML = [...rows.values()].map((r) => `<span data-name="${esc(r.name)}" title="${esc(tip(r))}"><i style="background:${cssOf(r.colour)}"></i>${esc(r.name)} <small>${count(r)}</small></span>`).join('');
-  el.style.display = rows.size && view.showClasses ? 'flex' : 'none';
+  // The placement groups the schematic asks for (PCBCraft Group), in their colours; pointing at
+  // one lights its parts on the board.
+  const groups = [...groupsOf(data.parts || [])];
+  const groupRow = ([name, members]) =>
+    `<span data-group="${esc(name)}" title="${esc(`placement group: ${members.map((i) => data.parts[i].ref).join(' ')}\nset in the schematic (PCBCraft Group); point here to see its parts`)}"><i style="background:${groupCss(name, false, 0.25)};outline:1.5px dashed ${groupCss(name)};outline-offset:-1px"></i>${esc(name)} <small>${members.length}</small></span>`;
+  el.innerHTML = [...rows.values()].map((r) => `<span data-name="${esc(r.name)}" title="${esc(tip(r))}"><i style="background:${cssOf(r.colour)}"></i>${esc(r.name)} <small>${count(r)}</small></span>`).join('') + groups.map(groupRow).join('');
+  el.style.display = (rows.size || groups.length) && view.showClasses ? 'flex' : 'none';
   for (const c of el.children) {
+    if (c.dataset.group !== undefined) {
+      const members = groups.find(([n]) => n === c.dataset.group)[1];
+      // What a search had found comes back when the pointer leaves.
+      let before = null;
+      c.addEventListener('pointerenter', () => {
+        before = [[...(view.found || [])], [...(view.foundNets || [])]];
+        view.setFound(members, []);
+        flat.setFound(members, []);
+      });
+      c.addEventListener('pointerleave', () => {
+        if (!before) return;
+        view.setFound(...before);
+        flat.setFound(...before);
+        before = null;
+      });
+      continue;
+    }
     c.addEventListener('pointerenter', () => classesOnly(c.dataset.name));
     c.addEventListener('pointerleave', () => classesOnly(null));
   }
@@ -1568,6 +1591,15 @@ $('t_classes').addEventListener('click', (e) => {
   flat.draw();
   $('legend').style.display = on && $('legend').children.length ? 'flex' : 'none';
 });
+// The panels begin below the bar, however many rows its buttons and legend take.
+{
+  const bar = document.querySelector('main .bar');
+  const fit = () => {
+    document.documentElement.style.setProperty('--bar-h', `${bar.offsetTop + bar.offsetHeight}px`);
+    flat.draw();
+  };
+  new ResizeObserver(fit).observe(bar);
+}
 $('t_flip').addEventListener('click', () => view.flip());
 // The whole board again, in whichever view is shown.
 function fitAll() {

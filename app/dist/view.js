@@ -8,6 +8,7 @@ import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
+import { groupLayout, groupCss, outlineBox, edgeArrowOf, partCorners, partMiddle, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
 import { fly } from './fly.js';
 import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND } from './mark.js';
 
@@ -783,6 +784,8 @@ export class BoardView {
     });
     this.markParts();
     this.markClasses();
+    this.groupMarks = null;
+    this.markGroups();
 
     // Missing connections and overlapping copper.
     this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, toneMapped: false }));
@@ -1249,6 +1252,119 @@ export class BoardView {
       Object.assign(it.part, { x: p[0], y: p[1], rot: p[2] });
       this.orientLabel(it);
     });
+    this.regroup();
+  }
+
+  // The placement groups and edges the schematic asks for (groups.js), drawn on the board's top:
+  // each group a hull round its parts in the group's colour with its name, each part bound to an
+  // edge an arrow out that way. Made again when parts move (once a frame at the most).
+  regroup() {
+    if (this.regroupSoon) return;
+    this.regroupSoon = requestAnimationFrame(() => {
+      this.regroupSoon = 0;
+      this.markGroups();
+    });
+  }
+
+  markGroups() {
+    if (this.groupMarks) {
+      this.root.remove(this.groupMarks);
+      this.groupMarks.traverse((o) => {
+        o.geometry?.dispose();
+        o.material?.map?.dispose();
+        o.material?.dispose();
+      });
+    }
+    const all = new THREE.Group();
+    this.groupMarks = all;
+    this.root.add(all);
+    all.visible = this.showClasses;
+    const parts = this.parts.map((it) => it.part);
+    if (!parts.some((p) => p.group || p.edge)) return;
+    const y = this.layerY(0) + 0.07;
+    const flat = (geo, mat, lift = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.rotation.x = Math.PI / 2;
+      m.position.y = y + lift;
+      m.renderOrder = 3;
+      return m;
+    };
+    const loop = (pts, mat, lift = 0.002) => {
+      const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts.map(([a, b]) => new THREE.Vector3(a, y + lift, b))), mat);
+      l.computeLineDistances();
+      return l;
+    };
+    // A name flat on the board, 1.8 mm high, its middle at x and its foot at z.
+    const name = (text, css, x, z) => {
+      const cv = document.createElement('canvas');
+      const px = 64;
+      const ctx = cv.getContext('2d');
+      ctx.font = `600 ${px}px system-ui, sans-serif`;
+      cv.width = Math.ceil(ctx.measureText(text).width + px * 0.5);
+      cv.height = Math.ceil(px * 1.35);
+      ctx.font = `600 ${px}px system-ui, sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = px * 0.18;
+      ctx.strokeStyle = 'rgba(11, 14, 20, 0.9)';
+      ctx.strokeText(text, px * 0.25, cv.height / 2);
+      ctx.fillStyle = css;
+      ctx.fillText(text, px * 0.25, cv.height / 2);
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const hgt = 1.8;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry((hgt * cv.width) / cv.height, hgt), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(x, y + 0.004, z - hgt / 2 - 0.2);
+      plane.renderOrder = 4;
+      return plane;
+    };
+    for (const gr of groupLayout(parts)) {
+      const colour = new THREE.Color().setStyle(groupCss(gr.name, false));
+      const label = `${gr.name} · ${gr.members.length}`;
+      if (gr.compact) {
+        // Close together: one region round them.
+        const shape = new THREE.Shape(gr.hull.map(([a, b]) => new THREE.Vector2(a, b)));
+        all.add(flat(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })));
+        all.add(loop(gr.hull, new THREE.LineDashedMaterial({ color: colour, dashSize: 0.9, gapSize: 0.5, toneMapped: false })));
+        const xs = gr.hull.map((q) => q[0]);
+        all.add(name(label, groupCss(gr.name, false), (Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...gr.hull.map((q) => q[1]))));
+        continue;
+      }
+      // Spread: each part's outline, and a line from the anchor to each.
+      const line = new THREE.LineBasicMaterial({ color: colour, toneMapped: false });
+      for (const i of gr.members) all.add(loop(partCorners(parts[i], 0.45), line));
+      const a = partMiddle(parts[gr.anchor]);
+      const pts = [];
+      for (const i of gr.members) {
+        if (i === gr.anchor) continue;
+        const m = partMiddle(parts[i]);
+        pts.push(new THREE.Vector3(a[0], y + 0.003, a[1]), new THREE.Vector3(m[0], y + 0.003, m[1]));
+      }
+      const tether = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: colour, dashSize: 0.25, gapSize: 0.45, transparent: true, opacity: 0.6, toneMapped: false }));
+      tether.computeLineDistances();
+      all.add(tether);
+      const c = partCorners(parts[gr.anchor]);
+      const xs = c.map((q) => q[0]);
+      all.add(name(label, groupCss(gr.name, false), (Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...c.map((q) => q[1])) - 0.45));
+    }
+    const outline = outlineBox(this.data);
+    const mats = {};
+    for (const p of parts) {
+      const arrow = edgeArrowOf(p, outline);
+      if (!arrow) continue;
+      const { dir, at } = arrow;
+      const [sx, sz] = arrow.from;
+      // A shaft 2.2 mm out and a head, flat on the board; red and broken while the part is not at its edge.
+      const [qx, qz] = [-dir[1], dir[0]];
+      const pt = (along, side) => new THREE.Vector2(sx + dir[0] * along + qx * side, sz + dir[1] * along + qz * side);
+      const css = at ? EDGE_CSS(false) : EDGE_MISS_CSS(false);
+      const mat = (mats[css] ||= new THREE.MeshBasicMaterial({ color: new THREE.Color().setStyle(css), side: THREE.DoubleSide, toneMapped: false, depthWrite: false }));
+      const head = new THREE.Shape([pt(2.2, -0.55), pt(3.1, 0), pt(2.2, 0.55)]);
+      all.add(flat(new THREE.ShapeGeometry(head), mat, 0.003));
+      const dashes = at ? [[0, 2.2]] : [[0, 0.45], [0.8, 1.25], [1.6, 2.05]];
+      for (const [u, v] of dashes) all.add(flat(new THREE.ShapeGeometry(new THREE.Shape([pt(u, -0.11), pt(v, -0.11), pt(v, 0.11), pt(u, 0.11)])), mat, 0.003));
+    }
   }
 
   // A link still to be made wears the colour of its net's class, like the copper that is there.
@@ -1316,6 +1432,7 @@ export class BoardView {
     else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
     else if (option === 'showClasses' || option === 'classOnly') {
       this.markClasses();
+      if (this.groupMarks) this.groupMarks.visible = this.showClasses;
       this.setCopper(this.data.tracks, this.data.vias);
       this.setAirwires(this.airLines || []);
     }
@@ -1557,6 +1674,7 @@ export class BoardView {
       it.group.rotation.y = rad(m.rot);
       this.orientLabel(it);
     }
+    this.regroup();
     if (drag.moved) this.onDrag(drag.moving.map((m) => m.k));
     return true;
   }
@@ -1596,6 +1714,7 @@ export class BoardView {
       it.part.y += snap.dy;
       it.group.position.set(it.part.x, 0, it.part.y);
     }
+    this.regroup();
     if (this.pull) this.pull.snap = snap;
     if (snap.on & ~was) this.onSnap();
     this.drag.moved = this.drag.moved || dx !== 0 || dz !== 0 || snap.dx !== 0 || snap.dy !== 0;
@@ -1931,6 +2050,7 @@ export class BoardView {
       this.orientLabel(it);
       turned.push(k);
     }
+    this.regroup();
     if (!turned.length) return;
     if (this.drag) {
       // Turned while in hand: it is put down when the button is let go.
