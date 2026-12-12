@@ -52,3 +52,43 @@ pub fn parse(text: &str) -> Result<Plan, String> {
     }
     Ok(p)
 }
+
+/// What the schematic says, as fields of the symbols (KiCad carries them to the footprints when
+/// the board is updated from the schematic):
+///
+/// - `PCBCraft Group` = a name: the parts with the same name are one macro, round the one bound to an
+///   edge if there is one, else the one of most pins. `none`: never put in a macro by the inference.
+/// - `PCBCraft Edge` = left, top, right or bottom: the part is bound to that edge.
+///
+/// The edges KiCad's component classes wish for (`class_edges`, as the engine reads them) count as
+/// the same. Returns the plan and the parts kept out of macros.
+pub fn from_fields(board: &pcbcraft::board::Board, class_edges: &[(String, String)]) -> (Plan, Vec<String>) {
+    let mut p = Plan::default();
+    let mut none = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (i, part) in board.parts.iter().enumerate() {
+        match part.field("PCBCraft Group").map(str::trim) {
+            Some(g) if g.eq_ignore_ascii_case("none") => none.push(part.refdes.clone()),
+            Some(g) => groups.entry(g.to_string()).or_default().push(i),
+            None => {}
+        }
+        let e = part.field("PCBCraft Edge").map(|e| e.trim().to_ascii_lowercase()).or_else(|| class_edges.iter().find(|w| part.classes.contains(&w.0)).map(|w| w.1.to_ascii_lowercase()));
+        if let Some(k) = e.and_then(|e| EDGES.iter().position(|x| *x == e)) {
+            p.edges.push((part.refdes.clone(), k as u32 + 1));
+        }
+    }
+    for (_, mut m) in groups {
+        if m.len() < 2 {
+            continue;
+        }
+        // The anchor: a part bound to an edge if there is one (the macro is bound through it), else
+        // the one of most pins.
+        let edged = |i: &usize| p.edges.iter().any(|e| e.0 == board.parts[*i].refdes);
+        m.sort_by_key(|i| (!edged(i), std::cmp::Reverse(board.parts[*i].pads.len())));
+        let r = |i: usize| board.parts[i].refdes.clone();
+        p.macros.push((r(m[0]), m[1..].iter().map(|&i| r(i)).collect()));
+    }
+    p.has_macros = !p.macros.is_empty();
+    p.has_edges = !p.edges.is_empty();
+    (p, none)
+}

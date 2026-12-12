@@ -55,6 +55,21 @@ Only what the nets cannot tell, in one message:
 - Parts that must stay where they are (mounting holes, relays under a cover, a display)?
 - Parts that must be near each other or apart (a crystal by its chip, a switcher away from the radio)?
 
+What the person wants to keep for good belongs in the schematic, as fields of the symbols; KiCad
+carries them to the board on *Update PCB from schematic*, and every later run reads them:
+
+| field | value | means |
+|---|---|---|
+| `PCBCraft Group` | a name | the symbols with the same name are one macro |
+| `PCBCraft Group` | `none` | never put in a macro by the inference |
+| `PCBCraft Edge` | `left`, `top`, `right`, `bottom` | bound to that edge |
+
+A group's anchor is its part bound to an edge, else its part of most pins. The edge a component class
+wishes for counts as `PCBCraft Edge`. KiCad's own lock is the lock. The plan file goes before the
+fields, and the fields before what is inferred; `plan.txt` says on each line where it came from
+(`plan`, `schematic`, `inferred`, `as drawn`). Offer to write an agreed change into the schematic, so
+that it need not be said again.
+
 ## 4. Change and run
 
 Edit `plan.txt` as agreed (move a part from one `macro` line to another, drop a line, `macros none`,

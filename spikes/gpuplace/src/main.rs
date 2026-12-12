@@ -149,6 +149,14 @@ fn main() -> Result<(), String> {
         board.part_out_of.len(),
         if wishes { "kept" } else { "taken away, and no lining up" }
     );
+    // The schematic's word (fields `PCBCraft Group`, `PCBCraft Edge`, and the edges of component
+    // classes), read before the wishes are taken from the engine.
+    let (sch, sch_none) = plan::from_fields(&board, &board.part_edge);
+    if sch.has_macros || sch.has_edges || !sch_none.is_empty() {
+        let g: Vec<String> = sch.macros.iter().map(|m| format!("{}: {}", m.0, m.1.join(" "))).collect();
+        let e: Vec<String> = sch.edges.iter().map(|e| format!("{} {}", e.0, plan::EDGES[e.1 as usize - 1])).collect();
+        println!("from the schematic: macros [{}], edges [{}], kept out of macros [{}]", g.join("; "), e.join(", "), sch_none.join(" "));
+    }
     if !wishes {
         board.part_edge.clear();
         board.part_apart.clear();
@@ -200,12 +208,34 @@ fn main() -> Result<(), String> {
     let mplace = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok());
     let from_plan = plan_in.as_ref().is_some_and(|p| p.has_macros);
     let mut ms_used: Vec<macros::Macro> = Vec::new();
-    if mplace.is_some() || from_plan {
-        let ms = if from_plan {
-            let idx = |r: &str| board.parts.iter().position(|p| p.refdes == r).unwrap();
-            plan_in.as_ref().unwrap().macros.iter().map(|(an, mem)| macros::Macro { anchor: idx(an), members: std::iter::once(idx(an)).chain(mem.iter().map(|r| idx(r))).collect() }).filter(|m| m.members.len() >= 2).collect()
+    // Where each macro came from (by anchor), for --plan-out: the plan file, the schematic, inferred.
+    let mut ms_from: std::collections::HashMap<usize, &str> = Default::default();
+    if mplace.is_some() || from_plan || sch.has_macros {
+        let idx = |r: &str| board.parts.iter().position(|p| p.refdes == r).unwrap();
+        let given = |pl: &plan::Plan| -> Vec<macros::Macro> { pl.macros.iter().map(|(an, mem)| macros::Macro { anchor: idx(an), members: std::iter::once(idx(an)).chain(mem.iter().map(|r| idx(r))).collect() }).filter(|m| m.members.len() >= 2).collect() };
+        let ms: Vec<macros::Macro> = if from_plan {
+            let v = given(plan_in.as_ref().unwrap());
+            ms_from.extend(v.iter().map(|m| (m.anchor, "plan")));
+            v
         } else {
-            macros::find(&board, mplace.unwrap(), arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32))
+            // The schematic's groups as they are; the inference fills in round them, leaving out the
+            // parts the schematic has grouped or kept out.
+            let mut v = given(&sch);
+            ms_from.extend(v.iter().map(|m| (m.anchor, "schematic")));
+            if let Some(sh) = mplace {
+                let taken: std::collections::HashSet<usize> = v.iter().flat_map(|m| m.members.iter().copied()).chain(sch_none.iter().map(|r| idx(r))).collect();
+                for mut m in macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32)) {
+                    if taken.contains(&m.anchor) {
+                        continue;
+                    }
+                    m.members.retain(|i| !taken.contains(i));
+                    if m.members.len() >= 2 {
+                        ms_from.insert(m.anchor, "inferred");
+                        v.push(m);
+                    }
+                }
+            }
+            v
         };
         ms_used = ms.clone();
         for m in &ms {
@@ -273,10 +303,10 @@ fn main() -> Result<(), String> {
     // `--edges-as-drawn`: connectors whose body lies within `--edge-near` mm (default 1) of the edge
     // margin on the board as drawn are bound to that edge, turned as drawn, free to slide along it.
     // (On a real board the designer says which, as KiCad's component classes do for the engine.)
-    let mut edges: Vec<(String, u32)> = Vec::new();
-    if let Some(pl) = plan_in.as_ref().filter(|p| p.has_edges) {
-        edges = pl.edges.clone();
-    } else if a.iter().any(|s| s == "--edges-as-drawn") {
+    let file_edges = plan_in.as_ref().filter(|p| p.has_edges);
+    let mut edges: Vec<(String, u32)> = file_edges.map_or_else(|| sch.edges.clone(), |pl| pl.edges.clone());
+    let mut edge_from: std::collections::HashMap<String, &str> = edges.iter().map(|e| (e.0.clone(), if file_edges.is_some() { "plan" } else { "schematic" })).collect();
+    if !plan_in.as_ref().is_some_and(|p| p.has_edges) && a.iter().any(|s| s == "--edges-as-drawn") {
         let near: f64 = arg(&a, "--edge-near", 1.0);
         let inner = full.bbox().grow(-problem::EDGE_MARGIN);
         for p in &board.parts {
@@ -287,7 +317,8 @@ fn main() -> Result<(), String> {
             let b = f.abs_body();
             let d = [b.lo.x - inner.lo.x, b.lo.y - inner.lo.y, inner.hi.x - b.hi.x, inner.hi.y - b.hi.y];
             let (k, dk) = d.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1)).unwrap();
-            if *dk < near {
+            if *dk < near && !edge_from.contains_key(&p.refdes) {
+                edge_from.insert(p.refdes.clone(), "as drawn");
                 edges.push((p.refdes.clone(), k as u32 + 1));
             }
         }
@@ -319,14 +350,14 @@ fn main() -> Result<(), String> {
             let an = &full.parts[m.anchor];
             let mem: Vec<&str> = m.members[1..].iter().map(|&i| full.parts[i].refdes.as_str()).collect();
             let vals: Vec<String> = m.members.iter().map(|&i| format!("{} {}", full.parts[i].refdes, full.parts[i].value)).collect();
-            let _ = writeln!(t, "macro {}: {}    # {}", an.refdes, mem.join(" "), vals.join(", "));
+            let _ = writeln!(t, "macro {}: {}    # {}: {}", an.refdes, mem.join(" "), ms_from.get(&m.anchor).unwrap_or(&"inferred"), vals.join(", "));
         }
         t.push_str("# edge REF left|top|right|bottom  (flush with that edge, turned as drawn, free along it)\n");
         if edges.is_empty() {
             t.push_str("edges none\n");
         }
         for (r, k) in &edges {
-            let _ = writeln!(t, "edge {r} {}", plan::EDGES[*k as usize - 1]);
+            let _ = writeln!(t, "edge {r} {}    # {}", plan::EDGES[*k as usize - 1], edge_from.get(r).unwrap_or(&"plan"));
         }
         let locked: Vec<&str> = full.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
         let _ = writeln!(t, "# lock REF ...  (stay where the board has them)\nlock {}", locked.join(" "));

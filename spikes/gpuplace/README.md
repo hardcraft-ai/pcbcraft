@@ -239,6 +239,19 @@ connector J7 with its ESD array U9: as tetris it makes the boards much harder, p
 all. The macro's members are laid 0.25 mm apart, with no room for the eight links between them; routed
 beforehand, their copper is already there. The layout of a macro should leave room for its own links.
 
+### The plan: file and schematic fields
+
+`--plan-out FILE` writes the macros, edges and locks in use as text a person changes; `--plan FILE`
+places from it (macros, edges or locks the file has a word on replace the inferred ones). The same can
+stand in the schematic as symbol fields, read from the footprints: `PCBCraft Group = NAME` (same name,
+one macro; `none` keeps the part out of the inference) and `PCBCraft Edge = left|top|right|bottom`, and
+the edges of KiCad's component classes. The order: plan file, schematic, inferred (round the
+schematic's groups, without their parts), connectors as drawn (`--edges-as-drawn`). A group's anchor
+is its part bound to an edge, else the one of most pins; a member bound to an edge that is not the
+anchor is not bound. Tried on a copy of PGM2023 with fields on J1, U5, U2, J6: J1 + U5 one macro on
+the right edge, U2 out of the macros, J6 on top; the plan written and read back places the same.
+The skill `skill/placement-plan` walks a person through it.
+
 ## Next
 
 - Swaps of two parts as an annealing move, as the engine has.
