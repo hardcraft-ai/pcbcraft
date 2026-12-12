@@ -16,7 +16,9 @@ knowledge into two fields of the schematic's symbols, so that it is said once an
 | `PCBCraft Group` | `none` | never put in a group by a proposal |
 | `PCBCraft Edge` | `top`, `bottom`, `left`, `right` | the part stands at that edge, facing out |
 
-A group's anchor is the part bound to an edge, else a connector, else the part of most pins. The placer pulls each
+A group's anchor is the part bound to an edge, else a connector, else the part of most pins (between two of a kind,
+the one of more pins, then the lower reference). A locked part may be an anchor: the others gather round it where it
+stands. The placer pulls each
 member to the anchor (at a pin they share) and fetches the members back after it has made room; a part bound to an
 edge goes to that edge before anything its component class wishes for.
 
@@ -28,13 +30,16 @@ Work in this order. Nothing is written into the schematic before the user has ag
 pcbcraft groups board.kicad_pcb
 ```
 
-It lists what the schematic sets already (`set`, left as it is), then the proposed groups, each part with why it
+It reads the groups from the schematic (what is set there counts at once) and says on a `board` line whether the
+footprints carry them yet. It lists what the schematic sets already (`set`, left as it is), the parts in no group
+with their values (`alone`: look at each), then the proposed groups, each part with why it
 joins (`serves U8 pin A3`: a capacitor at a supply pin; `both its signal nets go to J4, a connector: it sits by it`),
 and the connectors drawn at an edge. `--json` gives the same to read. `--share 0.8` (how much of a small part's
 signal nets must go to one part) and `--conn 0.4` (how much to a connector) make it bolder or shyer.
 
-Read the parts' values and the schematic (`pcbcraft schematic board.kicad_sch`, `pcbcraft follow board REF`) before
-you judge: what a part is decides more than its nets.
+Read what the parts are before you judge: the values are in the proposal and the `alone` line, `pcbcraft follow
+board REF` follows a part's signals out to where they end. What a part is decides more than its nets: the
+arithmetic misses a relay's transistor whose gate comes from the MCU, or a flyback diode that is locked.
 
 ## 2. Judge each proposal
 
@@ -49,7 +54,10 @@ The proposal is arithmetic on the nets. Check it against what the parts do:
 - **Not a group**: bulk capacitors shared by a whole rail, pull-ups of a bus many chips share, test points, mounting
   holes, parts that only share ground or a supply. A group of more than a dozen parts is two groups, or a sheet.
 - **Between two anchors** (a level shifter between a connector and the MCU): it goes where its fast or noisy side
-  is; ask when it is not clear.
+  is; ask when it is not clear. A protection part shared by two connectors goes with the one whose lines are
+  longer or more exposed; two connectors of one bus (two I2C headers) may be one group.
+- **Pull-ups**: of a bus between two parts, with the part that is the master (the MCU); of a bus many chips share,
+  in no group.
 - Give each group a name that says what it is: `buck`, `ldo-3v3`, `usb-in`, `rs485`, `shifter-j1`, `mcu`.
 - **Edges**: which connectors go to which edge is the user's (the enclosure, the cable, the hand). Propose what
   the board as drawn says, and ask.
@@ -69,6 +77,12 @@ pcbcraft schematic group board.kicad_sch --remove R8      # out of its group
 pcbcraft schematic edge  board.kicad_sch J1 left          # none frees it
 pcbcraft fields board.kicad_pcb                           # the fields onto the footprints
 ```
+
+`schematic group` and `edge` say what the group (or edge) now is; `pcbcraft groups board.kicad_pcb` shows all of
+it, with a `board` line until `fields` has carried it over. `fields` writes the board itself only for a project of
+the workspace (`pcbcraft adopt FOLDER` takes a project in, as copies); for a board elsewhere it writes a new file
+with `-o OUT.kicad_pcb`. It brings every field of the symbols over, not only these two (a datasheet link changed in
+the schematic comes along), as KiCad's update from the schematic does.
 
 Each part is found on whichever sheet it is drawn. The fields are hidden on the sheet. `pcbcraft groups` prints
 the commands for its whole proposal; run the ones agreed, with the names agreed, not all of them blindly.

@@ -54,6 +54,8 @@ pub struct Plan {
     /// Edges set in the schematic, and those proposed: part, index into `EDGES`, why.
     pub edges_set: Vec<(usize, u8)>,
     pub edges_proposed: Vec<(usize, u8, String)>,
+    /// Parts with nets in no group, set or proposed, and not kept out: to be looked at.
+    pub alone: Vec<usize>,
 }
 
 /// Connectors, switches, test points and holes stand where the designer wants them (an edge, the
@@ -87,6 +89,8 @@ pub fn propose(board: &Board, o: &Opts) -> Plan {
         net != NO_NET && pins_on[net] >= 2 && pins_on[net] <= o.wide && !names::ground(n) && !names::supply(n)
     };
     let free = |i: usize| !taken[i] && !board.parts[i].locked && board.parts[i].pads.iter().any(|d| d.net != NO_NET);
+    // A locked part stays where it is, but parts may gather round it (a relay locked under its cover).
+    let anchor_ok = |i: usize| !taken[i] && board.parts[i].pads.iter().any(|d| d.net != NO_NET);
     let fixed = |i: usize| fixed_kind(&board.parts[i].refdes);
     let pins = |i: usize| board.parts[i].pads.len();
     let name = |i: usize| board.parts[i].refdes.as_str();
@@ -94,7 +98,7 @@ pub fn propose(board: &Board, o: &Opts) -> Plan {
     // Which part each joins, and why.
     let mut join: Vec<Option<(usize, String)>> = vec![None; np];
     for t in crate::support::ties(board) {
-        if free(t.part) && free(t.to) && !fixed(t.part) && pins(t.part) <= o.max_pins {
+        if free(t.part) && anchor_ok(t.to) && !fixed(t.part) && pins(t.part) <= o.max_pins {
             let pad = board.parts[t.to].pads.get(t.to_pad).map(|d| d.name.as_str()).unwrap_or("?");
             join[t.part] = Some((t.to, format!("serves {} pin {pad}", name(t.to))));
         }
@@ -127,7 +131,7 @@ pub fn propose(board: &Board, o: &Opts) -> Plan {
             (r, n) => format!("{r} of its {n} signal nets go to {}", name(j)),
         };
         if o.conn > 0.0 {
-            if let Some(j) = (0..np).filter(|&j| free(j) && fixed(j)).max_by_key(|&j| reach[j]) {
+            if let Some(j) = (0..np).filter(|&j| anchor_ok(j) && fixed(j)).max_by_key(|&j| reach[j]) {
                 if reach[j] > 0 && reach[j] as f64 >= o.conn * nets.len() as f64 {
                     join[i] = Some((j, format!("{}, a connector: it sits by it", of(j))));
                     continue;
@@ -137,7 +141,7 @@ pub fn propose(board: &Board, o: &Opts) -> Plan {
         if !small {
             continue;
         }
-        if let Some(j) = (0..np).filter(|&j| free(j)).max_by_key(|&j| (reach[j], pins(j))) {
+        if let Some(j) = (0..np).filter(|&j| anchor_ok(j)).max_by_key(|&j| (reach[j], pins(j))) {
             if reach[j] > 0 && reach[j] as f64 >= o.share * nets.len() as f64 {
                 join[i] = Some((j, of(j)));
             }
@@ -180,6 +184,14 @@ pub fn propose(board: &Board, o: &Opts) -> Plan {
     }).collect();
     // Biggest first.
     plan.proposed.sort_by_key(|p| (std::cmp::Reverse(p.members.len()), p.anchor));
+    let mut placed = taken.clone();
+    for p in &plan.proposed {
+        placed[p.anchor] = true;
+        for m in &p.members {
+            placed[m.0] = true;
+        }
+    }
+    plan.alone = (0..np).filter(|&i| !placed[i] && board.parts[i].pads.iter().any(|d| d.net != NO_NET)).collect();
 
     // Connectors at an edge as drawn, where the schematic names no edge.
     let outline = board.bbox();

@@ -7775,9 +7775,32 @@ fn schematic_placement(verb: &str, argv: &[String]) -> Result<bool, String> {
         for l in &d.said {
             println!("{l}");
         }
-        println!("wrote {} ({sheet})", d.file.display());
+        println!("wrote {} (sheet {sheet})", d.file.display());
     }
-    placement_summary(&pcbcraft::schematic::load(&file, false)?);
+    // What the parts named now are part of: their group, whole, or their edge.
+    let now = pcbcraft::schematic::load(&file, false)?;
+    let syms: Vec<&pcbcraft::schematic::Symbol> = now.sheets.iter().flat_map(|sh| &sh.symbols).collect();
+    let fld = |y: &pcbcraft::schematic::Symbol, k: &str| y.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim().to_string());
+    let mut told = std::collections::BTreeSet::new();
+    for r in &refs {
+        let Some(y) = syms.iter().find(|y| &y.reference == r) else { continue };
+        if verb == "edge" {
+            println!("edge       {r}: {}", fld(y, field).unwrap_or_else(|| "none".into()));
+            continue;
+        }
+        match fld(y, field) {
+            Some(g) if !g.eq_ignore_ascii_case("none") => {
+                if told.insert(g.clone()) {
+                    let mut all: Vec<String> = syms.iter().filter(|z| fld(z, field).as_deref() == Some(g.as_str())).map(|z| z.reference.clone()).collect();
+                    all.dedup();
+                    println!("group      {g}: {}", all.join(" "));
+                }
+            }
+            Some(_) => println!("group      {r}: kept out of groups"),
+            None => println!("group      {r}: in none"),
+        }
+    }
+    println!("then       pcbcraft fields BOARD carries the fields onto the footprints");
     let _ = pcbcraft::watch::highlight(&file, &[], &refs, &[], verb);
     Ok(true)
 }
@@ -7787,6 +7810,8 @@ fn groups_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json"])?;
     let path = a.board()?;
     let (mut b, _) = kicad::load(&path)?;
+    let own_field = |p: &pcbcraft::board::Part, k: &str| p.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim().to_string());
+    let on_board: Vec<(String, Option<String>, Option<String>)> = b.parts.iter().map(|p| (p.refdes.clone(), own_field(p, pcbcraft::classes::GROUP_FIELD), own_field(p, pcbcraft::classes::EDGE_FIELD))).collect();
     // The schematic is what the person set: its groups and edges count even before `pcbcraft
     // fields` has carried them onto the footprints.
     let sch = path.with_extension("kicad_sch");
@@ -7832,6 +7857,7 @@ fn groups_cmd(argv: &[String]) -> Result<bool, String> {
                 ),
             ),
             ("edges_set", Json::Arr(plan.edges_set.iter().map(|&(i, k)| Json::obj(vec![("ref", r(i).into()), ("edge", edge(k).into())])).collect())),
+            ("alone", Json::Arr(plan.alone.iter().map(|&i| Json::obj(vec![("ref", r(i).into()), ("value", b.parts[i].value.as_str().into())])).collect())),
             ("edges_proposed", Json::Arr(plan.edges_proposed.iter().map(|(i, k, why)| Json::obj(vec![("ref", r(*i).into()), ("edge", edge(*k).into()), ("why", why.as_str().into())])).collect())),
         ]);
         println!("{}", j.pretty());
@@ -7845,6 +7871,16 @@ fn groups_cmd(argv: &[String]) -> Result<bool, String> {
     }
     for &(i, k) in &plan.edges_set {
         println!("set        {} at the {} edge (from the schematic)", r(i), edge(k));
+    }
+    // Whether the board has what the schematic sets (pcbcraft fields carries it over).
+    let behind = b.parts.iter().zip(&on_board).filter(|(p, (_, g, e))| own_field(p, pcbcraft::classes::GROUP_FIELD) != *g || own_field(p, pcbcraft::classes::EDGE_FIELD) != *e).count();
+    if behind > 0 {
+        println!("board      {behind} part(s) not yet as the schematic says: pcbcraft fields {} carries the fields onto the footprints", shown(&path));
+    } else if !plan.set.is_empty() || !plan.edges_set.is_empty() {
+        println!("board      the footprints carry what the schematic sets");
+    }
+    if !plan.alone.is_empty() {
+        println!("alone      in no group: {}", plan.alone.iter().map(|&i| rv(i)).collect::<Vec<_>>().join(", "));
     }
     if plan.proposed.is_empty() && plan.edges_proposed.is_empty() {
         println!("proposed   nothing more");
