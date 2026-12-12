@@ -164,6 +164,68 @@ large nets are longer than their boxes) did not help either (2330 vs 2178 over f
 `light.sh` runs at about half power for a machine in use: the GPU rests as long as it works
 (`--duty 0.5`), the engine's runs on five cores (`GP_CORES`), all at background priority.
 
+## Stage 2 quick, and the hunt for routability (12.12.2026)
+
+**Full routing for comparison** (`route/route.sh`: Freerouting 2.6 CLI and `pcbcraft route`, measured by
+kicad-cli DRC):
+
+| board | router | time | length | vias | unconnected | DRC errors |
+|---|---|---|---|---|---|---|
+| as drawn (hand-routed by arik) | – | – | 2292 | 189 | 1 | 426 |
+| as drawn, copper taken up | Freerouting | 954 s | 2574 | 197 | 0 | 54 |
+| as drawn, copper taken up | pcbcraft | 19 s | 2291 | 192 | 12 | 30 |
+| engine's placement | Freerouting | 1714 s | 2521 | 146 | 0 | 51 |
+| engine's placement | pcbcraft | 46 s | 1907 | 193 | 24 | 21 |
+| GPU, gpu-01 | Freerouting | 6291 s | 2016 | 229 | 1 | 50 |
+| GPU, gpu-01 | pcbcraft | 33 s | 1849 | 193 | 20 | 21 |
+
+pcbcraft is 40–190 x faster; Freerouting joins (nearly) all. The 12 open on the drawn board are U8, a
+0.4 mm WLCSP walled in by the router's stubs (through the library, without stubs, it joined all).
+
+**Quick routing as the judge** (`--quick N`, stage2.rs): the engine's router negotiates 5 rounds
+(`negotiate_only`, no legalising or rescue), some 6–8 s a board on one core; cells still taken by two
+nets say how hard the placement is. The board as drawn by arik is the easiest of all (827) though its
+wire is twice the GPU's; the GPU's compact boards 950–1500, the engine's 1300–1600.
+
+**Measures that do not explain it** (rank correlation with the quick overlaps over 26–41 boards, and
+whether arik's board comes out best): tree length 0.15–0.57, RUDY 0.2–0.6, pins per bin, spread,
+crossings of net trees (weighted by short links: up to 0.76, best on arik once, but annealing it down,
+`--xlam`, makes boards harder, so it is fooled), links leaving pins backwards (0.50, arik best by a few
+per cent), links over other bodies, escape shortfall, pins facing a near edge (separates the engine's
+boards, not arik's). No global figure tells the GPU's boards apart.
+
+**Conflict map** (`--qmap DIR`): the cells still overlapping, on the board, per part. On the GPU's boards
+the MCU and the three 0.5 mm level shifters (FXMA108) sit in one heap and 170–230 cells crowd U2 alone;
+arik puts each shifter by its connector and U2 is not among his top ten. The wire pulls every part with
+many links to the MCU into the middle.
+
+**Macros** (`--mplace S`, macros.rs): a small part with at least S of its own nets (not ground or
+supply, at most 6 pins) going to one other part joins it, and so do the engine's ties (a capacitor to
+the pin it serves); connectors and switches only gather. At 0.8: 12 macros of 42 parts (the buck-boost
+U8 with its coil and eight capacitors, the regulators, ESD by their connectors). Each is laid out once
+round its anchor (greedy on a 0.25 mm grid, wire to its nets plus the growth of its box) and the GPU
+places the macro as one part. `--preroute` routes each macro's own links once on a small board, with
+stand-in pads on its rim for nets that go on beyond it so their way out stays free (without them the
+copper walled in 13–16 links); the signal copper of such nets is taken away again, supplies keep
+theirs, and the copper rides with the macro, locked, for the main routing. `--tetris` gives the placer
+a macro as its members' own boxes (and its copper merged into a few) instead of one box round them all:
+with one box nothing was legal (the empty corners), with tetris all 1024 were.
+
+**Deterministic.** Two races made one seed give different results: the turn pass wrote a part's turn
+where the others of its candidate read theirs (now chosen into the high bits and committed in a pass
+of its own), and a child of a generation could also be a parent in it. Fixed; runs repeat exactly.
+
+Six seeds, 20 generations, the GPU's 8 best per run, overlaps after 5 quick rounds:
+
+| | best, mean | mean of all | median of all | beats plain |
+|---|---|---|---|---|
+| arik's board | 827 | | | |
+| plain | 1119 | 1263 | 1201 | |
+| macros 0.8, tetris | **1014** | **1159** | **1150** | 5 of 6 seeds |
+| macros 0.8, tetris, prerouted | 1083 | 1197 | 1156 | 4 of 6 |
+
+Macros as tetris help some 9 %; prerouting adds nothing yet (one seed failed outright).
+
 ## Next
 
 - Swaps of two parts as an annealing move, as the engine has.
