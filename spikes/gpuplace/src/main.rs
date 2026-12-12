@@ -465,22 +465,27 @@ stage 2 quick: {} boards routed {} rounds on {} cores in {:.1} s", boards.len(),
         let tr: Vec<f64> = tree.iter().map(|&x| x as f64).collect();
         println!("  rank correlation, tree length vs overlaps after {rounds} rounds: {:.2}", spear(&tr, &ov));
         // Measures of crowding the GPU could weigh, against the router's verdict.
-        let figs: Vec<[f64; 8]> = boards.iter().map(|b| {
+        let figs: Vec<[f64; 15]> = boards.iter().map(|b| {
             let (p, t) = pr.read(b);
             let r = rudy(&pr, &p, &t);
             let (c, cl) = crossings(&pr, &p, &t);
-            [r[0], r[1], r[2], r[3], r[4], r[5], c, cl]
+            let e = escape(&pr, &p, &t);
+            let g = through(&pr, &p, &t);
+            [r[0], r[1], r[2], r[3], r[4], r[5], c, cl, e[0], e[1], e[2], g[0], g[1], g[2], g[3]]
         }).collect();
+        let vp = via_pins(&pr);
+        let vparts: std::collections::BTreeSet<&str> = (0..pr.npin()).filter(|&k| vp[k]).map(|k| pr.refdes[pr.pin_part[k] as usize].as_str()).collect();
+        println!("  pins with a via in the pad: {} ({:?})", vp.iter().filter(|x| **x).count(), vparts);
         let names_b = names.clone();
-        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)", "crossings of net trees", "crossings, near ends weighed"];
+        let names = ["RUDY over cap", "RUDY squares", "RUDY max", "pins per bin over 6", "RUDY+pins over cap", "spread (area of parts' box)", "crossings of net trees", "crossings, near ends weighed", "links leaving pins backwards", "backwards, weighed (1-cos)/2", "escape shortfall mm", "bodies passed by links", "share over bodies, straight", "share over bodies, best L", "length over bodies, best L"];
         for (m, n) in names.iter().enumerate() {
             let v: Vec<f64> = figs.iter().map(|f| f[m]).collect();
             println!("  rank correlation, {n} vs overlaps: {:.2}", spear(&v, &ov));
         }
-        println!("  {:<10} {:>8} {:>9} {:>9} {:>10} {:>9}", "board", "overlapN", "crossings", "weighted", "RUDY+pins", "RUDY sq");
+        println!("  {:<10} {:>8} {:>9} {:>9} {:>10} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "board", "overlapN", "crossings", "weighted", "RUDY+pins", "RUDY sq", "back", "backw", "short", "passed", "shareS", "shareL", "mmL");
         for &i in &idx {
             let f = figs[i];
-            println!("  {:<10} {:>8} {:>9.0} {:>9.1} {:>10.0} {:>9.0}", names_b[i], qs[i].overlaps, f[6], f[7], f[4], f[1] / 1000.0);
+            println!("  {:<10} {:>8} {:>9.0} {:>9.1} {:>10.0} {:>9.0} {:>6.0} {:>6.1} {:>6.1} {:>6.0} {:>6.3} {:>6.3} {:>6.0}", names_b[i], qs[i].overlaps, f[6], f[7], f[4], f[1] / 1000.0, f[8], f[9], f[10], f[11], f[12], f[13], f[14]);
         }
     }
 
@@ -794,4 +799,264 @@ pub fn crossings(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> (f64, f64) {
         }
     }
     (n, w)
+}
+
+/// How the pins face their links. Each pin gets the side of its part's body it lies nearest to
+/// (its way out); a link of a net's spanning tree that leaves a pin backwards, through or past the
+/// body, must go round the part. Returns: links leaving backwards (count, each end counted), the
+/// same weighed by how far backwards (1 − cos), and the escape shortfall: per side of a part, the
+/// room its pins need in front of them (`PITCH` per pin) less the gap to the nearest other body or
+/// the board edge, summed where short (mm).
+pub fn escape(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 3] {
+    const PITCH: f32 = 0.5;
+    let body = |i: usize| {
+        let e = pr.ext[i * 4 + turn[i] as usize];
+        let h = pr.halo[i];
+        [pos[i][0] + e[0] + h, pos[i][1] + e[1] + h, pos[i][0] + e[2] - h, pos[i][1] + e[3] - h]
+    };
+    let bodies: Vec<[f32; 4]> = (0..pr.np).map(body).collect();
+    let vias = via_pins(pr);
+    let pin_at = |k: usize| {
+        let i = pr.pin_part[k] as usize;
+        let o = pr.pin_off[k * 4 + turn[i] as usize];
+        [pos[i][0] + o[0], pos[i][1] + o[1]]
+    };
+    // The way out of each pin: 0 −x, 1 −y, 2 +x, 3 +y.
+    let way = |k: usize| {
+        let b = bodies[pr.pin_part[k] as usize];
+        let p = pin_at(k);
+        let d = [p[0] - b[0], p[1] - b[1], b[2] - p[0], b[3] - p[1]];
+        (0..4).min_by(|x, y| d[*x].total_cmp(&d[*y])).unwrap()
+    };
+    let normal = |w: usize| match w {
+        0 => [-1.0f32, 0.0],
+        1 => [0.0, -1.0],
+        2 => [1.0, 0.0],
+        _ => [0.0, 1.0],
+    };
+    let (mut back, mut backw) = (0.0f64, 0.0f64);
+    // Per part and side, pins on signal nets.
+    let mut on_side = vec![[0u32; 4]; pr.np];
+    for n in 0..pr.net_w.len() {
+        if (pr.net_w[n] - 1.0).abs() > 1e-6 {
+            continue;
+        }
+        let [s, e] = pr.net_range[n];
+        let ks: Vec<usize> = (s..e).map(|q| pr.net_pins[q as usize] as usize).collect();
+        if ks.len() < 2 {
+            continue;
+        }
+        for &k in &ks {
+            if !vias[k] {
+                on_side[pr.pin_part[k] as usize][way(k)] += 1;
+            }
+        }
+        let pts: Vec<[f32; 2]> = ks.iter().map(|&k| pin_at(k)).collect();
+        let m = pts.len();
+        let mut best = vec![(f32::MAX, 0usize); m];
+        let mut done = vec![false; m];
+        best[0].0 = 0.0;
+        for _ in 0..m {
+            let mut u = usize::MAX;
+            for j in 0..m {
+                if !done[j] && (u == usize::MAX || best[j].0 < best[u].0) {
+                    u = j;
+                }
+            }
+            done[u] = true;
+            if u != 0 {
+                let v = best[u].1;
+                for (a, b) in [(u, v), (v, u)] {
+                    if pr.pin_part[ks[a]] == pr.pin_part[ks[b]] || vias[ks[a]] {
+                        continue;
+                    }
+                    let d = [pts[b][0] - pts[a][0], pts[b][1] - pts[a][1]];
+                    let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
+                    let nv = normal(way(ks[a]));
+                    let c = (d[0] * nv[0] + d[1] * nv[1]) / l;
+                    if c < 0.0 {
+                        back += 1.0;
+                    }
+                    backw += (1.0 - c as f64) / 2.0;
+                }
+            }
+            for j in 0..m {
+                let d = (pts[u][0] - pts[j][0]).abs() + (pts[u][1] - pts[j][1]).abs();
+                if !done[j] && d < best[j].0 {
+                    best[j] = (d, u);
+                }
+            }
+        }
+    }
+    // The gap in front of each side of a part with pins: the nearest body across its span.
+    let mut short = 0.0f64;
+    for i in 0..pr.np {
+        let b = bodies[i];
+        for w in 0..4 {
+            let n = on_side[i][w];
+            if n == 0 {
+                continue;
+            }
+            let need = n as f32 * PITCH;
+            let (ax, lo, hi) = if w % 2 == 0 { (0, b[1], b[3]) } else { (1, b[0], b[2]) };
+            let face = if w < 2 { b[ax] } else { b[ax + 2] };
+            let mut gap = if w < 2 { face - pr.inner[ax] + 1.5 } else { pr.inner[ax + 2] + 1.5 - face };
+            for j in 0..pr.np {
+                if j == i || pr.side[i] & pr.side[j] == 0 {
+                    continue;
+                }
+                let o = bodies[j];
+                let (olo, ohi) = if ax == 0 { (o[1], o[3]) } else { (o[0], o[2]) };
+                if ohi <= lo || olo >= hi {
+                    continue;
+                }
+                let g = if w < 2 { face - o[ax + 2] } else { o[ax] - face };
+                if g >= -0.01 {
+                    gap = gap.min(g.max(0.0));
+                }
+            }
+            short += (need - gap).max(0.0) as f64;
+        }
+    }
+    [back, backw, short]
+}
+
+/// How much of the nets' way lies over other parts. For each link of a signal net's spanning
+/// tree (its own two parts left out): how many bodies the straight line passes over, the share of
+/// its length over bodies, and the same share for the better of its two L-shaped ways (across
+/// then along, or along then across), as a router would go. Returns [bodies passed, share
+/// straight, share L, length over bodies along L mm]. Bodies on the far side do not count.
+pub fn through(pr: &Problem, pos: &[[f32; 2]], turn: &[u32]) -> [f64; 4] {
+    let bodies: Vec<[f32; 4]> = (0..pr.np)
+        .map(|i| {
+            let e = pr.ext[i * 4 + turn[i] as usize];
+            let h = pr.halo[i];
+            [pos[i][0] + e[0] + h, pos[i][1] + e[1] + h, pos[i][0] + e[2] - h, pos[i][1] + e[3] - h]
+        })
+        .collect();
+    let vias = via_pins(pr);
+    let pin_at = |k: usize| {
+        let i = pr.pin_part[k] as usize;
+        let o = pr.pin_off[k * 4 + turn[i] as usize];
+        [pos[i][0] + o[0], pos[i][1] + o[1]]
+    };
+    // Length of segment a→b inside box o (Liang–Barsky).
+    let inside = |a: [f32; 2], b: [f32; 2], o: &[f32; 4]| -> f32 {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        for ax in 0..2 {
+            if d[ax].abs() < 1e-9 {
+                if a[ax] <= o[ax] || a[ax] >= o[ax + 2] {
+                    return 0.0;
+                }
+            } else {
+                let (u, v) = ((o[ax] - a[ax]) / d[ax], (o[ax + 2] - a[ax]) / d[ax]);
+                t0 = t0.max(u.min(v));
+                t1 = t1.min(u.max(v));
+            }
+        }
+        if t1 > t0 { (t1 - t0) * (d[0] * d[0] + d[1] * d[1]).sqrt() } else { 0.0 }
+    };
+    let (mut passed, mut cov_s, mut len_s, mut cov_l, mut len_l) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for n in 0..pr.net_w.len() {
+        if (pr.net_w[n] - 1.0).abs() > 1e-6 {
+            continue;
+        }
+        let [s, e] = pr.net_range[n];
+        let ks: Vec<usize> = (s..e).map(|q| pr.net_pins[q as usize] as usize).collect();
+        if ks.len() < 2 {
+            continue;
+        }
+        let pts: Vec<[f32; 2]> = ks.iter().map(|&k| pin_at(k)).collect();
+        let m = pts.len();
+        let mut best = vec![(f32::MAX, 0usize); m];
+        let mut done = vec![false; m];
+        best[0].0 = 0.0;
+        for _ in 0..m {
+            let mut u = usize::MAX;
+            for j in 0..m {
+                if !done[j] && (u == usize::MAX || best[j].0 < best[u].0) {
+                    u = j;
+                }
+            }
+            done[u] = true;
+            if u != 0 {
+                let v = best[u].1;
+                let (pa, pb) = (pr.pin_part[ks[u]] as usize, pr.pin_part[ks[v]] as usize);
+                let (a, b) = (pts[u], pts[v]);
+                let side = pin_sides(pr, &vias, ks[u]) & pin_sides(pr, &vias, ks[v]);
+                let mut cs = 0.0f32;
+                let (mut l1, mut l2) = (0.0f32, 0.0f32);
+                let (c1, c2) = ([b[0], a[1]], [a[0], b[1]]);
+                for (j, o) in bodies.iter().enumerate() {
+                    // A body stops the link only where it covers every side the link may run on.
+                    if j == pa || j == pb || side == 0 || pr.side[j] & side != side {
+                        continue;
+                    }
+                    let x = inside(a, b, o);
+                    if x > 0.0 {
+                        passed += 1.0;
+                        cs += x;
+                    }
+                    l1 += inside(a, c1, o) + inside(c1, b, o);
+                    l2 += inside(a, c2, o) + inside(c2, b, o);
+                }
+                let ls = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+                cov_s += cs as f64;
+                len_s += ls as f64;
+                cov_l += l1.min(l2) as f64;
+                len_l += ((a[0] - b[0]).abs() + (a[1] - b[1]).abs()) as f64;
+            }
+            for j in 0..m {
+                let d = (pts[u][0] - pts[j][0]).abs() + (pts[u][1] - pts[j][1]).abs();
+                if !done[j] && d < best[j].0 {
+                    best[j] = (d, u);
+                }
+            }
+        }
+    }
+    [passed, cov_s / len_s.max(1e-9), cov_l / len_l.max(1e-9), cov_l]
+}
+
+/// Pins that end in a via in the pad: the inner rows of a pin array (BGA, WLCSP) and every pin of a
+/// part whose pins stand 0.45 mm apart or closer. Their tracks leave on another layer at once, so
+/// which way they face and the room in front of them do not count, and they reach both sides.
+pub fn via_pins(pr: &Problem) -> Vec<bool> {
+    let mut v = vec![false; pr.npin()];
+    for i in 0..pr.np {
+        let [s, e] = pr.part_pins[i];
+        let (s, e) = (s as usize, e as usize);
+        if e - s < 2 {
+            continue;
+        }
+        let o: Vec<[f32; 2]> = (s..e).map(|k| pr.pin_off[k * 4]).collect();
+        let mut pitch = f32::MAX;
+        for a in 0..o.len() {
+            for b in a + 1..o.len() {
+                let d = (o[a][0] - o[b][0]).abs().max((o[a][1] - o[b][1]).abs());
+                if d > 1e-3 {
+                    pitch = pitch.min(d);
+                }
+            }
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in &o {
+            for ax in 0..2 {
+                lo[ax] = lo[ax].min(p[ax]);
+                hi[ax] = hi[ax].max(p[ax]);
+            }
+        }
+        for (q, p) in o.iter().enumerate() {
+            let edge = (p[0] - lo[0]).min(hi[0] - p[0]).min(p[1] - lo[1]).min(hi[1] - p[1]);
+            v[s + q] = pitch <= 0.45 || edge > 1.5 * pitch;
+        }
+    }
+    v
+}
+
+/// The sides (1 front, 2 back) a pin's track can start on: both for a through-hole part or a pin
+/// with a via in its pad.
+fn pin_sides(pr: &Problem, vias: &[bool], k: usize) -> u32 {
+    let s = pr.side[pr.pin_part[k] as usize];
+    if vias[k] || s == 0 { 3 } else { s }
 }
