@@ -322,6 +322,28 @@ fn main() -> Result<(), String> {
         println!("  wire GPU vs CPU, same starts: median difference {:.2} %, largest {:.2} %", diff[n / 2] * 100.0, diff[n - 1] * 100.0);
     }
 
+    // `--keep K`: the GPU's K best boards as they are (legal from the annealing), clones left out
+    // (a board whose figure lies within 0.5 of one kept already), for routing.
+    let keep: usize = arg(&a, "--keep", 0);
+    if keep > 0 {
+        let mut kept: Vec<usize> = Vec::new();
+        for &k in &order {
+            if kept.len() >= keep {
+                break;
+            }
+            if go.score[k][1] + go.score[k][2] > 0.01 || kept.iter().any(|&j| (go.score[j][3] - go.score[k][3]).abs() < 0.5) {
+                continue;
+            }
+            kept.push(k);
+        }
+        for (r, &k) in kept.iter().enumerate() {
+            let mut b = board.clone();
+            pr.apply(&mut b, &go.pos[k * np..(k + 1) * np], &go.turn[k * np..(k + 1) * np]);
+            kicad::save(&b, &doc, &out.join(format!("gpu-{:02}.kicad_pcb", r + 1)), &Default::default())?;
+        }
+        println!("  kept {} boards of the GPU as gpu-NN.kicad_pcb", kept.len());
+    }
+
     // Stage 2 begins: the best candidates made legal with the least movement, all cores at once.
     let n_legal: usize = arg(&a, "--legal", 200).min(c);
     let t = Instant::now();
