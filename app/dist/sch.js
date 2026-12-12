@@ -553,7 +553,7 @@ function groupPanel() {
   const of = refs.map((r) => [r, fieldOf(symbolOf(r).fields, GROUP_FIELD)]);
   const shown = refs.length > 8 ? `${refs.slice(0, 8).join(' ')} …` : refs.join(' ');
   const inGroups = [...new Set(of.map((x) => x[1]).filter(Boolean))];
-  $('grp_what').innerHTML = `<span><b>${refs.length}</b> picked: ${esc(shown)}</span>${inGroups.length ? `<span>· now in ${inGroups.map((n) => (isNone(n) ? 'none (kept out)' : `${sw(n)}${esc(n)}`)).join(', ')}</span>` : '<span>· in no group</span>'}<span class="hint">Shift-click adds a part · Esc clears</span>`;
+  $('grp_what').innerHTML = `<span><b>${refs.length}</b> picked: ${esc(shown)}</span>${inGroups.length ? `<span>· now in ${inGroups.map((n) => (isNone(n) ? 'none (kept out)' : `${sw(n)}${esc(n)}`)).join(', ')}</span>` : '<span>· in no group</span>'}<span class="hint">Shift-click adds a part · Esc or a click on nothing clears</span>`;
   // A new pick offers the group they share, else a name from the part the group would gather round.
   const key = refs.join(' ');
   if (key !== grpKey) {
@@ -618,6 +618,8 @@ function tell() {
 
 function pick(h, add) {
   if (!add) picked = { refs: new Set(), nets: new Set() };
+  // A plain click on nothing clears what a search or the AI marked too, as Esc does.
+  if (!h && !add) found = { refs: new Set(), nets: new Set() };
   if (!h) return tell();
   if (h.kind === 'symbol') {
     if (h.y.power) picked.nets.add(h.y.pins[0]?.[4]);
