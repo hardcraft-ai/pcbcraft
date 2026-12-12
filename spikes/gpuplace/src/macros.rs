@@ -18,7 +18,9 @@ pub struct Macro {
 /// than `wide` pins (they go everywhere). The engine's ties (a capacitor to the pin it serves, a
 /// crystal to its chip) join too. Only parts of at most `max_pins` pins join another; the one
 /// they join keeps its own macro, so groups gather round their biggest part.
-pub fn find(board: &Board, share: f64, wide: usize, max_pins: usize) -> Vec<Macro> {
+/// `conn` (0: off): a part of at most `conn_pins` pins also joins the connector that takes the
+/// most of its own nets, when that is at least `conn` of them (a level shifter by its connector).
+pub fn find(board: &Board, share: f64, wide: usize, max_pins: usize, conn: f64, conn_pins: usize) -> Vec<Macro> {
     let np = board.parts.len();
     let mut pins_on = vec![0usize; board.nets.len()];
     for p in &board.parts {
@@ -45,7 +47,8 @@ pub fn find(board: &Board, share: f64, wide: usize, max_pins: usize) -> Vec<Macr
     }
     for i in 0..np {
         let p = &board.parts[i];
-        if join[i].is_some() || !movable(i) || fixed_kind(i) || p.pads.len() > max_pins {
+        let small = p.pads.len() <= max_pins;
+        if join[i].is_some() || !movable(i) || fixed_kind(i) || !(small || conn > 0.0 && p.pads.len() <= conn_pins) {
             continue;
         }
         let mut nets: Vec<usize> = p.pads.iter().map(|d| d.net).filter(|&n| own(n)).collect();
@@ -64,6 +67,19 @@ pub fn find(board: &Board, share: f64, wide: usize, max_pins: usize) -> Vec<Macr
                     reach[j] += 1;
                 }
             }
+        }
+        // A connector first, when the rule is on.
+        if conn > 0.0 {
+            let bc = (0..np).filter(|&j| movable(j) && fixed_kind(j)).max_by_key(|&j| reach[j]);
+            if let Some(j) = bc {
+                if reach[j] > 0 && reach[j] as f64 >= conn * nets.len() as f64 {
+                    join[i] = Some(j);
+                    continue;
+                }
+            }
+        }
+        if !small {
+            continue;
         }
         // The best: most nets reached, then the most pins (the bigger part is the anchor).
         let best = (0..np).filter(|&j| movable(j)).max_by_key(|&j| (reach[j], board.parts[j].pads.len()));

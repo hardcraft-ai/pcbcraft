@@ -164,7 +164,7 @@ fn main() -> Result<(), String> {
     println!("locked parts: {}", locked.join(" "));
     // `--macros S`: show the parts that belong together (share S of a part's own nets to one other).
     if let Some(sh) = a.iter().position(|s| s == "--macros").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
-        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
+        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32));
         let n: usize = ms.iter().map(|m| m.members.len()).sum();
         println!("macros at share {sh}: {} macros, {} of {} parts in them", ms.len(), n, board.parts.len());
         for m in &ms {
@@ -181,7 +181,7 @@ fn main() -> Result<(), String> {
     let mut seats: Vec<macros::Seat> = Vec::new();
     let mut copper: Vec<macros::Copper> = Vec::new();
     if let Some(sh) = a.iter().position(|s| s == "--mplace").and_then(|k| a.get(k + 1)).and_then(|v| v.parse::<f64>().ok()) {
-        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8));
+        let ms = macros::find(&board, sh, arg(&a, "--mwide", 6), arg(&a, "--mpins", 8), arg(&a, "--mconn", 0.0), arg(&a, "--mconnpins", 32));
         for m in &ms {
             seats.extend(macros::arrange(&board, m, arg(&a, "--mgap", 0.25), arg(&a, "--mgapa", 1.0), arg(&a, "--marea", 1.0), arg(&a, "--mlink", 0.0), arg(&a, "--mfree", 2)));
         }
