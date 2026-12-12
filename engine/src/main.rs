@@ -1033,6 +1033,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and a wire that went further is drawn again to the pin,
                                            square and crossing nothing; where it cannot follow, the
                                            move is refused
+  pcbcraft schematic group FILE NAME REF... | --remove REF... [--sheet S]
+                                           the parts one placement group (field PCBCraft Group): placed
+                                           together round their anchor (the one bound to an edge, else
+                                           the one of most pins). NAME none keeps them out of groups
+  pcbcraft schematic edge FILE REF top|bottom|left|right|none [--sheet S]
+                                           the part bound to that edge of the board (field PCBCraft
+                                           Edge), before the edge its component classes wish for.
+                                           pcbcraft fields carries both to the board
   pcbcraft schematic move FILE ITEM... [--plan FILE] [--sheet S]
                                            several parts moved as one change, all or none: R3@X,Y
                                            (the part's point there), R3.2@X,Y (that pin there),
@@ -7484,6 +7492,29 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             };
             d.add(id, &o)?;
         }
+        "group" => {
+            // `group FILE NAME REF…` puts the parts in one placement group; `--remove REF…` takes
+            // them out; NAME `none` keeps them out of the groups a placer makes on its own.
+            let field = pcbcraft::classes::GROUP_FIELD.to_string();
+            let (name, refs) = if a.has("remove") { (String::new(), &a.pos[1..]) } else {
+                let n = a.pos.get(1).ok_or("pcbcraft schematic group FILE NAME REF… (or --remove REF…)")?;
+                (n.clone(), &a.pos[2..])
+            };
+            if refs.is_empty() {
+                return Err("which parts? pcbcraft schematic group FILE NAME U5 J1".into());
+            }
+            for r in refs {
+                d.set(r, &SetOptions { fields: vec![(field.clone(), name.clone())], ..Default::default() })?;
+            }
+        }
+        "edge" => {
+            // `edge FILE REF top|bottom|left|right|none`: the part bound to that edge of the board.
+            let (r, e) = (a.pos.get(1), a.pos.get(2));
+            let usage = "pcbcraft schematic edge FILE REF top|bottom|left|right|none";
+            let (r, e) = (r.ok_or(usage)?, e.ok_or(usage)?.to_ascii_lowercase());
+            let v = if e == "none" { String::new() } else if pcbcraft::classes::EDGES.contains(&e.as_str()) { e } else { return Err(format!("edge {e}? {usage}")) };
+            d.set(r, &SetOptions { fields: vec![(pcbcraft::classes::EDGE_FIELD.to_string(), v)], ..Default::default() })?;
+        }
         "set" => {
             let r = a.pos.get(1).ok_or("set which part? pcbcraft schematic set FILE REF --value 10k")?.clone();
             let o = SetOptions {
@@ -7610,7 +7641,7 @@ fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
 /// Whether part `i` stands within `radius` of one of the chips' courtyards.
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
-    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "move", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
+    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "move", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt", "group", "edge"].contains(v)) {
         return schematic_edit(verb, &argv[1..]);
     }
     if argv.first().map(|s| s.as_str()) == Some("same") {
@@ -7665,6 +7696,25 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     if !loose.is_empty() {
         let list: Vec<String> = loose.iter().take(12).map(|(sh, r, p)| format!("{r}.{p}{}", if sh.is_empty() { String::new() } else { format!(" ({sh})") })).collect();
         println!("loose      {} pin(s) with nothing at them: {}{}", loose.len(), list.join(", "), if loose.len() > 12 { " …" } else { "" });
+    }
+    // What the symbols' fields ask of placement: groups and edges.
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut edges: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for y in s.sheets.iter().flat_map(|sh| &sh.symbols).filter(|y| !y.power && seen.insert(y.reference.clone())) {
+        let f = |k: &str| y.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim().to_string());
+        if let Some(g) = f(pcbcraft::classes::GROUP_FIELD) {
+            groups.entry(g).or_default().push(y.reference.clone());
+        }
+        if let Some(e) = f(pcbcraft::classes::EDGE_FIELD) {
+            edges.push(format!("{} {e}", y.reference));
+        }
+    }
+    for (g, refs) in &groups {
+        println!("group      {g}: {}", refs.join(" "));
+    }
+    if !edges.is_empty() {
+        println!("edges      {}", edges.join(", "));
     }
     Ok(true)
 }
