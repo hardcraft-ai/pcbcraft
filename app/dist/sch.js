@@ -553,7 +553,7 @@ function groupPanel() {
   const of = refs.map((r) => [r, fieldOf(symbolOf(r).fields, GROUP_FIELD)]);
   const shown = refs.length > 8 ? `${refs.slice(0, 8).join(' ')} …` : refs.join(' ');
   const inGroups = [...new Set(of.map((x) => x[1]).filter(Boolean))];
-  $('grp_what').innerHTML = `<span><b>${refs.length}</b> picked: ${esc(shown)}</span>${inGroups.length ? `<span>· now in ${inGroups.map((n) => (isNone(n) ? 'none (kept out)' : `${sw(n)}${esc(n)}`)).join(', ')}</span>` : '<span>· in no group</span>'}`;
+  $('grp_what').innerHTML = `<span><b>${refs.length}</b> picked: ${esc(shown)}</span>${inGroups.length ? `<span>· now in ${inGroups.map((n) => (isNone(n) ? 'none (kept out)' : `${sw(n)}${esc(n)}`)).join(', ')}</span>` : '<span>· in no group</span>'}<span class="hint">Shift-click adds a part · Esc clears</span>`;
   // A new pick offers the group they share, else a name from the part the group would gather round.
   const key = refs.join(' ');
   if (key !== grpKey) {
@@ -621,11 +621,17 @@ function pick(h, add) {
   if (!h) return tell();
   if (h.kind === 'symbol') {
     if (h.y.power) picked.nets.add(h.y.pins[0]?.[4]);
-    else picked.refs.add(h.y.ref);
+    else {
+      if (add) picked.nets.clear();
+      picked.refs.add(h.y.ref);
+    }
     say(h);
   } else if (h.kind === 'pin') {
+    // Shift adds parts, for a group: a pin then stands for its part, and its net is not lit (the
+    // sheet would step back round it). A plain click on a pin shows the part and its net.
+    if (add) picked.nets.clear();
     picked.refs.add(h.y.ref);
-    if (h.net) picked.nets.add(h.net);
+    if (h.net && !add) picked.nets.add(h.net);
     say(h);
   } else if (h.net) {
     picked.nets.add(h.net);
@@ -813,7 +819,9 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     up();
   } else if (e.key === 'Escape') {
+    // Everything lit goes: the pick, and what a search or the AI marked.
     picked = { refs: new Set(), nets: new Set() };
+    found = { refs: new Set(), nets: new Set() };
     tell();
   } else if (e.key === '+' || e.key === '=') zoomCentre(1.4);
   else if (e.key === '-') zoomCentre(1 / 1.4);
