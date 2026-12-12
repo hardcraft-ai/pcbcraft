@@ -188,7 +188,8 @@ impl Gpu {
         let nz = |v: &[u8]| if v.is_empty() { vec![0u8; 16] } else { v.to_vec() };
         let b_params = buf("params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let b_it = buf("it", bytemuck::cast_slice(&[0u32; 4]), rw);
-        let b_ext = buf("ext", bytemuck::cast_slice(&pr.ext), ro);
+        let gb = pr.gpu_boxes();
+        let b_ext = buf("ext", bytemuck::cast_slice(&gb), ro);
         let b_part = buf("part", bytemuck::cast_slice(&part), ro);
         let b_halo = buf("halo", bytemuck::cast_slice(&pr.halo), ro);
         let b_pins = buf("pins", &nz(bytemuck::cast_slice(&pins)), ro);

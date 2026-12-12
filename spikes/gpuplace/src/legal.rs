@@ -40,7 +40,7 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> usize {
         let (lo, hi) = range(i);
         let free = |p: [f32; 2], placed: &[(usize, [f32; 4])]| {
             let b = bx(i, p);
-            p[0] >= lo[0] - 1e-4 && p[0] <= hi[0] + 1e-4 && p[1] >= lo[1] - 1e-4 && p[1] <= hi[1] + 1e-4 && !placed.iter().any(|(j, q)| pr.side[i] & pr.side[*j] != 0 && boxes_meet(&b, q))
+            p[0] >= lo[0] - 1e-4 && p[0] <= hi[0] + 1e-4 && p[1] >= lo[1] - 1e-4 && p[1] <= hi[1] + 1e-4 && !placed.iter().any(|(j, q)| pr.side[i] & pr.side[*j] != 0 && boxes_meet(&b, q) && (pr.sub_range[i][1] == 0 && pr.sub_range[*j][1] == 0 || pr.pair_overlap(i, p, turn[i], *j, pos[*j], turn[*j]) > 0.0))
         };
         let at = [pos[i][0].clamp(lo[0], hi[0].max(lo[0])), pos[i][1].clamp(lo[1], hi[1].max(lo[1]))];
         let mut best: Option<[f32; 2]> = free(at, &placed).then_some(at);

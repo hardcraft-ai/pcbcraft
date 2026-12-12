@@ -446,3 +446,61 @@ pub fn cover_copper(full: &Board, built: &mut Board, copper: &[Copper]) {
         a.body = u;
     }
 }
+
+/// The macro as boxes for the placer ("tetris"): the anchor's body and each member's, each with
+/// the room its own pins want, and its copper merged into few boxes. `room` as for the placer.
+pub fn shape(full: &Board, anchor: usize, seats: &[Seat], copper: &[Copper], room: f64) -> crate::problem::Shape {
+    use crate::problem::{PIN_SPACE, SPACING};
+    let halo = |p: &pcbcraft::board::Part| SPACING / 2.0 + room * PIN_SPACE * (p.pads.len() as f64).sqrt();
+    let a = &full.parts[anchor];
+    let mut boxes: Vec<(Aabb, f64)> = vec![(body_of(a), halo(a))];
+    let mine: Vec<&Seat> = seats.iter().filter(|s| s.anchor == anchor).collect();
+    for s in &mine {
+        let p = &full.parts[s.part];
+        boxes.push((moved(body_of(p), s.off, s.rot), halo(p)));
+    }
+    let bodies = boxes.len();
+    // Copper: boxes of tracks and vias not already inside a body, then merged two at a time where
+    // the union wastes least, down to `bodies + 4` boxes or none left to merge.
+    let mut cu: Vec<Aabb> = Vec::new();
+    if let Some(c) = copper.iter().find(|c| c.anchor == anchor) {
+        for t in &c.tracks {
+            let mut b = Aabb::empty();
+            b.add(t.a);
+            b.add(t.b);
+            cu.push(b.grow(t.width / 2.0));
+        }
+        for v in &c.vias {
+            let mut b = Aabb::empty();
+            b.add(v.pos);
+            cu.push(b.grow(v.dia / 2.0));
+        }
+    }
+    let inside = |c: &Aabb, b: &Aabb| c.lo.x >= b.lo.x - 0.05 && c.lo.y >= b.lo.y - 0.05 && c.hi.x <= b.hi.x + 0.05 && c.hi.y <= b.hi.y + 0.05;
+    cu.retain(|c| !boxes.iter().any(|(b, _)| inside(c, b)));
+    let union = |a: &Aabb, b: &Aabb| {
+        let mut u = *a;
+        u.add(b.lo);
+        u.add(b.hi);
+        u
+    };
+    while cu.len() > 4 {
+        let mut best = (f64::MAX, 0, 0);
+        for i in 0..cu.len() {
+            for j in i + 1..cu.len() {
+                let w = union(&cu[i], &cu[j]).area() - cu[i].area() - cu[j].area() + cu[i].overlap(&cu[j]);
+                if w < best.0 {
+                    best = (w, i, j);
+                }
+            }
+        }
+        let (_, i, j) = best;
+        let u = union(&cu[i], &cu[j]);
+        cu.swap_remove(j);
+        cu[i] = u;
+    }
+    boxes.extend(cu.into_iter().map(|c| (c, SPACING / 2.0)));
+    let edge = boxes.iter().map(|b| b.1).fold(0.0, f64::max);
+    let _ = bodies;
+    crate::problem::Shape { boxes, halo: edge }
+}

@@ -127,20 +127,10 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     let ea = ext[i * 4u + r];
     let alo = pc + ea.xy;
     let ahi = pc + ea.zw;
-    let ca = (alo + ahi) * 0.5;
     for (var j = 0u; j < P.np; j++) {
         if (j == i || (info.x & part[j].x) == 0u) { continue; }
         let jd = c * P.np + j;
-        let q = cur[jd];
-        let eb = ext[j * 4u + turn[jd]];
-        let blo = q + eb.xy;
-        let bhi = q + eb.zw;
-        let o = min(ahi, bhi) - max(alo, blo);
-        if (o.x <= 0.0 || o.y <= 0.0) { continue; }
-        var d = ca - (blo + bhi) * 0.5;
-        // Same middle: a fixed direction that differs from part to part.
-        if (d.x == 0.0 && d.y == 0.0) { d = select(vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), i > j); }
-        gr -= s.y * vec2<f32>(o.y * sign(d.x), o.x * sign(d.y));
+        gr -= s.y * pair_push(i, pc, r, j, cur[jd], turn[jd]);
     }
     // Outside the board: quadratic in the distance of the body (box without halo).
     let h = halo[i];
@@ -170,6 +160,62 @@ fn keep_in(p: vec2<f32>, e: vec4<f32>, h: f32) -> vec2<f32> {
 fn box_overlap(alo: vec2<f32>, ahi: vec2<f32>, blo: vec2<f32>, bhi: vec2<f32>) -> f32 {
     let o = max(min(ahi, bhi) - max(alo, blo), vec2<f32>(0.0));
     return o.x * o.y;
+}
+
+// A part's boxes ("tetris": a macro has several): the first of them in ext and how many per turn.
+// A part of one box points at its own four in ext.
+fn nsub(i: u32) -> vec2<u32> {
+    let v = ext[P.np * 4u + i];
+    return vec2<u32>(u32(v.x), u32(v.y));
+}
+
+// Do the outer boxes of two parts meet (the quick test before their own boxes)?
+fn outer_meet(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> bool {
+    let ea = ext[i * 4u + ri];
+    let eb = ext[j * 4u + rj];
+    let o = min(p + ea.zw, q + eb.zw) - max(p + ea.xy, q + eb.xy);
+    return o.x > 0.0 && o.y > 0.0;
+}
+
+// Overlap of part i at p turned ri with part j at q turned rj, box by box (mm²).
+fn pair_ov(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> f32 {
+    if (!outer_meet(i, p, ri, j, q, rj)) { return 0.0; }
+    let a = nsub(i);
+    let b = nsub(j);
+    var o = 0.0;
+    for (var s = 0u; s < a.y; s++) {
+        let ea = ext[a.x + ri * a.y + s];
+        for (var t = 0u; t < b.y; t++) {
+            let eb = ext[b.x + rj * b.y + t];
+            o += box_overlap(p + ea.xy, p + ea.zw, q + eb.xy, q + eb.zw);
+        }
+    }
+    return o;
+}
+
+// The push on part i from part j: per pair of boxes that overlap, along the axis where they
+// overlap least, in proportion to the other.
+fn pair_push(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> vec2<f32> {
+    var g = vec2<f32>(0.0);
+    if (!outer_meet(i, p, ri, j, q, rj)) { return g; }
+    let a = nsub(i);
+    let b = nsub(j);
+    for (var s = 0u; s < a.y; s++) {
+        let ea = ext[a.x + ri * a.y + s];
+        let alo = p + ea.xy;
+        let ahi = p + ea.zw;
+        for (var t = 0u; t < b.y; t++) {
+            let eb = ext[b.x + rj * b.y + t];
+            let blo = q + eb.xy;
+            let bhi = q + eb.zw;
+            let o = min(ahi, bhi) - max(alo, blo);
+            if (o.x <= 0.0 || o.y <= 0.0) { continue; }
+            var d = (alo + ahi) * 0.5 - (blo + bhi) * 0.5;
+            if (d.x == 0.0 && d.y == 0.0) { d = select(vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), i > j); }
+            g += vec2<f32>(o.y * sign(d.x), o.x * sign(d.y));
+        }
+    }
+    return g;
 }
 
 fn outside(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
@@ -204,16 +250,11 @@ fn part_wire(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
 // Overlap of part i of candidate c with all others, standing at p turned r, mm².
 fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     let side = part[i].x;
-    let ea = ext[i * 4u + r];
-    let alo = p + ea.xy;
-    let ahi = p + ea.zw;
     var ov = 0.0;
     for (var j = 0u; j < P.np; j++) {
         if (j == i || (side & part[j].x) == 0u) { continue; }
         let jd = c * P.np + j;
-        let q = cur[jd];
-        let eb = ext[j * 4u + turn[jd]];
-        ov += box_overlap(alo, ahi, q + eb.xy, q + eb.zw);
+        ov += pair_ov(i, p, r, j, cur[jd], turn[jd]);
     }
     return ov;
 }
@@ -271,8 +312,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
         for (var j = i + 1u; j < P.np; j++) {
             if ((part[i].x & part[j].x) == 0u || (part[i].y == 0u && part[j].y == 0u)) { continue; }
             let jd = c * P.np + j;
-            let eb = ext[j * 4u + turn[jd]];
-            ov += box_overlap(alo, ahi, cur[jd] + eb.xy, cur[jd] + eb.zw);
+            ov += pair_ov(i, cur[id], turn[id], j, cur[jd], turn[jd]);
         }
         if (part[i].y == 1u) {
             let h = halo[i];
@@ -398,16 +438,13 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         let oldr = s_turn[i];
         let info = part[i];
         let pn = pnr[i];
-        let e0 = ext[i * 4u + oldr];
-        let e1 = ext[i * 4u + nr];
         // Overlap before and after, over the other parts in parallel.
         var acc = vec2<f32>(0.0);
         for (var j = l; j < P.np; j += WG) {
             if (j == i || (info.x & part[j].x) == 0u) { continue; }
             let q = s_pos[j];
-            let eb = ext[j * 4u + s_turn[j]];
-            acc.x += box_overlap(old + e0.xy, old + e0.zw, q + eb.xy, q + eb.zw);
-            acc.y += box_overlap(p + e1.xy, p + e1.zw, q + eb.xy, q + eb.zw);
+            acc.x += pair_ov(i, old, oldr, j, q, s_turn[j]);
+            acc.y += pair_ov(i, p, nr, j, q, s_turn[j]);
         }
         red[l] = acc;
         workgroupBarrier();

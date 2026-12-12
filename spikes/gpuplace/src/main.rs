@@ -220,7 +220,17 @@ fn main() -> Result<(), String> {
         macros::lay_copper(&full, &mut e, &copper);
         e
     };
-    let mut pr = Problem::from_board(&board, arg(&a, "--room", 1.0));
+    // `--tetris`: each macro as its parts' own boxes (and its copper's) to the placer, not one box.
+    let mut shapes: std::collections::HashMap<String, problem::Shape> = Default::default();
+    if !seats.is_empty() && a.iter().any(|s| s == "--tetris") {
+        let anchors: std::collections::BTreeSet<usize> = seats.iter().map(|s| s.anchor).collect();
+        for &an in &anchors {
+            let sh = macros::shape(&full, an, &seats, &copper, arg(&a, "--room", 1.0));
+            println!("  tetris {:<5} {:>2} boxes", full.parts[an].refdes, sh.boxes.len());
+            shapes.insert(full.parts[an].refdes.clone(), sh);
+        }
+    }
+    let mut pr = Problem::from_board_shaped(&board, arg(&a, "--room", 1.0), &shapes);
     // The engine measures a net by its minimum spanning tree, the GPU by its box (half perimeter);
     // for a net of many pins the tree is longer than the box. `--mstw 1` weighs each net by how much
     // longer, by its number of pins (a table of the kind RISA uses), so that the GPU sees large nets

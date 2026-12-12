@@ -236,8 +236,7 @@ pub fn score(pr: &Problem, pos: &[V2], turn: &[u32], penalty: f32) -> [f32; 4] {
             if pr.side[i] & pr.side[j] == 0 || (!pr.movable[i] && !pr.movable[j]) {
                 continue;
             }
-            let (blo, bhi) = bx(j);
-            ov += overlap(alo, ahi, blo, bhi);
+            ov += pr.pair_overlap(i, pos[i], turn[i], j, pos[j], turn[j]);
         }
         if pr.movable[i] {
             let h = pr.halo[i];

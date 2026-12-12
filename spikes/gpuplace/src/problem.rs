@@ -43,6 +43,19 @@ pub struct Problem {
     /// Where the bodies must stay: the outline drawn in by the edge margin.
     pub inner: [f32; 4],
     pub refdes: Vec<String>,
+    /// A part of several boxes (a macro, "tetris"): per part, where its boxes start in `sub` and
+    /// how many it has per turn (0: just its box in `ext`). Its boxes for turn r are
+    /// sub[start + r*count ..][..count], each already with its own halo.
+    pub sub_range: Vec<[u32; 2]>,
+    pub sub: Vec<[f32; 4]>,
+}
+
+/// The shape of a macro in its anchor's own frame: boxes with each its halo (mm), and the halo
+/// the whole keeps from the board's edge.
+#[derive(Clone, Debug, Default)]
+pub struct Shape {
+    pub boxes: Vec<(Aabb, f64)>,
+    pub halo: f64,
 }
 
 impl Problem {
@@ -63,6 +76,11 @@ impl Problem {
     /// `room`: the room round a part's pins, as a multiple of the engine's (`PIN_SPACE` per square
     /// root of its pads); above 1 the parts stand apart, leaving way for tracks.
     pub fn from_board(board: &Board, room: f64) -> Problem {
+        Self::from_board_shaped(board, room, &Default::default())
+    }
+
+    /// As `from_board`, and the parts named in `shapes` (by reference) of several boxes.
+    pub fn from_board_shaped(board: &Board, room: f64, shapes: &std::collections::HashMap<String, Shape>) -> Problem {
         let outline = board.bbox();
         let board_area = outline.area();
         let np = board.parts.len();
@@ -85,6 +103,8 @@ impl Problem {
             part_nets: Vec::new(),
             inner: [0.0; 4],
             refdes: Vec::new(),
+            sub_range: Vec::new(),
+            sub: Vec::new(),
         };
         let weak = board.zone_nets();
         // Per part, its pins: (offset from the middle in the frame of the part, net id).
@@ -103,7 +123,11 @@ impl Problem {
         for (i, part) in board.parts.iter().enumerate() {
             let mid = part.center_local();
             let movable = !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
-            let halo = SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
+            let shape = shapes.get(&part.refdes);
+            let halo = match shape {
+                Some(s) => s.halo,
+                None => SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt(),
+            };
             let big = !movable && part.abs_body().area() > 0.4 * board_area;
             p.movable.push(movable);
             p.side.push(if big { 0 } else if part.is_through() { 3 } else if part.back { 2 } else { 1 });
@@ -121,6 +145,23 @@ impl Problem {
                 }
                 let b = b.grow(halo);
                 p.ext.push([b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32]);
+            }
+            match shape {
+                Some(sh) if !sh.boxes.is_empty() => {
+                    p.sub_range.push([p.sub.len() as u32, sh.boxes.len() as u32]);
+                    for r in 0..4 {
+                        let a = if movable { 90.0 * r as f64 } else { 0.0 };
+                        for (bx, h) in &sh.boxes {
+                            let mut b = Aabb::empty();
+                            for q in [bx.lo, bx.hi, Pt::new(bx.lo.x, bx.hi.y), Pt::new(bx.hi.x, bx.lo.y)] {
+                                b.add(rot(q - mid, part.rot + a));
+                            }
+                            let b = b.grow(*h);
+                            p.sub.push([b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32]);
+                        }
+                    }
+                }
+                _ => p.sub_range.push([0, 0]),
             }
             for d in part.pads.iter().filter(|d| d.net != NO_NET) {
                 let w = if weak.contains(&d.net) { WEAK } else { 1.0 };
@@ -204,6 +245,50 @@ impl Problem {
         let inner = outline.grow(-EDGE_MARGIN);
         p.inner = [inner.lo.x as f32, inner.lo.y as f32, inner.hi.x as f32, inner.hi.y as f32];
         p
+    }
+
+    /// The boxes of part i at turn r (its one box, or a macro's several).
+    pub fn boxes(&self, i: usize, r: u32) -> &[[f32; 4]] {
+        let [s, n] = self.sub_range[i];
+        if n == 0 {
+            let k = i * 4 + r as usize;
+            &self.ext[k..k + 1]
+        } else {
+            let a = (s + r * n) as usize;
+            &self.sub[a..a + n as usize]
+        }
+    }
+
+    /// Overlap (mm²) of part i at p turned ri with part j at q turned rj.
+    pub fn pair_overlap(&self, i: usize, p: [f32; 2], ri: u32, j: usize, q: [f32; 2], rj: u32) -> f32 {
+        let mut o = 0.0;
+        for a in self.boxes(i, ri) {
+            for b in self.boxes(j, rj) {
+                let w = (p[0] + a[2]).min(q[0] + b[2]) - (p[0] + a[0]).max(q[0] + b[0]);
+                let h = (p[1] + a[3]).min(q[1] + b[3]) - (p[1] + a[1]).max(q[1] + b[1]);
+                if w > 0.0 && h > 0.0 {
+                    o += w * h;
+                }
+            }
+        }
+        o
+    }
+
+    /// The buffer of boxes for the GPU: `ext` (4 per part), then per part its first box and count
+    /// (as floats), then the macros' boxes. A part of one box points at its own four in `ext`.
+    pub fn gpu_boxes(&self) -> Vec<[f32; 4]> {
+        let mut v = self.ext.clone();
+        let base = (self.np * 5) as u32;
+        for i in 0..self.np {
+            let [s, n] = self.sub_range[i];
+            if n == 0 {
+                v.push([(i * 4) as f32, 1.0, 0.0, 0.0]);
+            } else {
+                v.push([(base + s) as f32, n as f32, 0.0, 0.0]);
+            }
+        }
+        v.extend(&self.sub);
+        v
     }
 
     /// Put a candidate on the board: middles and turns of the parts that move.
