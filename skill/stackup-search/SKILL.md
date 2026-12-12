@@ -22,14 +22,20 @@ pcbcraft check BOARD         # open links and faults as it stands
 pcbcraft stackups N          # the fab's build-ups for N layers (the default first)
 ```
 
-Placement matters as much as the stack-up: one placement can route where the next does not. Take three or more
-placements to try every stack-up on: the board as placed, and `pcbcraft place BOARD --seed S -o …` for a few
-seeds (a second or two each). With placement groups set (skill placement-groups) place with them; place once
+A board with no tracks yet is not "a few links open": candidate A below (the stack-up as it is) is then its first
+routing, and the search is worth it only if A leaves links open. A board with copper of its own the user drew or
+locked keeps it: `route --link open` adds to the copper there is and touches nothing else.
+
+Placement matters as much as the stack-up: one placement can route where the next does not. Take three to five
+placements to try every stack-up on: the board as placed, and `pcbcraft place BOARD --seed S -o …` for seeds
+1, 2, 3 … (a second or two each; `place -o` writes the `.kicad_pro` beside its board itself). With placement groups set (skill placement-groups) place with them; place once
 without too, the groups are a wish, not a law.
 
 ## 2. The candidates, cheapest first
 
-Write the list down before running it. For a 4-layer board with GND on In1 and 3V3 on In2, for example:
+The price follows the layer count, not the rules of a layer: every variant of the same count costs the same.
+So all the variants of the board's own count first, then two layers more. Write the list down before running
+it. For a 4-layer board with GND on In1 and 3V3 on In2, for example:
 
 | # | layers | the layers, front first | `route --layers` |
 |---|---|---|---|
@@ -39,18 +45,22 @@ Write the list down before running it. For a 4-layer board with GND on In1 and 3
 | D | 6 | F h · GND · 3V3 · In3 45 · In4 135 · B v | `h,plane,plane,45,135,v` |
 | E | 6 | F h · GND · 3V3 · In3 any · In4 any · B v | `h,plane,plane,any,any,v` |
 
-- Open the supply plane before the ground plane: ground under the fast signals is what the planes are for.
-- A layer of fewer is a candidate too when the board routes easily (2 layers: the planes become pours on the
-  outer layers): it is the cheapest of all.
-- More layers: `pcbcraft layers BOARD N -o COPY.kicad_pcb` writes the fab's default build-up for N, and keeps the
-  planes; the new inner layers are signal layers.
+- Open the supply plane, never the ground plane unless the user agrees: ground under the fast signals, the radio
+  and the analog parts is what the planes are for.
+- Fewer layers is cheaper still, but `pcbcraft layers BOARD 2` drops the inner planes and their zones: a 2-layer
+  candidate has no ground plane unless one is poured on an outer layer. Try it only on a board that routes easily
+  on its own count, and say what it loses.
+- More layers: `pcbcraft layers BOARD N -o COPY.kicad_pcb` for each placement writes the fab's default build-up
+  for N and keeps the planes and the net classes; the new inner layers are signal layers. `--layers` also takes
+  `x` (both diagonals); `route --no-planes` routes the plane nets as tracks, a candidate when a supply has a
+  plane only for want of room.
 - A plane opened to tracks still carries its net: the zone is poured round the tracks. Look at what is left of
   it afterwards (step 4); a plane cut in two is a fault even when the check finds every pad joined.
 
 ## 3. Run them
 
-One folder per candidate, every placement in it (with the `.kicad_pro` beside each board, for the rules), one batch
-per candidate:
+One folder per candidate, every placement in it (a board copied by hand takes its `.kicad_pro` along, for the
+rules), one batch per candidate:
 
 ```sh
 pcbcraft queue add DIR_B --note "stack-up B: 4 layers, In2 3V3 opened (any)" -- route --link open --layers h,plane,any,v
@@ -58,12 +68,14 @@ pcbcraft queue wait --batch N
 pcbcraft queue --rank --batch N --top 20      # open links, faults, vias, copper, best first
 ```
 
-Routing a placement takes a minute or two; the daemon runs as many at once as the machine allows. Tell the user
-the batch numbers so they can watch.
+Routing a placement takes a minute or two; the daemon runs as many at once as the machine allows, so 5 candidates
+on 5 placements (25 runs) take a quarter of an hour or so on a machine of ten cores. Tell the user the batch
+numbers and that estimate, so they can watch.
 
 ## 4. Show what routes
 
-Not the queue's output: one table, a line per stack-up, in the user's language.
+Not the queue's output: one table, a line per stack-up, in the user's language, made from each batch's
+`pcbcraft queue --rank --batch N --json` (open links, faults, vias, copper of every run).
 
 | stack-up | routes (0 open, no faults) | best: vias, copper | price |
 |---|---|---|---|
