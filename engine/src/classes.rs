@@ -137,8 +137,8 @@ pub struct PartSpec {
 pub const EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
 
 /// A symbol field that puts parts together for placement: the parts with the same name are placed
-/// as one group, round their anchor (the part bound to an edge if there is one, else the one of
-/// most pins). `none` keeps a part out of every group a placer would make on its own.
+/// as one group, round their anchor (the part bound to an edge if there is one, else a connector,
+/// else the one of most pins). `none` keeps a part out of every group a placer would make on its own.
 pub const GROUP_FIELD: &str = "PCBCraft Group";
 /// A symbol field that binds a part to an edge of the board: one of `EDGES`.
 pub const EDGE_FIELD: &str = "PCBCraft Edge";
@@ -160,7 +160,10 @@ pub fn field_groups(board: &Board) -> Vec<(String, Vec<usize>)> {
     g.into_iter()
         .filter(|(_, m)| m.len() >= 2)
         .map(|(n, mut m)| {
-            m.sort_by_key(|&i| (field_edge(&board.parts[i]).is_none(), std::cmp::Reverse(board.parts[i].pads.len()), board.parts[i].refdes.clone()));
+            m.sort_by_key(|&i| {
+                let p = &board.parts[i];
+                (field_edge(p).is_none(), !crate::groups::fixed_kind(&p.refdes), std::cmp::Reverse(p.pads.len()), p.refdes.clone())
+            });
             (n, m)
         })
         .collect()

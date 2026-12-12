@@ -1143,6 +1143,17 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            tube-radio, instrument, phone, dark, or your own); --set
                                            changes a value; --save-as keeps it as your own style;
                                            --learn measures a drawn schematic's habits into one
+  pcbcraft groups BOARD [--share 0.8] [--conn 0.4] [--json]
+                                           placement groups to propose, with why for each part: a
+                                           small part most of whose signal nets go to one other part
+                                           joins it (a regulator and its capacitors, a relay and its
+                                           transistor), one that serves a chip's pin joins the chip,
+                                           a part whose nets go mostly to a connector sits by it (a
+                                           level shifter, an ESD array); connectors drawn at an edge
+                                           proposed for it. Groups and edges the schematic sets
+                                           (PCBCraft Group, PCBCraft Edge) are listed and left be.
+                                           Prints the commands that write the proposal into the
+                                           schematic; the skill placement-groups agrees them first
   pcbcraft follow BOARD REF [--show] [--json]
                                            follow a part's signals out: from each pin along its net,
                                            through parts of two pins in series (a resistor, a bead),
@@ -1569,6 +1580,7 @@ fn main() -> ExitCode {
         "exits" => exits_cmd(&argv[1..]),
         "pads" => pads_cmd(&argv[1..]),
         "follow" => follow_cmd(&argv[1..]),
+        "groups" => groups_cmd(&argv[1..]),
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "widen" => widen_cmd(&argv[1..]),
@@ -7492,29 +7504,6 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             };
             d.add(id, &o)?;
         }
-        "group" => {
-            // `group FILE NAME REF…` puts the parts in one placement group; `--remove REF…` takes
-            // them out; NAME `none` keeps them out of the groups a placer makes on its own.
-            let field = pcbcraft::classes::GROUP_FIELD.to_string();
-            let (name, refs) = if a.has("remove") { (String::new(), &a.pos[1..]) } else {
-                let n = a.pos.get(1).ok_or("pcbcraft schematic group FILE NAME REF… (or --remove REF…)")?;
-                (n.clone(), &a.pos[2..])
-            };
-            if refs.is_empty() {
-                return Err("which parts? pcbcraft schematic group FILE NAME U5 J1".into());
-            }
-            for r in refs {
-                d.set(r, &SetOptions { fields: vec![(field.clone(), name.clone())], ..Default::default() })?;
-            }
-        }
-        "edge" => {
-            // `edge FILE REF top|bottom|left|right|none`: the part bound to that edge of the board.
-            let (r, e) = (a.pos.get(1), a.pos.get(2));
-            let usage = "pcbcraft schematic edge FILE REF top|bottom|left|right|none";
-            let (r, e) = (r.ok_or(usage)?, e.ok_or(usage)?.to_ascii_lowercase());
-            let v = if e == "none" { String::new() } else if pcbcraft::classes::EDGES.contains(&e.as_str()) { e } else { return Err(format!("edge {e}? {usage}")) };
-            d.set(r, &SetOptions { fields: vec![(pcbcraft::classes::EDGE_FIELD.to_string(), v)], ..Default::default() })?;
-        }
         "set" => {
             let r = a.pos.get(1).ok_or("set which part? pcbcraft schematic set FILE REF --value 10k")?.clone();
             let o = SetOptions {
@@ -7641,8 +7630,11 @@ fn schematic_shunt(a: &Args, file: &Path) -> Result<bool, String> {
 /// Whether part `i` stands within `radius` of one of the chips' courtyards.
 fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schematic;
-    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "move", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt", "group", "edge"].contains(v)) {
+    if let Some(verb) = argv.first().map(|s| s.as_str()).filter(|v| ["symbols", "new", "add", "set", "move", "remove", "connect", "disconnect", "noconnect", "pins", "text", "page", "style", "shunt"].contains(v)) {
         return schematic_edit(verb, &argv[1..]);
+    }
+    if let Some(verb @ ("group" | "edge")) = argv.first().map(|s| s.as_str()) {
+        return schematic_placement(verb, &argv[1..]);
     }
     if argv.first().map(|s| s.as_str()) == Some("same") {
         return schematic_same(&argv[1..]);
@@ -7697,7 +7689,12 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
         let list: Vec<String> = loose.iter().take(12).map(|(sh, r, p)| format!("{r}.{p}{}", if sh.is_empty() { String::new() } else { format!(" ({sh})") })).collect();
         println!("loose      {} pin(s) with nothing at them: {}{}", loose.len(), list.join(", "), if loose.len() > 12 { " …" } else { "" });
     }
-    // What the symbols' fields ask of placement: groups and edges.
+    placement_summary(&s);
+    Ok(true)
+}
+
+/// What the symbols' fields ask of placement: the groups (PCBCraft Group) and edges (PCBCraft Edge).
+fn placement_summary(s: &pcbcraft::schematic::Schematic) {
     let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut edges: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -7710,12 +7707,167 @@ fn schematic_cmd(argv: &[String]) -> Result<bool, String> {
             edges.push(format!("{} {e}", y.reference));
         }
     }
-    for (g, refs) in &groups {
+    let key = |r: &String| {
+        let k = r.find(|c: char| c.is_ascii_digit()).unwrap_or(r.len());
+        (r[..k].to_string(), r[k..].parse::<u64>().unwrap_or(0))
+    };
+    for (g, refs) in groups.iter_mut() {
+        refs.sort_by_key(key);
         println!("group      {g}: {}", refs.join(" "));
     }
     if !edges.is_empty() {
         println!("edges      {}", edges.join(", "));
     }
+}
+
+/// `pcbcraft schematic group FILE NAME REF…` / `--remove REF…` and `pcbcraft schematic edge FILE
+/// REF SIDE`: the fields placement reads, set on each part on whichever sheet it is drawn.
+fn schematic_placement(verb: &str, argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::schedit::{self, SetOptions};
+    let a = Args::parse(argv, &["remove"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic group FILE.kicad_sch NAME REF…")?;
+    let (field, sets): (&str, Vec<(String, String)>) = if verb == "group" {
+        let (name, refs) = if a.has("remove") {
+            (String::new(), &a.pos[1..])
+        } else {
+            let n = a.pos.get(1).ok_or("pcbcraft schematic group FILE NAME REF… (or --remove REF…)")?;
+            (n.clone(), a.pos.get(2..).unwrap_or(&[]))
+        };
+        if refs.is_empty() {
+            return Err("which parts? pcbcraft schematic group FILE NAME U5 J1".into());
+        }
+        if name.contains(char::is_whitespace) {
+            return Err(format!("group \"{name}\": a name of one word (regulator, usb-in, shifter-j1)"));
+        }
+        (pcbcraft::classes::GROUP_FIELD, refs.iter().map(|r| (r.clone(), name.clone())).collect())
+    } else {
+        let usage = "pcbcraft schematic edge FILE REF top|bottom|left|right|none";
+        let (r, e) = (a.pos.get(1).ok_or(usage)?, a.pos.get(2).ok_or(usage)?.to_ascii_lowercase());
+        let v = if e == "none" { String::new() } else if pcbcraft::classes::EDGES.contains(&e.as_str()) { e } else { return Err(format!("edge {e}? {usage}")) };
+        (pcbcraft::classes::EDGE_FIELD, vec![(r.clone(), v)])
+    };
+    // The sheet each part is drawn on (the first, for a part of several units or a sheet used twice).
+    let s = pcbcraft::schematic::load(&file, false)?;
+    let mut by_sheet: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut unknown = Vec::new();
+    for (r, v) in sets {
+        let Some(sh) = s.sheets.iter().find(|sh| sh.symbols.iter().any(|y| y.reference == r)) else {
+            unknown.push(r);
+            continue;
+        };
+        let name = if sh.names.is_empty() { "(top)".to_string() } else { sh.names.join("/") };
+        match by_sheet.iter_mut().find(|x| x.0 == name) {
+            Some(x) => x.1.push((r, v)),
+            None => by_sheet.push((name, vec![(r, v)])),
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!("no symbol {} in the schematic; nothing written", unknown.join(", ")));
+    }
+    let mut refs = Vec::new();
+    for (sheet, list) in &by_sheet {
+        let mut d = schedit::open(&file, Some(sheet))?;
+        for (r, v) in list {
+            d.set(r, &SetOptions { fields: vec![(field.to_string(), v.clone())], ..Default::default() })?;
+            refs.push(r.clone());
+        }
+        d.save()?;
+        for l in &d.said {
+            println!("{l}");
+        }
+        println!("wrote {} ({sheet})", d.file.display());
+    }
+    placement_summary(&pcbcraft::schematic::load(&file, false)?);
+    let _ = pcbcraft::watch::highlight(&file, &[], &refs, &[], verb);
+    Ok(true)
+}
+
+fn groups_cmd(argv: &[String]) -> Result<bool, String> {
+    use pcbcraft::groups;
+    let a = Args::parse(argv, &["json"])?;
+    let path = a.board()?;
+    let (mut b, _) = kicad::load(&path)?;
+    // The schematic is what the person set: its groups and edges count even before `pcbcraft
+    // fields` has carried them onto the footprints.
+    let sch = path.with_extension("kicad_sch");
+    if sch.is_file() {
+        let s = pcbcraft::schematic::load(&sch, false)?;
+        let own = [pcbcraft::classes::GROUP_FIELD, pcbcraft::classes::EDGE_FIELD];
+        for p in b.parts.iter_mut() {
+            let Some(y) = s.sheets.iter().flat_map(|sh| &sh.symbols).find(|y| y.reference == p.refdes) else { continue };
+            p.fields.retain(|(k, _)| !own.iter().any(|o| k.eq_ignore_ascii_case(o)));
+            p.fields.extend(y.fields.iter().filter(|(k, _)| own.iter().any(|o| k.eq_ignore_ascii_case(o))).cloned());
+        }
+    }
+    let mut o = groups::Opts::default();
+    if let Some(v) = a.num("share")? {
+        o.share = v;
+    }
+    if let Some(v) = a.num("conn")? {
+        o.conn = v;
+    }
+    let plan = groups::propose(&b, &o);
+    let r = |i: usize| b.parts[i].refdes.as_str();
+    let rv = |i: usize| format!("{} {}", b.parts[i].refdes, b.parts[i].value);
+    let edge = |k: u8| pcbcraft::classes::EDGES[k as usize];
+    let shown = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    if a.has("json") {
+        let j = Json::obj(vec![
+            ("set", Json::Arr(plan.set.iter().map(|(n, m)| Json::obj(vec![("name", n.as_str().into()), ("parts", Json::Arr(m.iter().map(|&i| r(i).into()).collect()))])).collect())),
+            ("kept_out", Json::Arr(plan.kept_out.iter().map(|&i| r(i).into()).collect())),
+            (
+                "proposed",
+                Json::Arr(
+                    plan.proposed
+                        .iter()
+                        .map(|p| {
+                            Json::obj(vec![
+                                ("name", groups::name_for(&b, p.anchor).into()),
+                                ("anchor", r(p.anchor).into()),
+                                ("anchor_value", b.parts[p.anchor].value.as_str().into()),
+                                ("members", Json::Arr(p.members.iter().map(|(i, why)| Json::obj(vec![("ref", r(*i).into()), ("value", b.parts[*i].value.as_str().into()), ("why", why.as_str().into())])).collect())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("edges_set", Json::Arr(plan.edges_set.iter().map(|&(i, k)| Json::obj(vec![("ref", r(i).into()), ("edge", edge(k).into())])).collect())),
+            ("edges_proposed", Json::Arr(plan.edges_proposed.iter().map(|(i, k, why)| Json::obj(vec![("ref", r(*i).into()), ("edge", edge(*k).into()), ("why", why.as_str().into())])).collect())),
+        ]);
+        println!("{}", j.pretty());
+        return Ok(true);
+    }
+    for (n, m) in &plan.set {
+        println!("set        group {n}: {} (from the schematic)", m.iter().map(|&i| r(i)).collect::<Vec<_>>().join(" "));
+    }
+    if !plan.kept_out.is_empty() {
+        println!("set        kept out of groups: {}", plan.kept_out.iter().map(|&i| r(i)).collect::<Vec<_>>().join(" "));
+    }
+    for &(i, k) in &plan.edges_set {
+        println!("set        {} at the {} edge (from the schematic)", r(i), edge(k));
+    }
+    if plan.proposed.is_empty() && plan.edges_proposed.is_empty() {
+        println!("proposed   nothing more");
+        return Ok(true);
+    }
+    for p in &plan.proposed {
+        println!("proposed   group {} round {}:", groups::name_for(&b, p.anchor), rv(p.anchor));
+        for (i, why) in &p.members {
+            println!("             {:<18} {why}", rv(*i));
+        }
+    }
+    for (i, k, why) in &plan.edges_proposed {
+        println!("proposed   {} at the {} edge: {why}", rv(*i), edge(*k));
+    }
+    println!("\nTo write them into the schematic as they stand (agree them with the person first; skill placement-groups):");
+    for p in &plan.proposed {
+        let refs: Vec<&str> = std::iter::once(r(p.anchor)).chain(p.members.iter().map(|(i, _)| r(*i))).collect();
+        println!("  pcbcraft schematic group {} {} {}", shown(&sch), groups::name_for(&b, p.anchor), refs.join(" "));
+    }
+    for (i, k, _) in &plan.edges_proposed {
+        println!("  pcbcraft schematic edge {} {} {}", shown(&sch), r(*i), edge(*k));
+    }
+    println!("then: pcbcraft fields {} (the fields onto the footprints), and place", shown(&path));
     Ok(true)
 }
 
