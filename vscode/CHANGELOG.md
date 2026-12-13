@@ -6,6 +6,8 @@ extension itself.
 
 ## Unreleased
 
+- Once a board is routed, the links left open are drawn thick and red with their net's name along them, in the 3D
+  view and the Unrouted panel, and the copper those nets already have is lit red beneath (the app's page, shared).
 - **PCBCraft: Assembly variants** opens a board's assembly variants as a table: a part a row, a variant a column,
   ticked where the part is fitted. A tick, a variant's own value, adding, renaming and taking away a variant go
   through `pcbcraft variant`, which writes KiCad 10's variants into the board and its schematic. A part left out

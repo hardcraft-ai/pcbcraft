@@ -14,6 +14,7 @@ import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND } from './mark.js
 
 const T = 1.6; // board thickness, mm
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
+const OPEN_RED = 0xff2d2d; // a link left open by the routing
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
   // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
@@ -1064,6 +1065,7 @@ export class BoardView {
       if (this.viaRim.instanceColor) this.viaRim.instanceColor.needsUpdate = true;
     }
     if (this.net || this.foundNets.size) this.glowNet();
+    if (this.airLines) this.markOpen();
   }
 
   // Whether a net's class is to be seen now.
@@ -1385,6 +1387,100 @@ export class BoardView {
     this.air.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     this.air.geometry.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
     this.air.visible = this.showAir;
+    this.markOpen();
+  }
+
+  // Once the board is routed, what is left open stands out: a thick red band from end to end
+  // with the net's name on it, and the copper the net already has lit red beneath it. Before
+  // routing every link is open and the thin lines above are enough.
+  markOpen() {
+    if (this.openMarks) {
+      this.root.remove(this.openMarks);
+      this.openMarks.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) {
+          if (o.material.map) o.material.map.dispose();
+          o.material.dispose();
+        }
+      });
+      this.openMarks = null;
+    }
+    const d = this.data;
+    const lines = this.airLines || [];
+    if (!d || !lines.length || !(d.tracks || []).length || !this.showAir) return;
+    const g = (this.openMarks = new THREE.Group());
+    const y = this.layerY(0) + 0.7;
+    const W = Math.max(0.3, this.size * 0.0035);
+    const red = () => new THREE.MeshBasicMaterial({ color: OPEN_RED, transparent: true, opacity: 0.92, depthTest: false, toneMapped: false });
+    const M = new THREE.Matrix4();
+    const Q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const bar = (list, mat, width, at) => {
+      const m = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.01, 1), mat, list.length);
+      list.forEach((l, i) => {
+        const len = Math.hypot(l[2] - l[0], l[3] - l[1]);
+        Q.setFromAxisAngle(up, -Math.atan2(l[3] - l[1], l[2] - l[0]));
+        M.compose(new THREE.Vector3((l[0] + l[2]) / 2, at(l), (l[1] + l[3]) / 2), Q, new THREE.Vector3(Math.max(len, 1e-3), 0.01, width(l)));
+        m.setMatrixAt(i, M);
+      });
+      m.frustumCulled = false;
+      g.add(m);
+      return m;
+    };
+    // The copper the open nets have: lit red, a little wider than the track, over its layer.
+    const open = new Set(lines.map((l) => l[4]));
+    const n = d.layers.length;
+    const mine = d.tracks.filter((t) => open.has(t[6]) && this.layerOn[t[5]] !== false);
+    if (mine.length) {
+      const lit = new THREE.MeshBasicMaterial({ color: OPEN_RED, transparent: true, opacity: 0.45, depthTest: false, toneMapped: false });
+      bar(mine, lit, (t) => t[4] + 0.12, (t) => this.layerY(t[5]) + (t[5] === 0 ? 0.05 : t[5] === n - 1 ? -0.05 : 0)).renderOrder = 9;
+    }
+    // The open links: a band and a dot at each end.
+    bar(lines, red(), () => W, () => y).renderOrder = 10;
+    const dot = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.5, 0.5, 0.01, 18), red(), lines.length * 2);
+    lines.forEach((l, i) => {
+      for (const [k, x, z] of [[0, l[0], l[1]], [1, l[2], l[3]]]) {
+        M.compose(new THREE.Vector3(x, y, z), Q.identity(), new THREE.Vector3(W * 2.4, 0.01, W * 2.4));
+        dot.setMatrixAt(2 * i + k, M);
+      }
+    });
+    dot.frustumCulled = false;
+    dot.renderOrder = 10;
+    g.add(dot);
+    // The net's name in the middle of each band, along it, never on its head.
+    const nets = d.nets || [];
+    for (const l of lines) {
+      const name = (nets[l[4]] || `net ${l[4]}`).split('/').pop() || nets[l[4]];
+      const px = 64;
+      const cv = document.createElement('canvas');
+      const cx = cv.getContext('2d');
+      cx.font = `600 ${px}px system-ui, sans-serif`;
+      cv.width = Math.ceil(cx.measureText(name).width) + px;
+      cv.height = Math.ceil(px * 1.5);
+      cx.font = `600 ${px}px system-ui, sans-serif`;
+      cx.fillStyle = 'rgba(20, 4, 6, 0.82)';
+      cx.beginPath();
+      cx.roundRect(0, 0, cv.width, cv.height, px * 0.35);
+      cx.fill();
+      cx.fillStyle = '#ff6b6b';
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillText(name, cv.width / 2, cv.height / 2 + px * 0.05);
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const h = Math.max(0.9, this.size * 0.012);
+      const w = (h * cv.width) / cv.height;
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide });
+      const label = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      let a = -Math.atan2(l[3] - l[1], l[2] - l[0]);
+      if (a > Math.PI / 2) a -= Math.PI;
+      if (a < -Math.PI / 2) a += Math.PI;
+      label.rotation.set(-Math.PI / 2, 0, a);
+      label.position.set((l[0] + l[2]) / 2, y + 0.02, (l[1] + l[3]) / 2);
+      label.renderOrder = 11;
+      g.add(label);
+    }
+    this.root.add(g);
   }
 
   setConflicts(points) {
@@ -1428,7 +1524,10 @@ export class BoardView {
         if (p.label) p.label.userData.holder.visible = value && this.showLabels;
       });
     else if (option === 'showLabels') this.parts.forEach((p) => p.label && (p.label.userData.holder.visible = value && this.showParts));
-    else if (option === 'showAir') this.air.visible = value;
+    else if (option === 'showAir') {
+      this.air.visible = value;
+      this.markOpen();
+    }
     else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
     else if (option === 'showClasses' || option === 'classOnly') {
       this.markClasses();

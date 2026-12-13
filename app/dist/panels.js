@@ -791,6 +791,61 @@ export class LayerPanels {
       this.pads(g, part, 0, 'rgba(139, 151, 173, 0.28)');
     }
     const air = data.airwires || [];
+    // Once routed, what is left open is drawn thick and red with its net's name, over the copper
+    // the net already has, lit red too; before routing every link is open and thin lines do.
+    const routed = (data.tracks || []).length > 0;
+    if (routed && air.length) {
+      const open = new Set(air.map((l) => l[4]));
+      g.lineCap = 'round';
+      g.strokeStyle = 'rgba(255, 45, 45, 0.5)';
+      for (const t of data.tracks) {
+        if (!open.has(t[6])) continue;
+        g.lineWidth = t[4] + 0.12;
+        g.beginPath();
+        g.moveTo(t[0], t[1]);
+        g.lineTo(t[2], t[3]);
+        g.stroke();
+      }
+      const w = Math.max(0.3, 4 / p.t.s);
+      g.strokeStyle = g.fillStyle = '#ff2d2d';
+      g.lineWidth = w;
+      g.beginPath();
+      for (const l of air) {
+        g.moveTo(l[0], l[1]);
+        g.lineTo(l[2], l[3]);
+      }
+      g.stroke();
+      for (const l of air) {
+        for (const [x, y] of [[l[0], l[1]], [l[2], l[3]]]) {
+          g.beginPath();
+          g.arc(x, y, w * 1.2, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      // The names, along each line, never on their heads.
+      const px = Math.max(0.8, 13 / p.t.s);
+      g.font = `600 ${px}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      for (const l of air) {
+        const name = ((data.nets || [])[l[4]] || `net ${l[4]}`).split('/').pop();
+        let a = Math.atan2(l[3] - l[1], l[2] - l[0]);
+        if (a > Math.PI / 2) a -= Math.PI;
+        if (a < -Math.PI / 2) a += Math.PI;
+        g.save();
+        g.translate((l[0] + l[2]) / 2, (l[1] + l[3]) / 2);
+        g.rotate(a);
+        const tw = g.measureText(name).width + px * 0.8;
+        g.fillStyle = 'rgba(20, 4, 6, 0.85)';
+        g.fillRect(-tw / 2, -px * 0.75, tw, px * 1.5);
+        g.fillStyle = '#ff6b6b';
+        g.fillText(name, 0, 0);
+        g.restore();
+      }
+      const count = this.open !== null ? this.open : air.length;
+      p.label.innerHTML = `<b style="color:#ff2d2d">Unrouted</b> · ${count} link${count === 1 ? '' : 's'} left open: ${[...open].map((n) => ((data.nets || [])[n] || n).toString().split('/').pop()).slice(0, 8).join(', ')}${open.size > 8 ? ' …' : ''}`;
+      return;
+    }
     // A link of a net with a class wears the class's colour, like the copper that is there.
     const byColour = new Map();
     for (const l of air) {
