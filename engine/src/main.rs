@@ -407,7 +407,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            each pad still walled in gets a via of its own beside it where that
                            helps: 24 places round it tried side by side, other nets' copper in
                            the way taken up and routed again, kept when the open links fall
-                           (or as many and fewer pads walled in); as long as the rounds took
+                           (or as many and fewer pads walled in); as long as the rounds took.
+                           With --link too (--link open --learn 2): the nets asked are linked
+                           again from the same start each round
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -2487,7 +2489,13 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let (x, y) = link::pair_named(&b, v)?;
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
-    let done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
+    let start = b.clone();
+    let t0 = std::time::Instant::now();
+    let mut done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    if rounds > 0 {
+        done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
+    }
     tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
@@ -2499,6 +2507,80 @@ fn route_link(a: &Args) -> Result<bool, String> {
     let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
     record(a, &out, &b, &done.check, "route", &format!("link {}", names.join(" ")), route_params_json(&p))?;
     Ok(done.good())
+}
+
+/// `route --link … --learn N` (PCB-377): the rounds of `route --learn` for the nets asked. The
+/// walled-in balls and row pads of fine-pitch parts at the ends of what is left open get a via in
+/// the pad and the nets are linked again from the same start, at most N rounds, while a round
+/// lowers the open links; then a via of its own beside each pad still walled in.
+fn link_learning(start: &Board, b: &mut Board, ask: &pcbcraft::link::Ask, p: &mut RouteParams, rounds: usize, first_s: f64, mut done: pcbcraft::link::Done) -> pcbcraft::link::Done {
+    use pcbcraft::link;
+    let new_pads = |b: &Board, chk: &drc::Report, in_pad: &[String], pitch: f64| -> Vec<String> {
+        pcbcraft::learn::walled(b, chk)
+            .into_iter()
+            .filter(|&(q, d)| link::fine_in_pad(b, q, d, pitch))
+            .map(|(q, d)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name))
+            .filter(|w| !in_pad.contains(w))
+            .collect()
+    };
+    let walled = |b: &Board, chk: &drc::Report| pcbcraft::learn::walled(b, chk).len();
+    let open = done.check.airwires.len();
+    let mut new = new_pads(b, &done.check, &p.in_pad, p.fanout_pitch);
+    println!("learn      round 1: {open} open link(s), {} walled pad(s), {} pad(s) of fine-pitch parts walled not yet given a via in the pad", walled(b, &done.check), new.len());
+    let mut kept = 1;
+    for round in 2..=rounds + 1 {
+        if new.is_empty() {
+            break;
+        }
+        let mut q = p.clone();
+        q.in_pad.extend(new.iter().cloned());
+        let mut nb = start.clone();
+        let nd = link::run(&mut nb, ask, &q, &|_| {});
+        let o = nd.check.airwires.len();
+        println!("learn      round {round}: {o} open link(s), {} walled pad(s), {} via(s) in pads by name", walled(&nb, &nd.check), q.in_pad.len());
+        if o >= done.check.airwires.len() {
+            println!("learn      round {round}: no better than before");
+            break;
+        }
+        new = new_pads(&nb, &nd.check, &q.in_pad, q.fanout_pitch);
+        (*b, done, *p, kept) = (nb, nd, q, round);
+    }
+    println!("learn      round {kept} kept: {} open link(s), {} pad(s) given a via in the pad by name", done.check.airwires.len(), p.in_pad.len());
+    if !p.in_pad.is_empty() {
+        println!("           the next route gives them again with: --in-pad {}", p.in_pad.join(","));
+    }
+    // A via of its own beside each pad still walled in, the nets in its way linked again.
+    let todo = pcbcraft::learn::walled(b, &done.check);
+    if todo.is_empty() {
+        return done;
+    }
+    let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((first_s * rounds as f64).max(60.0));
+    let mut now = pcbcraft::learn::score(b);
+    let first = now;
+    let mut gained = 0;
+    println!("learn      {} pad(s) still walled in: a via beside each tried, {cores} place(s) side by side", todo.len());
+    for (i, &(q, d)) in todo.iter().enumerate() {
+        if std::time::Instant::now() > until {
+            println!("learn      time up after {i} of {} pad(s)", todo.len());
+            break;
+        }
+        if let Some(t) = pcbcraft::learn::best_for_pad(b, q, d, &now, p, cores) {
+            println!("{}", pcbcraft::learn::line(b, q, d, &now, &t));
+            now = t.score;
+            *b = t.board;
+            gained += 1;
+        }
+    }
+    println!("learn      vias beside walled pads: {gained} kept; open {} → {}, walled pads {} → {}", first.open, now.open, first.walled, now.walled);
+    if gained > 0 {
+        done.check = drc::check(b);
+        let left: std::collections::HashMap<usize, usize> = done.check.unconnected.iter().map(|u| (u.0, u.1)).collect();
+        for x in done.report.nets.iter_mut() {
+            x.2 = left.get(&x.0).copied().unwrap_or(0);
+        }
+    }
+    done
 }
 
 /// `route --sense FROM:TO`: Kelvin lines, each from a pad to a pad of its net that touches no
