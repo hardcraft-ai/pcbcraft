@@ -14,6 +14,27 @@ Everything runs through the queue (`pcbcraft queue add … -- route …`), so th
 and nothing of theirs is written over. Work on copies; the user's board is changed only at the end, when they
 have chosen.
 
+## 0. The nets sorted first
+
+The search answers "on which stack-up does this board route, and route right", and right includes the lines that
+need an impedance, a current or a clearance. That is known only when the nets are sorted into classes (skill
+netclasses): pairs with their impedance, supplies with their current, radio lines, nets at a higher voltage.
+`pcbcraft classes BOARD` shows how they stand. A board with nothing but the Default class and a supply class or
+two, and nets named like `D+`/`D-`, `CANH`/`CANL`, `TX_P`/`TX_N` or an antenna pin, is not sorted: sort it before
+step 1, it is a standard step and not an extra. A board whose nets truly carry nothing special says so in a line.
+
+A class keeps a width and a gap, not the impedance they were worked out for, and a width holds for one build-up
+only. So every candidate whose build-up differs from the board's (another layer count, another fab build-up) has
+the widths of its impedance classes worked out again on its own copy, before its batch runs:
+
+```sh
+pcbcraft calc COPY.kicad_pcb --diff 90 --gap 0.2    # the pair's width on this candidate's build-up
+pcbcraft classes COPY.kicad_pcb --apply CLASSES.json # the class file with that width
+```
+
+and the table in step 4 names the width each candidate gives the pairs. Candidates of one build-up (the same
+layer count, only the directions changed) share the widths.
+
 ## 1. What the board is and how it stands
 
 ```sh
@@ -77,11 +98,15 @@ numbers and that estimate, so they can watch.
 Not the queue's output: one table, a line per stack-up, in the user's language, made from each batch's
 `pcbcraft queue --rank --batch N --json` (open links, faults, vias, copper of every run).
 
-| stack-up | routes (0 open, no faults) | best: vias, copper | price |
-|---|---|---|---|
-| A 4 layers as they are | 0 of 7 (best 2 open) | | |
-| B 4 layers, 3V3 plane opened | 2 of 7 | 220 vias, 2138 mm | |
-| E 6 layers, inner any | 3 of 7 | 180 vias, 1950 mm | |
+| stack-up | routes (0 open, no faults) | best: vias, copper | 90 ohm pair | price |
+|---|---|---|---|---|
+| A 4 layers as they are | 0 of 7 (best 2 open) | | 0.30 / 0.20 | |
+| B 4 layers, 3V3 plane opened | 2 of 7 | 220 vias, 2138 mm | 0.30 / 0.20 | |
+| E 6 layers, inner any | 3 of 7 | 180 vias, 1950 mm | 0.27 / 0.20 | |
+
+- The share that routes is the answer the user can plan on: a stack-up that routes on most placements routes
+  again after the next change to the board; one on which a single lucky seed routed does not. Promise the one with
+  the share, and say how long its batch took: that is the time the next round takes too.
 
 - The description says what a fab and a designer need: layer count, the fab's build-up (`pcbcraft stackups`),
   which layers are planes for which nets, which carry tracks and how.
