@@ -17,7 +17,7 @@ use crate::board::Board;
 use crate::json::Json;
 use crate::place::PlaceParams;
 use crate::project::Project;
-use crate::route::{LayerRole, RouteParams};
+use crate::route::{LayerRole, RouteParams, RouterKind};
 use crate::silk::SilkParams;
 use crate::workspace;
 use std::path::{Path, PathBuf};
@@ -175,6 +175,7 @@ pub const OPTIONS: &[(&str, &[Opt])] = &[
             ("fanout-pitch", true, "pins closer than this get a short escape track first, mm"),
             ("no-planes", false, "nets of planes and pours are routed as tracks like any other"),
             ("grid", true, "the routing grid, mm (default 0.1)"),
+            ("router", true, "the router: vinka (default) searches on a fine raster; fluva lays tracks by exact geometry, off any raster (grid and free, their old names, are taken too)"),
         ],
     ),
     (
@@ -285,6 +286,7 @@ pub fn apply_route(p: &mut RouteParams, board: &mut Board, opts: &[(String, Opti
             "fanout-pitch" => p.fanout_pitch = number(name, v)?,
             "no-planes" => p.auto_planes = false,
             "grid" => p.grid = number(name, v)?,
+            "router" => p.router = RouterKind::named(v.as_deref().unwrap_or(""))?,
             _ => return Err(format!("route: no option --{name}")),
         }
     }

@@ -204,7 +204,10 @@ pub fn lay(b: &mut Board, ask: &Ask, fence: &[Keepout], width: Option<f64>, p: &
     drc::take_up_runs(&mut work, &drc::TakeUp { pads: std::slice::from_ref(&from), nets: &[n], ..Default::default() });
     drc::drop_dangling(&mut work, &[n]);
     out.taken = (t0 - work.tracks.len()) + (v0 - work.vias.len());
-    let places = entries(&work, &from, &to, w, clr, p.grid);
+    // The places are put on the routing grid, so that the line runs into them without a jog; the
+    // free router has no grid, and takes them where they fall.
+    let grid = if p.router == crate::route::RouterKind::Free { 0.0 } else { p.grid };
+    let places = entries(&work, &from, &to, w, clr, grid);
     if places.is_empty() {
         out.why = Some(format!("{} has no side free for a line {w} mm wide to come in by, {clr} mm from other copper and from its own net's", ask.to));
         return out;

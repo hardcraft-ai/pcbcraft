@@ -339,6 +339,34 @@ of two layers, and optimise lays each net with copper on the side a hand would n
 dearer; the style picks what came out better. On the corpus's leaded boards 1.5 brought the style from 86-90 to
 100 with nothing open and no fault more; on a dense one it trades vias and length for it, and the style weighs it.
 
+## Two routers: VINKA and FLUVA
+
+`route` has two routers. VINKA (the default) routes on a grid and closes the most links. FLUVA
+(`route --router fluva`, in the app Route, Router: Fluva) lays tracks by exact geometry off any grid, checks every
+piece against the rules as it lays it, and moves other nets' copper only where the board comes out better. On
+dense boards it lays about a third fewer vias and a tenth less copper, takes one and a half to six times as long, and leaves
+more links open. Try it when the person wants fewer vias or less copper, or VINKA's result is full of vias; keep
+VINKA for blind or buried vias, vias in pads and escape vias (FLUVA says it does not do them). Compare, do not guess:
+
+```sh
+pcbcraft queue add widget -- route --router vinka
+pcbcraft queue add widget -- route --router fluva
+pcbcraft queue wait
+pcbcraft queue --rank --board widget     # fewest open first, then faults, vias, copper
+```
+
+FLUVA's reasons for a link left open (in `route`'s `failed` lines):
+
+- **needs the room of NET, …**: it found a way across those nets' copper, moved them, and the board came out no
+  better, so all went back. Room near those nets helps (move a part, open a layer), or route the link with VINKA
+  (`route widget --link NET`).
+- **the search spent its N casts**: it ran out of effort; the way is long or there is none. More passes rarely
+  help; try another placement or VINKA.
+- **walled in by pads / kept copper / the board edge / keep-outs**: no way through fixed things; moving other nets
+  will not help, moving parts or another layer may.
+
+How it works and what was measured: `docs/fluva.md`.
+
 ## Where does a part fit
 
 `pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` (or `--near U3` for a part's middle, `--near U3.7` for a

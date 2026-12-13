@@ -352,6 +352,22 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            tighten leave it; a zone of the net on its layer would pour up
                                            to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
+      --router vinka|fluva the router. VINKA, the grid router, the default: a search on a fine
+                           raster, the nets negotiating for its points. FLUVA: tracks by exact
+                           geometry, off any raster; every piece checked against the rules as it
+                           is laid, so the board it hands back has no fault it answers for. It moves
+                           other nets' copper only where the board comes out better, and tells every
+                           link it leaves open with the reason (needs the room of NET, the search
+                           spent its casts, walled in by pads or kept copper). Try it for fewer vias
+                           and less copper (about a third fewer vias than VINKA on dense boards);
+                           it is slower and still leaves more open. Not yet: blind and buried vias,
+                           vias in pads, escape vias before routing (these are VINKA's; asked for,
+                           FLUVA says so), a narrower track into a narrow pad, pairs. Its search
+                           lays any angle; runs keep to 45° steps. Its knobs: --via-cost and
+                           --dir-penalty (unset, its own prices: via 2.5, dir 0.3), --max-iter
+                           (its passes, 8 at most), --passes 0 (no polish sweep), --no-centre.
+                           docs/fluva.md tells how it works. grid and free, the old names, are
+                           taken too
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2328,6 +2344,9 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
 
 fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     let mut p = RouteParams::default();
+    if let Some(v) = a.get("router") {
+        p.router = route::RouterKind::named(v)?;
+    }
     if let Some(v) = a.num("grid")? {
         p.grid = v;
     }
@@ -2469,7 +2488,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
     let done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
-    tighten_after(&mut b, &before, a);
+    tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -2538,7 +2557,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
         None if !p.in_pad.is_empty() => println!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing is open, so nothing was routed", p.in_pad.len()),
         None => {}
     }
-    tighten_after(&mut b, &before, a);
+    tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2585,23 +2604,30 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         r
     };
     let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
-    println!(
-        "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
-        p.grid,
-        r.nx,
-        r.ny,
-        r.nl,
-        roles.join(","),
-        r.net_count(),
-        t0.elapsed().as_secs_f64()
-    );
-    print_memory(Some(&r));
+    let free = r.kind() == route::RouterKind::Free;
+    if free {
+        // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
+        let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
+        println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
+    } else {
+        println!(
+            "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+            p.grid,
+            r.nx,
+            r.ny,
+            r.nl,
+            roles.join(","),
+            r.net_count(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    print_memory(if free { None } else { Some(&r) });
     if r.rescue_side.0 > 1 {
         let (n, side, tried) = r.rescue_side;
         println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
     }
     print_failed(&b, &r);
-    tighten_after(&mut b, &before, &a);
+    tighten_after(&mut b, &before, &a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2640,6 +2666,16 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     } else {
         Vec::new()
     };
+    // The free router takes up itself the pieces no path of it met, and routes their pads again
+    // in its own passes: it is told which they are.
+    let free = p.router == route::RouterKind::Free;
+    let fp;
+    let p = if free && axial_first {
+        fp = RouteParams { stub_ends: stub_keys.clone(), ..p.clone() };
+        &fp
+    } else {
+        p
+    };
     let r = route::route(b, p, &mut |r, st| {
         rec.event(|| pcbcraft::scene::route_event(r, st));
         // The rescue tells how far it is every half minute, quiet or not: it can take long.
@@ -2673,7 +2709,17 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     if r.centred.undone {
         println!("  centred    nothing: the board checked worse with its tracks in the middle, and they were put back");
     }
-    if axial_first {
+    if axial_first && free {
+        let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
+        let left = b.tracks.iter().filter(|t| t.locked && is_stub(t)).count();
+        for t in b.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
+            t.locked = false;
+        }
+        if left < stub_keys.len() {
+            println!("  stubs      {} piece(s) no path met taken up, their pads routed again", stub_keys.len() - left);
+        }
+    }
+    if axial_first && !free {
         let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
         let open: Vec<usize> = drc::check(b).unconnected.iter().map(|u| u.0).collect();
         // The board as the router left it, its pieces no longer held: what a net routed again
@@ -2701,7 +2747,9 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             }
         }
     }
-    if p.axial {
+    // The free router's entries are its own and judged as laid; straightening them again would
+    // lay copper the queries never saw (design.md §5, §7).
+    if p.axial && p.router != route::RouterKind::Free {
         let all: Vec<usize> = (1..b.nets.len()).collect();
         print_axial(pcbcraft::entries::straighten(b, &all));
     }
@@ -2740,6 +2788,25 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
         }
     }
     r
+}
+
+/// After pulling tight (`tight`, from `routed`): the nets with an acute corner they had not get
+/// their copper as routed, again until none has; false when the board then checks worse than as
+/// routed (it is to be kept as routed).
+fn keep_corners(tight: &mut Board, routed: &Board) -> bool {
+    let acute = |x: &Board| -> std::collections::BTreeSet<(usize, usize, i64, i64)> { drc::check(x).corners.iter().filter(|c| c.acute).map(|c| (c.net, c.layer, (c.at.x * 1e4).round() as i64, (c.at.y * 1e4).round() as i64)).collect() };
+    let was = acute(routed);
+    // Nets with an acute corner, or a track KiCad calls dangling, they had not as routed.
+    let back = pcbcraft::free::give_back(tight, routed, true);
+    if !back.is_empty() {
+        println!("  as routed  {} net(s) keep their copper: pulled tight they had an acute corner or a track KiCad takes for dangling", back.len());
+    }
+    let (r0, r1) = (drc::check(routed), drc::check(tight));
+    acute(tight).is_subset(&was)
+        && hard_faults(tight) <= hard_faults(routed)
+        && r1.missing_links() <= r0.missing_links()
+        && r1.count("dangling") <= r0.count("dangling")
+        && drc::kicad_dangling(tight).len() <= drc::kicad_dangling(routed).len()
 }
 
 /// Open links by net, as the check counts them.
@@ -4041,8 +4108,14 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
     let overlaps = drc::check(&b).count("courtyard");
+    // The look is one round of VINKA, whichever router was asked for.
+    let free = p.router == route::RouterKind::Free;
     if a.has("json") {
         let mut j = pr.to_json();
+        if free {
+            j.set("router", p.router.name().into());
+            j.set("figures_of", route::RouterKind::Grid.name().into());
+        }
         j.set("courtyard_overlaps", overlaps.into());
         j.set("placed", (overlaps == 0).into());
         j.set("cores", cores.into());
@@ -4070,6 +4143,9 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         return Ok(true);
     }
     print_info(&b);
+    if free {
+        println!("router     fluva: it has no look of its own yet, the figures, times and levels below are VINKA's");
+    }
     println!("probe      {} links, {} of {} layers for signals, wiring at best {:.0} mm", pr.links, pr.signal_layers, pr.layers, pr.wiring_mm);
     println!(
         "           demand {:.1} %, crowding {:.1} cells per net, walled links {}, finest pitch {:.2} mm ({} fine parts)",
@@ -4255,7 +4331,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let out = a.out(&path)?;
     if !unrouted {
-        tighten_after(&mut b, &before, &a);
+        tighten_after(&mut b, &before, &a, false);
     }
     stale_fills(&mut b, &doc, &out);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
@@ -5223,11 +5299,10 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
     notes
 }
 
-/// A route's parameters as a run keeps them, with the name of the router that laid the copper.
+/// A route's parameters as a run keeps them, with the name of the router that laid the copper
+/// (`RouterKind::name`: vinka or fluva).
 fn route_params_json(p: &RouteParams) -> Json {
-    let mut j = explore::route_to_json(p);
-    j.set("router", pcbcraft::route::ROUTER.into());
-    j
+    explore::route_to_json(p)
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {
@@ -7172,7 +7247,9 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
 /// lengths and their gap are worked on by `pair` and `tune`, which pulling tight would undo; so is
 /// a line laid at a width and gap of its own (an impedance line). Only the nets whose copper this
 /// run changed are touched (`before` is the board as it was read): the rest stays as promised.
-fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
+/// `corners`: the routing keeps every joint obtuse (the free router's): nets that come out of
+/// the pulling with an acute corner they had not have their copper as routed.
+fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if a.has("no-tighten") || b.tracks.is_empty() || a.has("width") || a.has("gap") || a.has("pair") {
         return;
     }
@@ -7207,6 +7284,10 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
         return;
     }
     if rep.nets == 0 {
+        return;
+    }
+    if corners && !keep_corners(&mut tight, b) {
+        println!("tighten    nothing kept: pulled tight, the board had acute corners it had not, whichever nets were given back their copper");
         return;
     }
     *b = tight;
@@ -10960,8 +11041,12 @@ mod tests {
     #[test]
     fn a_command_knows_the_options_its_help_names() {
         let route = known_options("route").unwrap();
-        for o in ["link", "width", "anew", "rest", "grid", "fab", "maker", "quiet"] {
+        for o in ["link", "width", "anew", "rest", "grid", "router", "fab", "maker", "quiet"] {
             assert!(route.contains(o), "route --{o}");
+        }
+        // The commands that take the options of route take its choice of router with them.
+        for cmd in ["explore", "probe", "move"] {
+            assert!(known_options(cmd).unwrap().contains("router"), "{cmd} --router");
         }
         assert!(!route.contains("seed"), "route has no seed; place has");
         assert!(known_options("explore").unwrap().contains("seed"), "explore takes the options of place");

@@ -344,6 +344,11 @@ let memTick = 0;
 setInterval(() => (busy || ++memTick % 4 === 0) && pollMemory(), 2500);
 function gridEstimate() {
   if (!board) return;
+  // FLUVA has no grid to take memory.
+  if ($('r_router').value === 'fluva') {
+    $('r_mem').innerHTML = '';
+    return;
+  }
   const g = +$('r_grid').value;
   const [x0, y0, x1, y1] = board.bbox;
   const cells = ((x1 - x0) / g + 40) * ((y1 - y0) / g + 40) * board.layers.length;
@@ -352,6 +357,7 @@ function gridEstimate() {
   $('r_mem').innerHTML = `The routing grid: ${fmt(cells / 1e6, 1)} M cells, about <b${big ? ' style="color:var(--bad)"' : ''}>${bytes(est)}</b> of memory${big ? '. A coarser grid takes a quarter of it at 0.2 mm.' : '.'}`;
 }
 $('r_grid').addEventListener('change', gridEstimate);
+$('r_router').addEventListener('change', gridEstimate);
 
 function points(list) {
   const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));
@@ -552,6 +558,7 @@ function placeParams() {
 
 function routeParams(passes) {
   return {
+    router: $('r_router').value,
     grid: +$('r_grid').value,
     max_iter: +$('r_iter').value,
     via_cost: +$('r_via').value,
