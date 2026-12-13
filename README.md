@@ -233,6 +233,8 @@ re-routes each net around the others with the direction rule relaxed. Net classe
 clearance and via size. Nets with a plane on an inner layer only get vias; `pcbcraft planes` makes the planes, ground
 first and then the supplies in the order of how many pads hang on them. The pins of fine-pitch parts get an escape
 via each before routing, staggered so that none stands in the way of the pin beside it.
+That router is VINKA, the default; `route --router fluva` routes with FLUVA instead, which lays tracks by exact
+geometry off any grid, fewer vias and less copper but slower ([docs/fluva.md](docs/fluva.md)).
 
 **Branches** make use of the other cores: `pcbcraft explore` routes the same board with several sets of parameters, or
 places it with several seeds and routes each, side by side, and ranks the results. With `--generations` the best

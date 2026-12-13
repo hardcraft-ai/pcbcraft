@@ -353,10 +353,21 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --router vinka|fluva the router. VINKA, the grid router, the default: a search on a fine
-                           raster, the nets negotiating for its points. FLUVA: exact geometry, off
-                           any raster, legal by construction; it takes other nets' copper up where
-                           that is better, fewer vias, but slower and still leaves more open.
-                           grid and free, their old names, are taken too
+                           raster, the nets negotiating for its points. FLUVA: tracks by exact
+                           geometry, off any raster; every piece checked against the rules as it
+                           is laid, so the board it hands back has no fault it answers for. It moves
+                           other nets' copper only where the board comes out better, and tells every
+                           link it leaves open with the reason (needs the room of NET, the search
+                           spent its casts, walled in by pads or kept copper). Try it for fewer vias
+                           and less copper (about a third fewer vias than VINKA on dense boards);
+                           it is slower and still leaves more open. Not yet: blind and buried vias,
+                           vias in pads, escape vias before routing (these are VINKA's; asked for,
+                           FLUVA says so), a narrower track into a narrow pad, pairs. Its search
+                           lays any angle; runs keep to 45° steps. Its knobs: --via-cost and
+                           --dir-penalty (unset, its own prices: via 2.5, dir 0.3), --max-iter
+                           (its passes, 8 at most), --passes 0 (no polish sweep), --no-centre.
+                           docs/fluva.md tells how it works. grid and free, the old names, are
+                           taken too
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
