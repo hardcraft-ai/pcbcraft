@@ -7,8 +7,9 @@ description: Plan a batch of runs for the machine's spare time - in the evening,
 
 A machine that builds and routes by day stands half idle at night and between the day's work. `pcbcraft queue
 add --idle` leaves runs for that time: one core each, the lowest priority, only while the hour's share of the
-cores is free of everything else (settings `optimise`: `night` "22-7", `night_share` 0.8, `day_share` 0.25, the
-machine's own load taken off). Every other run goes first; nobody waits for these. They are kept as every run is,
+cores is free of everything else (settings `optimise` in the store's `settings.json`: `night` "22-7",
+`night_share` 0.8, `day_share` 0.25, the machine's own load taken off; `away_min` 10: nothing while a key or the
+mouse was touched in the last ten minutes, so a person at the machine has it all). Every other run goes first; nobody waits for these. They are kept as every run is,
 with their build, and they run a copy of the build that queued them, so a build made meanwhile changes nothing.
 
 ## 1. In the evening: the plan, with the user

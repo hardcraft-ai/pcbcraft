@@ -724,7 +724,8 @@ impl Options {
     /// Take what the store's `settings.json` says of how its daemon is set up: `listen`
     /// (address:port), `hosts` (the names a proxy in front uses), `jobs` (runs side by side),
     /// `view_only`, `user_header`, `optimise` (the hours and shares for flagged boards: `night`
-    /// as 22-7, `night_share`, `day_share`), `helpers` (`key`: what a machine that lends its
+    /// as 22-7, `night_share`, `day_share`, and `away_min`: nothing of it while a key or the mouse
+    /// was touched within so many minutes), `helpers` (`key`: what a machine that lends its
     /// cores shows). A daemon then is the same whoever starts it: the person, the
     /// machine at login, or a command that found none running. What the command line says is
     /// set after this and wins.
@@ -992,6 +993,10 @@ impl Shared {
     /// How many more runs on one core may work on flagged boards now: the share of the cores
     /// this hour gives, less the cores the other runs have and what else keeps the machine busy.
     fn idle_room(&self, g: &Inner, (load, hour): (Option<f64>, u32)) -> usize {
+        // Someone works at the machine: the spare time waits for them to go.
+        if self.opts.hours.someone_at() {
+            return 0;
+        }
         let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         let service: usize = g.jobs.values().filter(|j| j.state == State::Running && !j.idle).map(|j| if j.light { 1 } else if j.weight == 0 { 0 } else { j.cores }).sum();
         let mine = g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count();
@@ -1574,6 +1579,7 @@ impl Shared {
             ("hours", self.opts.hours.to_json()),
             ("hour", (gauge.1 as usize).into()),
             ("night", self.opts.hours.is_night(gauge.1).into()),
+            ("someone_at", self.opts.hours.someone_at().into()),
             ("share", self.opts.hours.share(gauge.1).into()),
             ("load", gauge.0.map(Json::Num).unwrap_or(Json::Null)),
             ("room", room.into()),
