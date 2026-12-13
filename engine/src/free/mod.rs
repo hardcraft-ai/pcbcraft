@@ -126,6 +126,8 @@ pub struct Profile {
     pub sites_pooled: usize,
     pub search_ms: u128,
     pub acute_corners: usize,
+    /// Tracks KiCad would call dangling on the board as FLUVA hands it back.
+    pub kicad_dangling: usize,
     /// Passes run.
     pub passes: usize,
     /// Crossings of other nets' copper tried as transactions, and of those undone.
@@ -237,8 +239,19 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     }
     let kept = route::lay(board, params, out.tracks.clone(), out.vias.clone());
     // Tracks slid to the middle of the gaps they pass, as the grid router's are (it keeps their
-    // directions and puts all back when the board checks worse).
-    let centred = if opts.centre { route::centred(board, params, kept) } else { Default::default() };
+    // directions and puts all back when the board checks worse). A net that so gets a track KiCad
+    // calls dangling has its tracks back where they were laid.
+    let laid = if opts.centre { Some(board.clone()) } else { None };
+    let mut centred = if opts.centre { route::centred(board, params, kept) } else { Default::default() };
+    if let (Some(laid), true) = (laid, centred.moved > 0) {
+        if !give_back(board, &laid, false).is_empty() {
+            let (now, was) = (faults(board), faults(&laid));
+            if now.0 > was.0 || now.1 > was.1 {
+                board.tracks = laid.tracks;
+                centred = crate::centre::CentreReport { undone: true, ..Default::default() };
+            }
+        }
+    }
     if centred.moved > 0 {
         out.tracks = board.tracks[kept..].to_vec();
     }
@@ -291,20 +304,70 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
-            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}",
+            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
             per(p.casts),
             per(p.via_casts),
             per(p.expansions),
             per(p.nodes),
             p.search_ms,
             p.sites_pooled,
-            p.acute_corners
+            p.acute_corners,
+            p.kicad_dangling
         ),
         format!(
             "fluva: failed searches met first: pads {}, kept copper {}, edge {}, keep-outs {}, banned layers {}; fixed {} / laid {}",
             p.walled_by[0], p.walled_by[1], p.walled_by[2], p.walled_by[3], p.walled_by[4], p.met_fixed, p.met_laid
         ),
     ]
+}
+
+/// After a pass that moves FLUVA's copper once it is laid (tighten, centred): the nets that came
+/// out of it with a track KiCad calls dangling that they did not have as routed, and with `corners`
+/// those with an acute corner they did not have, get their copper as routed back, again until none
+/// has. (A trunk pulled straight loses the end point that a short piece joining it from the side
+/// was nearer; KiCad then gives the trunk to the piece's far end, [`drc::kicad_dangling`].) Where
+/// the two boards have as many tracks (the pass only slid them), each track of such a net is put
+/// back in its place; else the net's tracks and vias are taken out and the routed ones put in.
+/// The nets given back.
+pub fn give_back(after: &mut Board, routed: &Board, corners: bool) -> Vec<usize> {
+    let acute = |x: &Board| -> BTreeSet<(usize, usize, (i64, i64))> {
+        if !corners {
+            return BTreeSet::new();
+        }
+        drc::check(x).corners.iter().filter(|c| c.acute).map(|c| (c.net, c.layer, key(c.at))).collect()
+    };
+    let dangling = |x: &Board| -> BTreeMap<usize, usize> {
+        let mut m = BTreeMap::new();
+        for (i, _) in drc::kicad_dangling(x) {
+            *m.entry(x.tracks[i].net).or_insert(0) += 1;
+        }
+        m
+    };
+    let (was_acute, was_dangling) = (acute(routed), dangling(routed));
+    let in_place = after.tracks.len() == routed.tracks.len();
+    let mut back: Vec<usize> = Vec::new();
+    for _ in 0..6 {
+        let mut blame: BTreeSet<usize> = acute(after).difference(&was_acute).map(|c| c.0).collect();
+        blame.extend(dangling(after).into_iter().filter(|(n, k)| *k > was_dangling.get(n).copied().unwrap_or(0)).map(|(n, _)| n));
+        blame.retain(|n| !back.contains(n));
+        if blame.is_empty() {
+            break;
+        }
+        if in_place {
+            for (t, r) in after.tracks.iter_mut().zip(&routed.tracks) {
+                if blame.contains(&r.net) {
+                    *t = r.clone();
+                }
+            }
+        } else {
+            after.tracks.retain(|t| !blame.contains(&t.net));
+            after.vias.retain(|v| !blame.contains(&v.net));
+            after.tracks.extend(routed.tracks.iter().filter(|t| blame.contains(&t.net)).cloned());
+            after.vias.extend(routed.vias.iter().filter(|v| blame.contains(&v.net)).cloned());
+        }
+        back.extend(blame);
+    }
+    back
 }
 
 /// A path laid: the copper of one search, its connection id, net and the world's items, the
@@ -1740,6 +1803,7 @@ impl<'b> Run<'b> {
         self.hulls.forget_chains();
         let b = self.finished();
         self.prof.acute_corners = drc::check(&b).acute_corners;
+        self.prof.kicad_dangling = drc::kicad_dangling(&b).len();
         self.prof.sites_pooled = self.pool.count;
     }
 

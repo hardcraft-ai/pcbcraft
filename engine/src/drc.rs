@@ -749,6 +749,92 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
     out
 }
 
+/// The tracks KiCad's DRC calls dangling (`track_dangling`), by KiCad's rule as measured on test
+/// boards with `kicad-cli pcb drc` (KiCad 10.0.8), which is not quite [`dangling`]'s "an end touches
+/// nothing". Each item of the net whose copper overlaps the track is asked whether it reaches the
+/// track's start and its end (within half the track's width). A pad, via or zone that reaches both
+/// ends counts for both; another track that reaches both counts for one of them only: the end
+/// nearer one of that track's end points (the start on a tie). A track with an end nothing counted
+/// for dangles. So a short piece whose two ends both reach a trunk, its far end the nearer the
+/// trunk's end point, dangles in KiCad although its copper lies in the trunk's: the trunk counted
+/// for the far end. Each as the track's index and the end nothing counted for.
+pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
+    let nl = board.layers.len();
+    let pads = board.abs_pads();
+    let tol = 1e-6;
+    let mut by: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if t.net != NO_NET {
+            by.entry((t.net, t.layer)).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if t.net == NO_NET {
+            continue;
+        }
+        let bit = 1u32 << t.layer;
+        let half = t.width / 2.0;
+        let (mut at_start, mut at_end) = (0usize, 0usize);
+        // An item that overlaps the track: whether it reaches each end, and how far each end is
+        // from it as KiCad measures that.
+        // A track that reaches both ends is given to the end nearer its end points (`one`); any
+        // other item to both.
+        let mut give = |hit_a: bool, hit_b: bool, one: Option<(f64, f64)>| {
+            if hit_a && hit_b {
+                match one {
+                    Some((da, db)) if da < db => at_start += 1,
+                    Some(_) => at_end += 1,
+                    None => {
+                        at_start += 1;
+                        at_end += 1;
+                    }
+                }
+            } else if hit_a {
+                at_start += 1;
+            } else if hit_b {
+                at_end += 1;
+            }
+        };
+        for &j in by.get(&(t.net, t.layer)).map(|v| v.as_slice()).unwrap_or(&[]) {
+            let u = &board.tracks[j];
+            if j == i || dist_seg_seg(t.a, t.b, u.a, u.b) > (t.width + u.width) / 2.0 + tol {
+                continue;
+            }
+            let reach = |p: Pt| dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + half + tol;
+            let to_ends = |p: Pt| p.dist(u.a).min(p.dist(u.b));
+            give(reach(t.a), reach(t.b), Some((to_ends(t.a), to_ends(t.b))));
+        }
+        for v in board.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & bit != 0) {
+            if dist_pt_seg(v.pos, t.a, t.b) > v.dia / 2.0 + half + tol {
+                continue;
+            }
+            let reach = |p: Pt| p.dist(v.pos) <= v.dia / 2.0 + half + tol;
+            give(reach(t.a), reach(t.b), None);
+        }
+        for p in pads.iter().filter(|p| p.net == t.net && p.layers & bit != 0) {
+            if p.shape.dist_seg(t.a, t.b) > half + tol {
+                continue;
+            }
+            let reach = |e: Pt| p.shape.sdf(e) <= half + tol;
+            give(reach(t.a), reach(t.b), None);
+        }
+        for z in board.zones.iter().filter(|z| z.net == t.net && z.layers & bit != 0) {
+            let polys: Vec<&Vec<Pt>> = if z.fills.is_empty() { z.polys.iter().collect() } else { z.fills.iter().filter(|(l, _)| *l == t.layer).map(|(_, p)| p).collect() };
+            let near = |e: Pt, r: f64| polys.iter().any(|poly| point_in_poly(e, poly) || (0..poly.len()).any(|k| dist_pt_seg(e, poly[k], poly[(k + 1) % poly.len()]) <= r));
+            let overlaps = polys.iter().any(|poly| point_in_poly(t.a, poly) || (0..poly.len()).any(|k| dist_seg_seg(t.a, t.b, poly[k], poly[(k + 1) % poly.len()]) <= half + tol));
+            if !overlaps {
+                continue;
+            }
+            give(near(t.a, half + tol), near(t.b, half + tol), None);
+        }
+        if at_start == 0 || at_end == 0 {
+            out.push((i, if at_start == 0 { t.a } else { t.b }));
+        }
+    }
+    out
+}
+
 /// The vias that lead nowhere: by index, with how many pieces of copper meet them (tracks, pads,
 /// zones, vias stacked on them) and on how many layers. A via that nothing meets, or that one
 /// track meets and nothing else, is the end of a way that goes on nowhere. A via that only a zone

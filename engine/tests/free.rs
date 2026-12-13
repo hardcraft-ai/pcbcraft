@@ -1546,3 +1546,58 @@ fn measurement_3_site_recall_on_a_routed_board() {
         println!("M3 miss: {m}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ends KiCad calls dangling (step 5 of PCB-62). KiCad gives a track that reaches both ends of a
+// short piece to one end only, the one nearer the track's end points; pulled tight after FLUVA, a
+// trunk lost the end point a piece joining it from the side was nearer, and KiCad then called the
+// piece dangling although its end lay in the trunk's copper (ilman-s7, /VUSB).
+
+/// A trunk along y = 10 from x = 5 to 25 (or in two pieces split at `split`), on pads at both
+/// ends, and a short piece at 45° from inside it up to a track that ends on a pad: the piece's end
+/// in the trunk at x = 15, its far end 0.197 mm further along x.
+fn trunk_and_piece(split: Option<f64>) -> Board {
+    let w = "(width 0.35) (layer \"F.Cu\") (net 1)";
+    let mut body = pad("P1", 5.0, 10.0, 1, "A", (0.6, 0.6), "F.Cu") + &pad("P2", 25.0, 10.0, 1, "A", (0.6, 0.6), "F.Cu") + &pad("P3", 15.197, 6.7154, 1, "A", (0.6, 0.6), "F.Cu");
+    match split {
+        Some(x) => body += &format!("  (segment (start 5 10) (end {x} 10) {w})\n  (segment (start {x} 10) (end 25 10) {w})\n"),
+        None => body += &format!("  (segment (start 5 10) (end 25 10) {w})\n"),
+    }
+    body += &format!("  (segment (start 15 9.9125) (end 15.197 9.7154) {w})\n  (segment (start 15.197 9.7154) (end 15.197 6.7154) {w})\n");
+    little(2, &body)
+}
+
+#[test]
+fn kicad_gives_a_trunk_to_the_end_of_a_short_piece_nearer_its_end_points() {
+    // Both ends of the piece reach the trunk; the far end is the nearer the trunk's end points.
+    let whole = trunk_and_piece(None);
+    let d = drc::kicad_dangling(&whole);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(whole.tracks[d[0].0].a.dist(Pt::new(15.0, 9.9125)) < 1e-9);
+    // Our own check sees the piece's copper in the trunk's and calls nothing dangling.
+    assert!(drc::dangling(&whole).is_empty());
+    // Split near the piece's end, the trunk has an end point nearer that end: nothing dangles.
+    assert!(drc::kicad_dangling(&trunk_and_piece(Some(14.97))).is_empty());
+    // A pad that both ends of a piece reach counts for both.
+    let body = pad("P1", 5.0, 10.0, 1, "A", (1.7, 1.7), "F.Cu") + &pad("P2", 5.0, 5.0, 1, "A", (0.6, 0.6), "F.Cu") + "  (segment (start 5.3 10) (end 5.0 9.7) (width 0.35) (layer \"F.Cu\") (net 1))\n  (segment (start 5.0 9.7) (end 5.0 5.0) (width 0.35) (layer \"F.Cu\") (net 1))\n";
+    assert!(drc::kicad_dangling(&little(2, &body)).is_empty());
+}
+
+#[test]
+fn a_net_pulled_tight_into_a_dangling_end_gets_its_copper_as_routed_back() {
+    let routed = trunk_and_piece(Some(14.97));
+    // Pulled tight, the two pieces of the trunk are one, and the piece dangles in KiCad's eyes.
+    let mut tight = trunk_and_piece(None);
+    assert_eq!(drc::kicad_dangling(&tight).len(), 1);
+    let back = pcbcraft::free::give_back(&mut tight, &routed, true);
+    assert_eq!(back, vec![1]);
+    assert!(drc::kicad_dangling(&tight).is_empty(), "{:?}", tight.tracks);
+    assert_eq!(tight.tracks.len(), routed.tracks.len());
+    // Slid in place (as many tracks before and after): each track goes back where it was.
+    let mut slid = trunk_and_piece(Some(14.97));
+    slid.tracks[1].a = Pt::new(15.4, 10.0);
+    slid.tracks[0].b = Pt::new(15.4, 10.0);
+    assert_eq!(drc::kicad_dangling(&slid).len(), 1, "{:?}", slid.tracks);
+    assert_eq!(pcbcraft::free::give_back(&mut slid, &routed, false), vec![1]);
+    assert_eq!(slid.tracks.iter().map(|t| (t.a, t.b)).collect::<Vec<_>>(), routed.tracks.iter().map(|t| (t.a, t.b)).collect::<Vec<_>>());
+}

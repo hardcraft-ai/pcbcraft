@@ -2785,25 +2785,17 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
 fn keep_corners(tight: &mut Board, routed: &Board) -> bool {
     let acute = |x: &Board| -> std::collections::BTreeSet<(usize, usize, i64, i64)> { drc::check(x).corners.iter().filter(|c| c.acute).map(|c| (c.net, c.layer, (c.at.x * 1e4).round() as i64, (c.at.y * 1e4).round() as i64)).collect() };
     let was = acute(routed);
-    let mut back: Vec<usize> = Vec::new();
-    for _ in 0..6 {
-        let mut blame: Vec<usize> = acute(tight).difference(&was).map(|c| c.0).filter(|n| !back.contains(n)).collect();
-        blame.sort_unstable();
-        blame.dedup();
-        if blame.is_empty() {
-            break;
-        }
-        tight.tracks.retain(|t| !blame.contains(&t.net));
-        tight.vias.retain(|v| !blame.contains(&v.net));
-        tight.tracks.extend(routed.tracks.iter().filter(|t| blame.contains(&t.net)).cloned());
-        tight.vias.extend(routed.vias.iter().filter(|v| blame.contains(&v.net)).cloned());
-        back.extend(blame);
-    }
+    // Nets with an acute corner, or a track KiCad calls dangling, they had not as routed.
+    let back = pcbcraft::free::give_back(tight, routed, true);
     if !back.is_empty() {
-        println!("  as routed  {} net(s) keep their copper: pulled tight they had an acute corner", back.len());
+        println!("  as routed  {} net(s) keep their copper: pulled tight they had an acute corner or a track KiCad takes for dangling", back.len());
     }
     let (r0, r1) = (drc::check(routed), drc::check(tight));
-    acute(tight).is_subset(&was) && hard_faults(tight) <= hard_faults(routed) && r1.missing_links() <= r0.missing_links() && r1.count("dangling") <= r0.count("dangling")
+    acute(tight).is_subset(&was)
+        && hard_faults(tight) <= hard_faults(routed)
+        && r1.missing_links() <= r0.missing_links()
+        && r1.count("dangling") <= r0.count("dangling")
+        && drc::kicad_dangling(tight).len() <= drc::kicad_dangling(routed).len()
 }
 
 /// Open links by net, as the check counts them.
