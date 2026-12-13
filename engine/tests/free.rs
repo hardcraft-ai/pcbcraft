@@ -113,7 +113,9 @@ fn fluva_runs_to_its_end_and_tells_what_is_open() {
         true
     });
     assert_eq!(router.kind(), RouterKind::Free);
-    assert_eq!(steps.last(), Some(&"negotiate"), "the callback hears of the run, last at its end: {steps:?}");
+    // The passes, the polish sweep (on by default), and last the copper as written, as the sweep.
+    assert_eq!(steps.last(), Some(&"optimize"), "the callback hears of the run, last at its end: {steps:?}");
+    assert!(steps.contains(&"negotiate"));
     assert_eq!(router.stats.len(), steps.len());
     // No grid behind it.
     assert_eq!(router.grid_size(), (0, 0, board.layers.len()));
@@ -283,26 +285,24 @@ fn the_command_takes_the_router_by_name_and_names_the_choices() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The app's Route with the router set to Fluva: the run ends, the page hears of it, and Optimise
-/// has no routing of the session to carry on from.
+/// The app's Route with the router set to Fluva, on a made-up board: the run ends through
+/// `session::run_route`, the page hears of it stage by stage (its passes as `negotiate`, ticks within
+/// a pass as `fluva`, the polish sweep as `optimize`, the last word the stage that ran last), and
+/// Optimise has no routing of the session to carry on from.
 #[test]
 fn the_app_routes_with_fluva_and_keeps_no_grid_for_stage_two() {
     let dir = std::env::temp_dir().join(format!("pcbcraft-free-app-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("two")).unwrap();
+    std::fs::create_dir_all(dir.join("made")).unwrap();
     // The folder is the workspace of this test: the app changes nothing outside one.
     std::env::set_var("PCBCRAFT_HOME", &dir);
-    let path = dir.join("two").join("two.kicad_pcb");
-    let text = r#"(kicad_pcb (version 20241229) (generator "test")
-  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
-  (net 0 "") (net 1 "A")
-  (gr_rect (start 0 0) (end 30 30) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
-  (footprint "p" (layer "F.Cu") (at 5 10) (property "Reference" "P1" (at 0 -2) (layer "F.SilkS"))
-    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
-  (footprint "p" (layer "F.Cu") (at 15 10) (property "Reference" "P2" (at 0 -2) (layer "F.SilkS"))
-    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
-)"#;
-    std::fs::write(&path, text).unwrap();
+    let path = dir.join("made").join("made.kicad_pcb");
+    let src = synth::board(&SynthParams { parts: 24, seed: 3, layers: 2, placed: false });
+    let (mut board, doc) = kicad::parse(&src).unwrap();
+    place::place(&mut board, &PlaceParams { seed: 3, ..PlaceParams::default() }, &mut |_, _| true);
+    kicad::save(&board, &doc, &path, &kicad::SaveOptions::default()).unwrap();
+    let open_before = drc::check(&board).missing_links();
+    assert!(open_before > 0);
     let app = App::default();
     session::open_board(path.to_string_lossy().to_string(), &app).unwrap();
     let (tx, rx) = mpsc::channel();
@@ -314,7 +314,7 @@ fn the_app_routes_with_fluva_and_keeps_no_grid_for_stage_two() {
     session::call(&app, &events, "run_route", &Json::obj(vec![("params", r#"{"router":"fluva","passes":3,"live":true}"#.into())])).unwrap();
     let mut heard = Vec::new();
     let done = loop {
-        let (name, payload) = rx.recv_timeout(Duration::from_secs(60)).expect("the run ends");
+        let (name, payload) = rx.recv_timeout(Duration::from_secs(120)).expect("the run ends");
         if name == "done" {
             break Json::parse(&payload).unwrap();
         }
@@ -322,13 +322,25 @@ fn the_app_routes_with_fluva_and_keeps_no_grid_for_stage_two() {
     };
     assert!(done.get("error").is_none(), "{}", done.write());
     let progress: Vec<&Json> = heard.iter().filter(|h| h.0 == "progress").map(|h| &h.1).collect();
-    assert!(!progress.is_empty(), "the page hears of the run");
-    assert_eq!(progress.last().unwrap().get("stage").and_then(|v| v.as_str()), Some("negotiate"));
+    let stages: Vec<(String, f64)> = progress.iter().map(|p| (p.get("stage").and_then(|v| v.as_str()).unwrap_or("").to_string(), p.get("iter").and_then(|v| v.as_f64()).unwrap_or(-1.0))).collect();
+    assert!(stages.iter().all(|s| ["fluva", "negotiate", "optimize"].contains(&s.0.as_str())), "{stages:?}");
+    // The passes in order, one word each, then the polish sweep; the last word repeats its stage.
+    let passes: Vec<f64> = stages.iter().filter(|s| s.0 == "negotiate").map(|s| s.1).collect();
+    assert!(!passes.is_empty() && passes.windows(2).all(|w| w[1] == w[0] + 1.0) && passes[0] == 1.0, "{stages:?}");
+    let first_polish = stages.iter().position(|s| s.0 == "optimize").expect("the polish sweep is told");
+    assert!(stages[..first_polish].iter().any(|s| s.0 == "negotiate"), "{stages:?}");
+    assert_eq!(stages.last().map(|s| s.0.as_str()), Some("optimize"), "{stages:?}");
+    // Every word shows the copper as it stands and what is open on it.
+    for p in &progress {
+        assert!(p.get("open").and_then(|v| v.as_f64()).is_some_and(|o| o <= open_before as f64), "{}", p.write());
+    }
     assert!(heard.iter().any(|h| h.0 == "warnings"));
     assert_eq!(done.get("can_optimize").and_then(|v| v.as_bool()), Some(false), "no grid kept for stage two");
-    // The link is made, and the page is shown its copper.
     assert!(done.get("tracks").map_or(0, |v| v.as_arr().len()) > 0, "{}", done.write());
-    assert_eq!(done.path(&["metrics", "unconnected_links"]).and_then(|v| v.as_f64()), Some(0.0));
+    // What the page is told is open at the end is what the restore point says.
+    let last_open = progress.last().unwrap().get("open").and_then(|v| v.as_f64()).unwrap();
+    assert_eq!(done.path(&["metrics", "unconnected_links"]).and_then(|v| v.as_f64()), Some(last_open));
+    assert!(last_open < open_before as f64 / 2.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

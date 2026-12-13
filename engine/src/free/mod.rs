@@ -256,9 +256,12 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
         out.tracks = board.tracks[kept..].to_vec();
     }
     let missing: usize = out.nets.iter().map(|n| n.missing).sum();
+    // The last word, with the copper as it is written, in the name of the stage that ran last (the
+    // polish sweep, or the last pass): it is not a round of its own.
+    let (stage, iter) = out.stats.iter().rev().find(|s| s.stage != "fluva").map_or(("negotiate", out.profile.passes.max(1)), |s| (s.stage, s.iter));
     let st = IterStat {
-        stage: "negotiate",
-        iter: out.profile.passes.max(1),
+        stage,
+        iter,
         rerouted: out.profile.found,
         conflict_nets: 0,
         conflict_cells: 0,
@@ -475,6 +478,8 @@ struct Run<'b> {
     stopped: bool,
     ticks: Vec<IterStat>,
     last_tick: usize,
+    /// The pass running (0 before the first).
+    pass: usize,
 }
 
 /// Faults the router answers for on a board: clearance, edge, keep-out, via beside a pad (the
@@ -579,6 +584,7 @@ impl<'b> Run<'b> {
             stopped: false,
             ticks: Vec::new(),
             last_tick: 0,
+            pass: 0,
         };
         run.find_stubs();
         // The stubs `route_whole` laid for this run, by their free ends: those it may take up.
@@ -1533,7 +1539,8 @@ impl<'b> Run<'b> {
         }
         self.last_tick = self.prof.searches;
         let found = self.prof.found;
-        self.report(cb, t0, "fluva", self.prof.searches / TICK, found);
+        // Within pass N (the polish sweep: after the last pass) the tick says N.
+        self.report(cb, t0, "fluva", self.pass, found);
     }
 
     /// Whether the run's casts are spent: the passes' share, or with the polish sweep's.
@@ -1604,10 +1611,18 @@ impl<'b> Run<'b> {
                 self.warnings.push(format!("{}: carried by a plane on no layer that both the layer roles and the board take for a plane; routed with tracks", self.board.net_name(net)));
             }
         }
+        // What FLUVA does not do yet is said, not done another way unasked (design.md §5).
+        if self.params.blind || !self.params.vias_spec.is_empty() {
+            self.warnings.push("blind and buried vias are VINKA's: FLUVA lays through vias only (route --router vinka --blind)".into());
+        }
+        if self.params.fanout_pitch != RouteParams::default().fanout_pitch && self.params.fanout_pitch > 0.0 {
+            self.warnings.push("--fanout-pitch is VINKA's: FLUVA lays no escape vias before routing, it finds its vias as it searches".into());
+        }
         let mut failed_before: BTreeSet<usize> = BTreeSet::new();
         let mut pass = 0;
         loop {
             pass += 1;
+            self.pass = pass;
             let open0 = self.total_open();
             let found0 = self.prof.found;
             self.frozen.clear();
