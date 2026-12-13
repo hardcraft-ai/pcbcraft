@@ -941,3 +941,161 @@ fn a_track_may_touch_a_keep_out_but_not_reach_into_it() {
         assert_eq!(hits.free(), free, "{d}: {:?}", hits.hard);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Hulls and via sites (step 2 of PCB-62): every corner the search may turn at is legal against
+// what it goes round, and every via site is legal and inside the board.
+
+use pcbcraft::free::hull::{chain_hull, core_hull, Hulls};
+use pcbcraft::free::sites::{sites_near, via_ray, SitePool};
+use pcbcraft::free::world::Core;
+
+/// Whether a cast left item `id` out of its answer.
+fn clear_of(hits: &Hits, id: u32) -> bool {
+    !hits.hard.iter().chain(&hits.soft).any(|h| h.item == id)
+}
+
+#[test]
+fn hull_corners_are_legal_against_what_they_go_round() {
+    let (b, p) = torture();
+    let w = World::new(&b, &p);
+    let mut hits = Hits::new();
+    let mut tried = 0;
+    for name in ["A", "HV1", "C", "E"] {
+        let net = b.net_id(name).unwrap();
+        let h = w.rules.width(net) / 2.0;
+        let layers = w.routable() & w.rules.layers_of(net);
+        for id in 0..w.items().len() as u32 {
+            let x = w.item(id);
+            let Some(pts) = Hulls::item_hull(&w, id, net, h) else { continue };
+            let Some(layer) = (0..w.layers()).find(|l| x.layers & layers & (1 << l) != 0) else { continue };
+            let n = pts.len();
+            for i in 0..n {
+                // A corner, and for a convex hull the edge to the next: legal against the item.
+                w.cast(pts[i], pts[i], h, layer, net, &mut hits);
+                assert!(clear_of(&hits, id), "{name}: corner {:?} of item {id} {:?}: {:?}", pts[i], x.kind, hits.hard);
+                if !matches!(x.core, Core::Poly(_)) {
+                    w.cast(pts[i], pts[(i + 1) % n], h, layer, net, &mut hits);
+                    assert!(clear_of(&hits, id), "{name}: edge {:?}–{:?} of item {id} {:?}", pts[i], pts[(i + 1) % n], x.kind);
+                }
+                tried += 1;
+            }
+        }
+    }
+    assert!(tried > 1000, "{tried}");
+    // Point cores get 16 sides, boxes 8, all on the lattice.
+    let pts = core_hull(&Core::Pt(Pt::new(1.0, 1.0)), 0.5);
+    assert_eq!(pts.len(), 16);
+    assert!(pts.iter().all(|q| snap_pt(*q) == *q && q.dist(Pt::new(1.0, 1.0)) >= 0.5));
+}
+
+#[test]
+fn a_chain_gets_one_hull_whose_corners_are_legal_against_all_its_pieces() {
+    let (b, p) = torture();
+    let mut w = World::new(&b, &p);
+    let (net, other) = (b.net_id("A").unwrap(), b.net_id("B").unwrap());
+    // A zigzag of B's copper, turning by 30° to 135° at its joints.
+    let pts = [Pt::new(20.0, 26.0), Pt::new(23.0, 26.0), Pt::new(25.0, 27.2), Pt::new(26.0, 25.0), Pt::new(29.0, 25.5), Pt::new(29.0, 28.0)];
+    let ids: Vec<u32> = pts.windows(2).map(|s| w.lay_track(s[0], s[1], 0.2, 0, other, 7)).collect();
+    let mut hulls = Hulls::new(&w, 0.6);
+    hulls.add_laid(&w, &ids);
+    let c = hulls.chain_of(ids[0]).expect("the pieces are one chain");
+    assert!(ids.iter().all(|&i| hulls.chain_of(i) == Some(c)));
+    let h = w.rules.width(net) / 2.0;
+    let corners = hulls.chain_hull_for(&w, c, net, h).unwrap().to_vec();
+    assert!(corners.len() >= 8);
+    let mut hits = Hits::new();
+    for q in &corners {
+        w.cast(*q, *q, h, 0, net, &mut hits);
+        assert!(ids.iter().all(|&i| clear_of(&hits, i)), "corner {q:?}: {:?}", hits.soft);
+    }
+    // A keep-out's outline is one closed chain: concave corners dropped, convex ones chamfered.
+    let sq = [Pt::new(0.0, 0.0), Pt::new(4.0, 0.0), Pt::new(4.0, 4.0), Pt::new(2.0, 2.0), Pt::new(0.0, 4.0)];
+    let hull = chain_hull(&sq, true, 0.3);
+    assert!(hull.iter().all(|q| pcbcraft::geom::poly_sdf(*q, &sq) >= 0.3), "{hull:?}");
+    assert!(!hull.iter().any(|q| q.dist(Pt::new(2.0, 2.0)) < 1.0), "the concave corner has none");
+}
+
+/// A row of fine-pitch pads is gone round as one cluster, and its corners are legal against all.
+#[test]
+fn a_fine_pitch_row_is_one_cluster_with_legal_corners() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "C") (net 4 "D") (net 5 "E") (net 6 "F")
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "q" (layer "F.Cu") (at 10 10) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at -1.25 0) (size 0.25 1.2) (layers "F.Cu") (net 1 "A"))
+    (pad "2" smd rect (at -0.75 0) (size 0.25 1.2) (layers "F.Cu") (net 2 "B"))
+    (pad "3" smd rect (at -0.25 0) (size 0.25 1.2) (layers "F.Cu") (net 3 "C"))
+    (pad "4" smd rect (at 0.25 0) (size 0.25 1.2) (layers "F.Cu") (net 4 "D"))
+    (pad "5" smd rect (at 0.75 0) (size 0.25 1.2) (layers "F.Cu") (net 5 "E"))
+    (pad "6" smd rect (at 1.25 0) (size 0.25 1.2) (layers "F.Cu") (net 6 "F")))
+)"#;
+    let (b, _) = kicad::parse(text).unwrap();
+    let p = RouteParams { router: RouterKind::Free, ..RouteParams::default() };
+    let w = World::new(&b, &p);
+    let mut hulls = Hulls::new(&w, b.rules.track_width + 2.0 * b.rules.clearance);
+    let c = hulls.cluster_of(0, 0).expect("the row is a cluster");
+    assert!((0..6).all(|i| hulls.cluster_of(i, 0) == Some(c)));
+    let net = b.net_id("C").unwrap();
+    let h = w.rules.width(net) / 2.0;
+    let corners = hulls.cluster_hull_for(&w, c, net, h).to_vec();
+    let mut hits = Hits::new();
+    for q in &corners {
+        w.cast(*q, *q, h, 0, net, &mut hits);
+        assert!(hits.free(), "corner {q:?}: {:?}", hits.hard);
+    }
+    // From below, the row is gone round at its ends, not between its pins.
+    let turns = hulls.turns(&w, 3, 0, net, h, Pt::new(10.0, 14.0), Pt::new(10.0, 6.0));
+    assert_eq!(turns.len(), 2);
+    assert!(turns.iter().all(|t| (t.x - 10.0).abs() > 1.3), "{turns:?}");
+}
+
+#[test]
+fn via_sites_are_legal_and_inside_the_board() {
+    let mut boards = vec![torture()];
+    boards.push(synth_board(4, 2, 40));
+    boards.push(synth_board(2, 5, 40));
+    let mut rng = Rng::new(77);
+    let (mut found, mut on_rays) = (0, 0);
+    for (b, p) in boards {
+        let w = World::new(&b, &p);
+        let nets: Vec<usize> = nets_of(&b).into_iter().filter(|&n| !w.rules.no_vias(n)).collect();
+        let bx = b.bbox();
+        let hot = hot_spots(&b);
+        let mut hits = Hits::new();
+        let mut near = Vec::new();
+        for _ in 0..400 {
+            let net = nets[rng.below(nets.len())];
+            let (a, c) = random_piece(&mut rng, &bx, &hot);
+            let mut casts = 0;
+            for s in sites_near(&w, a, net, 24, 3, &mut hits, &mut casts) {
+                w.via_cast(s, net, &mut hits);
+                assert!(hits.free() && w.inside(s), "site {s:?} for {}: {:?}", b.net_name(net), hits.hard);
+                assert_eq!(snap_pt(s), s);
+                found += 1;
+            }
+            assert!(casts <= 24);
+            // Anywhere on a free stretch of a ray a via passes, but for the lattice.
+            let ray = via_ray(&w, a, c, a.dist(c).max(0.5), net, &mut near);
+            for &(t0, t1) in &ray.free {
+                for k in 1..4 {
+                    let q = ray.at(t0 + (t1 - t0) * k as f64 / 4.0);
+                    w.via_cast(q, net, &mut hits);
+                    assert!(hits.free() && w.inside(q), "{q:?} on a free stretch {t0}..{t1} of {a:?}→{c:?} for {}: {:?}", b.net_name(net), hits.hard);
+                    on_rays += 1;
+                }
+            }
+        }
+    }
+    println!("{found} sites, {on_rays} points on free stretches");
+    assert!(found > 300 && on_rays > 300);
+    // The pool gives back a site within 0.1 mm, and those ahead of a node.
+    let mut pool = SitePool::default();
+    pool.add(Pt::new(1.0, 1.0));
+    pool.add(Pt::new(1.05, 1.0));
+    assert_eq!(pool.count, 1);
+    assert_eq!(pool.find(Pt::new(1.06, 1.02)), Some(Pt::new(1.0, 1.0)));
+    pool.add(Pt::new(3.0, 1.0));
+    assert_eq!(pool.ahead(Pt::new(2.0, 1.0), Pt::new(9.0, 1.0), 3, 3.0), vec![Pt::new(3.0, 1.0)]);
+}

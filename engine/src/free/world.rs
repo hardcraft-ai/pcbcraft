@@ -151,7 +151,7 @@ impl Item {
     }
 
     /// Where the hole is: the middle of the core.
-    fn centre(&self) -> Pt {
+    pub fn centre(&self) -> Pt {
         match &self.core {
             Core::Pt(c) => *c,
             Core::Rect(r) => r.c,
@@ -589,6 +589,41 @@ impl World {
         (tracks, vias)
     }
 
+    /// The board's outline, as the soup of segments it was read as.
+    pub fn edges(&self) -> &[(Pt, Pt)] {
+        &self.edges
+    }
+
+    /// The box round the board: its outline's, or the parts' when it has none.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+
+    /// How far from a track's copper anything can ask a gap of it, mm: the largest need.
+    pub fn track_reach(&self) -> f64 {
+        self.reach_track
+    }
+
+    /// How far from a via's centre anything can be in its way, mm, for a via of `dia` and `drill`.
+    pub fn via_grow(&self, dia: f64, drill: f64) -> f64 {
+        (dia / 2.0 + self.reach_via).max(drill / 2.0 + self.rules.hole_to_hole + self.max_drill / 2.0) + 1e-6
+    }
+
+    /// The living items listed near segment a–b grown by `grow` on any of the layers `mask`, each
+    /// once, by rising id.
+    pub fn near_items(&self, a: Pt, b: Pt, grow: f64, mask: u32, out: &mut Vec<u32>) {
+        out.clear();
+        let mut cells = Vec::new();
+        self.grid.along(a, b, grow, &mut cells);
+        for l in (0..self.nl).filter(|l| mask & (1 << l) != 0) {
+            for &o in &cells {
+                out.extend(self.grid.get(l, o).iter().copied().filter(|&id| self.items[id as usize].alive));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+
     /// Inside the board (L5): inside its outline by the even-odd rule over the edges, or, on a
     /// board without one, inside the box round its parts.
     pub fn inside(&self, p: Pt) -> bool {
@@ -616,7 +651,7 @@ impl World {
 
     /// What a via with copper ring `ring` needs from foreign copper `x`: `drc::check`'s terms,
     /// with both rings (L4); a hole without copper wants the hole clearance alone.
-    fn via_need(&self, net: usize, ring: f64, x: &Item) -> f64 {
+    pub fn via_need(&self, net: usize, ring: f64, x: &Item) -> f64 {
         let r = &self.rules;
         let own = r.hole_clearance - ring;
         match x.kind {
