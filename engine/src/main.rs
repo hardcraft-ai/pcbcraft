@@ -352,9 +352,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            tighten leave it; a zone of the net on its layer would pour up
                                            to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
-      --router grid|free   the router: grid (the default) searches on a fine raster; free lays
-                           tracks by exact geometry, off any raster, legal by construction. Free
-                           is new: one pass, no rip-up of other nets yet, so it may leave more open
+      --router vinka|fluva the router. VINKA, the grid router, the default: a search on a fine
+                           raster, the nets negotiating for its points. FLUVA: exact geometry, off
+                           any raster, legal by construction; it takes other nets' copper up where
+                           that is better, fewer vias, but slower and still leaves more open.
+                           grid and free, their old names, are taken too
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2595,7 +2597,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if free {
         // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
         let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
-        println!("route      free router, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
+        println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
     } else {
         println!(
             "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
@@ -4103,7 +4105,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
     let overlaps = drc::check(&b).count("courtyard");
-    // The look is one round of the grid router, whichever router was asked for.
+    // The look is one round of VINKA, whichever router was asked for.
     let free = p.router == route::RouterKind::Free;
     if a.has("json") {
         let mut j = pr.to_json();
@@ -4139,7 +4141,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_info(&b);
     if free {
-        println!("router     free: it has no look of its own yet, the figures, times and levels below are the grid router's");
+        println!("router     fluva: it has no look of its own yet, the figures, times and levels below are VINKA's");
     }
     println!("probe      {} links, {} of {} layers for signals, wiring at best {:.0} mm", pr.links, pr.signal_layers, pr.layers, pr.wiring_mm);
     println!(
@@ -5294,11 +5296,10 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
     notes
 }
 
-/// A route's parameters as a run keeps them, with the name of the router that laid the copper.
+/// A route's parameters as a run keeps them, with the name of the router that laid the copper
+/// (`RouterKind::name`: vinka or fluva).
 fn route_params_json(p: &RouteParams) -> Json {
-    let mut j = explore::route_to_json(p);
-    j.set("router", pcbcraft::route::ROUTER.into());
-    j
+    explore::route_to_json(p)
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {

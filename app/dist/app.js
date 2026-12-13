@@ -344,8 +344,8 @@ let memTick = 0;
 setInterval(() => (busy || ++memTick % 4 === 0) && pollMemory(), 2500);
 function gridEstimate() {
   if (!board) return;
-  // The free router has no grid to take memory.
-  if ($('r_router').value === 'free') {
+  // FLUVA has no grid to take memory.
+  if ($('r_router').value === 'fluva') {
     $('r_mem').innerHTML = '';
     return;
   }

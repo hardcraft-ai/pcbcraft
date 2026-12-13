@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The choice of router (`--router grid|free`) and its way through the program: the parameters,
-//! a job, a habit, the command line, the app; the free router's world, hulls, via sites and search
-//! (PCB-62, steps 1 to 3), and what it lays on small boards and made-up ones.
+//! The choice of router (`--router vinka|fluva`, VINKA on the grid and FLUVA off it) and its way
+//! through the program: the parameters, a job, a habit, the command line, the app; FLUVA's world,
+//! hulls, via sites, search and control (PCB-62, steps 1 to 4), and what it lays on small boards
+//! and made-up ones.
 
 use pcbcraft::board::Track;
 use pcbcraft::explore::{self, Job};
@@ -33,11 +34,15 @@ fn open_links(board: &pcbcraft::board::Board) -> Vec<(usize, usize)> {
 }
 
 #[test]
-fn the_default_router_is_the_grid_router() {
+fn the_default_router_is_vinka_the_grid_router() {
     assert_eq!(RouteParams::default().router, RouterKind::Grid);
+    assert_eq!((RouterKind::Grid.name(), RouterKind::Free.name()), ("vinka", "fluva"));
+    assert_eq!(RouterKind::parse("vinka"), Some(RouterKind::Grid));
+    assert_eq!(RouterKind::parse("fluva"), Some(RouterKind::Free));
+    // The names before the routers had names of their own still read.
     assert_eq!(RouterKind::parse("grid"), Some(RouterKind::Grid));
     assert_eq!(RouterKind::parse("free"), Some(RouterKind::Free));
-    assert_eq!(RouterKind::parse("Free"), None);
+    assert_eq!(RouterKind::parse("Fluva"), None);
     for kind in [RouterKind::Grid, RouterKind::Free] {
         assert_eq!(RouterKind::parse(kind.name()), Some(kind));
     }
@@ -62,12 +67,19 @@ fn the_choice_of_router_survives_the_trip_through_a_job() {
 }
 
 #[test]
-fn a_job_that_names_no_router_is_the_grid_routers() {
+fn a_job_that_names_no_router_is_vinkas() {
     // As every job, restore point and record written before there were two routers.
     let written = explore::route_to_json(&RouteParams { router: RouterKind::Free, ..RouteParams::default() });
     let old = Json::Obj(written.entries().filter(|(k, _)| *k != "router").map(|(k, v)| (k.to_string(), v.clone())).collect());
     assert!(old.get("router").is_none() && old.get("grid").is_some());
     assert_eq!(explore::route_from_json(&old).unwrap().router, RouterKind::Grid);
+    // One written with the old names reads as the router they named.
+    for (name, kind) in [("grid", RouterKind::Grid), ("free", RouterKind::Free)] {
+        let mut was = written.clone();
+        was.set("router", name.into());
+        assert_eq!(explore::route_from_json(&was).unwrap().router, kind);
+    }
+    assert_eq!(written.get("router").and_then(|v| v.as_str()), Some("fluva"));
     // A router this pcbcraft does not have is refused, not routed with another.
     let mut odd = written.clone();
     odd.set("router", "maze".into());
@@ -77,17 +89,17 @@ fn a_job_that_names_no_router_is_the_grid_routers() {
 #[test]
 fn a_habit_may_set_the_router() {
     let mut board = placed();
-    let asked = habits::pairs("route", &["--router".to_string(), "free".to_string()]).unwrap();
+    let asked = habits::pairs("route", &["--router".to_string(), "fluva".to_string()]).unwrap();
     let mut p = RouteParams::default();
     habits::apply_route(&mut p, &mut board, &asked).unwrap();
     assert_eq!(p.router, RouterKind::Free);
     let odd = habits::pairs("route", &["--router".to_string(), "maze".to_string()]).unwrap();
     let said = habits::apply_route(&mut p, &mut board, &odd).unwrap_err();
-    assert!(said.contains("grid") && said.contains("free"), "{said}");
+    assert!(said.contains("vinka") && said.contains("fluva"), "{said}");
 }
 
 #[test]
-fn the_free_router_runs_to_its_end_and_tells_what_is_open() {
+fn fluva_runs_to_its_end_and_tells_what_is_open() {
     let mut board = placed();
     let before = open_links(&board);
     assert!(!before.is_empty());
@@ -129,10 +141,10 @@ fn the_free_router_runs_to_its_end_and_tells_what_is_open() {
     assert!(!router.warnings.iter().any(|w| w.contains("not written yet")), "{:?}", router.warnings);
 }
 
-/// Routing what is open around copper that stays goes through the same door: the free router
-/// is given only the nets named, and the copper of the others is not touched.
+/// Routing what is open around copper that stays goes through the same door: FLUVA is given
+/// only the nets named, and the copper of the others is not touched.
 #[test]
-fn the_free_router_leaves_kept_copper_alone() {
+fn fluva_leaves_kept_copper_alone() {
     let mut board = placed();
     route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
     assert_eq!(drc::check(&board).missing_links(), 0);
@@ -154,10 +166,10 @@ fn the_free_router_leaves_kept_copper_alone() {
     assert_eq!(drc::check(&board).unconnected.iter().filter(|u| u.0 == net).count(), 0);
 }
 
-/// What the free router hands back is what the carrier tells, to the letter: this is all the
-/// rest of the program ever sees of a free routing.
+/// What FLUVA hands back is what the carrier tells, to the letter: this is all the rest of the
+/// program ever sees of a routing of FLUVA's.
 #[test]
-fn a_carrier_tells_what_the_free_router_handed_it() {
+fn a_carrier_tells_what_fluva_handed_it() {
     let board = placed();
     let params = RouteParams { router: RouterKind::Free, in_pad: vec!["U1.1".into()], ..RouteParams::default() };
     let track = Track { a: Pt::new(1.0, 1.0), b: Pt::new(4.0, 5.0), width: 0.2, layer: 0, net: 3, locked: false };
@@ -191,10 +203,10 @@ fn a_carrier_tells_what_the_free_router_handed_it() {
     let (tracks, vias) = r.emit();
     assert_eq!((tracks.len(), vias.len()), (1, 0));
     assert!((tracks[0].a.dist(tracks[0].b) - 5.0).abs() < 1e-9 && tracks[0].net == 3);
-    // A pad named for a via in the pad is told as not given one: those are the grid router's.
+    // A pad named for a via in the pad is told as not given one: those are VINKA's.
     assert_eq!(r.in_pad_missed.len(), 1);
     assert!(pcbcraft::link::escape_lines(&params, &r).iter().any(|l| l.contains("0 of 1 pad(s) named")));
-    // The grid router's stages do nothing on it, and nothing of what it carries is lost in them.
+    // VINKA's stages do nothing on it, and nothing of what it carries is lost in them.
     r.negotiate(&mut |_, _| true);
     r.optimize(&mut |_, _| true);
     let st = r.sample();
@@ -232,28 +244,30 @@ fn the_command_takes_the_router_by_name_and_names_the_choices() {
     // A router there is not: refused before any work, with the ones there are.
     let (code, said) = run(&dir, &["route", "p.kicad_pcb", "--router", "foo", "-o", "x.kicad_pcb"]);
     assert_eq!(code, Some(2), "{said}");
-    assert!(said.contains("--router") && said.contains("grid") && said.contains("free") && said.contains("foo"), "{said}");
+    assert!(said.contains("--router") && said.contains("vinka") && said.contains("fluva") && said.contains("foo"), "{said}");
     assert!(!dir.join("x.kicad_pcb").exists());
     // The other commands that take the options of route know it too.
     for words in [&["probe", "p.kicad_pcb", "--router", "foo"][..], &["explore", "p.kicad_pcb", "--router", "foo", "-o", "branches"]] {
         let (code, said) = run(&dir, words);
         assert_eq!(code, Some(2), "{}: {said}", words[0]);
-        assert!(said.contains("grid or free"), "{}: {said}", words[0]);
+        assert!(said.contains("vinka or fluva"), "{}: {said}", words[0]);
     }
     let (_, help) = run(&dir, &["route", "--help"]);
-    assert!(help.contains("--router grid|free"), "{help}");
+    assert!(help.contains("--router vinka|fluva"), "{help}");
 
-    // The grid router by its name is the run without the option.
-    let (code, said) = run(&dir, &["route", "p.kicad_pcb", "--router", "grid", "--quiet", "-o", "g.kicad_pcb"]);
+    // VINKA by its name is the run without the option, and by its old name too.
+    let (code, said) = run(&dir, &["route", "p.kicad_pcb", "--router", "vinka", "--quiet", "-o", "g.kicad_pcb"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("route      grid 0.1 mm"), "{said}");
     run(&dir, &["route", "p.kicad_pcb", "--quiet", "-o", "d.kicad_pcb"]);
     assert_eq!(std::fs::read(dir.join("g.kicad_pcb")).unwrap(), std::fs::read(dir.join("d.kicad_pcb")).unwrap());
+    run(&dir, &["route", "p.kicad_pcb", "--router", "grid", "--quiet", "-o", "o.kicad_pcb"]);
+    assert_eq!(std::fs::read(dir.join("g.kicad_pcb")).unwrap(), std::fs::read(dir.join("o.kicad_pcb")).unwrap());
 
-    // The free router from end to end: the board is written and checked, nothing of a grid is told.
-    let (code, said) = run(&dir, &["route", "p.kicad_pcb", "--router", "free", "-o", "f.kicad_pcb"]);
+    // FLUVA from end to end: the board is written and checked, nothing of a grid is told.
+    let (code, said) = run(&dir, &["route", "p.kicad_pcb", "--router", "fluva", "-o", "f.kicad_pcb"]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("route      free router, no grid"), "{said}");
+    assert!(said.contains("route      FLUVA, no grid"), "{said}");
     assert!(!said.contains("route      grid") && !said.contains("the router's maps"), "{said}");
     assert!(said.contains("wrote f.kicad_pcb"), "{said}");
     let (routed, _) = kicad::load(&dir.join("f.kicad_pcb")).unwrap_or_else(|e| panic!("{e}\n{said}"));
@@ -263,16 +277,16 @@ fn the_command_takes_the_router_by_name_and_names_the_choices() {
     let rep = drc::check(&routed);
     assert!(rep.missing_links() < drc::check(&bare).missing_links());
     assert_eq!(rep.count("clearance") + rep.count("edge") + rep.count("keepout") + rep.count("via_pad"), 0, "{said}");
-    // Pieces out of the pads first, then the free router: no acute corner where they meet.
+    // Pieces out of the pads first, then FLUVA: no acute corner where they meet.
     assert_eq!(rep.acute_corners, 0, "{said}");
     assert!(!said.contains("not written yet"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The app's Route with the router set to free: the run ends, the page hears of it, and Optimise
+/// The app's Route with the router set to Fluva: the run ends, the page hears of it, and Optimise
 /// has no routing of the session to carry on from.
 #[test]
-fn the_app_routes_with_the_free_router_and_keeps_no_grid_for_stage_two() {
+fn the_app_routes_with_fluva_and_keeps_no_grid_for_stage_two() {
     let dir = std::env::temp_dir().join(format!("pcbcraft-free-app-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("two")).unwrap();
@@ -297,7 +311,7 @@ fn the_app_routes_with_the_free_router_and_keeps_no_grid_for_stage_two() {
             let _ = tx.send((name.to_string(), payload));
         }
     });
-    session::call(&app, &events, "run_route", &Json::obj(vec![("params", r#"{"router":"free","passes":3,"live":true}"#.into())])).unwrap();
+    session::call(&app, &events, "run_route", &Json::obj(vec![("params", r#"{"router":"fluva","passes":3,"live":true}"#.into())])).unwrap();
     let mut heard = Vec::new();
     let done = loop {
         let (name, payload) = rx.recv_timeout(Duration::from_secs(60)).expect("the run ends");
@@ -319,7 +333,7 @@ fn the_app_routes_with_the_free_router_and_keeps_no_grid_for_stage_two() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The world of the free router and its legality queries (step 1 of PCB-62). Legal by
+// The world of FLUVA and its legality queries (step 1 of PCB-62). Legal by
 // construction stands on one property: whatever `cast` and `via_cast` let through, the board's
 // own check finds no fault in, and whatever they stop, the check (or, for holes, KiCad's
 // hole-to-hole rule) would fault, but for a band of a couple of micrometres round equality.
@@ -1133,7 +1147,7 @@ fn pad(rf: &str, x: f64, y: f64, net: usize, name: &str, size: (f64, f64), layer
 "#, size.0, size.1)
 }
 
-/// Route with the free router; the faults it answers for, which must be none.
+/// Route with FLUVA; the faults it answers for, which must be none.
 fn free_route(b: &mut Board, p: &RouteParams) -> Router {
     let r = route::route(b, p, &mut |_, _| true);
     let (f, h2h) = faults(b);
@@ -1309,7 +1323,7 @@ fn wall(rf: &str, x: f64, y: f64, w: f64, h: f64) -> String {
 "#)
 }
 
-/// Route with the free router as `route::route` would, with its profile.
+/// Route with FLUVA as `route::route` would, with its profile.
 fn free_profiled(b: &mut Board, p: &RouteParams) -> (Router, pcbcraft::free::Profile) {
     let (r, prof) = pcbcraft::free::route_profiled(b, p, &pcbcraft::free::FreeOpts::of(p), &mut |_, _| true);
     let (f, h2h) = faults(b);

@@ -13,15 +13,10 @@
 //! too hemmed in for a grid point of its own is entered through a short stub from its middle to a
 //! grid point beside it; the stub is checked against the exact shapes, without the margin.
 //!
-//! A second router, off any grid, has its place in `free`. Which of the two lays the tracks is a
+//! This router is VINKA; a second one, FLUVA, off any grid, has its place in `free`. Which of the two lays the tracks is a
 //! parameter ([`RouterKind`]): [`route`] hands the board to the one asked for, and what the free
 //! router did comes back in the shape of this module's [`Router`] ([`Router::carrier`]), which is
 //! what the rest of the program reads a routing from.
-
-/// The name this router goes by beside the others (as AI models have names): every run it makes
-/// keeps it, with the build, so that its results can be told from another router's and compared
-/// version by version.
-pub const ROUTER: &str = "vinka";
 
 use crate::board::*;
 use crate::geom::*;
@@ -78,36 +73,42 @@ impl LayerRole {
     }
 }
 
-/// Which router lays the tracks.
+/// Which router lays the tracks. Each goes by a name beside the others (as AI models have names):
+/// every run keeps the name of the one that laid its copper, with the build, so that its results
+/// can be told from another router's and compared version by version.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum RouterKind {
-    /// The router of this module: a search on a fine grid, the nets negotiating for its points.
+    /// VINKA, the router of this module: a search on a fine grid, the nets negotiating for its
+    /// points. The default.
     #[default]
     Grid,
-    /// The router of `free`: tracks laid by exact geometry, off any grid.
+    /// FLUVA, the router of `free`: tracks laid by exact geometry, off any grid.
     Free,
 }
 
 impl RouterKind {
+    /// The router by its name; "grid" and "free", the names before the routers had names of
+    /// their own, still read (jobs, habits and restore points written with them).
     pub fn parse(s: &str) -> Option<RouterKind> {
         Some(match s {
-            "grid" => RouterKind::Grid,
-            "free" => RouterKind::Free,
+            "vinka" | "grid" => RouterKind::Grid,
+            "fluva" | "free" => RouterKind::Free,
             _ => return None,
         })
     }
 
-    pub fn name(self) -> &'static str {
+    /// The name a run keeps and the command line takes.
+    pub const fn name(self) -> &'static str {
         match self {
-            RouterKind::Grid => "grid",
-            RouterKind::Free => "free",
+            RouterKind::Grid => "vinka",
+            RouterKind::Free => "fluva",
         }
     }
 
     /// The router named with `--router`, or the complaint that names the choices: one wording
     /// for the command line and for a habit.
     pub fn named(s: &str) -> Result<RouterKind, String> {
-        RouterKind::parse(s).ok_or_else(|| format!("--router: grid or free, not '{s}'"))
+        RouterKind::parse(s).ok_or_else(|| format!("--router: vinka or fluva (grid and free are their old names), not '{s}'"))
     }
 }
 
@@ -3916,7 +3917,7 @@ impl Router {
             rescue_side: (0, 0, 0),
             fans_used: 0,
             in_pad: 0,
-            in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: the free router sets no vias in pads")).collect(),
+            in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: FLUVA sets no vias in pads")).collect(),
             in_pad_named: Vec::new(),
             centred: Default::default(),
             walled: out.walled,

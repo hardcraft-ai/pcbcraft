@@ -274,7 +274,7 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
     let open: usize = out.nets.iter().map(|n| n.missing).sum();
     vec![
         format!(
-            "free: {} passes, {} searches ({} found, {} budget, {} walled, {} nothing), {} lay misses, {} taken back; open {open}, {} vias, {:.1} mm",
+            "fluva: {} passes, {} searches ({} found, {} budget, {} walled, {} nothing), {} lay misses, {} taken back; open {open}, {} vias, {:.1} mm",
             p.passes,
             p.searches,
             p.found,
@@ -287,11 +287,11 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
         ),
         format!(
-            "free: {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            "fluva: {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
             p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
-            "free: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}",
+            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}",
             per(p.casts),
             per(p.via_casts),
             per(p.expansions),
@@ -301,7 +301,7 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             p.acute_corners
         ),
         format!(
-            "free: failed searches met first: pads {}, kept copper {}, edge {}, keep-outs {}, banned layers {}; fixed {} / laid {}",
+            "fluva: failed searches met first: pads {}, kept copper {}, edge {}, keep-outs {}, banned layers {}; fixed {} / laid {}",
             p.walled_by[0], p.walled_by[1], p.walled_by[2], p.walled_by[3], p.walled_by[4], p.met_fixed, p.met_laid
         ),
     ]
@@ -1470,7 +1470,7 @@ impl<'b> Run<'b> {
         }
         self.last_tick = self.prof.searches;
         let found = self.prof.found;
-        self.report(cb, t0, "free", self.prof.searches / TICK, found);
+        self.report(cb, t0, "fluva", self.prof.searches / TICK, found);
     }
 
     /// Whether the run's casts are spent: the passes' share, or with the polish sweep's.
