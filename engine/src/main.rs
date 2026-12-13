@@ -7351,6 +7351,7 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
     let mut dropped = 0;
     for _ in 0..8 {
         let open = drc::check(b).airwires.len();
+        let hanging = drc::kicad_dangling(b).len();
         let mut tried: Vec<usize> = drc::kicad_dangling(b).into_iter().map(|x| x.0).filter(|&i| !b.tracks[i].locked && !old.contains(&key(&b.tracks[i]))).collect();
         tried.sort_unstable();
         tried.dedup();
@@ -7358,7 +7359,7 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
         // From the last, so that the indices before it stay.
         for &i in tried.iter().rev() {
             let t = b.tracks.remove(i);
-            if drc::check(b).airwires.len() > open {
+            if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() > hanging {
                 b.tracks.insert(i, t);
             } else {
                 dropped += 1;
@@ -7416,13 +7417,13 @@ fn pull_tight(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if !corners {
         // VINKA too (PCB-374): a net that came out with a track KiCad calls dangling, which it had
         // not as routed, gets its copper as routed back.
-        let back = pcbcraft::free::give_back(&mut tight, b, false);
-        if !back.is_empty() {
+        // Kept only where it brings no fault: the copper given back may lie where a neighbour
+        // pulled tight has gone meanwhile. What stays is left to drop_kicad_stubs.
+        let mut g = tight.clone();
+        let back = pcbcraft::free::give_back(&mut g, b, false);
+        if !back.is_empty() && hard_faults(&g) <= hard_faults(&tight) {
+            tight = g;
             println!("  as routed  {} net(s) keep their copper: pulled tight they had a track KiCad takes for dangling", back.len());
-        }
-        if drc::kicad_dangling(&tight).len() > drc::kicad_dangling(b).len() {
-            println!("tighten    nothing kept: pulled tight, the board had tracks KiCad takes for dangling it had not");
-            return;
         }
     }
     *b = tight;
