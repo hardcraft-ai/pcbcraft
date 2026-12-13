@@ -23,17 +23,14 @@ netclasses): pairs with their impedance, supplies with their current, radio line
 two, and nets named like `D+`/`D-`, `CANH`/`CANL`, `TX_P`/`TX_N` or an antenna pin, is not sorted: sort it before
 step 1, it is a standard step and not an extra. A board whose nets truly carry nothing special says so in a line.
 
-A class keeps a width and a gap, not the impedance they were worked out for, and a width holds for one build-up
-only. So every candidate whose build-up differs from the board's (another layer count, another fab build-up) has
-the widths of its impedance classes worked out again on its own copy, before its batch runs:
-
-```sh
-pcbcraft calc COPY.kicad_pcb --diff 90 --gap 0.2    # the pair's width on this candidate's build-up
-pcbcraft classes COPY.kicad_pcb --apply CLASSES.json # the class file with that width
-```
-
-and the table in step 4 names the width each candidate gives the pairs. Candidates of one build-up (the same
-layer count, only the directions changed) share the widths.
+A class that gives its target (`"zdiff": 90`, `"z0": 50`, skill netclasses) keeps the impedance in the rules
+file, not only the width. `pcbcraft layers BOARD N -o COPY.kicad_pcb` then works the widths out again for the
+copy's build-up and prints them (`impedance  USB: 90 ohm pair on F.Cu over In1.Cu: 0.186 mm … (was 0.304 mm)`),
+so every candidate of another layer count or fab build-up routes with its own widths. Candidates of one build-up
+(the same layer count, only the directions changed) share them. A class with a width and no target is not
+fitted: give it its target before the search, on the board itself (`classes --apply` writes only in the
+workspace), and the copies made after carry it. The table in step 4 names the width each candidate gives the
+pairs; `pcbcraft classes COPY` prints it.
 
 ## 1. What the board is and how it stands
 
