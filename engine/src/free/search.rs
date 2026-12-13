@@ -69,6 +69,9 @@ pub struct Costs {
     pub depth: usize,
     /// Goals cast at per expansion.
     pub goals: usize,
+    /// How much the distance still to go weighs against the cost so far: above 1 the search
+    /// heads for its goal sooner and gives up some length for it.
+    pub weight: f64,
 }
 
 /// A place a path may start or end.
@@ -679,7 +682,7 @@ impl<'w, 'h> Search<'w, 'h> {
 
     fn push(&mut self, id: u32, tier: u8, t: &Task) {
         let n = &self.nodes[id as usize];
-        let f = if n.goal != NONE { n.g } else { n.g + 1.2 * self.h(n.p, n.layer as usize, t) + if tier > 0 { self.costs.via } else { 0.0 } };
+        let f = if n.goal != NONE { n.g } else { n.g + self.costs.weight * self.h(n.p, n.layer as usize, t) + if tier > 0 { self.costs.via } else { 0.0 } };
         self.heap.push(Entry { f, g: n.g, id, tier });
     }
 

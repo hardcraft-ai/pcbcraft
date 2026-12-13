@@ -79,6 +79,44 @@ pub const PASSES: usize = 8;
 pub const CASCADE: usize = 3;
 /// Searches one transaction may spend routing again what it took up.
 pub const TX_SEARCHES: usize = 8;
+/// The casts of the search the other way, from a net's one other piece, that tells a walled-in
+/// piece before the search proper (`Run::link`).
+pub const PROBE_CASTS: usize = 8_000;
+/// The rescue after the passes: searches a transaction may spend, how deep its evictions may
+/// lead, rounds at most, and the casts it may spend in all.
+pub const RESCUE_TX_SEARCHES: usize = 24;
+pub const RESCUE_CASCADE: usize = 8;
+pub const RESCUE_ROUNDS: usize = 4;
+pub const RESCUE_CASTS: usize = 8_000_000;
+/// The rescue's prices of moving copper, as a share of the passes', and the weight of the
+/// distance still to go in its searches ([`HEURISTIC`] in the passes).
+pub const RESCUE_PRICE: f64 = 1.0;
+pub const RESCUE_WEIGHT: f64 = 1.2;
+/// The weight of the distance still to go in a search (`Costs::weight`).
+pub const HEURISTIC: f64 = 1.2;
+
+/// The limits of the rescue after the passes.
+#[derive(Clone, Copy, Debug)]
+pub struct Rescue {
+    /// Rounds at most; 0: no rescue.
+    pub rounds: usize,
+    /// Searches a transaction may spend.
+    pub searches: usize,
+    /// How deep its evictions may lead.
+    pub depth: usize,
+    /// Casts it may spend in all.
+    pub casts: usize,
+    /// Its prices of moving copper, as a share of the passes'.
+    pub price: f64,
+    /// The weight of the distance still to go in its searches.
+    pub weight: f64,
+}
+
+impl Default for Rescue {
+    fn default() -> Rescue {
+        Rescue { rounds: RESCUE_ROUNDS, searches: RESCUE_TX_SEARCHES, depth: RESCUE_CASCADE, casts: RESCUE_CASTS, price: RESCUE_PRICE, weight: RESCUE_WEIGHT }
+    }
+}
 /// The polish sweep's price of a via and of running across a layer's direction, where the
 /// parameters keep the grid router's defaults.
 pub const FREE_OPT_VIA_COST: f64 = 5.0;
@@ -144,6 +182,16 @@ pub struct Profile {
     pub stubs_taken: usize,
     /// Paths cut short at their first touch of their net's copper.
     pub trimmed: usize,
+    /// Searches the other way from one piece, and of those that found it walled in.
+    pub probes: usize,
+    pub probes_walled: usize,
+    /// Escapes planned before the run, and of those kept.
+    pub escapes: (usize, usize),
+    /// Rounds of the rescue run, and the links it joined.
+    pub rescue_rounds: usize,
+    pub rescued: usize,
+    /// In the rescue: searches, those that ran out of casts, transactions, those undone.
+    pub rescue_spent: [usize; 4],
 }
 
 /// A routing by the free router, as it hands it back.
@@ -184,6 +232,11 @@ pub struct FreeOpts {
     pub opt_dir_penalty: f64,
     /// Tracks slid to the middle of their gaps after (`route::centred`, by `RouteParams::centre`).
     pub centre: bool,
+    /// The rescue after the passes.
+    pub rescue: Rescue,
+    /// The escapes of dense parts and the vias in pads named (`--in-pad`, `--learn`), as the grid
+    /// router plans them, laid before the run (`PCBCRAFT_FREE_ESCAPES=0` leaves them out, for trials).
+    pub escapes: bool,
 }
 
 impl FreeOpts {
@@ -203,8 +256,18 @@ impl FreeOpts {
             opt_via_cost: if p.opt_via_cost != grid.opt_via_cost { p.opt_via_cost } else { FREE_OPT_VIA_COST },
             opt_dir_penalty: if p.opt_dir_penalty != grid.opt_dir_penalty { p.opt_dir_penalty } else { FREE_OPT_DIR_PENALTY },
             centre: p.centre,
+            rescue: rescue_of_env().unwrap_or_default(),
+            escapes: std::env::var("PCBCRAFT_FREE_ESCAPES").map_or(true, |v| v != "0"),
         }
     }
+}
+
+/// `PCBCRAFT_FREE_RESCUE=rounds,searches,depth,casts,price,weight`: the rescue's limits, for
+/// trials (a developer's switch, like `PCBCRAFT_FREE_PROFILE`).
+fn rescue_of_env() -> Option<Rescue> {
+    let v = std::env::var("PCBCRAFT_FREE_RESCUE").ok()?;
+    let n: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (n.len() == 6).then(|| Rescue { rounds: n[0] as usize, searches: n[1] as usize, depth: n[2] as usize, casts: n[3] as usize, price: n[4], weight: n[5] })
 }
 
 /// Route the board off the grid. `route::route` calls this after `route::clear_for`, so the
@@ -223,12 +286,25 @@ pub fn route_with(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: 
 /// [`route_with`], with what the run spent and met.
 pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (Router, Profile) {
     let t0 = Instant::now();
+    // The escapes of dense parts and the vias in pads named, planned by the grid router as it plans
+    // its own (one code for both routers): copper of their nets from here, which the run builds on.
+    let planner = opts.escapes.then(|| Router::new(board, params));
+    let escapes = planner.as_ref().map(|g| g.escapes()).unwrap_or_default();
+    let (nt, nv) = (board.tracks.len(), board.vias.len());
+    for (tracks, via) in &escapes {
+        board.tracks.extend(tracks.iter().cloned());
+        board.vias.push(via.clone());
+    }
     let mut out = {
         let mut run = Run::new(board, params, opts);
         run.route_all(cb, t0);
         run.final_check();
         run.outcome(t0)
     };
+    // The escapes come off the board again; those a path came to go with the router's copper.
+    board.tracks.truncate(nt);
+    board.vias.truncate(nv);
+    take_escapes(board, &escapes, &mut out);
     // Pieces out of pads that no path met go: they would end in nothing.
     let mut gone = out.taken_up.clone();
     gone.sort_unstable();
@@ -278,9 +354,73 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     }
     let profile = out.profile.clone();
     let mut r = Router::carrier(board, params, out);
+    if let Some(g) = &planner {
+        r.in_pad_of(g);
+    }
     r.centred = centred;
     cb(&r, &st);
     (r, profile)
+}
+
+/// The escapes a path of the run came to, put at the head of the router's copper; the others are
+/// left out. One is used where a track or via the run laid for its net ends on its stub or its via,
+/// or where it is a plane net's via down to its plane. Should the board so have more links open
+/// than with every escape, every escape goes in.
+fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome) {
+    if escapes.is_empty() {
+        return;
+    }
+    let nl = board.layers.len();
+    let planes = board.plane_layer_mask();
+    // A path that ends on the escape's own pad came to the pad, not to the escape.
+    let pads = board.abs_pads();
+    let start = |(tracks, via): &(Vec<Track>, Via)| tracks.first().map_or(via.pos, |t| t.a);
+    let pad_of: Vec<Option<usize>> = escapes.iter().map(|e| pads.iter().position(|q| q.net == e.1.net && q.shape.sdf(start(e)) <= 1e-6)).collect();
+    let on = |net: usize, p: Pt, layer_mask: u32, (tracks, via): &(Vec<Track>, Via), pad: Option<usize>| -> bool {
+        via.net == net
+            && !pad.is_some_and(|i| pads[i].layers & layer_mask != 0 && pads[i].shape.sdf(p) <= 1e-6)
+            && ((via.layer_mask(nl) & layer_mask != 0 && p.dist(via.pos) <= via.dia / 2.0 + 1e-6)
+                || tracks.iter().any(|t| layer_mask & (1 << t.layer) != 0 && dist_pt_seg(p, t.a, t.b) <= t.width / 2.0 + 1e-6))
+    };
+    let used: Vec<bool> = escapes
+        .iter()
+        .zip(&pad_of)
+        .map(|(e, &pad)| {
+            let v = &e.1;
+            v.layer_mask(nl) & planes & board.zone_layers(v.net) != 0
+                || out.tracks.iter().any(|t| on(t.net, t.a, 1 << t.layer, e, pad) || on(t.net, t.b, 1 << t.layer, e, pad))
+                || out.vias.iter().any(|w| on(w.net, w.pos, w.layer_mask(nl), e, pad))
+        })
+        .collect();
+    let with = |all: bool| -> (Vec<Track>, Vec<Via>) {
+        let mut t: Vec<Track> = Vec::new();
+        let mut v: Vec<Via> = Vec::new();
+        for (e, &u) in escapes.iter().zip(&used) {
+            if all || u {
+                t.extend(e.0.iter().cloned());
+                v.push(e.1.clone());
+            }
+        }
+        t.extend(out.tracks.iter().cloned());
+        v.extend(out.vias.iter().cloned());
+        (t, v)
+    };
+    let open_with = |t: &[Track], v: &[Via]| {
+        let mut b = board.clone();
+        b.tracks.extend(t.iter().cloned());
+        b.vias.extend(v.iter().cloned());
+        drc::check(&b).airwires.len()
+    };
+    let (mut t, mut v) = with(false);
+    if used.iter().any(|u| !u) {
+        let (ta, va) = with(true);
+        if open_with(&t, &v) > open_with(&ta, &va) {
+            (t, v) = (ta, va);
+        }
+    }
+    out.profile.escapes = (escapes.len(), v.len() - out.vias.len());
+    out.tracks = t;
+    out.vias = v;
 }
 
 /// The profile of a run as lines of text (`PCBCRAFT_FREE_PROFILE=1` prints them).
@@ -303,8 +443,8 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
         ),
         format!(
-            "fluva: {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
-            p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
+            "fluva: probes {} ({} walled); escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            p.probes, p.probes_walled, p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
             "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
@@ -470,8 +610,9 @@ struct Run<'b> {
     evicted: BTreeMap<usize, usize>,
     /// Per net: the casts its searches may spend this pass.
     budget: BTreeMap<usize, usize>,
-    /// Nets whose searches ran out of casts this pass.
+    /// Nets whose searches ran out of casts this pass, and in any pass.
     ran_out: BTreeSet<usize>,
+    starved: BTreeSet<usize>,
     prof: Profile,
     warnings: Vec<String>,
     base: (usize, usize),
@@ -480,6 +621,14 @@ struct Run<'b> {
     last_tick: usize,
     /// The pass running (0 before the first).
     pass: usize,
+    /// Searches a transaction may spend, and the depth its evictions may lead to: [`TX_SEARCHES`]
+    /// and [`CASCADE`], more in the rescue.
+    tx_searches: usize,
+    cascade_depth: usize,
+    /// The casts spent when the polish sweep began.
+    polish_from: usize,
+    /// The prices of moving copper, as a share of the passes' (less in the rescue).
+    price_share: f64,
 }
 
 /// Faults the router answers for on a board: clearance, edge, keep-out, via beside a pad (the
@@ -515,7 +664,7 @@ impl<'b> Run<'b> {
         let roles = route::roles_for(board, params);
         let nl = board.layers.len();
         let layer: Vec<f64> = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
-        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3 };
+        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3, weight: HEURISTIC };
         let opt_costs = Costs { via: opts.opt_via_cost, dir_penalty: opts.opt_dir_penalty, ..costs.clone() };
         // Clusters: gaps a track of the board's own width and clearance does not pass.
         let gap = board.rules.track_width + 2.0 * board.rules.clearance + 2.0 * HUG;
@@ -578,6 +727,7 @@ impl<'b> Run<'b> {
             evicted: BTreeMap::new(),
             budget: BTreeMap::new(),
             ran_out: BTreeSet::new(),
+            starved: BTreeSet::new(),
             prof: Profile::default(),
             warnings: Vec::new(),
             base: faults(board),
@@ -585,6 +735,10 @@ impl<'b> Run<'b> {
             ticks: Vec::new(),
             last_tick: 0,
             pass: 0,
+            tx_searches: TX_SEARCHES,
+            cascade_depth: CASCADE,
+            polish_from: 0,
+            price_share: 1.0,
         };
         run.find_stubs();
         // The stubs `route_whole` laid for this run, by their free ends: those it may take up.
@@ -1084,7 +1238,7 @@ impl<'b> Run<'b> {
             let vias = p.items.iter().filter(|&&i| matches!(self.w.item(i).kind, Kind::Via { .. })).count();
             let moved = self.evicted.get(&p.net).copied().unwrap_or(0);
             let dep = deps.get(&p.conn).copied().unwrap_or(0);
-            out[p.conn as usize] = (2.0 * via + 2.0) * (1 + moved) as f64 * (1 + dep) as f64 + via * vias as f64;
+            out[p.conn as usize] = self.price_share * ((2.0 * via + 2.0) * (1 + moved) as f64 * (1 + dep) as f64 + via * vias as f64);
         }
         out
     }
@@ -1392,11 +1546,26 @@ impl<'b> Run<'b> {
             t.searches += 1;
         }
         let casts = self.casts_of(net);
+        // A net whose search ran out of casts before, with one piece to reach: first a small search
+        // the other way, from that piece. Where it is walled in, that search ends soon having
+        // tried every way, and the link fails without spending the casts of a search that cannot
+        // prove there is no way (the passes after the first spent most of their time so).
+        if !plane && tgt.len() == 1 && self.starved.contains(&net) {
+            let back_src = self.attaches(net, &comps[tgt[0]], tgt[0], false);
+            let back_tgt = self.attaches(net, &comps[src], src, true);
+            self.prof.probes += 1;
+            if let Err(Fail::Walled) = self.search(net, back_src, back_tgt, None, prices.as_deref(), PROBE_CASTS) {
+                self.prof.probes_walled += 1;
+                failed.insert(key);
+                return Link::Failed;
+            }
+        }
         let f = match self.search(net, sources, targets, land, prices.as_deref(), casts) {
             Ok(f) => f,
             Err(e) => {
                 if e == Fail::Budget {
                     self.ran_out.insert(net);
+                    self.starved.insert(net);
                 }
                 failed.insert(key);
                 return Link::Failed;
@@ -1482,17 +1651,17 @@ impl<'b> Run<'b> {
     }
 
     /// Route again, inside a transaction, the open links of nets it took up: crossing copper
-    /// not laid in the transaction nor moved this pass while `depth` < [`CASCADE`], at most
-    /// [`TX_SEARCHES`] searches in all.
+    /// not laid in the transaction nor moved this pass while `depth` < `cascade_depth`, at most
+    /// `tx_searches` searches in all.
     fn reroute(&mut self, tx: &mut Tx, nets: &[usize], depth: usize) {
         for &n in nets {
             let mut failed = BTreeSet::new();
             let cap = 2 * self.components(n).len() + 8;
             for _ in 0..cap {
-                if tx.searches >= TX_SEARCHES {
+                if tx.searches >= self.tx_searches {
                     return;
                 }
-                if self.link(n, &mut failed, depth < CASCADE, Some(tx), depth) == Link::Nothing {
+                if self.link(n, &mut failed, depth < self.cascade_depth, Some(tx), depth) == Link::Nothing {
                     break;
                 }
             }
@@ -1548,8 +1717,10 @@ impl<'b> Run<'b> {
         self.prof.casts + self.prof.via_casts >= RUN_CASTS
     }
 
+    /// Whether the polish sweep's casts are spent: [`POLISH_CASTS`] past the passes' share, or
+    /// past where the rescue left off when it ran beyond that share.
     fn polish_spent(&self) -> bool {
-        self.prof.casts + self.prof.via_casts >= RUN_CASTS + POLISH_CASTS
+        self.prof.casts + self.prof.via_casts >= RUN_CASTS.max(self.polish_from) + POLISH_CASTS
     }
 
     /// The net order of a pass: planes first, then those that failed the pass before, then by
@@ -1615,9 +1786,6 @@ impl<'b> Run<'b> {
         if self.params.blind || !self.params.vias_spec.is_empty() {
             self.warnings.push("blind and buried vias are VINKA's: FLUVA lays through vias only (route --router vinka --blind)".into());
         }
-        if self.params.fanout_pitch != RouteParams::default().fanout_pitch && self.params.fanout_pitch > 0.0 {
-            self.warnings.push("--fanout-pitch is VINKA's: FLUVA lays no escape vias before routing, it finds its vias as it searches".into());
-        }
         let mut failed_before: BTreeSet<usize> = BTreeSet::new();
         let mut pass = 0;
         loop {
@@ -1672,10 +1840,60 @@ impl<'b> Run<'b> {
                 break;
             }
         }
+        self.rescue(cb, t0);
         self.polish(cb, t0);
         // What no path met of the stubs goes, on every net.
         let all: Vec<usize> = self.nets.iter().map(|x| x.0).collect();
         self.take_up_stubs(&all);
+    }
+
+    /// The rescue, after the passes: the nets still open, shortest open link first, each tried
+    /// again with every connection movable once more (nothing stands from the passes) and its
+    /// transactions given more searches and deeper evictions, so that the nets in the way may be
+    /// routed again around it, and those in theirs. A transaction is kept only when the nets it
+    /// touched have fewer links open after it, as in the passes. Rounds until one gains nothing,
+    /// or its casts are spent.
+    fn rescue(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
+        let Rescue { rounds, searches, depth, casts, price, weight } = self.opts.rescue;
+        if rounds == 0 || !self.opts.evict || self.stopped || self.total_open() == 0 {
+            return;
+        }
+        let limits = (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight);
+        (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = (searches, depth, price, weight);
+        let spent0 = self.prof.casts + self.prof.via_casts;
+        let over = |r: &Run| r.prof.casts + r.prof.via_casts >= spent0 + casts;
+        let found0 = self.prof.found;
+        let open0 = self.total_open();
+        let was = [self.prof.searches, self.prof.failed_budget, self.prof.transactions, self.prof.rollbacks];
+        for round in 1..=rounds {
+            let before = self.total_open();
+            self.frozen.clear();
+            let open: Vec<usize> = self.order(&BTreeSet::new()).into_iter().filter(|&n| self.open(n) > 0).collect();
+            for net in open {
+                if self.stopped || over(self) {
+                    break;
+                }
+                self.why.remove(&net);
+                let mut failed = BTreeSet::new();
+                let cap = 2 * self.components(net).len() + 8;
+                for _ in 0..cap {
+                    if self.stopped || over(self) || self.link(net, &mut failed, true, None, 0) == Link::Nothing {
+                        break;
+                    }
+                    self.tick(cb, t0);
+                }
+            }
+            self.prof.rescue_rounds = round;
+            if self.total_open() >= before || self.stopped || over(self) {
+                break;
+            }
+        }
+        self.prof.rescued = open0.saturating_sub(self.total_open());
+        let now = [self.prof.searches, self.prof.failed_budget, self.prof.transactions, self.prof.rollbacks];
+        self.prof.rescue_spent = [now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3]];
+        (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = limits;
+        let found = self.prof.found - found0;
+        self.report(cb, t0, "rescue", 1, found);
     }
 
     /// The polish sweep (review-control A5): each path, the longest detour first, taken up with
@@ -1685,6 +1903,7 @@ impl<'b> Run<'b> {
         if !self.opts.polish || self.stopped || self.paths.iter().all(|p| !p.alive) {
             return;
         }
+        self.polish_from = self.prof.casts + self.prof.via_casts;
         std::mem::swap(&mut self.costs, &mut self.opt_costs);
         let mut order: Vec<(f64, usize)> = (0..self.paths.len())
             .filter(|&k| self.paths[k].alive)
@@ -1709,7 +1928,7 @@ impl<'b> Run<'b> {
             self.touch(&mut tx, net);
             self.rip(k, Some(&mut tx));
             self.cascade(&[net], Some(&mut tx));
-            self.reroute(&mut tx, &[net], CASCADE);
+            self.reroute(&mut tx, &[net], self.cascade_depth);
             if self.better(&tx) {
                 self.prof.polish_kept += 1;
             } else {

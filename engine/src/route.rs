@@ -3533,6 +3533,38 @@ impl Router {
             + self.heap.capacity() * 8
     }
 
+    /// The escapes this router planned before routing, whole, as copper: per pad, the stub from
+    /// its middle out to the via (none for a via in the pad) and the via. The free router lays
+    /// them before it routes and takes up those nothing came to; the grid router lays them as
+    /// far as its paths used them (`emit`).
+    pub fn escapes(&self) -> Vec<(Vec<Track>, Via)> {
+        let mut out = Vec::new();
+        for ns in &self.nets {
+            let Size { w, vd, drill, .. } = self.sizes[ns.k];
+            for term in &ns.terms {
+                let Some(fan) = &term.fan else { continue };
+                let (l, first) = self.pos(fan.stub[0]);
+                let last = self.pos(fan.stub[fan.stub.len() - 1]).1;
+                let mut tracks = Vec::new();
+                if first.dist(term.center) > 1e-6 {
+                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
+                }
+                if last.dist(first) > 1e-6 {
+                    tracks.push(Track { a: first, b: last, width: w, layer: l, net: ns.net, locked: false });
+                }
+                out.push((tracks, Via { pos: last, dia: vd, drill, net: ns.net, span: self.via_span(fan.span), locked: false }));
+            }
+        }
+        out
+    }
+
+    /// How many of the escapes were vias in pads, and why each pad named with `--in-pad` got
+    /// none (`in_pad`, `in_pad_missed`): for a carrier, from the router that planned them.
+    pub fn in_pad_of(&mut self, planner: &Router) {
+        self.in_pad = planner.in_pad;
+        self.in_pad_missed = planner.in_pad_missed.clone();
+    }
+
     pub fn emit(&self) -> (Vec<Track>, Vec<Via>) {
         // A carrier has no paths to make copper of: it gives what the free router laid.
         if let Some(c) = &self.carried {
