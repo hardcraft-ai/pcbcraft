@@ -81,10 +81,14 @@ One folder per candidate, every placement in it (a board copied by hand takes it
 rules), one batch per candidate:
 
 ```sh
-pcbcraft queue add DIR_B --note "stack-up B: 4 layers, In2 3V3 opened (any)" -- route --link open --layers h,plane,any,v
+pcbcraft queue add DIR_B --note "stack-up B: 4 layers, In2 3V3 opened (any)" -- route --link open --layers h,plane,any,v --learn 2
 pcbcraft queue wait --batch N
 pcbcraft queue --rank --batch N --top 20      # open links, faults, vias, copper, best first
 ```
+
+`--learn 2` belongs in every candidate: the links left open on a dense board are mostly a ball or a fine pad
+walled in, and a via in the pad or beside it frees them (on PGM2023 it took 3 of 8 placements from 1-3 open to 0).
+Without it a stack-up is judged by what one pass leaves, not by what it can carry.
 
 Routing a placement takes a minute or two; the daemon runs as many at once as the machine allows, so 5 candidates
 on 5 placements (25 runs) take a quarter of an hour or so on a machine of ten cores. Tell the user the batch

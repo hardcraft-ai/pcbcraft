@@ -316,8 +316,9 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         say(format!("  {:<10} {state}; its {kept} piece(s) kept, {tracks} track(s) and {vias} via(s) added", b.net_name(n)));
     }
     if let Some(r) = &router {
+        let anew: Vec<&str> = if ask.anew { nets.iter().map(|&n| b.net_name(n)).collect() } else { Vec::new() };
         for l in failed_lines(b, r) {
-            say(l);
+            say(laid_again_already(l, &anew));
         }
     }
     // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
@@ -372,6 +373,24 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
         }
     }
     out
+}
+
+const FREE_IT: &str = "    to free it: pcbcraft route BOARD ";
+
+/// A "to free it" line that would ask for the very run just made, every net of it laid again
+/// with --anew already: told instead what is left to try (PCB-377), so that the advice does not
+/// go round in a circle.
+pub fn laid_again_already(line: String, anew: &[&str]) -> String {
+    let Some(rest) = line.strip_prefix(FREE_IT) else { return line };
+    let Some(rest) = rest.split(" --anew").next() else { return line };
+    let named: Vec<&str> = rest.split("--link ").map(str::trim).filter(|w| !w.is_empty()).collect();
+    if anew.is_empty() || named.is_empty() || !named.iter().all(|w| anew.contains(w)) {
+        return line;
+    }
+    format!(
+        "    its walls were laid again with it in this run already: a via beside the pad may free it, pcbcraft route BOARD --link {} --learn 2; else the part in the way moved (pcbcraft room BOARD REF, pcbcraft move)",
+        named[0]
+    )
 }
 
 /// What the router warns of, the plane nets, and every net that did not get through with the
@@ -582,7 +601,7 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             } else if free_without_vias {
                 out.push(format!("    with that via gone the pad has a way out: pcbcraft route BOARD --link {name}"));
             } else if !walls.is_empty() && lone.is_empty() {
-                out.push(format!("    to free it: pcbcraft route BOARD {} --anew (the walls laid again with it)", anew.join(" ")));
+                out.push(format!("{FREE_IT}{} --anew (the walls laid again with it)", anew.join(" ")));
             } else if !walls.is_empty() {
                 out.push(format!("    after the via: pcbcraft route BOARD --link {name}; if the pad stays open, the walls laid again with it: pcbcraft route BOARD {} --anew", anew.join(" ")));
             } else if !lone.is_empty() {
@@ -591,4 +610,21 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_does_not_ask_for_the_run_just_made() {
+        let line = format!("{FREE_IT}--link /A --link /B --anew (the walls laid again with it)");
+        // The walls were laid again with it already: something else is told.
+        let told = laid_again_already(line.clone(), &["/A", "/B", "/C"]);
+        assert!(told.contains("--link /A --learn 2"), "{told}");
+        // A wall not in the run, or no --anew at all: the advice stays.
+        assert_eq!(laid_again_already(line.clone(), &["/A"]), line);
+        assert_eq!(laid_again_already(line.clone(), &[]), line);
+        assert_eq!(laid_again_already("  failed     /A".into(), &["/A"]), "  failed     /A");
+    }
 }
