@@ -144,6 +144,10 @@ pub struct Task<'a> {
     pub prices: Option<&'a [f64]>,
     /// Casts this search may spend; 0: the costs' own.
     pub casts: usize,
+    /// The cost to the targets round what is fixed, where it was worked out (a trial, PCB-375).
+    pub field: Option<&'a super::field::Field>,
+    /// How much more than the search's own weight the field's estimate weighs (1: as much).
+    pub field_weight: f64,
 }
 
 /// A path found: its points with their layers, in order from the source. Two points in a row on one
@@ -676,6 +680,9 @@ impl<'w, 'h> Search<'w, 'h> {
         if t.land.is_some() {
             // The plane is a via away from anywhere it lies under.
             best = best.min(self.costs.via);
+        }
+        if let Some(v) = t.field.and_then(|f| f.at(p, layer)) {
+            best = best.max(v * t.field_weight);
         }
         best
     }

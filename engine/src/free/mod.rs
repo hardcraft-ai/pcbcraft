@@ -36,6 +36,7 @@
 //! the grid router's defaults, that is, where someone set them: [`FreeOpts::of`]. A value set to just
 //! the grid default reads as not set; that is the one price of keeping `RouteParams` as it is.
 
+pub mod field;
 pub mod geom;
 pub mod hull;
 pub mod search;
@@ -79,6 +80,8 @@ pub const PASSES: usize = 8;
 pub const CASCADE: usize = 3;
 /// Searches one transaction may spend routing again what it took up.
 pub const TX_SEARCHES: usize = 8;
+/// A link shorter than this is searched without a cost field (a trial, PCB-375), mm.
+pub const FIELD_FROM: f64 = 3.0;
 /// The rescue after the passes: searches a transaction may spend, how deep its evictions may
 /// lead, rounds at most, and the casts it may spend in all.
 pub const RESCUE_TX_SEARCHES: usize = 24;
@@ -179,6 +182,11 @@ pub struct Profile {
     pub stubs_taken: usize,
     /// Paths cut short at their first touch of their net's copper.
     pub trimmed: usize,
+    /// Runs side by side, and which of them was kept (0: the first).
+    pub side: (usize, usize),
+    /// Cost fields worked out, and the time they took.
+    pub fields: usize,
+    pub field_ms: u128,
     /// Escapes planned before the run, and of those kept.
     pub escapes: (usize, usize),
     /// Rounds of the rescue run, and the links it joined.
@@ -231,6 +239,15 @@ pub struct FreeOpts {
     /// The escapes of dense parts and the vias in pads named (`--in-pad`, `--learn`), as the grid
     /// router plans them, laid before the run (`PCBCRAFT_FREE_ESCAPES=0` leaves them out, for trials).
     pub escapes: bool,
+    /// The weight of the distance still to go in the searches ([`HEURISTIC`]).
+    pub weight: f64,
+    /// The cost round what is fixed as the searches' estimate: its raster's cell (None: none),
+    /// and how much more than `weight` it weighs.
+    pub field: Option<f64>,
+    pub field_weight: f64,
+    /// Runs side by side, each a variant of these settings ([`FreeOpts::variants`]); the best is
+    /// kept. 1: this one alone.
+    pub side: usize,
 }
 
 impl FreeOpts {
@@ -252,7 +269,35 @@ impl FreeOpts {
             centre: p.centre,
             rescue: rescue_of_env().unwrap_or_default(),
             escapes: std::env::var("PCBCRAFT_FREE_ESCAPES").map_or(true, |v| v != "0"),
+            weight: env_f64("PCBCRAFT_FREE_WEIGHT").unwrap_or(HEURISTIC),
+            field: env_f64("PCBCRAFT_FREE_FIELD").filter(|&c| c > 0.0),
+            field_weight: env_f64("PCBCRAFT_FREE_FIELD_W").unwrap_or(1.0),
+            side: env_f64("PCBCRAFT_FREE_SIDE").map_or(1, |v| v.max(1.0) as usize),
         }
+    }
+}
+
+fn env_f64(name: &str) -> Option<f64> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+impl FreeOpts {
+    /// The settings of `side` runs side by side: these first, then others that weigh the distance
+    /// still to go differently, with and without the cost round what is fixed. On a dense board a
+    /// small change moves which links stay open both ways; of several runs the best is kept.
+    pub fn variants(&self) -> Vec<FreeOpts> {
+        let mut out = vec![self.clone()];
+        let others: [(f64, Option<f64>, f64); 5] = [(HEURISTIC, Some(0.2), 1.4), (HEURISTIC, Some(0.2), 1.0), (1.5, None, 1.0), (1.5, Some(0.2), 1.4), (1.0, None, 1.0)];
+        for (w, f, fw) in others {
+            if out.len() >= self.side {
+                break;
+            }
+            let o = FreeOpts { weight: w, field: f, field_weight: fw, side: 1, ..self.clone() };
+            if !out.iter().any(|x| x.weight == o.weight && x.field == o.field && x.field_weight == o.field_weight) {
+                out.push(o);
+            }
+        }
+        out
     }
 }
 
@@ -296,11 +341,44 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
         board.tracks.extend(tracks.iter().cloned());
         board.vias.push(via.clone());
     }
-    let mut out = {
+    let variants = opts.variants();
+    let mut out = if variants.len() <= 1 {
         let mut run = Run::new(board, params, opts);
         run.route_all(cb, t0);
         run.final_check();
         run.outcome(t0)
+    } else {
+        // The first on this thread, telling the callback as it goes; the others beside it.
+        let b: &Board = board;
+        let (first, others) = std::thread::scope(|s| {
+            let hands: Vec<_> = variants[1..]
+                .iter()
+                .map(|o| {
+                    s.spawn(move || {
+                        let mut run = Run::new(b, params, o);
+                        run.route_all(&mut |_, _| true, t0);
+                        run.final_check();
+                        run.outcome(t0)
+                    })
+                })
+                .collect();
+            let mut run = Run::new(b, params, &variants[0]);
+            run.route_all(cb, t0);
+            run.final_check();
+            let first = run.outcome(t0);
+            (first, hands.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<Outcome>>())
+        });
+        let score = |o: &Outcome| (o.nets.iter().map(|n| n.missing).sum::<usize>(), o.vias.len(), (o.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>() * 1000.0) as i64);
+        let mut best = first;
+        let mut which = 0;
+        for (i, o) in others.into_iter().enumerate() {
+            if score(&o) < score(&best) {
+                best = o;
+                which = i + 1;
+            }
+        }
+        best.profile.side = (variants.len(), which);
+        best
     };
     // The escapes come off the board again; those a path came to go with the router's copper.
     board.tracks.truncate(nt);
@@ -444,16 +522,18 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
         ),
         format!(
-            "fluva: escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
-            p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
+            "fluva: side by side {} kept #{}; escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            p.side.0, p.side.1, p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
-            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
+            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching, {} fields in {} ms; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
             per(p.casts),
             per(p.via_casts),
             per(p.expansions),
             per(p.nodes),
             p.search_ms,
+            p.fields,
+            p.field_ms,
             p.sites_pooled,
             p.acute_corners,
             p.kicad_dangling
@@ -629,6 +709,8 @@ struct Run<'b> {
     cascade_depth: usize,
     /// The casts spent when the polish sweep began.
     polish_from: usize,
+    /// The raster of fixed things the searches' cost fields are worked out on (a trial).
+    fixed_map: Option<field::FixedMap>,
     /// The prices of moving copper, as a share of the passes' (less in the rescue).
     price_share: f64,
 }
@@ -666,7 +748,7 @@ impl<'b> Run<'b> {
         let roles = route::roles_for(board, params);
         let nl = board.layers.len();
         let layer: Vec<f64> = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
-        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3, weight: HEURISTIC };
+        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3, weight: opts.weight };
         let opt_costs = Costs { via: opts.opt_via_cost, dir_penalty: opts.opt_dir_penalty, ..costs.clone() };
         // Clusters: gaps a track of the board's own width and clearance does not pass.
         let gap = board.rules.track_width + 2.0 * board.rules.clearance + 2.0 * HUG;
@@ -740,8 +822,15 @@ impl<'b> Run<'b> {
             tx_searches: TX_SEARCHES,
             cascade_depth: CASCADE,
             polish_from: 0,
+            fixed_map: None,
             price_share: 1.0,
         };
+        if let Some(cell) = opts.field {
+            let narrow = board.classes.iter().map(|c| c.track_width).fold(board.rules.track_width, f64::min);
+            let close = board.classes.iter().map(|c| c.clearance).fold(board.rules.clearance, f64::min);
+            let via = board.classes.iter().map(|c| c.via_dia).fold(board.rules.via_dia, f64::min);
+            run.fixed_map = Some(field::FixedMap::new(&run.w, cell, narrow / 2.0 + close, via / 2.0 + close));
+        }
         run.find_stubs();
         // The stubs `route_whole` laid for this run, by their free ends: those it may take up.
         if !params.keep && !params.stub_ends.is_empty() {
@@ -1026,7 +1115,26 @@ impl<'b> Run<'b> {
             vias_ok: !self.w.rules.no_vias(net),
             prices,
             casts,
+            field: None,
+            field_weight: self.opts.field_weight,
         };
+        // The cost round what is fixed, for a link of some length (a trial: PCBCRAFT_FREE_FIELD).
+        let field = match &self.fixed_map {
+            Some(m) if task.land.is_none() && d > FIELD_FROM => {
+                let tf = Instant::now();
+                let seeds: Vec<(Pt, Option<Pt>, u32)> = task.targets.iter().map(|a| match a.seg {
+                    None => (a.p, None, a.layers),
+                    Some((p, q)) => (p, Some(q), a.layers),
+                }).collect();
+                let src: Vec<Pt> = task.sources.iter().map(|s| s.p).collect();
+                let f = m.field(&self.w, task.prices, net, task.layers, task.vias_ok, self.costs.via, &seeds, &src);
+                self.prof.fields += 1;
+                self.prof.field_ms += tf.elapsed().as_millis();
+                Some(f)
+            }
+            _ => None,
+        };
+        task.field = field.as_ref();
         let mut s = Search::new(&self.w, &mut self.hulls, &mut self.pool, &self.costs);
         let mut r = s.run(&task);
         if matches!(r, Err(Fail::Walled)) && task.window.is_some() {
