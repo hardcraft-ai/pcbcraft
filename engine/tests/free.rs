@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The choice of router (`--router grid|free`) and its way through the program: the parameters,
-//! a job, a habit, the command line, the app. The free router itself is not written yet: where a
-//! test says what it leaves undone, a comment marks the lines the real router turns round.
+//! a job, a habit, the command line, the app; the free router's world, hulls, via sites and search
+//! (PCB-62, steps 1 to 3), and what it lays on small boards and made-up ones.
 
 use pcbcraft::board::Track;
 use pcbcraft::explore::{self, Job};
@@ -101,7 +101,7 @@ fn the_free_router_runs_to_its_end_and_tells_what_is_open() {
         true
     });
     assert_eq!(router.kind(), RouterKind::Free);
-    assert_eq!(steps, vec!["free"], "the callback hears of the run");
+    assert_eq!(steps.last(), Some(&"negotiate"), "the callback hears of the run, last at its end: {steps:?}");
     assert_eq!(router.stats.len(), steps.len());
     // No grid behind it.
     assert_eq!(router.grid_size(), (0, 0, board.layers.len()));
@@ -118,14 +118,15 @@ fn the_free_router_runs_to_its_end_and_tells_what_is_open() {
     assert_eq!(lines.iter().filter(|l| l.starts_with("  failed ")).count(), failed.len());
     assert!(pcbcraft::link::escape_lines(&params, &router).is_empty());
 
-    // THE REAL ROUTER TURNS THESE ROUND: for now no copper is laid, every net is as open as it
-    // was, each for the reason that the router is not written, and a warning says so.
-    assert!(board.tracks.is_empty() && board.vias.is_empty());
+    // Copper is laid, what it carries is what is on the board, fewer links are open than before,
+    // and every net left open says why in the router's own words.
+    assert!(!board.tracks.is_empty());
     let (tracks, vias) = router.emit();
-    assert!(tracks.is_empty() && vias.is_empty());
-    assert_eq!(open_links(&board), before);
-    assert!(failed.iter().all(|&(n, _)| router.why_open(n).is_some_and(|w| w.contains("no tracks yet"))));
-    assert!(router.warnings.iter().any(|w| w.contains("not written yet")), "{:?}", router.warnings);
+    assert_eq!((tracks.len(), vias.len()), (board.tracks.len(), board.vias.len()));
+    let sum = |v: &[(usize, usize)]| v.iter().map(|x| x.1).sum::<usize>();
+    assert!(sum(&open_links(&board)) < sum(&before) / 2, "{:?} against {:?}", open_links(&board), before);
+    assert!(failed.iter().all(|&(n, _)| router.why_open(n).is_some_and(|w| !w.is_empty())));
+    assert!(!router.warnings.iter().any(|w| w.contains("not written yet")), "{:?}", router.warnings);
 }
 
 /// Routing what is open around copper that stays goes through the same door: the free router
@@ -139,14 +140,18 @@ fn the_free_router_leaves_kept_copper_alone() {
     board.tracks.retain(|t| t.net != net);
     board.vias.retain(|v| v.net != net);
     let kept = (board.tracks.len(), board.vias.len());
+    let others = |b: &pcbcraft::board::Board| (b.tracks.iter().filter(|t| t.net != net).map(|t| (t.a, t.b, t.layer, t.net)).collect::<Vec<_>>(), b.vias.iter().filter(|v| v.net != net).count());
+    let before = others(&board);
     let params = RouteParams { router: RouterKind::Free, ..RouteParams::default() };
     let (nets, router) = pcbcraft::rework::complete(&mut board, &params, &mut |_, _| true);
     assert_eq!(nets, vec![net]);
     let router = router.expect("something was open");
     assert_eq!(router.net_count(), 1);
-    assert_eq!((board.tracks.len(), board.vias.len()), kept, "the other nets keep their copper");
-    // THE REAL ROUTER TURNS THIS ROUND: the net is joined, and `failed` is empty.
-    assert_eq!(router.failed().iter().map(|f| f.0).collect::<Vec<_>>(), vec![net]);
+    assert_eq!(others(&board), before, "the other nets keep their copper");
+    assert!(board.tracks.len() > kept.0, "the net got copper again");
+    // The net is joined, and `failed` is empty.
+    assert_eq!(router.failed(), vec![]);
+    assert_eq!(drc::check(&board).unconnected.iter().filter(|u| u.0 == net).count(), 0);
 }
 
 /// What the free router hands back is what the carrier tells, to the letter: this is all the
@@ -253,11 +258,12 @@ fn the_command_takes_the_router_by_name_and_names_the_choices() {
     assert!(said.contains("wrote f.kicad_pcb"), "{said}");
     let (routed, _) = kicad::load(&dir.join("f.kicad_pcb")).unwrap_or_else(|e| panic!("{e}\n{said}"));
     let (bare, _) = kicad::load(&dir.join("p.kicad_pcb")).unwrap();
-    // THE REAL ROUTER TURNS THESE ROUND: for now the board comes out as bare as it went in, and
-    // the run says that the router is not written.
-    assert!(routed.tracks.is_empty() && routed.vias.is_empty());
-    assert_eq!(drc::check(&routed).missing_links(), drc::check(&bare).missing_links());
-    assert!(said.contains("not written yet") && said.contains("  failed     "), "{said}");
+    // The board comes out routed, legal, and with fewer links open than it went in with.
+    assert!(!routed.tracks.is_empty());
+    let rep = drc::check(&routed);
+    assert!(rep.missing_links() < drc::check(&bare).missing_links());
+    assert_eq!(rep.count("clearance") + rep.count("edge") + rep.count("keepout") + rep.count("via_pad"), 0, "{said}");
+    assert!(!said.contains("not written yet"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -301,12 +307,12 @@ fn the_app_routes_with_the_free_router_and_keeps_no_grid_for_stage_two() {
     assert!(done.get("error").is_none(), "{}", done.write());
     let progress: Vec<&Json> = heard.iter().filter(|h| h.0 == "progress").map(|h| &h.1).collect();
     assert!(!progress.is_empty(), "the page hears of the run");
-    assert_eq!(progress.last().unwrap().get("stage").and_then(|v| v.as_str()), Some("free"));
+    assert_eq!(progress.last().unwrap().get("stage").and_then(|v| v.as_str()), Some("negotiate"));
     assert!(heard.iter().any(|h| h.0 == "warnings"));
     assert_eq!(done.get("can_optimize").and_then(|v| v.as_bool()), Some(false), "no grid kept for stage two");
-    // THE REAL ROUTER TURNS THESE ROUND: for now the link stays open and no copper is shown.
-    assert_eq!(done.get("tracks").map(|v| v.as_arr().len()), Some(0));
-    assert_eq!(done.path(&["metrics", "unconnected_links"]).and_then(|v| v.as_f64()), Some(1.0));
+    // The link is made, and the page is shown its copper.
+    assert!(done.get("tracks").map_or(0, |v| v.as_arr().len()) > 0, "{}", done.write());
+    assert_eq!(done.path(&["metrics", "unconnected_links"]).and_then(|v| v.as_f64()), Some(0.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1098,4 +1104,291 @@ fn via_sites_are_legal_and_inside_the_board() {
     assert_eq!(pool.find(Pt::new(1.06, 1.02)), Some(Pt::new(1.0, 1.0)));
     pool.add(Pt::new(3.0, 1.0));
     assert_eq!(pool.ahead(Pt::new(2.0, 1.0), Pt::new(9.0, 1.0), 3, 3.0), vec![Pt::new(3.0, 1.0)]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The search and one pass (step 3 of PCB-62): small boards with one thing each to show, made-up
+// boards as a whole.
+
+/// A board of the given copper and footprints, 30 by 20 mm, two layers unless four are asked.
+fn little(layers: usize, body: &str) -> Board {
+    let ls = if layers == 4 { r#"(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)"# } else { r#"(0 "F.Cu" signal) (2 "B.Cu" signal)"# };
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers {ls} (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "GND")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+{body}
+)"#
+    );
+    kicad::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}")).0
+}
+
+/// A one-pad footprint.
+fn pad(rf: &str, x: f64, y: f64, net: usize, name: &str, size: (f64, f64), layer: &str) -> String {
+    format!(r#"  (footprint "p" (layer "{layer}") (at {x} {y}) (property "Reference" "{rf}" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size {} {}) (layers "{layer}") (net {net} "{name}")))
+"#, size.0, size.1)
+}
+
+/// Route with the free router; the faults it answers for, which must be none.
+fn free_route(b: &mut Board, p: &RouteParams) -> Router {
+    let r = route::route(b, p, &mut |_, _| true);
+    let (f, h2h) = faults(b);
+    assert_eq!((f, h2h), (0, 0), "faults: {:?}", drc::check(b).violations);
+    let rep = drc::check(b);
+    let near: Vec<_> = rep.corners.iter().filter(|c| c.acute).flat_map(|c| b.tracks.iter().filter(move |t| t.net == c.net && t.layer == c.layer && (t.a.dist(c.at) < 1e-3 || t.b.dist(c.at) < 1e-3)).map(|t| (t.a, t.b))).collect();
+    assert_eq!(rep.acute_corners, 0, "{:?}", near);
+    r
+}
+
+fn free_params() -> RouteParams {
+    RouteParams { router: RouterKind::Free, ..RouteParams::default() }
+}
+
+#[test]
+fn a_straight_link_is_one_straight_piece() {
+    let mut b = little(2, &(pad("P1", 5.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("P2", 25.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")));
+    let r = free_route(&mut b, &free_params());
+    assert!(r.failed().is_empty());
+    assert_eq!((b.tracks.len(), b.vias.len()), (1, 0), "{:?}", b.tracks);
+    assert!((b.track_length() - 20.0).abs() < 1e-9);
+}
+
+/// Tracks of a class kept to the front go round a pad of another net in their way.
+fn one_layer(b: &mut Board) {
+    b.classes = vec![NetClass { name: "Front".into(), clearance: 0.2, track_width: 0.2, via_dia: 0.6, via_drill: 0.3 }];
+    b.class_layers = vec![("Front".into(), vec!["F.Cu".into()])];
+    b.net_class = vec![0, 1, 0, 0];
+}
+
+#[test]
+fn a_link_goes_round_a_pad_in_its_way() {
+    let body = pad("P1", 5.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("P2", 25.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("X1", 15.0, 10.0, 2, "B", (2.0, 6.0), "F.Cu");
+    let mut b = little(2, &body);
+    one_layer(&mut b);
+    let r = free_route(&mut b, &free_params());
+    assert!(r.failed().is_empty());
+    assert!(b.vias.is_empty() && b.tracks.len() >= 3, "{:?}", b.tracks);
+    assert!(b.track_length() > 20.5 && b.track_length() < 24.0, "{}", b.track_length());
+}
+
+/// A channel between two walls of another net's copper, as wide as asked: the way from the lower
+/// left to the upper right must turn inside it, at corners of both walls' hulls.
+fn channel(width: f64) -> (Board, Router) {
+    let (top, bottom) = (10.0 + width / 2.0, 10.0 - width / 2.0);
+    let wall = |rf: &str, y0: f64, y1: f64| format!(r#"  (footprint "w" (layer "F.Cu") (at 15 {}) (property "Reference" "{rf}" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 14 {}) (layers "F.Cu")))
+"#, (y0 + y1) / 2.0, y1 - y0);
+    let body = pad("P1", 3.0, 4.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("P2", 27.0, 16.0, 1, "A", (1.0, 1.0), "F.Cu") + &wall("W1", -1.0, bottom) + &wall("W2", top, 21.0);
+    let mut b = little(2, &body);
+    one_layer(&mut b);
+    let r = free_route(&mut b, &free_params());
+    (b, r)
+}
+
+#[test]
+fn a_channel_a_little_wider_than_track_and_clearances_passes_and_a_narrower_one_does_not() {
+    use pcbcraft::free::world::HUG;
+    let fit = 0.2 + 2.0 * 0.2;
+    let (b, r) = channel(fit + 3.5 * HUG);
+    assert!(r.failed().is_empty(), "{:?}", r.failed());
+    // The way goes through the channel.
+    assert!(b.tracks.iter().any(|t| t.a.y.max(t.b.y) < 10.5 && t.a.y.min(t.b.y) > 9.5 && t.a.dist(t.b) > 5.0), "{:?}", b.tracks);
+    // 2.5 HUG narrower than the hulls' own limit (w + 2·need + HUG), and so narrower than the
+    // track and its two clearances: open, with a reason.
+    let (_, r) = channel(fit + HUG - 2.5 * HUG);
+    assert_eq!(r.failed().len(), 1);
+    let why = r.why_open(1).unwrap_or("");
+    assert!(why.contains("walled") || why.contains("casts"), "{why}");
+}
+
+#[test]
+fn a_crossing_takes_two_vias_on_two_layers() {
+    // B's pads joined on the front by a locked track right across A's way.
+    let body = pad("P1", 5.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P2", 25.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("Q1", 15.0, 1.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &pad("Q2", 15.0, 19.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + r#"  (segment (start 15 1) (end 15 19) (width 0.2) (layer "F.Cu") (net 2) (locked yes))
+"#;
+    let mut b = little(2, &body);
+    let r = free_route(&mut b, &free_params());
+    assert!(r.failed().is_empty(), "{:?}", r.failed());
+    assert_eq!(b.vias.len(), 2, "{:?}", b.vias);
+    assert!(b.tracks.iter().any(|t| t.layer == 1 && t.net == 1));
+    assert!(drc::dangling(&b).is_empty() && drc::dangling_vias(&b).is_empty());
+}
+
+#[test]
+fn a_third_pad_joins_its_nets_track_in_the_middle_without_splitting_it() {
+    let body = pad("P1", 5.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P2", 25.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P3", 15.0, 16.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + r#"  (segment (start 5 10) (end 25 10) (width 0.2) (layer "F.Cu") (net 1) (locked yes))
+"#;
+    let mut b = little(2, &body);
+    let r = free_route(&mut b, &free_params());
+    assert!(r.failed().is_empty());
+    assert!(b.tracks.iter().any(|t| t.a == Pt::new(5.0, 10.0) && t.b == Pt::new(25.0, 10.0)), "the trunk stays whole");
+    assert!(b.vias.is_empty());
+    assert!(b.track_length() < 20.0 + 6.5, "joined at the middle: {}", b.track_length());
+    assert!(drc::dangling(&b).is_empty());
+    assert_eq!(drc::check(&b).right_corners + drc::check(&b).acute_corners, 0);
+}
+
+#[test]
+fn a_pad_of_a_plane_net_gets_its_via_to_the_plane() {
+    let zone = r#"  (zone (net 3) (net_name "GND") (layer "In1.Cu") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2)
+    (fill (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy 0.5 0.5) (xy 29.5 0.5) (xy 29.5 19.5) (xy 0.5 19.5))))
+"#;
+    let body = pad("G1", 8.0, 10.0, 3, "GND", (1.0, 0.6), "F.Cu") + &pad("G2", 22.0, 10.0, 3, "GND", (1.0, 0.6), "F.Cu") + zone;
+    let mut b = little(4, &body);
+    let p = free_params();
+    assert_eq!(route::nets_to_route(&b, &p), vec![(3, true)], "GND is carried by the plane");
+    let r = free_route(&mut b, &p);
+    assert!(r.failed().is_empty());
+    assert_eq!(b.vias.len(), 2, "{:?}", b.vias);
+    let keepouts = b.abs_keepouts();
+    assert!(b.vias.iter().all(|v| b.zone_at(v.pos, 1, &keepouts).is_some()));
+    assert_eq!(drc::check(&b).missing_links(), 0);
+    assert!(drc::dangling(&b).is_empty() && drc::dangling_vias(&b).is_empty());
+}
+
+#[test]
+fn the_same_board_and_parameters_give_the_same_board() {
+    let (b0, p) = synth_board(2, 3, 40);
+    let text = |b: &Board| {
+        let (_, doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 3, layers: 2, placed: true })).unwrap();
+        kicad::to_string(b, &doc, &kicad::SaveOptions::default())
+    };
+    let mut b1 = b0.clone();
+    route::route(&mut b1, &p, &mut |_, _| true);
+    let mut b2 = b0.clone();
+    route::route(&mut b2, &p, &mut |_, _| true);
+    assert!(!b1.tracks.is_empty());
+    assert_eq!(text(&b1), text(&b2));
+}
+
+#[test]
+fn made_up_boards_route_without_a_fault_and_tell_what_is_open_as_the_check_counts_it() {
+    for (layers, parts, seed) in [(2, 40, 1), (4, 40, 2), (2, 80, 3), (4, 80, 4)] {
+        let src = synth::board(&SynthParams { parts, seed, layers, placed: true });
+        let (mut b, doc) = kicad::parse(&src).unwrap();
+        let before = drc::check(&b).missing_links();
+        let p = free_params();
+        let t0 = std::time::Instant::now();
+        let r = free_route(&mut b, &p);
+        let rep = drc::check(&b);
+        println!("synth {parts} parts {layers} layers: open {} of {before}, {} tracks, {} vias, {:.1} mm, {:.2} s", rep.missing_links(), b.tracks.len(), b.vias.len(), b.track_length(), t0.elapsed().as_secs_f64());
+        // What the router says is open is what the check says.
+        let mut said = r.failed();
+        said.sort_unstable();
+        assert_eq!(said, open_links(&b));
+        assert!(rep.missing_links() * 4 < before, "{parts}/{layers}: open {} of {before}", rep.missing_links());
+        assert!(drc::dangling(&b).is_empty(), "{:?}", drc::dangling(&b));
+        // Written and read back, the same.
+        let text = kicad::to_string(&b, &doc, &kicad::SaveOptions::default());
+        let (back, _) = kicad::parse(&text).unwrap();
+        assert_eq!((back.tracks.len(), back.vias.len()), (b.tracks.len(), b.vias.len()));
+        let rb = drc::check(&back);
+        assert_eq!((rb.missing_links(), rb.count("clearance"), rb.acute_corners), (rep.missing_links(), 0, 0));
+        assert_eq!(hole_to_hole_faults(&back).len(), 0);
+    }
+}
+
+/// Measurement 3 of PCB-62 (not run by default; `PCBCRAFT_M3_BOARD=<board.kicad_pcb>` with its
+/// project beside it): on a board routed by other means, take the vias of one net away at a time
+/// and ask the site generators, from where a search would ask them, for sites near each via that
+/// was there. Recall: the share of those vias with a legal site offered within 0.3 mm.
+#[test]
+#[ignore]
+fn measurement_3_site_recall_on_a_routed_board() {
+    let Some(path) = std::env::var_os("PCBCRAFT_M3_BOARD") else { return };
+    let (board, _) = kicad::load(std::path::Path::new(&path)).unwrap();
+    let p = free_params();
+    let mut nets: Vec<usize> = board.vias.iter().map(|v| v.net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let (mut total, mut legal_there, mut by_ray, mut by_near, mut by_any) = (0, 0, 0, 0, 0);
+    // The same, of the vias that were legal where they stood.
+    let (mut l_ray, mut l_near, mut l_any) = (0, 0, 0);
+    let mut misses: Vec<String> = Vec::new();
+    let mut why_not: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+    for &net in &nets {
+        let mut b = board.clone();
+        let gone: Vec<Via> = b.vias.iter().filter(|v| v.net == net).cloned().collect();
+        b.vias.retain(|v| v.net != net);
+        let w = World::new(&b, &p);
+        let mut hits = Hits::new();
+        let mut near = Vec::new();
+        for v in &gone {
+            total += 1;
+            w.via_cast(v.pos, net, &mut hits);
+            let was_legal = hits.free();
+            if was_legal {
+                legal_there += 1;
+            } else if let Some(h) = hits.hard.first().or(hits.soft.first()) {
+                let what = if h.item == NONE {
+                    "no item".to_string()
+                } else {
+                    let x = w.item(h.item);
+                    let kind = match x.kind {
+                        Kind::Pad { kind, .. } => format!("{kind:?} pad"),
+                        Kind::Track { .. } => "track".into(),
+                        Kind::Via { .. } => "via".into(),
+                        Kind::Edge { .. } => "edge".into(),
+                        Kind::Keepout { .. } => "keep-out".into(),
+                    };
+                    format!("{kind} of {} net, {:?}", if x.net == net { "its own" } else { "another" }, h.why)
+                };
+                let e = why_not.entry(what).or_insert((0usize, 0.0f64));
+                e.0 += 1;
+                e.1 = e.1.max(h.need - h.gap);
+            }
+            // Where a search stands when it wants this via: the far ends of the net's tracks that
+            // end on it; for a via no track ends on (a stitch), points 1 mm round it.
+            let mut from: Vec<Pt> = b.tracks.iter().filter(|t| t.net == net && (t.a.dist(v.pos) < 1e-3 || t.b.dist(v.pos) < 1e-3)).map(|t| if t.a.dist(v.pos) < 1e-3 { t.b } else { t.a }).filter(|o| o.dist(v.pos) > 1e-3).collect();
+            if from.is_empty() {
+                from = (0..8).map(|k| { let a = k as f64 * std::f64::consts::FRAC_PI_4; v.pos + Pt::new(a.cos(), a.sin()) }).collect();
+            }
+            let (mut ray_ok, mut near_ok) = (false, false);
+            for &o in &from {
+                let ray = via_ray(&w, o, v.pos, o.dist(v.pos) + 2.0, net, &mut near);
+                for s in ray.sites() {
+                    w.via_cast(s, net, &mut hits);
+                    ray_ok |= s.dist(v.pos) <= 0.3 && hits.free() && w.inside(s);
+                }
+                let mut casts = 0;
+                for s in sites_near(&w, o, net, 12, 3, &mut hits, &mut casts) {
+                    near_ok |= s.dist(v.pos) <= 0.3;
+                }
+            }
+            // And from the via's own place, as a node standing there would ask.
+            let mut casts = 0;
+            let own = sites_near(&w, v.pos, net, 12, 3, &mut hits, &mut casts).iter().any(|s| s.dist(v.pos) <= 0.3);
+            by_ray += ray_ok as usize;
+            by_near += near_ok as usize;
+            by_any += (ray_ok || near_ok || own) as usize;
+            if was_legal {
+                l_ray += ray_ok as usize;
+                l_near += near_ok as usize;
+                l_any += (ray_ok || near_ok) as usize;
+            }
+            if !(ray_ok || near_ok || own) && misses.len() < 20 {
+                misses.push(format!("{} at ({:.3}, {:.3})", board.net_name(net), v.pos.x, v.pos.y));
+            }
+        }
+    }
+    let pc = |x: usize| 100.0 * x as f64 / total.max(1) as f64;
+    println!("M3: {total} vias on {} nets; legal where they stood {legal_there} ({:.1} %)", nets.len(), pc(legal_there));
+    println!("M3: recall within 0.3 mm: by the ray from the track's far end {by_ray} ({:.1} %), by sites near that end {by_near} ({:.1} %), by any (incl. sites near the via's own place) {by_any} ({:.1} %)", pc(by_ray), pc(by_near), pc(by_any));
+    let pl = |x: usize| 100.0 * x as f64 / legal_there.max(1) as f64;
+    println!("M3: of the {legal_there} legal where they stood: by the ray {l_ray} ({:.1} %), by sites near the far end {l_near} ({:.1} %), by either {l_any} ({:.1} %)", pl(l_ray), pl(l_near), pl(l_any));
+    for (what, (n, short)) in &why_not {
+        println!("M3 not legal where it stood: {n} by {what}, short by up to {short:.4} mm");
+    }
+    for m in &misses {
+        println!("M3 miss: {m}");
+    }
 }

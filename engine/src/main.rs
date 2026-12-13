@@ -353,8 +353,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
       --router grid|free   the router: grid (the default) searches on a fine raster; free lays
-                           tracks by exact geometry, off any raster. Free is not written yet: it
-                           lays no tracks and leaves every net open
+                           tracks by exact geometry, off any raster, legal by construction. Free
+                           is new: one pass, no rip-up of other nets yet, so it may leave more open
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2707,7 +2707,9 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             }
         }
     }
-    if p.axial {
+    // The free router's entries are its own and judged as laid; straightening them again would
+    // lay copper the queries never saw (design.md §5, §7).
+    if p.axial && p.router != route::RouterKind::Free {
         let all: Vec<usize> = (1..b.nets.len()).collect();
         print_axial(pcbcraft::entries::straighten(b, &all));
     }

@@ -175,7 +175,7 @@ pub const OPTIONS: &[(&str, &[Opt])] = &[
             ("fanout-pitch", true, "pins closer than this get a short escape track first, mm"),
             ("no-planes", false, "nets of planes and pours are routed as tracks like any other"),
             ("grid", true, "the routing grid, mm (default 0.1)"),
-            ("router", true, "the router: grid (default) searches on a fine raster; free lays tracks by exact geometry, off any raster, and is not written yet (it lays no tracks)"),
+            ("router", true, "the router: grid (default) searches on a fine raster; free lays tracks by exact geometry, off any raster (one pass, no rip-up yet)"),
         ],
     ),
     (
