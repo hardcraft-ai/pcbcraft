@@ -68,6 +68,12 @@ pcbcraft calc board.kicad_pcb --diff 90 --gap 0.2
 gives the width of each track per layer. Choose the gap first: the board's clearance, or a little more. A pair
 narrower than the fab makes means the gap is too small or the build-up too thin: the command says so.
 
+In the class file give the target, not only the width: `"zdiff": 90, "diff_pair_gap": 0.2, "layers": ["F.Cu"]`.
+`--apply` then works the width out from the build-up and keeps the 90 ohm in the rules file, so that a change of
+the build-up later (`pcbcraft layers BOARD 6`, another stack-up tried in skill stackup-search) gives the pair its
+new width by itself. A pair the router may take to another layer would need another width there: keep it to its
+layer. The same for one track: `"z0": 50`, with `"coplanar": 0.2` for ground beside it.
+
 How closely to match: `pcbcraft calc board.kicad_pcb --z0 50` prints the delay per millimetre (about 6 ps). A mismatch should stay a small part
 of the signal's rise time. Where you have no figure from a guide, 0.5 mm is a sound default for fast pairs and
 costs little; ask for less only when the interface demands it.
@@ -86,6 +92,8 @@ between the radio and the antenna belongs, the control lines of an antenna switc
 pcbcraft calc board.kicad_pcb --z0 50
 pcbcraft calc board.kicad_pcb --z0 50 --coplanar 0.2
 ```
+
+In the class: `"z0": 50` (and `"coplanar": 0.2` when that is the figure taken), with `"layers": ["F.Cu"]`.
 
 - The width must make sense against the pads it runs into. If 50 ohm comes out many times wider than the pads of
   the matching parts, use the coplanar figure (and tell the user it needs ground poured beside the track, which
