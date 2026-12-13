@@ -4,8 +4,9 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
-## Unreleased
+## 0.1.1
 
+- Route: a choice of router, **VINKA** (the grid router, the default) or **FLUVA** (gridless, fewer vias).
 - Once a board is routed, the links left open are drawn thick and red with their net's name along them, in the 3D
   view and the Unrouted panel, and the copper those nets already have is lit red beneath (the app's page, shared).
 - **PCBCraft: Assembly variants** opens a board's assembly variants as a table: a part a row, a variant a column,
