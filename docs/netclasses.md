@@ -53,11 +53,10 @@ The classes go into a file:
   "classes": [
     {
       "name": "USB",
-      "track_width": 0.3, "clearance": 0.2,
-      "diff_pair_width": 0.3, "diff_pair_gap": 0.2,
+      "zdiff": 90, "diff_pair_gap": 0.2, "clearance": 0.2, "layers": ["F.Cu"],
       "nets": ["/USB_P", "/USB_N"],
       "pairs": [["/USB_P", "/USB_N"]], "within": 0.5,
-      "why": "USB 2.0 to J1. 90 ohm on F.Cu over In1 (JLC04161H-7628): 0.30 mm at 0.2 mm gap."
+      "why": "USB 2.0 to J1, 90 ohm, kept on the front over the ground plane."
     },
     {
       "name": "Analog",
@@ -87,6 +86,9 @@ The classes go into a file:
 | `among` | mm. The clearance among the class's own nets, where that is to be less than its `clearance` to everything else: see "A class insulated from the rest" below. |
 | `via_diameter`, `via_drill` | mm. |
 | `diff_pair_width`, `diff_pair_gap` | mm, for KiCad's pair router and its checks. |
+| `zdiff` | ohm. The class is a pair held to this differential impedance at its `diff_pair_gap` (0.2 mm when none): the pair's width, and the track width with it, are worked out from the board's build-up. See "Held to an impedance" below. |
+| `z0` | ohm. One track held to this impedance; its track width is worked out the same way. |
+| `coplanar` | mm, with `z0`: ground poured beside the track on its own layer this far from it (a grounded coplanar line). |
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
 | `pairs`, `within` | Pairs of nets whose routed lengths may differ by `within` mm at most. |
 | `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. |
@@ -105,6 +107,25 @@ pads narrower than their track, and a clearance larger than the gaps between the
 
 `pcbcraft classes board.kicad_pcb` shows the classes as they stand, for every match the routed lengths, and where
 classes that wish to keep apart come nearer than wished.
+
+## Held to an impedance
+
+A width for an impedance holds for one build-up only: the same 90 ohm pair is 0.30 mm wide on a 4-layer board
+with 0.2 mm prepreg under the front, and 0.19 mm on a 6-layer one with thinner prepreg. A class that says
+`"zdiff": 90` or `"z0": 50` keeps the target, not only the width it gave last time:
+
+- `classes --apply` works the widths out from the build-up the board carries (`calc`'s formulas), on the first
+  layer in the class's `layers`, else the board's first layer that is not a plane, and prints what it found.
+- The target goes into the `.kicad_dru` as a rule named after it (`pcbcraft impedance zdiff 90 gap 0.2 on F.Cu:
+  USB`), which also gives KiCad's interactive router the width on that layer (`track_width (opt …)`).
+- `pcbcraft layers BOARD N` and `layers BOARD N --stackup NAME` work the widths out again for the new build-up,
+  into the output's project and rules, and say what they were; `layers BOARD --refit` does only that.
+- `pcbcraft classes BOARD` says, for every class held to an impedance, the width the build-up gives and whether
+  the class still has it.
+
+The width is for one layer. A pair the router may take to an inner layer would need another width there: keep a
+class held to an impedance to its layer (`"layers": ["F.Cu"]`), or say in `why` that the other layers do not
+matter for it.
 
 ## Voltage and clearance
 

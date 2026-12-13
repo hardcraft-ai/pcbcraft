@@ -48,8 +48,160 @@ pub struct ClassSpec {
     pub layers: Vec<String>,
     /// No vias on its nets: `"vias": 0`.
     pub no_vias: bool,
+    /// The impedance of one track the class is held to, ohm: its width follows from the build-up.
+    pub z0: Option<f64>,
+    /// The differential impedance of a pair, ohm, at the class's pair gap (0.2 mm when none).
+    pub zdiff: Option<f64>,
+    /// With `z0`: ground poured beside the track on its own layer, this far from it, mm.
+    pub coplanar: Option<f64>,
     /// The reasoning, kept with the class for whoever reviews it.
     pub why: String,
+}
+
+/// The pair gap taken when a class asks for a differential impedance and names no gap, mm.
+pub const PAIR_GAP: f64 = 0.2;
+
+impl ClassSpec {
+    /// The class is held to an impedance: its widths are worked out from the build-up.
+    pub fn has_impedance(&self) -> bool {
+        self.z0.is_some() || self.zdiff.is_some()
+    }
+
+    /// The copper layer its impedance is worked out for: the first it is kept to, else the
+    /// first layer of the board that is not a plane.
+    pub fn impedance_layer(&self, layers: &[String], planes: u32) -> Option<usize> {
+        match self.layers.first() {
+            Some(l) => layers.iter().position(|x| x == l),
+            None => (0..layers.len()).find(|&i| planes & (1 << i) == 0),
+        }
+    }
+}
+
+/// Work out the widths of the classes held to an impedance, from the build-up the board will be
+/// made with: the track width for `z0`, the pair's width (and the track width with it) for
+/// `zdiff`. What it found, a line for each such class, for the user.
+pub fn fit_impedance(specs: &mut [ClassSpec], stack: &crate::maker::Stackup, planes: u32, layers: &[String]) -> Vec<String> {
+    use crate::calc::{self, Line};
+    let mut said = Vec::new();
+    for s in specs.iter_mut().filter(|s| s.has_impedance()) {
+        let Some(l) = s.impedance_layer(layers, planes) else {
+            said.push(format!("{}: kept to {}, which this board has not", s.name, s.layers.join(" ")));
+            continue;
+        };
+        let Some(seat) = calc::seat(stack, l, planes) else {
+            said.push(format!("{}: {} has no plane to be referred to, no width for an impedance", s.name, layers[l]));
+            continue;
+        };
+        let refs: Vec<&str> = seat.refs.iter().map(|&r| layers[r].as_str()).collect();
+        let over = match seat.line {
+            Line::Microstrip { .. } => format!("over {}", refs[0]),
+            Line::Stripline { .. } => format!("between {}", refs.join(" and ")),
+        };
+        let assumed = if seat.assumed { " (no plane in the board: the copper beside taken as one)" } else { "" };
+        let round = |w: f64| (w * 1000.0).round() / 1000.0;
+        if let Some(target) = s.zdiff {
+            let gap = s.diff_pair_gap.unwrap_or(PAIR_GAP);
+            match calc::width_for(|w| seat.zdiff(w, gap), target, 0.05, 5.0) {
+                Some(w) => {
+                    let w = round(w);
+                    s.diff_pair_width = Some(w);
+                    s.diff_pair_gap = Some(gap);
+                    if s.z0.is_none() {
+                        s.track_width = Some(w);
+                    }
+                    said.push(format!("{}: {target} ohm pair on {} {over}: {w:.3} mm at {gap} mm gap{assumed}", s.name, layers[l]));
+                }
+                None => said.push(format!("{}: no width between 0.05 and 5 mm gives a {target} ohm pair at {gap} mm gap on {}", s.name, layers[l])),
+            }
+        }
+        if let Some(target) = s.z0 {
+            let w = match s.coplanar {
+                Some(g) => calc::width_for(|w| seat.z0_coplanar(w, g).unwrap_or(0.0), target, 0.05, 5.0),
+                None => calc::width_for(|w| seat.z0(w), target, 0.05, 5.0),
+            };
+            let beside = s.coplanar.map(|g| format!(", ground {g} mm beside")).unwrap_or_default();
+            match w {
+                Some(w) => {
+                    let w = round(w);
+                    s.track_width = Some(w);
+                    said.push(format!("{}: {target} ohm on {} {over}{beside}: {w:.3} mm{assumed}", s.name, layers[l]));
+                }
+                None => said.push(format!("{}: no width between 0.05 and 5 mm gives {target} ohm on {}{beside}", s.name, layers[l])),
+            }
+        }
+    }
+    said
+}
+
+const IMPEDANCE: &str = "pcbcraft impedance ";
+
+/// The rule that keeps a class's impedance target in the design rules file, and gives KiCad the
+/// width on its layer.
+fn impedance_rule(c: &ClassSpec, layer: &str) -> String {
+    let mut what = Vec::new();
+    if let Some(z) = c.zdiff {
+        what.push(format!("zdiff {z} gap {}", c.diff_pair_gap.unwrap_or(PAIR_GAP)));
+    }
+    if let Some(z) = c.z0 {
+        what.push(format!("z0 {z}"));
+        if let Some(g) = c.coplanar {
+            what.push(format!("coplanar {g}"));
+        }
+    }
+    let w = c.diff_pair_width.filter(|_| c.z0.is_none()).or(c.track_width).unwrap_or(0.2);
+    format!(
+        "(rule \"{IMPEDANCE}{} on {layer}: {}\"\n\t(layer \"{layer}\")\n\t(condition \"A.NetClass == '{}'\")\n\t(constraint track_width (opt {w:.4}mm)))\n",
+        what.join(" "),
+        c.name,
+        c.name
+    )
+}
+
+/// The impedance rules of the classes held to one, each on the layer its width is for.
+pub fn impedance_rules(specs: &[ClassSpec], layers: &[String], planes: u32) -> String {
+    specs.iter().filter(|c| c.has_impedance()).filter_map(|c| c.impedance_layer(layers, planes).map(|l| impedance_rule(c, &layers[l]))).collect()
+}
+
+/// The impedance targets a design rules file keeps, as classes with nothing else asked of them:
+/// the name, the targets, the pair gap and the layer.
+pub fn read_impedances(text: &str) -> Vec<ClassSpec> {
+    rule_names(text)
+        .into_iter()
+        .filter_map(|n| {
+            let (head, class) = n.strip_prefix(IMPEDANCE)?.rsplit_once(": ")?;
+            let (what, layer) = head.rsplit_once(" on ")?;
+            let words: Vec<&str> = what.split_whitespace().collect();
+            let num = |k: &str| words.iter().position(|w| *w == k).and_then(|i| words.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
+            let c = ClassSpec { name: class.to_string(), zdiff: num("zdiff"), diff_pair_gap: num("gap"), z0: num("z0"), coplanar: num("coplanar"), layers: vec![layer.to_string()], ..Default::default() };
+            c.has_impedance().then_some(c)
+        })
+        .collect()
+}
+
+/// Put the widths worked out anew into the impedance rules of a design rules file; every other
+/// line stays as it is.
+pub fn refit_rules(text: &str, specs: &[ClassSpec]) -> String {
+    let mut out = String::new();
+    let mut at: Option<&ClassSpec> = None;
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix(&format!("(rule \"{IMPEDANCE}")) {
+            let class = rest.split('"').next().and_then(|r| r.rsplit_once(": ")).map(|(_, c)| c);
+            at = specs.iter().find(|s| Some(s.name.as_str()) == class);
+        }
+        match (at, l.starts_with("(constraint track_width")) {
+            (Some(c), true) => {
+                let w = c.diff_pair_width.filter(|_| c.z0.is_none()).or(c.track_width).unwrap_or(0.2);
+                out.push_str(&format!("\t(constraint track_width (opt {w:.4}mm)))\n"));
+                at = None;
+            }
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// Read the classes asked for:
@@ -97,6 +249,16 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
         if let Some(m) = matches.iter().find(|m| m.nets.len() < 2) {
             return Err(format!("class {name}: a match needs two nets or more, got {:?}", m.nets));
         }
+        let ohm = |k: &str| -> Result<Option<f64>, String> {
+            match c.get(k) {
+                None | Some(Json::Null) => Ok(None),
+                Some(v) => v.as_f64().filter(|v| *v > 0.0).map(Some).ok_or_else(|| format!("class {name}: {k} must be a number of ohms above 0")),
+            }
+        };
+        let (z0, zdiff) = (ohm("z0")?, ohm("zdiff")?);
+        if c.get("coplanar").is_some() && z0.is_none() {
+            return Err(format!("class {name}: coplanar is the gap to ground beside a track held to z0; give z0 too"));
+        }
         out.push(ClassSpec {
             track_width: num("track_width")?,
             clearance: num("clearance")?,
@@ -110,6 +272,9 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             apart,
             layers: c.get("layers").map(names).unwrap_or_default(),
             no_vias,
+            z0,
+            zdiff,
+            coplanar: num("coplanar")?,
             why: c.get("why").and_then(|w| w.as_str()).unwrap_or("").to_string(),
             name,
         });
@@ -1244,5 +1409,65 @@ mod tests {
         assert_eq!(volts_of("/USB1_POWER"), None);
         assert_eq!(volts_of("/D2"), None);
         assert_eq!(volts_of("V_BAT"), None);
+    }
+
+    /// A build-up of four copper layers: 0.2 mm prepreg under the outer ones, a core between.
+    fn four() -> crate::maker::Stackup {
+        use crate::maker::{StackLayer, Stackup};
+        let l = |kind: &str, t: f64| StackLayer { kind: kind.into(), thickness: t, material: String::new(), epsilon_r: if kind == "copper" { 0.0 } else { 4.3 } };
+        Stackup {
+            name: "test".into(),
+            nominal: 1.6,
+            outer_oz: 1.0,
+            inner_oz: 0.5,
+            default: true,
+            layers: vec![l("copper", 0.035), l("prepreg", 0.2), l("copper", 0.0175), l("core", 1.065), l("copper", 0.0175), l("prepreg", 0.2), l("copper", 0.035)],
+        }
+    }
+
+    #[test]
+    fn impedance_kept_and_fitted_again() {
+        let spec = Json::parse(r#"{"classes": [{"name": "USB", "zdiff": 90, "nets": ["/D+", "/D-"], "layers": ["F.Cu"]},
+            {"name": "RF", "z0": 50, "coplanar": 0.2, "nets": ["/ANT"]}, {"name": "Power", "track_width": 0.5}]}"#).unwrap();
+        let mut specs = parse_specs(&spec).unwrap();
+        assert_eq!(specs[0].zdiff, Some(90.0));
+        assert_eq!(specs[1].coplanar, Some(0.2));
+        assert!(!specs[2].has_impedance());
+        assert!(parse_specs(&Json::parse(r#"{"classes": [{"name": "X", "coplanar": 0.2}]}"#).unwrap()).is_err());
+        assert!(parse_specs(&Json::parse(r#"{"classes": [{"name": "X", "zdiff": -1}]}"#).unwrap()).is_err());
+
+        let layers: Vec<String> = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].iter().map(|s| s.to_string()).collect();
+        let planes = 0b0110;
+        let said = fit_impedance(&mut specs, &four(), planes, &layers);
+        assert_eq!(said.len(), 2, "{said:?}");
+        let w = specs[0].diff_pair_width.unwrap();
+        assert!(w > 0.15 && w < 0.5, "{w}");
+        assert_eq!(specs[0].track_width, Some(w));
+        assert_eq!(specs[0].diff_pair_gap, Some(PAIR_GAP));
+        let seat = crate::calc::seat(&four(), 0, planes).unwrap();
+        assert!((seat.zdiff(w, PAIR_GAP) - 90.0).abs() < 0.5);
+        assert!(specs[1].track_width.is_some());
+
+        // Written down, read back, the targets are the same; the width goes into KiCad's rule.
+        let text = merge_rules("", &format!("{}{}", rules(&specs), impedance_rules(&specs, &layers, planes)));
+        assert!(text.contains(&format!("(opt {w:.4}mm)")));
+        let held = read_impedances(&text);
+        assert_eq!(held.len(), 2);
+        assert_eq!((held[0].name.as_str(), held[0].zdiff, held[0].diff_pair_gap, held[0].layers.clone()), ("USB", Some(90.0), Some(PAIR_GAP), vec!["F.Cu".to_string()]));
+        assert_eq!((held[1].name.as_str(), held[1].z0, held[1].coplanar, held[1].layers.clone()), ("RF", Some(50.0), Some(0.2), vec!["F.Cu".to_string()]));
+
+        // Another build-up: thinner prepreg, a narrower pair for the same 90 ohm.
+        let mut thin = four();
+        thin.layers[1].thickness = 0.1;
+        let mut again = held.clone();
+        fit_impedance(&mut again, &thin, planes, &layers);
+        let w2 = again[0].diff_pair_width.unwrap();
+        assert!(w2 < w - 0.02, "{w2} vs {w}");
+        let refit = refit_rules(&text, &again);
+        assert!(refit.contains(&format!("(opt {w2:.4}mm)")) && !refit.contains(&format!("(opt {w:.4}mm)")));
+        assert_eq!(read_impedances(&refit).len(), 2);
+        // Asked again for one class, the other's target stays.
+        assert!(kept_rules(&refit, &["USB"], &[]).contains("impedance z0 50 coplanar 0.2 on F.Cu: RF"));
+        assert!(!kept_rules(&refit, &["USB"], &[]).contains(": USB\""));
     }
 }

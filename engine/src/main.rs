@@ -78,6 +78,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME | --hdi STRUCT] [--thickness MM] [--vias covered|open]
+  pcbcraft layers BOARD --refit            the widths of the classes held to an impedance, for the build-up
+                                           the board has now (layers N does it itself)
                                            change the number of copper layers (2, 4, 6 …) and write the
                                            fab's layer build-up into the board; route again afterwards.
                                            With the number the board has already only the build-up changes,
@@ -139,7 +141,10 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft classes BOARD --apply FILE      write the classes in FILE (JSON, see docs/netclasses.md) into the
                                            project file, lengths that must agree and wishes to keep apart
                                            into the design rules file beside it, where KiCad's own check
-                                           reads them too, and component classes onto the parts of the board
+                                           reads them too, and component classes onto the parts of the board.
+                                           A class with z0 or zdiff (ohm) is held to an impedance: its
+                                           widths are worked out from the board's build-up, and again by
+                                           pcbcraft layers whenever the build-up changes
   pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
                                            after routing: make the nets of every match as long as its
                                            longest, by folding straight runs into meanders. Bumps stand
@@ -10181,9 +10186,42 @@ fn nearest(plan: &pcbcraft::jig::Plan) -> f64 {
     d
 }
 
+/// The classes held to an impedance get the widths the board's build-up gives them, in the
+/// project file and in the rules beside it. Nothing is written when no class asks for one.
+fn refit_impedance(path: &Path, a: &Args) -> Result<(), String> {
+    use pcbcraft::classes;
+    let (pro, dru) = (path.with_extension("kicad_pro"), path.with_extension("kicad_dru"));
+    let Ok(rules) = std::fs::read_to_string(&dru) else { return Ok(()) };
+    let mut held = classes::read_impedances(&rules);
+    if held.is_empty() {
+        return Ok(());
+    }
+    let (b, doc) = kicad::load(path)?;
+    let (st, from) = stack_for(&b, &doc, a)?;
+    let before: Vec<Option<f64>> = held.iter().map(|s| b.classes.iter().find(|c| c.name == s.name).map(|c| c.track_width)).collect();
+    println!("impedance  widths worked out again for the build-up, {:.2} mm, {from}", st.thickness());
+    for (line, was) in classes::fit_impedance(&mut held, &st, b.plane_layer_mask(), &b.layers).iter().zip(before) {
+        println!("  {line}{}", was.map(|w| format!(" (was {w} mm)")).unwrap_or_default());
+    }
+    let mut project = Json::parse(&std::fs::read_to_string(&pro).map_err(|e| format!("{}: {e}", pro.display()))?).map_err(|e| format!("{}: {e}", pro.display()))?;
+    // Only the widths: the class keeps its nets, clearance and vias.
+    let widths: Vec<classes::ClassSpec> = held.iter().map(|s| classes::ClassSpec { name: s.name.clone(), track_width: s.track_width, diff_pair_width: s.diff_pair_width, diff_pair_gap: s.diff_pair_gap, ..Default::default() }).collect();
+    classes::write_project(&mut project, &widths);
+    std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
+    std::fs::write(&dru, classes::refit_rules(&rules, &held)).map_err(|e| format!("{}: {e}", dru.display()))?;
+    println!("wrote {} and {}", pro.display(), dru.display());
+    Ok(())
+}
+
 fn layers_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &[])?;
+    let a = Args::parse(argv, &["refit"])?;
     let path = a.board()?;
+    // Only the widths of the classes held to an impedance, for the build-up the board has now.
+    if a.pos.get(1).is_none() && a.has("refit") && !a.has("vias") {
+        workspace::guard(&path)?;
+        refit_impedance(&path, &a)?;
+        return Ok(true);
+    }
     let (mut b, mut doc) = kicad::load(&path)?;
     // Only the vias asked about: the layers and the build-up stay as they are.
     let vias_only = a.pos.get(1).is_none() && a.has("vias");
@@ -10260,6 +10298,8 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     print_info(&nb);
     print_maker(&nb, &a)?;
     println!("wrote {}{}", out.display(), if same { "" } else { " (route it again)" });
+    // Another build-up gives the classes held to an impedance other widths.
+    refit_impedance(&out, &a)?;
     if !a.has("o") {
         let note = match a.get("vias") {
             Some(v) if vias_only => format!("vias {v}"),
@@ -10374,7 +10414,16 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         let asked = Json::parse(&text).map_err(|e| format!("{file}: {e}"))?;
         let part_specs = classes::parse_part_specs(&asked)?;
         // A file may hold only component classes.
-        let specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
+        let mut specs = if part_specs.is_empty() || asked.get("classes").is_some() { classes::parse_specs(&asked)? } else { Vec::new() };
+        // Widths for an impedance follow from the build-up the board carries.
+        let planes = b.plane_layer_mask();
+        if specs.iter().any(|s| s.has_impedance()) {
+            let (st, from) = stack_for(&b, &doc, &a)?;
+            println!("build-up   {:.2} mm, {from}", st.thickness());
+            for line in classes::fit_impedance(&mut specs, &st, planes, &b.layers) {
+                println!("impedance  {line}");
+            }
+        }
         let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
         for w in classes::check(&b, &specs, limits) {
             println!("  warning    {w}");
@@ -10400,7 +10449,7 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
         println!("wrote {}", pro.display());
         let old = std::fs::read_to_string(&dru).unwrap_or_default();
-        let block = format!("{}{}", classes::rules(&specs), classes::part_rules(&part_specs));
+        let block = format!("{}{}{}", classes::rules(&specs), classes::impedance_rules(&specs, &b.layers, planes), classes::part_rules(&part_specs));
         // Lengths and wishes of classes not asked for this time stay as they are.
         let named: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
         let named_parts: Vec<&str> = part_specs.iter().map(|s| s.name.as_str()).collect();
@@ -10470,6 +10519,20 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     for m in &matches {
         let lengths: Vec<String> = m.nets.iter().map(|n| b.nets.iter().position(|x| x == n).map(|i| format!("{n} {:.2} mm", pcbcraft::tune::length(&b, i, stack.as_ref()))).unwrap_or_else(|| format!("{n} (no such net)"))).collect();
         println!("  match      within {} mm: {}", m.within, lengths.join(", "));
+    }
+    // Classes held to an impedance: does their width still agree with the build-up?
+    let held = std::fs::read_to_string(&dru).map(|t| classes::read_impedances(&t)).unwrap_or_default();
+    if let (false, Some(st)) = (held.is_empty(), stack.as_ref()) {
+        for s in held {
+            let mut one = [s];
+            let said = classes::fit_impedance(&mut one, st, b.plane_layer_mask(), &b.layers);
+            let now = b.classes.iter().find(|c| c.name == one[0].name).map(|c| c.track_width);
+            let off = match (now, one[0].track_width) {
+                (Some(n), Some(w)) if (n - w).abs() > 0.0015 => format!("; the class has {n} mm: the build-up changed, pcbcraft layers BOARD --refit sets it"),
+                _ => String::new(),
+            };
+            println!("  impedance  {}{off}", said.join("; "));
+        }
     }
     for (x, y, by) in &b.apart {
         // A wish between classes that have no nets here asks nothing.
