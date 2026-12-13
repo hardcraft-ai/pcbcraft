@@ -13,6 +13,11 @@
 //! too hemmed in for a grid point of its own is entered through a short stub from its middle to a
 //! grid point beside it; the stub is checked against the exact shapes, without the margin.
 
+/// The name this router goes by beside the others (as AI models have names): every run it makes
+/// keeps it, with the build, so that its results can be told from another router's and compared
+/// version by version.
+pub const ROUTER: &str = "vinka";
+
 use crate::board::*;
 use crate::geom::*;
 use std::cmp::Reverse;

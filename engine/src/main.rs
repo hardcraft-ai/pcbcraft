@@ -1605,7 +1605,7 @@ fn main() -> ExitCode {
         "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "version" | "--version" | "-V" => {
-            println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PCBCRAFT_COMMIT").map(|c| format!("commit {}", &c[..c.len().min(7)])).unwrap_or_else(|| "a local build".into()));
+            println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), pcbcraft::service::commit().map(|c| format!("commit {}{}", &c[..c.len().min(7)], if pcbcraft::service::build().ends_with("-dirty") { ", with changes beside it" } else { "" })).unwrap_or_else(|| "a local build".into()));
             Ok(true)
         }
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
@@ -5216,8 +5216,11 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
     notes
 }
 
+/// A route's parameters as a run keeps them, with the name of the router that laid the copper.
 fn route_params_json(p: &RouteParams) -> Json {
-    explore::route_to_json(p)
+    let mut j = explore::route_to_json(p);
+    j.set("router", pcbcraft::route::ROUTER.into());
+    j
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {
