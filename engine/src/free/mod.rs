@@ -8,6 +8,9 @@
 //! the program reads a routing from. Until the router is written, [`route`] lays no copper and
 //! reports every net it was given as open as it found it.
 
+pub mod geom;
+pub mod world;
+
 use crate::board::{Board, Track, Via};
 use crate::route::{self, IterStat, RouteParams, Router};
 use std::time::Instant;

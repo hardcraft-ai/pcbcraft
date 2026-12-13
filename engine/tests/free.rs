@@ -309,3 +309,635 @@ fn the_app_routes_with_the_free_router_and_keeps_no_grid_for_stage_two() {
     assert_eq!(done.path(&["metrics", "unconnected_links"]).and_then(|v| v.as_f64()), Some(1.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The world of the free router and its legality queries (step 1 of PCB-62). Legal by
+// construction stands on one property: whatever `cast` and `via_cast` let through, the board's
+// own check finds no fault in, and whatever they stop, the check (or, for holes, KiCad's
+// hole-to-hole rule) would fault, but for a band of a couple of micrometres round equality.
+
+use pcbcraft::board::{Board, NetClass, PadKind, Via};
+use pcbcraft::free::geom::{sd_pt_rect, sd_seg_rect, snap_pt, Rect};
+use pcbcraft::free::world::{hole_to_hole_faults, Hits, Kind, Why, World, ACCEPT, NONE};
+use pcbcraft::geom::RBox;
+use pcbcraft::rng::Rng;
+
+/// Within this of equality the check and the queries may disagree, mm: the check's own tolerance
+/// is 1 µm and the queries' 0.1 µm, and `RBox::dist_seg` stops its search some nanometres high.
+const BAND: f64 = 2e-6;
+
+/// A board made to be hard on the queries: pads turned by 30° and 45° (rounded and square),
+/// through pads whose ring is narrower than the hole clearance, a hole without copper, keep-outs
+/// for tracks and vias and for vias alone, a slanted board edge, copper that stays, a pad of no
+/// net, a round cut-out and a kept arc (both read as chords), and net classes with a clearance
+/// among their own (`among`), a narrower clearance, a class kept to one layer and one without vias.
+fn torture() -> (Board, RouteParams) {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "GND") (net 4 "HV1") (net 5 "HV2") (net 6 "C") (net 7 "D") (net 8 "E")
+  (gr_line (start 0 0) (end 34 0) (layer "Edge.Cuts") (stroke (width 0.05) (type solid)))
+  (gr_line (start 34 0) (end 40 3.464102) (layer "Edge.Cuts") (stroke (width 0.05) (type solid)))
+  (gr_line (start 40 3.464102) (end 40 30) (layer "Edge.Cuts") (stroke (width 0.05) (type solid)))
+  (gr_line (start 40 30) (end 0 30) (layer "Edge.Cuts") (stroke (width 0.05) (type solid)))
+  (gr_line (start 0 30) (end 0 0) (layer "Edge.Cuts") (stroke (width 0.05) (type solid)))
+  (gr_circle (center 36.5 26.5) (end 37.7 26.5) (layer "Edge.Cuts") (stroke (width 0.1) (type solid)) (fill no))
+  (footprint "t:U30" (layer "F.Cu") (at 10 8 30) (property "Reference" "U1" (at 0 -3 30) (layer "F.Fab"))
+    (pad "1" smd roundrect (at -2.7 -0.635 30) (size 1.55 0.6) (layers "F.Cu") (roundrect_rratio 0.25) (net 1 "A"))
+    (pad "2" smd roundrect (at -2.7 0.635 30) (size 1.55 0.6) (layers "F.Cu") (roundrect_rratio 0.25) (net 2 "B"))
+    (pad "3" smd roundrect (at 2.7 -0.635 30) (size 1.55 0.6) (layers "F.Cu") (roundrect_rratio 0.25) (net 3 "GND"))
+    (pad "4" smd roundrect (at 2.7 0.635 30) (size 1.55 0.6) (layers "F.Cu") (roundrect_rratio 0.25) (net 4 "HV1")))
+  (footprint "t:U45" (layer "F.Cu") (at 24 9 45) (property "Reference" "U2" (at 0 -3 45) (layer "F.Fab"))
+    (pad "1" smd rect (at -2.7 -0.635 45) (size 1.55 0.6) (layers "F.Cu") (net 6 "C"))
+    (pad "2" smd rect (at -2.7 0.635 45) (size 1.55 0.6) (layers "F.Cu") (net 7 "D"))
+    (pad "3" smd rect (at 2.7 -0.635 135) (size 1.55 0.6) (layers "F.Cu") (net 5 "HV2"))
+    (pad "4" smd rect (at 2.7 0.635 45) (size 1.55 0.6) (layers "F.Cu") (net 1 "A")))
+  (footprint "t:J" (layer "F.Cu") (at 8 20 0) (property "Reference" "J1" (at 0 -3 0) (layer "F.Fab"))
+    (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.9) (layers "*.Cu") (net 2 "B"))
+    (pad "2" thru_hole circle (at 2.54 0) (size 1 1) (drill 0.9) (layers "*.Cu") (net 3 "GND"))
+    (pad "3" thru_hole oval (at 5.08 0) (size 1.2 1.8) (drill 0.8) (layers "*.Cu") (net 6 "C")))
+  (footprint "t:H" (layer "F.Cu") (at 30 22 0) (property "Reference" "H1" (at 0 -3 0) (layer "F.Fab"))
+    (pad "" np_thru_hole circle (at 0 0) (size 2.2 2.2) (drill 2.2) (layers "*.Cu")))
+  (footprint "t:R" (layer "F.Cu") (at 18 22 0) (property "Reference" "R1" (at 0 -3 0) (layer "F.Fab"))
+    (pad "1" smd roundrect (at -0.825 0) (size 0.9 0.95) (layers "F.Cu") (roundrect_rratio 0.25) (net 4 "HV1"))
+    (pad "2" smd roundrect (at 0.825 0) (size 0.9 0.95) (layers "F.Cu") (roundrect_rratio 0.25) (net 5 "HV2")))
+  (footprint "t:R" (layer "B.Cu") (at 20 15 30) (property "Reference" "R2" (at 0 -3 30) (layer "F.Fab"))
+    (pad "1" smd roundrect (at -0.825 0 30) (size 0.9 0.95) (layers "B.Cu") (roundrect_rratio 0.25))
+    (pad "2" smd roundrect (at 0.825 0 30) (size 0.9 0.95) (layers "B.Cu") (roundrect_rratio 0.25) (net 8 "E")))
+  (footprint "t:R" (layer "F.Cu") (at 33 9 0) (property "Reference" "R3" (at 0 -3 0) (layer "F.Fab"))
+    (pad "1" smd roundrect (at -0.825 0) (size 0.9 0.95) (layers "F.Cu") (roundrect_rratio 0.25) (net 8 "E"))
+    (pad "2" smd roundrect (at 0.825 0) (size 0.9 0.95) (layers "F.Cu") (roundrect_rratio 0.25) (net 7 "D")))
+  (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (hatch edge 0.5)
+    (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+    (polygon (pts (xy 13 12) (xy 17 12.5) (xy 16 16) (xy 13.5 15))))
+  (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (hatch edge 0.5)
+    (keepout (tracks allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+    (polygon (pts (xy 30 13) (xy 35 13) (xy 35 16) (xy 30 16))))
+  (segment (start 3 3) (end 3 12) (width 0.2) (layer "F.Cu") (net 1) (locked yes))
+  (segment (start 26 18) (end 34 26) (width 0.25) (layer "B.Cu") (net 7) (locked yes))
+  (via (at 12 26) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3) (locked yes))
+  (arc (start 22 26) (mid 24 24) (end 26 26) (width 0.2) (layer "B.Cu") (net 2) (locked yes))
+)"#;
+    let (mut b, _) = kicad::parse(text).expect("the torture board parses");
+    b.rules.clearance = 0.2;
+    b.rules.track_width = 0.2;
+    b.rules.edge_clearance = 0.3;
+    b.rules.hole_clearance = 0.3;
+    b.rules.hole_to_hole = 0.25;
+    let class = |name: &str, clearance: f64, track_width: f64, via_dia: f64, via_drill: f64| NetClass { name: name.into(), clearance, track_width, via_dia, via_drill };
+    b.classes = vec![class("HV", 0.4, 0.3, 0.8, 0.4), class("Fine", 0.12, 0.15, 0.45, 0.35), class("Back", 0.2, 0.2, 0.6, 0.3), class("Novia", 0.2, 0.25, 0.6, 0.3)];
+    b.among = vec![("HV".into(), 0.25)];
+    b.class_layers = vec![("Back".into(), vec!["B.Cu".into()])];
+    b.class_no_vias = vec!["Novia".into()];
+    // HV1, HV2: HV; C: Fine; E: Back; D: Novia.
+    b.net_class = vec![0, 0, 0, 0, 1, 1, 2, 4, 3];
+    assert!(b.parts.iter().any(|p| p.pads.iter().any(|q| q.kind == PadKind::NpThru)));
+    // Rings so narrow that the hole clearance asks more than the clearance: 0.3 − 0.05 > 0.2.
+    assert!(b.parts[2].pads[..2].iter().all(|q| b.rules.hole_clearance - q.ring > b.rules.clearance + 0.01), "rings narrower than the hole clearance");
+    let params = RouteParams { router: RouterKind::Free, in_pad: vec!["U1.3".into()], ..RouteParams::default() };
+    (b, params)
+}
+
+/// A made-up board in its tidy arrangement.
+fn synth_board(layers: usize, seed: u64, parts: usize) -> (Board, RouteParams) {
+    let src = synth::board(&SynthParams { parts, seed, layers, placed: true });
+    let (b, _) = kicad::parse(&src).expect("made-up board parses");
+    (b, RouteParams { router: RouterKind::Free, ..RouteParams::default() })
+}
+
+/// The faults the queries answer for: clearance, edge, keep-out (with class layers and vias)
+/// and via beside pad from the check, and hole-to-hole by its own rule.
+fn faults(b: &Board) -> (usize, usize) {
+    let r = drc::check(b);
+    let n = r.violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count();
+    (n, hole_to_hole_faults(b).len())
+}
+
+/// The nets copper may be laid for on a board: those with pads, and now and then no net.
+fn nets_of(b: &Board) -> Vec<usize> {
+    let mut nets: Vec<usize> = b.abs_pads().iter().map(|p| p.net).filter(|&n| n != 0).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    nets
+}
+
+#[derive(Default, Debug)]
+struct Tally {
+    tracks: usize,
+    vias: usize,
+    blocked: usize,
+    /// Stopped by the queries within the band below equality: the check need not fault.
+    band_blocked: usize,
+    /// Let through, yet within the band above equality.
+    band_free: usize,
+    /// Vias stopped in a surface pad of their own net that the check lets pass (L2).
+    stricter: usize,
+}
+
+/// Whether a via at `p` stands in any surface pad on its layers: then the check asks nothing of
+/// it beside the pads of its net (`drc::via_in_a_pad`).
+fn in_any_smd(b: &Board, p: Pt) -> bool {
+    b.abs_pads().iter().any(|ap| ap.kind == PadKind::Smd && ap.shape.sdf(p) <= 1e-6)
+}
+
+/// How much of a blocker's shortfall is the bulge of an arc the check sees only as chords: the
+/// queries hold to the arc, as KiCad does (M1), the check to its chords.
+fn sag_of(w: &World, h: &pcbcraft::free::world::Hit) -> f64 {
+    if h.item == NONE {
+        return 0.0;
+    }
+    match w.item(h.item).kind {
+        Kind::Edge { sag } | Kind::Track { sag } => sag,
+        _ => 0.0,
+    }
+}
+
+/// One piece of track tried both ways: the queries' answer against the check's.
+#[allow(clippy::too_many_arguments)]
+fn try_track(b: &mut Board, w: &World, base: (usize, usize), a: Pt, bb: Pt, layer: usize, net: usize, hits: &mut Hits, tally: &mut Tally) {
+    let width = w.rules.width(net);
+    w.cast(a, bb, width / 2.0, layer, net, hits);
+    let free = hits.free();
+    let deficit = hits.hard.iter().chain(&hits.soft).filter(|h| h.why != Why::Role).map(|h| h.need - h.gap - sag_of(w, h)).fold(f64::NEG_INFINITY, f64::max);
+    for s in &hits.soft {
+        assert!(s.conn != NONE && s.conn == w.item(s.item).conn && !w.item(s.item).fixed, "soft is the router's own copper: {s:?}");
+    }
+    for h in &hits.hard {
+        assert!(h.item == NONE || w.item(h.item).fixed || w.item(h.item).net == net, "hard is fixed copper: {h:?}");
+    }
+    b.tracks.push(pcbcraft::board::Track { a, b: bb, width, layer, net, locked: false });
+    let after = faults(b);
+    b.tracks.pop();
+    let added = after.0 > base.0;
+    tally.tracks += 1;
+    let what = || format!("track {a:?} → {bb:?} w {width} layer {layer} net {} : {:?} / {:?}", b.net_name(net), hits.hard, hits.soft);
+    if free {
+        assert!(!added, "let through, yet the check faults it: {}", what());
+        let mut wider = Hits::new();
+        w.cast(a, bb, width / 2.0 + BAND, layer, net, &mut wider);
+        if !wider.free() {
+            tally.band_free += 1;
+        }
+    } else {
+        tally.blocked += 1;
+        if deficit > BAND {
+            assert!(added, "stopped by {deficit} mm, yet the check finds nothing: {}", what());
+        } else {
+            tally.band_blocked += 1;
+        }
+    }
+}
+
+/// One via tried both ways.
+fn try_via(b: &mut Board, w: &World, base: (usize, usize), p: Pt, net: usize, hits: &mut Hits, tally: &mut Tally) {
+    let (dia, drill) = w.rules.via(net);
+    w.via_cast(p, net, hits);
+    let free = hits.free();
+    // A via in a surface pad of its net is refused here and let pass by the check (L2): such a
+    // refusal is not the check's to confirm.
+    let in_smd = in_any_smd(b, p);
+    let seen = |h: &&pcbcraft::free::world::Hit| !(h.why == Why::ViaPad && (in_smd || w.item(h.item).core.dist_pt(p) - w.item(h.item).r <= 0.0));
+    let deficit = hits.hard.iter().chain(&hits.soft).filter(seen).map(|h| h.need - h.gap - sag_of(w, h)).fold(f64::NEG_INFINITY, f64::max);
+    b.vias.push(Via { pos: p, dia, drill, net, span: None, locked: false });
+    let after = faults(b);
+    b.vias.pop();
+    let added = after.0 > base.0 || after.1 > base.1;
+    tally.vias += 1;
+    let what = || format!("via {p:?} {dia}/{drill} net {} : {:?} / {:?}", b.net_name(net), hits.hard, hits.soft);
+    if free {
+        assert!(!added, "let through, yet the check faults it: {} (faults {after:?} against {base:?})", what());
+        let mut wider = Hits::new();
+        w.via_cast_sized(p, dia + 2.0 * BAND, drill + 2.0 * BAND, net, &mut wider);
+        if !wider.free() {
+            tally.band_free += 1;
+        }
+    } else {
+        tally.blocked += 1;
+        if deficit > BAND {
+            assert!(added, "stopped by {deficit} mm, yet the check finds nothing: {}", what());
+        } else if deficit == f64::NEG_INFINITY {
+            tally.stricter += 1;
+        } else {
+            tally.band_blocked += 1;
+        }
+    }
+}
+
+/// Copper laid through the world where it says yes, some of it taken up again: soft copper of
+/// several connections for the queries to meet. The board gets the same copper.
+fn lay_some(b: &mut Board, w: &mut World, rng: &mut Rng, tries: usize, conn0: u32) {
+    let nets = nets_of(b);
+    let bx = b.bbox();
+    let mut hits = Hits::new();
+    let kept = (b.tracks.len(), b.vias.len());
+    for i in 0..tries {
+        let net = nets[rng.below(nets.len())];
+        let conn = conn0 + (i / 4) as u32;
+        let a = snap_pt(Pt::new(rng.range(bx.lo.x, bx.hi.x), rng.range(bx.lo.y, bx.hi.y)));
+        if i % 5 == 4 {
+            w.via_cast(a, net, &mut hits);
+            if hits.free() {
+                let (dia, drill) = w.rules.via(net);
+                w.lay_via(a, dia, drill, net, conn);
+            }
+            continue;
+        }
+        let ang = rng.range(0.0, std::f64::consts::TAU);
+        let len = rng.range(0.3, 5.0);
+        let c = snap_pt(a + Pt::new(ang.cos(), ang.sin()) * len);
+        let layer = rng.below(b.layers.len());
+        w.cast(a, c, w.rules.width(net) / 2.0, layer, net, &mut hits);
+        if hits.free() {
+            w.lay_track(a, c, w.rules.width(net), layer, net, conn);
+        }
+    }
+    // Some connections taken up again: their copper must leave the answers.
+    for k in 0..(tries / 4) as u32 {
+        if k % 3 == 0 {
+            w.rip(conn0 + k);
+        }
+    }
+    let (t, v) = w.laid();
+    b.tracks.truncate(kept.0);
+    b.vias.truncate(kept.1);
+    b.tracks.extend(t);
+    b.vias.extend(v);
+}
+
+/// Where things are on a board: pads, vias, the middles and ends of tracks and edges, the corners
+/// of keep-outs. Half the samples start near one of them, where the narrow terms of the needs
+/// (a thin ring, a hole without copper, the corner of a turned pad) decide.
+fn hot_spots(b: &Board) -> Vec<Pt> {
+    let mut v: Vec<Pt> = b.abs_pads().iter().map(|p| p.shape.c).collect();
+    v.extend(b.vias.iter().map(|x| x.pos));
+    v.extend(b.tracks.iter().flat_map(|t| [t.a, t.b, (t.a + t.b) * 0.5]));
+    v.extend(b.edges.iter().flat_map(|e| [e.0, (e.0 + e.1) * 0.5]));
+    v.extend(b.abs_keepouts().iter().flat_map(|k| k.poly.clone()));
+    v
+}
+
+/// A random piece near the board or near something on it: short mostly, now and then long; on the
+/// lattice or not.
+fn random_piece(rng: &mut Rng, bx: &pcbcraft::geom::Aabb, hot: &[Pt]) -> (Pt, Pt) {
+    let a = if rng.f64() < 0.5 {
+        let ang = rng.range(0.0, std::f64::consts::TAU);
+        hot[rng.below(hot.len())] + Pt::new(ang.cos(), ang.sin()) * rng.range(0.0, 2.0)
+    } else {
+        Pt::new(rng.range(bx.lo.x - 1.0, bx.hi.x + 1.0), rng.range(bx.lo.y - 1.0, bx.hi.y + 1.0))
+    };
+    let ang = rng.range(0.0, std::f64::consts::TAU);
+    let len = if rng.f64() < 0.1 { rng.range(4.0, 15.0) } else { rng.range(0.0, 4.0) };
+    let b = a + Pt::new(ang.cos(), ang.sin()) * len;
+    if rng.f64() < 0.3 {
+        (snap_pt(a), snap_pt(b))
+    } else {
+        (a, b)
+    }
+}
+
+/// The property on one board: random pieces and vias, then pieces and vias moved to where the
+/// answer turns and tried a hair either side of it.
+fn property(mut b: Board, params: &RouteParams, seed: u64, samples: usize) -> Tally {
+    let mut rng = Rng::new(seed ^ 0x6672_6565);
+    let mut w = World::new(&b, params);
+    lay_some(&mut b, &mut w, &mut rng, samples / 2, 1);
+    // What was laid becomes fixed in a new world, and more soft copper goes on top of it.
+    let mut w = World::new(&b, params);
+    lay_some(&mut b, &mut w, &mut rng, samples / 3, 10_000);
+    let base = faults(&b);
+    let nets = nets_of(&b);
+    let bx = b.bbox();
+    let hot = hot_spots(&b);
+    let nl = b.layers.len();
+    let mut hits = Hits::new();
+    let mut tally = Tally::default();
+    for _ in 0..samples {
+        let net = if rng.f64() < 0.03 { 0 } else { nets[rng.below(nets.len())] };
+        let (a, c) = random_piece(&mut rng, &bx, &hot);
+        try_track(&mut b, &w, base, a, c, rng.below(nl), net, &mut hits, &mut tally);
+        let net = nets[rng.below(nets.len())];
+        try_via(&mut b, &w, base, a, net, &mut hits, &mut tally);
+    }
+    // At the limit: slide a piece (or a via) sideways from where it is stopped to where it is
+    // free, halve the way to where the answer turns, and try either side of that by a few
+    // hundredths of a micrometre to a few micrometres.
+    let deltas = [-5e-6, -1.5e-6, -3e-7, -5e-8, 5e-8, 3e-7, 1.5e-6, 5e-6];
+    let mut found = 0;
+    for _ in 0..samples * 4 {
+        if found >= samples / 4 {
+            break;
+        }
+        let net = nets[rng.below(nets.len())];
+        let (a, c) = random_piece(&mut rng, &bx, &hot);
+        let ang = rng.range(0.0, std::f64::consts::TAU);
+        let n = Pt::new(ang.cos(), ang.sin());
+        let far = rng.range(0.2, 2.0);
+        if rng.f64() < 0.6 {
+            let layer = rng.below(nl);
+            let h = w.rules.width(net) / 2.0;
+            let mut ok = |s: f64| {
+                w.cast(a + n * s, c + n * s, h, layer, net, &mut hits);
+                hits.free()
+            };
+            let (f0, f1) = (ok(0.0), ok(far));
+            if f0 == f1 {
+                continue;
+            }
+            let (mut lo, mut hi) = (0.0, far);
+            for _ in 0..60 {
+                let mid = (lo + hi) / 2.0;
+                if ok(mid) == f0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            found += 1;
+            for d in deltas {
+                let s = (lo + hi) / 2.0 + d;
+                try_track(&mut b, &w, base, a + n * s, c + n * s, layer, net, &mut hits, &mut tally);
+            }
+        } else {
+            let mut ok = |s: f64| {
+                w.via_cast(a + n * s, net, &mut hits);
+                hits.free()
+            };
+            let (f0, f1) = (ok(0.0), ok(far));
+            if f0 == f1 {
+                continue;
+            }
+            let (mut lo, mut hi) = (0.0, far);
+            for _ in 0..60 {
+                let mid = (lo + hi) / 2.0;
+                if ok(mid) == f0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            found += 1;
+            for d in deltas {
+                try_via(&mut b, &w, base, a + n * ((lo + hi) / 2.0 + d), net, &mut hits, &mut tally);
+            }
+        }
+    }
+    tally
+}
+
+#[test]
+fn what_the_queries_let_through_the_check_finds_no_fault_in_and_what_they_stop_it_would() {
+    let mut all = Tally::default();
+    let mut boards: Vec<(String, Board, RouteParams, u64)> = Vec::new();
+    let (t, tp) = torture();
+    for seed in [1, 2, 3] {
+        boards.push((format!("torture seed {seed}"), t.clone(), tp.clone(), seed));
+    }
+    for (layers, seed) in [(2, 1), (2, 5), (4, 2), (4, 7)] {
+        let (b, p) = synth_board(layers, seed, 32);
+        boards.push((format!("synth {layers} layers seed {seed}"), b, p, seed));
+    }
+    for (name, b, p, seed) in boards {
+        let n = if name.starts_with("torture") { 700 } else { 300 };
+        let tl = property(b, &p, seed, n);
+        println!("{name}: {tl:?}");
+        assert!(tl.blocked > tl.tracks / 10 && tl.blocked < tl.tracks + tl.vias, "{name}: both answers are met: {tl:?}");
+        all.tracks += tl.tracks;
+        all.vias += tl.vias;
+        all.blocked += tl.blocked;
+        all.band_blocked += tl.band_blocked;
+        all.band_free += tl.band_free;
+        all.stricter += tl.stricter;
+    }
+    println!("all: {all:?}");
+    assert!(all.band_blocked + all.band_free > 50, "the limit is probed: {all:?}");
+}
+
+/// The torture board's own facts the queries must know: a through pad with a ring under the hole
+/// clearance wants the hole clearance less its ring, a hole without copper the hole clearance
+/// alone, `among` clearance between two nets of one class, and the class rules on layers and vias.
+#[test]
+fn the_world_knows_the_rules_of_the_torture_board() {
+    let (b, p) = torture();
+    let w = World::new(&b, &p);
+    let id = |net: &str| b.net_id(net).unwrap();
+    assert!((w.rules.pair(id("HV1"), id("HV2")) - 0.25).abs() < 1e-12);
+    assert!((w.rules.pair(id("HV1"), id("A")) - 0.4).abs() < 1e-12);
+    assert!((w.rules.pair(id("C"), id("A")) - 0.2).abs() < 1e-12);
+    assert_eq!(w.rules.layers_of(id("E")), 0b10);
+    assert!(w.rules.no_vias(id("D")) && !w.rules.no_vias(0));
+    let mut hits = Hits::new();
+    // A track of A on the front, past J1 pin 1 (ring 0.05, net B): needs 0.3 − 0.05 = 0.25 … and
+    // against the hole without copper H1, 0.3.
+    let j1 = Pt::new(8.0, 20.0);
+    let at = |gap: f64, c: Pt, r: f64| Pt::new(c.x - 3.0, c.y + r + 0.1 + gap);
+    w.cast(at(0.25, j1, 0.5), at(0.25, j1, 0.5) + Pt::new(6.0, 0.0), 0.1, 0, id("A"), &mut hits);
+    assert!(hits.free(), "{:?}", hits.hard);
+    w.cast(at(0.249, j1, 0.5), at(0.249, j1, 0.5) + Pt::new(6.0, 0.0), 0.1, 0, id("A"), &mut hits);
+    // Pins 1 and 2 both, each with the narrow ring's need.
+    assert_eq!(hits.hard.len(), 2, "{:?}", hits.hard);
+    assert!(hits.hard.iter().all(|h| (h.need - 0.25).abs() < 1e-12 && h.why == Why::Clearance));
+    assert!(hits.hard[0].t < hits.hard[1].t);
+    let h1 = Pt::new(30.0, 22.0);
+    w.cast(at(0.3, h1, 1.1), at(0.3, h1, 1.1) + Pt::new(6.0, 0.0), 0.1, 0, id("A"), &mut hits);
+    assert!(hits.free(), "{:?}", hits.hard);
+    w.cast(at(0.29, h1, 1.1), at(0.29, h1, 1.1) + Pt::new(6.0, 0.0), 0.1, 0, id("A"), &mut hits);
+    assert!(hits.hard.len() == 1 && (hits.hard[0].need - 0.3).abs() < 1e-12, "{:?}", hits.hard);
+    // E keeps to the back.
+    w.cast(Pt::new(2.0, 28.0), Pt::new(4.0, 28.0), 0.1, 0, id("E"), &mut hits);
+    assert!(hits.hard.len() == 1 && hits.hard[0].why == Why::Layer && hits.hard[0].item == NONE);
+    w.cast(Pt::new(2.0, 28.0), Pt::new(4.0, 28.0), 0.1, 1, id("E"), &mut hits);
+    assert!(hits.free());
+    // D takes no vias; A does, in the open.
+    w.via_cast(Pt::new(5.0, 27.0), id("D"), &mut hits);
+    assert!(hits.hard.len() == 1 && hits.hard[0].why == Why::NoVias);
+    w.via_cast(Pt::new(5.0, 27.0), id("A"), &mut hits);
+    assert!(hits.free(), "{:?}", hits.hard);
+    // A via of B at J1 pin 1, its own net, is still too near its hole.
+    w.via_cast(j1 + Pt::new(0.0, 0.8), id("B"), &mut hits);
+    assert!(hits.hard.iter().any(|h| h.why == Why::HoleToHole), "{:?}", hits.hard);
+    // A via in a surface pad of its net: refused (L2), unless the pad is named for one.
+    let pads = b.abs_pads();
+    let pad_of = |r: &str, n: &str| pads.iter().find(|ap| b.parts[ap.part].refdes == r && b.parts[ap.part].pads[ap.pad].name == n).unwrap().shape.c;
+    w.via_cast(pad_of("U1", "1"), id("A"), &mut hits);
+    assert!(hits.hard.iter().any(|h| h.why == Why::ViaPad), "{:?}", hits.hard);
+    w.via_cast(pad_of("U1", "3"), id("GND"), &mut hits);
+    assert!(!hits.hard.iter().any(|h| h.why == Why::ViaPad), "U1.3 is named for a via: {:?}", hits.hard);
+    // Keep-outs: the one for tracks and vias stops both, the one for vias lets a track through.
+    w.cast(Pt::new(12.0, 14.0), Pt::new(18.0, 14.0), 0.1, 1, id("A"), &mut hits);
+    assert!(hits.hard.iter().any(|h| h.why == Why::Keepout));
+    w.cast(Pt::new(29.0, 14.5), Pt::new(36.0, 14.5), 0.1, 1, id("A"), &mut hits);
+    assert!(hits.free(), "{:?}", hits.hard);
+    w.via_cast(Pt::new(32.5, 14.5), id("A"), &mut hits);
+    assert!(hits.hard.iter().any(|h| h.why == Why::Keepout));
+    // The slanted edge.
+    w.via_cast(Pt::new(39.0, 3.0), id("A"), &mut hits);
+    assert!(hits.hard.iter().any(|h| h.why == Why::Edge));
+    // Inside and out.
+    assert!(w.inside(Pt::new(20.0, 15.0)) && !w.inside(Pt::new(39.5, 0.5)) && !w.inside(Pt::new(-1.0, 5.0)));
+}
+
+/// Blockers come in the order a piece meets them, and soft ones carry their connection; taking a
+/// connection up takes its copper out of every answer.
+#[test]
+fn blockers_come_in_the_order_they_are_met_and_rip_takes_copper_away() {
+    let (b, p) = synth_board(2, 1, 8);
+    let mut w = World::new(&b, &p);
+    let net = nets_of(&b)[0];
+    let other = nets_of(&b)[1];
+    let y = b.bbox().lo.y + 1.5;
+    let x0 = b.bbox().lo.x + 1.0;
+    // Three short crossing pieces of another net, laid for two connections.
+    for (k, x) in [(7u32, x0 + 3.0), (8, x0 + 1.0), (7, x0 + 2.0)] {
+        w.lay_track(Pt::new(x, y - 0.5), Pt::new(x, y + 0.5), 0.2, 1, other, k);
+    }
+    let mut hits = Hits::new();
+    w.cast(Pt::new(x0, y), Pt::new(x0 + 4.0, y), 0.1, 1, net, &mut hits);
+    let xs: Vec<f64> = hits.soft.iter().map(|h| h.t).collect();
+    assert_eq!(hits.soft.len(), 3, "{:?}", hits);
+    assert!(xs.windows(2).all(|p| p[0] < p[1]), "{xs:?}");
+    assert_eq!(hits.soft.iter().map(|h| h.conn).collect::<Vec<_>>(), vec![8, 7, 7]);
+    // A piece met at 1 mm from a start 4 mm long: first met where its copper first comes within
+    // clearance, 1 − 0.1 − 0.1 − 0.2 = 0.6 mm in.
+    assert!((hits.soft[0].t * 4.0 - 0.6).abs() < 1e-6, "{}", hits.soft[0].t * 4.0);
+    assert_eq!(w.rip(7), 2);
+    w.cast(Pt::new(x0, y), Pt::new(x0 + 4.0, y), 0.1, 1, net, &mut hits);
+    assert_eq!(hits.soft.len(), 1);
+    assert_eq!(w.rip(8), 1);
+    w.cast(Pt::new(x0, y), Pt::new(x0 + 4.0, y), 0.1, 1, net, &mut hits);
+    assert!(hits.free());
+    assert_eq!(w.laid().0.len(), 0);
+    // Copper of its own net is no obstacle to a track.
+    w.lay_track(Pt::new(x0 + 2.0, y - 0.5), Pt::new(x0 + 2.0, y + 0.5), 0.2, 1, net, 9);
+    w.cast(Pt::new(x0, y), Pt::new(x0 + 4.0, y), 0.1, 1, net, &mut hits);
+    assert!(hits.free());
+}
+
+/// The closed forms against the check's search: a point's distance to a pad is the check's to the
+/// bit, and a segment's is never above the golden-section search's and below it by no more than
+/// that search's tolerance.
+#[test]
+fn closed_form_distances_agree_with_the_checks_search() {
+    let mut rng = Rng::new(42);
+    let mut worst: f64 = 0.0;
+    for i in 0..20_000 {
+        let hx = rng.range(0.05, 1.5);
+        let hy = rng.range(0.05, 1.5);
+        let r = match i % 4 {
+            0 => 0.0,
+            1 => hx.min(hy),
+            _ => rng.range(0.0, hx.min(hy)),
+        };
+        let rot = match i % 5 {
+            0 => 0.0,
+            1 => 90.0,
+            2 => 30.0,
+            3 => 45.0,
+            _ => rng.range(-180.0, 180.0),
+        };
+        let shape = RBox { c: Pt::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)), hx, hy, r, rot };
+        let (rect, rad) = Rect::of(&shape);
+        let p = Pt::new(rng.range(-3.0, 3.0), rng.range(-3.0, 3.0));
+        assert_eq!(sd_pt_rect(p, &rect) - rad, shape.sdf(p), "{shape:?} {p:?}");
+        let ang = rng.range(0.0, std::f64::consts::TAU);
+        let q = p + Pt::new(ang.cos(), ang.sin()) * rng.range(0.0, 5.0);
+        let ours = sd_seg_rect(p, q, &rect).0 - rad;
+        let search = shape.dist_seg(p, q);
+        assert!(ours <= search + 1e-12, "the closed form above the search: {ours} > {search} for {shape:?} {p:?} {q:?}");
+        let tol = 1e-9 + 1e-8 * p.dist(q);
+        assert!(search - ours <= tol, "{ours} against {search} for {shape:?} {p:?} {q:?}");
+        worst = worst.max(search - ours);
+    }
+    println!("closed form below the search by at most {worst:e} mm");
+}
+
+/// Hole-to-hole, which the check does not count: two vias at the limit and just inside it.
+#[test]
+fn hole_to_hole_faults_are_counted_as_kicad_counts_them() {
+    let (mut b, _) = torture();
+    let base = hole_to_hole_faults(&b).len();
+    let at = Pt::new(20.0, 27.0);
+    let need = b.rules.hole_to_hole + 0.3;
+    b.vias.push(Via { pos: at, dia: 0.6, drill: 0.3, net: 1, span: None, locked: false });
+    b.vias.push(Via { pos: at + Pt::new(need, 0.0), dia: 0.6, drill: 0.3, net: 1, span: None, locked: false });
+    assert_eq!(hole_to_hole_faults(&b).len(), base, "at the limit");
+    b.vias.last_mut().unwrap().pos = at + Pt::new(need - 2e-6, 0.0);
+    let f = hole_to_hole_faults(&b);
+    assert_eq!(f.len(), base + 1, "{f:?}");
+    assert!(f.iter().any(|v| v.kind == "hole_to_hole" && v.nets == (1, 1)));
+}
+
+/// How fast the queries are on a board of a real one's density (printed, not held to a figure).
+#[test]
+fn the_queries_are_quick_enough_to_search_with() {
+    let (mut b, p) = synth_board(4, 11, 80);
+    let mut rng = Rng::new(9);
+    let mut w = World::new(&b, &p);
+    lay_some(&mut b, &mut w, &mut rng, 3000, 1);
+    let nets = nets_of(&b);
+    let bx = b.bbox();
+    let pieces: Vec<(Pt, Pt, usize, usize)> = (0..200_000)
+        .map(|_| {
+            let a = Pt::new(rng.range(bx.lo.x, bx.hi.x), rng.range(bx.lo.y, bx.hi.y));
+            let ang = rng.range(0.0, std::f64::consts::TAU);
+            (a, a + Pt::new(ang.cos(), ang.sin()) * rng.range(0.2, 3.0), rng.below(4), nets[rng.below(nets.len())])
+        })
+        .collect();
+    let mut hits = Hits::new();
+    let t0 = std::time::Instant::now();
+    let mut free = 0;
+    for &(a, c, l, n) in &pieces {
+        w.cast(a, c, 0.1, l, n, &mut hits);
+        free += hits.free() as usize;
+    }
+    let casts = pieces.len() as f64 / t0.elapsed().as_secs_f64();
+    let t0 = std::time::Instant::now();
+    let mut vfree = 0;
+    for &(a, _, _, n) in pieces.iter().take(50_000) {
+        w.via_cast(a, n, &mut hits);
+        vfree += hits.free() as usize;
+    }
+    let vcasts = 50_000.0 / t0.elapsed().as_secs_f64();
+    let items = w.items().iter().filter(|i| i.alive).count();
+    let kinds = w.items().iter().filter(|i| matches!(i.kind, Kind::Pad { .. })).count();
+    println!("{items} items ({kinds} pads, {} laid tracks) on {:.0}×{:.0} mm, 4 layers: {casts:.0} casts/s ({free} free), {vcasts:.0} via casts/s ({vfree} free)", w.laid().0.len(), bx.w(), bx.h());
+    assert!(free > 0 && vfree > 0 && ACCEPT < 1e-6);
+}
+
+/// A round cut-out reads as 48 chords, each up to 2.6 µm inside the circle of 1.2 mm; KiCad judges
+/// the circle (M1). A via is let stand at the edge clearance from the circle, not from the chord.
+#[test]
+fn a_round_cut_out_is_kept_clear_of_as_kicad_measures_it() {
+    let (b, p) = torture();
+    let w = World::new(&b, &p);
+    let (c, r) = (Pt::new(36.5, 26.5), 1.2);
+    // The chord whose middle is furthest inside the circle, seen from outside.
+    let (mid, sag) = b.edges.iter().map(|e| (e.0 + e.1) * 0.5).filter(|m| m.dist(c) < r).map(|m| (m, r - m.dist(c))).fold((c, 0.0), |x, y| if y.1 > x.1 { y } else { x });
+    assert!(sag > 2.0e-3 * r && sag < 2.2e-3 * r, "{sag}");
+    let u = (mid - c) * (1.0 / mid.dist(c));
+    let a = b.net_id("A").unwrap();
+    let (dia, _) = w.rules.via(a);
+    let mut hits = Hits::new();
+    let at = |d: f64| c + u * (r + b.rules.edge_clearance + dia / 2.0 + d);
+    w.via_cast(at(1e-6), a, &mut hits);
+    assert!(hits.free(), "{:?}", hits.hard);
+    // Half a micrometre too near the circle: the chord alone would let it stand, KiCad would not.
+    w.via_cast(at(-5e-7), a, &mut hits);
+    assert!(hits.hard.len() == 1 && hits.hard[0].why == Why::Edge, "{:?}", hits.hard);
+    assert!(c.dist(at(-5e-7)) - dia / 2.0 - r < b.rules.edge_clearance && mid.dist(at(-5e-7)) - dia / 2.0 > b.rules.edge_clearance);
+}
+
+/// A track keeps clear of a keep-out to the nanometre, as KiCad holds it (M1: it faults 10 nm in).
+#[test]
+fn a_track_may_touch_a_keep_out_but_not_reach_into_it() {
+    let (b, p) = torture();
+    let w = World::new(&b, &p);
+    let a = b.net_id("A").unwrap();
+    let mut hits = Hits::new();
+    // The keep-out for vias only lets tracks through; the one for both has a side from (13, 12) to
+    // (13.5, 15): a vertical track left of x = 13 with its copper at d from the line x = 13 at y 12.
+    let h = 0.1;
+    for (d, free) in [(2e-5, true), (5e-6, false), (-1e-8, false)] {
+        let x = 13.0 - h - d;
+        w.cast(Pt::new(x, 10.0), Pt::new(x, 12.0), h, 0, a, &mut hits);
+        assert_eq!(hits.free(), free, "{d}: {:?}", hits.hard);
+    }
+}
