@@ -72,6 +72,23 @@ pub fn build() -> String {
     }
 }
 
+/// A copy of this program kept in the store under its build and the hash of its bytes, for runs
+/// that start later than they are asked for: they run what was asked for, not what stands at the
+/// program's path by then. The copy is made once and kept.
+pub fn pinned_exe(exe: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let dir = store_dir().join("builds").join(format!("{}-{}", build(), &sha256(&bytes)[..12]));
+    let name = exe.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "pcbcraft".into());
+    let at = dir.join(name);
+    if !at.is_file() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let tmp = dir.join(".new");
+        std::fs::copy(exe, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &at).map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    Ok(at)
+}
+
 /// The commit this pcbcraft was built from, whole, when the build told it.
 pub fn commit() -> Option<&'static str> {
     option_env!("PCBCRAFT_COMMIT").filter(|c| !c.is_empty())
@@ -576,6 +593,10 @@ pub struct Job {
     /// Work on a flagged board (`pcbcraft optimise`): it has the cores nobody else needs, at
     /// the lowest priority, and no other run waits for it.
     pub idle: bool,
+    /// A run left for the machine's spare time (`pcbcraft queue add --idle`): one core, the
+    /// lowest priority, only while the hour's share of the cores is free, as the work on a
+    /// flagged board; but kept, every one, as any other run is.
+    pub background: bool,
     /// The files in its folder the run reads and the one it writes there, when the run that made
     /// it named them: such a run another machine may do (`pcbcraft lend`).
     pub needs: Vec<String>,
@@ -613,6 +634,7 @@ impl Job {
             ("parent", self.parent.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
             ("light", self.light.into()),
             ("idle", self.idle.into()),
+            ("background", self.background.into()),
             ("needs", Json::Arr(self.needs.iter().map(|s| s.as_str().into()).collect())),
             ("gives", opt(&self.gives)),
             ("by", opt(&self.by)),
@@ -648,6 +670,7 @@ impl Job {
             parent: n("parent").map(|x| x as u64),
             light: j.get("light").and_then(|v| v.as_bool()).unwrap_or(false),
             idle: j.get("idle").and_then(|v| v.as_bool()).unwrap_or(false),
+            background: j.get("background").and_then(|v| v.as_bool()).unwrap_or(false),
             needs: j.get("needs").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default(),
             gives: s("gives"),
             by: s("by"),
@@ -911,7 +934,7 @@ impl Shared {
         let j = job.to_json();
         let _ = write_atomic(&dir.join("job.json"), &j.pretty());
         // The trials of the work on a flagged board are many and soon forgotten: not kept there.
-        if let (Some(tell), false) = (&self.db_tell, job.idle && job.light) {
+        if let (Some(tell), false) = (&self.db_tell, job.idle && job.light && !job.background) {
             let record = self.store.read_json(&dir.join("record.json")).unwrap_or(Json::Null);
             if let Ok(t) = tell.lock() {
                 let _ = t.send(Json::obj(vec![("op", "put".into()), ("job", j), ("record", record)]));
@@ -1031,7 +1054,7 @@ impl Shared {
                 // The run finds this daemon, not another, when it has runs of its own to leave.
                 c.env(JOB_DIR_ENV, &dir).env(CORES_ENV, share.to_string()).env(STORE_ENV, &self.store.dir).env(ADDR_ENV, &self.addr).env_remove(NO_DAEMON_ENV);
                 // What the work on a flagged board tries is looked at once and thrown away.
-                if job.idle && job.light {
+                if job.idle && job.light && !job.background {
                     c.env(BRIEF_ENV, "1");
                 } else {
                     c.env_remove(BRIEF_ENV);
@@ -1166,6 +1189,11 @@ impl Shared {
         let parent = body.get("parent").and_then(|v| v.as_f64()).map(|n| n as u64);
         // An explore hands its branches to this queue and takes no room itself, unless it
         // shares them with other machines and works on them in its own process.
+        // A run for the machine's spare time: a route or a place alone, not an explore.
+        let background = body.get("idle").and_then(|v| v.as_bool()).unwrap_or(false);
+        if background && (explore || optimise || parent.is_some()) {
+            return Err("a run for spare time (--idle) is a route or a place".into());
+        }
         let weight = match (explore, parent) {
             (true, None) if argv.iter().any(|w| w == "--share") => self.opts.capacity,
             (true, None) => 0,
@@ -1189,7 +1217,7 @@ impl Shared {
         let id = g.next;
         g.next += 1;
         let _ = std::fs::write(self.store.dir.join("next"), g.next.to_string());
-        let idle = optimise || parent.and_then(|p| g.jobs.get(&p)).is_some_and(|j| j.idle);
+        let idle = optimise || background || parent.and_then(|p| g.jobs.get(&p)).is_some_and(|j| j.idle);
         if keep {
             let work = self.store.job_dir(id).join("work");
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -1220,8 +1248,9 @@ impl Shared {
             note: s("note").unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect(),
             batch,
             parent,
-            light: parent.is_some(),
+            light: parent.is_some() || background,
             idle,
+            background,
             needs,
             gives,
             by: None,
@@ -1314,6 +1343,7 @@ impl Shared {
             parent: None,
             light: false,
             idle: false,
+            background: false,
             needs: Vec::new(),
             gives: None,
             by: None,
@@ -1376,7 +1406,7 @@ impl Shared {
     /// that are over. Nothing else is forgotten here. How many went.
     fn forget(&self, ids: &[u64]) -> usize {
         let Ok(mut g) = self.inner.lock() else { return 0 };
-        let gone: Vec<u64> = ids.iter().copied().filter(|id| g.jobs.get(id).is_some_and(|j| j.idle && j.light && j.state.over())).collect();
+        let gone: Vec<u64> = ids.iter().copied().filter(|id| g.jobs.get(id).is_some_and(|j| j.idle && j.light && !j.background && j.state.over())).collect();
         for id in &gone {
             g.jobs.remove(id);
             g.live.remove(id);
@@ -1869,8 +1899,8 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
     for id in store.ids().into_iter().take(500) {
         let Some(mut job) = store.read_json(&store.job_dir(id).join("job.json")).and_then(|j| Job::from_json(&j)) else { continue };
         // What the work on a flagged board was trying when the daemon went: thrown away, the
-        // work tries it again.
-        if job.idle && job.light {
+        // work tries it again. A run for spare time is kept and queued again.
+        if job.idle && job.light && !job.background {
             let _ = std::fs::remove_dir_all(store.job_dir(id));
             continue;
         }
@@ -2450,10 +2480,13 @@ impl Client {
 
     /// A run left with the daemon whose board stays in the store (`pcbcraft queue add`), one of
     /// a batch: `batch` 0 starts one, the number of its first run joins it.
-    pub fn submit_kept(&self, argv: &[String], batch: u64, note: &str) -> Result<u64, String> {
+    pub fn submit_kept(&self, argv: &[String], batch: u64, note: &str, idle: bool) -> Result<u64, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into())])
+        // A run for spare time may start hours from now, when the program at this path may be
+        // another build: it runs a copy of this one, which its record names.
+        let exe = if idle { pinned_exe(&exe)? } else { exe };
+        self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into()), ("idle", idle.into())])
     }
 
     /// A branch of the explore that is run `parent`, left with the daemon by that explore.
