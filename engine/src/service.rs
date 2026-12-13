@@ -61,12 +61,20 @@ pub fn bare(name: &str) -> bool {
     !name.is_empty() && name.len() <= 200 && !name.starts_with(['.', '-']) && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
-/// This pcbcraft: its version, and the commit it was built from when the build told it.
+/// This pcbcraft: its version, the commit it was built from when the build told it, and `-dirty`
+/// when the source had changes beside that commit. A run keeps it, so that it can be made again
+/// from the same source and compared with later builds.
 pub fn build() -> String {
+    let dirty = if option_env!("PCBCRAFT_DIRTY").is_some_and(|d| !d.is_empty()) { "-dirty" } else { "" };
     match option_env!("PCBCRAFT_COMMIT") {
-        Some(c) if !c.is_empty() => format!("{VERSION}+{}", &c[..c.len().min(7)]),
+        Some(c) if !c.is_empty() => format!("{VERSION}+{}{dirty}", &c[..c.len().min(7)]),
         _ => VERSION.to_string(),
     }
+}
+
+/// The commit this pcbcraft was built from, whole, when the build told it.
+pub fn commit() -> Option<&'static str> {
+    option_env!("PCBCRAFT_COMMIT").filter(|c| !c.is_empty())
 }
 
 /// The commands that go through the daemon: the long ones, whose parameters are worth keeping.
@@ -1298,7 +1306,8 @@ impl Shared {
             seconds: None,
             weight: 1,
             cores: 1,
-            version: VERSION.to_string(),
+            // The build of the program that runs it, as the one that asked for the run says.
+            version: body.get("version").and_then(|v| v.as_str()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c))).map(String::from).unwrap_or_else(build),
             from: Some(id),
             note: body.get("note").and_then(|n| n.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect(),
             batch: None,
@@ -1465,7 +1474,7 @@ impl Shared {
             if sha.is_some() && sha != f.settled && at_rest && !self.stale() {
                 let mut argv = vec!["optimise".to_string(), "--run".to_string(), f.board.clone()];
                 argv.extend(f.words.iter().cloned());
-                let mut body = Json::obj(vec![("argv", Json::Arr(argv.iter().map(|w| w.as_str().into()).collect())), ("cwd", f.cwd.as_str().into()), ("who", f.who.as_str().into()), ("version", VERSION.into()), ("note", "flagged board".into())]);
+                let mut body = Json::obj(vec![("argv", Json::Arr(argv.iter().map(|w| w.as_str().into()).collect())), ("cwd", f.cwd.as_str().into()), ("who", f.who.as_str().into()), ("version", build().into()), ("note", "flagged board".into())]);
                 // The daemon's own pcbcraft does the work: the newest there is.
                 if let Some(exe) = self.own_exe() {
                     body.set("exe", exe.to_string_lossy().to_string().into());
@@ -1833,7 +1842,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
     let store = Store::open(&opts.store)?;
     let addr = listener.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string())?;
     let token = random_token();
-    let info = Json::obj(vec![("addr", addr.as_str().into()), ("pid", (std::process::id() as usize).into()), ("token", token.as_str().into()), ("version", VERSION.into()), ("started", now().into())]);
+    let info = Json::obj(vec![("addr", addr.as_str().into()), ("pid", (std::process::id() as usize).into()), ("token", token.as_str().into()), ("version", build().into()), ("started", now().into())]);
     let info_path = store.dir.join("daemon.json");
     // Only this user reads the token.
     #[cfg(unix)]
@@ -2031,7 +2040,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 200,
                 &Json::obj(vec![
                     ("ok", true.into()),
-                    ("version", VERSION.into()),
+                    ("version", build().into()),
                     ("host", self::host().into()),
                     ("pid", (std::process::id() as usize).into()),
                     ("running", running.into()),
@@ -2475,7 +2484,7 @@ impl Client {
             ("env", Json::Obj(env)),
             ("who", who.into()),
             ("attached", attached.into()),
-            ("version", VERSION.into()),
+            ("version", build().into()),
         ];
         fields.extend(more);
         let body = Json::obj(fields);

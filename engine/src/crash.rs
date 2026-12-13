@@ -48,7 +48,7 @@ pub fn install() {
         let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_else(|| "(no message)".into());
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         let trace = std::backtrace::Backtrace::force_capture();
-        let version = format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("PCBCRAFT_COMMIT").map(|c| format!("commit {}", &c[..c.len().min(7)])).unwrap_or_else(|| "a local build".into()));
+        let version = format!("{} ({})", env!("CARGO_PKG_VERSION"), crate::service::commit().map(|c| format!("commit {}{}", &c[..c.len().min(7)], if crate::service::build().ends_with("-dirty") { ", with changes beside it" } else { "" })).unwrap_or_else(|| "a local build".into()));
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let text = format!(
             "pcbcraft crash report\n\nversion   {version}\nsystem    {} {}\ncommand   pcbcraft {}\nthread    {thread}\nat        {at}\nmessage   {msg}\n\nThe message may name a part or a net of the board: read it before sending.\n\nbacktrace\n{trace}\n",
