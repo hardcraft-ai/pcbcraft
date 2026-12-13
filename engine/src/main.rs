@@ -7332,6 +7332,48 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
 /// `corners`: the routing keeps every joint obtuse (the free router's): nets that come out of
 /// the pulling with an acute corner they had not have their copper as routed.
 fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
+    pull_tight(b, before, a, corners);
+    if a.has("pair") {
+        return;
+    }
+    let n = drop_kicad_stubs(b, before);
+    if n > 0 {
+        println!("  stubs      {n} piece(s) KiCad would call dangling taken up: no link opened by it");
+    }
+}
+
+/// The tracks KiCad's DRC calls dangling (`drc::kicad_dangling`) that this run laid: each taken
+/// up where the board has no more open links without it, again while one goes (PCB-374). What
+/// the board had before the run stays.
+fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
+    let key = |t: &pcbcraft::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
+    let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
+    let mut dropped = 0;
+    for _ in 0..8 {
+        let open = drc::check(b).airwires.len();
+        let hanging = drc::kicad_dangling(b).len();
+        let mut tried: Vec<usize> = drc::kicad_dangling(b).into_iter().map(|x| x.0).filter(|&i| !b.tracks[i].locked && !old.contains(&key(&b.tracks[i]))).collect();
+        tried.sort_unstable();
+        tried.dedup();
+        let mut gone = false;
+        // From the last, so that the indices before it stay.
+        for &i in tried.iter().rev() {
+            let t = b.tracks.remove(i);
+            if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() > hanging {
+                b.tracks.insert(i, t);
+            } else {
+                dropped += 1;
+                gone = true;
+            }
+        }
+        if !gone {
+            break;
+        }
+    }
+    dropped
+}
+
+fn pull_tight(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if a.has("no-tighten") || b.tracks.is_empty() || a.has("width") || a.has("gap") || a.has("pair") {
         return;
     }
@@ -7371,6 +7413,18 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if corners && !keep_corners(&mut tight, b) {
         println!("tighten    nothing kept: pulled tight, the board had acute corners it had not, whichever nets were given back their copper");
         return;
+    }
+    if !corners {
+        // VINKA too (PCB-374): a net that came out with a track KiCad calls dangling, which it had
+        // not as routed, gets its copper as routed back.
+        // Kept only where it brings no fault: the copper given back may lie where a neighbour
+        // pulled tight has gone meanwhile. What stays is left to drop_kicad_stubs.
+        let mut g = tight.clone();
+        let back = pcbcraft::free::give_back(&mut g, b, false);
+        if !back.is_empty() && hard_faults(&g) <= hard_faults(&tight) {
+            tight = g;
+            println!("  as routed  {} net(s) keep their copper: pulled tight they had a track KiCad takes for dangling", back.len());
+        }
     }
     *b = tight;
     println!("tighten    {} (--no-tighten leaves it as routed)", tighten_line(&rep));
