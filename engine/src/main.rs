@@ -514,7 +514,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --idle leaves them for the machine's spare time: one core
                                            each, the lowest priority, only while the hour's share of
                                            the cores (settings: optimise.night, night_share,
-                                           day_share) is free of other work; every other run goes
+                                           day_share) is free of other work, and with away_min not
+                                           while someone works at the machine; every other run goes
                                            first. They run a copy of this build, kept in the store,
                                            so a build made meanwhile does not change them
   pcbcraft queue  take N BOARD [-m NOTE] | take N -o FILE
