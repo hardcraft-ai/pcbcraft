@@ -127,6 +127,8 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         fine_parts += (pitch <= 0.65) as usize;
     }
 
+    // The look is a round of the grid router whichever router the run is to use: the free router
+    // has no measure of its own yet, and whoever shows these figures for it says whose they are.
     let mut r = Router::new(&b, params);
     let signal_layers = r.roles.iter().filter(|x| **x != LayerRole::Plane).count();
     let st = r.sample();

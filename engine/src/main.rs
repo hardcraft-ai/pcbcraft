@@ -347,6 +347,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            tighten leave it; a zone of the net on its layer would pour up
                                            to it and is named
   pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
+      --router grid|free   the router: grid (the default) searches on a fine raster; free lays
+                           tracks by exact geometry, off any raster. Free is not written yet: it
+                           lays no tracks and leaves every net open
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2316,6 +2319,9 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
 
 fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     let mut p = RouteParams::default();
+    if let Some(v) = a.get("router") {
+        p.router = route::RouterKind::named(v)?;
+    }
     if let Some(v) = a.num("grid")? {
         p.grid = v;
     }
@@ -2573,17 +2579,24 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         r
     };
     let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
-    println!(
-        "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
-        p.grid,
-        r.nx,
-        r.ny,
-        r.nl,
-        roles.join(","),
-        r.net_count(),
-        t0.elapsed().as_secs_f64()
-    );
-    print_memory(Some(&r));
+    let free = r.kind() == route::RouterKind::Free;
+    if free {
+        // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
+        let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
+        println!("route      free router, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
+    } else {
+        println!(
+            "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+            p.grid,
+            r.nx,
+            r.ny,
+            r.nl,
+            roles.join(","),
+            r.net_count(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    print_memory(if free { None } else { Some(&r) });
     if r.rescue_side.0 > 1 {
         let (n, side, tried) = r.rescue_side;
         println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
@@ -4029,8 +4042,14 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
     let overlaps = drc::check(&b).count("courtyard");
+    // The look is one round of the grid router, whichever router was asked for.
+    let free = p.router == route::RouterKind::Free;
     if a.has("json") {
         let mut j = pr.to_json();
+        if free {
+            j.set("router", p.router.name().into());
+            j.set("figures_of", route::RouterKind::Grid.name().into());
+        }
         j.set("courtyard_overlaps", overlaps.into());
         j.set("placed", (overlaps == 0).into());
         j.set("cores", cores.into());
@@ -4058,6 +4077,9 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         return Ok(true);
     }
     print_info(&b);
+    if free {
+        println!("router     free: it has no look of its own yet, the figures, times and levels below are the grid router's");
+    }
     println!("probe      {} links, {} of {} layers for signals, wiring at best {:.0} mm", pr.links, pr.signal_layers, pr.layers, pr.wiring_mm);
     println!(
         "           demand {:.1} %, crowding {:.1} cells per net, walled links {}, finest pitch {:.2} mm ({} fine parts)",
@@ -10887,8 +10909,12 @@ mod tests {
     #[test]
     fn a_command_knows_the_options_its_help_names() {
         let route = known_options("route").unwrap();
-        for o in ["link", "width", "anew", "rest", "grid", "fab", "maker", "quiet"] {
+        for o in ["link", "width", "anew", "rest", "grid", "router", "fab", "maker", "quiet"] {
             assert!(route.contains(o), "route --{o}");
+        }
+        // The commands that take the options of route take its choice of router with them.
+        for cmd in ["explore", "probe", "move"] {
+            assert!(known_options(cmd).unwrap().contains("router"), "{cmd} --router");
         }
         assert!(!route.contains("seed"), "route has no seed; place has");
         assert!(known_options("explore").unwrap().contains("seed"), "explore takes the options of place");

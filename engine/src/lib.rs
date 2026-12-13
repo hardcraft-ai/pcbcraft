@@ -31,6 +31,7 @@ pub mod follow;
 pub mod fab;
 pub mod fabdrawing;
 pub mod frame;
+pub mod free;
 pub mod geom;
 pub mod groups;
 pub mod hdi;

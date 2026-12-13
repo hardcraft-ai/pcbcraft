@@ -8,7 +8,7 @@ use crate::board::{Board, Keepout};
 use crate::drc;
 use crate::geom::Pt;
 use crate::rework::LinkReport;
-use crate::route::{RouteParams, Router};
+use crate::route::{RouteParams, Router, RouterKind};
 
 /// What is asked of one linking.
 #[derive(Clone, Debug, Default)]
@@ -241,8 +241,9 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
             t.locked = true;
         }
     }
-    // Off-grid pads: the jog onto the grid is taken out where the run beside can move over.
-    let straight = if pair.is_some() { 0 } else { crate::rework::straighten_ends(b, nets, p.grid) };
+    // Off-grid pads: the jog onto the grid is taken out where the run beside can move over. The
+    // free router lays no such jog: it has no grid to step onto.
+    let straight = if pair.is_some() || p.router == RouterKind::Free { 0 } else { crate::rework::straighten_ends(b, nets, p.grid) };
     if straight > 0 {
         say(format!("  straight   {straight} jog(s) at pads off the {} mm grid taken out: the runs meet the pads' middles", p.grid));
     }
@@ -386,9 +387,11 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
     }
     for (n, k) in r.failed() {
         let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
-        let why = match walled {
-            0 => "other nets are in the way",
-            w if w >= k => "fixed copper is in the way: no route even with every other net yielding",
+        // The free router may give a reason of its own; else it is told from what walls the net in.
+        let why = match (r.why_open(n), walled) {
+            (Some(own), _) => own,
+            (None, 0) => "other nets are in the way",
+            (None, w) if w >= k => "fixed copper is in the way: no route even with every other net yielding",
             _ => "partly fixed copper, partly other nets in the way",
         };
         out.push(format!("  failed     {} ({} link(s)): {why}", b.net_name(n), k));

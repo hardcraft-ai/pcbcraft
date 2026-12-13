@@ -12,6 +12,11 @@
 //! two grid points, so the finished tracks pass an exact design rule check. A pad too small or
 //! too hemmed in for a grid point of its own is entered through a short stub from its middle to a
 //! grid point beside it; the stub is checked against the exact shapes, without the margin.
+//!
+//! A second router, off any grid, has its place in `free`. Which of the two lays the tracks is a
+//! parameter ([`RouterKind`]): [`route`] hands the board to the one asked for, and what the free
+//! router did comes back in the shape of this module's [`Router`] ([`Router::carrier`]), which is
+//! what the rest of the program reads a routing from.
 
 use crate::board::*;
 use crate::geom::*;
@@ -68,6 +73,39 @@ impl LayerRole {
     }
 }
 
+/// Which router lays the tracks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RouterKind {
+    /// The router of this module: a search on a fine grid, the nets negotiating for its points.
+    #[default]
+    Grid,
+    /// The router of `free`: tracks laid by exact geometry, off any grid.
+    Free,
+}
+
+impl RouterKind {
+    pub fn parse(s: &str) -> Option<RouterKind> {
+        Some(match s {
+            "grid" => RouterKind::Grid,
+            "free" => RouterKind::Free,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RouterKind::Grid => "grid",
+            RouterKind::Free => "free",
+        }
+    }
+
+    /// The router named with `--router`, or the complaint that names the choices: one wording
+    /// for the command line and for a habit.
+    pub fn named(s: &str) -> Result<RouterKind, String> {
+        RouterKind::parse(s).ok_or_else(|| format!("--router: grid or free, not '{s}'"))
+    }
+}
+
 /// Directions the inner signal layers take in turn; after the last the list starts again.
 pub const INNER_PALETTE: [LayerRole; 5] = [LayerRole::Diag45, LayerRole::Diag135, LayerRole::Any, LayerRole::Horizontal, LayerRole::Vertical];
 
@@ -96,6 +134,10 @@ pub fn default_roles(board: &Board) -> Vec<LayerRole> {
 
 #[derive(Clone, Debug)]
 pub struct RouteParams {
+    /// Which router lays the tracks: the grid router of this module, or the one in `free`. What
+    /// holds for any routing (the nets left alone, the planes, the copper that is kept) the two
+    /// read alike; the figures of the grid search below are the grid router's own.
+    pub router: RouterKind,
     /// Grid pitch in mm.
     pub grid: f64,
     /// Negotiation rounds at most.
@@ -173,6 +215,7 @@ pub struct RouteParams {
 impl Default for RouteParams {
     fn default() -> RouteParams {
         RouteParams {
+            router: RouterKind::Grid,
             grid: 0.1,
             max_iter: 40,
             via_cost: 2.0,
@@ -465,6 +508,20 @@ pub struct Router {
     /// The hard maps as they were before the escapes, for taking unused escapes away.
     base: Option<HardMaps>,
     hole_to_hole: f64,
+    /// Set on a carrier ([`Router::carrier`]) and only there: what the free router laid and
+    /// said. Such a router has no grid and no maps; the few methods that would read them ask
+    /// here first.
+    carried: Option<Carried>,
+}
+
+/// What a carrier holds in place of a grid.
+#[derive(Clone)]
+struct Carried {
+    /// The copper the free router laid, as it was put on the board.
+    tracks: Vec<Track>,
+    vias: Vec<Via>,
+    /// Net, and why it stayed open: for the nets the free router gave a reason of its own.
+    why: Vec<(usize, String)>,
 }
 
 /// A listener for the copper of single nets: the net, its tracks and its vias.
@@ -1159,10 +1216,7 @@ impl Router {
         let grid = Grid { nx, ny, x0, y0, g };
         let mut warnings = Vec::new();
 
-        let mut roles = if params.roles.len() == nl { params.roles.clone() } else { default_roles(b) };
-        if roles.iter().all(|r| *r == LayerRole::Plane) {
-            roles = vec![LayerRole::Any; nl];
-        }
+        let roles = roles_for(b, params);
 
         let pads = b.abs_pads();
         let mut inpad = vec![FREE; plane * nl];
@@ -1379,25 +1433,10 @@ impl Router {
 
         // Nets and the cells where a track may end on each pad.
         let allowed = |h: u16, net: usize| h == FREE || h as usize == net;
-        let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); b.nets.len()];
-        // Copper a footprint draws onto a pad of its own (the rounded halves of a solder jumper)
-        // is that pad: it is no end of its own to take a track to.
-        let drawn_on_pad = |ap: &AbsPad| {
-            b.parts[ap.part].pads[ap.pad].name.is_empty()
-                && pads.iter().any(|q| {
-                    q.part == ap.part
-                        && q.net == ap.net
-                        && q.layers & ap.layers != 0
-                        && !b.parts[q.part].pads[q.pad].name.is_empty()
-                        && (crate::silk::corners(&q.shape).iter().any(|c| ap.shape.sdf(*c) <= 1e-6) || crate::silk::corners(&ap.shape).iter().any(|c| q.shape.sdf(*c) <= 1e-6) || ap.shape.sdf(q.shape.c) <= 1e-6)
-                })
-        };
-        for (i, ap) in pads.iter().enumerate() {
-            if ap.net != NO_NET && ap.net < ALL as usize && ap.kind != PadKind::NpThru && !drawn_on_pad(ap) {
-                by_net[ap.net].push(i);
-            }
-        }
-        let plane_mask = (0..nl).filter(|&l| roles[l] == LayerRole::Plane).fold(0u32, |m, l| m | (1 << l));
+        let mut by_net = pads_by_net(b, &pads);
+        // A net numbered past what a grid point can name as its owner is not routed.
+        by_net.iter_mut().skip(ALL as usize).for_each(Vec::clear);
+        let plane_mask = plane_mask_of(&roles);
         // Whose copper each plane layer has at each grid point: the zones as drawn, the higher
         // priority on top, nothing where pouring is forbidden. A via of a net meets its plane
         // only where the plane is; a little inside the outline, so that the whole via lands on it.
@@ -1478,11 +1517,10 @@ impl Router {
         let mut nets: Vec<NetState> = Vec::new();
         let mut no_cell: Vec<(usize, usize)> = Vec::new(); // (net state, term)
         for (net, list) in by_net.iter().enumerate() {
-            if params.skip_nets.contains(&net) || (params.keep && !params.only_nets.contains(&net)) {
+            if left_alone(params, net) {
                 continue;
             }
-            let zone_layers = b.zone_layers(net) & plane_mask;
-            let is_plane = params.plane_nets.contains(&net) || (params.auto_planes && zone_layers != 0);
+            let is_plane = carried_by_plane(b, params, plane_mask, net);
             let term_cells = |k: usize| -> Vec<(usize, Vec<u32>)> {
                 let w = sizes[k].w;
                 let mut out = Vec::new();
@@ -2230,6 +2268,7 @@ impl Router {
             entries: entered.len(),
             base: if fans > 0 { Some(base) } else { None },
             hole_to_hole: rules.hole_to_hole,
+            carried: None,
         };
         r.laser_maps();
         r.set_costs(params.dir_penalty, params.via_cost);
@@ -2941,6 +2980,10 @@ impl Router {
     }
 
     fn length_vias(&self) -> (f64, usize) {
+        // A carrier's copper is what the free router laid, not paths on a grid.
+        if let Some(c) = &self.carried {
+            return (c.tracks.iter().map(|t| t.a.dist(t.b)).sum(), c.vias.len());
+        }
         let mut len = 0.0;
         let mut vias = 0;
         for ns in &self.nets {
@@ -2976,6 +3019,10 @@ impl Router {
     /// crossing other nets gets it through.
     pub fn sample(&mut self) -> IterStat {
         let t0 = Instant::now();
+        // A carrier has no grid to try its nets on: they stand as the free router left them.
+        if self.carried.is_some() {
+            return self.stat("sample", 1, 0, 0, 0, t0);
+        }
         self.set_costs(self.p.dir_penalty, self.p.via_cost);
         self.hist_w = 1.0;
         self.pres = self.p.pres_start as f32;
@@ -2997,6 +3044,10 @@ impl Router {
     /// Stage one: negotiate until no two nets overlap, then settle what is left by force.
     /// The callback sees every round and may stop the run by returning false.
     pub fn negotiate(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
+        // Nothing to negotiate on a carrier: without a grid every net would come out as joined.
+        if self.carried.is_some() {
+            return;
+        }
         self.set_costs(self.p.dir_penalty, self.p.via_cost);
         self.hist_w = 1.0;
         let mut order: Vec<usize> = (0..self.nets.len()).collect();
@@ -3375,6 +3426,10 @@ impl Router {
     /// Stage two: re-route net after net around the others with the direction rule relaxed and
     /// vias dearer. A new route is kept when it connects at least as much and costs less.
     pub fn optimize(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
+        // Stage two re-routes on the grid: a carrier has none, and its copper stays as it is.
+        if self.carried.is_some() {
+            return;
+        }
         self.set_costs(self.p.opt_dir_penalty, self.p.opt_via_cost);
         self.hist_w = 0.0;
         self.shy_now = self.p.shy as f32;
@@ -3468,6 +3523,10 @@ impl Router {
     }
 
     pub fn emit(&self) -> (Vec<Track>, Vec<Via>) {
+        // A carrier has no paths to make copper of: it gives what the free router laid.
+        if let Some(c) = &self.carried {
+            return (c.tracks.clone(), c.vias.clone());
+        }
         let mut tracks = Vec::new();
         let mut vias = Vec::new();
         let mut bends = Vec::new();
@@ -3744,6 +3803,125 @@ impl Router {
     pub fn net_count(&self) -> usize {
         self.nets.len()
     }
+
+    /// Which router this is the result of: the grid router's own, or a carrier of the free one's.
+    pub fn kind(&self) -> RouterKind {
+        if self.carried.is_some() {
+            RouterKind::Free
+        } else {
+            RouterKind::Grid
+        }
+    }
+
+    /// Why a net stayed open, in the free router's own words, where it gave any. None for the
+    /// nets of the grid router and for those the free router gave no reason for: of them
+    /// `walled` tells whether other nets or fixed copper were in the way.
+    pub fn why_open(&self, net: usize) -> Option<&str> {
+        self.carried.as_ref()?.why.iter().find(|w| w.0 == net).map(|w| w.1.as_str())
+    }
+
+    /// What the free router did, in the shape of a `Router`: a carrier. Everything that reads a
+    /// routing's result (the lines a command prints, the picture of a round, the figures of a
+    /// restore point) reads it off this type, so the free router's is put into it: its nets with
+    /// their open links, its warnings, its steps, and the copper it laid, which `emit` gives
+    /// back. There is no grid behind it (`grid_size` is 0 by 0, `bytes` 0), and `sample`,
+    /// `negotiate` and `optimize` do nothing on it.
+    ///
+    /// The escapes and vias in pads are the grid router's: a carrier reports none, and every
+    /// pad named with `--in-pad` as not given one.
+    pub fn carrier(b: &Board, params: &RouteParams, out: crate::free::Outcome) -> Router {
+        let nets: Vec<NetState> = out
+            .nets
+            .iter()
+            .map(|n| NetState { net: n.net, k: 0, plane: n.plane, terms: Vec::new(), paths: Vec::new(), claims_t: Vec::new(), claims_v: Vec::new(), claims_w: Vec::new(), missing: n.missing, len_est: 0.0 })
+            .collect();
+        let why = out.nets.iter().filter(|n| n.missing > 0 && !n.why.is_empty()).map(|n| (n.net, n.why.clone())).collect();
+        Router {
+            knee: params.knee,
+            nx: 0,
+            ny: 0,
+            nl: b.layers.len(),
+            plane: 0,
+            x0: 0.0,
+            y0: 0.0,
+            g: params.grid,
+            p: params.clone(),
+            roles: roles_for(b, params),
+            sizes: Vec::new(),
+            hard_t: Vec::new(),
+            hard_v: Vec::new(),
+            vl: 1,
+            cov: Vec::new(),
+            hdi: None,
+            cov_holes: Vec::new(),
+            hard_lv: Vec::new(),
+            laser_dia: 0.0,
+            band: 0,
+            laser_edge: Vec::new(),
+            occ_t: Vec::new(),
+            occ_v: Vec::new(),
+            wish_t: Vec::new(),
+            shy_now: 0.0,
+            hist_t: Vec::new(),
+            hist_v: Vec::new(),
+            mark_t: Vec::new(),
+            mark_v: Vec::new(),
+            mark_gen: 0,
+            gcost: Vec::new(),
+            seen: Vec::new(),
+            closed: Vec::new(),
+            goal: Vec::new(),
+            parent: Vec::new(),
+            sgen: 0,
+            intree: Vec::new(),
+            tgen: 0,
+            tdir: Vec::new(),
+            fdir: Vec::new(),
+            sharp: HashMap::new(),
+            vblock: Vec::new(),
+            vgen: 0,
+            disc_tt: Vec::new(),
+            disc_tv: Vec::new(),
+            disc_vt: Vec::new(),
+            disc_vv: Vec::new(),
+            disc_own: Vec::new(),
+            disc_wt: Vec::new(),
+            disc_wv: Vec::new(),
+            disc_wt_near: Vec::new(),
+            disc_wv_near: Vec::new(),
+            off: [0; 8],
+            mcost: Vec::new(),
+            turn: [0.0; 5],
+            via_cells: 0.0,
+            pres: 0.0,
+            hist_w: 1.0,
+            heap: BinaryHeap::new(),
+            nets,
+            stats: out.stats,
+            warnings: out.warnings,
+            fans: 0,
+            born: Instant::now(),
+            rescue_seconds: params.rescue_seconds,
+            rescue_jobs: params.rescue_jobs,
+            rescue_side: (0, 0, 0),
+            fans_used: 0,
+            in_pad: 0,
+            in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: the free router sets no vias in pads")).collect(),
+            in_pad_named: Vec::new(),
+            centred: Default::default(),
+            walled: out.walled,
+            entries: 0,
+            tap: TapSlot(None),
+            plane_owner: Vec::new(),
+            plane_layer: Vec::new(),
+            plane_anywhere: Vec::new(),
+            piece_net: Vec::new(),
+            plane_skip: Vec::new(),
+            base: None,
+            hole_to_hole: b.rules.hole_to_hole,
+            carried: Some(Carried { tracks: out.tracks, vias: out.vias, why }),
+        }
+    }
 }
 
 /// Order in which a net's pads join the tree: each next pad is the one nearest to those already in.
@@ -3772,11 +3950,17 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
     order
 }
 
-/// Route the board in both stages and put the result on it.
+/// Route the board with the router the parameters ask for and put the result on it: the grid
+/// router in both its stages, or the free router.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
     let mut params = params.clone();
     clear_for(board, &mut params);
     let params = &params;
+    // The free router takes the board from here, as the grid router would meet it, lays its own
+    // copper and hands back a carrier.
+    if params.router == RouterKind::Free {
+        return crate::free::route(board, params, cb);
+    }
     let mut r = Router::new(board, params);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
@@ -3786,6 +3970,80 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
     let kept = lay(board, params, tracks, vias);
     r.centred = centred(board, params, kept);
     r
+}
+
+/// The role of every copper layer in a routing with these parameters: the roles given, when there
+/// is one for each layer, else [`default_roles`]. A board of nothing but planes has no layer
+/// left for tracks: its layers are then all free.
+pub fn roles_for(board: &Board, params: &RouteParams) -> Vec<LayerRole> {
+    let nl = board.layers.len();
+    let mut roles = if params.roles.len() == nl { params.roles.clone() } else { default_roles(board) };
+    if roles.iter().all(|r| *r == LayerRole::Plane) {
+        roles = vec![LayerRole::Any; nl];
+    }
+    roles
+}
+
+/// The plane layers among `roles`, one bit per copper layer.
+pub fn plane_mask_of(roles: &[LayerRole]) -> u32 {
+    (0..roles.len()).filter(|&l| roles[l] == LayerRole::Plane).fold(0u32, |m, l| m | (1 << l))
+}
+
+/// Whether a routing with these parameters leaves the net as it is: a net named to be skipped,
+/// or, where the copper is kept, any net not named to be routed.
+pub fn left_alone(params: &RouteParams, net: usize) -> bool {
+    params.skip_nets.contains(&net) || (params.keep && !params.only_nets.contains(&net))
+}
+
+/// Whether a plane carries the net: named so by hand, or (unless turned off) with a zone on one
+/// of the plane layers `plane_mask`. The pads of such a net are joined to the plane, not by
+/// tracks to each other.
+pub fn carried_by_plane(board: &Board, params: &RouteParams, plane_mask: u32, net: usize) -> bool {
+    params.plane_nets.contains(&net) || (params.auto_planes && board.zone_layers(net) & plane_mask != 0)
+}
+
+/// The pads each net is taken to: per net, indexes into `pads` (the board's `abs_pads`). Left
+/// out are pads on no net, holes without copper, and copper a footprint draws onto a pad of its
+/// own (the rounded halves of a solder jumper): that is the pad, and no end of its own to take
+/// a track to.
+pub fn pads_by_net(board: &Board, pads: &[AbsPad]) -> Vec<Vec<usize>> {
+    let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); board.nets.len()];
+    let drawn_on_pad = |ap: &AbsPad| {
+        board.parts[ap.part].pads[ap.pad].name.is_empty()
+            && pads.iter().any(|q| {
+                q.part == ap.part
+                    && q.net == ap.net
+                    && q.layers & ap.layers != 0
+                    && !board.parts[q.part].pads[q.pad].name.is_empty()
+                    && (crate::silk::corners(&q.shape).iter().any(|c| ap.shape.sdf(*c) <= 1e-6) || crate::silk::corners(&ap.shape).iter().any(|c| q.shape.sdf(*c) <= 1e-6) || ap.shape.sdf(q.shape.c) <= 1e-6)
+            })
+    };
+    for (i, ap) in pads.iter().enumerate() {
+        if ap.net != NO_NET && ap.net < by_net.len() && ap.kind != PadKind::NpThru && !drawn_on_pad(ap) {
+            by_net[ap.net].push(i);
+        }
+    }
+    by_net
+}
+
+/// The nets a routing with these parameters takes on, by rising number, each with whether a
+/// plane carries it: every net not left alone that has two pads to join, or, carried by a
+/// plane, one. The grid router tells its nets by the same tests; it then drops those whose
+/// pads the kept copper joins already, which a router sees only once it has read that copper.
+pub fn nets_to_route(board: &Board, params: &RouteParams) -> Vec<(usize, bool)> {
+    let plane_mask = plane_mask_of(&roles_for(board, params));
+    let by_net = pads_by_net(board, &board.abs_pads());
+    let mut out = Vec::new();
+    for (net, pads) in by_net.iter().enumerate() {
+        if left_alone(params, net) {
+            continue;
+        }
+        let plane = carried_by_plane(board, params, plane_mask, net);
+        if pads.len() >= if plane { 1 } else { 2 } {
+            out.push((net, plane));
+        }
+    }
+    out
 }
 
 /// Before routing: a routing that starts afresh takes up all copper but the locked, which stands

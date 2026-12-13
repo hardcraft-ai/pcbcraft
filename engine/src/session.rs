@@ -9,7 +9,7 @@ use crate::board::Board;
 use crate::json::Json;
 use crate::place::PlaceParams;
 use crate::project::{self, Project};
-use crate::route::{LayerRole, RouteParams, Router};
+use crate::route::{LayerRole, RouteParams, Router, RouterKind};
 use crate::{changes, drc, habits, kicad, place, scene, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -786,6 +786,10 @@ fn place_params(board: &Board, j: &Json) -> PlaceParams {
 
 fn route_params(board: &Board, j: &Json) -> RouteParams {
     let mut p = RouteParams::default();
+    // The page names the router it was set to; one that names none is an older page: the grid.
+    if let Some(r) = j.get("router").and_then(|v| v.as_str()).and_then(RouterKind::parse) {
+        p.router = r;
+    }
     if let Some(v) = num(j, "grid") {
         p.grid = v.clamp(0.02, 1.0);
     }
@@ -986,18 +990,28 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
             app.emit("progress", ev.write());
             !stop.load(Ordering::SeqCst)
         };
-        let mut r = Router::new(&board, &p);
-        if live {
-            r.set_tap(Some(tap));
-        }
-        r.negotiate(&mut cb);
-        if p.optimize_passes > 0 && !stop.load(Ordering::SeqCst) {
-            r.optimize(&mut cb);
-        }
-        r.set_tap(None);
-        let (tracks, vias) = r.emit();
-        let kept = crate::route::lay(&mut board, &p, tracks, vias);
-        r.centred = crate::route::centred(&mut board, &p, kept);
+        let free = p.router == RouterKind::Free;
+        let r = if free {
+            // The free router runs as a whole, through the same door as on the command line, and
+            // lays its own copper. It has no grid to hold between the stages and tells of no
+            // single nets, so there is no tap: the page hears of it through the callback, at
+            // the least once, at its end.
+            crate::route::route(&mut board, &p, &mut cb)
+        } else {
+            let mut r = Router::new(&board, &p);
+            if live {
+                r.set_tap(Some(tap));
+            }
+            r.negotiate(&mut cb);
+            if p.optimize_passes > 0 && !stop.load(Ordering::SeqCst) {
+                r.optimize(&mut cb);
+            }
+            r.set_tap(None);
+            let (tracks, vias) = r.emit();
+            let kept = crate::route::lay(&mut board, &p, tracks, vias);
+            r.centred = crate::route::centred(&mut board, &p, kept);
+            r
+        };
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
@@ -1005,8 +1019,10 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
-        // Stage two carries on from a routing of the whole board only.
-        s.router = if rest { None } else { Some(r) };
+        // Stage two carries on from a routing of the whole board only, and only from the grid
+        // router's: what the free router hands back has no grid to carry on with. Optimise then
+        // pulls the copper tight where it lies, as on a board routed elsewhere.
+        s.router = if rest || free { None } else { Some(r) };
         commit(
             s,
             "route",

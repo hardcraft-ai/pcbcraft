@@ -9,7 +9,7 @@
 use crate::json::Json;
 use crate::place::{self, PlaceParams};
 use crate::rng::Rng;
-use crate::route::{self, LayerRole, RouteParams};
+use crate::route::{self, LayerRole, RouteParams, RouterKind};
 use crate::{drc, kicad, project};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,6 +43,7 @@ fn nums(v: &[usize]) -> Json {
 
 pub fn route_to_json(p: &RouteParams) -> Json {
     Json::obj(vec![
+        ("router", p.router.name().into()),
         ("grid", p.grid.into()),
         ("max_iter", p.max_iter.into()),
         ("via_cost", p.via_cost.into()),
@@ -84,6 +85,11 @@ pub fn route_from_json(j: &Json) -> Result<RouteParams, String> {
                 p.$field = v as _;
             }
         };
+    }
+    // A job written before there were two routers names none: the grid router made it. One that
+    // names a router this pcbcraft does not have is not routed with another.
+    if let Some(r) = j.get("router") {
+        p.router = r.as_str().and_then(RouterKind::parse).ok_or_else(|| "job: unknown router".to_string())?;
     }
     take!(grid, "grid");
     take!(max_iter, "max_iter");
@@ -366,11 +372,14 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
         let placed = kicad::to_string(&board, &doc, &opts);
         (board, doc) = load(&placed)?;
     }
-    let bb = board.bbox();
-    let g = job.route.grid;
-    let cells = (bb.w() / g) * (bb.h() / g) * board.layers.len() as f64;
-    if cells > MAX_CELLS {
-        return Err(format!("the board is too large for this grid ({:.0} million cells)", cells / 1e6));
+    // The guard is against the grid router's maps; the free router has no grid to count.
+    if job.route.router == RouterKind::Grid {
+        let bb = board.bbox();
+        let g = job.route.grid;
+        let cells = (bb.w() / g) * (bb.h() / g) * board.layers.len() as f64;
+        if cells > MAX_CELLS {
+            return Err(format!("the board is too large for this grid ({:.0} million cells)", cells / 1e6));
+        }
     }
     if job.route.roles.len() != board.layers.len() && !job.route.roles.is_empty() {
         return Err("job: layer roles do not match the board".into());
