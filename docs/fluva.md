@@ -25,8 +25,6 @@ or track length count, on a board VINKA routes with many vias, and compare the t
 What it does not do yet:
 
 - blind and buried vias (`--blind`, `--hdi`): it lays through vias only, and says so;
-- vias in pads (`--in-pad`): a named pad is told as not given one;
-- escape vias before routing (`--fanout-pitch`): it finds its vias as it searches;
 - a narrower track into a pad narrower than the track (neck-down), and differential pairs (`route --pair`, which is a
   command of its own and not a router).
 
@@ -93,6 +91,17 @@ every step is undone and the link stays open, needing the room of those nets. So
 a run. This is rip-up and reroute with priced conflicts, the "least invalid routing" of Finch et al. (1985) and of
 Mighty (Shin and Sangiovanni-Vincentelli, 1987), with a transaction round each move.
 
+**Escapes and vias in pads.** Before its first pass FLUVA asks VINKA's planner (`Router::new`, the code VINKA
+itself runs) for the escapes of dense parts and the vias in pads named (`--fanout-pitch`, `--in-pad`, what
+`--learn` names round by round), and lays them as copper of their nets. The run builds on them; those no path came
+to are left off the board at the end, unless leaving them off would open a link. So `--in-pad` and `--learn` work
+the same with both routers, from one piece of code.
+
+**The rescue.** After the passes, the nets still open are tried once more, shortest open link first, with every
+path movable again (nothing stands from the passes) and the moves given more room: 24 searches to a move, and
+evictions eight deep instead of three, up to 8 M casts in all, in rounds while a round closes something. A move is
+kept, as in the passes, only when fewer links are open after it.
+
 **Passes and polish.** Passes go on while they close links. A net whose search ran out of effort gets twice the
 effort in the next pass (a search that failed for another reason gets no more). When no more close, a polish sweep takes each path up in turn and searches again at other
 prices (vias dearer, direction freer), keeping what is cheaper.
@@ -123,11 +132,18 @@ and a half times as many links open. Its open count is KiCad's to the link on ev
 80-part, 4-layer board both close every link: VINKA with 59 vias and 1366 mm in 3.7 s, FLUVA with 53 vias and
 1415 mm in 0.9 s.
 
+With the escapes and the rescue (PCB-375) the seven placements leave 86 links open (12, 12, 9, 9, 16, 13, 15),
+with 1179 vias and 14070 mm of track. The rescue gains on one placement (12 → 9); on the others its moves are
+undone, because the nets they take up find no way back. Of the links left open about six in ten end with the
+search out of casts, the rest needing the room of other nets.
+
 ## For developers
 
 `PCBCRAFT_FREE_PROFILE=1` makes a FLUVA run print what it spent: searches and how they ended, transactions and
-roll-backs, casts per search, what failed searches met first. The figures in the design notes
-were read from it.
+roll-backs, the rescue's searches and moves, the escapes kept, casts per search, what failed searches met first.
+The figures in the design notes were read from it. For trials: `PCBCRAFT_FREE_RESCUE=rounds,searches,depth,casts,price,weight`
+sets the rescue's limits (`0,…` turns it off), `PCBCRAFT_FREE_CASTS=first,most` a search's casts, and
+`PCBCRAFT_FREE_ESCAPES=0` leaves VINKA's escapes out.
 
 The constants (prices, effort, cascade depth) are FLUVA's own, at the top of `engine/src/free/mod.rs`, each with
 what it was measured on.

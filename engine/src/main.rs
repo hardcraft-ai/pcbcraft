@@ -360,9 +360,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            link it leaves open with the reason (needs the room of NET, the search
                            spent its casts, walled in by pads or kept copper). Try it for fewer vias
                            and less copper (about a third fewer vias than VINKA on dense boards);
-                           it is slower and still leaves more open. Not yet: blind and buried vias,
-                           vias in pads, escape vias before routing (these are VINKA's; asked for,
-                           FLUVA says so), a narrower track into a narrow pad, pairs. Its search
+                           it is slower and still leaves more open. The escape vias of dense parts
+                           and the vias in pads named (--fanout-pitch, --in-pad, --learn) it takes
+                           from VINKA's own planning; after its passes a rescue tries the nets left
+                           open once more with deeper moves. Not yet: blind and buried vias, a
+                           narrower track into a narrow pad, pairs. Its search
                            lays any angle; runs keep to 45° steps. Its knobs: --via-cost and
                            --dir-penalty (unset, its own prices: via 2.5, dir 0.3), --max-iter
                            (its passes, 8 at most), --passes 0 (no polish sweep), --no-centre.

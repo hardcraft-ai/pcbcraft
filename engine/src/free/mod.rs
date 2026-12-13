@@ -79,9 +79,6 @@ pub const PASSES: usize = 8;
 pub const CASCADE: usize = 3;
 /// Searches one transaction may spend routing again what it took up.
 pub const TX_SEARCHES: usize = 8;
-/// The casts of the search the other way, from a net's one other piece, that tells a walled-in
-/// piece before the search proper (`Run::link`).
-pub const PROBE_CASTS: usize = 8_000;
 /// The rescue after the passes: searches a transaction may spend, how deep its evictions may
 /// lead, rounds at most, and the casts it may spend in all.
 pub const RESCUE_TX_SEARCHES: usize = 24;
@@ -182,9 +179,6 @@ pub struct Profile {
     pub stubs_taken: usize,
     /// Paths cut short at their first touch of their net's copper.
     pub trimmed: usize,
-    /// Searches the other way from one piece, and of those that found it walled in.
-    pub probes: usize,
-    pub probes_walled: usize,
     /// Escapes planned before the run, and of those kept.
     pub escapes: (usize, usize),
     /// Rounds of the rescue run, and the links it joined.
@@ -248,7 +242,7 @@ impl FreeOpts {
             angles: Angles::Oct45,
             via_cost: if p.via_cost != grid.via_cost { p.via_cost } else { FREE_VIA_COST },
             dir_penalty: if p.dir_penalty != grid.dir_penalty { p.dir_penalty } else { FREE_DIR_PENALTY },
-            casts: CASTS,
+            casts: casts_of_env().map_or(CASTS, |c| c.0),
             max_vias: MAX_VIAS,
             passes: PASSES.min(p.max_iter.max(1)),
             evict: true,
@@ -260,6 +254,13 @@ impl FreeOpts {
             escapes: std::env::var("PCBCRAFT_FREE_ESCAPES").map_or(true, |v| v != "0"),
         }
     }
+}
+
+/// `PCBCRAFT_FREE_CASTS=first,most`: a search's casts in the first pass and at most, for trials.
+fn casts_of_env() -> Option<(usize, usize)> {
+    let v = std::env::var("PCBCRAFT_FREE_CASTS").ok()?;
+    let n: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (n.len() == 2).then(|| (n[0], n[1]))
 }
 
 /// `PCBCRAFT_FREE_RESCUE=rounds,searches,depth,casts,price,weight`: the rescue's limits, for
@@ -443,8 +444,8 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
         ),
         format!(
-            "fluva: probes {} ({} walled); escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
-            p.probes, p.probes_walled, p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
+            "fluva: escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
             "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
@@ -610,9 +611,10 @@ struct Run<'b> {
     evicted: BTreeMap<usize, usize>,
     /// Per net: the casts its searches may spend this pass.
     budget: BTreeMap<usize, usize>,
-    /// Nets whose searches ran out of casts this pass, and in any pass.
+    /// Nets whose searches ran out of casts this pass.
     ran_out: BTreeSet<usize>,
-    starved: BTreeSet<usize>,
+    /// The most casts a search may be given ([`CASTS_MAX`]).
+    casts_max: usize,
     prof: Profile,
     warnings: Vec<String>,
     base: (usize, usize),
@@ -727,7 +729,7 @@ impl<'b> Run<'b> {
             evicted: BTreeMap::new(),
             budget: BTreeMap::new(),
             ran_out: BTreeSet::new(),
-            starved: BTreeSet::new(),
+            casts_max: casts_of_env().map_or(CASTS_MAX, |c| c.1),
             prof: Profile::default(),
             warnings: Vec::new(),
             base: faults(board),
@@ -1546,26 +1548,11 @@ impl<'b> Run<'b> {
             t.searches += 1;
         }
         let casts = self.casts_of(net);
-        // A net whose search ran out of casts before, with one piece to reach: first a small search
-        // the other way, from that piece. Where it is walled in, that search ends soon having
-        // tried every way, and the link fails without spending the casts of a search that cannot
-        // prove there is no way (the passes after the first spent most of their time so).
-        if !plane && tgt.len() == 1 && self.starved.contains(&net) {
-            let back_src = self.attaches(net, &comps[tgt[0]], tgt[0], false);
-            let back_tgt = self.attaches(net, &comps[src], src, true);
-            self.prof.probes += 1;
-            if let Err(Fail::Walled) = self.search(net, back_src, back_tgt, None, prices.as_deref(), PROBE_CASTS) {
-                self.prof.probes_walled += 1;
-                failed.insert(key);
-                return Link::Failed;
-            }
-        }
         let f = match self.search(net, sources, targets, land, prices.as_deref(), casts) {
             Ok(f) => f,
             Err(e) => {
                 if e == Fail::Budget {
                     self.ran_out.insert(net);
-                    self.starved.insert(net);
                 }
                 failed.insert(key);
                 return Link::Failed;
@@ -1829,8 +1816,8 @@ impl<'b> Run<'b> {
             let mut more = 0;
             for &n in &self.ran_out.clone() {
                 let b = self.casts_of(n);
-                if b < CASTS_MAX {
-                    self.budget.insert(n, (2 * b).min(CASTS_MAX));
+                if b < self.casts_max {
+                    self.budget.insert(n, (2 * b).min(self.casts_max));
                     more += 1;
                 }
             }
