@@ -263,6 +263,8 @@ fn the_command_takes_the_router_by_name_and_names_the_choices() {
     let rep = drc::check(&routed);
     assert!(rep.missing_links() < drc::check(&bare).missing_links());
     assert_eq!(rep.count("clearance") + rep.count("edge") + rep.count("keepout") + rep.count("via_pad"), 0, "{said}");
+    // Pieces out of the pads first, then the free router: no acute corner where they meet.
+    assert_eq!(rep.acute_corners, 0, "{said}");
     assert!(!said.contains("not written yet"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1295,6 +1297,144 @@ fn made_up_boards_route_without_a_fault_and_tell_what_is_open_as_the_check_count
         assert_eq!((rb.missing_links(), rb.count("clearance"), rb.acute_corners), (rep.missing_links(), 0, 0));
         assert_eq!(hole_to_hole_faults(&back).len(), 0);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The control (step 4 of PCB-62): passes, eviction as transactions, the polish sweep.
+
+/// A footprint of one pad of no net: a wall.
+fn wall(rf: &str, x: f64, y: f64, w: f64, h: f64) -> String {
+    format!(r#"  (footprint "w" (layer "F.Cu") (at {x} {y}) (property "Reference" "{rf}" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size {w} {h}) (layers "F.Cu")))
+"#)
+}
+
+/// Route with the free router as `route::route` would, with its profile.
+fn free_profiled(b: &mut Board, p: &RouteParams) -> (Router, pcbcraft::free::Profile) {
+    let (r, prof) = pcbcraft::free::route_profiled(b, p, &pcbcraft::free::FreeOpts::of(p), &mut |_, _| true);
+    let (f, h2h) = faults(b);
+    assert_eq!((f, h2h), (0, 0), "faults: {:?}", drc::check(b).violations);
+    assert_eq!(drc::check(b).acute_corners, 0);
+    (r, prof)
+}
+
+/// Nets kept to the front by a class.
+fn front_only(b: &mut Board, nets: &[usize]) {
+    b.classes = vec![NetClass { name: "Front".into(), clearance: 0.2, track_width: 0.2, via_dia: 0.6, via_drill: 0.3 }];
+    b.class_layers = vec![("Front".into(), vec!["F.Cu".into()])];
+    b.net_class = (0..b.nets.len()).map(|n| if nets.contains(&n) { 1 } else { 0 }).collect();
+}
+
+#[test]
+fn three_nets_in_a_channel_for_two_end_with_one_open_and_a_reason() {
+    // Walls of no net across the board, a channel between them as wide as two tracks and three
+    // clearances; three nets kept to the front must all go through it.
+    let fit = 2.0 * 0.2 + 3.0 * 0.2 + 0.02;
+    let (lo, hi) = (10.0 - fit / 2.0, 10.0 + fit / 2.0);
+    let body = pad("P1", 3.0, 6.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P2", 27.0, 6.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("Q1", 3.0, 10.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &pad("Q2", 27.0, 10.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &pad("G1", 3.0, 14.0, 3, "GND", (1.0, 1.0), "F.Cu")
+        + &pad("G2", 27.0, 14.0, 3, "GND", (1.0, 1.0), "F.Cu")
+        + &wall("W1", 15.0, (lo - 1.0) / 2.0, 14.0, lo + 1.0)
+        + &wall("W2", 15.0, (hi + 21.0) / 2.0, 14.0, 21.0 - hi);
+    let mut b = little(2, &body);
+    front_only(&mut b, &[1, 2, 3]);
+    let (r, prof) = free_profiled(&mut b, &free_params());
+    let failed = r.failed();
+    assert_eq!(failed.iter().map(|f| f.1).sum::<usize>(), 1, "{failed:?}");
+    let why = r.why_open(failed[0].0).unwrap_or("");
+    assert!(!why.is_empty(), "the open link says why");
+    assert_eq!(failed, open_links(&b));
+    // It ends: a few passes, and what it tried to move it put back.
+    assert!(prof.passes <= pcbcraft::free::PASSES, "{prof:?}");
+    println!("{failed:?}: {why}; {prof:?}");
+}
+
+#[test]
+fn a_net_in_the_way_gives_way_and_goes_round_another_way() {
+    // A wall on the front with a gap for one track. A (both layers) and B (the front only) both
+    // cross it there; A is the shorter and goes first. B can only go through the gap: A must go
+    // round on the back.
+    let body = pad("P1", 10.0, 7.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P2", 20.0, 13.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("Q1", 5.0, 13.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &pad("Q2", 25.0, 7.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &wall("W1", 15.0, (9.69 - 1.0) / 2.0, 1.0, 9.69 + 1.0)
+        + &wall("W2", 15.0, (10.31 + 21.0) / 2.0, 1.0, 21.0 - 10.31);
+    let mut b = little(2, &body);
+    front_only(&mut b, &[2]);
+    let (r, prof) = free_profiled(&mut b, &free_params());
+    assert!(r.failed().is_empty(), "{:?}: {:?}", r.failed(), r.why_open(2));
+    assert!(b.tracks.iter().filter(|t| t.net == 2).all(|t| t.layer == 0));
+    assert!(b.tracks.iter().any(|t| t.net == 2 && t.a.x.min(t.b.x) < 15.0 && t.a.x.max(t.b.x) > 15.0), "B goes through the gap");
+    assert!(b.vias.iter().filter(|v| v.net == 1).count() >= 2, "A goes round on the back: {:?}", b.vias);
+    assert!(prof.evictions >= 1 && prof.transactions >= 1, "{prof:?}");
+    assert!(drc::dangling(&b).is_empty() && drc::dangling_vias(&b).is_empty());
+}
+
+#[test]
+fn taking_up_a_trunk_takes_up_what_hangs_on_it_and_leaves_nothing_dangling() {
+    // A: a trunk between two pads along y = 10, and a third pad that joins the trunk in its
+    // middle (it is joined last, and the trunk is nearer than either pad). Walls of no net on the
+    // front from the trunk's pads to the edges. B, kept to the front, must cross the trunk.
+    let body = pad("P2", 11.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P5", 19.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("P3", 15.0, 19.0, 1, "A", (1.0, 1.0), "F.Cu")
+        + &pad("Q1", 13.0, 2.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &pad("Q2", 13.0, 17.0, 2, "B", (1.0, 1.0), "F.Cu")
+        + &wall("W1", 4.65, 10.0, 11.3, 1.0)
+        + &wall("W2", 25.35, 10.0, 11.3, 1.0);
+    let mut bare = little(2, &body);
+    front_only(&mut bare, &[2]);
+    // Without eviction: the trunk, the branch onto its middle, and B open.
+    let mut first = bare.clone();
+    let once = pcbcraft::free::FreeOpts { evict: false, polish: false, ..pcbcraft::free::FreeOpts::of(&free_params()) };
+    let r = pcbcraft::free::route_with(&mut first, &free_params(), &once, &mut |_, _| true);
+    assert_eq!(r.failed(), vec![(2, 1)], "{:?}", first.tracks);
+    assert!(first.tracks.iter().any(|t| t.net == 1 && t.a.y.max(t.b.y) > 18.0 && (t.a.y - 10.0).abs().min((t.b.y - 10.0).abs()) < 0.2 && t.a.x.min(t.b.x) > 12.0), "the branch ends on the trunk: {:?}", first.tracks);
+    let mut b = bare.clone();
+    let (r, prof) = free_profiled(&mut b, &free_params());
+    assert!(r.failed().is_empty(), "{:?}", r.failed());
+    assert!(prof.evictions >= 2, "the trunk and what hangs on it: {prof:?}");
+    assert!(drc::dangling(&b).is_empty(), "{:?}", drc::dangling(&b));
+    assert!(drc::dangling_vias(&b).is_empty(), "{:?}", drc::dangling_vias(&b));
+    assert_eq!(drc::check(&b).missing_links(), 0);
+}
+
+#[test]
+fn what_the_router_says_is_open_is_what_the_check_counts_after_every_pass() {
+    for (layers, parts, seed) in [(2, 40, 1), (4, 40, 2)] {
+        let (bare, p) = synth_board(layers, seed, parts);
+        let mut b = bare.clone();
+        let mut heard = 0;
+        route::route(&mut b, &p, &mut |r, st| {
+            if st.stage == "negotiate" || st.stage == "optimize" {
+                let (t, v) = r.emit();
+                let mut c = bare.clone();
+                route::lay(&mut c, &p, t, v);
+                assert_eq!(drc::check(&c).missing_links(), st.missing, "{} {}", st.stage, st.iter);
+                heard += 1;
+            }
+            true
+        });
+        assert!(heard >= 2);
+    }
+}
+
+#[test]
+fn routing_a_net_again_leaves_the_kept_copper_of_the_others_as_it_was_to_the_bit() {
+    let (mut board, p) = synth_board(2, 6, 32);
+    route::route(&mut board, &p, &mut |_, _| true);
+    let net = board.tracks.iter().map(|t| t.net).max_by_key(|&n| board.tracks.iter().filter(|t| t.net == n).count()).unwrap();
+    board.tracks.retain(|t| t.net != net);
+    board.vias.retain(|v| v.net != net);
+    let others = |b: &Board| (b.tracks.iter().filter(|t| t.net != net).map(|t| format!("{t:?}")).collect::<Vec<_>>(), b.vias.iter().filter(|v| v.net != net).map(|v| format!("{v:?}")).collect::<Vec<_>>());
+    let before = others(&board);
+    let (nets, _) = pcbcraft::rework::complete(&mut board, &p, &mut |_, _| true);
+    assert!(nets.contains(&net));
+    assert_eq!(others(&board), before);
 }
 
 /// Measurement 3 of PCB-62 (not run by default; `PCBCRAFT_M3_BOARD=<board.kicad_pcb>` with its

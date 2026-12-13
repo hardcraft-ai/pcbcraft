@@ -574,6 +574,47 @@ impl World {
         n
     }
 
+    /// Put back what `rip` took up for a connection: the items `ids`, as they were (a rip undone).
+    pub fn revive(&mut self, conn: u32, ids: &[u32]) {
+        debug_assert!(conn != NONE);
+        for &id in ids {
+            self.set_alive(id, true);
+        }
+        self.by_conn.insert(conn, ids.to_vec());
+    }
+
+    /// Take a fixed item away (a piece the router may take up), or put it back.
+    pub fn set_alive(&mut self, id: u32, alive: bool) {
+        let it = &self.items[id as usize];
+        if it.alive == alive {
+            return;
+        }
+        if alive {
+            // Its buckets may have been swept since it went: list it again where it is missing.
+            let mut offs = Vec::new();
+            match &it.core {
+                Core::Seg(a, b) => self.grid.along(*a, *b, it.r, &mut offs),
+                _ => self.grid.boxed(&it.bb, &mut offs),
+            }
+            let layers = it.layers;
+            for l in (0..self.nl).filter(|l| layers & (1 << l) != 0) {
+                for &o in &offs {
+                    let cell = self.grid.cell(l, o);
+                    if !cell.contains(&id) {
+                        cell.push(id);
+                    }
+                }
+            }
+            self.items[id as usize].alive = true;
+            self.alive += 1;
+            self.dead = self.dead.saturating_sub(1);
+        } else {
+            self.items[id as usize].alive = false;
+            self.alive -= 1;
+            self.dead += 1;
+        }
+    }
+
     /// The copper laid by the router and still there, in the order it was laid.
     pub fn laid(&self) -> (Vec<Track>, Vec<Via>) {
         let (mut tracks, mut vias) = (Vec::new(), Vec::new());

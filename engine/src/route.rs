@@ -210,6 +210,10 @@ pub struct RouteParams {
     /// Threads the rescue tries nets in, side by side; 0: the cores and memory decide, 1: one
     /// after another (what each branch of an explore does, the branches being side by side).
     pub rescue_jobs: usize,
+    /// The free ends of the straight pieces `route` laid out of the pads before routing, by their
+    /// place to 1e-4 mm and net: the free router takes up those that no path meets (the grid
+    /// router leaves that to the command). Not kept in a job or restore point.
+    pub stub_ends: Vec<(i64, i64, usize)>,
 }
 
 impl Default for RouteParams {
@@ -246,6 +250,7 @@ impl Default for RouteParams {
             in_pad: Vec::new(),
             rescue_seconds: 0.0,
             rescue_jobs: 0,
+            stub_ends: Vec::new(),
         }
     }
 }

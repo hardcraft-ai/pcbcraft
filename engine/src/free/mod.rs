@@ -7,9 +7,22 @@
 //!
 //! The parts: `world` (the obstacles and the two exact questions, may a piece go here, may a via
 //! stand here), `hull` (where a search turns round what is in its way), `sites` (where a via may
-//! stand), `search` (A* over a lazy visibility graph), and here the control: one pass over the nets,
-//! no eviction yet (design.md §5 is step 4 of the work). Copper laid for one connection is as hard to
-//! the next as the board's own.
+//! stand), `search` (A* over a lazy visibility graph), and here the control (design.md §5).
+//!
+//! The control keeps the world and the paths laid in it; there is no fixed list of connections. A
+//! pass takes the nets in turn (planes first, then those that failed the pass before, then by their
+//! shortest open link) and joins each net's smallest piece to the rest, the pieces counted from the
+//! copper every time. A search may cross copper laid in this run for other nets at a price (rip-up
+//! with priced conflicts and the "least invalid routing" of Finch et al., DAC 1985): the crossing
+//! is then a transaction. The paths crossed are taken up, with the paths of their nets that hang on
+//! them, the new path is laid, the nets taken up are routed again at once (three levels of such
+//! eviction deep at most, eight searches in all), and the whole is kept only if the links open on
+//! the board, and after them the cost of its copper, fell; else every step is undone from the
+//! journal and the link stays open, needing the room of the nets it would have moved. So the links
+//! open never rise and the copper as it stands is always the best found. A path moved once in a
+//! pass stands for the rest of it. Passes go on while they close links; where a search ran out of
+//! casts it gets twice as many in the next pass. When no more close, a sweep takes each path up in
+//! turn and searches again at the second stage's prices, keeping what is cheaper.
 //!
 //! What it promises (legal by construction, design.md §1): every piece and via goes in through the
 //! world after its query said yes, is asked again as it is laid (a miss takes the whole path up, L3),
@@ -35,14 +48,18 @@ use self::sites::SitePool;
 use self::world::{Core, Hits, Kind, World, HUG};
 use crate::board::{AbsPad, Board, Keepout, PadKind, Track, Via, NO_NET};
 use crate::drc;
+use self::geom::snap_pt;
 use crate::geom::{dist_pt_seg, dist_seg_seg, point_in_poly, Aabb, Pt};
 use crate::route::{self, IterStat, RouteParams, Router};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-/// The free router's own price of a via, mm of track (S8, to be settled by measurement 5).
-pub const FREE_VIA_COST: f64 = 3.5;
-/// The free router's own price of running across a layer's direction (S8).
+/// The free router's own price of a via, mm of track (S8). Measured in step 4 on the seven PGM2023
+/// placements: 2.5 left 15 % fewer links open than 3.5 for 5 % more vias, still about two thirds
+/// of the vias the grid router lays.
+pub const FREE_VIA_COST: f64 = 2.5;
+/// The free router's own price of running across a layer's direction (S8). In step 4's sweep
+/// 0.1, 0.3 and 1 differed by less than one run differs from the next with another via price.
 pub const FREE_DIR_PENALTY: f64 = 0.3;
 /// Casts one search may spend (S6).
 pub const CASTS: usize = 30_000;
@@ -50,6 +67,25 @@ pub const CASTS: usize = 30_000;
 pub const MAX_VIAS: usize = 4;
 /// The callback hears of the run at least this often, in searches.
 pub const TICK: usize = 2000;
+/// The most casts one search may be given, after doubling pass by pass (S6).
+pub const CASTS_MAX: usize = 120_000;
+/// Casts the passes may spend, every search and via test counted; then they stop.
+pub const RUN_CASTS: usize = 15_000_000;
+/// Casts the polish sweep may spend beyond the passes'.
+pub const POLISH_CASTS: usize = 5_000_000;
+/// Passes at most (and no more than `RouteParams::max_iter`).
+pub const PASSES: usize = 8;
+/// How deep one eviction may lead to the next within a transaction.
+pub const CASCADE: usize = 3;
+/// Searches one transaction may spend routing again what it took up.
+pub const TX_SEARCHES: usize = 8;
+/// The polish sweep's price of a via and of running across a layer's direction, where the
+/// parameters keep the grid router's defaults.
+pub const FREE_OPT_VIA_COST: f64 = 5.0;
+pub const FREE_OPT_DIR_PENALTY: f64 = 0.1;
+/// How far inside copper of its net a path must reach to be cut there, mm: an end this deep in a
+/// track, via or pad is joined to it as KiCad joins them (an end point inside the other's copper).
+const DEEP: f64 = 0.01;
 
 /// What the free router did with one net.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +126,22 @@ pub struct Profile {
     pub sites_pooled: usize,
     pub search_ms: u128,
     pub acute_corners: usize,
+    /// Passes run.
+    pub passes: usize,
+    /// Crossings of other nets' copper tried as transactions, and of those undone.
+    pub transactions: usize,
+    pub rollbacks: usize,
+    /// Paths taken up for another net's path in transactions kept, with those hanging on them.
+    pub evictions: usize,
+    /// The deepest eviction led to in a transaction kept or not.
+    pub max_cascade: usize,
+    /// Paths the polish sweep searched again, and of those laid anew.
+    pub polish_tried: usize,
+    pub polish_kept: usize,
+    /// Pieces out of pads (stubs) no path met, taken up.
+    pub stubs_taken: usize,
+    /// Paths cut short at their first touch of their net's copper.
+    pub trimmed: usize,
 }
 
 /// A routing by the free router, as it hands it back.
@@ -107,6 +159,9 @@ pub struct Outcome {
     /// The steps of the run, as the callback heard them.
     pub stats: Vec<IterStat>,
     pub profile: Profile,
+    /// Tracks of the board as it was handed over (by index) that the router took up: pieces out
+    /// of pads that no path met.
+    pub taken_up: Vec<usize>,
 }
 
 /// The free router's own settings, from the routing parameters.
@@ -117,6 +172,16 @@ pub struct FreeOpts {
     pub dir_penalty: f64,
     pub casts: usize,
     pub max_vias: usize,
+    /// Passes at most.
+    pub passes: usize,
+    /// Whether copper laid for other nets may be crossed and moved (false: one pass, as laid).
+    pub evict: bool,
+    /// The polish sweep: whether it runs, and its prices.
+    pub polish: bool,
+    pub opt_via_cost: f64,
+    pub opt_dir_penalty: f64,
+    /// Tracks slid to the middle of their gaps after (`route::centred`, by `RouteParams::centre`).
+    pub centre: bool,
 }
 
 impl FreeOpts {
@@ -130,6 +195,12 @@ impl FreeOpts {
             dir_penalty: if p.dir_penalty != grid.dir_penalty { p.dir_penalty } else { FREE_DIR_PENALTY },
             casts: CASTS,
             max_vias: MAX_VIAS,
+            passes: PASSES.min(p.max_iter.max(1)),
+            evict: true,
+            polish: p.optimize_passes > 0,
+            opt_via_cost: if p.opt_via_cost != grid.opt_via_cost { p.opt_via_cost } else { FREE_OPT_VIA_COST },
+            opt_dir_penalty: if p.opt_dir_penalty != grid.opt_dir_penalty { p.opt_dir_penalty } else { FREE_OPT_DIR_PENALTY },
+            centre: p.centre,
         }
     }
 }
@@ -144,6 +215,11 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
 
 /// [`route`] with the free router's settings given.
 pub fn route_with(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
+    route_profiled(board, params, opts, cb).0
+}
+
+/// [`route_with`], with what the run spent and met.
+pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (Router, Profile) {
     let t0 = Instant::now();
     let mut out = {
         let mut run = Run::new(board, params, opts);
@@ -151,11 +227,25 @@ pub fn route_with(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: 
         run.final_check();
         run.outcome(t0)
     };
-    route::lay(board, params, out.tracks.clone(), out.vias.clone());
+    // Pieces out of pads that no path met go: they would end in nothing.
+    let mut gone = out.taken_up.clone();
+    gone.sort_unstable();
+    for &i in gone.iter().rev() {
+        if i < board.tracks.len() {
+            board.tracks.remove(i);
+        }
+    }
+    let kept = route::lay(board, params, out.tracks.clone(), out.vias.clone());
+    // Tracks slid to the middle of the gaps they pass, as the grid router's are (it keeps their
+    // directions and puts all back when the board checks worse).
+    let centred = if opts.centre { route::centred(board, params, kept) } else { Default::default() };
+    if centred.moved > 0 {
+        out.tracks = board.tracks[kept..].to_vec();
+    }
     let missing: usize = out.nets.iter().map(|n| n.missing).sum();
     let st = IterStat {
         stage: "negotiate",
-        iter: 1,
+        iter: out.profile.passes.max(1),
         rerouted: out.profile.found,
         conflict_nets: 0,
         conflict_cells: 0,
@@ -170,9 +260,11 @@ pub fn route_with(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: 
             eprintln!("{l}");
         }
     }
-    let r = Router::carrier(board, params, out);
+    let profile = out.profile.clone();
+    let mut r = Router::carrier(board, params, out);
+    r.centred = centred;
     cb(&r, &st);
-    r
+    (r, profile)
 }
 
 /// The profile of a run as lines of text (`PCBCRAFT_FREE_PROFILE=1` prints them).
@@ -182,7 +274,8 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
     let open: usize = out.nets.iter().map(|n| n.missing).sum();
     vec![
         format!(
-            "free: {} searches ({} found, {} budget, {} walled, {} nothing), {} lay misses, {} taken back; open {open}, {} vias, {:.1} mm",
+            "free: {} passes, {} searches ({} found, {} budget, {} walled, {} nothing), {} lay misses, {} taken back; open {open}, {} vias, {:.1} mm",
+            p.passes,
             p.searches,
             p.found,
             p.failed_budget,
@@ -192,6 +285,10 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             p.taken_back,
             out.vias.len(),
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
+        ),
+        format!(
+            "free: {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
             "free: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}",
@@ -210,13 +307,17 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
     ]
 }
 
-/// A path laid: its connection id, net and the world's items.
+/// A path laid: the copper of one search, its connection id, net and the world's items, the
+/// points it was laid along, and the paths of its net its ends stood on when it was laid.
 #[derive(Clone, Debug)]
 struct PathRec {
     conn: u32,
     net: usize,
     items: Vec<u32>,
     alive: bool,
+    pts: Vec<(Pt, usize)>,
+    land: Option<Pt>,
+    hangs: Vec<u32>,
 }
 
 /// A piece of the net's copper, joined by touch.
@@ -227,22 +328,63 @@ struct Comp {
     landed: bool,
 }
 
+/// A step of a transaction, to be undone.
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Laid(usize),
+    Ripped(usize),
+}
+
+/// A transaction: what it did, what the nets it touched had open before, what its copper cost
+/// changed by, the searches it spent.
+#[derive(Default, Debug)]
+struct Tx {
+    ops: Vec<Op>,
+    before: BTreeMap<usize, usize>,
+    cost: f64,
+    searches: usize,
+    /// Connections laid in it: hard to its own searches.
+    laid: BTreeSet<u32>,
+    /// Nets of the paths it took up.
+    ripped: Vec<usize>,
+    depth: usize,
+}
+
+/// How one attempt at a link of a net ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    /// Nothing left to join (or every piece tried).
+    Nothing,
+    Joined,
+    Failed,
+}
+
 struct Run<'b> {
     board: &'b Board,
     params: &'b RouteParams,
+    opts: FreeOpts,
     pads: Vec<AbsPad>,
     keepouts: Vec<Keepout>,
     w: World,
     hulls: Hulls,
     pool: SitePool,
     costs: Costs,
+    /// The polish sweep's costs.
+    opt_costs: Costs,
     /// World items per net: pads, tracks, vias.
     net_items: Vec<Vec<u32>>,
     /// Pad item → the stub that leaves it (kept copper from the pad's middle to a free end).
     stub_of_pad: BTreeMap<u32, u32>,
     /// Stub track item → (its end on the pad, its free end).
     stubs: BTreeMap<u32, (Pt, Pt)>,
+    /// Stubs the router may take up when nothing meets them (laid by `route_whole` for it).
+    stub_ok: BTreeSet<u32>,
+    /// The world item of the board's first track.
+    track0: usize,
+    taken_up: Vec<usize>,
     paths: Vec<PathRec>,
+    /// Connection id → index into `paths`.
+    path_of: BTreeMap<u32, usize>,
     next_conn: u32,
     /// Layers both the roles and the board take for planes.
     agreed: u32,
@@ -251,15 +393,25 @@ struct Run<'b> {
     /// Zone index → its piece (zones of one net overlapping on a plane layer are one).
     zone_piece: Vec<usize>,
     nets: Vec<(usize, bool)>,
+    /// Per net: carried by a plane both masks agree on.
+    plane: BTreeMap<usize, bool>,
     why: BTreeMap<usize, String>,
     /// Per net: a failed search of it met copper laid for other connections.
     met_laid: BTreeSet<usize>,
-    missing: BTreeMap<usize, usize>,
+    /// Connections that stand for the rest of the pass (laid again after an eviction).
+    frozen: BTreeSet<u32>,
+    /// Per net: how often its copper was taken up for another's.
+    evicted: BTreeMap<usize, usize>,
+    /// Per net: the casts its searches may spend this pass.
+    budget: BTreeMap<usize, usize>,
+    /// Nets whose searches ran out of casts this pass.
+    ran_out: BTreeSet<usize>,
     prof: Profile,
     warnings: Vec<String>,
     base: (usize, usize),
     stopped: bool,
     ticks: Vec<IterStat>,
+    last_tick: usize,
 }
 
 /// Faults the router answers for on a board: clearance, edge, keep-out, via beside a pad (the
@@ -284,13 +436,19 @@ fn unite(uf: &mut [usize], a: usize, b: usize) {
     }
 }
 
+/// The key the check gives a point: its place to 1e-4 mm.
+fn key(p: Pt) -> (i64, i64) {
+    ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64)
+}
+
 impl<'b> Run<'b> {
     fn new(board: &'b Board, params: &'b RouteParams, opts: &FreeOpts) -> Run<'b> {
         let w = World::new(board, params);
         let roles = route::roles_for(board, params);
         let nl = board.layers.len();
-        let layer = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
+        let layer: Vec<f64> = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
         let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3 };
+        let opt_costs = Costs { via: opts.opt_via_cost, dir_penalty: opts.opt_dir_penalty, ..costs.clone() };
         // Clusters: gaps a track of the board's own width and clearance does not pass.
         let gap = board.rules.track_width + 2.0 * board.rules.clearance + 2.0 * HUG;
         let hulls = Hulls::new(&w, gap);
@@ -317,34 +475,60 @@ impl<'b> Run<'b> {
                 }
             }
         }
+        let nets = route::nets_to_route(board, params);
+        let plane = nets.iter().map(|&(n, p)| (n, p && agreed & board.zone_layers(n) != 0)).collect();
+        let pads = board.abs_pads();
+        let track0 = pads.len();
         let mut run = Run {
             board,
             params,
-            pads: board.abs_pads(),
+            opts: opts.clone(),
+            pads,
             keepouts: board.abs_keepouts(),
             w,
             hulls,
             pool: SitePool::default(),
             costs,
+            opt_costs,
             net_items,
             stub_of_pad: BTreeMap::new(),
             stubs: BTreeMap::new(),
+            stub_ok: BTreeSet::new(),
+            track0,
+            taken_up: Vec::new(),
             paths: Vec::new(),
+            path_of: BTreeMap::new(),
             next_conn: 1,
             agreed,
             bpm,
             zone_piece,
-            nets: route::nets_to_route(board, params),
+            nets,
+            plane,
             why: BTreeMap::new(),
             met_laid: BTreeSet::new(),
-            missing: BTreeMap::new(),
+            frozen: BTreeSet::new(),
+            evicted: BTreeMap::new(),
+            budget: BTreeMap::new(),
+            ran_out: BTreeSet::new(),
             prof: Profile::default(),
             warnings: Vec::new(),
             base: faults(board),
             stopped: false,
             ticks: Vec::new(),
+            last_tick: 0,
         };
         run.find_stubs();
+        // The stubs `route_whole` laid for this run, by their free ends: those it may take up.
+        if !params.keep && !params.stub_ends.is_empty() {
+            for (&t, &(pe, fe)) in &run.stubs {
+                let net = run.w.item(t).net;
+                let named = |p: Pt| params.stub_ends.contains(&(key(p).0, key(p).1, net));
+                let i = t as usize - run.track0;
+                if i < board.tracks.len() && board.tracks[i].locked && (named(fe) || named(pe)) {
+                    run.stub_ok.insert(t);
+                }
+            }
+        }
         run
     }
 
@@ -593,7 +777,8 @@ impl<'b> Run<'b> {
     }
 
     /// One search, first in the window round the link, then, where that was walled, the board.
-    fn search(&mut self, net: usize, sources: Vec<Attach>, targets: Vec<Attach>, land: Option<&dyn Fn(Pt) -> bool>) -> Result<Found, Fail> {
+    #[allow(clippy::too_many_arguments)]
+    fn search(&mut self, net: usize, sources: Vec<Attach>, targets: Vec<Attach>, land: Option<&dyn Fn(Pt) -> bool>, prices: Option<&[f64]>, casts: usize) -> Result<Found, Fail> {
         let t0 = Instant::now();
         let mut window = Aabb::empty();
         for s in &sources {
@@ -614,6 +799,8 @@ impl<'b> Run<'b> {
             window,
             layers: self.usable(net),
             vias_ok: !self.w.rules.no_vias(net),
+            prices,
+            casts,
         };
         let mut s = Search::new(&self.w, &mut self.hulls, &mut self.pool, &self.costs);
         let mut r = s.run(&task);
@@ -645,7 +832,7 @@ impl<'b> Run<'b> {
                     self.met_laid.insert(net);
                 }
                 let why = match f {
-                    Fail::Budget => format!("the search spent its {} casts without getting through", self.costs.casts),
+                    Fail::Budget => format!("the search spent its {} casts without getting through", casts),
                     Fail::Walled => {
                         let names = ["pads", "kept copper", "the board edge", "keep-outs", "layers the net may not use"];
                         let most = (0..5).max_by_key(|&k| (sp.kinds[k], 5 - k)).unwrap_or(0);
@@ -663,9 +850,36 @@ impl<'b> Run<'b> {
         r
     }
 
+    /// Whether point `e` on `layer` touches copper of the net other than `not` (as the check
+    /// joins: within 1e-6 of it), or a pour of the net there.
+    fn touches(&self, net: usize, e: Pt, layer: usize, not: &[u32]) -> bool {
+        let bit = 1u32 << layer;
+        let hit = self.net_items[net].iter().any(|&q| {
+            let x = self.w.item(q);
+            x.alive && x.layers & bit != 0 && !not.contains(&q) && x.core.dist_pt(e) - x.r <= 1e-6
+        });
+        hit || self.board.zones.iter().any(|z| z.net == net && z.fills.iter().any(|(l, poly)| *l == layer && point_in_poly(e, poly)))
+    }
+
+    /// The connections of laid paths of the net whose copper touches point `e` on `layer`.
+    fn paths_at(&self, net: usize, e: Pt, layer: usize, not: &[u32]) -> Vec<u32> {
+        let bit = 1u32 << layer;
+        let mut out: Vec<u32> = self.net_items[net]
+            .iter()
+            .filter(|&&q| {
+                let x = self.w.item(q);
+                x.alive && !x.fixed && x.layers & bit != 0 && !not.contains(&q) && x.core.dist_pt(e) - x.r <= 1e-6
+            })
+            .map(|&q| self.w.item(q).conn)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Lay a path through the world, every piece and via asked again as it goes in; a miss takes
-    /// the whole path up again (L3).
-    fn lay(&mut self, net: usize, found: &Found) -> bool {
+    /// the whole path up again (L3). The new path's index.
+    fn lay(&mut self, net: usize, found: &Found) -> Option<usize> {
         let conn = self.next_conn;
         self.next_conn += 1;
         let width = self.w.rules.width(net);
@@ -673,8 +887,6 @@ impl<'b> Run<'b> {
         let mut hits = Hits::new();
         let mut ids = Vec::new();
         let mut ok = true;
-        let mut vias: Vec<Pt> = found.pts.windows(2).filter(|p| p[0].1 != p[1].1).map(|p| p[1].0).collect();
-        vias.extend(found.land);
         for p in found.pts.windows(2) {
             let ((a, la), (b, lb)) = (p[0], p[1]);
             if la == lb {
@@ -710,39 +922,540 @@ impl<'b> Run<'b> {
                 }
             }
         }
-        let _ = vias;
-        if !ok {
+        if !ok || ids.is_empty() {
             self.w.rip(conn);
             self.prof.lay_misses += 1;
             self.why.entry(net).or_insert_with(|| "a path found could not be laid as found".to_string());
-            return false;
+            return None;
         }
         self.net_items[net].extend(&ids);
         self.hulls.add_laid(&self.w, &ids);
-        self.paths.push(PathRec { conn, net, items: ids, alive: true });
-        true
+        let mut hangs = Vec::new();
+        if let (Some(&(s, ls)), Some(&(e, le))) = (found.pts.first(), found.pts.last()) {
+            hangs.extend(self.paths_at(net, s, ls, &ids));
+            if found.land.is_none() {
+                hangs.extend(self.paths_at(net, e, le, &ids));
+            }
+        }
+        hangs.sort_unstable();
+        hangs.dedup();
+        let k = self.paths.len();
+        self.paths.push(PathRec { conn, net, items: ids, alive: true, pts: found.pts.clone(), land: found.land, hangs });
+        self.path_of.insert(conn, k);
+        Some(k)
     }
 
-    /// Tell the callback how the run stands, every so many searches; false when it says stop.
-    fn tick(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant, force: bool) {
-        if self.stopped || (!force && !self.prof.searches.is_multiple_of(TICK)) || self.prof.searches == 0 {
+    /// What path `k` costs at the costs in force.
+    fn cost(&self, k: usize) -> f64 {
+        let p = &self.paths[k];
+        search::path_cost(&self.costs, &p.pts) + if p.land.is_some() { self.costs.via } else { 0.0 }
+    }
+
+    /// The other nets' connections a found path crosses: None when something hard is in its way,
+    /// or a connection that may not be moved.
+    fn crossings(&self, net: usize, f: &Found, prices: Option<&[f64]>) -> Option<Vec<u32>> {
+        let width = self.w.rules.width(net);
+        let mut hits = Hits::new();
+        let mut out = Vec::new();
+        let mut take = |hits: &Hits| -> bool {
+            if !hits.hard.is_empty() {
+                return false;
+            }
+            for h in &hits.soft {
+                let p = prices.and_then(|p| p.get(h.conn as usize).copied()).unwrap_or(f64::INFINITY);
+                if !p.is_finite() {
+                    return false;
+                }
+                out.push(h.conn);
+            }
+            true
+        };
+        for w in f.pts.windows(2) {
+            let ((a, la), (b, lb)) = (w[0], w[1]);
+            if la == lb {
+                if a.dist(b) < 1e-9 {
+                    continue;
+                }
+                self.w.cast(a, b, width / 2.0, la, net, &mut hits);
+            } else {
+                self.w.via_cast(b, net, &mut hits);
+            }
+            if !take(&hits) {
+                return None;
+            }
+        }
+        if let Some(p) = f.land {
+            self.w.via_cast(p, net, &mut hits);
+            if !take(&hits) {
+                return None;
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
+    /// The price of moving each laid connection out of the way, by connection id; infinite for
+    /// what stands (moved once this pass, laid in the transaction running): price(k) =
+    /// (2 × via + 2 mm) × (1 + times k's net was moved) × (1 + paths hanging on k) + via × vias(k)
+    /// (S8, review-control A4).
+    fn prices(&self, tx: Option<&Tx>) -> Vec<f64> {
+        let mut out = vec![f64::INFINITY; self.next_conn as usize + 1];
+        let mut deps: BTreeMap<u32, usize> = BTreeMap::new();
+        for p in self.paths.iter().filter(|p| p.alive) {
+            for &c in &p.hangs {
+                *deps.entry(c).or_default() += 1;
+            }
+        }
+        let via = self.costs.via;
+        for p in self.paths.iter().filter(|p| p.alive) {
+            if self.frozen.contains(&p.conn) || tx.is_some_and(|t| t.laid.contains(&p.conn)) {
+                continue;
+            }
+            let vias = p.items.iter().filter(|&&i| matches!(self.w.item(i).kind, Kind::Via { .. })).count();
+            let moved = self.evicted.get(&p.net).copied().unwrap_or(0);
+            let dep = deps.get(&p.conn).copied().unwrap_or(0);
+            out[p.conn as usize] = (2.0 * via + 2.0) * (1 + moved) as f64 * (1 + dep) as f64 + via * vias as f64;
+        }
+        out
+    }
+
+    /// The point at `t` along a→b, on the lattice, moved further along until it is `DEEP` inside
+    /// `x` (forward when `fwd`); None when it never is.
+    fn deep_point(x: &world::Item, a: Pt, b: Pt, t: f64, fwd: bool) -> Option<Pt> {
+        let l = a.dist(b).max(1e-12);
+        let step = 0.25 * DEEP / l;
+        let mut t = t;
+        for _ in 0..8 {
+            let q = snap_pt(a + (b - a) * t.clamp(0.0, 1.0));
+            if x.core.dist_pt(q) - x.r <= -0.5 * DEEP {
+                return Some(q);
+            }
+            t += if fwd { step } else { -step };
+        }
+        None
+    }
+
+    /// A found path cut where it first reaches, `DEEP` inside, copper of the pieces it joins, and
+    /// started where it last leaves the piece it starts from: no piece of it lies over copper of
+    /// its net it does not need (§5, review: a path ends at its first touch of its net's copper).
+    /// What it starts in and ends in at its two ends is not counted. Every changed piece is cast
+    /// again; where it would meet more than it did, or end on another track's end, that side is
+    /// left as found.
+    fn trim(&self, net: usize, f: Found, src: &BTreeSet<u32>, tgt: &BTreeSet<u32>) -> Found {
+        let n = f.pts.len();
+        if n < 2 {
+            return f;
+        }
+        let depth = |x: &world::Item, q: Pt| x.core.dist_pt(q) - x.r;
+        let width = self.w.rules.width(net);
+        let mut hits = Hits::new();
+        // Whether piece a→b on `l` may stand in place of the piece it was cut from (orig): nothing
+        // hard and no other soft copper.
+        let mut fits = |a: Pt, b: Pt, l: usize, orig: (Pt, Pt)| -> bool {
+            self.w.cast(orig.0, orig.1, width / 2.0, l, net, &mut hits);
+            let was: Vec<u32> = hits.soft.iter().map(|h| h.conn).collect();
+            self.w.cast(a, b, width / 2.0, l, net, &mut hits);
+            hits.hard.is_empty() && hits.soft.iter().all(|h| was.contains(&h.conn))
+        };
+        // An end of a track of the net already there at this key: a joint the check would judge.
+        let at_end = |q: Pt, l: usize| {
+            self.net_items[net].iter().any(|&i| {
+                let x = self.w.item(i);
+                x.alive && x.layers == 1 << l && matches!((&x.core, &x.kind), (Core::Seg(a, b), Kind::Track { .. }) if key(*a) == key(q) || key(*b) == key(q))
+            })
+        };
+        let mut pts = f.pts.clone();
+        let mut land = f.land;
+        let mut cut = false;
+        // The end side: the first piece that reaches into a piece it is to join.
+        let end = pts[n - 1].0;
+        'end: for i in 0..n - 1 {
+            let ((a, la), (b, lb)) = (pts[i], pts[i + 1]);
+            if la != lb || a.dist(b) < 1e-9 {
+                continue;
+            }
+            let last = i + 2 == n && land.is_none();
+            let mut best: Option<(f64, u32)> = None;
+            for &id in tgt {
+                let x = self.w.item(id);
+                if !x.alive || x.layers & (1 << la) == 0 || (last && depth(x, end) <= 1e-6) {
+                    continue;
+                }
+                let (d, tc) = x.core.dist_seg(a, b);
+                if d - x.r > -DEEP {
+                    continue;
+                }
+                let t = if depth(x, a) <= -DEEP {
+                    0.0
+                } else {
+                    let (mut lo, mut hi) = (0.0, tc);
+                    for _ in 0..40 {
+                        let m = (lo + hi) / 2.0;
+                        if depth(x, a + (b - a) * m) <= -DEEP {
+                            hi = m;
+                        } else {
+                            lo = m;
+                        }
+                    }
+                    hi
+                };
+                if best.is_none_or(|bt| t < bt.0) {
+                    best = Some((t, id));
+                }
+            }
+            if let Some((t, id)) = best {
+                if t <= 0.0 {
+                    if i > 0 && !at_end(a, la) {
+                        pts.truncate(i + 1);
+                        land = None;
+                        cut = true;
+                    }
+                    break 'end;
+                }
+                let Some(q) = Run::deep_point(self.w.item(id), a, b, t, true) else { break 'end };
+                if q.dist(b) < 1e-9 || at_end(q, la) || !fits(a, q, la, (a, b)) {
+                    break 'end;
+                }
+                pts.truncate(i + 1);
+                pts.push((q, la));
+                land = None;
+                cut = true;
+                break 'end;
+            }
+        }
+        // The start side: the last piece that touches the piece it starts from.
+        let n = pts.len();
+        let start = pts[0].0;
+        'start: for i in (0..n - 1).rev() {
+            let ((a, la), (b, lb)) = (pts[i], pts[i + 1]);
+            if la != lb || a.dist(b) < 1e-9 {
+                continue;
+            }
+            let mut best: Option<(f64, u32)> = None;
+            for &id in src {
+                let x = self.w.item(id);
+                if !x.alive || x.layers & (1 << la) == 0 || (i == 0 && depth(x, start) <= 1e-6) {
+                    continue;
+                }
+                let (d, tc) = x.core.dist_seg(a, b);
+                if d - x.r > -DEEP {
+                    continue;
+                }
+                let t = if depth(x, b) <= -DEEP {
+                    1.0
+                } else {
+                    let (mut lo, mut hi) = (tc, 1.0);
+                    for _ in 0..40 {
+                        let m = (lo + hi) / 2.0;
+                        if depth(x, a + (b - a) * m) <= -DEEP {
+                            lo = m;
+                        } else {
+                            hi = m;
+                        }
+                    }
+                    lo
+                };
+                if best.is_none_or(|bt| t > bt.0) {
+                    best = Some((t, id));
+                }
+            }
+            if let Some((t, id)) = best {
+                if t >= 1.0 {
+                    if i + 2 < n && !at_end(b, la) {
+                        pts.drain(..=i);
+                        cut = true;
+                    }
+                    break 'start;
+                }
+                let Some(q) = Run::deep_point(self.w.item(id), a, b, t, false) else { break 'start };
+                if q.dist(a) < 1e-9 || at_end(q, la) || !fits(q, b, la, (a, b)) {
+                    break 'start;
+                }
+                pts.drain(..i);
+                pts[0] = (q, la);
+                cut = true;
+                break 'start;
+            }
+        }
+        if !cut || (pts.len() < 2 && land.is_none()) {
+            return f;
+        }
+        Found { pts, land, ..f }
+    }
+
+    /// The paths of `nets` that stand with an end on nothing of their net (what they were laid to
+    /// was taken up).
+    fn loose(&self, nets: &[usize]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (k, p) in self.paths.iter().enumerate() {
+            if !p.alive || !nets.contains(&p.net) {
+                continue;
+            }
+            let (Some(&(s, ls)), Some(&(e, le))) = (p.pts.first(), p.pts.last()) else { continue };
+            if !self.touches(p.net, s, ls, &p.items) || (p.land.is_none() && !self.touches(p.net, e, le, &p.items)) {
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// Take a path up, noted in the transaction when there is one.
+    fn rip(&mut self, k: usize, tx: Option<&mut Tx>) {
+        if !self.paths[k].alive {
             return;
         }
+        if let Some(t) = tx {
+            t.cost -= self.cost(k);
+            t.ops.push(Op::Ripped(k));
+            t.ripped.push(self.paths[k].net);
+        }
+        self.paths[k].alive = false;
+        self.w.rip(self.paths[k].conn);
+    }
+
+    /// Take up the paths of `nets` left hanging on nothing, and those hanging on them, until none.
+    fn cascade(&mut self, nets: &[usize], mut tx: Option<&mut Tx>) {
+        loop {
+            let loose = self.loose(nets);
+            if loose.is_empty() {
+                break;
+            }
+            for k in loose {
+                self.rip(k, tx.as_deref_mut());
+            }
+        }
+    }
+
+    /// The open links of a net, noted in the transaction before it first changes it.
+    fn touch(&self, tx: &mut Tx, net: usize) {
+        tx.before.entry(net).or_insert_with(|| self.open(net));
+    }
+
+    /// Take up the paths of these connections and what hangs on them; the nets they were of.
+    fn evict(&mut self, tx: &mut Tx, conns: &[u32]) -> Vec<usize> {
+        let mut nets = Vec::new();
+        for &c in conns {
+            let Some(&k) = self.path_of.get(&c) else { continue };
+            if !self.paths[k].alive {
+                continue;
+            }
+            let net = self.paths[k].net;
+            self.touch(tx, net);
+            self.rip(k, Some(tx));
+            nets.push(net);
+        }
+        nets.sort_unstable();
+        nets.dedup();
+        self.cascade(&nets, Some(tx));
+        nets
+    }
+
+    /// Lay a path inside a transaction.
+    fn lay_in(&mut self, tx: &mut Tx, net: usize, f: &Found) -> Option<usize> {
+        let k = self.lay(net, f)?;
+        tx.ops.push(Op::Laid(k));
+        tx.cost += self.cost(k);
+        tx.laid.insert(self.paths[k].conn);
+        Some(k)
+    }
+
+    /// Undo a transaction, last step first.
+    fn undo(&mut self, tx: Tx) {
+        for op in tx.ops.into_iter().rev() {
+            match op {
+                Op::Laid(k) => {
+                    self.paths[k].alive = false;
+                    self.w.rip(self.paths[k].conn);
+                }
+                Op::Ripped(k) => {
+                    self.paths[k].alive = true;
+                    let (conn, items) = (self.paths[k].conn, self.paths[k].items.clone());
+                    self.w.revive(conn, &items);
+                }
+            }
+        }
+    }
+
+    /// Whether a transaction left the board better: fewer links open on the nets it touched, or
+    /// as many and less copper cost.
+    fn better(&self, tx: &Tx) -> bool {
+        let delta: isize = tx.before.iter().map(|(&n, &b)| self.open(n) as isize - b as isize).sum();
+        delta < 0 || (delta == 0 && tx.cost < -1e-6)
+    }
+
+    /// The casts a search of the net may spend this pass.
+    fn casts_of(&self, net: usize) -> usize {
+        self.budget.get(&net).copied().unwrap_or(self.opts.casts)
+    }
+
+    /// One link of a net: its smallest piece not yet failed (for a plane net, a piece not on the
+    /// plane) searched to the rest (or the plane) and laid, across other nets' copper where
+    /// `soft`. Inside a transaction (`tx`) a crossing takes up what it crosses at once and routes
+    /// those nets again `depth` + 1 deep; outside one it starts a transaction of its own.
+    fn link(&mut self, net: usize, failed: &mut BTreeSet<u32>, soft: bool, mut tx: Option<&mut Tx>, depth: usize) -> Link {
+        let plane = self.plane.get(&net).copied().unwrap_or(false);
+        let comps = self.components(net);
+        let (src, tgt): (Option<usize>, Vec<usize>) = if plane {
+            let s = (0..comps.len()).find(|&c| comps[c].pads > 0 && !comps[c].landed && !failed.contains(&comps[c].items[0]));
+            (s, (0..comps.len()).filter(|&c| Some(c) != s && comps[c].landed).collect())
+        } else {
+            let with: Vec<usize> = (0..comps.len()).filter(|&c| comps[c].pads > 0).collect();
+            if with.len() <= 1 {
+                return Link::Nothing;
+            }
+            let s = with.iter().copied().filter(|&c| !failed.contains(&comps[c].items[0])).min_by_key(|&c| (comps[c].items.len(), comps[c].items[0]));
+            (s, with.into_iter().filter(|&c| Some(c) != s).collect())
+        };
+        let Some(src) = src else { return Link::Nothing };
+        let key = comps[src].items[0];
+        let sources = self.attaches(net, &comps[src], src, false);
+        let targets: Vec<Attach> = tgt.iter().flat_map(|&c| self.attaches(net, &comps[c], c, true)).collect();
+        let src_items: BTreeSet<u32> = comps[src].items.iter().copied().collect();
+        let tgt_items: BTreeSet<u32> = tgt.iter().flat_map(|&c| comps[c].items.iter().copied()).collect();
+        let prices = (soft && self.opts.evict).then(|| self.prices(tx.as_deref()));
+        let board = self.board;
+        let keepouts = self.keepouts.clone();
+        let layers: Vec<usize> = (0..board.layers.len()).filter(|&l| self.agreed & board.zone_layers(net) & (1 << l) != 0).collect();
+        let land_fn = move |p: Pt| layers.iter().any(|&l| board.zone_at(p, l, &keepouts).is_some_and(|z| board.zones[z].net == net));
+        let land: Option<&dyn Fn(Pt) -> bool> = if plane { Some(&land_fn) } else { None };
+        if let Some(t) = tx.as_deref_mut() {
+            t.searches += 1;
+        }
+        let casts = self.casts_of(net);
+        let f = match self.search(net, sources, targets, land, prices.as_deref(), casts) {
+            Ok(f) => f,
+            Err(e) => {
+                if e == Fail::Budget {
+                    self.ran_out.insert(net);
+                }
+                failed.insert(key);
+                return Link::Failed;
+            }
+        };
+        let trimmed = self.trim(net, f.clone(), &src_items, &tgt_items);
+        let f = if trimmed.pts != f.pts || trimmed.land != f.land {
+            self.prof.trimmed += 1;
+            trimmed
+        } else {
+            f
+        };
+        let Some(crossed) = self.crossings(net, &f, prices.as_deref()) else {
+            self.prof.lay_misses += 1;
+            failed.insert(key);
+            return Link::Failed;
+        };
+        let joined = if crossed.is_empty() {
+            match tx {
+                Some(t) => self.lay_in(t, net, &f).is_some(),
+                None => self.lay(net, &f).is_some(),
+            }
+        } else if let Some(t) = tx {
+            let nets = self.evict(t, &crossed);
+            if self.lay_in(t, net, &f).is_none() {
+                false
+            } else {
+                t.depth = t.depth.max(depth + 1);
+                self.reroute(t, &nets, depth + 1);
+                true
+            }
+        } else {
+            self.transaction(net, &f, &crossed)
+        };
+        if joined {
+            Link::Joined
+        } else {
+            failed.insert(key);
+            Link::Failed
+        }
+    }
+
+    /// Lay a path across other nets' copper: take up what it crosses (and what hangs on that),
+    /// lay it, route the nets taken up again at once, and keep it all only if the board came out
+    /// better (A1); else undo every step.
+    fn transaction(&mut self, net: usize, f: &Found, crossed: &[u32]) -> bool {
+        self.prof.transactions += 1;
+        let mut tx = Tx::default();
+        self.touch(&mut tx, net);
+        let names: Vec<String> = {
+            let mut v: Vec<usize> = crossed.iter().filter_map(|c| self.path_of.get(c)).map(|&k| self.paths[k].net).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.iter().map(|&n| self.board.net_name(n).to_string()).collect()
+        };
+        let nets = self.evict(&mut tx, crossed);
+        let Some(k) = self.lay_in(&mut tx, net, f) else {
+            self.undo(tx);
+            self.prof.rollbacks += 1;
+            return false;
+        };
+        let main = self.paths[k].conn;
+        tx.depth = 1;
+        self.reroute(&mut tx, &nets, 1);
+        self.prof.max_cascade = self.prof.max_cascade.max(tx.depth);
+        if self.better(&tx) {
+            for &c in &tx.laid {
+                if c != main {
+                    self.frozen.insert(c);
+                }
+            }
+            for &n in &tx.ripped {
+                *self.evicted.entry(n).or_default() += 1;
+            }
+            self.prof.evictions += tx.ripped.len();
+            true
+        } else {
+            self.undo(tx);
+            self.prof.rollbacks += 1;
+            self.why.insert(net, format!("needs the room of {}", names.join(", ")));
+            false
+        }
+    }
+
+    /// Route again, inside a transaction, the open links of nets it took up: crossing copper
+    /// not laid in the transaction nor moved this pass while `depth` < [`CASCADE`], at most
+    /// [`TX_SEARCHES`] searches in all.
+    fn reroute(&mut self, tx: &mut Tx, nets: &[usize], depth: usize) {
+        for &n in nets {
+            let mut failed = BTreeSet::new();
+            let cap = 2 * self.components(n).len() + 8;
+            for _ in 0..cap {
+                if tx.searches >= TX_SEARCHES {
+                    return;
+                }
+                if self.link(n, &mut failed, depth < CASCADE, Some(tx), depth) == Link::Nothing {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Links open on the board, over the nets routed.
+    fn total_open(&self) -> usize {
+        self.nets.iter().map(|&(n, _)| self.open(n)).sum()
+    }
+
+    /// The copper as it stands, as a routing to show.
+    fn snapshot(&self) -> Outcome {
         let (tracks, vias) = self.w.laid();
-        let nets: Vec<NetOut> = self.nets.iter().map(|&(net, plane)| NetOut { net, plane, missing: self.missing.get(&net).copied().unwrap_or(0), why: String::new() }).collect();
-        let missing = nets.iter().map(|n| n.missing).sum();
+        let nets: Vec<NetOut> = self.nets.iter().map(|&(net, plane)| NetOut { net, plane, missing: self.open(net), why: String::new() }).collect();
+        Outcome { nets, tracks, vias, ..Default::default() }
+    }
+
+    /// Tell the callback how the run stands; false when it says stop.
+    fn report(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant, stage: &'static str, iter: usize, rerouted: usize) {
+        let out = self.snapshot();
         let st = IterStat {
-            stage: "free",
-            iter: self.prof.searches / TICK,
-            rerouted: self.prof.found,
+            stage,
+            iter,
+            rerouted,
             conflict_nets: 0,
             conflict_cells: 0,
-            missing,
-            length: tracks.iter().map(|t| t.a.dist(t.b)).sum(),
-            vias: vias.len(),
+            missing: out.nets.iter().map(|n| n.missing).sum(),
+            length: out.tracks.iter().map(|t| t.a.dist(t.b)).sum(),
+            vias: out.vias.len(),
             ms: t0.elapsed().as_millis(),
         };
-        let out = Outcome { nets, tracks, vias, ..Default::default() };
         let r = Router::carrier(self.board, self.params, out);
         self.ticks.push(st.clone());
         if !cb(&r, &st) {
@@ -750,13 +1463,32 @@ impl<'b> Run<'b> {
         }
     }
 
-    /// The net order: planes first, then by the shortest open link, short first.
-    fn order(&mut self) -> Vec<(usize, bool)> {
-        let mut keyed: Vec<(bool, f64, usize, bool)> = Vec::new();
-        for &(net, plane) in &self.nets.clone() {
-            let plane = plane && self.agreed & self.board.zone_layers(net) != 0;
+    /// A tick every [`TICK`] searches, so that a stop does not wait for a whole pass.
+    fn tick(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
+        if self.stopped || self.prof.searches < self.last_tick + TICK {
+            return;
+        }
+        self.last_tick = self.prof.searches;
+        let found = self.prof.found;
+        self.report(cb, t0, "free", self.prof.searches / TICK, found);
+    }
+
+    /// Whether the run's casts are spent: the passes' share, or with the polish sweep's.
+    fn spent(&self) -> bool {
+        self.prof.casts + self.prof.via_casts >= RUN_CASTS
+    }
+
+    fn polish_spent(&self) -> bool {
+        self.prof.casts + self.prof.via_casts >= RUN_CASTS + POLISH_CASTS
+    }
+
+    /// The net order of a pass: planes first, then those that failed the pass before, then by
+    /// the shortest open link, short first.
+    fn order(&self, failed_before: &BTreeSet<usize>) -> Vec<usize> {
+        let mut keyed: Vec<(bool, bool, f64, usize)> = Vec::new();
+        for &(net, _) in &self.nets {
+            let plane = self.plane.get(&net).copied().unwrap_or(false);
             let comps = self.components(net);
-            self.missing.insert(net, self.open(net));
             let mut short = f64::INFINITY;
             let pts: Vec<Vec<Pt>> = comps.iter().map(|c| c.items.iter().filter(|&&i| matches!(self.w.item(i).kind, Kind::Pad { .. })).map(|&i| self.w.item(i).centre()).collect()).collect();
             for i in 0..pts.len() {
@@ -768,90 +1500,148 @@ impl<'b> Run<'b> {
                     }
                 }
             }
-            keyed.push((!plane, short, net, plane));
+            keyed.push((!plane, !failed_before.contains(&net), short, net));
         }
-        keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        keyed.into_iter().map(|k| (k.2, k.3)).collect()
+        keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3)));
+        keyed.into_iter().map(|k| k.3).collect()
+    }
+
+    /// Take up the stubs of these nets that nothing meets (only those `route_whole` laid for this
+    /// run): their pads are then met anywhere. How many went.
+    fn take_up_stubs(&mut self, nets: &[usize]) -> usize {
+        let mut n = 0;
+        for t in self.stub_ok.clone() {
+            let x = self.w.item(t);
+            if !x.alive || !nets.contains(&x.net) {
+                continue;
+            }
+            let net = x.net;
+            let Some(&(pe, _)) = self.stubs.get(&t) else { continue };
+            // Nothing of the net but its pad touches it anywhere: a path may end on its middle.
+            let alone = self.net_items[net].iter().all(|&q| {
+                let y = self.w.item(q);
+                q == t || !y.alive || y.layers & x.layers == 0 || self.gap(t, q) > 1e-6 || (matches!(y.kind, Kind::Pad { .. }) && self.pads[self.pad_index(q)].shape.sdf(pe) <= 0.0)
+            });
+            if !alone {
+                continue;
+            }
+            self.w.set_alive(t, false);
+            self.stubs.remove(&t);
+            self.stub_of_pad.retain(|_, s| *s != t);
+            self.taken_up.push(t as usize - self.track0);
+            n += 1;
+        }
+        self.prof.stubs_taken += n;
+        n
     }
 
     fn route_all(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
         for &(net, plane) in &self.nets.clone() {
-            if plane && self.agreed & self.board.zone_layers(net) == 0 {
+            if plane && !self.plane.get(&net).copied().unwrap_or(false) {
                 self.warnings.push(format!("{}: carried by a plane on no layer that both the layer roles and the board take for a plane; routed with tracks", self.board.net_name(net)));
             }
         }
-        for (net, plane) in self.order() {
-            if self.stopped {
+        let mut failed_before: BTreeSet<usize> = BTreeSet::new();
+        let mut pass = 0;
+        loop {
+            pass += 1;
+            let open0 = self.total_open();
+            let found0 = self.prof.found;
+            self.frozen.clear();
+            self.ran_out.clear();
+            let mut failed_now = BTreeSet::new();
+            for net in self.order(&failed_before) {
+                if self.stopped || self.spent() {
+                    break;
+                }
+                // What it says of itself this pass, if anything, is what counts.
+                if self.open(net) > 0 || self.plane.get(&net).copied().unwrap_or(false) {
+                    self.why.remove(&net);
+                }
+                let mut failed = BTreeSet::new();
+                let cap = 2 * self.components(net).len() + 8;
+                for _ in 0..cap {
+                    if self.stopped || self.link(net, &mut failed, true, None, 0) == Link::Nothing {
+                        break;
+                    }
+                    self.tick(cb, t0);
+                }
+                if !failed.is_empty() {
+                    failed_now.insert(net);
+                }
+            }
+            self.prof.passes = pass;
+            let open1 = self.total_open();
+            let found = self.prof.found - found0;
+            self.report(cb, t0, "negotiate", pass, found);
+            failed_before = failed_now;
+            if open1 == 0 || self.stopped || self.spent() || pass >= self.opts.passes || !self.opts.evict {
                 break;
             }
-            if plane {
-                self.route_plane(net, cb, t0);
+            // Searches that ran out get twice the casts; pieces out of pads nothing met in a
+            // pass are taken up, so that their pads may be met from any side.
+            let mut more = 0;
+            for &n in &self.ran_out.clone() {
+                let b = self.casts_of(n);
+                if b < CASTS_MAX {
+                    self.budget.insert(n, (2 * b).min(CASTS_MAX));
+                    more += 1;
+                }
+            }
+            let open_nets: Vec<usize> = self.nets.iter().map(|x| x.0).filter(|&n| self.open(n) > 0).collect();
+            more += self.take_up_stubs(&open_nets);
+            if open1 >= open0 && more == 0 {
+                break;
+            }
+        }
+        self.polish(cb, t0);
+        // What no path met of the stubs goes, on every net.
+        let all: Vec<usize> = self.nets.iter().map(|x| x.0).collect();
+        self.take_up_stubs(&all);
+    }
+
+    /// The polish sweep (review-control A5): each path, the longest detour first, taken up with
+    /// what hangs on it and its net routed again at the second stage's prices with everything
+    /// else standing; kept where the board comes out better, else put back.
+    fn polish(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
+        if !self.opts.polish || self.stopped || self.paths.iter().all(|p| !p.alive) {
+            return;
+        }
+        std::mem::swap(&mut self.costs, &mut self.opt_costs);
+        let mut order: Vec<(f64, usize)> = (0..self.paths.len())
+            .filter(|&k| self.paths[k].alive)
+            .map(|k| {
+                let p = &self.paths[k];
+                let (a, b) = (p.pts[0].0, p.pts[p.pts.len() - 1].0);
+                (self.cost(k) - a.dist(b), k)
+            })
+            .collect();
+        order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let found0 = self.prof.found;
+        for (_, k) in order {
+            if self.stopped || self.polish_spent() {
+                break;
+            }
+            if !self.paths[k].alive {
+                continue;
+            }
+            self.prof.polish_tried += 1;
+            let net = self.paths[k].net;
+            let mut tx = Tx::default();
+            self.touch(&mut tx, net);
+            self.rip(k, Some(&mut tx));
+            self.cascade(&[net], Some(&mut tx));
+            self.reroute(&mut tx, &[net], CASCADE);
+            if self.better(&tx) {
+                self.prof.polish_kept += 1;
             } else {
-                self.route_signal(net, cb, t0);
+                self.undo(tx);
             }
-            self.missing.insert(net, self.open(net));
+            self.tick(cb, t0);
         }
-    }
-
-    /// A net joined by tracks: its smallest piece to the rest, again and again (S7).
-    fn route_signal(&mut self, net: usize, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
-        let mut failed: BTreeSet<u32> = BTreeSet::new();
-        let mut rounds = 0;
-        // Every round joins two pieces or marks one failed: twice the pieces at the start is room
-        // enough, and a stop should a join ever not take.
-        let cap = 2 * self.components(net).len() + 8;
-        loop {
-            let comps: Vec<Comp> = self.components(net).into_iter().filter(|c| c.pads > 0).collect();
-            if comps.len() <= 1 || self.stopped {
-                break;
-            }
-            rounds += 1;
-            if rounds > cap {
-                break;
-            }
-            let Some(src) = (0..comps.len()).filter(|&c| !failed.contains(&comps[c].items[0])).min_by_key(|&c| (comps[c].items.len(), comps[c].items[0])) else { break };
-            let sources = self.attaches(net, &comps[src], src, false);
-            let targets: Vec<Attach> = (0..comps.len()).filter(|&c| c != src).flat_map(|c| self.attaches(net, &comps[c], c, true)).collect();
-            let r = self.search(net, sources, targets, None);
-            let laid = match r {
-                Ok(f) => self.lay(net, &f),
-                Err(_) => false,
-            };
-            if !laid {
-                failed.insert(comps[src].items[0]);
-            }
-            self.tick(cb, t0, false);
-        }
-    }
-
-    /// A net carried by a plane: every piece of it not standing on the plane gets there, by a via
-    /// inside the zone or by joining a piece that stands on it.
-    fn route_plane(&mut self, net: usize, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
-        let board = self.board;
-        let keepouts = self.keepouts.clone();
-        let layers: Vec<usize> = (0..board.layers.len()).filter(|&l| self.agreed & board.zone_layers(net) & (1 << l) != 0).collect();
-        let land = move |p: Pt| layers.iter().any(|&l| board.zone_at(p, l, &keepouts).is_some_and(|z| board.zones[z].net == net));
-        let mut tried: BTreeSet<u32> = BTreeSet::new();
-        loop {
-            if self.stopped {
-                break;
-            }
-            let comps = self.components(net);
-            let Some(src) = (0..comps.len()).find(|&c| comps[c].pads > 0 && !comps[c].landed && !tried.contains(&comps[c].items[0])) else { break };
-            tried.insert(comps[src].items[0]);
-            let sources = self.attaches(net, &comps[src], src, false);
-            let targets: Vec<Attach> = (0..comps.len()).filter(|&c| c != src && comps[c].landed).flat_map(|c| self.attaches(net, &comps[c], c, true)).collect();
-            let r = self.search(net, sources, targets, Some(&land));
-            if let Ok(f) = r {
-                self.lay(net, &f);
-            }
-            self.tick(cb, t0, false);
-        }
-        let unlanded = self.components(net).iter().filter(|c| c.pads > 0 && !c.landed).count();
-        if unlanded > 0 {
-            self.why.entry(net).or_insert_with(|| "no via to the plane fits".to_string());
-            self.warnings.push(format!("{}: {unlanded} piece(s) got no via to the plane", board.net_name(net)));
-        }
+        std::mem::swap(&mut self.costs, &mut self.opt_costs);
+        let found = self.prof.found - found0;
+        self.report(cb, t0, "optimize", 1, found);
     }
 
     /// Whether a laid path still passes the queries against a world made of the finished board.
@@ -879,15 +1669,17 @@ impl<'b> Run<'b> {
         true
     }
 
+    /// Take a path back for a fault, and with it the paths of its net that hang on it.
     fn take_back(&mut self, k: usize, why: &str) {
-        let p = &mut self.paths[k];
-        if !p.alive {
+        if !self.paths[k].alive {
             return;
         }
-        p.alive = false;
-        let (conn, net) = (p.conn, p.net);
-        self.w.rip(conn);
-        self.prof.taken_back += 1;
+        let net = self.paths[k].net;
+        let before: Vec<bool> = self.paths.iter().map(|p| p.alive).collect();
+        self.rip(k, None);
+        self.cascade(&[net], None);
+        let gone = (0..self.paths.len()).filter(|&j| before[j] && !self.paths[j].alive).count();
+        self.prof.taken_back += gone;
         self.warnings.push(format!("a path of {} was taken back: {why}", self.board.net_name(net)));
         self.why.entry(net).or_insert_with(|| format!("a path was taken back: {why}"));
     }
@@ -895,6 +1687,13 @@ impl<'b> Run<'b> {
     /// The board as it would be written.
     fn finished(&self) -> Board {
         let mut b = self.board.clone();
+        let mut gone = self.taken_up.clone();
+        gone.sort_unstable();
+        for &i in gone.iter().rev() {
+            if i < b.tracks.len() {
+                b.tracks.remove(i);
+            }
+        }
         let (t, v) = self.w.laid();
         route::lay(&mut b, self.params, t, v);
         b
@@ -976,6 +1775,8 @@ impl<'b> Run<'b> {
             }
             nets.push(NetOut { net, plane, missing, why });
         }
-        Outcome { nets, tracks, vias, warnings: std::mem::take(&mut self.warnings), walled, stats: std::mem::take(&mut self.ticks), profile: self.prof.clone() }
+        let mut taken_up = self.taken_up.clone();
+        taken_up.sort_unstable();
+        Outcome { nets, tracks, vias, warnings: std::mem::take(&mut self.warnings), walled, stats: std::mem::take(&mut self.ticks), profile: self.prof.clone(), taken_up }
     }
 }

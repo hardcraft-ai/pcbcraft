@@ -23,6 +23,11 @@
 //!
 //! In 45 mode an edge is a straight piece when it is octilinear, else one of its two knees; when both
 //! fail, it is split at its middle (twice), and last a straight piece of at most 1.5 mm is let be.
+//!
+//! Copper laid in this run for other nets (soft) may be crossed where the task gives a price for
+//! its connection (`Task::prices`): the edge is then relaxed dearer by that price, once per
+//! connection along a path, and the way round what is in the way is tried as well. The path found
+//! carries the connections it crosses; the control takes them up before it lays the path.
 
 use super::geom::{snap_pt, LATTICE};
 use super::hull::Hulls;
@@ -130,6 +135,12 @@ pub struct Task<'a> {
     /// The layers the net may lay tracks on.
     pub layers: u32,
     pub vias_ok: bool,
+    /// The price of taking up each connection's copper, by connection id: copper this run laid
+    /// for another net that the search may cross at that price, the connection then to be taken
+    /// up. Infinite, or beyond the list: hard. None: all of it hard.
+    pub prices: Option<&'a [f64]>,
+    /// Casts this search may spend; 0: the costs' own.
+    pub casts: usize,
 }
 
 /// A path found: its points with their layers, in order from the source. Two points in a row on one
@@ -142,6 +153,8 @@ pub struct Found {
     /// The target reached (an index into the task's targets), if any.
     pub target: Option<usize>,
     pub cost: f64,
+    /// Connections whose copper the path crosses (priced into `cost`).
+    pub crossed: Vec<u32>,
 }
 
 /// Why a search found nothing.
@@ -186,6 +199,10 @@ struct Node {
     goal: u32,
     /// Whether the via of a site has been cast and found legal (0 not yet, 1 yes, 2 no).
     via: u8,
+    /// Connections whose copper the path to here crosses.
+    crossed: Vec<u32>,
+    /// The connections a via here would cross (when `via` is 1).
+    vcross: Vec<u32>,
 }
 
 const LAND: u32 = u32::MAX - 1;
@@ -211,11 +228,31 @@ impl Ord for Entry {
     }
 }
 
-/// An edge realised: its points (both ends included), its cost and the direction it ends in.
+/// An edge realised: its points (both ends included), its cost and the direction it ends in, and
+/// the connections it crosses with what they cost (not in `cost`).
 struct Edge {
     pts: Vec<Pt>,
     cost: f64,
     last: Pt,
+    crossed: Vec<u32>,
+    price: f64,
+}
+
+/// What casting a run of pieces found: whether it may be laid, what of other connections it
+/// crosses, at what price, and the first thing in its way.
+struct RunCast {
+    ok: bool,
+    crossed: Vec<u32>,
+    price: f64,
+    first: Option<Hit>,
+}
+
+/// The price of connection `c` in a task: infinite when hard.
+fn price_of(t: &Task, c: u32) -> f64 {
+    match t.prices {
+        Some(p) => p.get(c as usize).copied().unwrap_or(f64::INFINITY),
+        None => f64::INFINITY,
+    }
 }
 
 /// A vector of length 1 along `v`; zero for a zero vector.
@@ -275,6 +312,53 @@ fn knees(a: Pt, b: Pt) -> [Pt; 2] {
 fn octile(a: Pt, b: Pt) -> f64 {
     let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
     dx.max(dy) + (std::f64::consts::SQRT_2 - 1.0) * dx.min(dy)
+}
+
+/// The cost factor of a piece in direction `d` (unit) on `layer`: the layer's cost (held ≥ 1)
+/// × (1 + dir_penalty × sin² of the angle to the layer's direction).
+fn factor_of(c: &Costs, layer: usize, d: Pt) -> f64 {
+    let lc = c.layer.get(layer).copied().unwrap_or(1.0).max(1.0);
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let off = |ax: Pt| {
+        let k = d.dot(ax);
+        1.0 - k * k
+    };
+    let share = match c.roles.get(layer) {
+        Some(LayerRole::Horizontal) => off(Pt::new(1.0, 0.0)),
+        Some(LayerRole::Vertical) => off(Pt::new(0.0, 1.0)),
+        Some(LayerRole::Diag45) => off(Pt::new(s, -s)),
+        Some(LayerRole::Diag135) => off(Pt::new(s, s)),
+        Some(LayerRole::Diagonal) => off(Pt::new(s, -s)).min(off(Pt::new(s, s))),
+        _ => 0.0,
+    };
+    lc * (1.0 + c.dir_penalty * share)
+}
+
+/// What a path costs as the search prices it, without any price of crossing: its pieces by
+/// length and layer, its bends, its vias.
+pub fn path_cost(c: &Costs, pts: &[(Pt, usize)]) -> f64 {
+    let mut cost = 0.0;
+    let mut prev = Pt::default();
+    for w in pts.windows(2) {
+        let ((a, la), (b, lb)) = (w[0], w[1]);
+        if la != lb {
+            cost += c.via;
+            prev = Pt::default();
+            continue;
+        }
+        let v = b - a;
+        let l = v.len();
+        if l < 1e-12 {
+            continue;
+        }
+        let d = v * (1.0 / l);
+        cost += l * factor_of(c, la, d);
+        if prev.len() > 0.5 {
+            cost += c.turn * prev.dot(d).clamp(-1.0, 1.0).acos().to_degrees() / 45.0;
+        }
+        prev = d;
+    }
+    cost
 }
 
 /// One search: the world as it stands, its hulls and the pass's via sites.
@@ -350,22 +434,7 @@ impl<'w, 'h> Search<'w, 'h> {
 
     /// The cost factor of a piece in direction `d` (unit) on `layer`.
     fn factor(&self, layer: usize, d: Pt) -> f64 {
-        let c = self.costs;
-        let lc = c.layer.get(layer).copied().unwrap_or(1.0).max(1.0);
-        let s = std::f64::consts::FRAC_1_SQRT_2;
-        let off = |ax: Pt| {
-            let k = d.dot(ax);
-            1.0 - k * k
-        };
-        let share = match c.roles.get(layer) {
-            Some(LayerRole::Horizontal) => off(Pt::new(1.0, 0.0)),
-            Some(LayerRole::Vertical) => off(Pt::new(0.0, 1.0)),
-            Some(LayerRole::Diag45) => off(Pt::new(s, -s)),
-            Some(LayerRole::Diag135) => off(Pt::new(s, s)),
-            Some(LayerRole::Diagonal) => off(Pt::new(s, -s)).min(off(Pt::new(s, s))),
-            _ => 0.0,
-        };
-        lc * (1.0 + c.dir_penalty * share)
+        factor_of(self.costs, layer, d)
     }
 
     /// The cost of a run of points on a layer arriving at its first point going `d_in`.
@@ -439,6 +508,50 @@ impl<'w, 'h> Search<'w, 'h> {
         true
     }
 
+    /// The soft hits of the last cast, priced: false when one is hard (or any hard hit), else
+    /// the connections not yet in `have` or `into` added to `into` and their price to `price`.
+    fn price_hits(&self, t: &Task, have: &[u32], into: &mut Vec<u32>, price: &mut f64) -> bool {
+        if !self.hits.hard.is_empty() || t.prices.is_none() {
+            return false;
+        }
+        for h in &self.hits.soft {
+            let p = price_of(t, h.conn);
+            if !p.is_finite() {
+                return false;
+            }
+            if !have.contains(&h.conn) && !into.contains(&h.conn) {
+                into.push(h.conn);
+                *price += p;
+            }
+        }
+        true
+    }
+
+    /// Cast every piece of a run, crossing soft copper at its price where the task allows it.
+    fn run_cast(&mut self, pts: &[Pt], layer: usize, t: &Task, have: &[u32]) -> RunCast {
+        let mut r = RunCast { ok: true, crossed: Vec::new(), price: 0.0, first: None };
+        for w in pts.windows(2) {
+            if w[0].dist(w[1]) < 1e-12 {
+                continue;
+            }
+            if self.cast(w[0], w[1], layer, t) {
+                continue;
+            }
+            if r.first.is_none() {
+                r.first = self.first_hit();
+            }
+            let (mut into, mut price) = (std::mem::take(&mut r.crossed), r.price);
+            let ok = self.price_hits(t, have, &mut into, &mut price);
+            r.crossed = into;
+            r.price = price;
+            if !ok {
+                r.ok = false;
+                return r;
+            }
+        }
+        r
+    }
+
     /// The ways a→b may be laid as one or two pieces: straight, or the two knees in 45 mode.
     fn options(&self, a: Pt, b: Pt) -> Vec<Vec<Pt>> {
         if self.costs.angles == Angles::Any || octilinear(a, b) {
@@ -476,10 +589,12 @@ impl<'w, 'h> Search<'w, 'h> {
 
     /// Realise the edge a→b on a layer, arriving at a going `d_in` (`own_in` when the path's own
     /// track arrives there, zero at its start) and going on at b into `d_end`: its points and
-    /// cost, or what is in the way.
+    /// cost, clean where any option is, else across soft copper at its price where the task
+    /// allows; and, when no option was clean, the first thing in the way.
     #[allow(clippy::too_many_arguments)]
-    fn edge(&mut self, a: Pt, b: Pt, layer: usize, d_in: Pt, own_in: Pt, d_end: Pt, t: &Task) -> Result<Edge, Option<Hit>> {
+    fn edge(&mut self, a: Pt, b: Pt, layer: usize, d_in: Pt, own_in: Pt, d_end: Pt, have: &[u32], t: &Task) -> (Option<Edge>, Option<Hit>) {
         let mut blocker: Option<Hit> = None;
+        let mut soft: Option<Edge> = None;
         let mut opts = self.options(a, b);
         if opts.len() > 1 {
             // The cheaper knee first.
@@ -493,43 +608,47 @@ impl<'w, 'h> Search<'w, 'h> {
             if !Search::bends_ok(opt, d_in, d_end) || !self.joints_ok(opt, layer, own_in) {
                 continue;
             }
-            if self.run_free(opt, layer, t) {
+            let r = self.run_cast(opt, layer, t, have);
+            if r.ok && r.crossed.is_empty() && r.first.is_none() {
                 let cost = self.run_cost(opt, layer, d_in);
                 let last = unit(opt[opt.len() - 1] - opt[opt.len() - 2]);
-                return Ok(Edge { pts: opt.clone(), cost, last });
+                return (Some(Edge { pts: opt.clone(), cost, last, crossed: Vec::new(), price: 0.0 }), None);
             }
             if blocker.is_none() {
-                blocker = self.first_hit();
+                blocker = r.first;
+            }
+            if r.ok && soft.as_ref().is_none_or(|e| r.price < e.price) {
+                let cost = self.run_cost(opt, layer, d_in);
+                let last = unit(opt[opt.len() - 1] - opt[opt.len() - 2]);
+                soft = Some(Edge { pts: opt.clone(), cost, last, crossed: r.crossed, price: r.price });
             }
         }
-        if opts.len() == 1 {
-            return Err(blocker);
+        if opts.len() == 1 || soft.is_some() {
+            return (soft, blocker);
         }
         // Both knees failed. Where the line itself is blocked, what blocks it is what to go round;
         // where it is free, the knees bulged into something beside it: split at the middle, then
         // at the quarters, and last let a short straight piece be.
         if !self.cast(a, b, layer, t) {
-            return Err(self.first_hit().or(blocker));
+            return (None, self.first_hit().or(blocker));
         }
-        {
-            for parts in [2usize, 4] {
-                let pts: Vec<Pt> = (0..=parts).map(|i| if i == 0 { a } else if i == parts { b } else { snap_pt(a + (b - a) * (i as f64 / parts as f64)) }).collect();
-                if let Some(run) = self.greedy(&pts, layer, d_in, own_in, d_end, t) {
-                    let cost = self.run_cost(&run, layer, d_in);
-                    let last = unit(run[run.len() - 1] - run[run.len() - 2]);
-                    return Ok(Edge { pts: run, cost, last });
-                }
-            }
-            if a.dist(b) <= STRAIGHT_LEFT {
-                let opt = vec![a, b];
-                // Cast free above.
-                if Search::bends_ok(&opt, d_in, d_end) && self.joints_ok(&opt, layer, own_in) {
-                    let cost = self.run_cost(&opt, layer, d_in);
-                    return Ok(Edge { pts: opt, cost, last: unit(b - a) });
-                }
+        for parts in [2usize, 4] {
+            let pts: Vec<Pt> = (0..=parts).map(|i| if i == 0 { a } else if i == parts { b } else { snap_pt(a + (b - a) * (i as f64 / parts as f64)) }).collect();
+            if let Some(run) = self.greedy(&pts, layer, d_in, own_in, d_end, t) {
+                let cost = self.run_cost(&run, layer, d_in);
+                let last = unit(run[run.len() - 1] - run[run.len() - 2]);
+                return (Some(Edge { pts: run, cost, last, crossed: Vec::new(), price: 0.0 }), None);
             }
         }
-        Err(blocker)
+        if a.dist(b) <= STRAIGHT_LEFT {
+            let opt = vec![a, b];
+            // Cast free above.
+            if Search::bends_ok(&opt, d_in, d_end) && self.joints_ok(&opt, layer, own_in) {
+                let cost = self.run_cost(&opt, layer, d_in);
+                return (Some(Edge { pts: opt, cost, last: unit(b - a), crossed: Vec::new(), price: 0.0 }), None);
+            }
+        }
+        (None, blocker)
     }
 
     /// The estimate from a point on a layer.
@@ -566,7 +685,7 @@ impl<'w, 'h> Search<'w, 'h> {
 
     /// A node reached from `parent` by `edge`: made, or bettered, and queued.
     #[allow(clippy::too_many_arguments)]
-    fn relax(&mut self, parent: u32, p: Pt, layer: usize, g: f64, pre: Vec<Pt>, dir: Pt, vias: u8, site: bool, t: &Task) {
+    fn relax(&mut self, parent: u32, p: Pt, layer: usize, g: f64, pre: Vec<Pt>, dir: Pt, vias: u8, site: bool, crossed: Vec<u32>, t: &Task) {
         let key = ((p.x / LATTICE).round() as i64, (p.y / LATTICE).round() as i64, layer as u8, heading(dir));
         if let Some(&id) = self.index.get(&key) {
             let n = &mut self.nodes[id as usize];
@@ -583,17 +702,19 @@ impl<'w, 'h> Search<'w, 'h> {
             n.dir = dir;
             n.vias = vias;
             n.site |= site;
+            n.crossed = crossed;
             self.push(id, 0, t);
             return;
         }
         let id = self.nodes.len() as u32;
-        self.nodes.push(Node { p, layer: layer as u8, g, parent, pre, dir, vias, site, goal: NONE, via: 0 });
+        self.nodes.push(Node { p, layer: layer as u8, g, parent, pre, dir, vias, site, goal: NONE, via: 0, crossed, vcross: Vec::new() });
         self.index.insert(key, id);
         self.spent.nodes += 1;
         self.push(id, 0, t);
     }
 
-    fn reach_goal(&mut self, parent: u32, p: Pt, layer: usize, g: f64, pre: Vec<Pt>, goal: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn reach_goal(&mut self, parent: u32, p: Pt, layer: usize, g: f64, pre: Vec<Pt>, goal: u32, crossed: Vec<u32>) {
         if let Some(&id) = self.goal_of.get(&goal) {
             if self.nodes[id as usize].g <= g {
                 return;
@@ -604,11 +725,12 @@ impl<'w, 'h> Search<'w, 'h> {
             n.pre = pre;
             n.p = p;
             n.layer = layer as u8;
+            n.crossed = crossed;
             self.heap.push(Entry { f: g, g, id, tier: 0 });
             return;
         }
         let id = self.nodes.len() as u32;
-        self.nodes.push(Node { p, layer: layer as u8, g, parent, pre, dir: Pt::default(), vias: 0, site: false, goal, via: 0 });
+        self.nodes.push(Node { p, layer: layer as u8, g, parent, pre, dir: Pt::default(), vias: 0, site: false, goal, via: 0, crossed, vcross: Vec::new() });
         self.goal_of.insert(goal, id);
         self.heap.push(Entry { f: g, g, id, tier: 0 });
     }
@@ -633,7 +755,8 @@ impl<'w, 'h> Search<'w, 'h> {
     }
 
     /// Try the edge from node `u` to point `v` on its layer; on success a node at `v`. Where it is
-    /// blocked, turn round what is in the way, `depth` levels deep, each thing once.
+    /// blocked, or crosses soft copper, turn round what is in the way, `depth` levels deep, each
+    /// thing once.
     fn try_edge(&mut self, u: u32, v: Pt, site: bool, depth: usize, used: &mut Vec<u32>, t: &Task) {
         let n = &self.nodes[u as usize];
         let (p, layer, dir, g, vias) = (n.p, n.layer as usize, n.dir, n.g, n.vias);
@@ -641,19 +764,23 @@ impl<'w, 'h> Search<'w, 'h> {
         if v.dist(p) < 1e-9 || !self.inside(v, t) || self.total_casts() >= self.budget {
             return;
         }
-        match self.edge(p, v, layer, dir, own_in, Pt::default(), t) {
-            Ok(e) => {
-                let pre = e.pts[1..e.pts.len() - 1].to_vec();
-                self.relax(u, v, layer, g + e.cost, pre, e.last, vias, site, t);
-            }
-            Err(Some(hit)) if depth < self.costs.depth && !used.contains(&hit.item) => {
+        let have = std::mem::take(&mut self.nodes[u as usize].crossed);
+        let (e, blocker) = self.edge(p, v, layer, dir, own_in, Pt::default(), &have, t);
+        if let Some(e) = e {
+            let pre = e.pts[1..e.pts.len() - 1].to_vec();
+            let mut crossed = have.clone();
+            crossed.extend(&e.crossed);
+            self.relax(u, v, layer, g + e.cost + e.price, pre, e.last, vias, site, crossed, t);
+        }
+        self.nodes[u as usize].crossed = have;
+        if let Some(hit) = blocker {
+            if depth < self.costs.depth && !used.contains(&hit.item) {
                 used.push(hit.item);
                 self.note(hit);
                 for w in self.hulls.turns(self.w, hit.item, layer, t.net, t.h, p, v) {
                     self.try_edge(u, w, false, depth + 1, used, t);
                 }
             }
-            Err(_) => {}
         }
     }
 
@@ -694,21 +821,22 @@ impl<'w, 'h> Search<'w, 'h> {
             let a = &t.targets[i];
             let q = a.point(p);
             let d_end = a.dir * -1.0;
+            let have = self.nodes[u as usize].crossed.clone();
             if q.dist(p) < 1e-9 {
-                self.reach_goal(u, q, layer, g, Vec::new(), i as u32);
+                self.reach_goal(u, q, layer, g, Vec::new(), i as u32, have);
                 continue;
             }
-            match self.edge(p, q, layer, dir, own_in, d_end, t) {
-                Ok(e) => {
-                    let pre = e.pts[1..e.pts.len() - 1].to_vec();
-                    self.reach_goal(u, q, layer, g + e.cost, pre, i as u32);
+            let (e, hit) = self.edge(p, q, layer, dir, own_in, d_end, &have, t);
+            if let Some(e) = e {
+                let pre = e.pts[1..e.pts.len() - 1].to_vec();
+                let mut crossed = have;
+                crossed.extend(&e.crossed);
+                self.reach_goal(u, q, layer, g + e.cost + e.price, pre, i as u32, crossed);
+            }
+            if let Some(hit) = hit {
+                if blocker.is_none() {
+                    blocker = Some((hit, q));
                 }
-                Err(Some(hit)) => {
-                    if blocker.is_none() {
-                        blocker = Some((hit, q));
-                    }
-                }
-                Err(None) => {}
             }
         }
         if order.is_empty() {
@@ -736,7 +864,12 @@ impl<'w, 'h> Search<'w, 'h> {
             return n.via == 1;
         }
         let p = n.p;
-        let mut ok = t.vias_ok && (n.vias as usize) < self.costs.max_vias && self.w.inside(p) && self.via_cast(p, t.net);
+        let mut ok = t.vias_ok && (n.vias as usize) < self.costs.max_vias && self.w.inside(p);
+        let mut vcross = Vec::new();
+        if ok && !self.via_cast(p, t.net) {
+            let mut price = 0.0;
+            ok = self.price_hits(t, &[], &mut vcross, &mut price);
+        }
         if ok {
             let (_, drill) = self.w.rules.via(t.net);
             let need = drill + self.w.rules.hole_to_hole - ACCEPT;
@@ -751,7 +884,23 @@ impl<'w, 'h> Search<'w, 'h> {
             }
         }
         self.nodes[u as usize].via = if ok { 1 } else { 2 };
+        self.nodes[u as usize].vcross = vcross;
         ok
+    }
+
+    /// What a via at node `u` (found legal) adds of other connections' copper to its path, and
+    /// at what price.
+    fn via_cross(&self, u: u32, t: &Task) -> (Vec<u32>, f64) {
+        let n = &self.nodes[u as usize];
+        let mut crossed = n.crossed.clone();
+        let mut price = 0.0;
+        for &c in &n.vcross {
+            if !crossed.contains(&c) {
+                crossed.push(c);
+                price += price_of(t, c);
+            }
+        }
+        (crossed, price)
     }
 
     /// Waypoints beside target `i` for a node at `p`: via sites from which the target is a short
@@ -796,18 +945,19 @@ impl<'w, 'h> Search<'w, 'h> {
         let n = &self.nodes[u as usize];
         let (p, layer, g, vias, site, is_source) = (n.p, n.layer as usize, n.g, n.vias, n.site, n.parent == NONE);
         if site && self.via_ok(u, t) {
+            let (crossed, price) = self.via_cross(u, t);
             if let Some(land) = t.land {
                 if land(p) {
                     let id = self.nodes.len() as u32;
-                    let g2 = g + self.costs.via;
-                    self.nodes.push(Node { p, layer: layer as u8, g: g2, parent: u, pre: Vec::new(), dir: Pt::default(), vias: vias + 1, site: false, goal: LAND, via: 0 });
+                    let g2 = g + self.costs.via + price;
+                    self.nodes.push(Node { p, layer: layer as u8, g: g2, parent: u, pre: Vec::new(), dir: Pt::default(), vias: vias + 1, site: false, goal: LAND, via: 0, crossed, vcross: Vec::new() });
                     self.heap.push(Entry { f: g2, g: g2, id, tier: 0 });
                     return;
                 }
             }
             for l in 0..self.w.layers() {
                 if l != layer && t.layers & (1 << l) != 0 {
-                    self.relax(u, p, l, g + self.costs.via, Vec::new(), Pt::default(), vias + 1, false, t);
+                    self.relax(u, p, l, g + self.costs.via + price, Vec::new(), Pt::default(), vias + 1, false, crossed.clone(), t);
                 }
             }
         }
@@ -916,13 +1066,13 @@ impl<'w, 'h> Search<'w, 'h> {
         self.waypoints.clear();
         self.ends.clear();
         self.gather_ends(t.net);
-        self.budget = self.total_casts() + self.costs.casts;
+        self.budget = self.total_casts() + if t.casts > 0 { t.casts } else { self.costs.casts };
         if t.sources.is_empty() || (t.targets.is_empty() && t.land.is_none()) {
             return Err(Fail::Nothing);
         }
         for s in &t.sources {
             for l in (0..self.w.layers()).filter(|l| s.layers & t.layers & (1 << l) != 0) {
-                self.relax(NONE, s.p, l, 0.0, Vec::new(), s.dir, 0, false, t);
+                self.relax(NONE, s.p, l, 0.0, Vec::new(), s.dir, 0, false, Vec::new(), t);
             }
         }
         while let Some(e) = self.heap.pop() {
@@ -975,6 +1125,6 @@ impl<'w, 'h> Search<'w, 'h> {
             }
         }
         let _ = t;
-        Found { pts, land, target: (goal.goal != LAND).then_some(goal.goal as usize), cost: goal.g }
+        Found { pts, land, target: (goal.goal != LAND).then_some(goal.goal as usize), cost: goal.g, crossed: goal.crossed.clone() }
     }
 }

@@ -2468,7 +2468,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
     let done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
-    tighten_after(&mut b, &before, a);
+    tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -2537,7 +2537,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
         None if !p.in_pad.is_empty() => println!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing is open, so nothing was routed", p.in_pad.len()),
         None => {}
     }
-    tighten_after(&mut b, &before, a);
+    tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2607,7 +2607,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
     }
     print_failed(&b, &r);
-    tighten_after(&mut b, &before, &a);
+    tighten_after(&mut b, &before, &a, p.router == route::RouterKind::Free);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2646,6 +2646,16 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     } else {
         Vec::new()
     };
+    // The free router takes up itself the pieces no path of it met, and routes their pads again
+    // in its own passes: it is told which they are.
+    let free = p.router == route::RouterKind::Free;
+    let fp;
+    let p = if free && axial_first {
+        fp = RouteParams { stub_ends: stub_keys.clone(), ..p.clone() };
+        &fp
+    } else {
+        p
+    };
     let r = route::route(b, p, &mut |r, st| {
         rec.event(|| pcbcraft::scene::route_event(r, st));
         // The rescue tells how far it is every half minute, quiet or not: it can take long.
@@ -2679,7 +2689,17 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
     if r.centred.undone {
         println!("  centred    nothing: the board checked worse with its tracks in the middle, and they were put back");
     }
-    if axial_first {
+    if axial_first && free {
+        let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
+        let left = b.tracks.iter().filter(|t| t.locked && is_stub(t)).count();
+        for t in b.tracks.iter_mut().filter(|t| t.locked && is_stub(t)) {
+            t.locked = false;
+        }
+        if left < stub_keys.len() {
+            println!("  stubs      {} piece(s) no path met taken up, their pads routed again", stub_keys.len() - left);
+        }
+    }
+    if axial_first && !free {
         let is_stub = |t: &pcbcraft::board::Track| stub_keys.contains(&((t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.net));
         let open: Vec<usize> = drc::check(b).unconnected.iter().map(|u| u.0).collect();
         // The board as the router left it, its pieces no longer held: what a net routed again
@@ -2748,6 +2768,33 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
         }
     }
     r
+}
+
+/// After pulling tight (`tight`, from `routed`): the nets with an acute corner they had not get
+/// their copper as routed, again until none has; false when the board then checks worse than as
+/// routed (it is to be kept as routed).
+fn keep_corners(tight: &mut Board, routed: &Board) -> bool {
+    let acute = |x: &Board| -> std::collections::BTreeSet<(usize, usize, i64, i64)> { drc::check(x).corners.iter().filter(|c| c.acute).map(|c| (c.net, c.layer, (c.at.x * 1e4).round() as i64, (c.at.y * 1e4).round() as i64)).collect() };
+    let was = acute(routed);
+    let mut back: Vec<usize> = Vec::new();
+    for _ in 0..6 {
+        let mut blame: Vec<usize> = acute(tight).difference(&was).map(|c| c.0).filter(|n| !back.contains(n)).collect();
+        blame.sort_unstable();
+        blame.dedup();
+        if blame.is_empty() {
+            break;
+        }
+        tight.tracks.retain(|t| !blame.contains(&t.net));
+        tight.vias.retain(|v| !blame.contains(&v.net));
+        tight.tracks.extend(routed.tracks.iter().filter(|t| blame.contains(&t.net)).cloned());
+        tight.vias.extend(routed.vias.iter().filter(|v| blame.contains(&v.net)).cloned());
+        back.extend(blame);
+    }
+    if !back.is_empty() {
+        println!("  as routed  {} net(s) keep their copper: pulled tight they had an acute corner", back.len());
+    }
+    let (r0, r1) = (drc::check(routed), drc::check(tight));
+    acute(tight).is_subset(&was) && hard_faults(tight) <= hard_faults(routed) && r1.missing_links() <= r0.missing_links() && r1.count("dangling") <= r0.count("dangling")
 }
 
 /// Open links by net, as the check counts them.
@@ -4272,7 +4319,7 @@ fn move_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let out = a.out(&path)?;
     if !unrouted {
-        tighten_after(&mut b, &before, &a);
+        tighten_after(&mut b, &before, &a, false);
     }
     stale_fills(&mut b, &doc, &out);
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
@@ -7186,7 +7233,9 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
 /// lengths and their gap are worked on by `pair` and `tune`, which pulling tight would undo; so is
 /// a line laid at a width and gap of its own (an impedance line). Only the nets whose copper this
 /// run changed are touched (`before` is the board as it was read): the rest stays as promised.
-fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
+/// `corners`: the routing keeps every joint obtuse (the free router's): nets that come out of
+/// the pulling with an acute corner they had not have their copper as routed.
+fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if a.has("no-tighten") || b.tracks.is_empty() || a.has("width") || a.has("gap") || a.has("pair") {
         return;
     }
@@ -7221,6 +7270,10 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args) {
         return;
     }
     if rep.nets == 0 {
+        return;
+    }
+    if corners && !keep_corners(&mut tight, b) {
+        println!("tighten    nothing kept: pulled tight, the board had acute corners it had not, whichever nets were given back their copper");
         return;
     }
     *b = tight;
