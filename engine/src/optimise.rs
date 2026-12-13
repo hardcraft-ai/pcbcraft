@@ -404,17 +404,20 @@ pub struct Hours {
     pub night: (u32, u32),
     pub night_share: f64,
     pub day_share: f64,
+    /// Nothing of the spare time is used while someone works at the machine: a key or the mouse
+    /// touched within these minutes. None: the machine's own input is not looked at.
+    pub away_min: Option<f64>,
 }
 
 impl Default for Hours {
     fn default() -> Hours {
-        Hours { night: (22, 7), night_share: 0.8, day_share: 0.25 }
+        Hours { night: (22, 7), night_share: 0.8, day_share: 0.25, away_min: None }
     }
 }
 
 impl Hours {
     /// From the `optimise` object of the store's settings: `{"night": "22-7", "night_share": 0.8,
-    /// "day_share": 0.25}`.
+    /// "day_share": 0.25, "away_min": 10}`.
     pub fn from_json(j: &Json) -> Result<Hours, String> {
         let mut h = Hours::default();
         if let Some(n) = j.get("night").and_then(|v| v.as_str()) {
@@ -431,11 +434,29 @@ impl Hours {
         };
         h.night_share = share("night_share", h.night_share)?;
         h.day_share = share("day_share", h.day_share)?;
+        h.away_min = match j.get("away_min") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(v.as_f64().filter(|m| *m >= 0.0).ok_or("optimise.away_min: minutes without a key or the mouse touched, 0 or more")?),
+        };
         Ok(h)
     }
 
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![("night", format!("{}-{}", self.night.0, self.night.1).into()), ("night_share", self.night_share.into()), ("day_share", self.day_share.into())])
+        Json::obj(vec![
+            ("night", format!("{}-{}", self.night.0, self.night.1).into()),
+            ("night_share", self.night_share.into()),
+            ("day_share", self.day_share.into()),
+            ("away_min", self.away_min.map(Json::Num).unwrap_or(Json::Null)),
+        ])
+    }
+
+    /// Someone works at the machine now: a key or the mouse touched within `away_min`. False when
+    /// that is not asked or cannot be told.
+    pub fn someone_at(&self) -> bool {
+        match (self.away_min, input_idle()) {
+            (Some(m), Some(idle)) => idle < m * 60.0,
+            _ => false,
+        }
     }
 
     pub fn is_night(&self, hour: u32) -> bool {
@@ -464,6 +485,33 @@ impl Hours {
         let others = load.map(|l| (l - ours as f64).max(0.0).round()).unwrap_or(0.0);
         (target - service_cores as f64 - others).max(0.0) as usize
     }
+}
+
+/// Seconds since a key or the mouse was last touched on this machine, as macOS counts them
+/// (HIDIdleTime); what runs on it touches neither. Asked at most every 30 seconds. None where it
+/// cannot be told.
+pub fn input_idle() -> Option<f64> {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<(Instant, Option<f64>)>> = std::sync::Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g {
+        if at.elapsed() < Duration::from_secs(30) {
+            return v.map(|s| s + at.elapsed().as_secs_f64());
+        }
+    }
+    let v = if cfg!(target_os = "macos") {
+        std::process::Command::new("ioreg")
+            .args(["-c", "IOHIDSystem", "-d", "4"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|t| t.split("\"HIDIdleTime\" = ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<f64>().ok()))
+            .map(|ns| ns / 1e9)
+    } else {
+        None
+    };
+    *g = Some((Instant::now(), v));
+    v
 }
 
 /// How many cores of the machine are busy now, with everything that runs on it. A load average
@@ -571,7 +619,12 @@ mod tests {
     fn settings_are_read_and_refused() {
         let j = Json::parse(r#"{"night": "23-6", "night_share": 0.5, "day_share": 0}"#).unwrap();
         let h = Hours::from_json(&j).unwrap();
-        assert_eq!(h, Hours { night: (23, 6), night_share: 0.5, day_share: 0.0 });
+        assert_eq!(h, Hours { night: (23, 6), night_share: 0.5, day_share: 0.0, away_min: None });
+        let away = Hours::from_json(&Json::parse(r#"{"night": "3-9", "away_min": 10}"#).unwrap()).unwrap();
+        assert_eq!((away.night, away.away_min), ((3, 9), Some(10.0)));
+        assert!(away.is_night(3) && away.is_night(8) && !away.is_night(9) && !away.is_night(2));
+        assert!(Hours::from_json(&Json::parse(r#"{"away_min": -1}"#).unwrap()).is_err());
+        assert!(!Hours::default().someone_at());
         assert!(Hours::from_json(&Json::parse(r#"{"night_share": 1.5}"#).unwrap()).is_err());
         assert!(Hours::from_json(&Json::parse(r#"{"night": "25-3"}"#).unwrap()).is_err());
     }

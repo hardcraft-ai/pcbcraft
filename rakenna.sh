@@ -48,6 +48,14 @@ signed() {
     if [ -f "$st" ]; then "$s" "$st" || echo "pcbcraft-store was not signed: $s failed"; fi
   fi
 }
+# Every build says which commit it was made from, and whether the source had changes beside it
+# (the version reads 0.1.0+abc1234-dirty then): a run the queue keeps names the build that made it, so
+# that it can be made again from the same source and compared with later ones.
+stamp() {
+  PCBCRAFT_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+  if git diff --quiet HEAD 2>/dev/null; then PCBCRAFT_DIRTY=; else PCBCRAFT_DIRTY=1; fi
+  export PCBCRAFT_COMMIT PCBCRAFT_DIRTY
+}
 # The tests run the command itself, and cargo links it anew for them, signed by the linker alone: macOS
 # would take it for a program it has not seen and ask again for the removable volume, at every run of
 # the tests. So the tests are built first, the command signed, and only then run.
@@ -163,11 +171,12 @@ case "${1:-build}" in
     ;;
   test) tests; test_db; store test; signed ;;
   clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
-  run) shift; cargo build --release --quiet; store build --quiet; signed; install; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
+  run) shift; stamp; cargo build --release --quiet; store build --quiet; signed; install; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
     # The runs are made here, each alone, so that the figures can be compared; the service is
     # tried on its own below.
     export PCBCRAFT_NO_DAEMON=1
+    stamp
     cargo build --release
     store
     signed
@@ -256,5 +265,5 @@ case "${1:-build}" in
       --baseImagesUrl https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/vscode
     rm -rf media LICENSE NOTICE icon.png
     ;;
-  *) cargo build --release; store; signed; install ;;
+  *) stamp; cargo build --release; store; signed; install ;;
 esac

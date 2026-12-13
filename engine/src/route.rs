@@ -18,6 +18,11 @@
 //! router did comes back in the shape of this module's [`Router`] ([`Router::carrier`]), which is
 //! what the rest of the program reads a routing from.
 
+/// The name this router goes by beside the others (as AI models have names): every run it makes
+/// keeps it, with the build, so that its results can be told from another router's and compared
+/// version by version.
+pub const ROUTER: &str = "vinka";
+
 use crate::board::*;
 use crate::geom::*;
 use std::cmp::Reverse;

@@ -507,13 +507,20 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            links, then faults, vias and copper. With --board the
                                            trials of one board, whatever made them: other parameters,
                                            other placements, the page
-  pcbcraft queue  add BOARD|FOLDER... [--note TEXT] -- route|place [OPTIONS]
+  pcbcraft queue  add BOARD|FOLDER... [--note TEXT] [--idle] -- route|place [OPTIONS]
                                            one run for every board named (a folder: the boards in
                                            it), all with the command and options after --, left with
                                            the daemon as a batch. For trying several placements of
                                            one design side by side. The boards the runs write stay
                                            in the store: none of yours is written over. Then
-                                           queue wait --batch N, queue --rank --batch N, queue take
+                                           queue wait --batch N, queue --rank --batch N, queue take.
+                                           --idle leaves them for the machine's spare time: one core
+                                           each, the lowest priority, only while the hour's share of
+                                           the cores (settings: optimise.night, night_share,
+                                           day_share) is free of other work, and with away_min not
+                                           while someone works at the machine; every other run goes
+                                           first. They run a copy of this build, kept in the store,
+                                           so a build made meanwhile does not change them
   pcbcraft queue  take N BOARD [-m NOTE] | take N -o FILE
                                            the board run N wrote, out of the store: made the board
                                            of the project BOARD (what was there is kept as a restore
@@ -1608,7 +1615,7 @@ fn main() -> ExitCode {
         "line" | "lines" => line_cmd(&argv[1..]),
         "habits" | "habit" => habits_cmd(&argv[1..]),
         "version" | "--version" | "-V" => {
-            println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PCBCRAFT_COMMIT").map(|c| format!("commit {}", &c[..c.len().min(7)])).unwrap_or_else(|| "a local build".into()));
+            println!("pcbcraft {} ({})", env!("CARGO_PKG_VERSION"), pcbcraft::service::commit().map(|c| format!("commit {}{}", &c[..c.len().min(7)], if pcbcraft::service::build().ends_with("-dirty") { ", with changes beside it" } else { "" })).unwrap_or_else(|| "a local build".into()));
             Ok(true)
         }
         "help" | "--help" | "-h" => match argv.get(1).map(|s| s.as_str()) {
@@ -4694,9 +4701,9 @@ fn run_line(j: &Json) -> String {
 /// `pcbcraft queue add BOARD|FOLDER... [--note TEXT] -- route|place [options]`: one run for
 /// every board, left with the daemon as a batch. The boards the runs write stay in the store.
 fn queue_add(argv: &[String]) -> Result<bool, String> {
-    const HOW: &str = "pcbcraft queue add BOARD|FOLDER... [--note TEXT] -- route [options]: the boards first, then -- and the command every one of them is run with (route or place)";
+    const HOW: &str = "pcbcraft queue add BOARD|FOLDER... [--note TEXT] [--idle] -- route [options]: the boards first, then -- and the command every one of them is run with (route or place)";
     let cut = argv.iter().position(|w| w == "--").ok_or(HOW)?;
-    let (a, cmd) = (Args::parse(&argv[..cut], &[])?, &argv[cut + 1..]);
+    let (a, cmd) = (Args::parse(&argv[..cut], &["idle"])?, &argv[cut + 1..]);
     if !matches!(cmd.first().map(String::as_str), Some("route" | "place")) {
         return Err(HOW.into());
     }
@@ -4735,12 +4742,12 @@ fn queue_add(argv: &[String]) -> Result<bool, String> {
     for b in &boards {
         let mut run = vec![cmd[0].clone(), b.clone()];
         run.extend(cmd[1..].iter().cloned());
-        last = c.submit_kept(&run, batch, a.get("note").unwrap_or(""))?;
+        last = c.submit_kept(&run, batch, a.get("note").unwrap_or(""), a.has("idle"))?;
         if batch == 0 {
             batch = last;
         }
     }
-    println!("queued     {} run(s), #{batch} to #{last}, as batch {batch}", boards.len());
+    println!("queued     {} run(s), #{batch} to #{last}, as batch {batch}{}", boards.len(), if a.has("idle") { ", for spare time: one core each, at the lowest priority, while the hour's share of the cores is free" } else { "" });
     println!("           pcbcraft queue wait --batch {batch} waits for them, pcbcraft queue --rank --batch {batch} sets them in order,");
     println!("           pcbcraft queue take N BOARD makes the board run N wrote the board BOARD");
     Ok(true)
@@ -5287,8 +5294,11 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
     notes
 }
 
+/// A route's parameters as a run keeps them, with the name of the router that laid the copper.
 fn route_params_json(p: &RouteParams) -> Json {
-    explore::route_to_json(p)
+    let mut j = explore::route_to_json(p);
+    j.set("router", pcbcraft::route::ROUTER.into());
+    j
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {

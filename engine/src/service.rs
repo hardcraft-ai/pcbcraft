@@ -61,12 +61,37 @@ pub fn bare(name: &str) -> bool {
     !name.is_empty() && name.len() <= 200 && !name.starts_with(['.', '-']) && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
-/// This pcbcraft: its version, and the commit it was built from when the build told it.
+/// This pcbcraft: its version, the commit it was built from when the build told it, and `-dirty`
+/// when the source had changes beside that commit. A run keeps it, so that it can be made again
+/// from the same source and compared with later builds.
 pub fn build() -> String {
+    let dirty = if option_env!("PCBCRAFT_DIRTY").is_some_and(|d| !d.is_empty()) { "-dirty" } else { "" };
     match option_env!("PCBCRAFT_COMMIT") {
-        Some(c) if !c.is_empty() => format!("{VERSION}+{}", &c[..c.len().min(7)]),
+        Some(c) if !c.is_empty() => format!("{VERSION}+{}{dirty}", &c[..c.len().min(7)]),
         _ => VERSION.to_string(),
     }
+}
+
+/// A copy of this program kept in the store under its build and the hash of its bytes, for runs
+/// that start later than they are asked for: they run what was asked for, not what stands at the
+/// program's path by then. The copy is made once and kept.
+pub fn pinned_exe(exe: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let dir = store_dir().join("builds").join(format!("{}-{}", build(), &sha256(&bytes)[..12]));
+    let name = exe.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "pcbcraft".into());
+    let at = dir.join(name);
+    if !at.is_file() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let tmp = dir.join(".new");
+        std::fs::copy(exe, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &at).map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    Ok(at)
+}
+
+/// The commit this pcbcraft was built from, whole, when the build told it.
+pub fn commit() -> Option<&'static str> {
+    option_env!("PCBCRAFT_COMMIT").filter(|c| !c.is_empty())
 }
 
 /// The commands that go through the daemon: the long ones, whose parameters are worth keeping.
@@ -568,6 +593,10 @@ pub struct Job {
     /// Work on a flagged board (`pcbcraft optimise`): it has the cores nobody else needs, at
     /// the lowest priority, and no other run waits for it.
     pub idle: bool,
+    /// A run left for the machine's spare time (`pcbcraft queue add --idle`): one core, the
+    /// lowest priority, only while the hour's share of the cores is free, as the work on a
+    /// flagged board; but kept, every one, as any other run is.
+    pub background: bool,
     /// The files in its folder the run reads and the one it writes there, when the run that made
     /// it named them: such a run another machine may do (`pcbcraft lend`).
     pub needs: Vec<String>,
@@ -605,6 +634,7 @@ impl Job {
             ("parent", self.parent.map(|n| Json::Num(n as f64)).unwrap_or(Json::Null)),
             ("light", self.light.into()),
             ("idle", self.idle.into()),
+            ("background", self.background.into()),
             ("needs", Json::Arr(self.needs.iter().map(|s| s.as_str().into()).collect())),
             ("gives", opt(&self.gives)),
             ("by", opt(&self.by)),
@@ -640,6 +670,7 @@ impl Job {
             parent: n("parent").map(|x| x as u64),
             light: j.get("light").and_then(|v| v.as_bool()).unwrap_or(false),
             idle: j.get("idle").and_then(|v| v.as_bool()).unwrap_or(false),
+            background: j.get("background").and_then(|v| v.as_bool()).unwrap_or(false),
             needs: j.get("needs").map(|a| a.as_arr().iter().filter_map(|x| x.as_str()).map(str::to_string).collect()).unwrap_or_default(),
             gives: s("gives"),
             by: s("by"),
@@ -693,7 +724,8 @@ impl Options {
     /// Take what the store's `settings.json` says of how its daemon is set up: `listen`
     /// (address:port), `hosts` (the names a proxy in front uses), `jobs` (runs side by side),
     /// `view_only`, `user_header`, `optimise` (the hours and shares for flagged boards: `night`
-    /// as 22-7, `night_share`, `day_share`), `helpers` (`key`: what a machine that lends its
+    /// as 22-7, `night_share`, `day_share`, and `away_min`: nothing of it while a key or the mouse
+    /// was touched within so many minutes), `helpers` (`key`: what a machine that lends its
     /// cores shows). A daemon then is the same whoever starts it: the person, the
     /// machine at login, or a command that found none running. What the command line says is
     /// set after this and wins.
@@ -903,7 +935,7 @@ impl Shared {
         let j = job.to_json();
         let _ = write_atomic(&dir.join("job.json"), &j.pretty());
         // The trials of the work on a flagged board are many and soon forgotten: not kept there.
-        if let (Some(tell), false) = (&self.db_tell, job.idle && job.light) {
+        if let (Some(tell), false) = (&self.db_tell, job.idle && job.light && !job.background) {
             let record = self.store.read_json(&dir.join("record.json")).unwrap_or(Json::Null);
             if let Ok(t) = tell.lock() {
                 let _ = t.send(Json::obj(vec![("op", "put".into()), ("job", j), ("record", record)]));
@@ -961,6 +993,10 @@ impl Shared {
     /// How many more runs on one core may work on flagged boards now: the share of the cores
     /// this hour gives, less the cores the other runs have and what else keeps the machine busy.
     fn idle_room(&self, g: &Inner, (load, hour): (Option<f64>, u32)) -> usize {
+        // Someone works at the machine: the spare time waits for them to go.
+        if self.opts.hours.someone_at() {
+            return 0;
+        }
         let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         let service: usize = g.jobs.values().filter(|j| j.state == State::Running && !j.idle).map(|j| if j.light { 1 } else if j.weight == 0 { 0 } else { j.cores }).sum();
         let mine = g.jobs.values().filter(|j| j.state == State::Running && j.idle && j.light && j.by.is_none()).count();
@@ -1023,7 +1059,7 @@ impl Shared {
                 // The run finds this daemon, not another, when it has runs of its own to leave.
                 c.env(JOB_DIR_ENV, &dir).env(CORES_ENV, share.to_string()).env(STORE_ENV, &self.store.dir).env(ADDR_ENV, &self.addr).env_remove(NO_DAEMON_ENV);
                 // What the work on a flagged board tries is looked at once and thrown away.
-                if job.idle && job.light {
+                if job.idle && job.light && !job.background {
                     c.env(BRIEF_ENV, "1");
                 } else {
                     c.env_remove(BRIEF_ENV);
@@ -1158,6 +1194,11 @@ impl Shared {
         let parent = body.get("parent").and_then(|v| v.as_f64()).map(|n| n as u64);
         // An explore hands its branches to this queue and takes no room itself, unless it
         // shares them with other machines and works on them in its own process.
+        // A run for the machine's spare time: a route or a place alone, not an explore.
+        let background = body.get("idle").and_then(|v| v.as_bool()).unwrap_or(false);
+        if background && (explore || optimise || parent.is_some()) {
+            return Err("a run for spare time (--idle) is a route or a place".into());
+        }
         let weight = match (explore, parent) {
             (true, None) if argv.iter().any(|w| w == "--share") => self.opts.capacity,
             (true, None) => 0,
@@ -1181,7 +1222,7 @@ impl Shared {
         let id = g.next;
         g.next += 1;
         let _ = std::fs::write(self.store.dir.join("next"), g.next.to_string());
-        let idle = optimise || parent.and_then(|p| g.jobs.get(&p)).is_some_and(|j| j.idle);
+        let idle = optimise || background || parent.and_then(|p| g.jobs.get(&p)).is_some_and(|j| j.idle);
         if keep {
             let work = self.store.job_dir(id).join("work");
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -1212,8 +1253,9 @@ impl Shared {
             note: s("note").unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect(),
             batch,
             parent,
-            light: parent.is_some(),
+            light: parent.is_some() || background,
             idle,
+            background,
             needs,
             gives,
             by: None,
@@ -1298,13 +1340,15 @@ impl Shared {
             seconds: None,
             weight: 1,
             cores: 1,
-            version: VERSION.to_string(),
+            // The build of the program that runs it, as the one that asked for the run says.
+            version: body.get("version").and_then(|v| v.as_str()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c))).map(String::from).unwrap_or_else(build),
             from: Some(id),
             note: body.get("note").and_then(|n| n.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect(),
             batch: None,
             parent: None,
             light: false,
             idle: false,
+            background: false,
             needs: Vec::new(),
             gives: None,
             by: None,
@@ -1367,7 +1411,7 @@ impl Shared {
     /// that are over. Nothing else is forgotten here. How many went.
     fn forget(&self, ids: &[u64]) -> usize {
         let Ok(mut g) = self.inner.lock() else { return 0 };
-        let gone: Vec<u64> = ids.iter().copied().filter(|id| g.jobs.get(id).is_some_and(|j| j.idle && j.light && j.state.over())).collect();
+        let gone: Vec<u64> = ids.iter().copied().filter(|id| g.jobs.get(id).is_some_and(|j| j.idle && j.light && !j.background && j.state.over())).collect();
         for id in &gone {
             g.jobs.remove(id);
             g.live.remove(id);
@@ -1465,7 +1509,7 @@ impl Shared {
             if sha.is_some() && sha != f.settled && at_rest && !self.stale() {
                 let mut argv = vec!["optimise".to_string(), "--run".to_string(), f.board.clone()];
                 argv.extend(f.words.iter().cloned());
-                let mut body = Json::obj(vec![("argv", Json::Arr(argv.iter().map(|w| w.as_str().into()).collect())), ("cwd", f.cwd.as_str().into()), ("who", f.who.as_str().into()), ("version", VERSION.into()), ("note", "flagged board".into())]);
+                let mut body = Json::obj(vec![("argv", Json::Arr(argv.iter().map(|w| w.as_str().into()).collect())), ("cwd", f.cwd.as_str().into()), ("who", f.who.as_str().into()), ("version", build().into()), ("note", "flagged board".into())]);
                 // The daemon's own pcbcraft does the work: the newest there is.
                 if let Some(exe) = self.own_exe() {
                     body.set("exe", exe.to_string_lossy().to_string().into());
@@ -1535,6 +1579,7 @@ impl Shared {
             ("hours", self.opts.hours.to_json()),
             ("hour", (gauge.1 as usize).into()),
             ("night", self.opts.hours.is_night(gauge.1).into()),
+            ("someone_at", self.opts.hours.someone_at().into()),
             ("share", self.opts.hours.share(gauge.1).into()),
             ("load", gauge.0.map(Json::Num).unwrap_or(Json::Null)),
             ("room", room.into()),
@@ -1833,7 +1878,7 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
     let store = Store::open(&opts.store)?;
     let addr = listener.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string())?;
     let token = random_token();
-    let info = Json::obj(vec![("addr", addr.as_str().into()), ("pid", (std::process::id() as usize).into()), ("token", token.as_str().into()), ("version", VERSION.into()), ("started", now().into())]);
+    let info = Json::obj(vec![("addr", addr.as_str().into()), ("pid", (std::process::id() as usize).into()), ("token", token.as_str().into()), ("version", build().into()), ("started", now().into())]);
     let info_path = store.dir.join("daemon.json");
     // Only this user reads the token.
     #[cfg(unix)]
@@ -1860,8 +1905,8 @@ pub fn run_on(listener: TcpListener, mut opts: Options) -> Result<(), String> {
     for id in store.ids().into_iter().take(500) {
         let Some(mut job) = store.read_json(&store.job_dir(id).join("job.json")).and_then(|j| Job::from_json(&j)) else { continue };
         // What the work on a flagged board was trying when the daemon went: thrown away, the
-        // work tries it again.
-        if job.idle && job.light {
+        // work tries it again. A run for spare time is kept and queued again.
+        if job.idle && job.light && !job.background {
             let _ = std::fs::remove_dir_all(store.job_dir(id));
             continue;
         }
@@ -2031,7 +2076,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
                 200,
                 &Json::obj(vec![
                     ("ok", true.into()),
-                    ("version", VERSION.into()),
+                    ("version", build().into()),
                     ("host", self::host().into()),
                     ("pid", (std::process::id() as usize).into()),
                     ("running", running.into()),
@@ -2441,10 +2486,13 @@ impl Client {
 
     /// A run left with the daemon whose board stays in the store (`pcbcraft queue add`), one of
     /// a batch: `batch` 0 starts one, the number of its first run joins it.
-    pub fn submit_kept(&self, argv: &[String], batch: u64, note: &str) -> Result<u64, String> {
+    pub fn submit_kept(&self, argv: &[String], batch: u64, note: &str, idle: bool) -> Result<u64, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into())])
+        // A run for spare time may start hours from now, when the program at this path may be
+        // another build: it runs a copy of this one, which its record names.
+        let exe = if idle { pinned_exe(&exe)? } else { exe };
+        self.post(argv, &cwd, &exe, false, vec![("keep", true.into()), ("batch", Json::Num(batch as f64)), ("note", note.into()), ("idle", idle.into())])
     }
 
     /// A branch of the explore that is run `parent`, left with the daemon by that explore.
@@ -2475,7 +2523,7 @@ impl Client {
             ("env", Json::Obj(env)),
             ("who", who.into()),
             ("attached", attached.into()),
-            ("version", VERSION.into()),
+            ("version", build().into()),
         ];
         fields.extend(more);
         let body = Json::obj(fields);
