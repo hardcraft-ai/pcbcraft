@@ -126,8 +126,13 @@ fn a_candidate_is_tagged_and_said() {
     assert_eq!(r.path(&["candidate", "tag"]).and_then(|v| v.as_str()), Some("r1-rc1"));
     let until = r.get("deadline").and_then(|v| v.as_str()).unwrap().to_string();
     assert!(until > pcbcraft::project::now_iso() && until.ends_with('Z'), "{until}");
-    let names: Vec<String> = std::fs::read_dir(out.join("files")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
-    assert!(names.iter().any(|n| n.contains("r1-rc1")), "the files are made as the candidate: {names:?}");
+    // The manufacturing files need KiCad's command; without it (the hosted Linux run) there are none.
+    if pcbcraft::kicad::cli().is_ok() {
+        let names: Vec<String> = std::fs::read_dir(out.join("files")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        assert!(names.iter().any(|n| n.contains("r1-rc1")), "the files are made as the candidate: {names:?}");
+    } else {
+        eprintln!("no KiCad here to make the manufacturing files: their names not checked");
+    }
     let proj = Project::of(&board);
     assert_eq!(proj.candidate_now().as_deref(), Some("r1-rc1"));
     assert_eq!(proj.next_rev(), "r1", "a candidate is no release");
