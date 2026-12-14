@@ -4,6 +4,11 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.4
+
+Nothing new in the extension itself: it carries the program's 0.1.4 (FLUVA lays a via named in a ball in its very middle,
+off the grid, where the next ball leaves only hundredths of a millimetre to spare, GitHub #28).
+
 ## 0.1.3
 
 - Nothing new in the extension itself: it carries the program's 0.1.3 (route --link --anew keeps a net's copper
