@@ -187,6 +187,9 @@ case "${1:-build}" in
     test_db
     store test
     store clippy -- -D warnings
+    # The sandbox's own test (made up, placed, routed, and the GPU's way without a GPU): its crate
+    # is not in the engine's, and a change of the engine can break it unseen.
+    (cd sandbox && cargo test --release --quiet)
     exe="${CARGO_TARGET_DIR:-target}/release/pcbcraft"
     out="$(mktemp -d)"
     "$exe" synth -o "$out/demo.kicad_pcb" --parts 80 >/dev/null
