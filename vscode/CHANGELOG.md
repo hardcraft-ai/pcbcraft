@@ -4,6 +4,10 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.2
+
+- Route: with FLUVA chosen, the settings only VINKA reads (grid, patience, blind vias) are dimmed and say so.
+
 ## 0.1.1
 
 - Route: a choice of router, **VINKA** (the grid router, the default) or **FLUVA** (gridless, fewer vias).
