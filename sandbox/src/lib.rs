@@ -25,6 +25,18 @@ thread_local! {
     static GPLACE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 
+/// The answer to one request, as JSON text.
+pub fn call(req: &str, progress: &mut dyn FnMut(&Json)) -> String {
+    let ans = match Json::parse(req).and_then(|r| answer(&r, progress)) {
+        Ok(mut j) => {
+            j.set("ok", true.into());
+            j
+        }
+        Err(e) => Json::obj(vec![("ok", false.into()), ("error", e.into())]),
+    };
+    ans.write()
+}
+
 fn num(r: &Json, k: &str) -> Option<f64> {
     r.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite())
 }
