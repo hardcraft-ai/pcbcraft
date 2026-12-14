@@ -101,7 +101,9 @@ fn a_sheet_goes_into_a_fresh_schematic_as_a_copy_that_remembers_its_source() {
         assert!(text.contains(&format!("(property \"{key}\"")), "{key}: {text}");
     }
     assert!(text.contains(&done.sha256));
-    assert!(text.contains(&format!("\"{}\"", std::fs::canonicalize(&src).unwrap().display())) || text.contains("blk.kicad_sch@"), "{text}");
+    // In the file as KiCad writes strings: a backslash of a Windows path doubled.
+    let source = std::fs::canonicalize(&src).unwrap().display().to_string().replace('\\', "\\\\");
+    assert!(text.contains(&format!("\"{source}\"")) || text.contains("blk.kicad_sch@"), "{text}");
     let pro = std::fs::read_to_string(d.join("board/fresh.kicad_pro")).unwrap();
     assert!(pro.contains("\"blk\""), "{pro}");
 
