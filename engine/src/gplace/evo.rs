@@ -6,7 +6,7 @@
 //! parent from that parent and the rest from the second. Whole groups of parts pass on together;
 //! where the two halves meet, parts overlap, and the child's annealing clears that.
 
-use crate::Breed;
+use super::Breed;
 
 pub struct Evo {
     pub gens: usize,

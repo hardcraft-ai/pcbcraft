@@ -3,9 +3,9 @@
 //! keeps the buffers on the GPU and runs the stages a piece at a time, so that a caller can show
 //! the run between pieces. The browser's driver (web/gplace.js) does the same with WebGPU.
 
-use crate::evo::Evo;
-use crate::problem::Problem;
-use crate::{evo_words, params_words, Breed, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP};
+use pcbcraft::gplace::evo::Evo;
+use pcbcraft::gplace::problem::Problem;
+use pcbcraft::gplace::{evo_words, fits_annealing, params_words, Breed, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP, SHADER};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -111,7 +111,7 @@ impl Gpu {
         m[4 + c..4 + c + c * np].copy_from_slice(turn0);
         let b_m = buf("M", &bytes(&m), rw);
 
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::SHADER.into()) });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -145,7 +145,7 @@ impl Gpu {
             c,
             np,
             iters: run.iters,
-            asteps: if crate::fits_annealing(pr) { run.asteps } else { 0 },
+            asteps: if fits_annealing(pr) { run.asteps } else { 0 },
             rot_every: run.rot_every,
             rot_until: run.rot_until,
             k: 0,
@@ -177,7 +177,7 @@ impl Gpu {
     /// pieces with a snapshot when `every` pieces have passed (0: never); false from it stops.
     pub fn run(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32], every: usize, look: &mut dyn FnMut(&Snapshot) -> bool) -> Out {
         let mut s = self.session(pr, run, pos0, turn0);
-        let anneal = crate::fits_annealing(pr);
+        let anneal = fits_annealing(pr);
         let gens = if anneal { run.gens } else { 0 };
         let total = (run.iters.div_ceil(50) + s.asteps.div_ceil(20) + gens * run.grounds.div_ceil(50)).max(1) as f32;
         let mut piece = 0usize;
@@ -368,4 +368,39 @@ impl Session<'_> {
         let s = self.snapshot("done", 1.0);
         Out { pos: s.pos, turn: s.turn, score: s.score, ..Default::default() }
     }
+}
+
+/// What a page draws of a snapshot: the best `n` candidates (by total), as JSON with the names
+/// gplace.js's drawing uses (c, np, stage, done, pos, turn, heat, score).
+pub fn look_json(np: usize, s: &Snapshot, n: usize) -> pcbcraft::json::Json {
+    use pcbcraft::json::Json;
+    let c = s.score.len();
+    let mut order: Vec<usize> = (0..c).collect();
+    order.sort_by(|a, b| s.score[*a][3].total_cmp(&s.score[*b][3]));
+    order.truncate(n.max(1));
+    let num = |v: f32| Json::Num(v as f64);
+    let mut pos = Vec::new();
+    let mut turn = Vec::new();
+    let mut heat = Vec::new();
+    let mut score = Vec::new();
+    for &k in &order {
+        for i in 0..np {
+            let id = k * np + i;
+            pos.push(num(s.pos[id][0]));
+            pos.push(num(s.pos[id][1]));
+            turn.push(Json::Num(s.turn[id] as f64));
+            heat.push(num(s.heat.get(id).copied().unwrap_or(0.0)));
+        }
+        score.extend(s.score[k].iter().map(|v| num(*v)));
+    }
+    Json::obj(vec![
+        ("stage", s.stage.into()),
+        ("done", (s.done as f64).into()),
+        ("c", order.len().into()),
+        ("np", np.into()),
+        ("pos", Json::Arr(pos)),
+        ("turn", Json::Arr(turn)),
+        ("heat", Json::Arr(heat)),
+        ("score", Json::Arr(score)),
+    ])
 }

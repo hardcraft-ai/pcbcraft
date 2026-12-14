@@ -131,6 +131,8 @@ pub struct App {
     busy: Arc<AtomicBool>,
     /// The assistant is putting spots right in the board file: the copper is its until it is done.
     assisting: Arc<AtomicBool>,
+    /// A placement on the GPU that the page drives (gplace_start, gplace_plan, gplace_apply).
+    gplace: Arc<Mutex<Option<crate::gplace::job::Job>>>,
 }
 
 fn load(path: PathBuf) -> Result<Session, String> {
@@ -910,6 +912,88 @@ pub fn run_place(params: String, app: Events, state: &App) -> Result<(), String>
         s.router = None;
         s.outline = if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None };
         commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), j.clone(), vec![("seconds", (rep.ms as f64 / 1000.0).into())])
+    })
+}
+
+// ---- Placing on the GPU -------------------------------------------------------------------------
+//
+// Two ways: the page drives the GPU itself (WebGPU, in VS Code's tab or a browser) and asks the
+// session for the board's tables, each generation's plan and at the end to take the winner; or
+// the app drives it natively (wgpu) through `run_gplace`, the driver handed in by the app so that
+// the engine needs no GPU library, and the page watches the candidates through events.
+
+/// The board for the GPU: its tables, the run's parameters and starts, what the page draws.
+pub fn gplace_start(params: String, state: &App) -> Result<String, String> {
+    let j = Json::parse(&params)?;
+    let board = with(state, |s| Ok(s.board.clone()))?;
+    let (job, ans) = crate::gplace::job::Job::start(&board, &j)?;
+    *state.gplace.lock().map_err(|e| e.to_string())? = Some(job);
+    Ok(ans.write())
+}
+
+/// The next generation from the candidates' figures ({"score": [...]}).
+pub fn gplace_plan(params: String, state: &App) -> Result<String, String> {
+    let j = Json::parse(&params)?;
+    let mut g = state.gplace.lock().map_err(|e| e.to_string())?;
+    g.as_mut().ok_or("no placement on the GPU: gplace_start first")?.plan(&j).map(|a| a.write())
+}
+
+/// The winner on the board ({"pos", "turn", "fit", "run", "note", "seconds"}), kept as a restore
+/// point of the stage place; answers the board's view.
+pub fn gplace_apply(params: String, state: &App) -> Result<String, String> {
+    let j = Json::parse(&params)?;
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let g = state.gplace.lock().map_err(|e| e.to_string())?;
+    let job = g.as_ref().ok_or("no placement on the GPU: gplace_start first")?;
+    with(state, |s| {
+        let mut board = s.board.clone();
+        board.drop_copper();
+        let (_, outline) = job.apply(&mut board, &j)?;
+        s.board = board;
+        s.router = None;
+        s.outline = outline;
+        let run = j.get("run").cloned().unwrap_or(Json::obj(vec![]));
+        let seconds = j.get("seconds").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), run, vec![("seconds", seconds.into()), ("placer", "gpu".into())])?;
+        Ok(view(s).write())
+    })
+}
+
+/// What `run_gplace` is given to do the GPU's work: the board's tables, the run, the starts, and a
+/// look to call now and then with what the page is to draw (false from it stops); it gives the
+/// winner's middles and turns.
+pub type GpuDriver = Box<dyn FnOnce(&crate::gplace::Problem, &crate::gplace::Run, &[[f32; 2]], &[u32], &mut dyn FnMut(Json) -> bool) -> Result<(Vec<[f32; 2]>, Vec<u32>), String> + Send>;
+
+/// Placing on the GPU natively: event "gplace_start" with what the page draws, "gplace_look"
+/// while it runs, and "done" with the board as every run ends.
+pub fn run_gplace(params: String, app: Events, state: &App, driver: GpuDriver) -> Result<(), String> {
+    let j = Json::parse(&params)?;
+    spawn_run(app, state, move |app, session, stop| {
+        let board = session.lock().map_err(|e| e.to_string())?.as_ref().ok_or("open a board first")?.board.clone();
+        let t0 = Instant::now();
+        let (job, mut start) = crate::gplace::job::Job::start(&board, &j)?;
+        // The page draws from these; the tables and starts stay here.
+        if let Json::Obj(kv) = &mut start {
+            kv.retain(|(k, _)| !matches!(k.as_str(), "shader" | "S" | "params" | "pos0" | "turn0"));
+        }
+        app.emit("gplace_start", start.write());
+        let (mut pos, turn) = driver(&job.pr, &job.run, &job.pos0, &job.turn0, &mut |look| {
+            app.emit("gplace_look", look.write());
+            !stop.load(Ordering::SeqCst)
+        })?;
+        let mut board = board;
+        board.drop_copper();
+        let fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
+        let (_, outline) = job.apply_candidate(&mut board, &mut pos, &turn, fit)?;
+        let mut g = session.lock().map_err(|e| e.to_string())?;
+        let s = g.as_mut().ok_or("open a board first")?;
+        s.board = board;
+        s.router = None;
+        s.outline = outline;
+        let run = Json::obj(vec![("cands", job.run.cands.into()), ("gens", job.run.gens.into()), ("seed", j.get("seed").cloned().unwrap_or(Json::Num(1.0)))]);
+        commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), run, vec![("seconds", t0.elapsed().as_secs_f64().into()), ("placer", "gpu".into())])
     })
 }
 
@@ -1712,6 +1796,9 @@ pub fn call(state: &App, events: &Events, cmd: &str, args: &Json) -> Result<Json
         "board_view" => text(board_view(state)),
         "propose_size" => text(propose_size(a.text("params")?, state)),
         "run_place" => none(run_place(a.text("params")?, events.clone(), state)),
+        "gplace_start" => text(gplace_start(a.text("params")?, state)),
+        "gplace_plan" => text(gplace_plan(a.text("params")?, state)),
+        "gplace_apply" => text(gplace_apply(a.text("params")?, state)),
         "run_route" => none(run_route(a.text("params")?, events.clone(), state)),
         "run_optimize" => none(run_optimize(a.text("params")?, events.clone(), state)),
         "stop_run" => {

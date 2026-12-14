@@ -2,10 +2,10 @@
 //! The same sums as place.wgsl on the processor, candidate by candidate on every core: to check
 //! the shader and to see what the GPU gains.
 
-use crate::Out;
-use crate::problem::Problem;
-use crate::Run;
-use std::time::Instant;
+use super::Out;
+use super::problem::Problem;
+use super::Run;
+use crate::clock::Instant;
 
 type V2 = [f32; 2];
 

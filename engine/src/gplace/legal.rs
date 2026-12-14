@@ -4,7 +4,7 @@
 //! DREAMPlace and its kin do between the smooth placement and the detailed one; annealing is a poor
 //! tool for it, since a strong weight on overlap makes it trade parts across the board.
 
-use crate::problem::Problem;
+use super::problem::Problem;
 
 const STEP: f32 = 0.25;
 const REACH: f32 = 25.0;

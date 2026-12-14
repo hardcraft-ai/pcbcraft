@@ -2,9 +2,9 @@
 //! The board as flat arrays, the same for the GPU and the CPU: parts as boxes round their middle in
 //! four turns, pins as offsets from that middle, nets as lists of pins.
 
-use pcbcraft::board::{Board, NO_NET};
-use pcbcraft::place::{propose_size, PlaceParams};
-use pcbcraft::geom::{rot, Aabb, Pt};
+use crate::board::{Board, NO_NET};
+use crate::place::{propose_size, PlaceParams};
+use crate::geom::{rot, Aabb, Pt};
 
 /// Spacing and pin room as the engine's placer has them by default (place.rs, PlaceParams).
 pub const SPACING: f64 = 0.5;
@@ -178,7 +178,7 @@ impl Problem {
             }
         }
         // A part that serves a chip at the pin it serves: a net of those two pads (as the engine).
-        for t in pcbcraft::support::ties(board) {
+        for t in crate::support::ties(board) {
             let (a, b) = (&board.parts[t.part], &board.parts[t.to]);
             let n = net_for(&mut nets, None, TIE_WEIGHT);
             nets[n].0.push((t.part, a.pads[t.pad].pos - a.center_local()));
@@ -299,7 +299,7 @@ impl Problem {
         put(&mut v, 8, self.part_net_range.iter().flatten().copied().collect());
         put(&mut v, 9, self.part_nets.iter().flatten().copied().collect());
         // A storage buffer may not be empty, and is read in whole words of four.
-        while v.len() % 4 != 0 {
+        while !v.len().is_multiple_of(4) {
             v.push(0);
         }
         v
@@ -376,7 +376,7 @@ impl Problem {
                 continue;
             }
             let part = &mut board.parts[i];
-            let a = pcbcraft::geom::norm_angle(self.base_rot[i] + 90.0 * turn[i] as f64);
+            let a = crate::geom::norm_angle(self.base_rot[i] + 90.0 * turn[i] as f64);
             let mid = part.center_local();
             part.rot = a;
             part.pos = Pt::new(pos[i][0] as f64, pos[i][1] as f64) - rot(mid, a);

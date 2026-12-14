@@ -17,32 +17,12 @@
 
 use pcbcraft::json::Json;
 use pcbcraft::{drc, kicad, place, project, route, scene, synth};
-use pcbcraft_gplace::{evo::Evo, Problem, Run};
+use pcbcraft::gplace::job::Job;
 use std::cell::RefCell;
 
 thread_local! {
     /// The board on the GPU now and its evolution, between the page's calls.
-    static GPLACE: RefCell<Option<(Problem, Evo)>> = const { RefCell::new(None) };
-}
-
-fn nums<T: Copy + Into<f64>>(v: &[T]) -> Json {
-    Json::Arr(v.iter().map(|x| Json::Num((*x).into())).collect())
-}
-
-fn f32s(r: &Json, k: &str) -> Vec<f32> {
-    r.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default()
-}
-
-/// The answer to one request, as JSON text.
-pub fn call(req: &str, progress: &mut dyn FnMut(&Json)) -> String {
-    let ans = match Json::parse(req).and_then(|r| answer(&r, progress)) {
-        Ok(mut j) => {
-            j.set("ok", true.into());
-            j
-        }
-        Err(e) => Json::obj(vec![("ok", false.into()), ("error", e.into())]),
-    };
-    ans.write()
+    static GPLACE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 
 fn num(r: &Json, k: &str) -> Option<f64> {
@@ -134,35 +114,12 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             stats = Json::obj(vec![("router", p.router.name().into()), ("centred", r.centred.moved.into())]);
         }
         "gplace_apply" => {
-            let pos: Vec<[f32; 2]> = f32s(r, "pos").chunks_exact(2).map(|q| [q[0], q[1]]).collect();
-            let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 3).collect();
-            let moved = GPLACE.with(|g| -> Result<usize, String> {
-                let g = g.borrow();
-                let (pr, _) = g.as_ref().ok_or("no board on the GPU: op gplace first")?;
-                if pos.len() != pr.np || turn.len() != pr.np {
-                    return Err(format!("a candidate has {} parts", pr.np));
-                }
-                let mut pos = pos.clone();
-                let moved = pcbcraft_gplace::legal::legalize(pr, &mut pos, &turn);
-                pr.apply(&mut b, &pos, &turn);
-                Ok(moved)
+            let (moved, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
+                Some(job) => job.apply(&mut b, r),
+                None => Err("no board on the GPU: op gplace first".to_string()),
             })?;
             stats = Json::obj(vec![("legalized", moved.into())]);
-            // The board drawn round what was placed, as `place --fit` has it.
-            if r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true) {
-                let mut bb = pcbcraft::geom::Aabb::empty();
-                for part in &b.parts {
-                    let a = part.abs_body();
-                    bb.add(a.lo);
-                    bb.add(a.hi);
-                }
-                if !bb.is_empty() {
-                    let m = place::PlaceParams::default().edge_margin;
-                    let g = bb.grow(m);
-                    let (dn, up) = (|v: f64| (v * 2.0).floor() / 2.0, |v: f64| (v * 2.0).ceil() / 2.0);
-                    save.outline = Some(pcbcraft::geom::Aabb { lo: pcbcraft::geom::Pt::new(dn(g.lo.x), dn(g.lo.y)), hi: pcbcraft::geom::Pt::new(up(g.hi.x), up(g.hi.y)) });
-                }
-            }
+            save.outline = outline;
         }
         _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo or gplace_apply")),
     }
@@ -172,91 +129,23 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
     Ok(j)
 }
 
-/// The board as flat arrays for the GPU, the run's parameters and the random starts; what the
-/// page needs to draw the candidates (each part's box in four turns with its halo, its pins).
-/// The problem stays here for the evolution's plans and for putting the winner on the board.
+/// The board for the GPU (gplace::Job::start); the job stays here for the evolution's plans and
+/// for putting the winner on the board.
 fn gplace(text: &str, r: &Json) -> Result<Json, String> {
-    let (mut b, _) = kicad::parse(text)?;
-    b.drop_copper();
-    let pr = Problem::from_board(&b, 1.0);
-    if pr.n_movable() == 0 {
-        return Err("nothing on the board moves".into());
-    }
-    let cands = num(r, "cands").map(|v| v as usize).unwrap_or(512).clamp(8, 4096);
-    let seed = num(r, "seed").unwrap_or(1.0).max(0.0) as u64;
-    let mut run = Run { cands, ..Default::default() };
-    if let Some(v) = num(r, "iters") {
-        run.iters = (v as usize).clamp(10, 10000);
-    }
-    if let Some(v) = num(r, "gens") {
-        run.gens = (v as usize).min(200);
-    }
-    let anneal = pcbcraft_gplace::fits_annealing(&pr);
-    if !anneal {
-        run.asteps = 0;
-        run.gens = 0;
-    }
-    let (held, _) = pr.read(&b);
-    let (pos0, turn0) = pcbcraft_gplace::starts(&pr, &held, cands, seed);
-    let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], cands as u64 ^ seed);
-    evo.cap = run.cap;
-    let flat: Vec<f32> = pos0.iter().flatten().copied().collect();
-    let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();
-    let pinoff: Vec<f32> = pr.pin_off.iter().flatten().copied().collect();
-    let j = Json::obj(vec![
-        ("op", "gplace".into()),
-        ("shader", pcbcraft_gplace::SHADER.into()),
-        ("S", nums(&pr.pack())),
-        ("params", nums(&pcbcraft_gplace::params_words(&pr, &run))),
-        ("pos0", nums(&flat)),
-        ("turn0", nums(&turn0)),
-        ("c", cands.into()),
-        ("np", pr.np.into()),
-        ("nn", pr.nn().into()),
-        ("iters", run.iters.into()),
-        ("asteps", run.asteps.into()),
-        ("amoves", run.amoves.into()),
-        ("rot_every", run.rot_every.into()),
-        ("rot_until", (run.rot_until as f64).into()),
-        ("gens", run.gens.into()),
-        ("grounds", run.grounds.into()),
-        ("gtemp", nums(&[run.gt0, run.gt1, run.gr0, run.gr1])),
-        ("anneal", anneal.into()),
-        ("inner", nums(&pr.inner)),
-        ("ext", nums(&ext)),
-        ("halo", nums(&pr.halo)),
-        ("movable", Json::Arr(pr.movable.iter().map(|m| (*m).into()).collect())),
-        ("side", nums(&pr.side)),
-        ("refdes", Json::Arr(pr.refdes.iter().map(|s| s.as_str().into()).collect())),
-        ("pin_part", nums(&pr.pin_part)),
-        ("pin_off", nums(&pinoff)),
-    ]);
-    GPLACE.with(|g| *g.borrow_mut() = Some((pr, evo)));
+    let (b, _) = kicad::parse(text)?;
+    let (job, mut j) = Job::start(&b, r)?;
+    j.set("op", "gplace".into());
+    GPLACE.with(|g| *g.borrow_mut() = Some(job));
     Ok(j)
 }
 
-/// The next generation from the candidates' figures (4 per candidate): the breeds and the frozen
-/// as the shader's evolution buffer, with the parameters it changes.
 fn gplace_evo(r: &Json) -> Result<Json, String> {
-    let sc: Vec<[f32; 4]> = f32s(r, "score").chunks_exact(4).map(|q| [q[0], q[1], q[2], q[3]]).collect();
-    GPLACE.with(|g| {
-        let mut g = g.borrow_mut();
-        let (pr, evo) = g.as_mut().ok_or("no board on the GPU: op gplace first")?;
-        if sc.is_empty() {
-            return Err("no figures".to_string());
-        }
-        let plan = evo.plan(&sc, pr.inner);
-        let words = pcbcraft_gplace::evo_words(&plan.breeds, &plan.frozen, sc.len());
-        Ok(Json::obj(vec![
-            ("op", "gplace_evo".into()),
-            ("E", nums(&words)),
-            ("breeds", plan.breeds.len().into()),
-            ("rounds", evo.rounds.into()),
-            ("t", nums(&evo.t)),
-            ("best", plan.order[0].into()),
-            ("lines", evo.lines().into()),
-        ]))
-    })
+    let mut j = GPLACE.with(|g| match g.borrow_mut().as_mut() {
+        Some(job) => job.plan(r),
+        None => Err("no board on the GPU: op gplace first".to_string()),
+    })?;
+    j.set("op", "gplace_evo".into());
+    Ok(j)
 }
 
 /// A board as the page has it: its text, what to draw, its figures.

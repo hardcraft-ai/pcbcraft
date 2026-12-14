@@ -3,20 +3,16 @@ name = "pcbcraft-gplace"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "pcbcraft: many placements of one board at once on the GPU (WebGPU in a browser, wgpu natively)"
+description = "pcbcraft: placement on the GPU natively (wgpu), the driver of the engine's gplace shader"
 publish = false
 
 [lib]
 path = "src/lib.rs"
 
-[features]
-native = ["dep:wgpu", "dep:pollster"]
-
 [dependencies]
 pcbcraft = { path = "../engine" }
-wgpu = { version = "31", optional = true }
-pollster = { version = "0.4", optional = true }
+wgpu = "31"
+pollster = "0.4"
 
 [[example]]
 name = "race"
-required-features = ["native"]

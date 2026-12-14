@@ -210,6 +210,17 @@ tree of each net's pads. Parts from the same schematic sheet hold together. Styl
 Small two-pad parts (resistors, capacitors) pull into rows: neighbours share a line through their middles and lie the
 same way round. How many stand in line is one of the figures saved with each result.
 
+**Placement on the GPU** tries a thousand placements of the board at once from random starts. Each moves down the
+slope of a smooth wire length (log-sum-exp per net) and of the overlap of the parts' boxes; an annealing that never
+lets overlap grow settles them; then generations keep the best tenth and anneal copies of them again, no line of
+descent holding more than a tenth of the population. The best is made free of overlap and put on the board. It is one
+WGSL shader (`engine/src/gplace/place.wgsl`) that runs in a browser with WebGPU (`app/dist/gplace.js`) and natively
+with wgpu (`gplace/`); the candidates are drawn while they move, the best large in colours of how much each part still
+moves. In the app: *Placer: GPU* in the Place step; in VS Code: **PCBCraft: Place the parts on the GPU** (the
+rocket over the board's tab); in the sandbox: *Placer: GPU, WebGPU*. On a made-up board of 40 parts it gave 11 %
+less track than the annealing (471 against 527 mm, both routed whole). The annealing on the GPU holds a candidate
+in a workgroup's memory: boards of up to 96 parts and 128 nets; larger ones get the smooth placement only.
+
 **Manufacturers** are data: a profile (`engine/makers/*.json`) holds what a maker produces without surcharge and its
 layer build-ups. JLCPCB is the first one, with the numbers read from its own pages and the date they were read:
 all of its published build-ups for 4 and 6 layers at 1.6 mm, and one for 8 layers so far (`pcbcraft stackups`).
@@ -342,6 +353,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 |---|---|---|
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
+| `gplace/` | Placement on the GPU natively (wgpu): the driver of the engine's shader, for the app | Apache-2.0 |
 | `sandbox/` | The engine in a web page (WebAssembly): made-up boards placed and routed in the browser, pcbcraft.hardcraft.ai | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
 | `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board, headers for a logic analyser, a review by others | Apache-2.0 |

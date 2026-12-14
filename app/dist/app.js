@@ -87,7 +87,7 @@ window.pcbcraft = { view, flat }; // for the browser console
 let board = null;
 let finder = null;
 // For a host the page lives in (the VS Code tab): what it shows, to point an AI at.
-window.pcbcraft = { view, flat, board: () => board };
+window.pcbcraft = { view, flat, board: () => board, gpuPlace: (o) => gpuPlace(o) };
 let busy = false;
 let series = [];
 let chartKind = '';
@@ -994,7 +994,9 @@ backend.listen('look', (p) => {
   view.setConflicts([[p.x, p.y, p.layer ?? 0]]);
 });
 
-backend.listen('done', (data) => {
+backend.listen('done', (data) => finished(data));
+function finished(data) {
+  hideGpu();
   setTimeout(() => onDone && onDone(), 50);
   if (data?.error) {
     setBusy(false);
@@ -1014,7 +1016,7 @@ backend.listen('done', (data) => {
     routedNow && !whole,
   );
   if (routedNow && whole) sound('bling');
-});
+}
 
 // Open a board, a schematic or a project file. A file outside the workspace is not worked on
 // where it lies: its project is copied into the workspace first (asked, unless `sure`), or the
@@ -1240,7 +1242,120 @@ $('open').addEventListener('click', async () => {
   if (path) openBoard(path);
 });
 $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((e) => status(String(e), true)));
-$('place').addEventListener('click', () => run('run_place', placeParams(), 'place'));
+$('place').addEventListener('click', () => ($('p_placer').value === 'gpu' ? gpuPlace() : run('run_place', placeParams(), 'place')));
+
+// ---- Placing on the GPU --------------------------------------------------------------------------
+// Where the page has WebGPU (VS Code's tab, a browser, newer WebKit) it drives the GPU itself
+// (gplace.js) and asks the session for the board's tables, each generation's plan and at the end
+// to take the winner; in the app without WebGPU the app drives the GPU natively and sends the
+// candidates as events. Either way the candidates are drawn over the board while they move.
+const gview = $('gview');
+let gprob = null;
+let gpuShot = '';
+function drawGpu(look) {
+  if (!gprob || !look) return;
+  const dpr = window.devicePixelRatio || 1, r = gview.getBoundingClientRect();
+  if (gview.width !== Math.round(r.width * dpr) || gview.height !== Math.round(r.height * dpr)) {
+    gview.width = Math.round(r.width * dpr);
+    gview.height = Math.round(r.height * dpr);
+  }
+  const g = gview.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pcbcraftGPlace.draw(g, r.width, r.height, gprob, look);
+  if (gpuShot && look.done > 0.5) {
+    backend.call('save_png', { path: gpuShot, data: gview.toDataURL('image/png') });
+    gpuShot = '';
+  }
+}
+function hideGpu() {
+  gview.style.display = 'none';
+  gprob = null;
+}
+const STAGES = { descent: 'smooth placement', anneal: 'annealing', evolve: 'generations', done: 'done' };
+function gpuStatus(l) {
+  let b = 0;
+  for (let q = 1; q < l.c; q++) if (l.score[4 * q + 3] < l.score[4 * b + 3]) b = q;
+  status(`GPU · ${STAGES[l.stage] || l.stage} <b>${Math.round(100 * l.done)} %</b> · ${gprob.c} candidates · best wiring <b>${fmt(l.score[4 * b], 0)} mm</b>` + (gprob.anneal ? '' : ' · too large to anneal on the GPU, smooth placement only'));
+}
+let gpuWeb = null;
+const gpuHere = () => (gpuWeb ??= window.pcbcraftGPlace ? pcbcraftGPlace.available() : Promise.resolve('no gplace.js'));
+async function gpuPlace(opts = {}) {
+  if (!board || busy) return;
+  const p = placeParams();
+  const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, note: opts.note || '' };
+  const why = await gpuHere();
+  view.setCopper([], []);
+  view.setAirwires([]);
+  flat.setCopper([], []);
+  runStart = performance.now();
+  if (why && tauri && !backend.demo && !window.__pcbcraftHost) {
+    // The app: the GPU driven natively, the candidates sent as events ('gplace_start', 'gplace_look').
+    setBusy(true);
+    status('GPU · starting…');
+    try {
+      await backend.call('run_gplace', { params: JSON.stringify(req) });
+    } catch (e) {
+      setBusy(false);
+      hideGpu();
+      status(String(e), true);
+    }
+    return;
+  }
+  if (why) return status(`No GPU here: ${why}`, true);
+  setBusy(true);
+  status('GPU · preparing…');
+  try {
+    gprob = JSON.parse(await backend.call('gplace_start', { params: JSON.stringify(req) }));
+    gview.style.display = 'block';
+    const res = await pcbcraftGPlace.run(gprob, {
+      look: (l) => { drawGpu(l); gpuStatus(l); return true; },
+      plan: async (score) => JSON.parse(await backend.call('gplace_plan', { params: JSON.stringify({ score: Array.from(score) }) })),
+      stop: () => stopAsked,
+    });
+    drawGpu(res);
+    const np = gprob.np, b = res.best;
+    const data = JSON.parse(await backend.call('gplace_apply', {
+      params: JSON.stringify({
+        pos: Array.from(res.pos.subarray(2 * b * np, 2 * (b + 1) * np)),
+        turn: Array.from(res.turn.subarray(b * np, (b + 1) * np)),
+        fit: req.fit,
+        note: req.note,
+        seconds: (performance.now() - runStart) / 1000,
+        run: { placer: 'gpu', cands: gprob.c, gens: gprob.gens, seed: req.seed, gpu_ms: Math.round(res.ms) },
+      }),
+    }));
+    stopAsked = false;
+    finished(data);
+    if (opts.save) {
+      const saved = JSON.parse(await backend.call('save_edits', { note: req.note || `placed on the GPU (${gprob.c} candidates)` }));
+      show(saved, true);
+    }
+  } catch (e) {
+    stopAsked = false;
+    setBusy(false);
+    hideGpu();
+    status(`GPU placing failed: ${e.message || e}`, true);
+  }
+}
+let stopAsked = false;
+backend.listen('gplace_start', (prob) => {
+  gprob = prob;
+  gview.style.display = 'block';
+});
+backend.listen('gplace_look', (l) => {
+  if (!gprob) return;
+  for (const k of ['pos', 'heat', 'score']) l[k] = Float32Array.from(l[k]);
+  l.turn = Uint32Array.from(l.turn);
+  drawGpu(l);
+  gpuStatus(l);
+});
+function showPlacer() {
+  const gpu = $('p_placer').value === 'gpu';
+  document.querySelectorAll('.gpuonly').forEach((e) => (e.style.display = gpu ? '' : 'none'));
+  document.querySelectorAll('.cpuonly').forEach((e) => (e.style.display = gpu ? 'none' : ''));
+}
+$('p_placer').addEventListener('change', showPlacer);
+showPlacer();
 // Route: what is open, keeping the rest; everything, when the board has no tracks yet.
 function routeSmart() {
   if (!board || busy) return;
@@ -1253,7 +1368,10 @@ $('optimize').addEventListener('click', () => {
   const p = routeParams(+$('o_passes').value);
   run(board.can_optimize || board.can_tighten ? 'run_optimize' : 'run_route', p, 'route');
 });
-$('stop').addEventListener('click', () => backend.call('stop_run'));
+$('stop').addEventListener('click', () => {
+  stopAsked = true;
+  backend.call('stop_run');
+});
 $('lock').addEventListener('click', toggleLock);
 // Every part at once: all locked, all free, or the chips locked and the small parts free.
 async function lockWhere(want) {
@@ -1801,7 +1919,13 @@ async function script(s) {
       await shot('mark');
       continue;
     }
-    if (stage === 'place') await run('run_place', placeParams(), 'place');
+    if (stage === 'gplace') {
+      // Placing on the GPU; with --snapshot also a picture of the candidates half way.
+      $('p_placer').value = 'gpu';
+      showPlacer();
+      if (s.snapshot) gpuShot = s.snapshot.replace(/\.png$/, '-gplace-run.png');
+      gpuPlace();
+    } else if (stage === 'place') await run('run_place', placeParams(), 'place');
     else if (stage === 'route') await run('run_route', routeParams(0), 'route');
     else if (stage === 'optimize') await run(board.can_optimize || board.can_tighten ? 'run_optimize' : 'run_route', routeParams(+$('o_passes').value), 'route');
     else continue;

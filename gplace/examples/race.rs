@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The GPU against the processor and against the engine's placer, on one board:
 //!
-//!     cargo run --release --features native --example race -- BOARD.kicad_pcb [CANDS] [SEEDS]
+//!     cargo run --release --example race -- BOARD.kicad_pcb [CANDS] [SEEDS]
 //!
 //! 1. The smooth stage of a few candidates on the GPU and on the processor (cpu.rs): the packed
 //!    shader must give the same figures as the processor's sums.

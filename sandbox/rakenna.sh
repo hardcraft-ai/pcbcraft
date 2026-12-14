@@ -16,7 +16,7 @@ case "${1:-build}" in
   build|serve)
     PCBCRAFT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)" cargo build --release --target wasm32-unknown-unknown
     mkdir -p dist
-    cp web/index.html web/worker.js web/gplace.js dist/
+    cp web/index.html web/worker.js ../app/dist/gplace.js dist/
     cp "$t/wasm32-unknown-unknown/release/pcbcraft_sandbox.wasm" dist/pcbcraft.wasm
     ls -l dist
     if [ "${1:-}" = serve ]; then echo "http://localhost:8791"; cd dist && exec python3 -m http.server 8791 --bind 127.0.0.1; fi ;;

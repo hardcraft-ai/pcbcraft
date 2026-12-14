@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// pcbcraft's placement on the GPU, in a browser (WebGPU): the driver of gplace/src/place.wgsl, as
-// gplace/src/gpu.rs is natively, and a drawing of the candidates while they move.
+// pcbcraft's placement on the GPU, in a browser (WebGPU): the driver of engine/src/gplace/place.wgsl, as
+// gplace/src/gpu.rs is natively, and a drawing of the candidates while they move. The page of the
+// app (Tauri, VS Code's tab) and the sandbox (sandbox/rakenna.sh copies it) both load this file.
 //
 //   pcbcraftGPlace.available()                     -> Promise<string|null>   null, or why not
 //   pcbcraftGPlace.run(prob, { look, plan, stop }) -> Promise<{pos, turn, score, best, ms}>
