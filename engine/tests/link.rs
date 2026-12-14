@@ -116,6 +116,31 @@ fn laid_anew_a_net_gives_up_the_copper_it_had() {
 }
 
 #[test]
+fn laid_anew_with_no_way_a_net_keeps_the_copper_it_came_with() {
+    use pcbcraft::link;
+    // B is whole; laid anew with a fence over the whole board it finds no way: its copper as it
+    // came is better to finish by hand than none (issue #28), so it comes back and is not told
+    // as failed.
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let nb = b.net_id("B").unwrap();
+    let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let fence = link::fence(&b, &words(&["-5,-5,40,30"]), None).unwrap();
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    for router in [pcbcraft::route::RouterKind::Grid, pcbcraft::route::RouterKind::Free] {
+        let mut x = b.clone();
+        let mut q = p.clone();
+        q.router = router;
+        let (lines, say) = told();
+        let done = link::run(&mut x, &link::Ask { nets: vec![nb], anew: true, fence: fence.clone(), ..Default::default() }, &q, &say);
+        let lines = lines.borrow();
+        assert!(done.backed.contains(&nb), "{router:?}: {lines:?}");
+        assert!(drc::check(&x).unconnected.iter().all(|u| u.0 != nb), "{router:?}: B whole again: {lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("  taken back B: laid again it had 1 link(s) open where it came with 0")), "{router:?}: {lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("  failed     B")), "{router:?}: {lines:?}");
+    }
+}
+
+#[test]
 fn a_net_whose_new_copper_brings_a_fault_is_taken_back() {
     use pcbcraft::link;
     // A wall of B across the board, on both layers, with one gap, 0.55 mm between the copper: a 0.25 mm track of A
@@ -186,6 +211,20 @@ fn a_pad_behind_tracks_is_told_to_lay_them_again_with_it() {
     assert!(lines.iter().any(|l| l.starts_with("    pad P1.1 ")), "{lines:?}");
     assert!(lines.iter().any(|l| l == "    to free it: pcbcraft route BOARD --link A --link B --anew (the walls laid again with it)"), "{lines:?}");
     assert!(!lines.iter().any(|l| l.contains("--drop") || l.contains("does not free it")), "{lines:?}");
+}
+
+#[test]
+fn a_pad_behind_a_net_of_many_pads_is_told_to_take_its_pieces_up_not_lay_it_anew() {
+    use pcbcraft::link;
+    // The ring of GND, a net of 24 pads carried by tracks and no zone: laying all of GND again for
+    // one pad would be most of a real board (issue #28). Its pieces round the pad are named instead.
+    let pads: String = (0..24).map(|i| format!("  (footprint \"pad\" (layer \"F.Cu\") (at {} 10) (property \"Reference\" \"G{i}\" (at 0 -1.5) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 0.4 0.4) (layers \"F.Cu\" \"F.Mask\") (net 3 \"GND\")))\n", 8.0 + 0.6 * i as f64)).collect();
+    let b = held(&format!("{pads}{}", ring(3, false)));
+    let lines = link::walled_ends(&b, b.net_id("A").unwrap());
+    assert!(lines.iter().any(|l| l.starts_with("    pad P1.1 ")), "{lines:?}");
+    let named: Vec<&String> = lines.iter().filter(|l| l.starts_with("    a wall is of GND, a net of many pads") && l.contains("pcbcraft copper BOARD --drop t.") && l.ends_with("then pcbcraft route BOARD --link open")).collect();
+    assert_eq!(named.len(), 1, "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("--link GND")), "{lines:?}");
 }
 
 #[test]

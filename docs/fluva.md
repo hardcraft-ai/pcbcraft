@@ -95,7 +95,10 @@ Mighty (Shin and Sangiovanni-Vincentelli, 1987), with a transaction round each m
 itself runs) for the escapes of dense parts and the vias in pads named (`--fanout-pitch`, `--in-pad`, what
 `--learn` names round by round), and lays them as copper of their nets. The run builds on them; those no path came
 to are left off the board at the end, unless leaving them off would open a link. So `--in-pad` and `--learn` work
-the same with both routers, from one piece of code.
+the same with both routers, from one piece of code. A ball of a fine-pitch part that no track can leave even on the
+bare board, walled in by the part's own balls, is named for a via in its pad before routing, without `--learn`:
+what its first round would find, known without a round (issue #28). Balls walled in only by routed copper still
+need `--learn`, which routes and looks.
 
 **The rescue.** After the passes, the nets still open are tried once more, shortest open link first, with every
 path movable again (nothing stands from the passes) and the moves given more room: 24 searches to a move, and
