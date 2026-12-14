@@ -776,10 +776,10 @@ fn place_params(board: &Board, j: &Json) -> PlaceParams {
     if let Some(v) = j.get("rotate").and_then(|v| v.as_bool()) {
         p.rotate = v;
     }
-    if let (Some(w), Some(h)) = (num(j, "width"), num(j, "height")) {
-        if w > 0.0 && h > 0.0 {
-            p.size = Some((w, h));
-        }
+    // A side left out or zero is chosen.
+    let (w, h) = (num(j, "width").unwrap_or(0.0).max(0.0), num(j, "height").unwrap_or(0.0).max(0.0));
+    if w > 0.0 || h > 0.0 {
+        p.size = Some((w, h));
     }
     p.fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(false);
     p.weak_nets = board.zone_nets();
