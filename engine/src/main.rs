@@ -392,7 +392,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            names what it left (route --rest goes on from there)
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
-                           the memory holds copies of the router; 1 = one after another)
+                           the memory holds copies of the router; 1 = one after another). FLUVA:
+                           J runs side by side, each a little differently (how far it looks
+                           ahead, the order of the nets), and the best is kept (default 10, the
+                           same result on any machine; 1 = one run)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped) before anything else, as the balls boxed in by their
                            neighbours do; a named ball that cannot get one is told, with why.

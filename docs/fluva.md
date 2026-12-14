@@ -102,6 +102,14 @@ path movable again (nothing stands from the passes) and the moves given more roo
 evictions eight deep instead of three, up to 8 M casts in all, in rounds while a round closes something. A move is
 kept, as in the passes, only when fewer links are open after it.
 
+**Runs side by side.** On a dense board a small change in how a search looks ahead, or in the order of the nets,
+moves which links stay open, both ways and by several. So a routing is ten runs side by side, on as many cores,
+each a little different (the weight of the distance still to go, a cost field round what is fixed, the order of
+the nets stirred by a fixed number), and the one with the fewest links open is kept, then the fewest vias, then
+the least copper. Which ten, and so the result, is the same on every machine (with fewer cores it takes longer);
+`--jobs J` sets how many (1: one run). On the seven placements below: one run leaves 86 links open, three side by
+side 74, six 71, ten 65, each in about the time of one run on a ten-core machine.
+
 **Passes and polish.** Passes go on while they close links. A net whose search ran out of effort gets twice the
 effort in the next pass (a search that failed for another reason gets no more). When no more close, a polish sweep takes each path up in turn and searches again at other
 prices (vias dearer, direction freer), keeping what is cheaper.
@@ -132,7 +140,7 @@ and a half times as many links open. Its open count is KiCad's to the link on ev
 80-part, 4-layer board both close every link: VINKA with 59 vias and 1366 mm in 3.7 s, FLUVA with 53 vias and
 1415 mm in 0.9 s.
 
-With the escapes and the rescue (PCB-375) the seven placements leave 86 links open (12, 12, 9, 9, 16, 13, 15),
+With the escapes and the rescue (PCB-375), one run, the seven placements leave 86 links open (12, 12, 9, 9, 16, 13, 15),
 with 1179 vias and 14070 mm of track. The rescue gains on one placement (12 → 9); on the others its moves are
 undone, because the nets they take up find no way back. Of the links left open about six in ten end with the
 search out of casts, the rest needing the room of other nets.

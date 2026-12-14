@@ -80,6 +80,13 @@ pub const PASSES: usize = 8;
 pub const CASCADE: usize = 3;
 /// Searches one transaction may spend routing again what it took up.
 pub const TX_SEARCHES: usize = 8;
+/// Runs side by side unless `--jobs` says otherwise: a fixed number, so that the result is the same
+/// on every machine (fewer cores take longer). Measured on the seven PGM2023 placements: one run
+/// leaves 86 links open, three side by side 74, six 71, ten 65 (each about as long as one run on
+/// a machine of ten cores).
+pub const SIDE: usize = 10;
+/// The variants there are ([`FreeOpts::variants`]).
+pub const VARIANTS: usize = 10;
 /// A link shorter than this is searched without a cost field (a trial, PCB-375), mm.
 pub const FIELD_FROM: f64 = 3.0;
 /// The rescue after the passes: searches a transaction may spend, how deep its evictions may
@@ -248,6 +255,9 @@ pub struct FreeOpts {
     /// Runs side by side, each a variant of these settings ([`FreeOpts::variants`]); the best is
     /// kept. 1: this one alone.
     pub side: usize,
+    /// Stirs the order of the nets in a pass (0: none): each net's shortest link is taken as up to
+    /// a third longer or shorter, by a number made of the net and this.
+    pub stir: u64,
 }
 
 impl FreeOpts {
@@ -272,7 +282,8 @@ impl FreeOpts {
             weight: env_f64("PCBCRAFT_FREE_WEIGHT").unwrap_or(HEURISTIC),
             field: env_f64("PCBCRAFT_FREE_FIELD").filter(|&c| c > 0.0),
             field_weight: env_f64("PCBCRAFT_FREE_FIELD_W").unwrap_or(1.0),
-            side: env_f64("PCBCRAFT_FREE_SIDE").map_or(1, |v| v.max(1.0) as usize),
+            side: env_f64("PCBCRAFT_FREE_SIDE").map_or(if p.rescue_jobs > 0 { p.rescue_jobs.min(VARIANTS) } else { SIDE }, |v| (v.max(1.0) as usize).min(VARIANTS)),
+            stir: env_f64("PCBCRAFT_FREE_STIR").map_or(0, |v| v as u64),
         }
     }
 }
@@ -287,13 +298,23 @@ impl FreeOpts {
     /// small change moves which links stay open both ways; of several runs the best is kept.
     pub fn variants(&self) -> Vec<FreeOpts> {
         let mut out = vec![self.clone()];
-        let others: [(f64, Option<f64>, f64); 5] = [(HEURISTIC, Some(0.2), 1.4), (HEURISTIC, Some(0.2), 1.0), (1.5, None, 1.0), (1.5, Some(0.2), 1.4), (1.0, None, 1.0)];
-        for (w, f, fw) in others {
+        let others: [(f64, Option<f64>, f64, u64); 9] = [
+            (HEURISTIC, Some(0.2), 1.4, 0),
+            (HEURISTIC, Some(0.2), 1.0, 0),
+            (HEURISTIC, None, 1.0, 1),
+            (HEURISTIC, Some(0.2), 1.4, 2),
+            (1.5, None, 1.0, 0),
+            (HEURISTIC, None, 1.0, 3),
+            (HEURISTIC, Some(0.2), 1.0, 4),
+            (1.5, Some(0.2), 1.4, 5),
+            (HEURISTIC, None, 1.0, 6),
+        ];
+        for (w, f, fw, stir) in others {
             if out.len() >= self.side {
                 break;
             }
-            let o = FreeOpts { weight: w, field: f, field_weight: fw, side: 1, ..self.clone() };
-            if !out.iter().any(|x| x.weight == o.weight && x.field == o.field && x.field_weight == o.field_weight) {
+            let o = FreeOpts { weight: w, field: f, field_weight: fw, stir, side: 1, ..self.clone() };
+            if !out.iter().any(|x| x.weight == o.weight && x.field == o.field && x.field_weight == o.field_weight && x.stir == o.stir) {
                 out.push(o);
             }
         }
@@ -1835,6 +1856,13 @@ impl<'b> Run<'b> {
                         }
                     }
                 }
+            }
+            if self.opts.stir != 0 && short.is_finite() {
+                // A number of the net and the stir, 0 to 1, the same on every machine.
+                let mut h = (net as u64 ^ self.opts.stir.wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                h ^= h >> 31;
+                let u = (h % 10_000) as f64 / 10_000.0;
+                short *= 1.0 + (u - 0.5) * 0.66;
             }
             keyed.push((!plane, !failed_before.contains(&net), short, net));
         }

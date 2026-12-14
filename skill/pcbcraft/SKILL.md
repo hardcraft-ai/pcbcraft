@@ -347,7 +347,8 @@ piece against the rules as it lays it, and moves other nets' copper only where t
 dense boards it lays about a third fewer vias and a tenth less copper, takes one and a half to six times as long, and leaves
 more links open. Try it when the person wants fewer vias or less copper, or VINKA's result is full of vias; keep
 VINKA for blind or buried vias (FLUVA says it does not do them). Vias in pads and escape vias (`--in-pad`,
-`--learn`, `--fanout-pitch`) work with both: FLUVA takes them from VINKA's own planning. Compare, do not guess:
+`--learn`, `--fanout-pitch`) work with both: FLUVA takes them from VINKA's own planning. FLUVA runs ten variants
+side by side and keeps the best (`--jobs J` sets how many; 1 for one run, when the machine is busy). Compare, do not guess:
 
 ```sh
 pcbcraft queue add widget -- route --router vinka
