@@ -355,7 +355,18 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     let t0 = Instant::now();
     // The escapes of dense parts and the vias in pads named, planned by the grid router as it plans
     // its own (one code for both routers): copper of their nets from here, which the run builds on.
-    let planner = opts.escapes.then(|| Router::new(board, params));
+    // Balls of fine-pitch parts that have no way out on the bare board, walled by the part's own
+    // balls: what `--learn` finds round by round, known before any routing. They are named for a
+    // via in the pad as if given with --in-pad (issue #28).
+    let walled = walled_balls(board, params);
+    let named;
+    let pp: &RouteParams = if walled.is_empty() {
+        params
+    } else {
+        named = RouteParams { in_pad: params.in_pad.iter().cloned().chain(walled.iter().cloned()).collect(), ..params.clone() };
+        &named
+    };
+    let planner = opts.escapes.then(|| Router::new(board, pp));
     let escapes = planner.as_ref().map(|g| g.escapes()).unwrap_or_default();
     let (nt, nv) = (board.tracks.len(), board.vias.len());
     for (tracks, via) in &escapes {
@@ -460,6 +471,9 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     let mut r = Router::carrier(board, params, out);
     if let Some(g) = &planner {
         r.in_pad_of(g);
+        // What was said of the balls named here is the router's own business: only those the
+        // user named are told of.
+        r.in_pad_missed.retain(|m| params.in_pad.iter().any(|w| m.starts_with(&format!("{w}:"))));
     }
     r.centred = centred;
     cb(&r, &st);
@@ -470,6 +484,47 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
 /// left out. One is used where a track or via the run laid for its net ends on its stub or its via,
 /// or where it is a plane net's via down to its plane. Should the board so have more links open
 /// than with every escape, every escape goes in.
+/// The balls of fine-pitch parts (`link::fine_ball`) that a track of their class cannot leave on
+/// the board without its routed copper: every way out ends within 1.5 mm, at the part's other
+/// balls or what else is fixed. As REF.PAD, those not named already.
+fn walled_balls(board: &Board, params: &RouteParams) -> Vec<String> {
+    if params.fanout_pitch <= 0.0 {
+        return Vec::new();
+    }
+    let mut bare = board.clone();
+    bare.tracks.retain(|t| t.locked);
+    bare.vias.retain(|v| v.locked);
+    let pads = bare.abs_pads();
+    let mut count = vec![0usize; bare.nets.len()];
+    for q in &pads {
+        if q.net < count.len() {
+            count[q.net] += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for q in &pads {
+        if q.net == crate::board::NO_NET || count[q.net] < 2 || bare.zone_layers(q.net) != 0 {
+            continue;
+        }
+        if params.keep && !params.only_nets.contains(&q.net) {
+            continue;
+        }
+        if !crate::link::fine_ball(&bare, q.part, q.pad, params.fanout_pitch) {
+            continue;
+        }
+        let name = format!("{}.{}", bare.parts[q.part].refdes, bare.parts[q.part].pads[q.pad].name);
+        if params.in_pad.contains(&name) {
+            continue;
+        }
+        let width = bare.class_of(q.net).track_width.min((2.0 * q.shape.hx.min(q.shape.hy)).max(bare.rules.track_width));
+        let ex = crate::room::exits(&bare, q.part, q.pad, width, 0.5);
+        if ex.iter().all(|e| e.blocked.is_some() || e.free < 1.5) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome) {
     if escapes.is_empty() {
         return;

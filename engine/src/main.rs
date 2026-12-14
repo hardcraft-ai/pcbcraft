@@ -362,7 +362,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            and less copper (about a third fewer vias than VINKA on dense boards);
                            it is slower and still leaves more open. The escape vias of dense parts
                            and the vias in pads named (--fanout-pitch, --in-pad, --learn) it takes
-                           from VINKA's own planning; after its passes a rescue tries the nets left
+                           from VINKA's own planning (a ball its neighbours wall in gets its via
+                           without being named; one walled in by routed copper needs --learn);
+                           after its passes a rescue tries the nets left
                            open once more with deeper moves. Not yet: blind and buried vias, a
                            narrower track into a narrow pad, pairs. Its search
                            lays any angle; runs keep to 45° steps. Its knobs: --via-cost and

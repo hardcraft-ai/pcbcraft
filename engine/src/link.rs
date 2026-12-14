@@ -300,6 +300,42 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         }
         say(format!("  taken back {}: its new copper brought a fault, {state}: {}", b.net_name(n), why.join("; ")));
     }
+    // --anew that left a net with more open than the copper it came with (no legal way found,
+    // the old copper only a little off): that copper is better to finish by hand than nothing, so
+    // it comes back, faults and all, where it still fits beside what the others got (issue #28).
+    if ask.anew {
+        let open_of = |x: &Board| -> std::collections::HashMap<usize, usize> { drc::check(x).unconnected.iter().map(|u| (u.0, u.1)).collect() };
+        let (was, now) = (open_of(&came), open_of(b));
+        for &n in nets {
+            if backed.contains(&n) || b.zone_layers(n) != 0 {
+                continue;
+            }
+            let (w, o) = (was.get(&n).copied().unwrap_or(0), now.get(&n).copied().unwrap_or(0));
+            if o <= w {
+                continue;
+            }
+            let mut with = b.clone();
+            with.tracks.retain(|t| t.net != n || t.locked);
+            with.vias.retain(|v| v.net != n || v.locked);
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            let back: Vec<crate::board::Via> = came.vias.iter().filter(|v| v.net == n && !with.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned().collect();
+            with.vias.extend(back);
+            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05) && !faults_came.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05));
+            if clash || open_of(&with).get(&n).copied().unwrap_or(0) > w {
+                say(format!("  open       {}: laid again it has {o} link(s) open where it came with {w}, and the copper it came with no longer fits beside the new of the others: it is left open", b.net_name(n)));
+                continue;
+            }
+            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+            *b = with;
+            backed.push(n);
+            if carried.is_empty() {
+                say(format!("  taken back {}: laid again it had {o} link(s) open where it came with {w}, so it has the copper it came with again", b.net_name(n)));
+            } else {
+                say(format!("  taken back {}: laid again it had {o} link(s) open where it came with {w}, so it has the copper it came with again, with its faults to fix by hand (pcbcraft copper, pcbcraft move): {}", b.net_name(n), carried.join("; ")));
+            }
+        }
+    }
     let open_now: std::collections::HashMap<usize, usize> = if backed.is_empty() { Default::default() } else { drc::check(b).unconnected.iter().map(|u| (u.0, u.1)).collect() };
     say(format!("link       {} net(s), {:.1} s; the copper of every other net kept as it was", nets.len(), rep.ms as f64 / 1000.0));
     for &(n, before, after, kept, tracks, vias) in &rep.nets {
@@ -317,7 +353,9 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     }
     if let Some(r) = &router {
         let anew: Vec<&str> = if ask.anew { nets.iter().map(|&n| b.net_name(n)).collect() } else { Vec::new() };
-        for l in failed_lines(b, r) {
+        // A net taken back and whole again is not told as failed.
+        let whole: Vec<usize> = backed.iter().copied().filter(|n| open_now.get(n).copied().unwrap_or(0) == 0).collect();
+        for l in failed_lines_but(b, r, &whole) {
             say(laid_again_already(l, &anew));
         }
     }
@@ -376,6 +414,8 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
 }
 
 const FREE_IT: &str = "    to free it: pcbcraft route BOARD ";
+/// A wall net with this many pads or more is not offered to be laid anew for one pad (issue #28).
+const BIG_WALL_PADS: usize = 24;
 
 /// A "to free it" line that would ask for the very run just made, every net of it laid again
 /// with --anew already: told instead what is left to try (PCB-377), so that the advice does not
@@ -396,6 +436,11 @@ pub fn laid_again_already(line: String, anew: &[&str]) -> String {
 /// What the router warns of, the plane nets, and every net that did not get through with the
 /// reason why.
 pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
+    failed_lines_but(b, r, &[])
+}
+
+/// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28).
+pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
     let mut out = Vec::new();
     for w in &r.warnings {
         out.push(format!("  warning: {w}"));
@@ -405,6 +450,9 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
         out.push(format!("  planes     {} (pads get a via to the plane)", planes.join(" ")));
     }
     for (n, k) in r.failed() {
+        if skip.contains(&n) {
+            continue;
+        }
         let walled = r.walled.iter().find(|w| w.0 == n).map_or(0, |w| w.1);
         // The free router may give a reason of its own; else it is told from what walls the net in.
         let why = match (r.why_open(n), walled) {
@@ -565,7 +613,44 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             walls.sort();
             walls.dedup();
             let (planes, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| b.zone_layers(n) != 0));
-            let wall_ids: Vec<usize> = walls.iter().filter_map(|w| b.net_id(w)).collect();
+            // A net of many pads (a ground or supply carried by tracks) is not laid anew for one pad:
+            // that would be most of the board again (issue #28). Its pieces in the way are named to
+            // take up; the open links that leaves are joined after, round the pad.
+            let pads_of = |n: usize| pads.iter().filter(|q| q.net == n).count();
+            let (big, walls): (Vec<String>, Vec<String>) = walls.into_iter().partition(|w| b.net_id(w).is_some_and(|n| pads_of(n) >= BIG_WALL_PADS));
+            let mut big_pieces: Vec<String> = Vec::new();
+            for st in &stops {
+                let (kind, rest) = if let Some(r) = st.strip_prefix("track ") { ('t', r) } else if let Some(r) = st.strip_prefix("via ") { ('v', r) } else { continue };
+                let Some((w, at)) = rest.rsplit_once(" at (") else { continue };
+                if !big.iter().any(|x| x == w) {
+                    continue;
+                }
+                let Some(n) = b.net_id(w) else { continue };
+                let xy: Vec<f64> = at.trim_end_matches(')').split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if xy.len() != 2 {
+                    continue;
+                }
+                let p = crate::geom::Pt::new(xy[0], xy[1]);
+                let id = if kind == 't' {
+                    b.tracks.iter().filter(|t| t.net == n && !t.locked).min_by(|x, y| crate::geom::dist_pt_seg(p, x.a, x.b).total_cmp(&crate::geom::dist_pt_seg(p, y.a, y.b))).filter(|t| crate::geom::dist_pt_seg(p, t.a, t.b) <= t.width / 2.0 + 0.02).map(|t| crate::copper::track_id(b, t))
+                } else {
+                    b.vias.iter().filter(|v| v.net == n && !v.locked && v.pos.dist(p) <= v.dia / 2.0 + 0.02).map(|v| crate::copper::via_id(b, v)).next()
+                };
+                if let Some(id) = id {
+                    if !big_pieces.contains(&id) {
+                        big_pieces.push(id);
+                    }
+                }
+            }
+            let big_line = (!big.is_empty()).then(|| {
+                let names = big.join(", ");
+                if big_pieces.is_empty() {
+                    format!("    a wall is of {names}, a net of many pads: not to be laid anew for one pad (that is most of the board again). Its piece beside the pad: pcbcraft copper BOARD --at X,Y names it, --drop takes it up; then pcbcraft route BOARD --link open")
+                } else {
+                    format!("    a wall is of {names}, a net of many pads: not to be laid anew for one pad (that is most of the board again). Take its pieces beside the pad up and join what that leaves open round the pad: pcbcraft copper BOARD --drop {} -o …, then pcbcraft route BOARD --link open", big_pieces.join(","))
+                }
+            });
+            let wall_ids: Vec<usize> = walls.iter().chain(big.iter()).filter_map(|w| b.net_id(w)).collect();
             // Would it be free without the lone vias? Without the tracks that can be laid again too?
             let mut bare = b.clone();
             let mut k = 0;
@@ -589,7 +674,7 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
             }
             let name = b.net_name(net);
             let anew: Vec<String> = std::iter::once(name.to_string()).chain(walls.iter().cloned()).map(|n| format!("--link {n}")).collect();
-            if shut && walls.is_empty() && lone.is_empty() {
+            if shut && walls.is_empty() && lone.is_empty() && big.is_empty() {
                 out.push("    nothing of that is laid again by routing: a part in the way is moved (pcbcraft move), copper by hand (pcbcraft copper)".to_string());
             } else if shut {
                 // Nothing that can be laid again frees it: what stays is named, and no routing
@@ -600,6 +685,11 @@ pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
                 ));
             } else if free_without_vias {
                 out.push(format!("    with that via gone the pad has a way out: pcbcraft route BOARD --link {name}"));
+            } else if let Some(l) = big_line {
+                out.push(l);
+                if !walls.is_empty() {
+                    out.push(format!("{FREE_IT}{} --anew (the other walls laid again with it)", anew.join(" ")));
+                }
             } else if !walls.is_empty() && lone.is_empty() {
                 out.push(format!("{FREE_IT}{} --anew (the walls laid again with it)", anew.join(" ")));
             } else if !walls.is_empty() {
