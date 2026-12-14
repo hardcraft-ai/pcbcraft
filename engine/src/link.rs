@@ -204,7 +204,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
             let (w, gap) = (ask.width.unwrap_or(c.track_width), ask.gap.unwrap_or(c.clearance));
             let open_before = |n: usize, r: &drc::Report| r.unconnected.iter().find(|u| u.0 == n).map_or(0, |u| u.1);
             let before = drc::check(b);
-            let t0 = std::time::Instant::now();
+            let t0 = crate::clock::Instant::now();
             let r = crate::pair::route(b, x, y, (w, gap, c.via_dia, c.via_drill), fence, p);
             say(format!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y)));
             match &r.why {

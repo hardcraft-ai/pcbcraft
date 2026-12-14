@@ -22,7 +22,7 @@ use crate::board::*;
 use crate::geom::*;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::time::Instant;
+use crate::clock::Instant;
 
 const FREE: u16 = 0;
 const ALL: u16 = u16::MAX;
@@ -3122,6 +3122,17 @@ impl Router {
     /// time did not reach.
     fn rescue_side_by_side(&self, batch: &[usize], threads: usize, t0: &Instant, budget: f64) -> Vec<Option<(bool, usize)>> {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        // A web page has one thread: there the nets are tried one after another.
+        if cfg!(target_arch = "wasm32") {
+            let mut out = vec![None; batch.len()];
+            for (j, &ni) in batch.iter().enumerate() {
+                if t0.elapsed().as_secs_f64() > budget {
+                    break;
+                }
+                out[j] = Some(self.clone().rescue_net(ni, t0, budget));
+            }
+            return out;
+        }
         let next = AtomicUsize::new(0);
         let out = std::sync::Mutex::new(vec![None; batch.len()]);
         std::thread::scope(|s| {

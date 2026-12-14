@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCBCraft sandbox: place and route a board in your browser</title>
+<meta name="description" content="Try PCBCraft's placer and two routers on made-up circuit boards, right in your browser. The engine runs as WebAssembly on your machine: nothing is uploaded.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%2337c47a'/%3E%3C/svg%3E">
+<script defer src="/u/s.js" data-website-id="" data-host-url="/u"></script>
+<style>
+  :root { --tausta: #f6f5f1; --pinta: #fffefb; --teksti: #1b1b1a; --himmea: #6d6c66; --korostus: #1f9d5c; --viiva: #dedcd4;
+          --levy: #0f2a1d; --reuna: #e8d27a; --lanka: #ffb347; }
+  @media (prefers-color-scheme: dark) { :root { --tausta: #121312; --pinta: #1a1b1a; --teksti: #ecebe6; --himmea: #9a9993; --korostus: #37c47a; --viiva: #2a2b29;
+          --levy: #0b1a12; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--tausta); color: var(--teksti); font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display: grid; grid-template-rows: auto 1fr; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--viiva); flex-wrap: wrap; }
+  .merkki { font: 600 15px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .04em; display: flex; align-items: center; gap: 10px; }
+  .pallo { width: 9px; height: 9px; border-radius: 50%; background: var(--korostus); }
+  header p { margin: 0; color: var(--himmea); font-size: 13.5px; flex: 1; min-width: 14rem; }
+  header a { color: var(--himmea); font-size: 13px; }
+  .runko { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  aside { border-right: 1px solid var(--viiva); padding: 12px 14px; overflow: auto; background: var(--pinta); }
+  section.vaihe { border-bottom: 1px solid var(--viiva); padding: 8px 0 12px; }
+  section.vaihe:last-child { border-bottom: 0; }
+  h2 { font: 600 12px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--himmea); margin: 6px 0 10px; }
+  label { display: grid; grid-template-columns: 1fr 7.5rem; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
+  label small { color: var(--himmea); display: block; font-size: 12px; }
+  input[type=number], select { width: 100%; padding: 4px 6px; border: 1px solid var(--viiva); border-radius: 6px; background: var(--tausta); color: var(--teksti); font: inherit; }
+  input[type=range] { width: 100%; }
+  .napit { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--viiva); background: var(--tausta); color: var(--teksti); cursor: pointer; }
+  button.paa { background: var(--korostus); border-color: var(--korostus); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { position: relative; min-height: 0; display: grid; grid-template-rows: 1fr auto; }
+  #kangas { width: 100%; height: 100%; display: block; background: var(--levy); touch-action: none; cursor: grab; }
+  .tila { position: absolute; left: 12px; top: 10px; background: color-mix(in srgb, var(--pinta) 88%, transparent); border: 1px solid var(--viiva);
+          border-radius: 8px; padding: 6px 10px; font-size: 13px; max-width: calc(100% - 24px); }
+  .tila b { font-weight: 600; }
+  .kerrokset { position: absolute; right: 12px; top: 10px; display: flex; gap: 8px; flex-wrap: wrap; background: color-mix(in srgb, var(--pinta) 88%, transparent);
+               border: 1px solid var(--viiva); border-radius: 8px; padding: 5px 8px; font-size: 13px; }
+  .kerrokset label { display: flex; gap: 4px; margin: 0; grid-template-columns: none; }
+  .vari { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .alaosa { border-top: 1px solid var(--viiva); background: var(--pinta); max-height: 34vh; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: right; padding: 4px 10px; border-bottom: 1px solid var(--viiva); white-space: nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  th { color: var(--himmea); font-weight: 500; position: sticky; top: 0; background: var(--pinta); }
+  tr.valittu td { background: color-mix(in srgb, var(--korostus) 14%, transparent); }
+  tbody tr { cursor: pointer; }
+  .hyva { color: var(--korostus); font-weight: 600; }
+  .huono { color: #d9534f; font-weight: 600; }
+  .tyhja { color: var(--himmea); padding: 10px; font-size: 13px; }
+  @media (max-width: 760px) {
+    .runko { grid-template-columns: 1fr; grid-template-rows: auto 70vh; }
+    aside { border-right: 0; border-bottom: 1px solid var(--viiva); }
+    body { font-size: 16px; }
+    input, select, button { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="merkki"><span class="pallo" aria-hidden="true"></span>PCBCraft sandbox</div>
+  <p>Make up a circuit board, let PCBCraft place the parts and route the tracks, and compare the runs. The engine runs in your browser as WebAssembly: nothing is uploaded.</p>
+  <a href="https://github.com/hardcraft-ai/pcbcraft" data-umami-event="sandbox-github">GitHub</a>
+  <a href="https://hardcraft.ai" data-umami-event="sandbox-hardcraft">hardcraft.ai</a>
+</header>
+<div class="runko">
+  <aside>
+    <section class="vaihe">
+      <h2>1 · Board</h2>
+      <label><span>Parts<small>chips, ICs and headers</small></span><input id="osat" type="number" min="4" max="400" value="40"></label>
+      <label><span>Copper layers</span><select id="kerros"><option value="2">2</option><option value="4">4</option></select></label>
+      <label><span>Seed<small>the same seed, the same board</small></span><input id="siemen" type="number" min="0" value="1"></label>
+      <label><span>Start tidy<small>parts where the nets were made</small></span><select id="siisti"><option value="0">no, scattered</option><option value="1">yes</option></select></label>
+      <div class="napit"><button id="uusi" data-umami-event="sandbox-synth">Make board</button><button id="noppa" title="another seed">🎲</button></div>
+    </section>
+    <section class="vaihe">
+      <h2>2 · Place</h2>
+      <label><span>Effort<small>work per part</small></span><input id="vaiva" type="number" min="0.1" max="10" step="0.1" value="1"></label>
+      <label><span>Fit the board<small>outline drawn round the parts</small></span><select id="sovita"><option value="1">yes</option><option value="0">no</option></select></label>
+      <label><span>Seed</span><input id="psiemen" type="number" min="0" value="1"></label>
+      <div class="napit"><button id="sijoita" data-umami-event="sandbox-place">Place</button></div>
+    </section>
+    <section class="vaihe">
+      <h2>3 · Route</h2>
+      <label><span>Router<small>VINKA: grid · FLUVA: off-grid</small></span><select id="reititin"><option value="vinka">VINKA</option><option value="fluva">FLUVA</option></select></label>
+      <label><span>Grid, mm</span><input id="ruutu" type="number" min="0.05" max="1" step="0.05" value="0.1"></label>
+      <label><span>Rounds<small>negotiation, at most</small></span><input id="kierrokset" type="number" min="1" max="200" value="40"></label>
+      <label><span>Tidy passes</span><input id="passit" type="number" min="0" max="10" value="3"></label>
+      <label><span>Via cost</span><input id="viahinta" type="number" min="0" max="20" step="0.5" value="2"></label>
+      <div class="napit"><button id="reitita" data-umami-event="sandbox-route">Route</button><button id="kaikki" class="paa" data-umami-event="sandbox-all">Place &amp; route</button></div>
+    </section>
+    <section class="vaihe">
+      <h2>Board file</h2>
+      <div class="napit"><button id="lataa" data-umami-event="sandbox-download">Download .kicad_pcb</button></div>
+      <p style="color:var(--himmea);font-size:12.5px;margin:.6rem 0 0">Opens in KiCad 8 or newer. PCBCraft itself is a command for your own boards: see GitHub.</p>
+    </section>
+  </aside>
+  <main>
+    <canvas id="kangas" aria-label="the board"></canvas>
+    <div class="tila" id="tila">Loading the engine…</div>
+    <div class="kerrokset" id="kerrokset"></div>
+    <div class="alaosa">
+      <table>
+        <thead><tr><th>Run</th><th>What</th><th>Open</th><th>Vias</th><th>Track mm</th><th>Faults</th><th>Seconds</th></tr></thead>
+        <tbody id="ajot"><tr><td colspan="7" class="tyhja">Runs appear here: click one to see its board again.</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const VARIT = { 'F.Cu': '#d0473f', 'B.Cu': '#3d7be0', 'In1.Cu': '#d9b23a', 'In2.Cu': '#36a374' };
+const vari = (nimi, i) => VARIT[nimi] || ['#c46bd6', '#4fc1c9', '#e0884a', '#9aa83a'][i % 4];
+
+// ---- the engine, in a worker ----
+let tyolainen, seuraava = 1;
+const odottavat = new Map();
+function uusiTyolainen() {
+  tyolainen = new Worker('worker.js');
+  tyolainen.onmessage = (e) => {
+    const { id, ans, progress } = e.data;
+    const o = odottavat.get(id);
+    if (!o) return;
+    if (progress) { o.kulku?.(progress); return; }
+    odottavat.delete(id);
+    if (ans.fatal) uusiTyolainen();
+    o.valmis(ans);
+  };
+}
+uusiTyolainen();
+const kysy = (req, kulku) => new Promise((valmis) => { const id = seuraava++; odottavat.set(id, { valmis, kulku }); tyolainen.postMessage({ id, req }); });
+
+// ---- state ----
+let levy = null;          // {board, scene, metrics, what}
+const ajot = [];
+let valittu = -1;
+const nakyvat = {};
+let kiire = false;
+
+function tila(html) { $('tila').innerHTML = html; }
+function napit(pois) {
+  kiire = pois;
+  for (const b of document.querySelectorAll('aside button')) b.disabled = pois || (!levy && b.id !== 'uusi' && b.id !== 'noppa');
+}
+
+async function aja(req, mita) {
+  napit(true);
+  const t0 = performance.now();
+  tila(`<b>${mita}</b>…`);
+  const ans = await kysy(req, (p) => {
+    if (p.op === 'place') tila(`<b>Placing</b> · step ${p.step} of ${p.steps} · wiring ${p.wire.toFixed(0)} mm`);
+    else tila(`<b>Routing</b> · ${p.stage} ${p.iter} · open ${p.missing} · vias ${p.vias} · ${p.length.toFixed(0)} mm`);
+  });
+  const s = (performance.now() - t0) / 1000;
+  napit(false);
+  if (!ans.ok) { tila(`<span class="huono">${mita} failed:</span> ${ans.error}`); napit(false); return null; }
+  return { ...ans, s };
+}
+
+function kirjaa(tulos, mita) {
+  levy = { board: tulos.board, scene: tulos.scene, metrics: tulos.metrics, what: mita };
+  ajot.push({ ...levy, s: tulos.s });
+  valittu = ajot.length - 1;
+  piirraTaulu();
+  naytaKerrokset();
+  sovita();
+  piirra();
+  kerroTila();
+  napit(false);
+}
+
+function kerroTila() {
+  const m = levy.metrics;
+  const auki = m.unconnected_links ?? 0;
+  const viat = (m.clearance || 0) + (m.edge || 0) + (m.courtyard || 0) + (m.dangling || 0);
+  tila(`${levy.what} · <b class="${auki ? 'huono' : 'hyva'}">${auki ? auki + ' open' : 'all connected'}</b> · ${m.vias ?? 0} vias · ${(m.track_mm ?? 0).toFixed(0)} mm` +
+       (viat ? ` · ${viat} faults` : '') + ` · ${m.board_w}×${m.board_h} mm`);
+}
+
+function piirraTaulu() {
+  const tb = $('ajot');
+  tb.innerHTML = '';
+  ajot.forEach((a, i) => {
+    const m = a.metrics, auki = m.unconnected_links ?? 0;
+    const viat = (m.clearance || 0) + (m.edge || 0) + (m.courtyard || 0) + (m.dangling || 0);
+    const tr = document.createElement('tr');
+    if (i === valittu) tr.className = 'valittu';
+    tr.innerHTML = `<td>#${i + 1}</td><td>${a.what}</td><td class="${auki ? 'huono' : 'hyva'}">${auki}</td><td>${m.vias ?? 0}</td>` +
+      `<td>${(m.track_mm ?? 0).toFixed(1)}</td><td>${viat}</td><td>${a.s.toFixed(1)}</td>`;
+    tr.onclick = () => { valittu = i; levy = { ...a }; piirraTaulu(); naytaKerrokset(); piirra(); kerroTila(); napit(kiire); };
+    tb.prepend(tr);
+  });
+}
+
+// ---- the steps ----
+const luku = (id) => Number($(id).value);
+async function teeLevy() {
+  const parts = luku('osat'), seed = luku('siemen'), layers = luku('kerros'), placed = $('siisti').value === '1';
+  const t = await aja({ op: 'synth', parts, seed, layers, placed }, 'Making a board');
+  if (t) kirjaa(t, `board ${parts} parts, ${layers} layers, seed ${seed}${placed ? ', tidy' : ''}`);
+}
+async function sijoita() {
+  const t = await aja({ op: 'place', board: levy.board, seed: luku('psiemen'), effort: luku('vaiva'), fit: $('sovita').value === '1' }, 'Placing');
+  if (t) kirjaa(t, `placed (effort ${luku('vaiva')}, seed ${luku('psiemen')})`);
+  return t;
+}
+async function reitita() {
+  const router = $('reititin').value;
+  const t = await aja({ op: 'route', board: levy.board, router, grid: luku('ruutu'), max_iter: luku('kierrokset'), passes: luku('passit'), via_cost: luku('viahinta') }, 'Routing');
+  if (t) kirjaa(t, `routed ${router.toUpperCase()} (grid ${luku('ruutu')}, ${luku('kierrokset')} rounds, ${luku('passit')} passes, via ${luku('viahinta')})`);
+}
+$('uusi').onclick = teeLevy;
+$('noppa').onclick = () => { $('siemen').value = Math.floor(Math.random() * 100000); teeLevy(); };
+$('sijoita').onclick = sijoita;
+$('reitita').onclick = reitita;
+$('kaikki').onclick = async () => { if (await sijoita()) await reitita(); };
+$('lataa').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([levy.board], { type: 'application/octet-stream' }));
+  a.download = `pcbcraft-sandbox-${valittu + 1}.kicad_pcb`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// ---- drawing ----
+const kangas = $('kangas'), g = kangas.getContext('2d');
+let nakyma = { s: 10, x: 0, y: 0 };   // screen = (board - (x, y)) * s
+
+function naytaKerrokset() {
+  const sc = levy.scene, k = $('kerrokset');
+  k.innerHTML = '';
+  const lisaa = (nimi, teksti, col) => {
+    if (!(nimi in nakyvat)) nakyvat[nimi] = true;
+    const l = document.createElement('label');
+    l.innerHTML = `<input type="checkbox" ${nakyvat[nimi] ? 'checked' : ''}><span class="vari" style="background:${col}"></span>${teksti}`;
+    l.querySelector('input').onchange = (e) => { nakyvat[nimi] = e.target.checked; piirra(); };
+    k.appendChild(l);
+  };
+  sc.layers.forEach((n, i) => lisaa(n, n.replace('.Cu', ''), vari(n, i)));
+  lisaa('airwires', 'links', getComputedStyle(document.body).getPropertyValue('--lanka'));
+}
+
+function sovita() {
+  const r = kangas.getBoundingClientRect(), bb = levy.scene.bbox;
+  const w = bb[2] - bb[0], h = bb[3] - bb[1], m = 0.08;
+  nakyma.s = Math.min(r.width / (w * (1 + 2 * m)), r.height / (h * (1 + 2 * m)));
+  nakyma.x = bb[0] - (r.width / nakyma.s - w) / 2;
+  nakyma.y = bb[1] - (r.height / nakyma.s - h) / 2;
+}
+
+function piirra() {
+  const dpr = window.devicePixelRatio || 1, r = kangas.getBoundingClientRect();
+  if (kangas.width !== Math.round(r.width * dpr) || kangas.height !== Math.round(r.height * dpr)) {
+    kangas.width = Math.round(r.width * dpr); kangas.height = Math.round(r.height * dpr);
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, kangas.width, kangas.height);
+  if (!levy) return;
+  g.setTransform(dpr * nakyma.s, 0, 0, dpr * nakyma.s, -nakyma.x * dpr * nakyma.s, -nakyma.y * dpr * nakyma.s);
+  const sc = levy.scene, px = 1 / nakyma.s;
+  const css = getComputedStyle(document.body);
+  // the outline
+  g.strokeStyle = css.getPropertyValue('--reuna'); g.lineWidth = 1.5 * px; g.lineCap = 'round';
+  g.beginPath();
+  for (const e of sc.edges || []) { g.moveTo(e[0], e[1]); g.lineTo(e[2], e[3]); }
+  g.stroke();
+  // copper, the bottom layer first
+  const kerrokset = sc.layers.map((n, i) => i).reverse();
+  for (const li of kerrokset) {
+    const nimi = sc.layers[li];
+    if (!nakyvat[nimi]) continue;
+    const col = vari(nimi, li);
+    g.globalAlpha = li === 0 ? 0.92 : 0.72;
+    g.strokeStyle = col; g.lineCap = 'round';
+    for (const t of sc.tracks) {
+      if (t[5] !== li) continue;
+      g.lineWidth = t[4]; g.beginPath(); g.moveTo(t[0], t[1]); g.lineTo(t[2], t[3]); g.stroke();
+    }
+    g.fillStyle = col;
+    for (const p of sc.parts) {
+      g.save(); g.translate(p.x, p.y); g.rotate(-p.rot * Math.PI / 180);
+      for (const d of p.pads) {
+        const mask = d[6];
+        if (!(mask & (1 << li))) continue;
+        // a pad on several layers is drawn once, on the topmost shown
+        if (d[9] > 0 && li !== Math.min(...sc.layers.map((n, i) => i).filter((i) => (mask & (1 << i)) && nakyvat[sc.layers[i]]))) continue;
+        g.save(); g.translate(d[0], d[1]); g.rotate(-(d[5] - p.rot) * Math.PI / 180);
+        const hx = d[2], hy = d[3], rr = Math.min(d[4], hx, hy);
+        g.beginPath();
+        if (g.roundRect) g.roundRect(-hx, -hy, 2 * hx, 2 * hy, rr); else g.rect(-hx, -hy, 2 * hx, 2 * hy);
+        g.fill();
+        g.restore();
+      }
+      g.restore();
+    }
+  }
+  g.globalAlpha = 1;
+  // part bodies, faint
+  g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1 * px;
+  for (const p of sc.parts) {
+    if (!p.body) continue;
+    g.save(); g.translate(p.x, p.y); g.rotate(-p.rot * Math.PI / 180);
+    const b = p.body; g.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+    g.restore();
+  }
+  // holes and vias
+  for (const v of sc.vias) {
+    g.fillStyle = '#c9c9c9'; g.beginPath(); g.arc(v[0], v[1], v[2] / 2, 0, 7); g.fill();
+    g.fillStyle = '#111'; g.beginPath(); g.arc(v[0], v[1], v[3] / 2, 0, 7); g.fill();
+  }
+  g.fillStyle = '#111';
+  for (const p of sc.parts) for (const d of p.pads) {
+    if (!(d[9] > 0)) continue;
+    const a = -p.rot * Math.PI / 180, x = p.x + d[0] * Math.cos(a) - d[1] * Math.sin(a), y = p.y + d[0] * Math.sin(a) + d[1] * Math.cos(a);
+    g.beginPath(); g.arc(x, y, d[9] / 2, 0, 7); g.fill();
+  }
+  // what is still to be joined
+  if (nakyvat.airwires) {
+    g.strokeStyle = css.getPropertyValue('--lanka'); g.lineWidth = 1 * px; g.setLineDash([4 * px, 3 * px]);
+    g.beginPath();
+    for (const a of sc.airwires || []) { g.moveTo(a[0], a[1]); g.lineTo(a[2], a[3]); }
+    g.stroke(); g.setLineDash([]);
+  }
+  // reference names when there is room
+  if (nakyma.s > 9) {
+    g.fillStyle = 'rgba(255,255,255,.55)'; g.font = `${11 * px}px ui-monospace, Menlo, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (const p of sc.parts) g.fillText(p.ref, p.x, p.y);
+  }
+}
+
+// pan and zoom
+let veto = null;
+kangas.addEventListener('pointerdown', (e) => { veto = { x: e.clientX, y: e.clientY, ox: nakyma.x, oy: nakyma.y }; kangas.setPointerCapture(e.pointerId); kangas.style.cursor = 'grabbing'; });
+kangas.addEventListener('pointermove', (e) => { if (!veto) return; nakyma.x = veto.ox - (e.clientX - veto.x) / nakyma.s; nakyma.y = veto.oy - (e.clientY - veto.y) / nakyma.s; piirra(); });
+kangas.addEventListener('pointerup', () => { veto = null; kangas.style.cursor = 'grab'; });
+kangas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = kangas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const bx = nakyma.x + mx / nakyma.s, by = nakyma.y + my / nakyma.s;
+  nakyma.s *= Math.exp(-e.deltaY * 0.0015);
+  nakyma.x = bx - mx / nakyma.s; nakyma.y = by - my / nakyma.s;
+  piirra();
+}, { passive: false });
+kangas.addEventListener('dblclick', () => { if (levy) { sovita(); piirra(); } });
+window.addEventListener('resize', () => { if (levy) { sovita(); piirra(); } });
+
+// a board to start with
+napit(true);
+teeLevy().then(() => { if (levy) $('kaikki').focus(); });
+</script>
+</body>
+</html>

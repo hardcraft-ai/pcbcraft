@@ -8,6 +8,9 @@ you can go back, compare and try again with other settings.
 
 Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
 
+**Try it in your browser:** [pcbcraft.hardcraft.ai](https://pcbcraft.hardcraft.ai) places and routes made-up boards with the same
+engine, compiled to WebAssembly; nothing is uploaded (`sandbox/`).
+
 > **Status:** in development, usable. It places and routes real boards of two, four and six layers, and the copper it
 > lays passes KiCad's design rule check. See [what is not there yet](#not-there-yet).
 >
@@ -339,6 +342,7 @@ Everything is deterministic: the same board, parameters and seed give the same r
 |---|---|---|
 | `engine/` | The engine and the `pcbcraft` command (Rust, no dependencies) | Apache-2.0 |
 | `app/` | Desktop app (Tauri, three.js) | Apache-2.0 |
+| `sandbox/` | The engine in a web page (WebAssembly): made-up boards placed and routed in the browser, pcbcraft.hardcraft.ai | Apache-2.0 |
 | `kicad-plugin/` | Actions for KiCad's board editor | Apache-2.0 |
 | `skill/` | AI assistant skills: driving the command, sorting nets into classes, a printed box for the board, a test fixture for a board, headers for a logic analyser, a review by others | Apache-2.0 |
 | `AGENTS.md` | Where an AI assistant starts: what to read, how to check, where to adapt | CC BY 4.0 |
