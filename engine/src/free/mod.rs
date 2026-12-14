@@ -476,29 +476,79 @@ fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome)
     let pads = board.abs_pads();
     let start = |(tracks, via): &(Vec<Track>, Via)| tracks.first().map_or(via.pos, |t| t.a);
     let pad_of: Vec<Option<usize>> = escapes.iter().map(|e| pads.iter().position(|q| q.net == e.1.net && q.shape.sdf(start(e)) <= 1e-6)).collect();
-    let on = |net: usize, p: Pt, layer_mask: u32, (tracks, via): &(Vec<Track>, Via), pad: Option<usize>| -> bool {
-        via.net == net
-            && !pad.is_some_and(|i| pads[i].layers & layer_mask != 0 && pads[i].shape.sdf(p) <= 1e-6)
-            && ((via.layer_mask(nl) & layer_mask != 0 && p.dist(via.pos) <= via.dia / 2.0 + 1e-6)
-                || tracks.iter().any(|t| layer_mask & (1 << t.layer) != 0 && dist_pt_seg(p, t.a, t.b) <= t.width / 2.0 + 1e-6))
-    };
-    let used: Vec<bool> = escapes
+    // The ends of the router's copper of a net, with the layers they are on.
+    let ends: Vec<(usize, Pt, u32)> = out
+        .tracks
+        .iter()
+        .flat_map(|t| [(t.net, t.a, 1u32 << t.layer), (t.net, t.b, 1u32 << t.layer)])
+        .chain(out.vias.iter().map(|w| (w.net, w.pos, w.layer_mask(nl))))
+        .collect();
+    // Per escape, what of it is kept: its tracks as far as the router's copper came to them, and
+    // its via where copper on another layer came to it (or it is a plane net's way down).
+    let kept: Vec<(Vec<Track>, Option<Via>)> = escapes
         .iter()
         .zip(&pad_of)
-        .map(|(e, &pad)| {
-            let v = &e.1;
-            v.layer_mask(nl) & planes & board.zone_layers(v.net) != 0
-                || out.tracks.iter().any(|t| on(t.net, t.a, 1 << t.layer, e, pad) || on(t.net, t.b, 1 << t.layer, e, pad))
-                || out.vias.iter().any(|w| on(w.net, w.pos, w.layer_mask(nl), e, pad))
+        .map(|((tracks, via), &pad)| {
+            let own = tracks.first().map_or_else(|| pad.map_or(0, |i| pads[i].layers), |t| 1u32 << t.layer);
+            let on_pad = |p: Pt, m: u32| pad.is_some_and(|i| pads[i].layers & m != 0 && pads[i].shape.sdf(p) <= 1e-6);
+            let at_via = |p: Pt, m: u32| via.layer_mask(nl) & m != 0 && p.dist(via.pos) <= via.dia / 2.0 + 1e-6;
+            let down = via.layer_mask(nl) & planes & board.zone_layers(via.net) != 0;
+            // Used: copper on another layer comes to it, or copper on its own layer ends on its ring
+            // and not in its middle (the via joins it there; the tidying after leads it in).
+            let via_used = down
+                || ends.iter().any(|&(n, p, m)| n == via.net && ((m & !own != 0 && at_via(p, m & !own)) || (m & own != 0 && !on_pad(p, m) && at_via(p, m) && p.dist(via.pos) > 1e-6)));
+            if via_used {
+                return (tracks.clone(), Some(via.clone()));
+            }
+            // How far along the stub the router's copper came to it (on the stub's layer).
+            let total: f64 = tracks.iter().map(|t| t.a.dist(t.b)).sum();
+            let mut far = 0.0f64;
+            for &(n, p, m) in &ends {
+                if n != via.net || m & own == 0 || on_pad(p, m) {
+                    continue;
+                }
+                if at_via(p, m) {
+                    far = far.max(total);
+                    continue;
+                }
+                let mut s0 = 0.0;
+                for t in tracks {
+                    let len = t.a.dist(t.b);
+                    if dist_pt_seg(p, t.a, t.b) <= t.width / 2.0 + 1e-6 && len > 1e-9 {
+                        let u = ((p - t.a).dot(t.b - t.a) / (len * len)).clamp(0.0, 1.0);
+                        far = far.max(s0 + u * len);
+                    }
+                    s0 += len;
+                }
+            }
+            let mut cut = Vec::new();
+            let mut s0 = 0.0;
+            for t in tracks {
+                let len = t.a.dist(t.b);
+                if far <= s0 + 1e-9 {
+                    break;
+                }
+                if far >= s0 + len - 1e-9 {
+                    cut.push(t.clone());
+                } else {
+                    let q = snap_pt(t.a + (t.b - t.a) * ((far - s0) / len));
+                    cut.push(Track { b: q, ..t.clone() });
+                }
+                s0 += len;
+            }
+            (cut, None)
         })
         .collect();
     let with = |all: bool| -> (Vec<Track>, Vec<Via>) {
         let mut t: Vec<Track> = Vec::new();
         let mut v: Vec<Via> = Vec::new();
-        for (e, &u) in escapes.iter().zip(&used) {
-            if all || u {
+        for (e, k) in escapes.iter().zip(&kept) {
+            if all {
                 t.extend(e.0.iter().cloned());
                 v.push(e.1.clone());
+            } else {
+                t.extend(k.0.iter().cloned());
+                v.extend(k.1.iter().cloned());
             }
         }
         t.extend(out.tracks.iter().cloned());
@@ -512,7 +562,7 @@ fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome)
         drc::check(&b).airwires.len()
     };
     let (mut t, mut v) = with(false);
-    if used.iter().any(|u| !u) {
+    if kept.iter().zip(escapes).any(|(k, e)| k.1.is_none() || k.0.len() != e.0.len()) {
         let (ta, va) = with(true);
         if open_with(&t, &v) > open_with(&ta, &va) {
             (t, v) = (ta, va);
