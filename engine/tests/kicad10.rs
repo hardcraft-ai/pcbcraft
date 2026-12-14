@@ -111,3 +111,25 @@ fn a_text_hung_by_an_edge_moves_over_when_its_part_is_turned_round() {
     let (x, _) = middle(board(" 180", "-2 0 180", "(unlocked yes) "));
     assert!((x - (15.0 + 2.0 + half)).abs() < 0.01, "{x}");
 }
+
+/// An outline drawn as one polygon of arcs and lines (KiCad 7 on writes rounded rectangles so):
+/// its arcs are corners of the board too. Before, only the `xy` points were read, and an outline
+/// of arcs alone left the board without an edge.
+#[test]
+fn an_outline_of_arcs_is_read() {
+    let board = r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (gr_poly (pts
+      (arc (start 0 9) (mid 0.29 9.71) (end 1 10))
+      (arc (start 19 10) (mid 19.71 9.71) (end 20 9))
+      (arc (start 20 1) (mid 19.71 0.29) (end 19 0))
+      (arc (start 1 0) (mid 0.29 0.29) (end 0 1)))
+    (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))
+)"#;
+    let (b, _) = kicad::parse(board).unwrap();
+    let bb = b.bbox();
+    assert!((bb.lo.x - 0.0).abs() < 0.01 && (bb.hi.x - 20.0).abs() < 0.01, "{bb:?}");
+    assert!((bb.lo.y - 0.0).abs() < 0.01 && (bb.hi.y - 10.0).abs() < 0.01, "{bb:?}");
+    // closed: the straight sides between the arcs are there too
+    assert!(b.edges.iter().any(|(p, q)| (p.y - 10.0).abs() < 0.01 && (q.y - 10.0).abs() < 0.01 && (p.x - q.x).abs() > 15.0), "{:?}", b.edges);
+}
