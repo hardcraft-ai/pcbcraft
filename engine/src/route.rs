@@ -1925,8 +1925,11 @@ impl Router {
                         let span = fan_span(layer, net, ring, v);
                         let mask = (span.0..=span.1).fold(0u32, |m, l| m | (1 << l));
                         // The map of vias is closed over every pad; this one is placed by hand, kept
-                        // clear of the other balls and of the vias already standing.
-                        let at = cell_pos(v);
+                        // clear of the other balls and of the vias already standing. FLUVA lays it
+                        // off the grid, in the very middle of a ball: at 0.4 mm with JLCPCB's hole
+                        // clearance a via of 0.25/0.15 fits there with 0.01 mm to spare, which the
+                        // grid point nearest the middle may lose (GitHub #28).
+                        let at = if params.router == RouterKind::Free && !edge(i) { target } else { cell_pos(v) };
                         // The via is filled and capped: a pad of its own net beside it has no paste
                         // to lose into it, so only pads of other nets keep their clearance.
                         let pad_short = |j: usize, q: &AbsPad| -> Option<(f64, f64)> {
@@ -3554,8 +3557,9 @@ impl Router {
             let Size { w, vd, drill, .. } = self.sizes[ns.k];
             for term in &ns.terms {
                 let Some(fan) = &term.fan else { continue };
-                let (l, first) = self.pos(fan.stub[0]);
-                let last = self.pos(fan.stub[fan.stub.len() - 1]).1;
+                // The stub's ends as planned: grid points, but for a via FLUVA has in the middle
+                // of a ball.
+                let (l, first, last) = (fan.layer, fan.a, fan.v);
                 let mut tracks = Vec::new();
                 if first.dist(term.center) > 1e-6 {
                     tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });

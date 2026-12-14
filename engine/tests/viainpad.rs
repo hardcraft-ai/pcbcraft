@@ -8,7 +8,12 @@ use pcbcraft::{drc, kicad};
 /// A small six-layer card with a 6 x 6 ball part at 0.4 mm pitch, two corners without a ball,
 /// ground on the first and last inner layers, and a test pad on the edge for every other ball.
 fn board_doc() -> (pcbcraft::board::Board, kicad::Doc) {
-    let (cx, cy, pitch) = (11.0, 15.0, 0.4);
+    board_doc_at((11.0, 15.0), 0.2, 0.15)
+}
+
+/// [`board_doc`] with the part at `(cx, cy)`, balls of `ball` mm and the board's hole clearance.
+fn board_doc_at((cx, cy): (f64, f64), ball: f64, hole_clearance: f64) -> (pcbcraft::board::Board, kicad::Doc) {
+    let pitch = 0.4;
     let mut nets = vec!["GND".to_string()];
     let mut balls = String::new();
     let mut pads = String::new();
@@ -35,7 +40,7 @@ fn board_doc() -> (pcbcraft::board::Board, kicad::Doc) {
                 k
             };
             let (x, y) = ((col as f64 - 2.5) * pitch, (row as f64 - 2.5) * pitch);
-            balls.push_str(&format!(r#"(pad "{}{}" smd circle (at {x:.3} {y:.3}) (size 0.2 0.2) (layers "F.Cu" "F.Mask" "F.Paste") (net {net} "{}"))"#, (b'A' + row as u8) as char, col + 1, nets[net - 1]));
+            balls.push_str(&format!(r#"(pad "{}{}" smd circle (at {x:.3} {y:.3}) (size {ball} {ball}) (layers "F.Cu" "F.Mask" "F.Paste") (net {net} "{}"))"#, (b'A' + row as u8) as char, col + 1, nets[net - 1]));
         }
     }
     let netlist: String = nets.iter().enumerate().map(|(i, s)| format!(r#"(net {} "{s}")"#, i + 1)).collect();
@@ -62,7 +67,7 @@ fn board_doc() -> (pcbcraft::board::Board, kicad::Doc) {
     b.rules.hole_to_hole = 0.2;
     // A fine-pitch board's hole clearance: KiCad's default of 0.25 mm leaves no via in a 0.4 mm
     // ball (its hole stands 0.2 mm from the next ball).
-    b.rules.hole_clearance = 0.15;
+    b.rules.hole_clearance = hole_clearance;
     b.rules.edge_clearance = 0.3;
     (b, doc)
 }
@@ -495,5 +500,28 @@ fn the_row_pads_of_a_hemmed_in_dfn_get_a_via_in_the_pad() {
     vias.sort_by(|a, c| (a.y > 15.0).cmp(&(c.y > 15.0)).then(a.x.total_cmp(&c.x)));
     for w in vias.windows(2).filter(|w| (w[0].y > 15.0) == (w[1].y > 15.0)) {
         assert!(w[0].dist(w[1]) > 0.45, "{:?} and {:?}", w[0], w[1]);
+    }
+}
+
+/// The part off the planner's grid, with balls of 0.225 mm and the hole clearance JLCPCB asks
+/// (0.2 mm): a via of 0.25/0.15 in the middle of an inner ball fits (copper 0.1625 mm from the
+/// next ball, hole 0.2125), so FLUVA gives the balls named their vias there and not on the grid
+/// point nearest the middle, which may stand too near the next ball (GitHub #28).
+#[test]
+fn a_ball_off_the_grid_gets_its_via_in_the_middle() {
+    let (mut b, _) = board_doc_at((11.037, 15.063), 0.225, 0.2);
+    let named = vec!["U1.B3".to_string(), "U1.C2".to_string()];
+    let p = RouteParams { router: route::RouterKind::Free, in_pad: named.clone(), ..RouteParams::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    eprintln!("missed {:?}", r.in_pad_missed);
+    assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    let pads = b.abs_pads();
+    for w in ["B3", "C2"] {
+        let q = pads.iter().find(|q| b.parts[q.part].pads[q.pad].name == w).unwrap();
+        assert!(b.vias.iter().any(|v| v.pos.dist(q.shape.c) < 1e-6), "{w}: a via in the middle of the ball");
+    }
+    let chk = drc::check(&b);
+    for k in ["clearance", "via_pad"] {
+        assert_eq!(chk.count(k), 0, "{k}");
     }
 }
