@@ -267,14 +267,44 @@ fn connect() -> Res<(Client, Addr)> {
         }
         s
     };
-    let client = if a.sslmode == "disable" {
+    if a.sslmode == "disable" {
         c.ssl_mode(postgres::config::SslMode::Disable);
-        c.connect(NoTls).map_err(why)?
     } else {
         c.ssl_mode(postgres::config::SslMode::Require);
-        c.connect(tls(&a)?).map_err(why)?
-    };
-    Ok((client, a))
+    }
+    let tls = if a.sslmode == "disable" { None } else { Some(tls(&a)?) };
+    // macOS asks whether the program that started this one may reach the local network: a daemon
+    // on a removable volume is a file the asking service may not open, and the first connections
+    // are then refused with "No route to host" (EHOSTUNREACH) though the server is there (PCB-378).
+    // Such a refusal, and only it, is tried again a few times before it is given up.
+    let mut wait = Duration::from_millis(250);
+    for left in (0..6).rev() {
+        let r = match &tls {
+            None => c.connect(NoTls),
+            Some(t) => c.connect(t.clone()),
+        };
+        match r {
+            Ok(client) => return Ok((client, a)),
+            Err(e) if left > 0 && unreachable(&e) => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(4));
+            }
+            Err(e) => return Err(why(e)),
+        }
+    }
+    unreachable!()
+}
+
+/// Whether a failed connection was refused for want of a route (EHOSTUNREACH, ENETUNREACH).
+fn unreachable(e: &postgres::Error) -> bool {
+    let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
+    while let Some(x) = src {
+        if let Some(io) = x.downcast_ref::<std::io::Error>() {
+            return matches!(io.raw_os_error(), Some(65) | Some(51)) || matches!(io.kind(), std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable);
+        }
+        src = x.source();
+    }
+    false
 }
 
 fn pg(e: postgres::Error) -> String {
@@ -458,9 +488,12 @@ fn board_of(job: &Value, record: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-/// A trial of the work on a flagged board: many, looked at once and thrown away.
+/// A trial of the work on a flagged board: many, looked at once and thrown away. The daemon's own
+/// test (`job.idle && job.light && !job.background`): the runs of `queue add --idle` are idle and
+/// light too, but background, and kept like any other run.
 fn trial(job: &Value) -> bool {
-    job.get("idle").and_then(|v| v.as_bool()).unwrap_or(false) && job.get("light").and_then(|v| v.as_bool()).unwrap_or(false)
+    let is = |k: &str| job.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    is("idle") && is("light") && !is("background")
 }
 
 /// Keep a run as the daemon has it: the row is written only when something in it changed.
@@ -1012,6 +1045,17 @@ mod tests {
         assert_eq!(board_of(&job, Some(&rec)), "y.kicad_pcb");
     }
 
+    /// Trials of the work on a flagged board are left out; the runs of `queue add --idle` are not
+    /// (PCB-378: they were idle and light, and the database missed them).
+    #[test]
+    fn trials() {
+        assert!(trial(&json!({"idle": true, "light": true})));
+        assert!(trial(&json!({"idle": true, "light": true, "background": false})));
+        assert!(!trial(&json!({"idle": true, "light": true, "background": true})));
+        assert!(!trial(&json!({"idle": true, "light": false})));
+        assert!(!trial(&json!({"light": true})));
+    }
+
     /// The whole way through a database of its own, when PCBCRAFT_TEST_DB names one: a schema
     /// is made for the test and dropped after it.
     #[test]
@@ -1040,18 +1084,23 @@ mod tests {
         assert_eq!(open.0, 2.0);
         let files: i64 = c.query_one(&format!("select count(*) from {s}.job_files where sha256 = 'ab'"), &[]).unwrap().get(0);
         assert_eq!(files, 1);
-        // A store of files: one run the database has, one it has not, and a trial left out.
+        // A store of files: one run the database has, two it has not (one of them a run of
+        // `queue add --idle`, kept), and a trial left out.
         let dir = std::env::temp_dir().join(format!("pcbcraft-store-test-{}", std::process::id()));
-        for (id, j) in [(1u64, run(1, "done")), (3, run(3, "done")), (4, json!({"id": 4, "argv": ["optimise"], "state": "done", "idle": true, "light": true}))] {
+        let mut idle = run(5, "done");
+        for k in ["idle", "light", "background"] {
+            idle[k] = json!(true);
+        }
+        for (id, j) in [(1u64, run(1, "done")), (3, run(3, "done")), (4, json!({"id": 4, "argv": ["optimise"], "state": "done", "idle": true, "light": true})), (5, idle)] {
             let d = dir.join("jobs").join(format!("{id:06}"));
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("job.json"), j.to_string()).unwrap();
         }
         let r = import(&mut c, &s, "m1", &dir, &mut |_| {}).unwrap();
-        assert_eq!((r["runs"].as_u64(), r["written"].as_u64(), r["trials_left_out"].as_u64()), (Some(3), Some(1), Some(1)));
+        assert_eq!((r["runs"].as_u64(), r["written"].as_u64(), r["trials_left_out"].as_u64()), (Some(4), Some(2), Some(1)));
         let out = dir.join("out");
         let e = export(&mut c, &s, &out, Some("m1")).unwrap();
-        assert_eq!(e["runs"].as_u64(), Some(3));
+        assert_eq!(e["runs"].as_u64(), Some(4));
         assert!(out.join("jobs/000001/record.json").is_file());
         let _ = std::fs::remove_dir_all(&dir);
         // A release and its parts; the same again is not written, --replace writes it.
