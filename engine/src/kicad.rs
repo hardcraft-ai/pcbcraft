@@ -810,12 +810,38 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
         }
         "poly" => {
             if let Some(pts) = node.child("pts") {
-                let v: Vec<Pt> = pts.children("xy").filter_map(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?))).collect();
-                poly(&v, true);
+                poly(&poly_points(pts), true);
             }
         }
         _ => {}
     }
+}
+
+/// The corners of a polygon's `pts`: its `xy` points, and its `arc`s (KiCad 7 on, rounded
+/// outlines) as short straight pieces, in the order the file gives them.
+fn poly_points(pts: &Sx) -> Vec<Pt> {
+    let mut v: Vec<Pt> = Vec::new();
+    for c in pts.items() {
+        match c.head() {
+            "xy" => {
+                if let (Some(x), Some(y)) = (c.f64(1), c.f64(2)) {
+                    v.push(Pt::new(x, y));
+                }
+            }
+            "arc" => {
+                let xy = |k: &str| c.child(k).and_then(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?)));
+                if let (Some(s), Some(m), Some(e)) = (xy("start"), xy("mid"), xy("end")) {
+                    for q in arc_points(s, m, e) {
+                        if v.last().is_none_or(|l| l.dist(q) > 1e-6) {
+                            v.push(q);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    v
 }
 
 /// The copper one segment, arc or via of the file stands for in the model. An arc is kept as
