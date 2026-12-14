@@ -4,19 +4,21 @@
 //!
 //! One call, `pcbcraft_call`, takes a request as JSON and gives an answer as JSON:
 //!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false}
-//!   {"op":"place","board":TEXT,"seed":1,"effort":1}
+//!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
 //!   {"op":"view","board":TEXT}
-//!   {"op":"gplace","board":TEXT,"cands":512,"seed":1}      the board for the GPU (web/gplace.js)
+//!   {"op":"gplace","board":TEXT,"cands":512,"seed":1,"width":0,"height":0}  the board for the GPU (web/gplace.js)
 //!   {"op":"gplace_evo","score":[...]}                       the next generation's plan
-//!   {"op":"gplace_apply","board":TEXT,"pos":[...],"turn":[...],"fit":true}
-//! Each answer has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it),
+//!   {"op":"gplace_apply","board":TEXT,"pos":[...],"turn":[...],"fit":true,"width":0,"height":0}
+//! Each answer has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it,
+//! drawn by the app's own viewer in the page),
 //! the board's figures ("metrics", as the queue keeps them) and "ok"; or "ok": false and "error".
 //! While it works it tells the page how far it is through `pcbcraft_progress` (a line of JSON),
 //! which the page's worker passes on to the page.
 
 use pcbcraft::json::Json;
-use pcbcraft::{drc, kicad, place, project, route, scene, synth};
+use pcbcraft::geom::{Aabb, Pt};
+use pcbcraft::{kicad, place, route, scene, synth};
 use pcbcraft::gplace::job::Job;
 use std::cell::RefCell;
 
@@ -39,6 +41,33 @@ pub fn call(req: &str, progress: &mut dyn FnMut(&Json)) -> String {
 
 fn num(r: &Json, k: &str) -> Option<f64> {
     r.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite())
+}
+
+/// The board size the person gave, mm: "width" and "height", a side of 0 or none chosen.
+fn size_of(r: &Json) -> Option<(f64, f64)> {
+    let side = |k| num(r, k).unwrap_or(0.0).clamp(0.0, 1000.0);
+    let (w, h) = (side("width"), side("height"));
+    (w > 0.0 || h > 0.0).then_some((w, h))
+}
+
+/// The outline a given size makes round the parts as they lie now: the sides given, the others
+/// as the placer would choose them.
+fn sized(b: &pcbcraft::board::Board, size: (f64, f64)) -> Aabb {
+    let (w, h) = place::propose_size(b, &place::PlaceParams { size: Some(size), ..Default::default() });
+    let mut bb = Aabb::empty();
+    for p in &b.parts {
+        let a = p.abs_body();
+        bb.add(a.lo);
+        bb.add(a.hi);
+    }
+    let c = if bb.is_empty() { Pt::new(148.5, 105.0) } else { bb.center() };
+    let snap = |v: f64| (v * 2.0).round() / 2.0;
+    let lo = Pt::new(snap(c.x - w / 2.0), snap(c.y - h / 2.0));
+    Aabb { lo, hi: Pt::new(lo.x + w, lo.y + h) }
+}
+
+fn edges_of(r: Aabb) -> Vec<(Pt, Pt)> {
+    vec![(r.lo, Pt::new(r.hi.x, r.lo.y)), (Pt::new(r.hi.x, r.lo.y), r.hi), (r.hi, Pt::new(r.lo.x, r.hi.y)), (Pt::new(r.lo.x, r.hi.y), r.lo)]
 }
 
 fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
@@ -82,13 +111,15 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
                 p.effort = v.clamp(0.1, 10.0);
             }
             // The board drawn round what was placed, as `pcbcraft place --fit` does; "fit": false keeps it.
+            // A size given is kept (`pcbcraft place --size`), a side not given chosen.
             p.fit = r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
+            p.size = size_of(r);
             let rep = place::place(&mut b, &p, &mut |_, st| {
                 progress(&Json::obj(vec![("op", "place".into()), ("step", st.step.into()), ("steps", st.steps.into()), ("wire", st.wire.into())]));
                 true
             });
             stats = Json::obj(vec![("wire_before", rep.wire_before.into()), ("wire_after", rep.wire_after.into()), ("ms", (rep.ms as f64).into())]);
-            if p.fit {
+            if p.fit || p.size.is_some() {
                 save.outline = Some(rep.region);
             }
         }
@@ -130,12 +161,33 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             stats = Json::obj(vec![("router", p.router.name().into()), ("centred", r.centred.moved.into())]);
         }
         "gplace_apply" => {
+            // The room the GPU had (op gplace), worked out again from the same board.
+            let size = size_of(r);
+            let room = size.map(|s| sized(&b, s));
             let (moved, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
                 Some(job) => job.apply(&mut b, r),
                 None => Err("no board on the GPU: op gplace first".to_string()),
             })?;
             stats = Json::obj(vec![("legalized", moved.into())]);
             save.outline = outline;
+            // The sides given stay as given, centred on the parts (the GPU packs them tight, not
+            // spread over the room); the others are drawn round the parts.
+            if let (Some((w, h)), Some(room)) = (size, room) {
+                let tight = outline.unwrap_or(room);
+                let snap = |v: f64| (v * 2.0).round() / 2.0;
+                let side = |given: bool, lo: f64, hi: f64, tlo: f64, thi: f64| {
+                    if !given {
+                        return (tlo, thi);
+                    }
+                    let l = snap((tlo + thi - (hi - lo)) / 2.0);
+                    (l, l + hi - lo)
+                };
+                let (lx, hx) = side(w > 0.0, room.lo.x, room.hi.x, tight.lo.x, tight.hi.x);
+                let (ly, hy) = side(h > 0.0, room.lo.y, room.hi.y, tight.lo.y, tight.hi.y);
+                let o = Aabb { lo: Pt::new(lx, ly), hi: Pt::new(hx, hy) };
+                b.edges = edges_of(o);
+                save.outline = Some(o);
+            }
         }
         _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo or gplace_apply")),
     }
@@ -148,7 +200,11 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
 /// The board for the GPU (gplace::Job::start); the job stays here for the evolution's plans and
 /// for putting the winner on the board.
 fn gplace(text: &str, r: &Json) -> Result<Json, String> {
-    let (b, _) = kicad::parse(text)?;
+    let (mut b, _) = kicad::parse(text)?;
+    // A size given is the room the candidates move in.
+    if let Some(s) = size_of(r) {
+        b.edges = edges_of(sized(&b, s));
+    }
     let (job, mut j) = Job::start(&b, r)?;
     j.set("op", "gplace".into());
     GPLACE.with(|g| *g.borrow_mut() = Some(job));
@@ -164,13 +220,22 @@ fn gplace_evo(r: &Json) -> Result<Json, String> {
     Ok(j)
 }
 
-/// A board as the page has it: its text, what to draw, its figures.
+/// A board as the page has it: its text, what to draw (the app's view of it, without 3D models:
+/// the page has none), its figures.
 fn shown(text: &str, stats: Option<Json>) -> Result<Json, String> {
     let (b, _) = kicad::parse(text)?;
-    let rep = drc::check(&b);
-    let mut sc = scene::scene(&b);
-    sc.set("airwires", scene::lines(&rep.airwires));
-    let mut j = Json::obj(vec![("board", text.into()), ("scene", sc), ("metrics", project::characterize(&b, &rep))]);
+    let mut sc = scene::view(&b, std::path::Path::new("sandbox.kicad_pcb"), false);
+    if let Json::Obj(items) = &mut sc {
+        for (k, v) in items.iter_mut() {
+            if let (true, Json::Arr(parts)) = (k == "parts", v) {
+                for p in parts.iter_mut() {
+                    p.set("model", Json::Null);
+                }
+            }
+        }
+    }
+    let metrics = sc.get("metrics").cloned().unwrap_or(Json::obj(vec![]));
+    let mut j = Json::obj(vec![("board", text.into()), ("scene", sc), ("metrics", metrics)]);
     if let Some(s) = stats {
         j.set("stats", s);
     }
@@ -257,6 +322,29 @@ mod tests {
         }
         let bad = got(call(r#"{"op":"nothing"}"#, &mut quiet));
         assert_eq!(bad.get("ok").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    /// A board size given is kept; a side left out is chosen round the parts.
+    #[test]
+    fn sized_board() {
+        let got = |s: String| Json::parse(&s).unwrap();
+        let mut quiet = |_: &Json| {};
+        let a = got(call(r#"{"op":"synth","parts":16,"seed":2}"#, &mut quiet));
+        let board = a.get("board").and_then(|v| v.as_str()).unwrap().to_string();
+        let size = |j: &Json| {
+            let m = j.get("metrics").unwrap();
+            (m.get("board_w").and_then(|v| v.as_f64()).unwrap(), m.get("board_h").and_then(|v| v.as_f64()).unwrap())
+        };
+        let place = |w: f64, h: f64| {
+            let req = Json::obj(vec![("op", "place".into()), ("board", board.clone().into()), ("effort", 0.2.into()), ("width", w.into()), ("height", h.into())]).write();
+            got(call(&req, &mut |_| {}))
+        };
+        assert_eq!(size(&place(60.0, 40.0)), (60.0, 40.0));
+        let (w, h) = size(&place(70.0, 0.0));
+        assert_eq!(w, 70.0);
+        assert!(h > 5.0 && h < 70.0, "{h}");
+        let (w, h) = size(&place(0.0, 0.0));
+        assert!(w > 5.0 && h > 5.0);
     }
 
     /// The GPU's way without a GPU: the board for it, a generation's plan from made-up figures,

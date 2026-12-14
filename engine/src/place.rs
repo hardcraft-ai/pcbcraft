@@ -32,7 +32,8 @@ pub struct PlaceParams {
     pub rotate: bool,
     /// Choose the board size: lay out a rectangle and shrink it around the result.
     pub fit: bool,
-    /// Board size given by the user (width, height in mm): used as it is, not shrunk.
+    /// Board size given by the user (width, height in mm): used as it is, not shrunk. A side of
+    /// zero is chosen, as without a size, and drawn tight round the result.
     pub size: Option<(f64, f64)>,
     /// Share of the board area covered by parts when the size is chosen.
     pub utilization: f64,
@@ -493,9 +494,18 @@ pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
         widest = widest.max(b.w().max(b.h()));
     }
     let area = total / p.utilization.clamp(0.05, 0.9);
-    let w = (area * p.aspect).sqrt().max(widest + 2.0 * p.edge_margin);
-    let h = (area / w).max((widest + 2.0 * p.edge_margin) / p.aspect.max(1.0));
-    ((w / p.grid).ceil() * p.grid, (h / p.grid).ceil() * p.grid)
+    let span = widest + 2.0 * p.edge_margin;
+    let up = |v: f64| (v / p.grid).ceil() * p.grid;
+    // A side the user gave is kept, the other made to hold the parts.
+    match p.size {
+        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => return (sw, sh),
+        Some((sw, _)) if sw > 0.0 => return (sw, up((area / sw).max(span))),
+        Some((_, sh)) if sh > 0.0 => return (up((area / sh).max(span)), sh),
+        _ => {}
+    }
+    let w = (area * p.aspect).sqrt().max(span);
+    let h = (area / w).max(span / p.aspect.max(1.0));
+    (up(w), up(h))
 }
 
 /// Locked copper as areas closed to parts: on the outer layers to parts on that side, on the
@@ -703,9 +713,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         let widest = items.iter().map(|i| i.bb.w().max(i.bb.h())).fold(0.0, f64::max) + 2.0 * p.edge_margin;
         w = w.max(widest);
         h = h.max(widest / p.aspect.max(1.0));
-        if let Some((sw, sh)) = p.size {
-            w = sw;
-            h = sh;
+        match p.size {
+            Some((sw, sh)) if sw > 0.0 && sh > 0.0 => (w, h) = (sw, sh),
+            Some((sw, _)) if sw > 0.0 => (w, h) = (sw, (area / sw).max(widest)),
+            Some((_, sh)) if sh > 0.0 => (w, h) = ((area / sh).max(widest), sh),
+            _ => {}
         }
         let mut fixed = Aabb::empty();
         for it in items.iter().filter(|i| !i.movable) {
@@ -986,11 +998,15 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             b.add(body.lo);
             b.add(body.hi);
         }
-        if !b.is_empty() && p.size.is_none() {
+        // A side the user gave stays as it is; a side chosen is drawn tight.
+        let (kw, kh) = p.size.map_or((false, false), |(w, h)| (w > 0.0, h > 0.0));
+        if !b.is_empty() && !(kw && kh) {
             let b = b.grow(p.edge_margin);
             let up = |v: f64| (v / p.grid).ceil() * p.grid;
             let down = |v: f64| (v / p.grid).floor() * p.grid;
-            region = Aabb { lo: Pt::new(down(b.lo.x), down(b.lo.y)), hi: Pt::new(up(b.hi.x), up(b.hi.y)) };
+            let (lx, hx) = if kw { (region.lo.x, region.hi.x) } else { (down(b.lo.x), up(b.hi.x)) };
+            let (ly, hy) = if kh { (region.lo.y, region.hi.y) } else { (down(b.lo.y), up(b.hi.y)) };
+            region = Aabb { lo: Pt::new(lx, ly), hi: Pt::new(hx, hy) };
         }
         board.edges = vec![
             (region.lo, Pt::new(region.hi.x, region.lo.y)),
