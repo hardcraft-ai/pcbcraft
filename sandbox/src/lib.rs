@@ -65,6 +65,10 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         return gplace(text, r);
     }
     let (mut b, doc) = kicad::parse(text)?;
+    // A new placement takes the tracks and vias of the old one away, as `pcbcraft place` does.
+    if matches!(op, "place" | "gplace_apply") {
+        b.drop_copper();
+    }
     let mut stats = Json::obj(vec![]);
     let mut save = kicad::SaveOptions::default();
     match op {
@@ -264,6 +268,11 @@ mod tests {
         let mut quiet = |_: &Json| {};
         let a = got(call(r#"{"op":"synth","parts":20,"seed":5}"#, &mut quiet));
         let board = a.get("board").and_then(|v| v.as_str()).unwrap().to_string();
+        // Routed first: the placement must take the old copper away.
+        let routed = got(call(&Json::obj(vec![("op", "route".into()), ("board", board.into())]).write(), &mut quiet));
+        ok(&routed);
+        assert!(!routed.get("scene").and_then(|s| s.get("tracks")).unwrap().as_arr().is_empty());
+        let board = routed.get("board").and_then(|v| v.as_str()).unwrap().to_string();
         let g = got(call(&Json::obj(vec![("op", "gplace".into()), ("board", board.clone().into()), ("cands", 16.0.into())]).write(), &mut quiet));
         ok(&g);
         let np = g.get("np").and_then(|v| v.as_f64()).unwrap() as usize;
@@ -281,6 +290,7 @@ mod tests {
         let r = got(call(&req, &mut quiet));
         ok(&r);
         assert!(r.get("stats").and_then(|s| s.get("legalized")).is_some());
-        assert!(r.get("scene").is_some());
+        let sc = r.get("scene").unwrap();
+        assert!(sc.get("tracks").unwrap().as_arr().is_empty() && sc.get("vias").unwrap().as_arr().is_empty(), "the old copper stayed");
     }
 }
