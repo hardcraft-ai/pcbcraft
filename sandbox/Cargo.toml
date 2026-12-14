@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 pcbcraft = { path = "../engine" }
+pcbcraft-gplace = { path = "../gplace" }
 
 [profile.release]
 opt-level = 3
