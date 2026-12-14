@@ -525,3 +525,35 @@ fn a_ball_off_the_grid_gets_its_via_in_the_middle() {
         assert_eq!(chk.count(k), 0, "{k}");
     }
 }
+
+/// FLUVA keeps a via in a named ball that no path came to while the ball's net is open: the via is
+/// what reaches the ball later, and a later `--link open` only has to go on from it. The run says
+/// so; routed without the fence the via is used (GitHub #28).
+#[test]
+fn fluva_keeps_the_via_of_a_named_ball_whose_net_stays_open() {
+    let mut b = board();
+    let net = b.parts[0].pads.iter().find(|d| d.name == "B2").unwrap().net;
+    let pads = b.abs_pads();
+    let ball = pads.iter().find(|ap| ap.part == 0 && b.parts[0].pads[ap.pad].name == "B2").unwrap().shape.c;
+    let tp = pads.iter().find(|ap| ap.part != 0 && ap.net == net).unwrap().shape.c;
+    let gnd = b.net_id("GND").unwrap();
+    let corner = |i: usize| {
+        let t = i as f64 * std::f64::consts::TAU / 16.0;
+        pcbcraft::geom::Pt::new(tp.x + 0.5 * t.cos(), tp.y + 0.5 * t.sin())
+    };
+    for i in 0..16 {
+        b.tracks.push(pcbcraft::board::Track { a: corner(i), b: corner(i + 1), width: 0.1, layer: 0, net: gnd, locked: true });
+    }
+    let p = RouteParams { router: route::RouterKind::Free, in_pad: vec!["U1.B2".into()], ..RouteParams::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    let chk = drc::check(&b);
+    assert!(chk.airwires.iter().any(|w| w.2 == net), "the fenced net stays open");
+    assert!(b.vias.iter().any(|v| v.net == net && v.pos.dist(ball) < 1e-6), "the via stays in B2");
+    let said = pcbcraft::link::escape_lines(&p, &r);
+    assert!(said.iter().any(|l| l.starts_with("  via kept   U1.B2:")), "{said:?}");
+    assert!(!said.iter().any(|l| l.starts_with("  taken back")), "{said:?}");
+    for k in ["clearance", "via_pad"] {
+        assert_eq!(chk.count(k), 0, "{k}");
+    }
+}

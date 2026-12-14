@@ -221,6 +221,10 @@ pub struct Outcome {
     /// Tracks of the board as it was handed over (by index) that the router took up: pieces out
     /// of pads that no path met.
     pub taken_up: Vec<usize>,
+    /// The vias in pads planned before routing that no path came to, as REF.PAD: true where the
+    /// via stays because its net is open (the way into a walled ball for a later run), false where
+    /// it went because the net was joined without it (GitHub #28).
+    pub in_pad_fate: Vec<(String, bool)>,
 }
 
 /// The free router's own settings, from the routing parameters.
@@ -468,9 +472,11 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
         }
     }
     let profile = out.profile.clone();
+    let fate = std::mem::take(&mut out.in_pad_fate);
     let mut r = Router::carrier(board, params, out);
     if let Some(g) = &planner {
         r.in_pad_of(g);
+        r.in_pad_fate = fate;
         // What was said of the balls named here is the router's own business: only those the
         // user named are told of.
         r.in_pad_missed.retain(|m| params.in_pad.iter().any(|w| m.starts_with(&format!("{w}:"))));
@@ -480,10 +486,6 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     (r, profile)
 }
 
-/// The escapes a path of the run came to, put at the head of the router's copper; the others are
-/// left out. One is used where a track or via the run laid for its net ends on its stub or its via,
-/// or where it is a plane net's via down to its plane. Should the board so have more links open
-/// than with every escape, every escape goes in.
 /// The balls of fine-pitch parts (`link::fine_ball`) that a track of their class cannot leave on
 /// the board without its routed copper: every way out ends within 1.5 mm, at the part's other
 /// balls or what else is fixed. As REF.PAD, those not named already.
@@ -525,6 +527,12 @@ fn walled_balls(board: &Board, params: &RouteParams) -> Vec<String> {
     out
 }
 
+/// The escapes a path of the run came to, put at the head of the router's copper; the others are
+/// left out. One is used where a track or via the run laid for its net ends on its stub or its via,
+/// or where it is a plane net's via down to its plane. Should the board so have more links open
+/// than with every escape, every escape goes in.
+/// A via in a pad nothing came to stays where its net is left open: a ball walled in is reached
+/// through it or not at all, and a later `--link open` has only the way on from it to find.
 fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome) {
     if escapes.is_empty() {
         return;
@@ -625,6 +633,24 @@ fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome)
         let (ta, va) = with(true);
         if open_with(&t, &v) > open_with(&ta, &va) {
             (t, v) = (ta, va);
+        }
+    }
+    // The vias in pads (no stub: the via is the pad's way down) that went: kept where the net is
+    // open with them gone, told either way.
+    let gone: Vec<usize> = (0..escapes.len()).filter(|&i| escapes[i].0.is_empty() && pad_of[i].is_some() && !v.iter().any(|w| w.net == escapes[i].1.net && w.pos.dist(escapes[i].1.pos) < 1e-6)).collect();
+    if !gone.is_empty() {
+        let mut b = board.clone();
+        b.tracks.extend(t.iter().cloned());
+        b.vias.extend(v.iter().cloned());
+        let open: std::collections::HashSet<usize> = drc::check(&b).airwires.iter().map(|w| w.2).collect();
+        for i in gone {
+            let q = &pads[pad_of[i].unwrap()];
+            let name = format!("{}.{}", board.parts[q.part].refdes, board.parts[q.part].pads[q.pad].name);
+            let stays = open.contains(&escapes[i].1.net);
+            if stays {
+                v.push(escapes[i].1.clone());
+            }
+            out.in_pad_fate.push((name, stays));
         }
     }
     out.profile.escapes = (escapes.len(), v.len() - out.vias.len());
@@ -2307,6 +2333,6 @@ impl<'b> Run<'b> {
         }
         let mut taken_up = self.taken_up.clone();
         taken_up.sort_unstable();
-        Outcome { nets, tracks, vias, warnings: std::mem::take(&mut self.warnings), walled, stats: std::mem::take(&mut self.ticks), profile: self.prof.clone(), taken_up }
+        Outcome { nets, tracks, vias, warnings: std::mem::take(&mut self.warnings), walled, stats: std::mem::take(&mut self.ticks), profile: self.prof.clone(), taken_up, in_pad_fate: Vec::new() }
     }
 }
