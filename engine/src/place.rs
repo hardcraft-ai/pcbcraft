@@ -10,7 +10,7 @@
 use crate::board::*;
 use crate::geom::*;
 use crate::rng::Rng;
-use std::time::Instant;
+use crate::clock::Instant;
 
 #[derive(Clone, Debug)]
 pub struct PlaceParams {

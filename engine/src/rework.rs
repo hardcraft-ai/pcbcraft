@@ -70,7 +70,7 @@ fn swap_of(board: &Board, a: usize, b: usize) -> Result<[(usize, Pt, f64); 2], S
 
 /// Several parts moved in one step, each to its place and turn.
 fn move_parts(board: &mut Board, moves: &[(usize, Pt, f64)], params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Result<MoveReport, String> {
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     if moves.iter().any(|m| m.0 >= board.parts.len()) {
         return Err("no such part".into());
     }
@@ -104,7 +104,7 @@ pub fn move_part_unrouted(board: &mut Board, index: usize, to: Pt, rot: f64) -> 
 }
 
 fn move_parts_unrouted(board: &mut Board, moves: &[(usize, Pt, f64)]) -> Result<MoveReport, String> {
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     if moves.iter().any(|m| m.0 >= board.parts.len()) {
         return Err("no such part".into());
     }
@@ -344,7 +344,7 @@ pub struct LinkReport {
 /// `fence` are areas the new copper keeps out of (for the time of this routing only). A net that is
 /// already whole is left as it is.
 pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (LinkReport, Option<Router>) {
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let open_of = |b: &Board| -> HashMap<usize, usize> { drc::check(b).unconnected.iter().map(|u| (u.0, u.1)).collect() };
     let before = open_of(board);
     let todo: Vec<usize> = nets.iter().cloned().filter(|n| before.contains_key(n)).collect();

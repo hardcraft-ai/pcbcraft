@@ -17,6 +17,7 @@ pub mod bench;
 pub mod centre;
 pub mod changes;
 pub mod classes;
+pub mod clock;
 pub mod copper;
 pub mod code2d;
 pub mod datasheet;

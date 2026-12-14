@@ -53,7 +53,7 @@ use self::geom::snap_pt;
 use crate::geom::{dist_pt_seg, dist_seg_seg, point_in_poly, Aabb, Pt};
 use crate::route::{self, IterStat, RouteParams, Router};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use crate::clock::Instant;
 
 /// The free router's own price of a via, mm of track (S8). Measured in step 4 on the seven PGM2023
 /// placements: 2.5 left 15 % fewer links open than 3.5 for 5 % more vias, still about two thirds
@@ -362,9 +362,13 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
         board.tracks.extend(tracks.iter().cloned());
         board.vias.push(via.clone());
     }
-    let variants = opts.variants();
+    let mut variants = opts.variants();
+    // A web page has one thread: the first variant alone there.
+    if cfg!(target_arch = "wasm32") {
+        variants.truncate(1);
+    }
     let mut out = if variants.len() <= 1 {
-        let mut run = Run::new(board, params, opts);
+        let mut run = Run::new(board, params, variants.first().unwrap_or(opts));
         run.route_all(cb, t0);
         run.final_check();
         run.outcome(t0)
