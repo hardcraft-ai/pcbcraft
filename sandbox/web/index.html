@@ -358,7 +358,7 @@ function piirra() {
         if (!(mask & (1 << li))) continue;
         // a pad on several layers is drawn once, on the topmost shown
         if (d[9] > 0 && li !== Math.min(...sc.layers.map((n, i) => i).filter((i) => (mask & (1 << i)) && nakyvat[sc.layers[i]]))) continue;
-        g.save(); g.translate(d[0], d[1]); g.rotate(-(d[5] - p.rot) * Math.PI / 180);
+        g.save(); g.translate(d[0], d[1]); g.rotate(-d[5] * Math.PI / 180);
         const hx = d[2], hy = d[3], rr = Math.min(d[4], hx, hy);
         g.beginPath();
         if (g.roundRect) g.roundRect(-hx, -hy, 2 * hx, 2 * hy, rr); else g.rect(-hx, -hy, 2 * hx, 2 * hy);
