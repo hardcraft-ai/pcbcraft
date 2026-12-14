@@ -1,0 +1,18 @@
+[package]
+name = "pcbcraft-gplace"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "pcbcraft: placement on the GPU natively (wgpu), the driver of the engine's gplace shader"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+pcbcraft = { path = "../engine" }
+wgpu = "31"
+pollster = "0.4"
+
+[[example]]
+name = "race"

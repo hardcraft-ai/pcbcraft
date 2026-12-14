@@ -82,7 +82,10 @@
     </section>
     <section class="vaihe">
       <h2>2 · Place</h2>
-      <label><span>Effort<small>work per part</small></span><input id="vaiva" type="number" min="0.1" max="10" step="0.1" value="1"></label>
+      <label><span>Placer<small id="gpuhuom">annealing on the processor, or many at once on the GPU</small></span><select id="sijoittaja"><option value="cpu">Annealing (CPU)</option><option value="gpu">GPU, WebGPU</option></select></label>
+      <label class="gpu"><span>Candidates<small>placements tried at once</small></span><input id="ehdokkaat" type="number" min="8" max="4096" step="8" value="512"></label>
+      <label class="gpu"><span>Generations<small>keep the best, try again</small></span><input id="sukupolvet" type="number" min="0" max="100" value="10"></label>
+      <label class="cpu"><span>Effort<small>work per part</small></span><input id="vaiva" type="number" min="0.1" max="10" step="0.1" value="1"></label>
       <label><span>Fit the board<small>outline drawn round the parts</small></span><select id="sovita"><option value="1">yes</option><option value="0">no</option></select></label>
       <label><span>Seed</span><input id="psiemen" type="number" min="0" value="1"></label>
       <div class="napit"><button id="sijoita" data-umami-event="sandbox-place">Place</button></div>
@@ -114,6 +117,7 @@
     </div>
   </main>
 </div>
+<script src="gplace.js"></script>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -208,10 +212,72 @@ async function teeLevy() {
   if (t) kirjaa(t, `board ${parts} parts, ${layers} layers, seed ${seed}${placed ? ', tidy' : ''}`);
 }
 async function sijoita() {
+  if ($('sijoittaja').value === 'gpu') return gpuSijoita();
   const t = await aja({ op: 'place', board: levy.board, seed: luku('psiemen'), effort: luku('vaiva'), fit: $('sovita').value === '1' }, 'Placing');
   if (t) kirjaa(t, `placed (effort ${luku('vaiva')}, seed ${luku('psiemen')})`);
   return t;
 }
+// Placing on the GPU: the engine (in the worker) gives the board as tables and random starts,
+// the GPU moves all candidates at once and the canvas shows them, the engine plans each
+// generation and at the end makes the best free of overlap and puts it on the board.
+let gpuAjossa = false;
+async function gpuSijoita() {
+  napit(true);
+  const t0 = performance.now(), seed = luku('psiemen'), cands = luku('ehdokkaat'), gens = luku('sukupolvet');
+  tila('<b>GPU</b> · preparing…');
+  const prob = await kysy({ op: 'gplace', board: levy.board, cands, seed, gens });
+  if (!prob.ok) { tila(`<span class="huono">GPU placing failed:</span> ${prob.error}`); napit(false); return null; }
+  const naytaGpu = (l) => {
+    const dpr = window.devicePixelRatio || 1, r = kangas.getBoundingClientRect();
+    if (kangas.width !== Math.round(r.width * dpr) || kangas.height !== Math.round(r.height * dpr)) { kangas.width = Math.round(r.width * dpr); kangas.height = Math.round(r.height * dpr); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pcbcraftGPlace.draw(g, r.width, r.height, prob, l);
+  };
+  const vaiheet = { descent: 'smooth placement', anneal: 'annealing', evolve: 'generations', done: 'done' };
+  let res;
+  gpuAjossa = true;
+  try {
+    res = await pcbcraftGPlace.run(prob, {
+      look: (l) => {
+        naytaGpu(l);
+        let b = 0;
+        for (let q = 1; q < l.c; q++) if (l.score[4 * q + 3] < l.score[4 * b + 3]) b = q;
+        tila(`<b>GPU</b> · ${vaiheet[l.stage]} · ${Math.round(100 * l.done)} % · ${l.c} candidates · best wiring ${l.score[4 * b].toFixed(0)} mm` + (prob.anneal ? '' : ' · <span class="huono">too large to anneal on the GPU</span>'));
+        return true;
+      },
+      plan: async (score) => {
+        const e = await kysy({ op: 'gplace_evo', score: Array.from(score) });
+        if (!e.ok) throw new Error(e.error);
+        return e;
+      },
+    });
+  } catch (e) {
+    gpuAjossa = false;
+    tila(`<span class="huono">GPU placing failed:</span> ${e.message || e}`); napit(false); return null;
+  }
+  gpuAjossa = false;
+  naytaGpu(res);
+  const np = prob.np, b = res.best;
+  const ap = await kysy({ op: 'gplace_apply', board: levy.board, pos: Array.from(res.pos.subarray(2 * b * np, 2 * (b + 1) * np)), turn: Array.from(res.turn.subarray(b * np, (b + 1) * np)), fit: $('sovita').value === '1' });
+  if (!ap.ok) { tila(`<span class="huono">GPU placing failed:</span> ${ap.error}`); napit(false); return null; }
+  ap.s = (performance.now() - t0) / 1000;
+  kirjaa(ap, `placed on the GPU (${cands} candidates, ${prob.anneal ? gens : 0} generations, seed ${seed}, ${(res.ms / 1000).toFixed(1)} s on the GPU)`);
+  return ap;
+}
+function naytaSijoittaja() {
+  const gpu = $('sijoittaja').value === 'gpu';
+  for (const l of document.querySelectorAll('label.gpu')) l.style.display = gpu ? '' : 'none';
+  for (const l of document.querySelectorAll('label.cpu')) l.style.display = gpu ? 'none' : '';
+}
+$('sijoittaja').onchange = naytaSijoittaja;
+naytaSijoittaja();
+pcbcraftGPlace.available().then((miksi) => {
+  if (!miksi) return;
+  const o = $('sijoittaja').querySelector('option[value=gpu]');
+  o.disabled = true; o.textContent += ' (not here)';
+  $('gpuhuom').textContent = `GPU: ${miksi}`;
+});
+
 async function reitita() {
   const router = $('reititin').value;
   const t = await aja({ op: 'route', board: levy.board, router, grid: luku('ruutu'), max_iter: luku('kierrokset'), passes: luku('passit'), via_cost: luku('viahinta') }, 'Routing');
@@ -339,10 +405,11 @@ function piirra() {
 // pan and zoom
 let veto = null;
 kangas.addEventListener('pointerdown', (e) => { veto = { x: e.clientX, y: e.clientY, ox: nakyma.x, oy: nakyma.y }; kangas.setPointerCapture(e.pointerId); kangas.style.cursor = 'grabbing'; });
-kangas.addEventListener('pointermove', (e) => { if (!veto) return; nakyma.x = veto.ox - (e.clientX - veto.x) / nakyma.s; nakyma.y = veto.oy - (e.clientY - veto.y) / nakyma.s; piirra(); });
+kangas.addEventListener('pointermove', (e) => { if (!veto || gpuAjossa) return; nakyma.x = veto.ox - (e.clientX - veto.x) / nakyma.s; nakyma.y = veto.oy - (e.clientY - veto.y) / nakyma.s; piirra(); });
 kangas.addEventListener('pointerup', () => { veto = null; kangas.style.cursor = 'grab'; });
 kangas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (gpuAjossa) return;
   const r = kangas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
   const bx = nakyma.x + mx / nakyma.s, by = nakyma.y + my / nakyma.s;
   nakyma.s *= Math.exp(-e.deltaY * 0.0015);
@@ -350,7 +417,7 @@ kangas.addEventListener('wheel', (e) => {
   piirra();
 }, { passive: false });
 kangas.addEventListener('dblclick', () => { if (levy) { sovita(); piirra(); } });
-window.addEventListener('resize', () => { if (levy) { sovita(); piirra(); } });
+window.addEventListener('resize', () => { if (levy && !gpuAjossa) { sovita(); piirra(); } });
 
 // a board to start with
 napit(true);

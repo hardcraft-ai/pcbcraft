@@ -16,6 +16,7 @@ tauri-build = { version = "2.7", features = [] }
 tauri = { version = "2.12", features = [] }
 tauri-plugin-dialog = "2"
 pcbcraft = { path = "../../engine" }
+pcbcraft-gplace = { path = "../../gplace" }
 
 [profile.release]
 strip = true

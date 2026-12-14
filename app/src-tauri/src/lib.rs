@@ -197,6 +197,31 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
     session::run_place(params, events(&app), &state)
 }
 
+/// Placing on the GPU natively (wgpu): WKWebView has no WebGPU before macOS 26, so the app drives
+/// the GPU and sends the page the best candidates to draw while they move.
+#[tauri::command]
+fn run_gplace(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    session::run_gplace(
+        params,
+        events(&app),
+        &state,
+        Box::new(|pr, run, pos0, turn0, look| {
+            let g = pcbcraft_gplace::gpu::Gpu::new()?;
+            let mut last = std::time::Instant::now();
+            let o = g.run(pr, run, pos0, turn0, 1, &mut |s| {
+                // A few looks a second: each one is a read back from the GPU and a message.
+                if last.elapsed().as_millis() < 90 {
+                    return true;
+                }
+                last = std::time::Instant::now();
+                look(pcbcraft_gplace::gpu::look_json(pr.np, s, 49))
+            });
+            let (b, np) = (o.best(), pr.np);
+            Ok((o.pos[b * np..(b + 1) * np].to_vec(), o.turn[b * np..(b + 1) * np].to_vec()))
+        }),
+    )
+}
+
 #[tauri::command]
 fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
     session::run_route(params, events(&app), &state)
@@ -355,6 +380,7 @@ pub fn run() {
             board_view,
             propose_size,
             run_place,
+            run_gplace,
             run_route,
             run_optimize,
             stop_run,

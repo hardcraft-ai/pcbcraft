@@ -76,6 +76,12 @@
         "category": "PCBCraft"
       },
       {
+        "command": "pcbcraft.gpuPlace",
+        "title": "Place the parts on the GPU",
+        "category": "PCBCraft",
+        "icon": "$(rocket)"
+      },
+      {
         "command": "pcbcraft.fault",
         "title": "Show a fault on the board",
         "category": "PCBCraft"
@@ -177,6 +183,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "pcbcraft.gpuPlace",
+          "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",
+          "group": "navigation"
+        },
         {
           "command": "pcbcraft.diff",
           "when": "activeCustomEditorId == 'pcbcraft.board' || activeWebviewPanelId == 'pcbcraft'",

@@ -34,6 +34,7 @@ function activate(context) {
     vscode.commands.registerCommand('pcbcraft.open', (uri) => open(context, uri)),
     vscode.commands.registerCommand('pcbcraft.check', () => panels.forEach((p) => p.check())),
     vscode.commands.registerCommand('pcbcraft.fault', showFault),
+    vscode.commands.registerCommand('pcbcraft.gpuPlace', gpuPlace),
     vscode.commands.registerCommand('pcbcraft.diff', (uri) => showDiff(context, uri)),
     vscode.commands.registerCommand('pcbcraft.diffItem', (a, b) => diffItem(context, a, b)),
     vscode.commands.registerCommand('pcbcraft.skills', () => skills(context, true)),
@@ -356,6 +357,16 @@ async function open(context, uri) {
   }
 }
 
+/// Place the parts of the board in the tab on the GPU: the tab's page drives it (WebGPU), shows
+/// the candidates while they move and writes the best into the board file, kept as a restore point.
+async function gpuPlace(uri) {
+  const file = uri?.fsPath || [...panels.values()].find((p) => p.panel.active)?.file || [...panels.keys()][0];
+  const p = file && panels.get(file);
+  if (!p) return vscode.window.showInformationMessage('PCBCraft: open the board first (PCBCraft: Open the board).');
+  p.panel.reveal();
+  p.panel.webview.postMessage({ type: 'gplace', note: 'placed on the GPU' });
+}
+
 async function showFault() {
   const items = [];
   panels.forEach((p) => p.faults.forEach((f) => items.push({ label: f.kind, description: f.what, detail: `(${f.x.toFixed(2)}, ${f.y.toFixed(2)}) on ${path.basename(p.file)}`, p, f })));
@@ -495,6 +506,7 @@ class BoardPanel {
       if (m.error != null) w.reject(m.error);
       else w.resolve(m.value);
     } else if (m.type === 'event') (handlers[m.event] || []).forEach((f) => f({ payload: m.payload }));
+    else if (m.type === 'gplace') window.pcbcraft?.gpuPlace({ save: true, note: m.note || '' });
   });
   window.__TAURI__ = {
     core: { invoke: (cmd, args) => new Promise((resolve, reject) => { const id = next++; waiting.set(id, { resolve, reject }); host.postMessage({ type: 'call', id, cmd, args }); }) },

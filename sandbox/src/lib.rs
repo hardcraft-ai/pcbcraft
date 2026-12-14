@@ -7,6 +7,9 @@
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1}
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
 //!   {"op":"view","board":TEXT}
+//!   {"op":"gplace","board":TEXT,"cands":512,"seed":1}      the board for the GPU (web/gplace.js)
+//!   {"op":"gplace_evo","score":[...]}                       the next generation's plan
+//!   {"op":"gplace_apply","board":TEXT,"pos":[...],"turn":[...],"fit":true}
 //! Each answer has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it),
 //! the board's figures ("metrics", as the queue keeps them) and "ok"; or "ok": false and "error".
 //! While it works it tells the page how far it is through `pcbcraft_progress` (a line of JSON),
@@ -14,17 +17,12 @@
 
 use pcbcraft::json::Json;
 use pcbcraft::{drc, kicad, place, project, route, scene, synth};
+use pcbcraft::gplace::job::Job;
+use std::cell::RefCell;
 
-/// The answer to one request, as JSON text.
-pub fn call(req: &str, progress: &mut dyn FnMut(&Json)) -> String {
-    let ans = match Json::parse(req).and_then(|r| answer(&r, progress)) {
-        Ok(mut j) => {
-            j.set("ok", true.into());
-            j
-        }
-        Err(e) => Json::obj(vec![("ok", false.into()), ("error", e.into())]),
-    };
-    ans.write()
+thread_local! {
+    /// The board on the GPU now and its evolution, between the page's calls.
+    static GPLACE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 
 fn num(r: &Json, k: &str) -> Option<f64> {
@@ -47,7 +45,13 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         p.placed = r.get("placed").and_then(|v| v.as_bool()).unwrap_or(false);
         return shown(&synth::board(&p), None);
     }
+    if op == "gplace_evo" {
+        return gplace_evo(r);
+    }
     let text = r.get("board").and_then(|v| v.as_str()).ok_or("a request names its board")?;
+    if op == "gplace" {
+        return gplace(text, r);
+    }
     let (mut b, doc) = kicad::parse(text)?;
     let mut stats = Json::obj(vec![]);
     let mut save = kicad::SaveOptions::default();
@@ -109,11 +113,38 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             });
             stats = Json::obj(vec![("router", p.router.name().into()), ("centred", r.centred.moved.into())]);
         }
-        _ => return Err(format!("no op {op}: synth, place, route or view")),
+        "gplace_apply" => {
+            let (moved, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
+                Some(job) => job.apply(&mut b, r),
+                None => Err("no board on the GPU: op gplace first".to_string()),
+            })?;
+            stats = Json::obj(vec![("legalized", moved.into())]);
+            save.outline = outline;
+        }
+        _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo or gplace_apply")),
     }
     let text = kicad::to_string(&b, &doc, &save);
     let mut j = shown(&text, Some(stats))?;
     j.set("op", op.into());
+    Ok(j)
+}
+
+/// The board for the GPU (gplace::Job::start); the job stays here for the evolution's plans and
+/// for putting the winner on the board.
+fn gplace(text: &str, r: &Json) -> Result<Json, String> {
+    let (b, _) = kicad::parse(text)?;
+    let (job, mut j) = Job::start(&b, r)?;
+    j.set("op", "gplace".into());
+    GPLACE.with(|g| *g.borrow_mut() = Some(job));
+    Ok(j)
+}
+
+fn gplace_evo(r: &Json) -> Result<Json, String> {
+    let mut j = GPLACE.with(|g| match g.borrow_mut().as_mut() {
+        Some(job) => job.plan(r),
+        None => Err("no board on the GPU: op gplace first".to_string()),
+    })?;
+    j.set("op", "gplace_evo".into());
     Ok(j)
 }
 
@@ -210,5 +241,34 @@ mod tests {
         }
         let bad = got(call(r#"{"op":"nothing"}"#, &mut quiet));
         assert_eq!(bad.get("ok").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    /// The GPU's way without a GPU: the board for it, a generation's plan from made-up figures,
+    /// and a start put on the board, made free of overlap.
+    #[test]
+    fn gplace_ops() {
+        let got = |s: String| Json::parse(&s).unwrap();
+        let ok = |j: &Json| assert_eq!(j.get("ok").and_then(|v| v.as_bool()), Some(true), "{}", j.write());
+        let mut quiet = |_: &Json| {};
+        let a = got(call(r#"{"op":"synth","parts":20,"seed":5}"#, &mut quiet));
+        let board = a.get("board").and_then(|v| v.as_str()).unwrap().to_string();
+        let g = got(call(&Json::obj(vec![("op", "gplace".into()), ("board", board.clone().into()), ("cands", 16.0.into())]).write(), &mut quiet));
+        ok(&g);
+        let np = g.get("np").and_then(|v| v.as_f64()).unwrap() as usize;
+        assert_eq!(g.get("pos0").unwrap().as_arr().len(), 16 * np * 2);
+        assert_eq!(g.get("params").unwrap().as_arr().len(), 28);
+        assert!(g.get("shader").and_then(|v| v.as_str()).unwrap().contains("fn anneal"));
+        let score: Vec<Json> = (0..16).flat_map(|c| [Json::Num(100.0 + c as f64), Json::Num(0.0), Json::Num(0.0), Json::Num(100.0 + c as f64)]).collect();
+        let e = got(call(&Json::obj(vec![("op", "gplace_evo".into()), ("score", Json::Arr(score))]).write(), &mut quiet));
+        ok(&e);
+        assert_eq!(e.get("E").unwrap().as_arr().len(), 9 * 16);
+        assert_eq!(e.get("best").and_then(|v| v.as_f64()), Some(0.0));
+        let pos: Vec<Json> = g.get("pos0").unwrap().as_arr()[..2 * np].to_vec();
+        let turn: Vec<Json> = g.get("turn0").unwrap().as_arr()[..np].to_vec();
+        let req = Json::obj(vec![("op", "gplace_apply".into()), ("board", board.into()), ("pos", Json::Arr(pos)), ("turn", Json::Arr(turn))]).write();
+        let r = got(call(&req, &mut quiet));
+        ok(&r);
+        assert!(r.get("stats").and_then(|s| s.get("legalized")).is_some());
+        assert!(r.get("scene").is_some());
     }
 }

@@ -10,10 +10,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcbcraft-gplace"
+version = "0.1.0"
+dependencies = [
+ "pcbcraft",
+]
+
+[[package]]
 name = "pcbcraft-sandbox"
 version = "0.1.0"
 dependencies = [
  "pcbcraft",
+ "pcbcraft-gplace",
 ]
 
 [[package]]
