@@ -67,20 +67,22 @@ tests() {
 # The command in use on this machine is a copy of the build, put in place whole once it is signed: cargo
 # writes its output where it stands, and a daemon that started in the seconds between the link and the
 # signature ran a program the machine had not seen, and asked for the removable volume again. Only the
-# build of the usual target folder is installed (~/.local/bin/pcbcraft points at the copy).
+# build of the usual target folder is installed.
+# The copy is on the machine's own disk (PCBCRAFT_BIN, by default ~/.local/bin), not beside the build
+# on the removable volume: macOS asks whether the daemon may reach the local network by reading the
+# daemon's program, and the service that asks (nehelper) may not open a file on a removable volume;
+# pcbcraft-store's connections to the database were refused then with "No route to host" (PCB-378).
 install() {
   [ -d "$H/cargo/bin" ] && [ "${CARGO_TARGET_DIR:-}" = "$H/target/pcbcraft" ] || return 0
-  b="$H/bin"; mkdir -p "$b"
+  b="${PCBCRAFT_BIN:-$HOME/.local/bin}"; mkdir -p "$b"
   for n in pcbcraft pcbcraft-store; do
     f="$CARGO_TARGET_DIR/release/$n"
-    [ -f "$f" ] && ! cmp -s "$f" "$b/$n" || continue
+    [ -f "$f" ] && { [ -L "$b/$n" ] || ! cmp -s "$f" "$b/$n"; } || continue
     if [ -x "${PCBCRAFT_SIGN:-$H/sign.sh}" ] && codesign -dv "$f" 2>&1 | grep -q '^Signature=adhoc'; then
       echo "$n was not installed: the build is not signed"; continue
     fi
     cp -p "$f" "$b/.$n.new" && mv -f "$b/.$n.new" "$b/$n"
   done
-  l="$HOME/.local/bin/pcbcraft"
-  if [ -d "$(dirname "$l")" ] && [ "$(readlink "$l")" != "$b/pcbcraft" ]; then ln -sfn "$b/pcbcraft" "$l"; fi
 }
 # pcbcraft-store, the program that speaks to a PostgreSQL database (pcbcraft db, the daemon's runs):
 # a crate of its own, so that the engine keeps no dependencies. Built into the engine's target folder,
