@@ -36,6 +36,7 @@
 //! the grid router's defaults, that is, where someone set them: [`FreeOpts::of`]. A value set to just
 //! the grid default reads as not set; that is the one price of keeping `RouteParams` as it is.
 
+pub mod field;
 pub mod geom;
 pub mod hull;
 pub mod search;
@@ -79,6 +80,50 @@ pub const PASSES: usize = 8;
 pub const CASCADE: usize = 3;
 /// Searches one transaction may spend routing again what it took up.
 pub const TX_SEARCHES: usize = 8;
+/// Runs side by side unless `--jobs` says otherwise: a fixed number, so that the result is the same
+/// on every machine (fewer cores take longer). Measured on the seven PGM2023 placements: one run
+/// leaves 86 links open, three side by side 74, six 71, ten 65 (each about as long as one run on
+/// a machine of ten cores).
+pub const SIDE: usize = 10;
+/// The variants there are ([`FreeOpts::variants`]).
+pub const VARIANTS: usize = 10;
+/// A link shorter than this is searched without a cost field (a trial, PCB-375), mm.
+pub const FIELD_FROM: f64 = 3.0;
+/// The rescue after the passes: searches a transaction may spend, how deep its evictions may
+/// lead, rounds at most, and the casts it may spend in all.
+pub const RESCUE_TX_SEARCHES: usize = 24;
+pub const RESCUE_CASCADE: usize = 8;
+pub const RESCUE_ROUNDS: usize = 4;
+pub const RESCUE_CASTS: usize = 8_000_000;
+/// The rescue's prices of moving copper, as a share of the passes', and the weight of the
+/// distance still to go in its searches ([`HEURISTIC`] in the passes).
+pub const RESCUE_PRICE: f64 = 1.0;
+pub const RESCUE_WEIGHT: f64 = 1.2;
+/// The weight of the distance still to go in a search (`Costs::weight`).
+pub const HEURISTIC: f64 = 1.2;
+
+/// The limits of the rescue after the passes.
+#[derive(Clone, Copy, Debug)]
+pub struct Rescue {
+    /// Rounds at most; 0: no rescue.
+    pub rounds: usize,
+    /// Searches a transaction may spend.
+    pub searches: usize,
+    /// How deep its evictions may lead.
+    pub depth: usize,
+    /// Casts it may spend in all.
+    pub casts: usize,
+    /// Its prices of moving copper, as a share of the passes'.
+    pub price: f64,
+    /// The weight of the distance still to go in its searches.
+    pub weight: f64,
+}
+
+impl Default for Rescue {
+    fn default() -> Rescue {
+        Rescue { rounds: RESCUE_ROUNDS, searches: RESCUE_TX_SEARCHES, depth: RESCUE_CASCADE, casts: RESCUE_CASTS, price: RESCUE_PRICE, weight: RESCUE_WEIGHT }
+    }
+}
 /// The polish sweep's price of a via and of running across a layer's direction, where the
 /// parameters keep the grid router's defaults.
 pub const FREE_OPT_VIA_COST: f64 = 5.0;
@@ -144,6 +189,18 @@ pub struct Profile {
     pub stubs_taken: usize,
     /// Paths cut short at their first touch of their net's copper.
     pub trimmed: usize,
+    /// Runs side by side, and which of them was kept (0: the first).
+    pub side: (usize, usize),
+    /// Cost fields worked out, and the time they took.
+    pub fields: usize,
+    pub field_ms: u128,
+    /// Escapes planned before the run, and of those kept.
+    pub escapes: (usize, usize),
+    /// Rounds of the rescue run, and the links it joined.
+    pub rescue_rounds: usize,
+    pub rescued: usize,
+    /// In the rescue: searches, those that ran out of casts, transactions, those undone.
+    pub rescue_spent: [usize; 4],
 }
 
 /// A routing by the free router, as it hands it back.
@@ -184,6 +241,23 @@ pub struct FreeOpts {
     pub opt_dir_penalty: f64,
     /// Tracks slid to the middle of their gaps after (`route::centred`, by `RouteParams::centre`).
     pub centre: bool,
+    /// The rescue after the passes.
+    pub rescue: Rescue,
+    /// The escapes of dense parts and the vias in pads named (`--in-pad`, `--learn`), as the grid
+    /// router plans them, laid before the run (`PCBCRAFT_FREE_ESCAPES=0` leaves them out, for trials).
+    pub escapes: bool,
+    /// The weight of the distance still to go in the searches ([`HEURISTIC`]).
+    pub weight: f64,
+    /// The cost round what is fixed as the searches' estimate: its raster's cell (None: none),
+    /// and how much more than `weight` it weighs.
+    pub field: Option<f64>,
+    pub field_weight: f64,
+    /// Runs side by side, each a variant of these settings ([`FreeOpts::variants`]); the best is
+    /// kept. 1: this one alone.
+    pub side: usize,
+    /// Stirs the order of the nets in a pass (0: none): each net's shortest link is taken as up to
+    /// a third longer or shorter, by a number made of the net and this.
+    pub stir: u64,
 }
 
 impl FreeOpts {
@@ -195,7 +269,7 @@ impl FreeOpts {
             angles: Angles::Oct45,
             via_cost: if p.via_cost != grid.via_cost { p.via_cost } else { FREE_VIA_COST },
             dir_penalty: if p.dir_penalty != grid.dir_penalty { p.dir_penalty } else { FREE_DIR_PENALTY },
-            casts: CASTS,
+            casts: casts_of_env().map_or(CASTS, |c| c.0),
             max_vias: MAX_VIAS,
             passes: PASSES.min(p.max_iter.max(1)),
             evict: true,
@@ -203,8 +277,64 @@ impl FreeOpts {
             opt_via_cost: if p.opt_via_cost != grid.opt_via_cost { p.opt_via_cost } else { FREE_OPT_VIA_COST },
             opt_dir_penalty: if p.opt_dir_penalty != grid.opt_dir_penalty { p.opt_dir_penalty } else { FREE_OPT_DIR_PENALTY },
             centre: p.centre,
+            rescue: rescue_of_env().unwrap_or_default(),
+            escapes: std::env::var("PCBCRAFT_FREE_ESCAPES").map_or(true, |v| v != "0"),
+            weight: env_f64("PCBCRAFT_FREE_WEIGHT").unwrap_or(HEURISTIC),
+            field: env_f64("PCBCRAFT_FREE_FIELD").filter(|&c| c > 0.0),
+            field_weight: env_f64("PCBCRAFT_FREE_FIELD_W").unwrap_or(1.0),
+            side: env_f64("PCBCRAFT_FREE_SIDE").map_or(if p.rescue_jobs > 0 { p.rescue_jobs.min(VARIANTS) } else { SIDE }, |v| (v.max(1.0) as usize).min(VARIANTS)),
+            stir: env_f64("PCBCRAFT_FREE_STIR").map_or(0, |v| v as u64),
         }
     }
+}
+
+fn env_f64(name: &str) -> Option<f64> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+impl FreeOpts {
+    /// The settings of `side` runs side by side: these first, then others that weigh the distance
+    /// still to go differently, with and without the cost round what is fixed. On a dense board a
+    /// small change moves which links stay open both ways; of several runs the best is kept.
+    pub fn variants(&self) -> Vec<FreeOpts> {
+        let mut out = vec![self.clone()];
+        let others: [(f64, Option<f64>, f64, u64); 9] = [
+            (HEURISTIC, Some(0.2), 1.4, 0),
+            (HEURISTIC, Some(0.2), 1.0, 0),
+            (HEURISTIC, None, 1.0, 1),
+            (HEURISTIC, Some(0.2), 1.4, 2),
+            (1.5, None, 1.0, 0),
+            (HEURISTIC, None, 1.0, 3),
+            (HEURISTIC, Some(0.2), 1.0, 4),
+            (1.5, Some(0.2), 1.4, 5),
+            (HEURISTIC, None, 1.0, 6),
+        ];
+        for (w, f, fw, stir) in others {
+            if out.len() >= self.side {
+                break;
+            }
+            let o = FreeOpts { weight: w, field: f, field_weight: fw, stir, side: 1, ..self.clone() };
+            if !out.iter().any(|x| x.weight == o.weight && x.field == o.field && x.field_weight == o.field_weight && x.stir == o.stir) {
+                out.push(o);
+            }
+        }
+        out
+    }
+}
+
+/// `PCBCRAFT_FREE_CASTS=first,most`: a search's casts in the first pass and at most, for trials.
+fn casts_of_env() -> Option<(usize, usize)> {
+    let v = std::env::var("PCBCRAFT_FREE_CASTS").ok()?;
+    let n: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (n.len() == 2).then(|| (n[0], n[1]))
+}
+
+/// `PCBCRAFT_FREE_RESCUE=rounds,searches,depth,casts,price,weight`: the rescue's limits, for
+/// trials (a developer's switch, like `PCBCRAFT_FREE_PROFILE`).
+fn rescue_of_env() -> Option<Rescue> {
+    let v = std::env::var("PCBCRAFT_FREE_RESCUE").ok()?;
+    let n: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (n.len() == 6).then(|| Rescue { rounds: n[0] as usize, searches: n[1] as usize, depth: n[2] as usize, casts: n[3] as usize, price: n[4], weight: n[5] })
 }
 
 /// Route the board off the grid. `route::route` calls this after `route::clear_for`, so the
@@ -223,12 +353,58 @@ pub fn route_with(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: 
 /// [`route_with`], with what the run spent and met.
 pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> (Router, Profile) {
     let t0 = Instant::now();
-    let mut out = {
+    // The escapes of dense parts and the vias in pads named, planned by the grid router as it plans
+    // its own (one code for both routers): copper of their nets from here, which the run builds on.
+    let planner = opts.escapes.then(|| Router::new(board, params));
+    let escapes = planner.as_ref().map(|g| g.escapes()).unwrap_or_default();
+    let (nt, nv) = (board.tracks.len(), board.vias.len());
+    for (tracks, via) in &escapes {
+        board.tracks.extend(tracks.iter().cloned());
+        board.vias.push(via.clone());
+    }
+    let variants = opts.variants();
+    let mut out = if variants.len() <= 1 {
         let mut run = Run::new(board, params, opts);
         run.route_all(cb, t0);
         run.final_check();
         run.outcome(t0)
+    } else {
+        // The first on this thread, telling the callback as it goes; the others beside it.
+        let b: &Board = board;
+        let (first, others) = std::thread::scope(|s| {
+            let hands: Vec<_> = variants[1..]
+                .iter()
+                .map(|o| {
+                    s.spawn(move || {
+                        let mut run = Run::new(b, params, o);
+                        run.route_all(&mut |_, _| true, t0);
+                        run.final_check();
+                        run.outcome(t0)
+                    })
+                })
+                .collect();
+            let mut run = Run::new(b, params, &variants[0]);
+            run.route_all(cb, t0);
+            run.final_check();
+            let first = run.outcome(t0);
+            (first, hands.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<Outcome>>())
+        });
+        let score = |o: &Outcome| (o.nets.iter().map(|n| n.missing).sum::<usize>(), o.vias.len(), (o.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>() * 1000.0) as i64);
+        let mut best = first;
+        let mut which = 0;
+        for (i, o) in others.into_iter().enumerate() {
+            if score(&o) < score(&best) {
+                best = o;
+                which = i + 1;
+            }
+        }
+        best.profile.side = (variants.len(), which);
+        best
     };
+    // The escapes come off the board again; those a path came to go with the router's copper.
+    board.tracks.truncate(nt);
+    board.vias.truncate(nv);
+    take_escapes(board, &escapes, &mut out);
     // Pieces out of pads that no path met go: they would end in nothing.
     let mut gone = out.taken_up.clone();
     gone.sort_unstable();
@@ -278,9 +454,123 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     }
     let profile = out.profile.clone();
     let mut r = Router::carrier(board, params, out);
+    if let Some(g) = &planner {
+        r.in_pad_of(g);
+    }
     r.centred = centred;
     cb(&r, &st);
     (r, profile)
+}
+
+/// The escapes a path of the run came to, put at the head of the router's copper; the others are
+/// left out. One is used where a track or via the run laid for its net ends on its stub or its via,
+/// or where it is a plane net's via down to its plane. Should the board so have more links open
+/// than with every escape, every escape goes in.
+fn take_escapes(board: &Board, escapes: &[(Vec<Track>, Via)], out: &mut Outcome) {
+    if escapes.is_empty() {
+        return;
+    }
+    let nl = board.layers.len();
+    let planes = board.plane_layer_mask();
+    // A path that ends on the escape's own pad came to the pad, not to the escape.
+    let pads = board.abs_pads();
+    let start = |(tracks, via): &(Vec<Track>, Via)| tracks.first().map_or(via.pos, |t| t.a);
+    let pad_of: Vec<Option<usize>> = escapes.iter().map(|e| pads.iter().position(|q| q.net == e.1.net && q.shape.sdf(start(e)) <= 1e-6)).collect();
+    // The ends of the router's copper of a net, with the layers they are on.
+    let ends: Vec<(usize, Pt, u32)> = out
+        .tracks
+        .iter()
+        .flat_map(|t| [(t.net, t.a, 1u32 << t.layer), (t.net, t.b, 1u32 << t.layer)])
+        .chain(out.vias.iter().map(|w| (w.net, w.pos, w.layer_mask(nl))))
+        .collect();
+    // Per escape, what of it is kept: its tracks as far as the router's copper came to them, and
+    // its via where copper on another layer came to it (or it is a plane net's way down).
+    let kept: Vec<(Vec<Track>, Option<Via>)> = escapes
+        .iter()
+        .zip(&pad_of)
+        .map(|((tracks, via), &pad)| {
+            let own = tracks.first().map_or_else(|| pad.map_or(0, |i| pads[i].layers), |t| 1u32 << t.layer);
+            let on_pad = |p: Pt, m: u32| pad.is_some_and(|i| pads[i].layers & m != 0 && pads[i].shape.sdf(p) <= 1e-6);
+            let at_via = |p: Pt, m: u32| via.layer_mask(nl) & m != 0 && p.dist(via.pos) <= via.dia / 2.0 + 1e-6;
+            let down = via.layer_mask(nl) & planes & board.zone_layers(via.net) != 0;
+            // Used: copper on another layer comes to it, or copper on its own layer ends on its ring
+            // and not in its middle (the via joins it there; the tidying after leads it in).
+            let via_used = down
+                || ends.iter().any(|&(n, p, m)| n == via.net && ((m & !own != 0 && at_via(p, m & !own)) || (m & own != 0 && !on_pad(p, m) && at_via(p, m) && p.dist(via.pos) > 1e-6)));
+            if via_used {
+                return (tracks.clone(), Some(via.clone()));
+            }
+            // How far along the stub the router's copper came to it (on the stub's layer).
+            let total: f64 = tracks.iter().map(|t| t.a.dist(t.b)).sum();
+            let mut far = 0.0f64;
+            for &(n, p, m) in &ends {
+                if n != via.net || m & own == 0 || on_pad(p, m) {
+                    continue;
+                }
+                if at_via(p, m) {
+                    far = far.max(total);
+                    continue;
+                }
+                let mut s0 = 0.0;
+                for t in tracks {
+                    let len = t.a.dist(t.b);
+                    if dist_pt_seg(p, t.a, t.b) <= t.width / 2.0 + 1e-6 && len > 1e-9 {
+                        let u = ((p - t.a).dot(t.b - t.a) / (len * len)).clamp(0.0, 1.0);
+                        far = far.max(s0 + u * len);
+                    }
+                    s0 += len;
+                }
+            }
+            let mut cut = Vec::new();
+            let mut s0 = 0.0;
+            for t in tracks {
+                let len = t.a.dist(t.b);
+                if far <= s0 + 1e-9 {
+                    break;
+                }
+                if far >= s0 + len - 1e-9 {
+                    cut.push(t.clone());
+                } else {
+                    let q = snap_pt(t.a + (t.b - t.a) * ((far - s0) / len));
+                    cut.push(Track { b: q, ..t.clone() });
+                }
+                s0 += len;
+            }
+            (cut, None)
+        })
+        .collect();
+    let with = |all: bool| -> (Vec<Track>, Vec<Via>) {
+        let mut t: Vec<Track> = Vec::new();
+        let mut v: Vec<Via> = Vec::new();
+        for (e, k) in escapes.iter().zip(&kept) {
+            if all {
+                t.extend(e.0.iter().cloned());
+                v.push(e.1.clone());
+            } else {
+                t.extend(k.0.iter().cloned());
+                v.extend(k.1.iter().cloned());
+            }
+        }
+        t.extend(out.tracks.iter().cloned());
+        v.extend(out.vias.iter().cloned());
+        (t, v)
+    };
+    let open_with = |t: &[Track], v: &[Via]| {
+        let mut b = board.clone();
+        b.tracks.extend(t.iter().cloned());
+        b.vias.extend(v.iter().cloned());
+        drc::check(&b).airwires.len()
+    };
+    let (mut t, mut v) = with(false);
+    if kept.iter().zip(escapes).any(|(k, e)| k.1.is_none() || k.0.len() != e.0.len()) {
+        let (ta, va) = with(true);
+        if open_with(&t, &v) > open_with(&ta, &va) {
+            (t, v) = (ta, va);
+        }
+    }
+    out.profile.escapes = (escapes.len(), v.len() - out.vias.len());
+    out.tracks = t;
+    out.vias = v;
 }
 
 /// The profile of a run as lines of text (`PCBCRAFT_FREE_PROFILE=1` prints them).
@@ -303,16 +593,18 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             out.tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>()
         ),
         format!(
-            "fluva: {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
-            p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
+            "fluva: side by side {} kept #{}; escapes {} kept of {}; {} transactions, {} rolled back, {} paths evicted, cascade depth {} at most; rescue {} round(s), {} link(s) joined ({} searches, {} out of casts, {} transactions, {} undone); polish {} of {} kept; {} stubs taken up, {} paths cut at their net's copper",
+            p.side.0, p.side.1, p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
-            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
+            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching, {} fields in {} ms; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
             per(p.casts),
             per(p.via_casts),
             per(p.expansions),
             per(p.nodes),
             p.search_ms,
+            p.fields,
+            p.field_ms,
             p.sites_pooled,
             p.acute_corners,
             p.kicad_dangling
@@ -472,6 +764,8 @@ struct Run<'b> {
     budget: BTreeMap<usize, usize>,
     /// Nets whose searches ran out of casts this pass.
     ran_out: BTreeSet<usize>,
+    /// The most casts a search may be given ([`CASTS_MAX`]).
+    casts_max: usize,
     prof: Profile,
     warnings: Vec<String>,
     base: (usize, usize),
@@ -480,6 +774,16 @@ struct Run<'b> {
     last_tick: usize,
     /// The pass running (0 before the first).
     pass: usize,
+    /// Searches a transaction may spend, and the depth its evictions may lead to: [`TX_SEARCHES`]
+    /// and [`CASCADE`], more in the rescue.
+    tx_searches: usize,
+    cascade_depth: usize,
+    /// The casts spent when the polish sweep began.
+    polish_from: usize,
+    /// The raster of fixed things the searches' cost fields are worked out on (a trial).
+    fixed_map: Option<field::FixedMap>,
+    /// The prices of moving copper, as a share of the passes' (less in the rescue).
+    price_share: f64,
 }
 
 /// Faults the router answers for on a board: clearance, edge, keep-out, via beside a pad (the
@@ -515,7 +819,7 @@ impl<'b> Run<'b> {
         let roles = route::roles_for(board, params);
         let nl = board.layers.len();
         let layer: Vec<f64> = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
-        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3 };
+        let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3, weight: opts.weight };
         let opt_costs = Costs { via: opts.opt_via_cost, dir_penalty: opts.opt_dir_penalty, ..costs.clone() };
         // Clusters: gaps a track of the board's own width and clearance does not pass.
         let gap = board.rules.track_width + 2.0 * board.rules.clearance + 2.0 * HUG;
@@ -578,6 +882,7 @@ impl<'b> Run<'b> {
             evicted: BTreeMap::new(),
             budget: BTreeMap::new(),
             ran_out: BTreeSet::new(),
+            casts_max: casts_of_env().map_or(CASTS_MAX, |c| c.1),
             prof: Profile::default(),
             warnings: Vec::new(),
             base: faults(board),
@@ -585,7 +890,18 @@ impl<'b> Run<'b> {
             ticks: Vec::new(),
             last_tick: 0,
             pass: 0,
+            tx_searches: TX_SEARCHES,
+            cascade_depth: CASCADE,
+            polish_from: 0,
+            fixed_map: None,
+            price_share: 1.0,
         };
+        if let Some(cell) = opts.field {
+            let narrow = board.classes.iter().map(|c| c.track_width).fold(board.rules.track_width, f64::min);
+            let close = board.classes.iter().map(|c| c.clearance).fold(board.rules.clearance, f64::min);
+            let via = board.classes.iter().map(|c| c.via_dia).fold(board.rules.via_dia, f64::min);
+            run.fixed_map = Some(field::FixedMap::new(&run.w, cell, narrow / 2.0 + close, via / 2.0 + close));
+        }
         run.find_stubs();
         // The stubs `route_whole` laid for this run, by their free ends: those it may take up.
         if !params.keep && !params.stub_ends.is_empty() {
@@ -870,7 +1186,26 @@ impl<'b> Run<'b> {
             vias_ok: !self.w.rules.no_vias(net),
             prices,
             casts,
+            field: None,
+            field_weight: self.opts.field_weight,
         };
+        // The cost round what is fixed, for a link of some length (a trial: PCBCRAFT_FREE_FIELD).
+        let field = match &self.fixed_map {
+            Some(m) if task.land.is_none() && d > FIELD_FROM => {
+                let tf = Instant::now();
+                let seeds: Vec<(Pt, Option<Pt>, u32)> = task.targets.iter().map(|a| match a.seg {
+                    None => (a.p, None, a.layers),
+                    Some((p, q)) => (p, Some(q), a.layers),
+                }).collect();
+                let src: Vec<Pt> = task.sources.iter().map(|s| s.p).collect();
+                let f = m.field(&self.w, task.prices, net, task.layers, task.vias_ok, self.costs.via, &seeds, &src);
+                self.prof.fields += 1;
+                self.prof.field_ms += tf.elapsed().as_millis();
+                Some(f)
+            }
+            _ => None,
+        };
+        task.field = field.as_ref();
         let mut s = Search::new(&self.w, &mut self.hulls, &mut self.pool, &self.costs);
         let mut r = s.run(&task);
         if matches!(r, Err(Fail::Walled)) && task.window.is_some() {
@@ -1084,7 +1419,7 @@ impl<'b> Run<'b> {
             let vias = p.items.iter().filter(|&&i| matches!(self.w.item(i).kind, Kind::Via { .. })).count();
             let moved = self.evicted.get(&p.net).copied().unwrap_or(0);
             let dep = deps.get(&p.conn).copied().unwrap_or(0);
-            out[p.conn as usize] = (2.0 * via + 2.0) * (1 + moved) as f64 * (1 + dep) as f64 + via * vias as f64;
+            out[p.conn as usize] = self.price_share * ((2.0 * via + 2.0) * (1 + moved) as f64 * (1 + dep) as f64 + via * vias as f64);
         }
         out
     }
@@ -1482,17 +1817,17 @@ impl<'b> Run<'b> {
     }
 
     /// Route again, inside a transaction, the open links of nets it took up: crossing copper
-    /// not laid in the transaction nor moved this pass while `depth` < [`CASCADE`], at most
-    /// [`TX_SEARCHES`] searches in all.
+    /// not laid in the transaction nor moved this pass while `depth` < `cascade_depth`, at most
+    /// `tx_searches` searches in all.
     fn reroute(&mut self, tx: &mut Tx, nets: &[usize], depth: usize) {
         for &n in nets {
             let mut failed = BTreeSet::new();
             let cap = 2 * self.components(n).len() + 8;
             for _ in 0..cap {
-                if tx.searches >= TX_SEARCHES {
+                if tx.searches >= self.tx_searches {
                     return;
                 }
-                if self.link(n, &mut failed, depth < CASCADE, Some(tx), depth) == Link::Nothing {
+                if self.link(n, &mut failed, depth < self.cascade_depth, Some(tx), depth) == Link::Nothing {
                     break;
                 }
             }
@@ -1548,8 +1883,10 @@ impl<'b> Run<'b> {
         self.prof.casts + self.prof.via_casts >= RUN_CASTS
     }
 
+    /// Whether the polish sweep's casts are spent: [`POLISH_CASTS`] past the passes' share, or
+    /// past where the rescue left off when it ran beyond that share.
     fn polish_spent(&self) -> bool {
-        self.prof.casts + self.prof.via_casts >= RUN_CASTS + POLISH_CASTS
+        self.prof.casts + self.prof.via_casts >= RUN_CASTS.max(self.polish_from) + POLISH_CASTS
     }
 
     /// The net order of a pass: planes first, then those that failed the pass before, then by
@@ -1569,6 +1906,13 @@ impl<'b> Run<'b> {
                         }
                     }
                 }
+            }
+            if self.opts.stir != 0 && short.is_finite() {
+                // A number of the net and the stir, 0 to 1, the same on every machine.
+                let mut h = (net as u64 ^ self.opts.stir.wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                h ^= h >> 31;
+                let u = (h % 10_000) as f64 / 10_000.0;
+                short *= 1.0 + (u - 0.5) * 0.66;
             }
             keyed.push((!plane, !failed_before.contains(&net), short, net));
         }
@@ -1615,9 +1959,6 @@ impl<'b> Run<'b> {
         if self.params.blind || !self.params.vias_spec.is_empty() {
             self.warnings.push("blind and buried vias are VINKA's: FLUVA lays through vias only (route --router vinka --blind)".into());
         }
-        if self.params.fanout_pitch != RouteParams::default().fanout_pitch && self.params.fanout_pitch > 0.0 {
-            self.warnings.push("--fanout-pitch is VINKA's: FLUVA lays no escape vias before routing, it finds its vias as it searches".into());
-        }
         let mut failed_before: BTreeSet<usize> = BTreeSet::new();
         let mut pass = 0;
         loop {
@@ -1661,8 +2002,8 @@ impl<'b> Run<'b> {
             let mut more = 0;
             for &n in &self.ran_out.clone() {
                 let b = self.casts_of(n);
-                if b < CASTS_MAX {
-                    self.budget.insert(n, (2 * b).min(CASTS_MAX));
+                if b < self.casts_max {
+                    self.budget.insert(n, (2 * b).min(self.casts_max));
                     more += 1;
                 }
             }
@@ -1672,10 +2013,60 @@ impl<'b> Run<'b> {
                 break;
             }
         }
+        self.rescue(cb, t0);
         self.polish(cb, t0);
         // What no path met of the stubs goes, on every net.
         let all: Vec<usize> = self.nets.iter().map(|x| x.0).collect();
         self.take_up_stubs(&all);
+    }
+
+    /// The rescue, after the passes: the nets still open, shortest open link first, each tried
+    /// again with every connection movable once more (nothing stands from the passes) and its
+    /// transactions given more searches and deeper evictions, so that the nets in the way may be
+    /// routed again around it, and those in theirs. A transaction is kept only when the nets it
+    /// touched have fewer links open after it, as in the passes. Rounds until one gains nothing,
+    /// or its casts are spent.
+    fn rescue(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool, t0: Instant) {
+        let Rescue { rounds, searches, depth, casts, price, weight } = self.opts.rescue;
+        if rounds == 0 || !self.opts.evict || self.stopped || self.total_open() == 0 {
+            return;
+        }
+        let limits = (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight);
+        (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = (searches, depth, price, weight);
+        let spent0 = self.prof.casts + self.prof.via_casts;
+        let over = |r: &Run| r.prof.casts + r.prof.via_casts >= spent0 + casts;
+        let found0 = self.prof.found;
+        let open0 = self.total_open();
+        let was = [self.prof.searches, self.prof.failed_budget, self.prof.transactions, self.prof.rollbacks];
+        for round in 1..=rounds {
+            let before = self.total_open();
+            self.frozen.clear();
+            let open: Vec<usize> = self.order(&BTreeSet::new()).into_iter().filter(|&n| self.open(n) > 0).collect();
+            for net in open {
+                if self.stopped || over(self) {
+                    break;
+                }
+                self.why.remove(&net);
+                let mut failed = BTreeSet::new();
+                let cap = 2 * self.components(net).len() + 8;
+                for _ in 0..cap {
+                    if self.stopped || over(self) || self.link(net, &mut failed, true, None, 0) == Link::Nothing {
+                        break;
+                    }
+                    self.tick(cb, t0);
+                }
+            }
+            self.prof.rescue_rounds = round;
+            if self.total_open() >= before || self.stopped || over(self) {
+                break;
+            }
+        }
+        self.prof.rescued = open0.saturating_sub(self.total_open());
+        let now = [self.prof.searches, self.prof.failed_budget, self.prof.transactions, self.prof.rollbacks];
+        self.prof.rescue_spent = [now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3]];
+        (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = limits;
+        let found = self.prof.found - found0;
+        self.report(cb, t0, "rescue", 1, found);
     }
 
     /// The polish sweep (review-control A5): each path, the longest detour first, taken up with
@@ -1685,6 +2076,7 @@ impl<'b> Run<'b> {
         if !self.opts.polish || self.stopped || self.paths.iter().all(|p| !p.alive) {
             return;
         }
+        self.polish_from = self.prof.casts + self.prof.via_casts;
         std::mem::swap(&mut self.costs, &mut self.opt_costs);
         let mut order: Vec<(f64, usize)> = (0..self.paths.len())
             .filter(|&k| self.paths[k].alive)
@@ -1709,7 +2101,7 @@ impl<'b> Run<'b> {
             self.touch(&mut tx, net);
             self.rip(k, Some(&mut tx));
             self.cascade(&[net], Some(&mut tx));
-            self.reroute(&mut tx, &[net], CASCADE);
+            self.reroute(&mut tx, &[net], self.cascade_depth);
             if self.better(&tx) {
                 self.prof.polish_kept += 1;
             } else {

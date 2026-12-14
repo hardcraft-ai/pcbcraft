@@ -360,9 +360,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            link it leaves open with the reason (needs the room of NET, the search
                            spent its casts, walled in by pads or kept copper). Try it for fewer vias
                            and less copper (about a third fewer vias than VINKA on dense boards);
-                           it is slower and still leaves more open. Not yet: blind and buried vias,
-                           vias in pads, escape vias before routing (these are VINKA's; asked for,
-                           FLUVA says so), a narrower track into a narrow pad, pairs. Its search
+                           it is slower and still leaves more open. The escape vias of dense parts
+                           and the vias in pads named (--fanout-pitch, --in-pad, --learn) it takes
+                           from VINKA's own planning; after its passes a rescue tries the nets left
+                           open once more with deeper moves. Not yet: blind and buried vias, a
+                           narrower track into a narrow pad, pairs. Its search
                            lays any angle; runs keep to 45° steps. Its knobs: --via-cost and
                            --dir-penalty (unset, its own prices: via 2.5, dir 0.3), --max-iter
                            (its passes, 8 at most), --passes 0 (no polish sweep), --no-centre.
@@ -390,7 +392,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            names what it left (route --rest goes on from there)
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
-                           the memory holds copies of the router; 1 = one after another)
+                           the memory holds copies of the router; 1 = one after another). FLUVA:
+                           J runs side by side, each a little differently (how far it looks
+                           ahead, the order of the nets), and the best is kept (default 10, the
+                           same result on any machine; 1 = one run)
       --in-pad U1.A3,U1.B4 those balls of fine-pitch parts get a via in the pad (filled and
                            capped) before anything else, as the balls boxed in by their
                            neighbours do; a named ball that cannot get one is told, with why.
@@ -7361,6 +7366,12 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
             let t = b.tracks.remove(i);
             if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() > hanging {
                 b.tracks.insert(i, t);
+                // Needed for what touches it on the way: its hanging end drawn back to the
+                // farthest copper of its net that meets it, ending on that copper's own end.
+                if cut_back(b, i) {
+                    dropped += 1;
+                    gone = true;
+                }
             } else {
                 dropped += 1;
                 gone = true;
@@ -7368,6 +7379,96 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
         }
         if !gone {
             break;
+        }
+    }
+    // A via taken off may leave a piece hanging, a piece taken off a via: round again until none.
+    let vias = drop_lone_vias(b, before);
+    if vias > 0 && dropped < 64 {
+        return dropped + vias + drop_kicad_stubs(b, before);
+    }
+    dropped + vias
+}
+
+/// A track KiCad calls dangling that cannot go, for copper of its net meets it on the way: its
+/// hanging end drawn back to the end point of that copper farthest along it (a track's end, a
+/// via), so that the two end in one point. Kept where no link opens and fewer tracks dangle.
+fn cut_back(b: &mut Board, i: usize) -> bool {
+    let hanging = drc::kicad_dangling(b);
+    let Some(&(_, e)) = hanging.iter().find(|x| x.0 == i) else { return false };
+    let t = b.tracks[i].clone();
+    let (keep, end_a) = if t.a.dist(e) < 1e-6 { (t.b, true) } else { (t.a, false) };
+    let len = keep.dist(e);
+    if len < 1e-6 {
+        return false;
+    }
+    let nl = b.layers.len();
+    let along = |p: pcbcraft::geom::Pt| ((p.x - keep.x) * (e.x - keep.x) + (p.y - keep.y) * (e.y - keep.y)) / len;
+    let mut ends: Vec<pcbcraft::geom::Pt> = b
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|&(j, u)| j != i && u.net == t.net && u.layer == t.layer)
+        .flat_map(|(_, u)| [(u.a, u.width), (u.b, u.width)])
+        .filter(|&(p, w)| pcbcraft::geom::dist_pt_seg(p, t.a, t.b) <= (t.width + w) / 2.0 + 1e-6)
+        .map(|(p, _)| p)
+        .collect();
+    ends.extend(b.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & (1 << t.layer) != 0 && pcbcraft::geom::dist_pt_seg(v.pos, t.a, t.b) <= (t.width + v.dia) / 2.0 + 1e-6).map(|v| v.pos));
+    let Some(to) = ends.into_iter().filter(|&p| along(p) > 1e-3 && along(p) < len - 1e-6).max_by(|p, q| along(*p).total_cmp(&along(*q))) else { return false };
+    let open = drc::check(b).airwires.len();
+    let faults = hard_faults(b);
+    if end_a {
+        b.tracks[i].a = to;
+    } else {
+        b.tracks[i].b = to;
+    }
+    if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() >= hanging.len() || hard_faults(b) > faults {
+        b.tracks[i] = t;
+        return false;
+    }
+    true
+}
+
+/// Vias of this run that copper of their net meets on one layer or none (tracks ending on them,
+/// pads under them, a zone of the net round them): KiCad calls them dangling. Such a via is left
+/// when a piece it joined was taken away (`drop_kicad_stubs`); it goes, where no link opens.
+fn drop_lone_vias(b: &mut Board, before: &Board) -> usize {
+    let key = |v: &pcbcraft::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
+    let old: std::collections::HashSet<_> = before.vias.iter().map(key).collect();
+    let nl = b.layers.len();
+    let pads = b.abs_pads();
+    let keepouts = b.abs_keepouts();
+    let layers_met = |x: &Board, v: &pcbcraft::board::Via| -> usize {
+        (0..nl)
+            .filter(|&l| v.layer_mask(nl) & (1 << l) != 0)
+            .filter(|&l| {
+                x.tracks.iter().any(|t| t.net == v.net && t.layer == l && (t.a.dist(v.pos) <= v.dia / 2.0 + 1e-6 || t.b.dist(v.pos) <= v.dia / 2.0 + 1e-6))
+                    || pads.iter().any(|q| q.net == v.net && q.layers & (1 << l) != 0 && q.shape.sdf(v.pos) <= 1e-6)
+                    || x.zone_at(v.pos, l, &keepouts).is_some_and(|z| x.zones[z].net == v.net)
+            })
+            .count()
+    };
+    let lone: Vec<usize> = (0..b.vias.len()).filter(|&i| !b.vias[i].locked && !old.contains(&key(&b.vias[i])) && layers_met(b, &b.vias[i]) < 2).collect();
+    let mut dropped = 0;
+    let open = drc::check(b).airwires.len();
+    for &i in lone.iter().rev() {
+        let v = b.vias.remove(i);
+        // Tracks that end on its ring, not in its middle, led on to the middle: the via joined
+        // them there, on its one layer. The new copper lies inside the ring.
+        let n0 = b.tracks.len();
+        let leads: Vec<pcbcraft::board::Track> = b
+            .tracks
+            .iter()
+            .filter(|t| t.net == v.net)
+            .flat_map(|t| [(t.a, t), (t.b, t)])
+            .filter(|(e, _)| e.dist(v.pos) <= v.dia / 2.0 + 1e-6 && e.dist(v.pos) > 1e-6)
+            .map(|(e, t)| pcbcraft::board::Track { a: e, b: v.pos, ..t.clone() })
+            .collect();
+        b.tracks.extend(leads);
+        if drc::check(b).airwires.len() > open {
+            b.tracks.truncate(n0);
+            b.vias.insert(i, v);
+        } else {
+            dropped += 1;
         }
     }
     dropped

@@ -358,6 +358,24 @@ function gridEstimate() {
 }
 $('r_grid').addEventListener('change', gridEstimate);
 $('r_router').addEventListener('change', gridEstimate);
+// The settings FLUVA passes by are dimmed while it is chosen, and come back with VINKA: the grid,
+// the patience of its negotiation, and blind vias (FLUVA lays through vias only).
+const VINKA_ONLY = { r_grid: 'FLUVA has no grid', r_patience: 'FLUVA runs passes until one closes nothing, not to a patience', r_blind: 'FLUVA lays through vias only' };
+function routerOnly() {
+  const fluva = $('r_router').value === 'fluva';
+  for (const [id, why] of Object.entries(VINKA_ONLY)) {
+    const el = $(id);
+    const label = el.closest('label');
+    if (el.dataset.title === undefined) el.dataset.title = label?.title ?? '';
+    el.disabled = fluva;
+    if (label) {
+      label.style.opacity = fluva ? 0.45 : '';
+      label.title = fluva ? `VINKA only: ${why}.` : el.dataset.title;
+    }
+  }
+}
+$('r_router').addEventListener('change', routerOnly);
+routerOnly();
 
 function points(list) {
   const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));

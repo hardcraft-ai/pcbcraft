@@ -214,6 +214,35 @@ fn walled_balls_named_are_reached_through_their_pads() {
     assert_eq!(chk2.count("clearance"), 0);
 }
 
+/// FLUVA gives the vias in pads named, and the escapes of the ball part, by the grid router's own
+/// planning (`Router::escapes`): a ball named gets its via in the pad, the board has no fault, no
+/// via is left joining nothing, and no more links are open than without it (PCB-375).
+#[test]
+fn fluva_gives_a_ball_named_its_via_in_the_pad() {
+    let p = RouteParams { router: route::RouterKind::Free, ..RouteParams::default() };
+    let mut b = board();
+    wall(&mut b);
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    let open = drc::check(&b).airwires.len();
+    let mut again = board();
+    wall(&mut again);
+    let r2 = route::route(&mut again, &RouteParams { in_pad: vec!["U1.B6".into()], ..p.clone() }, &mut |_, _| true);
+    let chk = drc::check(&again);
+    eprintln!("FLUVA open {open} -> {}, in pad {} -> {}, missed {:?}", chk.airwires.len(), r.in_pad, r2.in_pad, r2.in_pad_missed);
+    assert_eq!(r2.in_pad, r.in_pad + 1, "B6 named: one via in a pad more");
+    let pads = again.abs_pads();
+    let b6 = pads.iter().find(|q| again.parts[q.part].refdes == "U1" && again.parts[q.part].pads[q.pad].name == "B6").unwrap();
+    assert!(again.vias.iter().any(|v| v.net == b6.net && b6.shape.sdf(v.pos) <= 1e-6), "a via in B6's pad");
+    assert!(chk.airwires.len() <= open);
+    for k in ["clearance", "via_pad", "edge", "keepout"] {
+        assert_eq!(chk.count(k), 0, "{k}");
+    }
+    for v in &again.vias {
+        let joined = pads.iter().any(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6) || again.tracks.iter().any(|t| t.net == v.net && (t.a.dist(v.pos) < 1e-6 || t.b.dist(v.pos) < 1e-6));
+        assert!(joined, "via of net {} at {:?} joins nothing", v.net, v.pos);
+    }
+}
+
 /// A thin card's build-up whose outer prepreg wants a laser hole wider than the board's via
 /// (0.125 mm through 0.116 mm, a pad of 0.275 against a via of 0.25): the router keeps the room
 /// the laser hole needs, and a hole between two inner layers drilled at the via's size is no
