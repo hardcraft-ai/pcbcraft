@@ -410,6 +410,17 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
             }
         }
     }
+    // FLUVA keeps a via in a pad that no path came to while its net is open: the way into the ball
+    // for a later run (GitHub #28). The named ones by name, the others counted.
+    let kept = r.in_pad_fate.iter().filter(|f| f.1);
+    let names: Vec<&str> = kept.clone().filter(|f| p.in_pad.contains(&f.0)).map(|f| f.0.as_str()).collect();
+    let others = kept.filter(|f| !p.in_pad.contains(&f.0)).count();
+    if !names.is_empty() {
+        out.push(format!("  via kept   {}: no path came to the via in the pad and its net is open; it stays, so a later --link open only has to go on from it", names.join(" ")));
+    }
+    if others > 0 {
+        out.push(format!("  via kept   {others} via(s) in walled balls with their nets open: they stay for a later --link open"));
+    }
     out
 }
 
