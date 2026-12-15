@@ -20,7 +20,7 @@ fn project(home: &Path, name: &str, seed: u64) -> PathBuf {
     let dir = home.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.kicad_pcb"));
-    let (mut b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 14, seed, layers: 2, placed: true })).unwrap();
+    let (mut b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 14, seed, layers: 2, placed: true, ..Default::default() })).unwrap();
     route::route(&mut b, &RouteParams { max_iter: 12, optimize_passes: 0, ..RouteParams::default() }, &mut |_, _| true);
     std::fs::write(dir.join(format!("{name}.kicad_pro")), "{}\n").unwrap();
     kicad::save(&b, &doc, &file, &kicad::SaveOptions::default()).unwrap();

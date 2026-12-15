@@ -13,7 +13,7 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 /// board a millimetre on the paper, with a ruler on every page.
 #[test]
 fn a_board_at_its_true_size() {
-    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true })).unwrap();
+    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true, ..Default::default() })).unwrap();
     let p = proof::proof(&b, Paper::A4, "demo r1-x", "2026-01-01", &[]).unwrap();
     assert_eq!(p.panels.len(), 2 + 4, "{:?}", p.panels);
     assert!(p.pdf.starts_with(b"%PDF-1.4") && p.pdf.ends_with(b"%%EOF\n"));

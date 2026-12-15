@@ -7,7 +7,7 @@ use pcbcraft::synth::{self, SynthParams};
 use std::path::Path;
 
 fn facts() -> Facts {
-    let (b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true })).unwrap();
+    let (b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap();
     enc::facts(&b, enc::board_thickness(&doc), Path::new("."))
 }
 
@@ -26,7 +26,7 @@ fn mesh(name: &str, blocks: &[([f64; 3], [f64; 3])]) -> Mesh {
 /// from KiCad's, and the parts of the front stand on the top face.
 #[test]
 fn the_board_in_the_box_frame() {
-    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true })).unwrap();
+    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap();
     let f = facts();
     assert!(f.closed && f.corner_radius == Some(0.0), "a made-up board is a plain rectangle");
     assert!((f.thickness - 1.6).abs() < 1e-9);

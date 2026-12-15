@@ -25,7 +25,7 @@ fn spots_like_the_one_put_right_are_found() {
     let dir = home.join("lamp");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("lamp.kicad_pcb");
-    let (mut b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 14, seed: 7, layers: 2, placed: true })).unwrap();
+    let (mut b, doc) = kicad::parse(&synth::board(&SynthParams { parts: 14, seed: 7, layers: 2, placed: true, ..Default::default() })).unwrap();
     route::route(&mut b, &RouteParams { max_iter: 12, optimize_passes: 0, ..RouteParams::default() }, &mut |_, _| true);
     std::fs::write(dir.join("lamp.kicad_pro"), "{}\n").unwrap();
     kicad::save(&b, &doc, &file, &kicad::SaveOptions::default()).unwrap();

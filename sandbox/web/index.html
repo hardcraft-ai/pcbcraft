@@ -25,6 +25,12 @@
   header a { color: var(--himmea); font-size: 13px; }
   .pika { display: flex; align-items: center; gap: 8px; font: 600 14px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
   .pika button { font: inherit; letter-spacing: .06em; padding: 9px 16px; }
+  label.ruksi { grid-template-columns: 1fr auto; }
+  label.ruksi input { width: 18px; height: 18px; accent-color: var(--korostus); }
+  dialog { border: 1px solid var(--viiva); border-radius: 12px; background: var(--pinta); color: var(--teksti); padding: 20px 22px; max-width: 27rem; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 8px; font-size: 17px; }
+  dialog p { margin: 0 0 14px; color: var(--himmea); }
   .runko { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
   aside { border-right: 1px solid var(--viiva); padding: 12px 14px; overflow: auto; background: var(--pinta); }
   section.vaihe { border-bottom: 1px solid var(--viiva); padding: 8px 0 12px; }
@@ -77,6 +83,7 @@
       <h2>1 · Board</h2>
       <label><span>Parts<small>chips, ICs and headers</small></span><input id="osat" type="number" min="4" max="400" value="40"></label>
       <label><span>Copper layers</span><select id="kerros"><option value="2">2</option><option value="4">4</option></select></label>
+      <label class="ruksi"><span>PLCC chips<small>two big square ones, pins on all four sides</small></span><input id="plcc" type="checkbox"></label>
       <label><span>Seed<small>the same seed, the same board</small></span><input id="siemen" type="number" min="0" value="1"></label>
       <label><span>Width, mm<small>empty: sized to the parts</small></span><input id="leveys" type="number" min="5" max="1000" step="0.5" placeholder="auto"></label>
       <label><span>Height, mm<small>empty: sized to the parts</small></span><input id="korkeus" type="number" min="5" max="1000" step="0.5" placeholder="auto"></label>
@@ -118,6 +125,13 @@
     </div>
   </main>
 </div>
+<dialog id="taynna" aria-labelledby="taynna_otsikko">
+  <form method="dialog">
+    <h3 id="taynna_otsikko">The parts do not fit</h3>
+    <p id="taynna_miksi"></p>
+    <div class="napit"><button value="koko" class="paa" id="taynna_koko"></button><button value="" id="taynna_peru">Cancel</button></div>
+  </form>
+</dialog>
 <script src="gplace.js"></script>
 <script>
 'use strict';
@@ -157,11 +171,33 @@ let levy = null;          // {board, scene, metrics, what}
 const ajot = [];
 let valittu = -1;
 let kiire = false;
+const UUDESTAAN = Symbol('again, with the size proposed');
 
 function tila(html) { $('tila').innerHTML = html; }
 function napit(pois) {
   kiire = pois;
   for (const b of document.querySelectorAll('aside button, .pika button')) b.disabled = pois || (!levy && !['uusi', 'noppa', 'helppo', 'vaikea'].includes(b.id));
+}
+
+// The parts do not fit on the size given: said before any placing, with a size that would do.
+// True: that size was taken into the fields, and the caller begins again.
+function eiMahdu(ans) {
+  const d = $('taynna'), { width: w, height: h } = ans;
+  const sanoin = w && h ? `${w} × ${h} mm` : w ? `${w} mm wide` : `${h} mm high`;
+  $('taynna_miksi').textContent = `${ans.error[0].toUpperCase()}${ans.error.slice(1)}. Take a larger board, or fewer parts.`;
+  $('taynna_koko').textContent = `Use ${sanoin}`;
+  tila(`<span class="huono">Not placed:</span> ${ans.error}`);
+  napit(false);
+  return new Promise((valmis) => {
+    d.returnValue = '';
+    d.onclose = () => {
+      if (d.returnValue !== 'koko') return valmis(false);
+      $('leveys').value = w || '';
+      $('korkeus').value = h || '';
+      valmis(true);
+    };
+    d.showModal();
+  });
 }
 
 async function aja(req, mita, pidaKiire = false) {
@@ -175,6 +211,7 @@ async function aja(req, mita, pidaKiire = false) {
   });
   const s = (performance.now() - t0) / 1000;
   if (!pidaKiire) napit(false);
+  if (ans.full) return (await eiMahdu(ans)) ? UUDESTAAN : null;
   if (!ans.ok) { tila(`<span class="huono">${mita} failed:</span> ${ans.error}`); napit(false); return null; }
   return { ...ans, s };
 }
@@ -223,13 +260,17 @@ const kokoSanoin = () => {
 // A new board, placed at once with a short annealing (unless it starts tidy): parts that lie on
 // top of each other make no board to look at.
 const PIKA = 0.25;
+const PLCC = 2;
 async function teeLevy() {
   const parts = luku('osat'), seed = luku('siemen'), layers = luku('kerros'), placed = $('siisti').value === '1';
-  const t = await aja({ op: 'synth', parts, seed, layers, placed }, 'Making a board', !placed);
+  const plcc = $('plcc').checked ? PLCC : 0;
+  const t = await aja({ op: 'synth', parts, seed, layers, placed, plcc, ...koko() }, 'Making a board', !placed);
+  if (t === UUDESTAAN) return teeLevy();
   if (!t) return;
-  const nimi = `board ${parts} parts, ${layers} layers, seed ${seed}`;
+  const nimi = `board ${parts} parts${plcc ? ' with PLCCs' : ''}, ${layers} layers, seed ${seed}`;
   if (placed) return kirjaa(t, `${nimi}, tidy`);
   const p = await aja({ op: 'place', board: t.board, seed, effort: PIKA, fit: true, ...koko() }, 'Placing quickly');
+  if (p === UUDESTAAN) return teeLevy();
   if (!p) return kirjaa(t, nimi);
   p.s += t.s;
   kirjaa(p, `${nimi}, placed quickly${kokoSanoin()}`);
@@ -238,6 +279,7 @@ async function teeLevy() {
 async function sijoita(aikaa = Infinity) {
   if ($('sijoittaja').value === 'gpu') return gpuSijoita(aikaa);
   const t = await aja({ op: 'place', board: levy.board, seed: luku('psiemen'), effort: luku('vaiva'), fit: true, ...koko() }, 'Placing');
+  if (t === UUDESTAAN) return sijoita();
   if (t) kirjaa(t, `placed (effort ${luku('vaiva')}, seed ${luku('psiemen')}${kokoSanoin()})`);
   return t;
 }
@@ -249,6 +291,7 @@ async function gpuSijoita(aikaa) {
   const t0 = performance.now(), seed = luku('psiemen'), cands = luku('ehdokkaat'), gens = luku('sukupolvet');
   tila('<b>GPU</b> · preparing…');
   const prob = await kysy({ op: 'gplace', board: levy.board, cands, seed, gens, ...koko(), ...await pcbcraftGPlace.limits() });
+  if (prob.full) return (await eiMahdu(prob)) ? sijoita(aikaa) : null;
   if (!prob.ok) { tila(`<span class="huono">GPU placing failed:</span> ${prob.error}`); napit(false); return null; }
   // The candidates are drawn by the app in the frame, as it draws its own GPU runs.
   katselimelle({ type: 'gplace_start', prob });
@@ -325,7 +368,7 @@ async function pikalevy(mika) {
   $('leveys').value = $('korkeus').value = '';
   $('siemen').value = Math.floor(Math.random() * 100000);
   const parts = luku('osat'), seed = luku('siemen'), layers = luku('kerros');
-  const t = await aja({ op: 'synth', parts, seed, layers, placed: false }, 'Making a board', true);
+  const t = await aja({ op: 'synth', parts, seed, layers, placed: false, plcc: $('plcc').checked ? PLCC : 0 }, 'Making a board', true);
   if (!t) return;
   const entinen = levy;
   levy = { ...t, what: `board ${parts} parts, ${layers} layers, seed ${seed}` };

@@ -541,6 +541,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
         board.marks.push(Mark { kind, spec: words.collect(), area: Aabb::empty(), back: false, lines: Vec::new(), texts: Vec::new(), ink: Vec::new() });
     }
     let mark_of = |node: &Sx| node.child("uuid").and_then(|u| u.text(1)).and_then(|u| marked.get(u).copied());
+    board.thickness = root.child("general").and_then(|g| g.child("thickness")).and_then(|t| t.f64(1)).filter(|t| *t > 0.0).unwrap_or(0.0);
     if let Some(t) = root.child("title_block") {
         board.title = t.child("title").and_then(|c| c.text(1)).unwrap_or("").to_string();
         board.rev = t.child("rev").and_then(|c| c.text(1)).unwrap_or("").to_string();

@@ -9,17 +9,17 @@ use pcbcraft::{drc, kicad, planes};
 
 #[test]
 fn layers_from_the_outside_in() {
-    let (four, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 4, placed: true })).unwrap();
+    let (four, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 4, placed: true, ..Default::default() })).unwrap();
     assert_eq!(planes::plane_layers(&four, 2), vec![1, 2]);
     assert_eq!(planes::plane_layers(&four, 9), vec![1, 2]);
-    let (two, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 2, placed: true })).unwrap();
+    let (two, _) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 2, placed: true, ..Default::default() })).unwrap();
     assert!(planes::plane_layers(&two, 2).is_empty());
 }
 
 /// A board without zones gets its planes, and routes on them.
 #[test]
 fn planes_are_made_and_used() {
-    let src = synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true });
+    let src = synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true, ..Default::default() });
     let (mut board, mut doc) = kicad::parse(&src).unwrap();
     // Take the board's own zones away: the planes are to come from the ranking.
     board.zones.clear();

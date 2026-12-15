@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// A small made-up board, placed and without copper.
 fn placed() -> pcbcraft::board::Board {
-    let src = synth::board(&SynthParams { parts: 24, seed: 3, layers: 2, placed: false });
+    let src = synth::board(&SynthParams { parts: 24, seed: 3, layers: 2, placed: false, ..Default::default() });
     let (mut board, _) = kicad::parse(&src).expect("made-up board parses");
     let rep = place::place(&mut board, &PlaceParams { seed: 3, ..PlaceParams::default() }, &mut |_, _| true);
     assert!(rep.overlap < 1e-6);
@@ -297,7 +297,7 @@ fn the_app_routes_with_fluva_and_keeps_no_grid_for_stage_two() {
     // The folder is the workspace of this test: the app changes nothing outside one.
     std::env::set_var("PCBCRAFT_HOME", &dir);
     let path = dir.join("made").join("made.kicad_pcb");
-    let src = synth::board(&SynthParams { parts: 24, seed: 3, layers: 2, placed: false });
+    let src = synth::board(&SynthParams { parts: 24, seed: 3, layers: 2, placed: false, ..Default::default() });
     let (mut board, doc) = kicad::parse(&src).unwrap();
     place::place(&mut board, &PlaceParams { seed: 3, ..PlaceParams::default() }, &mut |_, _| true);
     kicad::save(&board, &doc, &path, &kicad::SaveOptions::default()).unwrap();
@@ -433,7 +433,7 @@ fn torture() -> (Board, RouteParams) {
 
 /// A made-up board in its tidy arrangement.
 fn synth_board(layers: usize, seed: u64, parts: usize) -> (Board, RouteParams) {
-    let src = synth::board(&SynthParams { parts, seed, layers, placed: true });
+    let src = synth::board(&SynthParams { parts, seed, layers, placed: true, ..Default::default() });
     let (b, _) = kicad::parse(&src).expect("made-up board parses");
     (b, RouteParams { router: RouterKind::Free, ..RouteParams::default() })
 }
@@ -1287,7 +1287,7 @@ fn a_pad_of_a_plane_net_gets_its_via_to_the_plane() {
 fn the_same_board_and_parameters_give_the_same_board() {
     let (b0, p) = synth_board(2, 3, 40);
     let text = |b: &Board| {
-        let (_, doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 3, layers: 2, placed: true })).unwrap();
+        let (_, doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
         kicad::to_string(b, &doc, &kicad::SaveOptions::default())
     };
     let mut b1 = b0.clone();
@@ -1301,7 +1301,7 @@ fn the_same_board_and_parameters_give_the_same_board() {
 #[test]
 fn made_up_boards_route_without_a_fault_and_tell_what_is_open_as_the_check_counts_it() {
     for (layers, parts, seed) in [(2, 40, 1), (4, 40, 2), (2, 80, 3), (4, 80, 4)] {
-        let src = synth::board(&SynthParams { parts, seed, layers, placed: true });
+        let src = synth::board(&SynthParams { parts, seed, layers, placed: true, ..Default::default() });
         let (mut b, doc) = kicad::parse(&src).unwrap();
         let before = drc::check(&b).missing_links();
         let p = free_params();

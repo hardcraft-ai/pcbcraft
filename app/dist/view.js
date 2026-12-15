@@ -13,7 +13,7 @@ import { fly } from './fly.js';
 import { glassFibre } from './fr4.js';
 import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, LOCK_HEX, LOCK_GROW, LOCK_LINE, LOCK_DASH, LOCK_ROUND } from './mark.js';
 
-const T = 1.6; // board thickness, mm
+let T = 1.6; // thickness of the board on show, mm: setScene takes it from the board
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
 const OPEN_RED = 0xff2d2d; // a link left open by the routing
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
@@ -255,6 +255,52 @@ function bodyGeometry(w, h, d, { round = false, under = false } = {}) {
   return geo;
 }
 
+// A PLCC drawn as one: a tall square body with the corner by pin 1 cut off, its leads folded
+// under it on all four sides. (The small LED packages of that name are plain boxes.)
+const PLCC_HIGH = 3.9; // mm
+const isPlcc = (part) => /PLCC/i.test(part.footprint || '') && part.pads.length >= 18;
+function plcc(part, bodyMat, real) {
+  const xs = part.pads.map((p) => p[0]);
+  const zs = part.pads.map((p) => p[1]);
+  const [x0, x1, z0, z1] = [Math.min(...xs) - 0.2, Math.max(...xs) + 0.2, Math.min(...zs) - 0.2, Math.max(...zs) + 0.2];
+  const h = PLCC_HIGH;
+  const r = 0.18;
+  const cut = 1.3;
+  const s = new THREE.Shape();
+  const [a0, a1, b0, b1] = [x0 + r, x1 - r, z0 + r, z1 - r];
+  s.moveTo(a0 + cut, b0);
+  s.lineTo(a1, b0);
+  s.lineTo(a1, b1);
+  s.lineTo(a0, b1);
+  s.lineTo(a0, b0 + cut);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: h - 2 * r, bevelThickness: r, bevelSize: r, bevelSegments: 3 });
+  // Lying on the board: the drawing's up is the part's down, middle at the origin.
+  geo.rotateX(Math.PI / 2);
+  geo.translate(-(part.body[0] + part.body[2]) / 2, h / 2 - r, -(part.body[1] + part.body[3]) / 2);
+  const body = new THREE.Mesh(geo, bodyMat);
+  const tin = new THREE.MeshStandardMaterial({ color: 0xc9ccd1, roughness: 0.28, metalness: 1, transparent: !real, opacity: real ? 1 : 0.05 });
+  const leads = new THREE.InstancedMesh(bodyGeometry(0.7, 2.3, 0.36), tin, part.pads.length);
+  const M = new THREE.Matrix4();
+  const Q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const one = new THREE.Vector3(1, 1, 1);
+  part.pads.forEach((p, i) => {
+    // The side a pin is on: the edge of the body it lies nearest.
+    const gaps = [p[1] - z0, x1 - p[0], z1 - p[1], p[0] - x0];
+    const q = gaps.indexOf(Math.min(...gaps));
+    const at = [[p[0], z0], [x1, p[1]], [p[0], z1], [x0, p[1]]][q];
+    Q.setFromAxisAngle(up, q % 2 ? Math.PI / 2 : 0);
+    M.compose(new THREE.Vector3(at[0] - (part.body[0] + part.body[2]) / 2, -h / 2 + 1.1, at[1] - (part.body[1] + part.body[3]) / 2), Q, one);
+    leads.setMatrixAt(i, M);
+  });
+  leads.castShadow = real;
+  leads.receiveShadow = real;
+  body.add(leads);
+  if (part.back) body.rotation.z = Math.PI;
+  return body;
+}
+
 function roundedRect(hx, hy, r) {
   const s = new THREE.Shape();
   r = Math.min(r, hx, hy);
@@ -294,6 +340,7 @@ function bodyLook(part, w, d) {
     const h = smd ? Math.min(Math.max(small * 0.6, 1.5), 4) : Math.min(Math.max(small * 0.9, 4), 12);
     return /^(USB|SW|S)/.test(p) ? { color: 0xb9bcc2, h, rough: 0.3, metal: 1 } : { color: 0x232427, h, rough: 0.55 };
   }
+  if (isPlcc(part)) return { color: 0x17181b, h: PLCC_HIGH, rough: 0.5 };
   return { color: 0x121316, h: Math.min(Math.max(small * 0.22, 0.8), 2.6), rough: 0.45 };
 }
 
@@ -524,6 +571,7 @@ export class BoardView {
 
   setScene(data, keepCamera = false) {
     this.data = data;
+    T = data.thickness || 1.6;
     const n = data.layers.length;
     if (this.layerOn.length !== n) this.layerOn = new Array(n).fill(true);
     const [x0, y0, x1, y1] = data.bbox;
@@ -614,9 +662,9 @@ export class BoardView {
     if (real && data.outline) {
       this.board.traverse((m) => {
         if (!m.isMesh) return;
-        if (!Array.isArray(m.material)) return glassFibre(THREE, m.material, { edge: true });
-        glassFibre(THREE, m.material[0], { strength: look.weave });
-        glassFibre(THREE, m.material[1], { edge: true });
+        if (!Array.isArray(m.material)) return glassFibre(THREE, m.material, { edge: true, thick: T });
+        glassFibre(THREE, m.material[0], { strength: look.weave, thick: T });
+        glassFibre(THREE, m.material[1], { edge: true, thick: T });
       });
     }
     this.board.visible = (data.outline || real) && !bare;
@@ -842,7 +890,7 @@ export class BoardView {
           opacity: glass ? GLASS : real ? this.bodyOpacity : 0.05,
           depthWrite: real && !glass,
         });
-        body = new THREE.Mesh(bgeo, bm);
+        body = isPlcc(part) ? plcc(part, bm, real) : new THREE.Mesh(bgeo, bm);
         body.position.set((bx0 + bx1) / 2, yFace + side * (lookB.h / 2 + 0.06), (by0 + by1) / 2);
         body.castShadow = real && !glass;
         body.receiveShadow = real;
@@ -969,7 +1017,8 @@ export class BoardView {
       const cg = new THREE.CircleGeometry(r, 18);
       cg.rotateX(-Math.PI / 2);
       const dot = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0xf5f2e8, toneMapped: false, depthWrite: false }));
-      const m = r * 2.2;
+      // A PLCC's body ends short of its pads.
+      const m = r * 2.2 + (isPlcc(part) ? 1.2 : 0);
       dot.position.set(
         Math.min(bx1 - m, Math.max(bx0 + m, part.pin1[0])) - (bx0 + bx1) / 2,
         0.005,

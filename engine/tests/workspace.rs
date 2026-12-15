@@ -36,7 +36,7 @@ fn a_project_is_taken_in_and_the_old_folder_left_alone() {
     std::env::set_var("PCBCRAFT_HOME", &home);
 
     // An old project folder as people keep them: the project, papers, plots, backups, a script.
-    let board = |seed| synth::board(&SynthParams { parts: 12, seed, layers: 2, placed: true });
+    let board = |seed| synth::board(&SynthParams { parts: 12, seed, layers: 2, placed: true, ..Default::default() });
     let put = |rel: &str, text: &str| {
         let f = old.join(rel);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();

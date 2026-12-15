@@ -13,7 +13,7 @@ fn a_variant_leaves_parts_out_and_changes_values() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let file = d.join("koe.kicad_pcb");
-    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true })).unwrap();
+    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     let (mut b, mut doc) = kicad::load(&file).unwrap();
     let (r0, r1) = (b.parts[0].refdes.clone(), b.parts[1].refdes.clone());
     let value1 = b.parts[1].value.clone();
@@ -82,7 +82,7 @@ fn a_review_of_a_variant_is_of_the_board_as_fitted_in_it() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let file = d.join("koe.kicad_pcb");
-    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true })).unwrap();
+    std::fs::write(&file, synth::board(&SynthParams { parts: 6, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     let (mut b, mut doc) = kicad::load(&file).unwrap();
     let r0 = b.parts[0].refdes.clone();
     variant::add(&mut b, &mut doc, "Lite", None).unwrap();
@@ -109,7 +109,7 @@ fn a_part_left_out_that_was_a_net_s_only_link_is_told() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let file = d.join("koe.kicad_pcb");
-    std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed: 7, layers: 2, placed: true })).unwrap();
+    std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed: 7, layers: 2, placed: true, ..Default::default() })).unwrap();
     let (mut b, mut doc) = kicad::load(&file).unwrap();
     assert!(variant::cuts(&b).is_empty(), "every part fitted cuts nothing");
     // A part of two pads on two nets, and one of its nets.
@@ -158,7 +158,7 @@ fn each_build_has_an_assembly_drawing() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let file = d.join("koe.kicad_pcb");
-    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 3, layers: 2, placed: true })).unwrap();
+    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     let (mut b, mut doc) = kicad::load(&file).unwrap();
     let r = b.parts[0].refdes.clone();
     variant::add(&mut b, &mut doc, "Lite", None).unwrap();
@@ -179,7 +179,7 @@ fn the_fabrication_drawing_tells_the_holes_and_the_board() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let file = d.join("koe.kicad_pcb");
-    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true })).unwrap();
+    std::fs::write(&file, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true, ..Default::default() })).unwrap();
     let (b, doc) = kicad::load(&file).unwrap();
     let holes: usize = pcbcraft::fabdrawing::hole_table(&b).iter().map(|r| r.2).sum();
     let thru = b.parts.iter().flat_map(|p| p.pads.iter()).filter(|p| p.kind != pcbcraft::board::PadKind::Smd && p.drill > 0.0).count();

@@ -21,12 +21,12 @@ fn the_file_is_the_persons() {
     git(&["config", "user.email", "test@example.org"]);
 
     let file = dir.join("board.kicad_pcb");
-    let original = synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true });
+    let original = synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true, ..Default::default() });
     std::fs::write(&file, &original).unwrap();
     let project = Project::of(&file);
 
     // A result kept as a point: the file stays as it was, the point holds the result.
-    let result = synth::board(&SynthParams { parts: 12, seed: 2, layers: 2, placed: true });
+    let result = synth::board(&SynthParams { parts: 12, seed: 2, layers: 2, placed: true, ..Default::default() });
     let draft = project.save_draft("route", "", Json::Null, Json::Null, &result).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert_eq!(project.point_text(draft.id).unwrap(), result);
@@ -55,7 +55,7 @@ fn the_file_is_the_persons() {
 /// first, with the parts they are at; kept with the figures of a restore point.
 #[test]
 fn the_ends_of_open_links_are_counted_by_cell() {
-    let (b, _) = pcbcraft::kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 4, layers: 2, placed: true })).unwrap();
+    let (b, _) = pcbcraft::kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     let rep = pcbcraft::drc::check(&b);
     assert!(!rep.airwires.is_empty());
     let hot = project::hot_cells(&b, &rep, 3.0);
@@ -83,7 +83,7 @@ fn reset_brings_the_branch_to_its_remote() {
     git(&["config", "user.name", "test"]);
     git(&["config", "user.email", "test@example.org"]);
     let file = dir.join("card.kicad_pcb");
-    let original = synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true });
+    let original = synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true, ..Default::default() });
     std::fs::write(&file, &original).unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-qm", "the card"]);
@@ -96,7 +96,7 @@ fn reset_brings_the_branch_to_its_remote() {
 
     // Two restore points of other boards, and a change not committed.
     for seed in [2, 3] {
-        std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed, layers: 2, placed: true })).unwrap();
+        std::fs::write(&file, synth::board(&SynthParams { parts: 12, seed, layers: 2, placed: true, ..Default::default() })).unwrap();
         project.save_point("route", "", Json::Null, Json::Null).unwrap();
     }
     std::fs::write(&file, "changed").unwrap();

@@ -450,6 +450,8 @@ pub struct Board {
     /// Name and revision as the file's title block gives them; empty when it gives none.
     pub title: String,
     pub rev: String,
+    /// Thickness of the finished board as its file gives it, mm; 0 when it gives none.
+    pub thickness: f64,
 }
 
 impl Board {

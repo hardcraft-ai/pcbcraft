@@ -14,7 +14,7 @@ use pcbcraft::{drc, kicad};
 /// Classes asked for in a file reach the board the way a KiCad project carries them.
 #[test]
 fn classes_reach_the_board() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     let seen = classes::digest(&board);
     assert!(seen.iter().all(|i| i.pads >= 2 && i.class == "Default" && !i.pins.is_empty() && i.narrow > 0.0));
     let ground = seen.iter().find(|i| i.signs.iter().any(|s| s == "ground")).expect("a ground net");
@@ -50,7 +50,7 @@ fn classes_reach_the_board() {
 /// A viewer is told the class of every net and of every part, and what the classes wish.
 #[test]
 fn the_scene_names_the_classes() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     let plain = pcbcraft::scene::scene(&board);
     assert!(plain.get("net_class").unwrap().as_arr().iter().all(|k| k.as_f64() == Some(0.0)));
     assert_eq!(plain.get("net_class").unwrap().as_arr().len(), board.nets.len());
@@ -119,7 +119,7 @@ fn a_short_track_is_folded() {
 /// as before.
 #[test]
 fn matched_on_a_routed_board() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
     let before = drc::check(&board);
     let mut by_length: Vec<(f64, usize)> = (1..board.nets.len()).map(|n| (tune::length(&board, n, None), n)).filter(|(l, _)| *l > 6.0).collect();
@@ -140,7 +140,7 @@ fn matched_on_a_routed_board() {
 /// less, and no connection is given up for it.
 #[test]
 fn classes_keep_apart_where_they_can() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     // Every third net is quiet, every third loud, the rest neither.
     let like_default = |name: &str| NetClass { name: name.into(), clearance: board.rules.clearance, track_width: board.rules.track_width, via_dia: board.rules.via_dia, via_drill: board.rules.via_drill };
     board.classes = vec![like_default("Quiet"), like_default("Loud")];
@@ -167,7 +167,7 @@ fn classes_keep_apart_where_they_can() {
 /// are on the board already keep away from them as they do when all are laid together.
 #[test]
 fn a_net_laid_later_keeps_apart_from_the_copper_that_stays() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     let like_default = |name: &str| NetClass { name: name.into(), clearance: board.rules.clearance, track_width: board.rules.track_width, via_dia: board.rules.via_dia, via_drill: board.rules.via_drill };
     board.classes = vec![like_default("Quiet"), like_default("Loud")];
     board.net_class = (0..board.nets.len()).map(|n| if n == 0 { 0 } else { [1, 2, 0][n % 3] }).collect();
@@ -225,7 +225,7 @@ fn a_track_keeps_apart_from_a_pad_of_the_other_class() {
 /// to stand apart are placed apart where the board has the room, at no cost in overlaps.
 #[test]
 fn parts_stand_apart_where_they_can() {
-    let (mut board, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 5, layers: 2, placed: true })).unwrap();
+    let (mut board, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 40, seed: 5, layers: 2, placed: true, ..Default::default() })).unwrap();
     let kind = |k: usize| -> Vec<String> { board.parts.iter().enumerate().filter(|(i, p)| i % 5 == k && p.has_nets()).map(|(_, p)| format!("\"{}\"", p.refdes)).collect() };
     let refs = [kind(0), kind(1)];
     let refs = |k: usize| &refs[k];
@@ -282,7 +282,7 @@ fn parts_stand_apart_where_they_can() {
 /// a net given to a new class leaves the class that named it before.
 #[test]
 fn a_class_insulated_from_the_rest() {
-    let (mut board, doc) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true })).unwrap();
+    let (mut board, doc) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true, ..Default::default() })).unwrap();
     let seen = classes::digest(&board);
     // Three nets that are neither supply nor ground: two for the insulated class, one outside it.
     let plain: Vec<&classes::NetInfo> = seen.iter().filter(|i| i.signs.is_empty() && i.pads <= 4).take(3).collect();
@@ -332,7 +332,7 @@ fn a_class_stands_at_its_edge_and_out_of_an_area() {
     assert_eq!(read_part_out_ofs(&rules), vec![("Plugs".to_string(), "under".to_string())]);
     assert!(parse_part_specs(&Json::parse(r#"{"component_classes": [{"name": "X", "edge": "north"}]}"#).unwrap()).is_err());
 
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })).unwrap();
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
     let bb = board.bbox();
     // The lower half of the board is the area; two parts are plugs.
     let mid = (bb.lo.y + bb.hi.y) / 2.0;
