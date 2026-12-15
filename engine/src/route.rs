@@ -499,8 +499,10 @@ pub struct Router {
     /// Pads named for a via in the pad that were given one before routing: net, pad of the net,
     /// "REF.PAD".
     in_pad_named: Vec<(usize, usize, String)>,
-    /// FLUVA's vias in pads that no path came to: (REF.PAD, stays because its net is open).
-    pub in_pad_fate: Vec<(String, bool)>,
+    /// FLUVA's vias in pads that no path came to, as REF.PAD: those whose net is open, to lay again
+    /// at the very end (`link::lay_kept`), and those whose net was joined without them.
+    pub in_pad_kept: Vec<(String, Via)>,
+    pub in_pad_joined: Vec<String>,
     /// What the centring after stage two did.
     pub centred: crate::centre::CentreReport,
     /// Nets held up by fixed copper: (net, links) that stay open even when every other net is
@@ -2279,7 +2281,8 @@ impl Router {
             in_pad,
             in_pad_missed,
             in_pad_named,
-            in_pad_fate: Vec::new(),
+            in_pad_kept: Vec::new(),
+            in_pad_joined: Vec::new(),
             centred: Default::default(),
             walled: Vec::new(),
             entries: entered.len(),
@@ -3329,7 +3332,7 @@ impl Router {
     pub fn in_pad_unused(&self) -> Vec<(String, bool)> {
         // FLUVA's: those that went, their nets joined without them.
         if self.carried.is_some() {
-            return self.in_pad_fate.iter().filter(|f| !f.1).map(|f| (f.0.clone(), false)).collect();
+            return self.in_pad_joined.iter().map(|w| (w.clone(), false)).collect();
         }
         let mut out = Vec::new();
         for (ni, ti, name) in &self.in_pad_named {
@@ -3973,7 +3976,8 @@ impl Router {
             in_pad: 0,
             in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: FLUVA sets no vias in pads")).collect(),
             in_pad_named: Vec::new(),
-            in_pad_fate: Vec::new(),
+            in_pad_kept: Vec::new(),
+            in_pad_joined: Vec::new(),
             centred: Default::default(),
             walled: out.walled,
             entries: 0,

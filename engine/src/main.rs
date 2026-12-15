@@ -2504,6 +2504,9 @@ fn route_link(a: &Args) -> Result<bool, String> {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
     tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    for l in link::lay_kept(&mut b, &done.kept, &p) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -2647,6 +2650,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
         None => {}
     }
     tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    for l in router.iter().flat_map(|r| pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p)) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2717,6 +2723,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_failed(&b, &r);
     tighten_after(&mut b, &before, &a, p.router == route::RouterKind::Free);
+    for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
