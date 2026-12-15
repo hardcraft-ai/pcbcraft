@@ -3,7 +3,7 @@
 //! nothing goes to a server.
 //!
 //! One call, `pcbcraft_call`, takes a request as JSON and gives an answer as JSON:
-//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"width":0,"height":0}
+//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"width":0,"height":0,"fill":0.4}
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
 //!   {"op":"view","board":TEXT}
@@ -300,6 +300,14 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         p.plcc = num(r, "plcc").map_or(0, |v| v as usize);
         p.size = size_of(r);
         p.thickness = THICK;
+        // "fill": the size at which the parts take that share of the board, told in the answer.
+        if let (Some(share), None) = (num(r, "fill"), p.size) {
+            let (b, _) = kicad::parse(&synth::board(&p))?;
+            let area = b.parts.iter().map(|q| q.body.area()).sum::<f64>() / share.clamp(0.1, ROOMY);
+            let w = (area * 1.3).sqrt().ceil();
+            let s = (w, (area / w).ceil());
+            p.size = Some(full(&b, s).and_then(|j| Some((num(&j, "width")?, num(&j, "height")?))).unwrap_or(s));
+        }
         let text = synth::board(&p);
         if let Some(size) = p.size {
             let (b, _) = kicad::parse(&text)?;
@@ -311,7 +319,12 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
                 return Err("the tidy rows do not fit on a board of that size: leave the size empty, or start with a quick placement".into());
             }
         }
-        return shown(&text, None);
+        let mut j = shown(&text, None)?;
+        if let Some((w, h)) = p.size {
+            j.set("width", w.into());
+            j.set("height", h.into());
+        }
+        return Ok(j);
     }
     if op == "gplace_evo" {
         return gplace_evo(r);
@@ -635,6 +648,12 @@ mod tests {
         let bad = synth(40.0, 40.0, 25.0);
         assert!(!ok(&bad) && bad.get("full").is_some(), "{}", bad.write());
         assert!(ok(&synth(40.0, n(&bad, "width"), n(&bad, "height"))), "{}", bad.write());
+        // A share of the board asked for instead of a size.
+        let dense = ask(Json::parse(r#"{"op":"synth","parts":150,"seed":57519,"fill":0.4}"#).unwrap());
+        assert!(ok(&dense));
+        let (b, _) = kicad::parse(dense.get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let share = b.parts.iter().map(|p| p.body.area()).sum::<f64>() / b.bbox().area();
+        assert!((0.36..0.41).contains(&share) && b.bbox().w() == n(&dense, "width"), "{share}");
         // A side too short for the largest part, the other chosen: that side alone grows.
         let thin = synth(16.0, 0.0, 12.0);
         assert!(!ok(&thin) && n(&thin, "width") == 0.0 && n(&thin, "height") > 12.0, "{}", thin.write());

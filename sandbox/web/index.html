@@ -357,6 +357,7 @@ async function reitita() {
 }
 // The quick ones, for the hasty: a new board every time, placed and routed in one go.
 const PIKA_GPU = 8; // s
+const TIHEA = { vaikea: 0.4 }; // the share of the board its parts take; the others are sized to the parts
 const PIKALEVYT = {
   helppo: { osat: 24, kerros: 2, kierrokset: 40 },
   vaikea: { osat: 150, kerros: 2, kierrokset: 60 },
@@ -368,8 +369,9 @@ async function pikalevy(mika) {
   $('leveys').value = $('korkeus').value = '';
   $('siemen').value = Math.floor(Math.random() * 100000);
   const parts = luku('osat'), seed = luku('siemen'), layers = luku('kerros');
-  const t = await aja({ op: 'synth', parts, seed, layers, placed: false, plcc: $('plcc').checked ? PLCC : 0 }, 'Making a board', true);
+  const t = await aja({ op: 'synth', parts, seed, layers, placed: false, plcc: $('plcc').checked ? PLCC : 0, fill: TIHEA[mika] }, 'Making a board', true);
   if (!t) return;
+  if (t.width) { $('leveys').value = t.width; $('korkeus').value = t.height; }
   const entinen = levy;
   levy = { ...t, what: `board ${parts} parts, ${layers} layers, seed ${seed}` };
   let p = await sijoita(PIKA_GPU);
