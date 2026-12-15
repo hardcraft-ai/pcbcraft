@@ -428,6 +428,11 @@ fn the_list_of_runs_is_read_a_page_at_a_time() {
     assert_eq!(page(&format!("limit=2&trials=0&below={}", ids[1])), vec![ids[0]]);
     assert_eq!(page(&format!("limit=2&below={}&board=b", ids[1])), vec![ids[0]]);
 
+    // Read from the files, as a command does when the daemon is slow: the same runs in the same order.
+    let filed = service::kept_jobs(&d.dir.join("store"), 3, &|_| true);
+    let filed: Vec<u64> = filed.iter().filter_map(|j| j.get("id").and_then(|v| v.as_f64())).map(|v| v as u64).collect();
+    assert_eq!(filed, page("limit=3"));
+
     let addr = d.client().addr;
     let mut s = std::net::TcpStream::connect(&addr).unwrap();
     write!(s, "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();

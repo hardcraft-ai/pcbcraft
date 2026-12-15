@@ -547,10 +547,19 @@ fn fluva_keeps_the_via_of_a_named_ball_whose_net_stays_open() {
     let p = RouteParams { router: route::RouterKind::Free, in_pad: vec!["U1.B2".into()], ..RouteParams::default() };
     let r = route::route(&mut b, &p, &mut |_, _| true);
     assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    // Not on the board as routed: what comes after (the rounds of --learn, the tidying) has the
+    // room. It is laid when all else is done.
+    let in_ball = |b: &pcbcraft::board::Board| b.vias.iter().any(|v| v.net == net && v.pos.dist(ball) < 1e-6);
+    assert!(!in_ball(&b), "the via is laid only at the end");
+    let mut said = pcbcraft::link::escape_lines(&p, &r);
+    said.extend(pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p));
     let chk = drc::check(&b);
     assert!(chk.airwires.iter().any(|w| w.2 == net), "the fenced net stays open");
-    assert!(b.vias.iter().any(|v| v.net == net && v.pos.dist(ball) < 1e-6), "the via stays in B2");
-    let said = pcbcraft::link::escape_lines(&p, &r);
+    assert!(in_ball(&b), "the via stays in B2");
+    // Once there it is not laid twice.
+    let n = b.vias.len();
+    assert!(pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p).is_empty());
+    assert_eq!(b.vias.len(), n);
     assert!(said.iter().any(|l| l.starts_with("  via kept   U1.B2:")), "{said:?}");
     assert!(!said.iter().any(|l| l.starts_with("  taken back")), "{said:?}");
     for k in ["clearance", "via_pad"] {

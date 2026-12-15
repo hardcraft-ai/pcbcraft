@@ -2504,6 +2504,9 @@ fn route_link(a: &Args) -> Result<bool, String> {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
     tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    for l in link::lay_kept(&mut b, &done.kept, &p) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -2647,6 +2650,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
         None => {}
     }
     tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    for l in router.iter().flat_map(|r| pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p)) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -2717,6 +2723,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_failed(&b, &r);
     tighten_after(&mut b, &before, &a, p.router == route::RouterKind::Free);
+    for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -7347,12 +7356,46 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if n > 0 {
         println!("  stubs      {n} piece(s) KiCad would call dangling taken up: no link opened by it");
     }
+    let n = drc::settle_ends(b, before);
+    if n > 0 {
+        println!("  ends       {n} track end(s) that ended in nothing taken up or led on to their net's copper");
+    }
 }
 
 /// The tracks KiCad's DRC calls dangling (`drc::kicad_dangling`) that this run laid: each taken
 /// up where the board has no more open links without it, again while one goes (PCB-374). What
 /// the board had before the run stays.
 fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
+    // Net by net on the net's own copper: whether a link opens and what dangles is the net's own
+    // affair, and the whole board's check at each try took the most of the time on a large board.
+    let mut nets: Vec<usize> = drc::kicad_dangling(b).into_iter().filter(|x| !b.tracks[x.0].locked).map(|x| b.tracks[x.0].net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let mut dropped = 0;
+    for n in nets {
+        let mut sub = drc::only_net(b, n);
+        let k = drop_net_stubs(&mut sub, before);
+        if k == 0 {
+            continue;
+        }
+        let mut c = b.clone();
+        c.tracks.retain(|t| t.net != n);
+        c.tracks.append(&mut sub.tracks);
+        if hard_faults(&c) <= hard_faults(b) {
+            *b = c;
+            dropped += k;
+        }
+    }
+    // A via taken off may leave a piece hanging, a piece taken off a via: round again until none.
+    let vias = drop_lone_vias(b, before);
+    if vias > 0 && dropped < 64 {
+        return dropped + vias + drop_kicad_stubs(b, before);
+    }
+    dropped + vias
+}
+
+/// `drop_kicad_stubs` for the one net whose copper alone is on `b` (`drc::only_net`).
+fn drop_net_stubs(b: &mut Board, before: &Board) -> usize {
     let key = |t: &pcbcraft::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
     let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
     let mut dropped = 0;
@@ -7383,12 +7426,7 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
             break;
         }
     }
-    // A via taken off may leave a piece hanging, a piece taken off a via: round again until none.
-    let vias = drop_lone_vias(b, before);
-    if vias > 0 && dropped < 64 {
-        return dropped + vias + drop_kicad_stubs(b, before);
-    }
-    dropped + vias
+    dropped
 }
 
 /// A track KiCad calls dangling that cannot go, for copper of its net meets it on the way: its

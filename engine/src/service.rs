@@ -180,6 +180,10 @@ impl Store {
         Json::parse(&std::fs::read_to_string(path).ok()?).ok()
     }
 
+    fn job(&self, id: u64) -> Option<Job> {
+        Job::from_json(&self.read_json(&self.job_dir(id).join("job.json"))?)
+    }
+
     /// A run as it is kept: the job with what its command told under `record`.
     pub fn job_json(&self, id: u64) -> Option<Json> {
         let dir = self.job_dir(id);
@@ -970,7 +974,7 @@ impl Shared {
         if let Some(j) = self.inner.lock().ok()?.jobs.get(&id) {
             return Some(j.clone());
         }
-        Job::from_json(&self.store.read_json(&self.store.job_dir(id).join("job.json"))?)
+        self.store.job(id)
     }
 
     /// How many cores of the machine are busy and the hour by its clock, asked every few seconds.
@@ -2090,14 +2094,24 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", ["api", "jobs"]) => {
             let limit: usize = req.query.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).min(1000);
             let mut ids = sh.store.ids();
-            if let Ok(g) = sh.inner.lock() {
-                for k in g.jobs.keys() {
-                    if !ids.contains(k) {
-                        ids.push(*k);
-                    }
-                }
-            }
+            // The runs on hand, looked at once: asked one by one, a long list waited for the lock
+            // hundreds of times while the runs of the spare time were on (GitHub #28).
+            let hand: BTreeMap<u64, Job> = sh.inner.lock().map(|g| g.jobs.iter().map(|(k, j)| (*k, j.clone())).collect()).unwrap_or_default();
+            ids.extend(hand.keys().copied());
             ids.sort_unstable_by(|a, b| b.cmp(a));
+            ids.dedup();
+            let look = |i: u64| hand.get(&i).cloned().or_else(|| sh.store.job(i));
+            let told = |i: u64| -> Option<Json> {
+                let job = look(i)?;
+                let mut j = job.to_json();
+                if let Some(r) = sh.store.read_json(&sh.store.job_dir(i).join("record.json")) {
+                    j.set("record", r);
+                }
+                if job.state == State::Queued {
+                    j.set("ahead", hand.values().filter(|o| o.id < i && !o.state.over() && !o.idle).count().into());
+                }
+                Some(j)
+            };
             // ?batch=N: the runs of one batch only. ?parent=N: the runs that one made. ?trials=0:
             // without the trials of the work on flagged boards, which are many and soon forgotten.
             let batch = req.query.get("batch").and_then(|v| v.parse::<f64>().ok());
@@ -2107,7 +2121,7 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             let below = req.query.get("below").and_then(|v| v.parse::<u64>().ok());
             // A run is asked of its file only until the page is full: a store has thousands of
             // trials, and a run made by another is newer than its maker.
-            let wanted = |i: &u64| below.is_none_or(|b| *i < b) && ((trials && parent.is_none()) || sh.job(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
+            let wanted = |i: &u64| below.is_none_or(|b| *i < b) && ((trials && parent.is_none()) || look(*i).is_some_and(|j| (trials || !(j.idle && j.parent.is_some())) && parent.is_none_or(|p| j.parent == Some(p))));
             // ?board=NAME: the runs of one board, by the name of its file (with or without .kicad_pcb).
             // Each is looked for in the whole store, not among the newest only.
             let board = req.query.get("board").filter(|b| !b.is_empty());
@@ -2119,17 +2133,16 @@ fn handle(sh: &Arc<Shared>, mut stream: TcpStream) -> std::io::Result<()> {
             // With a database the runs are asked of it: the whole history at once, not file by
             // file. The runs this daemon has on hand are taken as it has them, being newer.
             if let Some(found) = sh.db_jobs(limit, batch, parent, trials, board.map(String::as_str), below) {
-                let live: Vec<u64> = sh.inner.lock().map(|g| g.jobs.keys().copied().collect()).unwrap_or_default();
                 let mut all: BTreeMap<u64, Json> = found.into_iter().filter_map(|j| Some((j.get("id")?.as_f64()? as u64, j))).collect();
-                for id in live {
-                    if let Some(j) = Some(id).filter(wanted).and_then(|_| job_json(sh, id)).filter(|j| fits(j)) {
+                for &id in hand.keys() {
+                    if let Some(j) = Some(id).filter(wanted).and_then(told).filter(|j| fits(j)) {
                         all.insert(id, j);
                     }
                 }
                 let jobs: Vec<Json> = all.into_values().rev().take(limit).collect();
                 return respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs)), ("from", "database".into())]));
             }
-            let jobs: Vec<Json> = ids.into_iter().take_while(|i| parent.is_none_or(|p| *i > p)).filter(wanted).filter_map(|i| job_json(sh, i)).filter(|j| fits(j)).take(limit).collect();
+            let jobs: Vec<Json> = ids.into_iter().take_while(|i| parent.is_none_or(|p| *i > p)).filter(wanted).filter_map(told).filter(|j| fits(j)).take(limit).collect();
             respond_json(&mut stream, 200, &Json::obj(vec![("jobs", Json::Arr(jobs))]))
         }
         ("POST", ["api", "jobs"]) => {
@@ -2375,6 +2388,9 @@ const PAGE: &str = include_str!("service.html");
 // The command's side
 // ---------------------------------------------------------------------------------------------
 
+/// How the error of a request starts that the daemon did not answer in time.
+const SLOW: &str = "the pcbcraft daemon gave no answer";
+
 pub struct Client {
     pub addr: String,
     token: String,
@@ -2393,11 +2409,21 @@ pub fn http_bytes(addr: &str, method: &str, path: &str, token: &str, body: &[u8]
     write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{TOKEN_HEADER}: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
     s.write_all(body).map_err(|e| e.to_string())?;
     let mut all = Vec::new();
-    s.read_to_end(&mut all).map_err(|e| e.to_string())?;
+    s.read_to_end(&mut all).map_err(|e| match e.kind() {
+        // What the system says of a wait that ran out ("Resource temporarily unavailable") tells nobody what it was.
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!("{SLOW} in {} s", wait.as_secs()),
+        _ => e.to_string(),
+    })?;
     let cut = all.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
     let head = String::from_utf8_lossy(&all[..cut]).to_string();
     let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("no answer")?;
     Ok((code, all[cut + 4..].to_vec()))
+}
+
+/// The runs as the files of a store have them, the newest first, for when its daemon is slow.
+pub fn kept_jobs(store: &Path, limit: usize, fits: &dyn Fn(&Json) -> bool) -> Vec<Json> {
+    let store = Store { dir: store.to_path_buf() };
+    store.ids().into_iter().filter_map(|i| store.job_json(i)).filter(|j| fits(j)).take(limit).collect()
 }
 
 fn health_of(addr: &str) -> Option<Json> {
@@ -2586,11 +2612,27 @@ impl Client {
         if let Some(b) = board {
             q.push_str(&format!("&board={}", b.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-._~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect::<String>()));
         }
-        Ok(self.call("GET", &q, None)?.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default())
+        self.listed(&q, || {
+            let fits = |j: &Json| batch.is_none_or(|b| j.get("batch").and_then(|v| v.as_f64()) == Some(b as f64)) && board.is_none_or(|b| { let n = board_of(j); n == b || n.strip_suffix(".kicad_pcb") == Some(b) });
+            kept_jobs(&store_dir(), limit, &fits)
+        })
     }
 
     pub fn jobs(&self, limit: usize) -> Result<Vec<Json>, String> {
-        Ok(self.call("GET", &format!("/api/jobs?limit={limit}"), None)?.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default())
+        self.listed(&format!("/api/jobs?limit={limit}"), || kept_jobs(&store_dir(), limit, &|_| true))
+    }
+
+    /// The runs the daemon lists, or as their files have them where it gives no answer in time.
+    fn listed(&self, q: &str, files: impl Fn() -> Vec<Json>) -> Result<Vec<Json>, String> {
+        match self.call("GET", q, None) {
+            Ok(j) => Ok(j.get("jobs").map(|j| j.as_arr().to_vec()).unwrap_or_default()),
+            // Only a daemon of this machine: another's files are not here.
+            Err(e) if e.starts_with(SLOW) && self.addr.starts_with("127.") => {
+                eprintln!("note       {e}: the runs are listed from their files");
+                Ok(files())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn job(&self, id: u64) -> Result<Json, String> {

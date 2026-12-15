@@ -34,6 +34,8 @@ pub struct Done {
     pub reopened: Vec<usize>,
     /// The check of the board as it is left.
     pub check: drc::Report,
+    /// Vias in pads for `lay_kept`, when all else is done.
+    pub kept: Vec<(String, crate::board::Via)>,
 }
 
 impl Done {
@@ -280,7 +282,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         b.vias.retain(|v| v.net != n);
         b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
         b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
-        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
         // With --anew what it was is the copper it came with, taken up before the routing: back
         // onto the board when it still fits beside what the other nets got; else the net is left
         // with what was kept of it, and that is said.
@@ -326,7 +328,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
                 say(format!("  open       {}: laid again it has {o} link(s) open where it came with {w}, and the copper it came with no longer fits beside the new of the others: it is left open", b.net_name(n)));
                 continue;
             }
-            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
             *b = with;
             backed.push(n);
             if carried.is_empty() {
@@ -381,7 +383,8 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     let check = drc::check(b);
     // A net said joined above that the tidy left open again.
     let reopened: Vec<usize> = rep.nets.iter().filter(|x| x.2 == 0 && x.1 > 0 && check.unconnected.iter().any(|u| u.0 == x.0)).map(|x| x.0).collect();
-    Done { report: rep, backed, reopened, check }
+    let kept = router.map(|r| r.in_pad_kept).unwrap_or_default();
+    Done { report: rep, backed, reopened, check, kept }
 }
 
 /// What the router did for the pads of dense parts before routing: the escapes, the vias in
@@ -410,16 +413,54 @@ pub fn escape_lines(p: &RouteParams, r: &Router) -> Vec<String> {
             }
         }
     }
-    // FLUVA keeps a via in a pad that no path came to while its net is open: the way into the ball
-    // for a later run (GitHub #28). The named ones by name, the others counted.
-    let kept = r.in_pad_fate.iter().filter(|f| f.1);
-    let names: Vec<&str> = kept.clone().filter(|f| p.in_pad.contains(&f.0)).map(|f| f.0.as_str()).collect();
-    let others = kept.filter(|f| !p.in_pad.contains(&f.0)).count();
+    out
+}
+
+/// Lay the vias in pads that FLUVA planned and no path came to (`Router::in_pad_kept`) where their
+/// net is still open: the way into a walled ball, for a later `--link open` to go on from (GitHub
+/// #28). Called when all else is done with the board: the rounds of `--learn`, the rescue and the
+/// tidying never see them, so they cost no net its room. A ball that a track or a via of its net
+/// has reached meanwhile gets none, nor one whose via would bring a fault. Told in lines: those
+/// named with `--in-pad` by name, the others counted.
+pub fn lay_kept(b: &mut Board, kept: &[(String, crate::board::Via)], p: &RouteParams) -> Vec<String> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| v.kind != "dangling").count();
+    let chk = drc::check(b);
+    let open: std::collections::HashSet<usize> = chk.airwires.iter().map(|w| w.2).collect();
+    let pads = b.abs_pads();
+    let todo: Vec<&(String, crate::board::Via)> = kept
+        .iter()
+        .filter(|(_, v)| open.contains(&v.net))
+        .filter(|(_, v)| {
+            pads.iter().find(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6).is_some_and(|q| !b.vias.iter().any(|w| w.net == v.net && q.shape.sdf(w.pos) <= 1e-6) && !b.tracks.iter().any(|t| t.net == v.net && q.holds_end(t, 1e-6)))
+        })
+        .collect();
+    let was = chk.violations.iter().filter(|v| v.kind != "dangling").count();
+    let n0 = b.vias.len();
+    b.vias.extend(todo.iter().map(|k| k.1.clone()));
+    let mut laid: Vec<&str> = todo.iter().map(|k| k.0.as_str()).collect();
+    if faults(b) > was {
+        // Copper laid since stands where one would go: one by one.
+        b.vias.truncate(n0);
+        laid.clear();
+        for (name, v) in todo {
+            b.vias.push(v.clone());
+            if faults(b) > was {
+                b.vias.pop();
+            } else {
+                laid.push(name);
+            }
+        }
+    }
+    let (names, others): (Vec<&str>, Vec<&str>) = laid.into_iter().partition(|w| p.in_pad.iter().any(|q| q == w));
+    let mut out = Vec::new();
     if !names.is_empty() {
         out.push(format!("  via kept   {}: no path came to the via in the pad and its net is open; it stays, so a later --link open only has to go on from it", names.join(" ")));
     }
-    if others > 0 {
-        out.push(format!("  via kept   {others} via(s) in walled balls with their nets open: they stay for a later --link open"));
+    if !others.is_empty() {
+        out.push(format!("  via kept   {} via(s) in walled balls with their nets open: they stay for a later --link open", others.len()));
     }
     out
 }

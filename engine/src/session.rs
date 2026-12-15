@@ -1080,7 +1080,9 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
             // lays its own copper. It has no grid to hold between the stages and tells of no
             // single nets, so there is no tap: the page hears of it through the callback, at
             // the least once, at its end.
-            crate::route::route(&mut board, &p, &mut cb)
+            let r = crate::route::route(&mut board, &p, &mut cb);
+            crate::link::lay_kept(&mut board, &r.in_pad_kept, &p);
+            r
         } else {
             let mut r = Router::new(&board, &p);
             if live {
