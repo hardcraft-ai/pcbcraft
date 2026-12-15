@@ -42,6 +42,54 @@
     const st = document.getElementById('status');
     if (st && html) st.innerHTML = html;
   };
+  // The routing as it runs: every net drawn as it is laid, taken up or laid anew. The engine is
+  // often faster than the eye: what it tells waits in a line and goes on the board over the next
+  // pictures, the faster the longer the line. The finished board comes when the line is empty.
+  let nets = new Map();
+  let line = [];
+  let then = null;
+  let drawing = false;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const draw = () => {
+    const P = window.pcbcraft;
+    const all = [...nets.values()];
+    const tracks = all.flatMap((n) => n[0]);
+    const vias = all.flatMap((n) => n[1]);
+    P.view.setCopper(tracks, vias);
+    P.flat.setCopper(tracks, vias);
+  };
+  let last = 0;
+  const step = () => {
+    drawing = false;
+    // By the clock, not by the picture: a slow screen is not left behind.
+    const now = performance.now();
+    const ms = Math.min(100, Math.max(8, now - last));
+    last = now;
+    const n = still.matches || document.hidden ? line.length : Math.min(line.length, Math.ceil((line.length * ms) / 250 + ms / 25));
+    for (const [net, t, v] of line.splice(0, n)) {
+      if (t.length || v.length) nets.set(net, [t, v]);
+      else nets.delete(net);
+    }
+    if (n) draw();
+    if (line.length) next();
+    else if (then) {
+      const f = then;
+      then = null;
+      f();
+    }
+  };
+  // A page out of sight gets no pictures: it goes on without them.
+  const next = () => {
+    if (drawing) return;
+    drawing = true;
+    if (document.hidden) setTimeout(step, 0);
+    else requestAnimationFrame(step);
+  };
+  const drop = () => {
+    line = [];
+    then = null;
+  };
+
   let words = '';
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent) return;
@@ -55,9 +103,26 @@
       }
       scene = m.scene;
       // As a finished run: the GPU's candidates go away, the board is shown, the camera kept.
-      emit('done', scene);
-      say(words);
+      const show = () => {
+        emit('done', scene);
+        say(words);
+      };
+      if (m.after && (line.length || drawing)) then = show;
+      else {
+        drop();
+        show();
+      }
+    } else if (m.type === 'route_start') {
+      drop();
+      nets = new Map();
+      // The links to make go: drawn loud beside the first tracks, they would hide them.
+      window.pcbcraft.view.setAirwires([]);
+      draw();
+    } else if (m.type === 'live') {
+      line.push(...m.live);
+      next();
     } else if (m.type === 'gplace_start') {
+      drop();
       emit('gplace_start', m.prob);
     } else if (m.type === 'gplace_look') {
       emit('gplace_look', m.look);
@@ -66,7 +131,11 @@
 
   window.addEventListener('DOMContentLoaded', () => {
     const P = window.pcbcraft;
-    if (P?.view) P.view.editable = false;
+    if (P?.view) {
+      P.view.editable = false;
+      // The parts let the tracks under them show: here the routing is the thing to see.
+      P.view.bodyOpacity = 0.75;
+    }
     if (P?.flat) P.flat.editable = false;
     // The app's word on a board just opened is for its editor: the sandbox's is said instead.
     const st = document.getElementById('status');

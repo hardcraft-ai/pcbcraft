@@ -4023,6 +4023,12 @@ fn prim_order(terms: &[Term]) -> Vec<usize> {
 /// Route the board with the router the parameters ask for and put the result on it: the grid
 /// router in both its stages, or the free router.
 pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
+    route_told(board, params, None, cb)
+}
+
+/// [`route`], telling `tap` of every net as its copper changes. The free router tells of no
+/// single nets: with it the tap hears nothing, and the callback has the copper as it stands.
+pub fn route_told(board: &mut Board, params: &RouteParams, tap: Option<Tap>, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
     let mut params = params.clone();
     clear_for(board, &mut params);
     let params = &params;
@@ -4032,10 +4038,12 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
         return crate::free::route(board, params, cb);
     }
     let mut r = Router::new(board, params);
+    r.set_tap(tap);
     r.negotiate(cb);
     if params.optimize_passes > 0 {
         r.optimize(cb);
     }
+    r.set_tap(None);
     let (tracks, vias) = r.emit();
     let kept = lay(board, params, tracks, vias);
     r.centred = centred(board, params, kept);

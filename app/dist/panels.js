@@ -7,7 +7,7 @@ import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { fly } from './fly.js';
 import { groupLayout, groupCss, outlineBox, edgeArrowOf, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
-import { PICK, PICK_SHADE, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, roundPath } from './mark.js';
+import { PICK, PICK_SHADE, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, LOCK, LOCK_GROW, LOCK_LINE, LOCK_DASH, LOCK_ROUND, roundPath } from './mark.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const DARK = '#0b0e14';
@@ -290,12 +290,15 @@ export class LayerPanels {
     g.closePath();
   }
 
+  // The corners of a frame `m` outside a part.
+  around(part, m) {
+    const [bx0, by0, bx1, by1] = part.body;
+    return [[bx0 - m, by0 - m], [bx1 + m, by0 - m], [bx1 + m, by1 + m], [bx0 - m, by1 + m]].map(([x, y]) => this.abs(part, x, y));
+  }
+
   // A picked part: the red dashed frame with round corners, the inside shaded (mark.js).
   pickMark(g, part) {
-    const [bx0, by0, bx1, by1] = part.body;
-    const m = PICK_GROW;
-    const corners = [[bx0 - m, by0 - m], [bx1 + m, by0 - m], [bx1 + m, by1 + m], [bx0 - m, by1 + m]].map(([x, y]) => this.abs(part, x, y));
-    roundPath(g, corners, PICK_ROUND);
+    roundPath(g, this.around(part, PICK_GROW), PICK_ROUND);
     g.fillStyle = PICK_SHADE;
     g.fill();
     g.setLineDash(PICK_DASH);
@@ -410,13 +413,13 @@ export class LayerPanels {
 
   lockMark(g, part) {
     if (!part.locked) return;
-    // A locked part carries a brass corner, like a pin through it.
-    const [bx0, by0, bx1] = part.body;
-    const q = this.abs(part, bx0, by0);
-    g.fillStyle = '#e0b040';
-    g.beginPath();
-    g.arc(q[0], q[1], Math.min(0.45, (bx1 - bx0) * 0.2), 0, Math.PI * 2);
-    g.fill();
+    // A locked part: the blue dashed frame close around it (mark.js).
+    roundPath(g, this.around(part, LOCK_GROW), LOCK_ROUND);
+    g.setLineDash(LOCK_DASH);
+    g.strokeStyle = LOCK;
+    g.lineWidth = LOCK_LINE;
+    g.stroke();
+    g.setLineDash([]);
   }
 
   // Draw every panel, or only the one with the given index.
@@ -740,8 +743,8 @@ export class LayerPanels {
       this.pads(g, part, 0, part.back ? 'rgba(42, 165, 184, 0.55)' : 'rgba(217, 180, 90, 0.6)');
       this.outline(g, part);
       g.setLineDash(part.back ? [0.5, 0.35] : []);
-      g.strokeStyle = found ? '#ff4fd8' : part.locked ? '#e0b040' : part.back ? '#3d6a78' : '#5a6b8c';
-      g.lineWidth = found ? 0.3 : part.locked ? 0.24 : 0.1;
+      g.strokeStyle = found ? '#ff4fd8' : part.back ? '#3d6a78' : '#5a6b8c';
+      g.lineWidth = found ? 0.3 : 0.1;
       g.stroke();
       g.setLineDash([]);
       this.text(g, part, s, dpr, true);
@@ -891,8 +894,8 @@ export class LayerPanels {
         const found = !picked && this.found.has(i);
         this.tile(g, part, i, 0.2);
         this.outline(g, part);
-        g.strokeStyle = found ? '#ff4fd8' : part.locked ? '#e0b040' : '#2c3a55';
-        g.lineWidth = found ? 0.28 : part.locked ? 0.22 : 0.08;
+        g.strokeStyle = found ? '#ff4fd8' : '#2c3a55';
+        g.lineWidth = found ? 0.28 : 0.08;
         g.stroke();
         this.text(g, part, s, dpr, false);
         this.pin1(g, part);
