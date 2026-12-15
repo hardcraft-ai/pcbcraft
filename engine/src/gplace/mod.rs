@@ -17,6 +17,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ask;
+pub mod anyturn;
 pub mod evo;
 pub mod job;
 pub mod legal;
