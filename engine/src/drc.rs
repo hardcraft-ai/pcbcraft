@@ -1116,6 +1116,117 @@ pub fn tidy(board: &mut Board, nets: &[usize], least: u32) -> (usize, usize) {
     }
 }
 
+/// The board with the copper, the pads and the zones of one net only: what its links and its ends
+/// ask, at a fraction of what the whole board's check costs.
+pub fn only_net(board: &Board, net: usize) -> Board {
+    let mut b = board.clone();
+    b.tracks.retain(|t| t.net == net);
+    b.vias.retain(|v| v.net == net);
+    b.zones.retain(|z| z.net == net);
+    for p in b.parts.iter_mut() {
+        p.pads.retain(|d| d.net == net);
+    }
+    b.parts.retain(|p| !p.pads.is_empty());
+    b
+}
+
+/// The ends that KiCad lets pass, for the copper overlaps, and that still end in nothing
+/// ([`dangling`]): a piece out of a pad beside which the path went its own way, a track that stops
+/// short of the track it goes on in (GitHub #29). On the tracks that are new since `before`: the
+/// piece goes or is cut back to what meets it where no link opens by it, else the end is led on to
+/// the copper it overlaps. How many were taken up or led on. Kept only where the board is no worse
+/// for it in any count.
+pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
+    let key = |t: &Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
+    let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
+    let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
+    let old_vias: std::collections::HashSet<_> = before.vias.iter().map(vkey).collect();
+    let mine = |t: &Track| !t.locked && !old.contains(&key(t));
+    let mut nets: Vec<usize> = dangling(board).into_iter().filter(|x| mine(&board.tracks[x.0])).map(|x| board.tracks[x.0].net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    if nets.is_empty() {
+        return 0;
+    }
+    let faults = |b: &Board| check(b).violations.iter().filter(|v| v.kind != "dangling").count();
+    let was = faults(board);
+    let mut done = 0;
+    for n in nets {
+        // What the net had before is held, as if locked, for the time of this.
+        let mut sub = only_net(board, n);
+        let locks: (Vec<_>, Vec<_>) = (sub.tracks.iter().filter(|t| t.locked).map(key).collect(), sub.vias.iter().filter(|v| v.locked).map(vkey).collect());
+        sub.tracks.iter_mut().for_each(|t| t.locked |= old.contains(&key(t)));
+        sub.vias.iter_mut().for_each(|v| v.locked |= old_vias.contains(&vkey(v)));
+        let count = |b: &Board| (check(b).airwires.len(), kicad_dangling(b).len(), dangling(b).len());
+        let mut now = count(&sub);
+        let mut got = 0;
+        let better = |c: (usize, usize, usize), now: (usize, usize, usize)| c.0 <= now.0 && c.1 <= now.1 && c.2 < now.2;
+        // The piece goes.
+        for (i, _) in dangling(&sub).into_iter().rev().collect::<std::collections::BTreeMap<_, _>>().into_iter().rev() {
+            if sub.tracks[i].locked {
+                continue;
+            }
+            let mut c = sub.clone();
+            c.tracks.remove(i);
+            let k = count(&c);
+            if better(k, now) {
+                (sub, now) = (c, k);
+                got += 1;
+            }
+        }
+        let mut c = sub.clone();
+        let cut = drop_dangling(&mut c, &[n]);
+        let k = count(&c);
+        if cut > 0 && better(k, now) {
+            (sub, now) = (c, k);
+            got += cut;
+        }
+        // The end is led on to the copper of its net that it overlaps.
+        let nl = sub.layers.len();
+        for (i, e) in dangling(&sub) {
+            let t = sub.tracks[i].clone();
+            if t.locked {
+                continue;
+            }
+            let to_track = sub.tracks.iter().enumerate().filter(|&(j, u)| j != i && u.layer == t.layer).flat_map(|(_, u)| {
+                let near = |p: Pt| p.dist(e) <= (t.width + u.width) / 2.0 + 1e-6;
+                let len2 = (u.b - u.a).dot(u.b - u.a);
+                let f = if len2 > 1e-12 { ((e - u.a).dot(u.b - u.a) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                // An end of that track first, then the nearest point along it.
+                [(u.a, 0), (u.b, 0), (u.a + (u.b - u.a) * f, 1)].into_iter().filter(move |x| near(x.0)).map(move |(p, k)| (k, p, t.width.min(u.width)))
+            });
+            let to_via = sub.vias.iter().filter(|v| v.layer_mask(nl) & (1 << t.layer) != 0 && v.pos.dist(e) <= (t.width + v.dia) / 2.0 + 1e-6).map(|v| (0, v.pos, t.width));
+            let mut ways: Vec<(i32, Pt, f64)> = to_track.chain(to_via).filter(|w| w.1.dist(e) > 1e-6).collect();
+            ways.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.dist(e).total_cmp(&y.1.dist(e))));
+            for (_, p, width) in ways.into_iter().take(4) {
+                let mut c = sub.clone();
+                c.tracks.push(Track { a: e, b: p, width, locked: false, ..t.clone() });
+                let k = count(&c);
+                if better(k, now) {
+                    (sub, now) = (c, k);
+                    got += 1;
+                    break;
+                }
+            }
+        }
+        if got == 0 {
+            continue;
+        }
+        sub.tracks.iter_mut().for_each(|t| t.locked &= locks.0.contains(&key(t)));
+        sub.vias.iter_mut().for_each(|v| v.locked &= locks.1.contains(&vkey(v)));
+        let mut c = board.clone();
+        c.tracks.retain(|t| t.net != n);
+        c.vias.retain(|v| v.net != n);
+        c.tracks.append(&mut sub.tracks);
+        c.vias.append(&mut sub.vias);
+        if faults(&c) <= was && check(&c).airwires.len() <= check(board).airwires.len() {
+            *board = c;
+            done += got;
+        }
+    }
+    done
+}
+
 /// Take up the copper of other nets that comes nearer the pads of these parts than its clearance
 /// allows, and a via of a pad's own net that stands beside the pad where its paste would run in
 /// (as the check counts "via by pad"): parts newly put on a routed board, as test points are.

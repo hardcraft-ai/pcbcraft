@@ -4,6 +4,12 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.6
+
+Nothing new in the extension itself: it carries the program's 0.1.6 (FLUVA lays the vias it keeps in walled balls only
+when all else is done, so that they cost no net its room, GitHub #28; track ends left beside their net's copper are taken
+up or led on, GitHub #29; `pcbcraft queue` lists the runs also while those of the spare time are on).
+
 ## 0.1.5
 
 Nothing new in the extension itself: it carries the program's 0.1.5 (FLUVA keeps a via in a ball's pad while the ball's net

@@ -282,7 +282,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
         b.vias.retain(|v| v.net != n);
         b.tracks.extend(start.tracks.iter().filter(|t| t.net == n).cloned());
         b.vias.extend(start.vias.iter().filter(|v| v.net == n).cloned());
-        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+        let why: Vec<String> = new.iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
         // With --anew what it was is the copper it came with, taken up before the routing: back
         // onto the board when it still fits beside what the other nets got; else the net is left
         // with what was kept of it, and that is said.
@@ -328,7 +328,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
                 say(format!("  open       {}: laid again it has {o} link(s) open where it came with {w}, and the copper it came with no longer fits beside the new of the others: it is left open", b.net_name(n)));
                 continue;
             }
-            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
             *b = with;
             backed.push(n);
             if carried.is_empty() {

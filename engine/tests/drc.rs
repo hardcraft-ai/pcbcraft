@@ -205,3 +205,45 @@ fn a_plated_slot_counts_its_ring_from_the_slot_s_width() {
     assert_eq!(rep.count("clearance"), 1, "{:?}", rep.violations);
     assert!((rep.violations[0].required - 0.2).abs() < 1e-6, "{:?}", rep.violations[0]);
 }
+
+/// Ends on a dense board that KiCad lets pass and that still end in nothing (GitHub #29): a pad's
+/// straight piece beside which the path left the pad itself, a run that overlaps the track it goes
+/// on in and ends beside it. The piece goes, the run is led on, no link opens, and what the board
+/// had before stays.
+#[test]
+fn ends_left_beside_their_nets_copper_are_settled() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "C")
+  (footprint "q" (layer "F.Cu") (at 10 10) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1.2 0.3) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0 3) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "B"))
+    (pad "3" smd rect (at 0 6) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 3 "C")))
+  (footprint "r" (layer "F.Cu") (at 4 10) (property "Reference" "R1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0.2) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0 3) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "B"))
+    (pad "3" smd rect (at 0 6) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 3 "C"))))"#;
+    let mut b = kicad::parse(text).unwrap().0;
+    b.rules.clearance = 0.15;
+    let tr = |net: usize, x0: f64, y0: f64, x1: f64, y1: f64, width: f64| pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(x0, y0), b: pcbcraft::geom::Pt::new(x1, y1), width, layer: 0, net, locked: false };
+    // C came with a loose end of its own.
+    b.tracks = vec![tr(3, 10.0, 16.0, 4.0, 16.0, 0.2), tr(3, 7.0, 16.0, 7.0, 17.0, 0.2)];
+    let before = b.clone();
+    // A: the piece out of the pad goes nowhere, the path leaves the pad beside it.
+    b.tracks.extend([tr(1, 10.0, 10.0, 8.9, 10.0, 0.15), tr(1, 10.0, 10.0, 8.775, 10.12, 0.15), tr(1, 8.775, 10.12, 4.0, 10.2, 0.15)]);
+    // B: two runs overlap where neither ends on the other.
+    b.tracks.extend([tr(2, 10.0, 13.0, 7.0, 13.0, 0.3), tr(2, 6.8, 13.2, 4.0, 13.0, 0.3)]);
+    let was = drc::check(&b);
+    assert_eq!(was.airwires.len(), 0, "{:?}", was.airwires);
+    let ends = |b: &pcbcraft::board::Board, net: usize| drc::dangling(b).iter().filter(|x| b.tracks[x.0].net == net).count();
+    assert!(ends(&b, 1) > 0 && ends(&b, 2) > 0, "{:?}", drc::dangling(&b));
+    let n = drc::settle_ends(&mut b, &before);
+    assert!(n >= 2, "{n}");
+    assert_eq!((ends(&b, 1), ends(&b, 2), ends(&b, 3)), (0, 0, 1), "{:?}", drc::dangling(&b));
+    assert!(drc::kicad_dangling(&b).iter().all(|x| b.tracks[x.0].net == 3));
+    let now = drc::check(&b);
+    assert_eq!(now.airwires.len(), 0);
+    assert_eq!(now.count("clearance"), 0);
+    assert!(!b.tracks.iter().any(|t| t.net == 1 && t.b.x == 8.9), "the piece that went nowhere is gone");
+    assert!(b.tracks.iter().all(|t| !t.locked));
+}
