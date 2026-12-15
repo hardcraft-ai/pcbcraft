@@ -74,7 +74,7 @@ impl Job {
             notes.push(format!("a full board: the parts have {:.0} % of the usual room round them", 100.0 * pr.ease));
         }
         if run.charge > 0.0 {
-            notes.push(format!("charge {} with power {} out to {} mm: pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach));
+            notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
         }
         if let Some(why) = annealing_off(&pr, &lim) {
             run.asteps = 0;

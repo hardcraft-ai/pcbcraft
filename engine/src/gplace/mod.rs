@@ -97,19 +97,23 @@ pub struct Run {
     pub charge: f32,
     pub cpow: f32,
     pub creach: f32,
+    /// The edge of the board as a slope (PCB-393): each side of the room pushes every charged
+    /// pin as so many charges standing on it straight across would. 0: no slope.
+    pub cedge: f32,
 }
 
 /// The distance (mm) at which a charge's push has its soft start.
 pub const CHARGE_R0: f32 = 0.5;
 
 impl Run {
-    /// The charge as PCBCRAFT_GPLACE_CHARGE gives it: strength[,power[,reach mm]].
+    /// The charge as PCBCRAFT_GPLACE_CHARGE gives it: strength[,power[,reach mm[,edge]]].
     pub fn charge_from_env(&mut self) {
         let Ok(v) = std::env::var("PCBCRAFT_GPLACE_CHARGE") else { return };
         let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         self.charge = n.first().copied().unwrap_or(0.0).max(0.0);
         self.cpow = n.get(1).copied().unwrap_or(self.cpow).clamp(0.25, 12.0);
         self.creach = n.get(2).copied().unwrap_or(self.creach).clamp(0.5, 50.0);
+        self.cedge = n.get(3).copied().unwrap_or(self.cedge).clamp(0.0, 1000.0);
     }
 
     /// What the charge's law is worth at its reach: taken off, so that it ends at nothing there.
@@ -154,6 +158,7 @@ impl Default for Run {
             charge: 0.0,
             cpow: 2.0,
             creach: 4.0,
+            cedge: 0.0,
         }
     }
 }
@@ -170,7 +175,7 @@ pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
         run.amoves as u32, run.asteps as u32, run.metric, 0,
         f(run.t0), f(run.t1), f(run.r0), f(run.r1),
         f(run.diag), pr.gpu_blocks() as u32, f(run.charge), f(run.cpow),
-        f(run.creach), f(run.charge_cut()), if run.charge > 0.0 { pr.n_real as u32 } else { 0 }, 0,
+        f(run.creach), f(run.charge_cut()), if run.charge > 0.0 { pr.n_real as u32 } else { 0 }, f(run.cedge),
     ]
 }
 pub const P_ASTEPS: usize = 17;

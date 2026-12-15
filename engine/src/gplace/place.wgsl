@@ -12,7 +12,7 @@ struct Params {
     amoves: u32, asteps: u32, metric: u32, pad1: u32,
     t0: f32, t1: f32, r0: f32, r1: f32,
     diag: f32, nblock: u32, charge: f32, cpow: f32,
-    creach: f32, ccut: f32, nreal: u32, e7: u32,
+    creach: f32, ccut: f32, nreal: u32, cedge: f32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -177,6 +177,7 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
         gr -= s.y * pair_push(i, pc, r, j, cur[jd], M[OT() + jd]);
         if (P.charge > 0.0) { gr += pair_charge_slope(i, pc, r, j, cur[jd], M[OT() + jd]); }
     }
+    gr += part_edge_slope(i, pc, r);
     // Outside the board: quadratic in the distance of the body (box without halo).
     let h = halo(i);
     // Off what is closed to the body, along the axis where it reaches in least.
@@ -348,6 +349,44 @@ fn pair_charge_slope(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u3
     return -P.charge * P.cpow / CHARGE_R0 * g;
 }
 
+// The edge of the board is a slope the charges are pushed off (PCB-393): every charged pin has,
+// for each side of the room, the energy of P.cedge charges standing on that side straight across
+// from it. Without it charges that reach far gather along the edges.
+fn edge_k(d: f32) -> f32 {
+    let x = max(d, 0.0);
+    if (x >= P.creach) { return 0.0; }
+    return pow(1.0 + x / CHARGE_R0, -P.cpow) - P.ccut;
+}
+fn edge_dk(d: f32) -> f32 {
+    let x = max(d, 0.0);
+    if (x >= P.creach) { return 0.0; }
+    return pow(1.0 + x / CHARGE_R0, -P.cpow - 1.0);
+}
+
+// The energy of part i's charges at p turned r against the edges, and its slope by p.
+fn part_edge(i: u32, p: vec2<f32>, r: u32) -> f32 {
+    if (P.charge <= 0.0 || P.cedge <= 0.0) { return 0.0; }
+    let a = part(i);
+    var e = 0.0;
+    for (var k = a.z; k < a.w; k++) {
+        if (pins(k).y >= P.nreal) { continue; }
+        let q = p + pinoff(k * 4u + r);
+        e += edge_k(q.x - P.inner.x) + edge_k(P.inner.z - q.x) + edge_k(q.y - P.inner.y) + edge_k(P.inner.w - q.y);
+    }
+    return P.charge * P.cedge * e;
+}
+fn part_edge_slope(i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
+    var g = vec2<f32>(0.0);
+    if (P.charge <= 0.0 || P.cedge <= 0.0) { return g; }
+    let a = part(i);
+    for (var k = a.z; k < a.w; k++) {
+        if (pins(k).y >= P.nreal) { continue; }
+        let q = p + pinoff(k * 4u + r);
+        g += vec2<f32>(edge_dk(P.inner.z - q.x) - edge_dk(q.x - P.inner.x), edge_dk(P.inner.w - q.y) - edge_dk(q.y - P.inner.y));
+    }
+    return P.charge * P.cedge * P.cpow / CHARGE_R0 * g;
+}
+
 fn outside(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
     let d = max(P.inner.xy - lo, vec2<f32>(0.0)) + max(hi - P.inner.zw, vec2<f32>(0.0));
     return dot(d, d);
@@ -396,7 +435,7 @@ fn part_charge(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
         let jd = c * P.np + j;
         e += pair_charge(i, p, r, j, cur[jd], M[OT() + jd] & 3u);
     }
-    return e;
+    return e + part_edge(i, p, r);
 }
 
 // Overlap of part i of candidate c with all others, standing at p turned r, mm².
@@ -481,6 +520,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             if (P.charge > 0.0) { ch += pair_charge(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]); }
         }
         if (part(i).y == 1u) {
+            ch += part_edge(i, cur[id], M[OT() + id]);
             let h = halo(i);
             let blo = alo + h;
             let bhi = ahi - h;
@@ -700,7 +740,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             }
             let ov = red[0];
             if (ov.y <= ov.x + 1e-6) {
-                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x) + ov.w - ov.z;
+                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x) + ov.w - ov.z + part_edge(i, p, nr) - part_edge(i, old, oldr);
                 if (d <= 0.0 || unit(&s) < exp(-d / temp)) {
                     s_pos[i] = p;
                     s_turn[i] = nr;

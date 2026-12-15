@@ -67,10 +67,38 @@ pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, 
     (run.charge * e, [s * g[0], s * g[1]])
 }
 
+/// The charges of part i at p turned r against the edges of the room, as place.wgsl has them
+/// (PCB-393): the energy and its slope by where the part stands.
+pub fn part_edge(pr: &Problem, run: &Run, i: usize, p: V2, r: u32) -> (f32, V2) {
+    let (mut e, mut g) = (0.0, [0f32; 2]);
+    if run.charge <= 0.0 || run.cedge <= 0.0 {
+        return (e, g);
+    }
+    let cut = run.charge_cut();
+    let k = |d: f32| if d.max(0.0) >= run.creach { 0.0 } else { (1.0 + d.max(0.0) / super::CHARGE_R0).powf(-run.cpow) - cut };
+    let dk = |d: f32| if d.max(0.0) >= run.creach { 0.0 } else { (1.0 + d.max(0.0) / super::CHARGE_R0).powf(-run.cpow - 1.0) };
+    for n in pr.part_pins[i][0] as usize..pr.part_pins[i][1] as usize {
+        if pr.pin_net[n] as usize >= pr.n_real {
+            continue;
+        }
+        let o = pr.pin_off[n * 4 + r as usize];
+        for a in 0..2 {
+            let q = p[a] + o[a];
+            e += k(q - pr.inner[a]) + k(pr.inner[a + 2] - q);
+            g[a] += dk(pr.inner[a + 2] - q) - dk(q - pr.inner[a]);
+        }
+    }
+    let s = run.charge * run.cedge;
+    (s * e, [s * run.cpow / super::CHARGE_R0 * g[0], s * run.cpow / super::CHARGE_R0 * g[1]])
+}
+
 /// The energy of all the charges of a placement.
 pub fn charge(pr: &Problem, run: &Run, pos: &[V2], turn: &[u32]) -> f32 {
     let mut e = 0.0;
     for i in 0..pr.np {
+        if pr.movable[i] {
+            e += part_edge(pr, run, i, pos[i], turn[i]).0;
+        }
         for j in i + 1..pr.np {
             if pr.side[i] & pr.side[j] != 0 && (pr.movable[i] || pr.movable[j]) {
                 e += pair_charge(pr, run, i, pos[i], turn[i], j, pos[j], turn[j]).0;
@@ -166,6 +194,9 @@ impl Cand<'_> {
                 g[0] -= lam * o[1] * sg(dd[0]);
                 g[1] -= lam * o[0] * sg(dd[1]);
             }
+            let eg = part_edge(pr, self.run, i, pc, r).1;
+            g[0] += eg[0];
+            g[1] += eg[1];
             let h = pr.halo[i];
             let body = pr.body_at(i, pc, r);
             for (b, _) in pr.blocks[..pr.gpu_blocks()].iter().filter(|b| b.1 & pr.sides(i) != 0) {
@@ -238,6 +269,7 @@ impl Cand<'_> {
             cost += pair_charge(pr, self.run, i, pc, r, j, self.pos[j], self.turn[j]).0;
         }
         ov += pr.block_overlap(i, pc, r, pr.gpu_blocks());
+        cost += part_edge(pr, self.run, i, pc, r).0;
         let h = pr.halo[i];
         let mut out = 0.0;
         for a in 0..2 {
@@ -402,6 +434,28 @@ mod tests {
             }
         }
         assert!(seen > 10, "{seen} pairs of parts in reach");
+        // The edge: its slope is its energy's too, and it pushes a part off the nearer side.
+        let run = Run { charge: 3.0, cpow: 1.0, creach: 30.0, cedge: 5.0, ..Default::default() };
+        let mid = [(pr.inner[0] + pr.inner[2]) / 2.0, (pr.inner[1] + pr.inner[3]) / 2.0];
+        let mut edged = 0;
+        for i in (0..pr.np).filter(|&i| pr.movable[i]) {
+            let p = [pr.inner[0] + 0.3 * (mid[0] - pr.inner[0]), pr.inner[1] + 0.6 * (mid[1] - pr.inner[1])];
+            let (e, g) = part_edge(&pr, &run, i, p, 0);
+            if e <= 1e-3 {
+                continue;
+            }
+            edged += 1;
+            assert!(g[0] < 0.0 && g[1] < 0.0, "part {i} near the low corner is pushed up and right: {g:?}");
+            for a in 0..2 {
+                let (mut lo, mut hi) = (p, p);
+                lo[a] -= 1e-2;
+                hi[a] += 1e-2;
+                let d = (part_edge(&pr, &run, i, hi, 0).0 - part_edge(&pr, &run, i, lo, 0).0) / 2e-2;
+                assert!((d - g[a]).abs() <= 0.05 * g[a].abs().max(d.abs()) + 0.02, "part {i}: edge slope {} against {}", g[a], d);
+            }
+        }
+        assert!(edged > 5, "{edged} parts with charged pins");
+        assert_eq!(part_edge(&pr, &Run { charge: 3.0, ..Default::default() }, 0, mid, 0).0, 0.0);
         // No charge, no energy.
         assert_eq!(charge(&pr, &Run::default(), &pos, &turn), 0.0);
         assert!(charge(&pr, &Run { charge: 3.0, ..Default::default() }, &pos, &turn) > 0.0);
