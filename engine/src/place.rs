@@ -554,7 +554,13 @@ impl Fill {
             },
             100.0 * FILL_EASY,
             big.join(", "),
-            if other < 0.5 * full { ", or parts moved to the emptier side" } else { "" }
+            if other >= 0.5 * full {
+                ""
+            } else if self.back > self.front {
+                ", or parts moved to the front, the emptier side (place --sides front)"
+            } else {
+                ", or parts moved to the back, the emptier side (by hand in KiCad: pcbcraft does not move parts to the back)"
+            }
         ));
         l
     }
