@@ -972,6 +972,14 @@ decide the open questions this way, and say in the report what you decided:
 
 - **Open connections after routing**: more room helps most. Place again with `--style roomy` or a lower
   `--utilization`, or a larger `--size WxH`. Then route again.
+- **`fill` says `tight` or `FULL`** (`info`, and `place` before it places into an outline there is): the parts'
+  courtyards take much of the board's room on its fuller side. Tell the user, with what the line proposes: a larger
+  board (the size it gives), smaller packages for the largest parts (named there), or parts moved to the emptier
+  side (`place --sides front` moves them to the front; to the back is the user's work in KiCad, and the line says
+  which of the two it is). On `FULL`, a tenth of the room free or less, do not place and route to see what happens,
+  not on a copy either: the size or the packages are decided first. When the user has said the outline is fixed,
+  leave the larger board out of what you propose. Run as a helper, report it and stop there unless the task says to
+  go on.
 - **"has no free grid point"**: the pad is too fine for the grid. Use `--grid 0.05`.
 - **Links open round a fine-pitch part whose nets have wide classes**: the necks leave the pins, but the wide
   tracks find no room to spread. Make room round the part, or pick a package with a coarser pitch (see Wide tracks

@@ -1711,15 +1711,24 @@ fn info(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// How full the board is: its `fill` line, and on a tight board what can be done about it. A
+/// board without an outline has its size still to choose: the parts' area is all there is to say.
+fn print_fill(b: &Board) {
+    match place::fill(b) {
+        Some(f) => f.lines().iter().for_each(|l| println!("{l}")),
+        None => {
+            let parts: f64 = b.parts.iter().map(|q| q.body.area()).sum();
+            if parts > 0.0 {
+                println!("fill       the parts' courtyards {:.1} cm2; no outline yet", parts / 100.0);
+            }
+        }
+    }
+}
+
 /// How much of the board the parts take, and the finest pitch among them: the first figures of a
 /// new board's room (the new-board skill).
 fn print_density(b: &Board) {
-    let bb = b.bbox();
-    let parts: f64 = b.parts.iter().map(|q| q.abs_body().area()).sum();
-    let board = bb.w() * bb.h();
-    if board > 0.0 && parts > 0.0 {
-        println!("density    the parts' courtyards {:.1} cm2, {:.0} % of the board's {:.1} cm2", parts / 100.0, 100.0 * parts / board, board / 100.0);
-    }
+    print_fill(b);
     // The finest pitch: the least distance between the middles of two pads of one part, among
     // parts of four pads or more.
     let pads = b.abs_pads();
@@ -5286,6 +5295,10 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let had_outline = !b.edges.is_empty();
     let old_outline = b.bbox();
     print_info(&b);
+    // The parts are placed inside the outline there is: say how full it is before the work.
+    if had_outline && !p.fit && p.size.is_none() {
+        print_fill(&b);
+    }
     note_rules(&board_path);
     if let Some((m, freed)) = making {
         // Not annealed: each freed part, one at a time, on the nearest place that fits by its pin.
