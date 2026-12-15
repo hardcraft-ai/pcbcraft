@@ -72,16 +72,16 @@ enum Need {
 pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
     let round = |i: usize, p: [f32; 2]| {
         let mut b = [p[0], p[1], p[0], p[1]];
-        for (q, _) in &pr.pads[i * 4 + turn[i] as usize] {
+        for (q, _) in &pr.pads[i * 4 + (turn[i] & 3) as usize] {
             let q = at(q, p);
             b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[2]), b[3].max(q[3])];
         }
         b
     };
-    let stands = |i: usize, p: [f32; 2]| Stands { i, full: at(&pr.ext[i * 4 + turn[i] as usize], p), body: pr.body_at(i, p, turn[i]), pads: round(i, p) };
+    let stands = |i: usize, p: [f32; 2]| Stands { i, full: at(&pr.ext_of(i, turn[i]), p), body: pr.body_at(i, p, turn[i]), pads: round(i, p) };
     // Where the middle may be so that the body stays inside the board.
     let range = |i: usize| {
-        let e = pr.ext[i * 4 + turn[i] as usize];
+        let e = pr.ext_of(i, turn[i]);
         let h = pr.halo[i];
         let lo = [pr.inner[0] - (e[0] + h), pr.inner[1] - (e[1] + h)];
         let hi = [pr.inner[2] - (e[2] - h), pr.inner[3] - (e[3] - h)];
@@ -120,9 +120,9 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
                     Need::Body => boxes_meet(&me.body, &o.body),
                     Need::Pads => {
                         boxes_meet(&me.pads, &o.pads)
-                            && pr.pads[i * 4 + turn[i] as usize].iter().any(|(a, sa)| {
+                            && pr.pads[i * 4 + (turn[i] & 3) as usize].iter().any(|(a, sa)| {
                                 let a = at(a, p);
-                                boxes_meet(&a, &o.pads) && pr.pads[j * 4 + turn[j] as usize].iter().any(|(b, sb)| sa & sb != 0 && boxes_meet(&a, &at(b, pos[j])))
+                                boxes_meet(&a, &o.pads) && pr.pads[j * 4 + (turn[j] & 3) as usize].iter().any(|(b, sb)| sa & sb != 0 && boxes_meet(&a, &at(b, pos[j])))
                             })
                     }
                 }

@@ -33,7 +33,7 @@ fn overlap(alo: V2, ahi: V2, blo: V2, bhi: V2) -> f32 {
 /// The charges of part i at p turned ri against those of part j at q turned rj, as place.wgsl
 /// has them (PCB-386): the energy, and its slope by where part i stands.
 pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, q: V2, rj: u32) -> (f32, V2) {
-    let (ea, eb) = (pr.ext[i * 4 + ri as usize], pr.ext[j * 4 + rj as usize]);
+    let (ea, eb) = (pr.ext_of(i, ri), pr.ext_of(j, rj));
     let gap = [(p[0] + ea[0] - (q[0] + eb[2])).max(q[0] + eb[0] - (p[0] + ea[2])), (p[1] + ea[1] - (q[1] + eb[3])).max(q[1] + eb[1] - (p[1] + ea[3]))];
     let (mut e, mut g) = (0.0, [0f32; 2]);
     if run.charge <= 0.0 || gap[0] >= run.creach || gap[1] >= run.creach {
@@ -45,13 +45,13 @@ pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, 
         if n1 >= pr.n_real {
             continue;
         }
-        let o = pr.pin_off[k * 4 + ri as usize];
+        let o = pr.pin_of(k, ri);
         for m in pr.part_pins[j][0] as usize..pr.part_pins[j][1] as usize {
             let n2 = pr.pin_net[m] as usize;
             if n2 >= pr.n_real || n2 == n1 {
                 continue;
             }
-            let o2 = pr.pin_off[m * 4 + rj as usize];
+            let o2 = pr.pin_of(m, rj);
             let d = [p[0] + o[0] - (q[0] + o2[0]), p[1] + o[1] - (q[1] + o2[1])];
             let r = (d[0] * d[0] + d[1] * d[1]).sqrt();
             if r < run.creach {
@@ -81,7 +81,7 @@ pub fn part_edge(pr: &Problem, run: &Run, i: usize, p: V2, r: u32) -> (f32, V2) 
         if pr.pin_net[n] as usize >= pr.n_real {
             continue;
         }
-        let o = pr.pin_off[n * 4 + r as usize];
+        let o = pr.pin_of(n, r);
         for a in 0..2 {
             let q = p[a] + o[a];
             e += k(q - pr.inner[a]) + k(pr.inner[a + 2] - q);
@@ -117,12 +117,12 @@ impl Cand<'_> {
 
     fn pin(&self, k: usize) -> V2 {
         let i = self.pr.pin_part[k] as usize;
-        let o = self.pr.pin_off[k * 4 + self.turn[i] as usize];
+        let o = self.pr.pin_of(k, self.turn[i]);
         [self.pos[i][0] + o[0], self.pos[i][1] + o[1]]
     }
 
     fn bx(&self, i: usize, r: u32, at: V2) -> (V2, V2) {
-        let e = self.pr.ext[i * 4 + r as usize];
+        let e = self.pr.ext_of(i, r);
         ([at[0] + e[0], at[1] + e[1]], [at[0] + e[2], at[1] + e[3]])
     }
 
@@ -165,7 +165,7 @@ impl Cand<'_> {
             let [s, e] = pr.part_pins[i];
             for k in s as usize..e as usize {
                 let n = pr.pin_net[k] as usize;
-                let o = pr.pin_off[k * 4 + r as usize];
+                let o = pr.pin_of(k, r);
                 let p = quad([pc[0] + o[0], pc[1] + o[1]]);
                 let [mx, sm] = self.agg[n];
                 let ex: Vec<f32> = (0..4).map(|a| ((p[a] - mx[a]) * ig).exp() / sm[a]).collect();
@@ -220,7 +220,7 @@ impl Cand<'_> {
                 let mh = mm / (1.0 - 0.9f32.powf(t));
                 let vh = vv / (1.0 - 0.999f32.powf(t));
                 let v = pc[a] - lr * mh / (vh.sqrt() + 1e-6);
-                let e = pr.ext[i * 4 + r as usize];
+                let e = pr.ext_of(i, r);
                 let (lo, hi) = (inner[a] - (e[a] + h), inner[a + 2] - (e[a + 2] - h));
                 self.nxt[i][a] = if lo > hi { (lo + hi) * 0.5 } else { v.clamp(lo, hi) };
                 out[a] = mm;
@@ -246,7 +246,7 @@ impl Cand<'_> {
             for q in ns..ne {
                 let pk = pr.net_pins[q as usize] as usize;
                 let p = if pr.pin_part[pk] as usize == i {
-                    let o = pr.pin_off[pk * 4 + r as usize];
+                    let o = pr.pin_of(pk, r);
                     [pc[0] + o[0], pc[1] + o[1]]
                 } else {
                     self.pin(pk)
@@ -306,11 +306,11 @@ impl Cand<'_> {
 pub fn score(pr: &Problem, pos: &[V2], turn: &[u32], penalty: f32) -> [f32; 4] {
     let pin = |k: usize| {
         let i = pr.pin_part[k] as usize;
-        let o = pr.pin_off[k * 4 + turn[i] as usize];
+        let o = pr.pin_of(k, turn[i]);
         [pos[i][0] + o[0], pos[i][1] + o[1]]
     };
     let bx = |i: usize| {
-        let e = pr.ext[i * 4 + turn[i] as usize];
+        let e = pr.ext_of(i, turn[i]);
         ([pos[i][0] + e[0], pos[i][1] + e[1]], [pos[i][0] + e[2], pos[i][1] + e[3]])
     };
     let mut wire = 0.0;

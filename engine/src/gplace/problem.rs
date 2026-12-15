@@ -73,6 +73,21 @@ pub struct Problem {
     /// The first so many nets are the board's own; the rest hold parts together (ties, sheets).
     /// Only the pins of the board's own nets carry charge (PCB-386).
     pub n_real: usize,
+    /// Any angle (PCB-395, a trial): how far a body's corners are rounded when a part stands at an
+    /// angle off the quarter turns, mm (`PCBCRAFT_GPLACE_ANGLE=rate[,radius]`, 1 unless said).
+    pub around: f32,
+}
+
+/// The angle a turn word carries on top of its quarter turn, degrees: ten bits above the two of
+/// the quarter turn, tenths of a degree in two's complement (place.wgsl, `ang_of`).
+pub fn turn_deg(code: u32) -> f64 {
+    let a = ((code >> 2) & 1023) as i32;
+    (if a >= 512 { a - 1024 } else { a }) as f64 * 0.1
+}
+
+/// The rounding the environment asks for bodies at an angle, mm.
+pub fn around_from_env() -> f32 {
+    std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| v.split(',').nth(1).and_then(|r| r.trim().parse::<f32>().ok())).filter(|r| *r >= 0.0).unwrap_or(1.0)
 }
 
 /// The sides of a pad, as in `Problem::blocks`.
@@ -176,6 +191,7 @@ impl Problem {
             pads: Vec::new(),
             ease,
             n_real: 0,
+            around: around_from_env(),
         };
         let mut walls: Vec<([f32; 4], u32)> = Vec::new();
         let words = |b: &Aabb| [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32];
@@ -359,9 +375,38 @@ impl Problem {
         self.blocks.len().min(self.np.max(128))
     }
 
+    /// The box of part i turned `code` round its middle: the table's for a quarter turn alone, and
+    /// at an angle on top of it the box round the body turned, its corners rounded (as `extq` in
+    /// place.wgsl).
+    pub fn ext_of(&self, i: usize, code: u32) -> [f32; 4] {
+        let e = self.ext[i * 4 + (code & 3) as usize];
+        if code >> 2 == 0 {
+            return e;
+        }
+        let a = (turn_deg(code) as f32).to_radians();
+        let (s, c) = a.sin_cos();
+        let m = [(e[0] + e[2]) * 0.5, (e[1] + e[3]) * 0.5];
+        let mc = [m[0] * c + m[1] * s, -m[0] * s + m[1] * c];
+        let hf = [(e[2] - e[0]) * 0.5, (e[3] - e[1]) * 0.5];
+        let ro = (self.around + self.halo[i]).min(hf[0].min(hf[1]));
+        let n = [hf[0] - ro, hf[1] - ro];
+        let h = [n[0] * c.abs() + n[1] * s.abs() + ro, n[0] * s.abs() + n[1] * c.abs() + ro];
+        [mc[0] - h[0], mc[1] - h[1], mc[0] + h[0], mc[1] + h[1]]
+    }
+
+    /// The offset of pin k from its part's middle, the part turned `code` (as `pinq` in place.wgsl).
+    pub fn pin_of(&self, k: usize, code: u32) -> [f32; 2] {
+        let o = self.pin_off[k * 4 + (code & 3) as usize];
+        if code >> 2 == 0 {
+            return o;
+        }
+        let (s, c) = (turn_deg(code) as f32).to_radians().sin_cos();
+        [o[0] * c + o[1] * s, -o[0] * s + o[1] * c]
+    }
+
     /// The body (the box without its halo) of part i at p turned r.
     pub fn body_at(&self, i: usize, p: [f32; 2], r: u32) -> [f32; 4] {
-        let (e, h) = (self.ext[i * 4 + r as usize], self.halo[i]);
+        let (e, h) = (self.ext_of(i, r), self.halo[i]);
         [p[0] + e[0] + h, p[1] + e[1] + h, p[0] + e[2] - h, p[1] + e[3] - h]
     }
 
@@ -438,6 +483,7 @@ impl Problem {
             ("np", self.np.into()),
             ("ease", self.ease.into()),
             ("n_real", self.n_real.into()),
+            ("around", (self.around as f64).into()),
             ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
             ("side", u(&mut self.side.iter().copied())),
             ("halo", f(&mut self.halo.iter().copied())),
@@ -492,28 +538,29 @@ impl Problem {
             pads: Vec::new(),
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
+            around: j.get("around").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         };
         let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np;
         if whole { Ok(p) } else { Err("a problem whose tables do not fit together".into()) }
     }
 
     /// The boxes of part i at turn r (its one box, or a macro's several).
-    pub fn boxes(&self, i: usize, r: u32) -> &[[f32; 4]] {
+    pub fn boxes(&self, i: usize, r: u32) -> Vec<[f32; 4]> {
         let [s, n] = self.sub_range[i];
         if n == 0 {
-            let k = i * 4 + r as usize;
-            &self.ext[k..k + 1]
+            vec![self.ext_of(i, r)]
         } else {
-            let a = (s + r * n) as usize;
-            &self.sub[a..a + n as usize]
+            let a = (s + (r & 3) * n) as usize;
+            self.sub[a..a + n as usize].to_vec()
         }
     }
 
     /// Overlap (mm²) of part i at p turned ri with part j at q turned rj.
     pub fn pair_overlap(&self, i: usize, p: [f32; 2], ri: u32, j: usize, q: [f32; 2], rj: u32) -> f32 {
         let mut o = 0.0;
-        for a in self.boxes(i, ri) {
-            for b in self.boxes(j, rj) {
+        let (ba, bb) = (self.boxes(i, ri), self.boxes(j, rj));
+        for a in &ba {
+            for b in &bb {
                 let w = (p[0] + a[2]).min(q[0] + b[2]) - (p[0] + a[0]).max(q[0] + b[0]);
                 let h = (p[1] + a[3]).min(q[1] + b[3]) - (p[1] + a[1]).max(q[1] + b[1]);
                 if w > 0.0 && h > 0.0 {
@@ -543,7 +590,7 @@ impl Problem {
 
     /// Where part i may stand turned r: inside the board, and on its edge if it is bound to one.
     pub fn hold(&self, i: usize, p: [f32; 2], r: u32) -> [f32; 2] {
-        let e = self.ext[i * 4 + r as usize];
+        let e = self.ext_of(i, r);
         let h = self.halo[i];
         let lo = [self.inner[0] - (e[0] + h), self.inner[1] - (e[1] + h)];
         let hi = [self.inner[2] - (e[2] - h), self.inner[3] - (e[3] - h)];
@@ -568,7 +615,7 @@ impl Problem {
                 continue;
             }
             let part = &mut board.parts[i];
-            let a = crate::geom::norm_angle(self.base_rot[i] + 90.0 * turn[i] as f64);
+            let a = crate::geom::norm_angle(self.base_rot[i] + 90.0 * (turn[i] & 3) as f64 + turn_deg(turn[i]));
             let mid = part.center_local();
             part.rot = a;
             part.pos = Pt::new(pos[i][0] as f64, pos[i][1] as f64) - rot(mid, a);

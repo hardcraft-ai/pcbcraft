@@ -51,6 +51,7 @@ impl Job {
             run.gens = (v as usize).min(200);
         }
         run.charge_from_env();
+        run.angle_from_env();
         (run, num(r, "seed").unwrap_or(1.0).max(0.0) as u64)
     }
 
@@ -104,7 +105,7 @@ impl Job {
         let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();
         let pinoff: Vec<f32> = pr.pin_off.iter().flatten().copied().collect();
         let j = Json::obj(vec![
-            ("shader", shader_for(pr, anneal).into()),
+            ("shader", shader_for(pr, run, anneal).into()),
             ("S", nums(&pr.pack())),
             ("params", nums(&params_words(pr, run))),
             ("pos0", nums(&flat)),
@@ -155,7 +156,7 @@ impl Job {
     /// the legalizer did, and with "fit" (the default) the outline drawn round them.
     pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(Legal, Option<Aabb>), String> {
         let mut pos: Vec<[f32; 2]> = f32s(r, "pos").as_chunks::<2>().0.to_vec();
-        let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 3).collect();
+        let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 0xFFF).collect();
         self.apply_candidate(board, &mut pos, &turn, r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
@@ -228,7 +229,7 @@ mod tests {
         let (mut job, j) = Job::start(&board, &Json::parse(r#"{"cands":16,"seed":2,"gens":2}"#).unwrap()).unwrap();
         let np = job.pr.np;
         assert_eq!(j.get("pos0").unwrap().as_arr().len(), 16 * np * 2);
-        assert_eq!(j.get("params").unwrap().as_arr().len(), 32);
+        assert_eq!(j.get("params").unwrap().as_arr().len(), 36);
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);

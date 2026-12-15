@@ -77,7 +77,7 @@ pub fn place(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool,
     let j = answer.ok_or_else(|| format!("pcbcraft-gpu ended without an answer ({status})"))?;
     let nums = |k: &str| -> Vec<f64> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
     let mut pos: Vec<[f32; 2]> = nums("pos").as_chunks::<2>().0.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
-    let turn: Vec<u32> = nums("turn").iter().map(|t| *t as u32 & 3).collect();
+    let turn: Vec<u32> = nums("turn").iter().map(|t| *t as u32 & 0xFFF).collect();
     let (legal, outline) = apply_candidate(&pr, board, &mut pos, &turn, fit)?;
     Ok(Placed {
         gpu,

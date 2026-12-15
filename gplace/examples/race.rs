@@ -39,6 +39,7 @@ fn main() -> Result<(), String> {
     for iters in [1, 10, 100, 300] {
         let mut check = Run { cands: n, iters, asteps: 0, gens: 0, ..Default::default() };
         check.charge_from_env();
+        check.angle_from_env();
         let co = cpu::run(&pr, &check, &p0, &t0, n);
         let go = g.run(&pr, &check, &p0, &t0, 0, &mut |_| true);
         let mut worst = 0.0f32;
