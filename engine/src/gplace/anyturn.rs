@@ -246,6 +246,41 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
             break;
         }
     }
+    // Off the quarter turns the angle is free: from the best of the steps each part is turned on
+    // by half the step, a quarter and so on down to a tenth of a degree (what a placing machine
+    // sets a part to), as long as that brings its pins nearer.
+    if step < 90.0 {
+        let mut d = step / 2.0;
+        while d >= 0.1 - 1e-9 {
+            for i in 0..np {
+                if !may[i] {
+                    continue;
+                }
+                let met: Vec<bool> = (0..np).map(|j| j != i && sides[i] & sides[j] != 0 && bodies[i].meets(&bodies[j])).collect();
+                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i]));
+                let now = cost(i, &pins[i], &pins);
+                let mut best = (now.0 + now.1 - 0.01, ang[i], None::<(Obb, Vec<Pin>)>);
+                for sgn in [-1.0, 1.0] {
+                    let a = norm_angle(ang[i] + sgn * d);
+                    let b = body(board, i, mid[i], a, grow, radius);
+                    if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i])) || (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && !met[j] && b.meets(&bodies[j])) {
+                        continue;
+                    }
+                    let ps = pins_of(board, i, mid[i], a);
+                    let c = cost(i, &ps, &pins);
+                    if c.0 + c.1 < best.0 {
+                        best = (c.0 + c.1, a, Some((b, ps)));
+                    }
+                }
+                if let Some((b, ps)) = best.2 {
+                    ang[i] = (best.1 * 10.0).round() / 10.0;
+                    bodies[i] = b;
+                    pins[i] = ps;
+                }
+            }
+            d /= 2.0;
+        }
+    }
     for i in 0..np {
         let part = &mut board.parts[i];
         if (norm_angle(ang[i] - part.rot)).abs() < 1e-9 {
