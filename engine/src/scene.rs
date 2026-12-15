@@ -81,6 +81,7 @@ pub fn scene(board: &Board) -> Json {
         ("layers", Json::Arr(board.layers.iter().map(|l| l.as_str().into()).collect())),
         ("bbox", arr(&[bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y])),
         ("outline", (!board.edges.is_empty()).into()),
+        ("thickness", n(if board.thickness > 0.0 { board.thickness } else { 1.6 })),
         ("edges", Json::Arr(board.edges.iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),
         // The outline as the bit mills it, its inner corners rounded, and the panel's V-cuts.
         ("mill", Json::Arr(crate::mill::milled(&board.edges, crate::mill::BIT).iter().map(|(a, b)| arr(&[a.x, a.y, b.x, b.y])).collect())),

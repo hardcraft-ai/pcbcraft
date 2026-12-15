@@ -7,7 +7,7 @@ use pcbcraft::{drc, kicad};
 
 #[test]
 fn a_filled_pour_joins_its_net() {
-    let text = synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true });
+    let text = synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true, ..Default::default() });
     let (bare, _) = kicad::parse(&text).unwrap();
     let gnd = bare.net_id("GND").expect("the made-up board has a ground net");
     let open_of = |b: &pcbcraft::board::Board| drc::check(b).unconnected.iter().filter(|(n, _)| *n == gnd).map(|(_, k)| *k).sum::<usize>();

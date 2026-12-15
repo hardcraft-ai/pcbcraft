@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="118 178 788 714">
+  <!-- PCBCraft's octopus for the silkscreen, which has one colour: app/art/icon.svg without its
+       ground and outlines, the eyes and the mouth left open. -->
+  <path d="M 372 560 L 300 632 L 214 632 L 168 678" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 652 560 L 724 632 L 810 632 L 856 678" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 410 585 L 410 636 L 242 804 L 242 852" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 614 585 L 614 636 L 782 804 L 782 852" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 456 600 L 456 688 L 350 794 L 350 852" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 568 600 L 568 688 L 674 794 L 674 852" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 494 606 L 494 754 L 458 790 L 458 852" fill="none" stroke="#000" stroke-width="20"/>
+  <path d="M 530 606 L 530 754 L 566 790 L 566 852" fill="none" stroke="#000" stroke-width="20"/>
+  <circle cx="168" cy="678" r="27" fill="#000"/>
+  <circle cx="856" cy="678" r="27" fill="#000"/>
+  <circle cx="242" cy="852" r="27" fill="#000"/>
+  <circle cx="782" cy="852" r="27" fill="#000"/>
+  <circle cx="350" cy="852" r="27" fill="#000"/>
+  <circle cx="674" cy="852" r="27" fill="#000"/>
+  <circle cx="458" cy="852" r="27" fill="#000"/>
+  <circle cx="566" cy="852" r="27" fill="#000"/>
+  <path fill-rule="evenodd" d="M 288 400 A 224 218 0 0 1 736 400 A 224 218 0 0 1 288 400 Z M 370 430 A 62 62 0 0 1 494 430 A 62 62 0 0 1 370 430 Z M 530 430 A 62 62 0 0 1 654 430 A 62 62 0 0 1 530 430 Z M 470 520 Q 512 556 554 520 L 560 534 Q 512 578 464 534 Z"/>
+  <circle cx="442" cy="446" r="30" fill="#000"/>
+  <circle cx="582" cy="446" r="30" fill="#000"/>
+</svg>

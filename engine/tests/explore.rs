@@ -8,7 +8,7 @@ use pcbcraft::synth::{self, SynthParams};
 use std::sync::atomic::AtomicBool;
 
 fn board() -> String {
-    synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true })
+    synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })
 }
 
 #[test]

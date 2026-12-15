@@ -22,7 +22,7 @@ fn page() -> PathBuf {
 fn a_review_holds_the_page_the_board_and_the_questions() {
     let d = dir("made");
     let board = d.join("koe.kicad_pcb");
-    std::fs::write(&board, synth::board(&SynthParams { parts: 12, seed: 3, layers: 2, placed: true })).unwrap();
+    std::fs::write(&board, synth::board(&SynthParams { parts: 12, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     std::fs::write(d.join("more.txt"), "# Ours\n- Is @U1 turned the right way?\n- Is @net:GND whole under the clock?\n").unwrap();
     let out = d.join("review");
     let opt = Options { questions: Some(d.join("more.txt")), page: Some(page()), send: Some("/api/forms/x".into()), ..Default::default() };
@@ -64,7 +64,7 @@ fn a_review_holds_the_page_the_board_and_the_questions() {
 fn a_folder_of_other_things_is_not_written_over() {
     let d = dir("refused");
     let board = d.join("koe.kicad_pcb");
-    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 1, layers: 2, placed: true })).unwrap();
+    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 1, layers: 2, placed: true, ..Default::default() })).unwrap();
     let out = d.join("mine");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("notes.txt"), "keep me").unwrap();
@@ -113,7 +113,7 @@ fn a_candidate_is_tagged_and_said() {
     git(&["config", "user.email", "test@example.org"]);
     std::fs::write(d.join(".gitignore"), "/fab/\n").unwrap();
     let board = d.join("koe.kicad_pcb");
-    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true })).unwrap();
+    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 5, layers: 2, placed: true, ..Default::default() })).unwrap();
     let out = d.join("fab/review");
     let opt = Options { page: Some(page()), rc: true, days: Some(7.0), no_models: true, ..Default::default() };
 
@@ -140,7 +140,7 @@ fn a_candidate_is_tagged_and_said() {
     // Unchanged: the same candidate. Changed: the next one.
     let again = review::make(&board, &out, &opt).unwrap().candidate.unwrap();
     assert_eq!((again.tag.as_str(), again.new, again.commit.as_str()), ("r1-rc1", false, c.commit.as_str()));
-    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 6, layers: 2, placed: true })).unwrap();
+    std::fs::write(&board, synth::board(&SynthParams { parts: 8, seed: 6, layers: 2, placed: true, ..Default::default() })).unwrap();
     assert_eq!(proj.candidate_now(), None);
     let next = review::make(&board, &out, &opt).unwrap().candidate.unwrap();
     assert_eq!((next.tag.as_str(), next.new), ("r1-rc2", true));
@@ -161,7 +161,7 @@ fn each_named_reviewer_has_a_link_of_their_own() {
     use pcbcraft::reviewers::{self, Reviewer};
     let d = dir("reviewers");
     let board = d.join("koe.kicad_pcb");
-    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 2, layers: 2, placed: true })).unwrap();
+    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap();
     pcbcraft::workspace::work_here(&board);
     reviewers::add(&board, Reviewer { name: "Matti".into(), required: true, areas: vec!["Power".into()] }).unwrap();
     reviewers::add(&board, Reviewer { name: "Liisa".into(), required: false, areas: vec![] }).unwrap();

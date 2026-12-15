@@ -8,7 +8,7 @@ use pcbcraft::synth::{self, SynthParams};
 use pcbcraft::kicad;
 
 fn board() -> (Board, kicad::Doc) {
-    kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true })).unwrap()
+    kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap()
 }
 
 /// Every pad of the front side, grown by the gap ink keeps from it.
@@ -123,7 +123,7 @@ fn lines_and_open_vias() {
 /// Whether the vias are covered by solder mask is the board's to say, and can be changed.
 #[test]
 fn vias_covered_or_open() {
-    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 8, seed: 1, layers: 2, placed: true });
+    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 8, seed: 1, layers: 2, placed: true, ..Default::default() });
     let (board, mut doc) = pcbcraft::kicad::parse(&text).unwrap();
     doc.set_vias_covered(false).unwrap();
     let open = pcbcraft::kicad::to_string(&board, &doc, &pcbcraft::kicad::SaveOptions::default());

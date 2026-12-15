@@ -4,13 +4,15 @@
 // through the solder mask; an edge shows whatever of the plies the cutter went through, at any
 // angle. No picture is loaded, and nothing repeats: each yarn and each ply is a little different.
 //
-// The cloth is style 7628, the usual one of a 1.6 mm board: 44 by 31 yarns to the inch.
+// The cloth is style 7628, the usual one: 44 by 31 yarns to the inch, 0.2 mm a
+// ply, so eight of them in a 1.6 mm board and five in a 1.0 mm one.
 
 const GLSL = /* glsl */ `
 varying vec3 vFr4;
 varying vec3 vFr4Side;
 const vec2 FR4_PITCH = vec2(25.4 / 44.0, 25.4 / 31.0); // mm from yarn to yarn, along x and along z
-const float FR4_PLIES = 8.0;
+uniform float uFr4Thick; // the board, mm
+uniform float uFr4Plies; // sheets of cloth in it
 const float FR4_PI = 3.14159265;
 
 float fr4Hash(vec2 p) {
@@ -46,7 +48,7 @@ float fr4Sheen = 0.0;
   float cloud = fr4Noise(p * 0.11) + 0.5 * fr4Noise(p * 0.37 + 9.0) - 0.75;
   float w = 0.0;
   if (seen > 0.0) {
-    vec2 q = fr4Weave(p, vFr4.y > 0.8 ? 0.0 : FR4_PLIES - 1.0);
+    vec2 q = fr4Weave(p, vFr4.y > 0.5 * uFr4Thick ? 0.0 : uFr4Plies - 1.0);
     vec2 n = floor(q), c = (fract(q) - 0.5) * 2.0;
     float odd = mod(n.x + n.y, 2.0) * 2.0 - 1.0;
     // Over and under in turn: the height of the yarn along z and of the one along x.
@@ -66,12 +68,12 @@ const EDGE = /* glsl */ `
 #include <color_fragment>
 {
   vec3 d = fwidth(vFr4);
-  float ply = vFr4.y / 1.6 * FR4_PLIES;
+  float ply = vFr4.y / uFr4Thick * uFr4Plies;
   // The plies are pressed together unevenly.
   ply += (fr4Noise(vFr4.xz * 0.35) - 0.5) * 0.35;
-  float k = clamp(floor(ply), 0.0, FR4_PLIES - 1.0);
+  float k = clamp(floor(ply), 0.0, uFr4Plies - 1.0);
   float h = (ply - k - 0.5) * 2.0;
-  float seenPly = 1.0 - smoothstep(0.3, 0.8, d.y / 1.6 * FR4_PLIES);
+  float seenPly = 1.0 - smoothstep(0.3, 0.8, d.y / uFr4Thick * uFr4Plies);
   float seen = fr4Seen(d.xz / FR4_PITCH) * seenPly;
   vec2 q = fr4Weave(vFr4.xz, k);
   vec2 n = floor(q), c = (fract(q) - 0.5) * 2.0;
@@ -97,11 +99,13 @@ const EDGE = /* glsl */ `
 `;
 
 // Put the glass fibre in a material: `edge` for a cut through the board, else a face under its
-// mask, `strength` how clearly the weave shows there. A clone does not take it along: ask again.
-export function glassFibre(THREE, mat, { edge = false, strength = 0.28 } = {}) {
+// mask, `strength` how clearly the weave shows there, `thick` the board's thickness. A clone does not take it along: ask again.
+export function glassFibre(THREE, mat, { edge = false, strength = 0.28, thick = 1.6 } = {}) {
   const uniforms = edge
     ? { uFr4Resin: { value: new THREE.Color(0x9c8748) }, uFr4Glass: { value: new THREE.Color(0xd2c086) } }
     : { uFr4: { value: strength } };
+  uniforms.uFr4Thick = { value: thick };
+  uniforms.uFr4Plies = { value: Math.max(2, Math.round(thick / 0.2)) };
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader

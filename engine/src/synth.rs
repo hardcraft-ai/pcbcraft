@@ -15,11 +15,19 @@ pub struct SynthParams {
     pub layers: usize,
     /// Leave the parts in the tidy arrangement the nets were made for, instead of scattering them.
     pub placed: bool,
+    /// So many of the chips (as far as there are chips) in square packages with pins on all four
+    /// sides, PLCC-28 or PLCC-44.
+    pub plcc: usize,
+    /// The board's size, mm, a side of 0 chosen: the headers stand at its left edge, in as many
+    /// columns as its height asks for. None: sized for the parts.
+    pub size: Option<(f64, f64)>,
+    /// Thickness of the finished board, mm.
+    pub thickness: f64,
 }
 
 impl Default for SynthParams {
     fn default() -> SynthParams {
-        SynthParams { parts: 40, seed: 1, layers: 2, placed: false }
+        SynthParams { parts: 40, seed: 1, layers: 2, placed: false, plcc: 0, size: None, thickness: 1.6 }
     }
 }
 
@@ -49,6 +57,30 @@ fn dual_row(pins: usize) -> Proto {
         pads.push(Pt::new(2.7, -y0 - i as f64 * 1.27));
     }
     Proto { name: "DUAL", prefix: "U", pads, pad_size: (1.55, 0.6), drill: 0.0, half: (3.75, n as f64 * 1.27 / 2.0 + 0.4) }
+}
+
+/// A square package with J leads, the pins numbered from the middle of the upper side to the left
+/// and on round. `pad_size` is that of the pads at the left and right; those above and below lie
+/// the other way.
+fn plcc(pins: usize) -> Proto {
+    let n = pins / 4;
+    let end = (n - 1) as f64 * 1.27 / 2.0;
+    let out = end + 1.6;
+    let mut pads = Vec::new();
+    for i in 0..n {
+        pads.push(Pt::new(end - i as f64 * 1.27, -out));
+    }
+    for i in 0..n {
+        pads.push(Pt::new(-out, -end + i as f64 * 1.27));
+    }
+    for i in 0..n {
+        pads.push(Pt::new(-end + i as f64 * 1.27, out));
+    }
+    for i in 0..n {
+        pads.push(Pt::new(out, end - i as f64 * 1.27));
+    }
+    pads.rotate_left(n / 2);
+    Proto { name: "PLCC", prefix: "U", pads, pad_size: (2.1, 0.6), drill: 0.0, half: (out + 1.3, out + 1.3) }
 }
 
 fn header(pins: usize) -> Proto {
@@ -82,7 +114,11 @@ pub fn board(p: &SynthParams) -> String {
     for _ in 0..n_hdr {
         protos.push(header(3 + rng.below(6)));
     }
-    for _ in 0..n_ic {
+    let n_plcc = p.plcc.min(n_ic);
+    for k in 0..n_plcc {
+        protos.push(plcc([44, 28][k % 2]));
+    }
+    for _ in n_plcc..n_ic {
         protos.push(dual_row([8, 14, 16][rng.below(3)]));
     }
     for _ in 0..n_chip {
@@ -93,6 +129,14 @@ pub fn board(p: &SynthParams) -> String {
     let area: f64 = protos.iter().map(|q| 4.0 * (q.half.0 + 0.5) * (q.half.1 + 0.5)).sum::<f64>() / 0.25;
     let w = ((area * 1.4).sqrt() / 0.5).ceil() * 0.5;
     let h = ((area / w) / 0.5).ceil() * 0.5;
+    let up = |v: f64| (v / 0.5).ceil() * 0.5;
+    let longest = 2.0 * protos.iter().map(|q| q.half.0.max(q.half.1)).fold(0.0, f64::max) + 6.0;
+    let (w, h) = match p.size {
+        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => (sw, sh),
+        Some((sw, _)) if sw > 0.0 => (sw, up((area / sw).max(longest))),
+        Some((_, sh)) if sh > 0.0 => (up((area / sh).max(longest)), sh),
+        _ => (w, h),
+    };
     let (ox, oy) = (100.0, 60.0);
 
     // Tidy arrangement: headers down the left edge, the rest in rows. The nets are made for it.
@@ -105,7 +149,7 @@ pub fn board(p: &SynthParams) -> String {
         *count += 1;
         let refdes = format!("{}{}", proto.prefix, count);
         let (pos, locked) = if i < n_hdr {
-            if hy + 2.0 * proto.half.1 > oy + h - 2.0 {
+            if hy + 2.0 * proto.half.1 > oy + h - 2.0 && (p.size.is_none() || hy > oy + 3.0) {
                 hx += 5.0;
                 hy = oy + 3.0;
             }
@@ -199,14 +243,14 @@ pub fn board(p: &SynthParams) -> String {
 
     if !p.placed {
         for inst in insts.iter_mut().filter(|i| !i.locked) {
-            inst.pos = Pt::new(ox + rng.range(4.0, w - 4.0).round(), oy + rng.range(4.0, h - 4.0).round());
+            inst.pos = Pt::new(ox + rng.range(4.0, (w - 4.0).max(4.5)).round(), oy + rng.range(4.0, (h - 4.0).max(4.5)).round());
             inst.rot = 90.0 * rng.below(4) as f64;
         }
     }
 
     let mut s = String::new();
     s.push_str("(kicad_pcb (version 20241229) (generator \"pcbcraft\") (generator_version \"0.0\")\n");
-    s.push_str(" (general (thickness 1.6)) (paper \"A4\")\n (layers (0 \"F.Cu\" signal)");
+    let _ = write!(s, " (general (thickness {})) (paper \"A4\")\n (layers (0 \"F.Cu\" signal)", p.thickness);
     if p.layers >= 4 {
         s.push_str(" (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)");
     }
@@ -245,10 +289,12 @@ pub fn board(p: &SynthParams) -> String {
                     k + 1, pad.x, pad.y, inst.rot, q.pad_size.0, q.pad_size.1, q.drill, net_s
                 );
             } else {
+                // Pads along the upper and lower side of a square package lie upright.
+                let (pw, ph) = if q.name == "PLCC" && pad.y.abs() > pad.x.abs() { (q.pad_size.1, q.pad_size.0) } else { q.pad_size };
                 let _ = writeln!(
                     s,
                     "  (pad \"{}\" smd roundrect (at {} {} {}) (size {} {}) (layers \"F.Cu\" \"F.Mask\" \"F.Paste\") (roundrect_rratio 0.25){})",
-                    k + 1, pad.x, pad.y, inst.rot, q.pad_size.0, q.pad_size.1, net_s
+                    k + 1, pad.x, pad.y, inst.rot, pw, ph, net_s
                 );
             }
         }

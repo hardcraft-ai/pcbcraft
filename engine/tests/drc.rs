@@ -160,7 +160,7 @@ fn a_small_via_keeps_the_hole_clearance_from_other_copper() {
 /// clearance: none of its holes is nearer to other copper than that.
 #[test]
 fn the_router_keeps_the_hole_clearance_of_small_vias() {
-    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 40, seed: 5, layers: 2, placed: true });
+    let text = pcbcraft::synth::board(&pcbcraft::synth::SynthParams { parts: 40, seed: 5, layers: 2, placed: true, ..Default::default() });
     let mut b = kicad::parse(&text).unwrap().0;
     b.rules.clearance = 0.1;
     b.rules.track_width = 0.1;
@@ -313,7 +313,7 @@ fn branches_that_go_nowhere_are_followed_back() {
 #[test]
 fn one_net_asked_alone_answers_as_on_the_whole_board() {
     use pcbcraft::synth::{self, SynthParams};
-    let (mut b, _) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true })).unwrap();
+    let (mut b, _) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true, ..Default::default() })).unwrap();
     let p = pcbcraft::route::RouteParams { rescue_jobs: 1, ..Default::default() };
     pcbcraft::route::route(&mut b, &p, &mut |_, _| true);
     let mut x = 7u64;

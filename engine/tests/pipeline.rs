@@ -13,7 +13,7 @@ fn run(parts: usize, seed: u64, layers: usize) -> String {
 
 /// The written board, and how many pads got an escape via.
 fn run_with(parts: usize, seed: u64, layers: usize, params: &RouteParams) -> (String, usize) {
-    let src = synth::board(&SynthParams { parts, seed, layers, placed: false });
+    let src = synth::board(&SynthParams { parts, seed, layers, placed: false, ..Default::default() });
     let (mut board, doc) = kicad::parse(&src).expect("made-up board parses");
     assert_eq!(board.layers.len(), layers);
     let rep = place::place(&mut board, &PlaceParams { seed, ..PlaceParams::default() }, &mut |_, _| true);
@@ -65,7 +65,7 @@ fn escapes_for_dense_parts() {
 #[test]
 fn small_pads_get_an_entry() {
     for layers in [2, 4] {
-        let src = synth::board(&SynthParams { parts: 30, seed: 7, layers, placed: true });
+        let src = synth::board(&SynthParams { parts: 30, seed: 7, layers, placed: true, ..Default::default() });
         let (mut board, _) = kicad::parse(&src).expect("made-up board parses");
         board.rules.clearance = 0.15;
         let part = board.parts.iter_mut().find(|p| p.pads.len() >= 8).expect("a chip");
@@ -92,7 +92,7 @@ fn same_seed_same_board() {
 
 #[test]
 fn locked_parts_stay() {
-    let src = synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: false });
+    let src = synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: false, ..Default::default() });
     let (mut board, _) = kicad::parse(&src).unwrap();
     let before: Vec<_> = board.parts.iter().filter(|p| p.locked).map(|p| (p.pos, p.rot)).collect();
     assert!(!before.is_empty());

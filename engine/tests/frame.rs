@@ -8,7 +8,7 @@ use pcbcraft::synth::{self, SynthParams};
 
 #[test]
 fn a_frame_grows_the_board_and_a_second_one_replaces_it() {
-    let text = synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true });
+    let text = synth::board(&SynthParams { parts: 20, seed: 3, layers: 2, placed: true, ..Default::default() });
     let (b, mut doc) = kicad::parse(&text).unwrap();
     let inner = b.bbox();
     let p = FrameParams { margin: 20.0, tags: true, rulers: true, pins: Some(1.7), legend: true, name: "t".into() };

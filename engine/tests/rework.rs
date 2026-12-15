@@ -8,7 +8,7 @@ use pcbcraft::{drc, kicad, rework};
 
 #[test]
 fn a_moved_part_takes_its_tracks_along() {
-    let src = synth::board(&SynthParams { parts: 40, seed: 6, layers: 2, placed: true });
+    let src = synth::board(&SynthParams { parts: 40, seed: 6, layers: 2, placed: true, ..Default::default() });
     let (mut board, _) = kicad::parse(&src).unwrap();
     let params = RouteParams::default();
     route::route(&mut board, &params, &mut |_, _| true);
@@ -58,7 +58,7 @@ fn a_moved_part_takes_its_tracks_along() {
 /// swap is not, and each keeps its own turn.
 #[test]
 fn two_parts_change_places() {
-    let src = synth::board(&SynthParams { parts: 40, seed: 6, layers: 2, placed: true });
+    let src = synth::board(&SynthParams { parts: 40, seed: 6, layers: 2, placed: true, ..Default::default() });
     let (mut board, _) = kicad::parse(&src).unwrap();
     let params = RouteParams::default();
     route::route(&mut board, &params, &mut |_, _| true);

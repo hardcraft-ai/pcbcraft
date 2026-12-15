@@ -10,7 +10,7 @@ use pcbcraft::silk;
 use pcbcraft::synth::{self, SynthParams};
 
 fn board() -> (Board, kicad::Doc) {
-    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true })).unwrap();
+    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap();
     doc.set_identity("demo", "r1-x", "2026-01-01").unwrap();
     (b, doc)
 }

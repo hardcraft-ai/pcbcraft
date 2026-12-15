@@ -853,9 +853,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --process holds the parts against what a way of printing
                                            takes: fdm (a printer of your own), jlc3dp-sla, jlc3dp-mjf,
                                            jlc3dp-sls, jlc3dp-fdm
-  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--placed]
+  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--plcc N] [--placed]
                                            a made-up board for trying things out (.kicad_pcb is
-                                           added to OUT when it lacks it)
+                                           added to OUT when it lacks it); --plcc: N of its chips in
+                                           PLCC packages, pins on all four sides
   pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE] [--note 'PLACE: TEXT']… [--notes all|N,…]
                                            a piece of the board that may be shown to others, for a bug
                                            report: the parts round REF (or a square round X,Y, or the
@@ -9588,6 +9589,9 @@ fn synth_cmd(argv: &[String]) -> Result<bool, String> {
     }
     if let Some(v) = a.num("layers")? {
         p.layers = v as usize;
+    }
+    if let Some(v) = a.num("plcc")? {
+        p.plcc = v as usize;
     }
     p.placed = a.has("placed");
     let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;

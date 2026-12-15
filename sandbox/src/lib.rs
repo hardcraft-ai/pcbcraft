@@ -3,7 +3,7 @@
 //! nothing goes to a server.
 //!
 //! One call, `pcbcraft_call`, takes a request as JSON and gives an answer as JSON:
-//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false}
+//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"width":0,"height":0,"fill":0.4}
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
 //!   {"op":"view","board":TEXT}
@@ -13,13 +13,16 @@
 //! Each answer has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it,
 //! drawn by the app's own viewer in the page),
 //! the board's figures ("metrics", as the queue keeps them) and "ok"; or "ok": false and "error".
+//! A board size the parts do not fit on is said before anything is placed: "ok": false, "full": true,
+//! "error": why, and "width" and "height" of a board that would do.
 //! While it works it tells the page how far it is through `pcbcraft_progress` (a line of JSON),
 //! which the page's worker passes on to the page; a routing with "live": true tells the copper of
 //! every net as it changes too, {"live": [[net, tracks, vias], ...]}, as pcbcraft's app draws it.
 
+use pcbcraft::board::Board;
 use pcbcraft::json::Json;
 use pcbcraft::geom::{Aabb, Pt};
-use pcbcraft::{kicad, place, route, scene, synth};
+use pcbcraft::{kicad, marks, place, route, scene, silk, svgin, synth};
 use pcbcraft::gplace::job::Job;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -34,7 +37,7 @@ thread_local! {
 pub fn call(req: &str, progress: &mut dyn FnMut(&Json)) -> String {
     let ans = match Json::parse(req).and_then(|r| answer(&r, progress)) {
         Ok(mut j) => {
-            j.set("ok", true.into());
+            j.set("ok", j.get("full").is_none().into());
             j
         }
         Err(e) => Json::obj(vec![("ok", false.into()), ("error", e.into())]),
@@ -53,20 +56,163 @@ fn size_of(r: &Json) -> Option<(f64, f64)> {
     (w > 0.0 || h > 0.0).then_some((w, h))
 }
 
-/// The outline a given size makes round the parts as they lie now: the sides given, the others
-/// as the placer would choose them.
-fn sized(b: &pcbcraft::board::Board, size: (f64, f64)) -> Aabb {
+/// Parts whose courtyards take this share of a board are not placed on it: what is left is too
+/// little for the placer to make them free of each other and for tracks to pass. (Measured with
+/// 120 parts: at 50 % placed in a second and routed without a fault, at 55 % placed in eighteen
+/// with parts left on each other.)
+const FULL: f64 = 0.5;
+/// The share of the board offered instead: room for the print too.
+const ROOMY: f64 = 0.45;
+/// Thickness of the sandbox's boards, mm: these are small ones, and 1.6 looks like a slab on them.
+const THICK: f64 = 1.0;
+/// How near its edge the parts may stand, mm.
+const EDGE: f64 = 1.5;
+
+/// The outline for a size given: the one the board has when that is its size already, else one
+/// with the fixed parts (the headers) at its left edge, as a board made up at that size has them;
+/// headers that do not stand on it so are put in columns anew. A side not given is the placer's.
+fn room_for(b: &mut Board, size: (f64, f64)) -> Aabb {
+    let same = |want: f64, have: f64| want <= 0.0 || (want - have).abs() < 0.01;
+    let now = b.bbox();
+    let fixed: Vec<usize> = (0..b.parts.len()).filter(|&i| b.parts[i].locked).collect();
+    let inside = |b: &Board, o: Aabb| fixed.iter().all(|&i| within(b.parts[i].abs_body(), o));
+    if !b.edges.is_empty() && same(size.0, now.w()) && same(size.1, now.h()) && inside(b, now) {
+        return now;
+    }
     let (w, h) = place::propose_size(b, &place::PlaceParams { size: Some(size), ..Default::default() });
+    let mut bb = Aabb::empty();
+    for &i in &fixed {
+        let a = b.parts[i].abs_body();
+        bb.add(a.lo);
+        bb.add(a.hi);
+    }
+    if bb.is_empty() {
+        let lo = Pt::new(100.0, 60.0);
+        return Aabb { lo, hi: Pt::new(lo.x + w, lo.y + h) };
+    }
+    let snap = |v: f64| (v * 2.0).round() / 2.0;
+    let lo = Pt::new(snap(bb.lo.x - EDGE - 0.2), snap(bb.lo.y - 3.0));
+    let o = Aabb { lo, hi: Pt::new(lo.x + w, lo.y + h) };
+    if !inside(b, o) {
+        let (mut x, mut y, mut wide) = (o.lo.x + EDGE + 0.2, o.lo.y + 3.0, 0.0f64);
+        for &i in &fixed {
+            let a = b.parts[i].abs_body();
+            if y + a.h() > o.hi.y - EDGE && y > o.lo.y + 3.0 {
+                x += wide + 1.4;
+                y = o.lo.y + 3.0;
+                wide = 0.0;
+            }
+            let p = &mut b.parts[i].pos;
+            *p = Pt::new(p.x + x - a.lo.x, p.y + y - a.lo.y);
+            y += a.h() + 1.5;
+            wide = wide.max(a.w());
+        }
+    }
+    o
+}
+
+fn within(a: Aabb, o: Aabb) -> bool {
+    a.lo.x >= o.lo.x - 1e-6 && a.lo.y >= o.lo.y - 1e-6 && a.hi.x <= o.hi.x + 1e-6 && a.hi.y <= o.hi.y + 1e-6
+}
+
+/// Why the parts do not fit on the outline, if they do not.
+fn too_full(b: &Board, o: Aabb) -> Option<String> {
+    let inner = o.grow(-EDGE);
+    let size = format!("{} × {} mm", o.w(), o.h());
+    for p in &b.parts {
+        let a = p.abs_body();
+        let (long, short) = (a.w().max(a.h()), a.w().min(a.h()));
+        let fits = if p.locked { within(a, o) } else { !inner.is_empty() && long <= inner.w().max(inner.h()) && short <= inner.w().min(inner.h()) };
+        if !fits {
+            return Some(format!("{} is {:.0} × {:.0} mm and does not fit on a board of {size}", p.refdes, a.w(), a.h()));
+        }
+    }
+    let share = b.parts.iter().map(|p| p.body.area()).sum::<f64>() / o.area().max(1e-9);
+    (share > FULL).then(|| format!("{} parts would take {:.0} % of a board of {size}: no room is left for tracks", b.parts.len(), 100.0 * share))
+}
+
+/// The answer for a board the parts do not fit on, with a size that would do: the one asked for
+/// grown until the parts take half of it; a side not given stays chosen (0).
+fn full(b: &Board, size: (f64, f64)) -> Option<Json> {
+    let mut b = b.clone();
+    let o = room_for(&mut b, size);
+    let why = too_full(&b, o)?;
+    let parts: f64 = b.parts.iter().map(|p| p.body.area()).sum();
+    let mut s = size;
+    if size.0 > 0.0 && size.1 > 0.0 {
+        let k = (parts / (ROOMY * size.0 * size.1)).sqrt().max(1.0);
+        s = ((size.0 * k).ceil(), (size.1 * k).ceil());
+    }
+    for _ in 0..200 {
+        let mut t = b.clone();
+        let o = room_for(&mut t, s);
+        if too_full(&t, o).is_none() {
+            break;
+        }
+        let up = |v: f64| if v > 0.0 { (v * 1.05).ceil() } else { 0.0 };
+        s = (up(s.0), up(s.1));
+    }
+    Some(Json::obj(vec![("full", true.into()), ("error", why.into()), ("width", s.0.into()), ("height", s.1.into())]))
+}
+
+/// The outline after placing in `room`: the sides given as they are, the others drawn round the
+/// parts. `middle`: the parts in the middle of a height given (the GPU packs them tight, not spread
+/// over the room); the width keeps the headers at its left edge.
+fn kept(b: &Board, size: (f64, f64), room: Aabb, middle: bool) -> Aabb {
     let mut bb = Aabb::empty();
     for p in &b.parts {
         let a = p.abs_body();
         bb.add(a.lo);
         bb.add(a.hi);
     }
-    let c = if bb.is_empty() { Pt::new(148.5, 105.0) } else { bb.center() };
-    let snap = |v: f64| (v * 2.0).round() / 2.0;
-    let lo = Pt::new(snap(c.x - w / 2.0), snap(c.y - h / 2.0));
-    Aabb { lo, hi: Pt::new(lo.x + w, lo.y + h) }
+    let half = |v: f64| (v * 2.0).ceil() / 2.0;
+    let mut o = room;
+    if size.0 <= 0.0 {
+        o.hi.x = o.lo.x + half(bb.hi.x + EDGE - o.lo.x);
+    }
+    if size.1 <= 0.0 {
+        o.hi.y = o.lo.y + half(bb.hi.y + EDGE - o.lo.y);
+    } else if middle {
+        let d = (((bb.lo.y + bb.hi.y) - (o.lo.y + o.hi.y)) / 2.0 * 2.0).round() / 2.0;
+        o.lo.y += d;
+        o.hi.y += d;
+    }
+    o
+}
+
+/// PCBCraft's octopus in one colour.
+const OCTOPUS: &str = include_str!("../../app/art/silk.svg");
+
+/// Take the print off: the parts' names, and the marks with their groups.
+fn unprint(doc: &mut kicad::Doc) {
+    silk::strip(doc);
+    doc.retain(|c| !(c.head() == "group" && c.text(1).is_some_and(|n| n.starts_with(marks::GROUP))));
+}
+
+/// The silkscreen of a finished board: every part's name where there is room for it, and
+/// PCBCraft's name and octopus where they fit, the octopus as large as goes.
+fn printed(text: &str) -> Result<String, String> {
+    let read = |b: &Board, d: &kicad::Doc| kicad::to_string(b, d, &Default::default());
+    let (b, mut d) = kicad::parse(text)?;
+    silk::apply(&b, &mut d, &silk::plan(&b, &silk::SilkParams::default()))?;
+    let (b, d) = kicad::parse(&read(&b, &d))?;
+    let o = b.bbox();
+    let largest = (o.w().min(o.h()) * 0.2).clamp(5.0, 14.0);
+    let mut p = marks::MarkParams { name: "PCBCraft".into(), no_code: true, no_label: true, tags: Some([false, false]), back: Some(false), height: Some(2.0), ..Default::default() };
+    for k in [1.0, 0.75, 0.55] {
+        let w = largest * k;
+        if w < 4.5 {
+            break;
+        }
+        p.logo = Some(svgin::logo_of(OCTOPUS, "the octopus", w)?);
+        let (b, d, rep) = marks::stamp(&b, &d, &p)?;
+        if rep.no_room.is_empty() {
+            return Ok(read(&b, &d));
+        }
+    }
+    p.logo = None;
+    let (b, d, _) = marks::stamp(&b, &d, &p)?;
+    Ok(read(&b, &d))
 }
 
 fn edges_of(r: Aabb) -> Vec<(Pt, Pt)> {
@@ -151,7 +297,34 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             p.layers = if v >= 4.0 { 4 } else { 2 };
         }
         p.placed = r.get("placed").and_then(|v| v.as_bool()).unwrap_or(false);
-        return shown(&synth::board(&p), None);
+        p.plcc = num(r, "plcc").map_or(0, |v| v as usize);
+        p.size = size_of(r);
+        p.thickness = THICK;
+        // "fill": the size at which the parts take that share of the board, told in the answer.
+        if let (Some(share), None) = (num(r, "fill"), p.size) {
+            let (b, _) = kicad::parse(&synth::board(&p))?;
+            let area = b.parts.iter().map(|q| q.body.area()).sum::<f64>() / share.clamp(0.1, ROOMY);
+            let w = (area * 1.3).sqrt().ceil();
+            let s = (w, (area / w).ceil());
+            p.size = Some(full(&b, s).and_then(|j| Some((num(&j, "width")?, num(&j, "height")?))).unwrap_or(s));
+        }
+        let text = synth::board(&p);
+        if let Some(size) = p.size {
+            let (b, _) = kicad::parse(&text)?;
+            if let Some(j) = full(&b, size) {
+                return Ok(j);
+            }
+            // The tidy rows take more room than a placement does.
+            if p.placed && b.parts.iter().any(|q| !within(q.abs_body(), b.bbox())) {
+                return Err("the tidy rows do not fit on a board of that size: leave the size empty, or start with a quick placement".into());
+            }
+        }
+        let mut j = shown(&text, None)?;
+        if let Some((w, h)) = p.size {
+            j.set("width", w.into());
+            j.set("height", h.into());
+        }
+        return Ok(j);
     }
     if op == "gplace_evo" {
         return gplace_evo(r);
@@ -160,10 +333,24 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
     if op == "gplace" {
         return gplace(text, r);
     }
-    let (mut b, doc) = kicad::parse(text)?;
+    let (mut b, mut doc) = kicad::parse(text)?;
     // A new placement takes the tracks and vias of the old one away, as `pcbcraft place` does.
     if matches!(op, "place" | "gplace_apply") {
         b.drop_copper();
+    }
+    // The print is of the board as it was: a routed board gets its own at the end.
+    if op != "view" {
+        unprint(&mut doc);
+    }
+    let size = if matches!(op, "place" | "gplace_apply") { size_of(r) } else { None };
+    if let Some(s) = size {
+        if let Some(j) = full(&b, s) {
+            return Ok(j);
+        }
+    }
+    let room = size.map(|s| room_for(&mut b, s));
+    if let Some(o) = room {
+        b.edges = edges_of(o);
     }
     let mut stats = Json::obj(vec![]);
     let mut save = kicad::SaveOptions::default();
@@ -178,16 +365,20 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
                 p.effort = v.clamp(0.1, 10.0);
             }
             // The board drawn round what was placed, as `pcbcraft place --fit` does; "fit": false keeps it.
-            // A size given is kept (`pcbcraft place --size`), a side not given chosen.
-            p.fit = r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
-            p.size = size_of(r);
+            // A size given is the outline already: the parts are placed inside it.
+            p.fit = room.is_none() && r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
             let rep = place::place(&mut b, &p, &mut |_, st| {
                 progress(&Json::obj(vec![("op", "place".into()), ("step", st.step.into()), ("steps", st.steps.into()), ("wire", st.wire.into())]));
                 true
             });
             stats = Json::obj(vec![("wire_before", rep.wire_before.into()), ("wire_after", rep.wire_after.into()), ("ms", (rep.ms as f64).into())]);
-            if p.fit || p.size.is_some() {
+            if p.fit {
                 save.outline = Some(rep.region);
+            }
+            if let (Some(s), Some(o)) = (size, room) {
+                let o = kept(&b, s, o, false);
+                b.edges = edges_of(o);
+                save.outline = Some(o);
             }
         }
         "route" => {
@@ -247,37 +438,24 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             stats = Json::obj(vec![("router", p.router.name().into()), ("centred", r.centred.moved.into())]);
         }
         "gplace_apply" => {
-            // The room the GPU had (op gplace), worked out again from the same board.
-            let size = size_of(r);
-            let room = size.map(|s| sized(&b, s));
             let (legal, words, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
                 Some(job) => job.apply(&mut b, r).map(|(l, o)| (l.moved, l.words(&job.pr), o)),
                 None => Err("no board on the GPU: op gplace first".to_string()),
             })?;
             stats = Json::obj(vec![("legalized", legal.into()), ("legalizer", words.into())]);
             save.outline = outline;
-            // The sides given stay as given, centred on the parts (the GPU packs them tight, not
-            // spread over the room); the others are drawn round the parts.
-            if let (Some((w, h)), Some(room)) = (size, room) {
-                let tight = outline.unwrap_or(room);
-                let snap = |v: f64| (v * 2.0).round() / 2.0;
-                let side = |given: bool, lo: f64, hi: f64, tlo: f64, thi: f64| {
-                    if !given {
-                        return (tlo, thi);
-                    }
-                    let l = snap((tlo + thi - (hi - lo)) / 2.0);
-                    (l, l + hi - lo)
-                };
-                let (lx, hx) = side(w > 0.0, room.lo.x, room.hi.x, tight.lo.x, tight.hi.x);
-                let (ly, hy) = side(h > 0.0, room.lo.y, room.hi.y, tight.lo.y, tight.hi.y);
-                let o = Aabb { lo: Pt::new(lx, ly), hi: Pt::new(hx, hy) };
+            if let (Some(s), Some(o)) = (size, room) {
+                let o = kept(&b, s, o, true);
                 b.edges = edges_of(o);
                 save.outline = Some(o);
             }
         }
         _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo or gplace_apply")),
     }
-    let text = kicad::to_string(&b, &doc, &save);
+    let mut text = kicad::to_string(&b, &doc, &save);
+    if op == "route" {
+        text = printed(&text)?;
+    }
     let mut j = shown(&text, Some(stats))?;
     j.set("op", op.into());
     Ok(j)
@@ -289,7 +467,11 @@ fn gplace(text: &str, r: &Json) -> Result<Json, String> {
     let (mut b, _) = kicad::parse(text)?;
     // A size given is the room the candidates move in.
     if let Some(s) = size_of(r) {
-        b.edges = edges_of(sized(&b, s));
+        if let Some(j) = full(&b, s) {
+            return Ok(j);
+        }
+        let o = room_for(&mut b, s);
+        b.edges = edges_of(o);
     }
     let (job, mut j) = Job::start(&b, r)?;
     j.set("op", "gplace".into());
@@ -418,6 +600,16 @@ mod tests {
             let m = r.get("metrics").unwrap();
             assert!(m.get("tracks").is_some() || m.get("track_mm").is_some(), "{router}: {}", m.write());
             assert!(r.get("scene").and_then(|s| s.get("tracks")).is_some());
+            // Printed at the end, and not twice when it is routed again; a new placement has none.
+            let text = r.get("board").and_then(|v| v.as_str()).unwrap().to_string();
+            let (b, _) = kicad::parse(&text).unwrap();
+            let kinds = |b: &Board| b.marks.iter().map(|m| m.kind.clone()).collect::<Vec<_>>();
+            assert!(kinds(&b).contains(&"name".to_string()) && kinds(&b).contains(&"logo".to_string()), "{:?}", kinds(&b));
+            let again = |op: &str| got(call(&Json::obj(vec![("op", op.into()), ("board", text.clone().into()), ("effort", 0.2.into())]).write(), &mut |_| {}));
+            let (c, _) = kicad::parse(again("route").get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
+            assert_eq!((kinds(&c).len(), c.ink.len()), (kinds(&b).len(), b.ink.len()));
+            let (c, _) = kicad::parse(again("place").get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
+            assert!(c.marks.is_empty() && c.ink.is_empty() && c.silk.is_empty() && c.texts.is_empty());
         }
         let bad = got(call(r#"{"op":"nothing"}"#, &mut quiet));
         assert_eq!(bad.get("ok").and_then(|v| v.as_bool()), Some(false));
@@ -444,6 +636,44 @@ mod tests {
         assert!(h > 5.0 && h < 70.0, "{h}");
         let (w, h) = size(&place(0.0, 0.0));
         assert!(w > 5.0 && h > 5.0);
+    }
+
+    /// Parts too many for the size given are said before anything is placed, with a size that does.
+    #[test]
+    fn full_board() {
+        let ask = |j: Json| Json::parse(&call(&j.write(), &mut |_| {})).unwrap();
+        let ok = |j: &Json| j.get("ok").and_then(|v| v.as_bool()).unwrap();
+        let n = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_f64()).unwrap();
+        let synth = |parts: f64, w: f64, h: f64| ask(Json::obj(vec![("op", "synth".into()), ("parts", parts.into()), ("plcc", 2.0.into()), ("width", w.into()), ("height", h.into())]));
+        let bad = synth(40.0, 40.0, 25.0);
+        assert!(!ok(&bad) && bad.get("full").is_some(), "{}", bad.write());
+        assert!(ok(&synth(40.0, n(&bad, "width"), n(&bad, "height"))), "{}", bad.write());
+        // A share of the board asked for instead of a size.
+        let dense = ask(Json::parse(r#"{"op":"synth","parts":150,"seed":57519,"fill":0.4}"#).unwrap());
+        assert!(ok(&dense));
+        let (b, _) = kicad::parse(dense.get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let share = b.parts.iter().map(|p| p.body.area()).sum::<f64>() / b.bbox().area();
+        assert!((0.36..0.41).contains(&share) && b.bbox().w() == n(&dense, "width"), "{share}");
+        // A side too short for the largest part, the other chosen: that side alone grows.
+        let thin = synth(16.0, 0.0, 12.0);
+        assert!(!ok(&thin) && n(&thin, "width") == 0.0 && n(&thin, "height") > 12.0, "{}", thin.write());
+        // A board made at no size, then one given: both placers say it, and where it fits, every
+        // part comes to lie on the board, the headers too.
+        let a = ask(Json::obj(vec![("op", "synth".into()), ("parts", 40.0.into()), ("plcc", 2.0.into())]));
+        let board = a.get("board").and_then(|v| v.as_str()).unwrap().to_string();
+        let sized = |op: &str, w: f64, h: f64| ask(Json::obj(vec![("op", op.into()), ("board", board.clone().into()), ("effort", 0.25.into()), ("cands", 8.0.into()), ("width", w.into()), ("height", h.into())]));
+        assert!(sized("place", 40.0, 25.0).get("full").is_some() && sized("gplace", 40.0, 25.0).get("full").is_some());
+        assert!(ok(&sized("gplace", 90.0, 45.0)));
+        for (w, h) in [(90.0, 45.0), (70.0, 60.0), (0.0, 50.0)] {
+            let p = sized("place", w, h);
+            assert!(ok(&p), "{}", p.write());
+            let (b, _) = kicad::parse(p.get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
+            let o = b.bbox();
+            assert!((w == 0.0 || o.w() == w) && o.h() == h, "{} x {}", o.w(), o.h());
+            for q in &b.parts {
+                assert!(within(q.abs_body(), o), "{} hangs over a board of {w} x {h}", q.refdes);
+            }
+        }
     }
 
     /// The GPU's way without a GPU: the board for it, a generation's plan from made-up figures,

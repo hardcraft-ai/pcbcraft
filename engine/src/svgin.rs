@@ -286,14 +286,19 @@ fn bands(runs: &[Vec<Pt>]) -> Vec<Vec<Pt>> {
 /// Read a drawing and make it `width` mm wide.
 pub fn logo(file: &Path, width: f64) -> Result<Logo, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    logo_of(&text, &file.display().to_string(), width)
+}
+
+/// The same from the text of a drawing; `file` is what it is called when something is wrong.
+pub fn logo_of(text: &str, file: &str, width: f64) -> Result<Logo, String> {
     if !text.contains("<svg") {
-        return Err(format!("{} is not an SVG drawing", file.display()));
+        return Err(format!("{file} is not an SVG drawing"));
     }
     let mut lines: Vec<(Pt, Pt, f64)> = Vec::new();
     let mut areas: Vec<Vec<Pt>> = Vec::new();
     let mut letters = 0;
     let mut stack = vec![State { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], fill: true, stroke: false, width: 1.0, hidden: false }];
-    let mut rest = text.as_str();
+    let mut rest = text;
     while let Some(open) = rest.find('<') {
         rest = &rest[open + 1..];
         if let Some(r) = rest.strip_prefix("!--") {
@@ -391,8 +396,7 @@ pub fn logo(file: &Path, width: f64) -> Result<Logo, String> {
     }
     if lines.is_empty() && areas.is_empty() {
         return Err(format!(
-            "{}: nothing in it to print{}. A logo is shapes: paths, rectangles, circles, lines",
-            file.display(),
+            "{file}: nothing in it to print{}. A logo is shapes: paths, rectangles, circles, lines",
             if letters > 0 { " but letters set as text, which have to be turned into paths where the file was drawn" } else { "" }
         ));
     }
@@ -410,7 +414,7 @@ pub fn logo(file: &Path, width: f64) -> Result<Logo, String> {
         grow(*p, 0.0);
     }
     if hi.x - lo.x < 1e-9 || width <= 0.0 {
-        return Err(format!("{}: the drawing has no width", file.display()));
+        return Err(format!("{file}: the drawing has no width"));
     }
     let k = width / (hi.x - lo.x);
     let put = |p: Pt| (p - lo) * k;

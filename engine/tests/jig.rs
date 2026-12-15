@@ -12,7 +12,7 @@ use pcbcraft::{drc, kicad};
 
 /// A made-up board with guide holes and test points on its back.
 fn board(guides: usize, pitch: f64) -> Board {
-    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    let (b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     let holes = testpoints::add_guides(&b, &mut doc, guides, 1.6, 5.5);
     assert_eq!(holes.len(), guides);
     let p = TestPointParams { pitch, keep_clear: holes.iter().map(|h| (h.1, h.2.max(JigParams::default().guide_room()))).collect(), ..TestPointParams::default() };
@@ -104,7 +104,7 @@ fn points_too_near_for_the_probes_are_named() {
 
 #[test]
 fn a_board_without_points_gets_no_fixture() {
-    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true })).unwrap();
+    let (b, _) = kicad::parse(&synth::board(&SynthParams { parts: 12, seed: 1, layers: 2, placed: true, ..Default::default() })).unwrap();
     assert!(jig::plan(&b, &JigParams::default()).is_err());
 }
 
@@ -177,7 +177,7 @@ fn a_tester_is_seated_on_the_fixture() {
 #[test]
 fn a_shunt_gets_a_point_by_each_end() {
     use pcbcraft::testpoints::{is_shunt, KELVIN, SHUNT_CLASS};
-    let (mut b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true })).unwrap();
+    let (mut b, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
     // A two-pad part between two nets is made a shunt, as a class given to it would.
     let k = (0..b.parts.len()).find(|&i| b.parts[i].pads.len() == 2 && b.parts[i].pads[0].net != 0 && b.parts[i].pads[1].net != 0 && b.parts[i].pads[0].net != b.parts[i].pads[1].net).expect("a part between two nets");
     b.parts[k].classes = vec![SHUNT_CLASS.to_string()];
