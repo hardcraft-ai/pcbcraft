@@ -375,6 +375,48 @@ FLUVA's reasons for a link left open (in `route`'s `failed` lines):
 
 How it works and what was measured: `docs/fluva.md`.
 
+## Trials: charges, parts at any angle, the placement asked again while routing
+
+Four things are in pcbcraft as trials: they work and check clean, they are measured on a handful of boards only,
+and each is off unless its option is given. Offer them when the plain run leaves links open or the user asks for
+them; do not use them unasked on a board that is on its way to the fab. Always make the plain run too, with `-o`
+to another file, and show both: links open, track length, vias, and the two boards side by side.
+
+```sh
+# 1. Charges: pins of different nets push each other apart, so the nets get room between them
+pcbcraft place board.kicad_pcb --gpu --charge 3,1,30 -o CHARGED.kicad_pcb
+# 2. Parts at any angle, found with the place; then tracks at any angle too
+pcbcraft place board.kicad_pcb --gpu --charge 3,1,30 --angle 5 -o ANGLED.kicad_pcb
+pcbcraft route ANGLED.kicad_pcb --router fluva --any-angle -o ANGLED-ROUTED.kicad_pcb
+# 3. The placement asked again while routing: parts no track has come to yet are placed again between stages
+pcbcraft route CHARGED.kicad_pcb --router fluva --replace 3 --charge 3,1,30 -o REPLACED.kicad_pcb
+# 4. The charges as a terrain for the router: a track costs more among other nets' pads
+pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
+```
+
+- `--charge S[,POWER[,REACH[,EDGE]]]` (with `place --gpu`). `3,1,30` is the one that was measured: on seven
+  four-layer boards, two seeds each, the routing after it left 183 links open where the plain GPU placement left 232;
+  on single boards it went either way, so try two or three `--seed`s. A short reach (`3`, which is `3,2,4`) did less.
+  `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
+- `--angle DEG[,ROUND]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
+  machines place at any angle; the board looks unusual, so say so before the user opens it. `ROUND` is how far the
+  courtyards' corners are rounded when parts are packed (1 mm): KiCad checks square courtyards and may name
+  overlaps at corners, `--angle 5,0` keeps them square. `--settle 1` turns the parts after the placement instead
+  (`--settle 1,4,1,300` shifts them as well). Route such a board with `--router fluva --any-angle`; VINKA's grid
+  does not suit pads that stand askew.
+- `--replace STAGES` (with `route --router fluva`): it **moves parts**, those no track or via had come to when a
+  stage ended, and the output holds the new placement. Never on a board whose placement the user has settled; locked
+  parts stay as always. Give `--charge` (and `--angle`) as the board was placed with them. It needs `pcbcraft-gpu`
+  and takes several times the plain routing's time. On the one board measured the tracks came out 2 to 3 % shorter
+  with 3 and 6 stages.
+- `--terrain W` (with `route --router fluva`): first measurements are mixed (fewer vias and less track on one board,
+  two links more open); `1` is the weight to start from.
+
+Each prints a `note` or a `fluva:` line saying it is a trial and with which numbers. What is not there: the grid
+router takes none of them, `explore` and `optimise` do not try them by themselves, and the app has no buttons for
+them. If one of them makes a board better or worse, say which board kind and by how much in an issue
+(`pcbcraft report`): that is what the trials are for.
+
 ## Where does a part fit
 
 `pcbcraft room board.kicad_pcb C12 --near X,Y --count 5` (or `--near U3` for a part's middle, `--near U3.7` for a

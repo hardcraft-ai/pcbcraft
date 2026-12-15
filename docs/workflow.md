@@ -107,6 +107,12 @@ It takes `--seed`, `--snap` and `--fit`; the styles and the other options are th
 beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcraft-gpu info` names the GPU and what it
 can hold. What the run prints:
 
+Three trials go with it, each off unless given: `--charge S[,POWER[,REACH[,EDGE]]]` makes every pin a charge so
+that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND]`
+lets parts stand at any angle, found together with their place (`--angle 5`), and `--settle STEP[,…]` turns the
+parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.
+The skill's section "Trials" says what was measured and when to offer them.
+
 - `legal`: how many parts were moved at the end to stand free of one another, and how many found room only for
   their body or their pads, not their whole courtyard. Those are the parts to look at.
 - `note     a full board`: the parts were placed closer to one another than usual, as there is no room for more.

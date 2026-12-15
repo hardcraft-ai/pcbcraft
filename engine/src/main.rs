@@ -326,6 +326,27 @@ pcbcraft: automatic placement and routing for KiCad boards
                            random starts, the best bred on for that many generations, the winner
                            made free of overlap. Keeps off locked copper and areas closed to parts.
                            Goes with --seed, --snap and --fit; takes seconds, so try several seeds
+      --charge S[,POWER[,REACH[,EDGE]]]
+                           with --gpu, a trial: every pin is a charge, and pins of different nets
+                           push each other apart, so that the nets get room between them. S is
+                           the strength (3 is a start), POWER how fast it falls with distance
+                           (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
+                           EDGE the board's edge as that many charges pushing the pins inward (0).
+                           --charge 3,1,30 left fewer links open on boards of four layers
+      --angle DEG[,ROUND]  with --gpu, a trial: parts stand at any angle, to a tenth of a degree,
+                           not at quarter turns only, and the angle is found with the place. DEG
+                           is how far a part may turn for each mm it would move (5 is a start),
+                           ROUND how far a courtyard's corners are rounded for it, mm (1; 0 keeps
+                           them square, as KiCad checks them). Parts bound to an edge, parts
+                           whose turn is fixed and parts of several boxes keep quarter turns.
+                           Route such a board with --router fluva --any-angle
+      --settle STEP[,ROUNDS[,ROUND[,MOVES]]]
+                           with --gpu, a trial: after the placement every part is turned where it
+                           stands to the angle that brings its pins nearest those they join, in
+                           steps of STEP degrees and then to a tenth (1 is a start; 90 keeps
+                           quarter turns), ROUNDS times (4), corners rounded by ROUND mm (1).
+                           With MOVES (300 is a start) parts are shifted and turned at once as
+                           well, that many sweeps, where no connection gets longer
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
                  [--width MM] [--gap MM] [--anew] [-o OUT]
@@ -372,11 +393,30 @@ pcbcraft: automatic placement and routing for KiCad boards
                            after its passes a rescue tries the nets left
                            open once more with deeper moves. Not yet: blind and buried vias, a
                            narrower track into a narrow pad, pairs. Its search
-                           lays any angle; runs keep to 45° steps. Its knobs: --via-cost and
+                           lays any angle; runs keep to 45° steps (--any-angle: any). Its knobs: --via-cost and
                            --dir-penalty (unset, its own prices: via 2.5, dir 0.3), --max-iter
                            (its passes, 8 at most), --passes 0 (no polish sweep), --no-centre.
                            docs/fluva.md tells how it works. grid and free, the old names, are
                            taken too
+      --any-angle          with --router fluva, a trial: tracks run at any angle, not in 45° steps;
+                           for a board whose parts stand at any angle (place --gpu --angle)
+      --terrain W[,POWER[,REACH[,EDGE[,DROP]]]]
+                           with --router fluva, a trial: every pad is a charge of its net, all of
+                           them a terrain of hills, and a track costs more the higher it runs
+                           among other nets' charges (the clearance stays the hard rule). W is
+                           the weight (1 is a start), POWER and REACH as place --charge (2 and
+                           4 mm), EDGE the board's edge as a slope (0), DROP 1: a net that is
+                           joined lets its charges go
+      --replace STAGES[,CANDS[,GENS]]
+                           with --router fluva, a trial: the placement is asked again of the GPU
+                           while the board is routed. The nets are routed in STAGES stages (3 is
+                           a start), shortest first; after each the parts no copper has come to
+                           yet are placed again, the others and the copper standing in the way,
+                           nets that are joined without their charge; then the whole board is
+                           routed anew on the placement that came of it. CANDS and GENS of each
+                           asking (128 and 2). It moves parts: the output holds the new
+                           placement. --charge and --angle as place --gpu takes them say how the
+                           parts are placed again (give those the board was placed with)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2366,7 +2406,59 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
     Ok(s)
 }
 
+/// The options of the trials (charges, any angle, the placement asked again while routing). Each
+/// is a setting the engine reads from the environment (PCBCRAFT_GPLACE_…, PCBCRAFT_FREE_…), put
+/// there from the option so that a run the daemon makes has it too, and pcbcraft-gpu with it.
+/// `place`: the command places (else it routes).
+fn trials(a: &Args, place: bool) -> Result<(), String> {
+    // So many numbers, none below nothing.
+    let numbers = |v: &str, most: usize| {
+        let f: Vec<&str> = v.split(',').collect();
+        f.len() <= most && f.iter().all(|x| x.trim().parse::<f64>().is_ok_and(|n| n >= 0.0 && n.is_finite())) && f[0].trim().parse::<f64>().is_ok_and(|n| n > 0.0)
+    };
+    let fluva = a.get("router").is_some_and(|r| route::RouterKind::named(r).is_ok_and(|k| k == route::RouterKind::Free));
+    let all: [(&str, &str, usize, &str, bool); 6] = [
+        ("charge", "PCBCRAFT_GPLACE_CHARGE", 4, "STRENGTH[,POWER[,REACH[,EDGE]]]", true),
+        ("angle", "PCBCRAFT_GPLACE_ANGLE", 2, "DEGREES[,ROUND]", true),
+        ("settle", "PCBCRAFT_GPLACE_ANYTURN", 4, "STEP[,ROUNDS[,ROUND[,MOVES]]]", true),
+        ("terrain", "PCBCRAFT_FREE_CHARGE", 5, "WEIGHT[,POWER[,REACH[,EDGE[,DROP]]]]", false),
+        ("replace", "PCBCRAFT_FREE_REPLACE", 3, "STAGES[,CANDS[,GENS]]", false),
+        ("any-angle", "PCBCRAFT_FREE_ANGLES", 0, "", false),
+    ];
+    for (opt, env, most, form, placing) in all {
+        let Some(v) = a.get(opt) else { continue };
+        if place {
+            if !placing {
+                return Err(format!("--{opt} is the router's (route --router fluva): place takes --charge, --angle and --settle with --gpu"));
+            }
+            if !a.has("gpu") {
+                return Err(format!("--{opt} is for placing on the GPU: give --gpu with it"));
+            }
+        } else {
+            if opt == "settle" {
+                return Err("--settle is place --gpu's: route takes --any-angle, --terrain and --replace with --router fluva".into());
+            }
+            if !fluva {
+                return Err(format!("--{opt} is FLUVA's: give --router fluva with it"));
+            }
+            if placing && !a.has("replace") {
+                return Err(format!("--{opt} says how --replace places the parts again: give --replace with it"));
+            }
+        }
+        if opt == "any-angle" {
+            std::env::set_var(env, "any");
+            continue;
+        }
+        if !numbers(v, most) || (opt == "replace" && !v.split(',').next().is_some_and(|s| s.trim().parse::<usize>().is_ok_and(|n| (2..=64).contains(&n)))) {
+            return Err(format!("--{opt}: '{v}' is not {form}{}", if opt == "replace" { " with 2 to 64 stages" } else { "" }));
+        }
+        std::env::set_var(env, v);
+    }
+    Ok(())
+}
+
 fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
+    trials(a, false)?;
     let mut p = RouteParams::default();
     if let Some(v) = a.get("router") {
         p.router = route::RouterKind::named(v)?;
@@ -2678,7 +2770,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle"])?;
     note_rules(&a.board()?);
     if a.has("sense") {
         return route_sense(&a);
@@ -3929,7 +4021,7 @@ fn optimise_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn explore_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "fit", "no-rotate", "place", "hurry", "no-centre", "blind", "rest", "any-angle"])?;
     if let Some(spec) = a.get("run-branch") {
         return explore_branch(spec);
     }
@@ -4210,7 +4302,7 @@ fn span(low: f64, high: f64) -> String {
 }
 
 fn probe_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind"])?;
+    let a = Args::parse(argv, &["no-planes", "json", "hurry", "no-centre", "blind", "any-angle"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
     let p = route_params(&b, &a)?;
@@ -4377,7 +4469,7 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route", "no-tighten"])?;
+    let a = Args::parse(argv, &["no-planes", "quiet", "no-centre", "blind", "no-route", "no-tighten", "any-angle"])?;
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let before = b.clone();
@@ -5233,12 +5325,13 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "angle", "settle"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
-        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit)"));
+        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --angle and --settle)"));
     }
+    trials(&a, true)?;
     let source = a.board()?;
     let mut turned = None;
     let (mut b, doc) = match a.get("sides") {
