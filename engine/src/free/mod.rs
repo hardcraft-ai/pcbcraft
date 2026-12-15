@@ -37,6 +37,8 @@
 //! the grid default reads as not set; that is the one price of keeping `RouteParams` as it is.
 
 pub mod field;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod replace;
 pub mod terrain;
 pub mod geom;
 pub mod hull;

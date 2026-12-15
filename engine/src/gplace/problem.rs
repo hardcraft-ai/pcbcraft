@@ -302,9 +302,25 @@ impl Problem {
             let n = net_for(&mut nets, None, GROUP_WEIGHT);
             nets[n].0.extend(members.into_iter().map(|i| (i, Pt::default())));
         }
+        // Nets their locked copper joins completely carry no charge (PCB-389: a wire laid pushes
+        // nothing apart any more): they come after the board's other nets, which do.
+        let mut charged = board_nets;
+        let done = board.locked_nets();
+        if !done.is_empty() {
+            let mut is_done = vec![false; board_nets];
+            for b in done {
+                if let Some(n) = net_of.get(b).copied().flatten() {
+                    is_done[n] = true;
+                }
+            }
+            let rest = nets.split_off(board_nets);
+            let (live, dead): (Vec<_>, Vec<_>) = nets.into_iter().zip(is_done).partition(|(_, d)| !*d);
+            charged = live.len();
+            nets = live.into_iter().chain(dead).map(|(n, _)| n).chain(rest).collect();
+        }
         // Only nets that reach two pins and a part that moves.
         let kept = |(pins, _): &(Vec<(usize, Pt)>, f32)| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]);
-        p.n_real = nets[..board_nets].iter().filter(|n| kept(n)).count();
+        p.n_real = nets[..charged].iter().filter(|n| kept(n)).count();
         nets.retain(kept);
 
         // Pins sorted by part, each pin of one net; then the nets as lists of pin numbers.
@@ -372,7 +388,9 @@ impl Problem {
     /// How many of the `blocks` the GPU weighs: every step of every part looks at all of them, so
     /// no more than double the work of looking at the parts. The legalizer keeps to them all.
     pub fn gpu_blocks(&self) -> usize {
-        self.blocks.len().min(self.np.max(128))
+        // A trial (PCB-389): PCBCRAFT_GPLACE_BLOCKS=N weighs more of them, for a board with its copper in the way.
+        let most = std::env::var("PCBCRAFT_GPLACE_BLOCKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(self.np.max(128));
+        self.blocks.len().min(most)
     }
 
     /// The box of part i turned `code` round its middle: the table's for a quarter turn alone, and

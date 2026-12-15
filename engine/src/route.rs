@@ -4029,6 +4029,11 @@ pub fn route(board: &mut Board, params: &RouteParams, cb: &mut dyn FnMut(&Router
     // The free router takes the board from here, as the grid router would meet it, lays its own
     // copper and hands back a carrier.
     if params.router == RouterKind::Free {
+        // A trial (PCB-389): the placement asked again of the GPU between stages of the routing.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(st), false) = (crate::free::replace::from_env(), params.keep) {
+            return crate::free::replace::route(board, params, &st, cb);
+        }
         return crate::free::route(board, params, cb);
     }
     let mut r = Router::new(board, params);
