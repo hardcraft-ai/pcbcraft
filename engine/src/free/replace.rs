@@ -6,12 +6,14 @@
 //! nets the copper joins completely without their charge (`Problem::from_board`): as the wires
 //! are laid there is less that pushes apart, and what is still free may come nearer.
 //!
-//!     PCBCRAFT_FREE_REPLACE=stages[,cands[,gens[,keep]]]
+//!     PCBCRAFT_FREE_REPLACE=stages[,cands[,gens[,keep][,warm=MM]]]
 //!
 //! `stages` 2 or more (3: the placement is asked again after a third and after two thirds of the
 //! nets), `cands` and `gens` of each asking (128 and 2). The last stage routes the whole board
 //! anew on the placement that came of it, with every pass, the rescue and the polish; with `keep`
-//! it builds on the copper of the stages instead, which then stands as kept copper does.
+//! it builds on the copper of the stages instead, which then stands as kept copper does. With
+//! `warm=MM` an asking starts from where the free parts stand, shaken by up to so many mm, and is
+//! a short run that keeps near (a quick proposal of a change); without it they start anywhere.
 
 use super::{route_with, FreeOpts};
 use crate::board::Board;
@@ -24,6 +26,7 @@ pub struct Staged {
     pub cands: usize,
     pub gens: usize,
     pub keep: bool,
+    pub warm: f64,
 }
 
 /// The staging the environment asks for.
@@ -33,7 +36,9 @@ pub fn from_env() -> Option<Staged> {
     let stages = f.next()?.parse::<usize>().ok().filter(|s| *s >= 2)?;
     let cands = f.next().and_then(|c| c.parse().ok()).unwrap_or(128);
     let gens = f.next().and_then(|g| g.parse().ok()).unwrap_or(2);
-    Some(Staged { stages: stages.min(16), cands, gens, keep: f.next() == Some("keep") })
+    let words: Vec<&str> = f.collect();
+    let warm = words.iter().find_map(|w| w.strip_prefix("warm=")).and_then(|w| w.parse::<f64>().ok()).filter(|w| *w > 0.0).unwrap_or(0.0);
+    Some(Staged { stages: stages.min(64), cands, gens, keep: words.contains(&"keep"), warm })
 }
 
 /// The nets the stages take, by their shortest link between two pads of different parts as the
@@ -104,7 +109,7 @@ fn ask_again(board: &mut Board, st: &Staged, seed: u64) -> Asked {
     }
     board.tracks.iter_mut().for_each(|t| t.locked = true);
     board.vias.iter_mut().for_each(|v| v.locked = true);
-    let done = crate::gplace::ask::place(board, st.cands, st.gens, seed, false, &mut |_| {});
+    let done = crate::gplace::ask::place_from(board, st.cands, st.gens, seed, false, st.warm, &mut |_| {});
     for (p, l) in board.parts.iter_mut().zip(&was.0) {
         p.locked = *l;
     }
@@ -143,6 +148,9 @@ fn ask_again(board: &mut Board, st: &Staged, seed: u64) -> Asked {
 pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) -> Router {
     let all = order(board, params);
     eprintln!("fluva: placement asked again while routing (a trial): {} stages, {} nets, {} candidates and {} generation(s) an asking{}", st.stages, all.len(), st.cands, st.gens, if st.keep { ", the last stage builds on the copper of the others" } else { "" });
+    if st.warm > 0.0 {
+        eprintln!("fluva: an asking starts from where the parts stand, shaken by up to {} mm", st.warm);
+    }
     for s in 1..st.stages {
         let upto = all.len() * s / st.stages;
         let mut p = params.clone();

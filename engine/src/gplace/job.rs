@@ -12,7 +12,7 @@
 
 use super::evo::Evo;
 use super::legal::{legalize, Legal};
-use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, Limits, Problem, Run};
+use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, starts_warm, Limits, Problem, Run};
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
@@ -52,6 +52,16 @@ impl Job {
         }
         run.charge_from_env();
         run.angle_from_env();
+        // A warm start: a short run that keeps near where the parts stand.
+        if let Some(w) = num(r, "warm").filter(|w| *w > 0.0) {
+            run.warm = w as f32;
+            if num(r, "iters").is_none() {
+                run.iters = 200;
+            }
+            (run.gamma0, run.lam0, run.lr0) = (1.0, 10.0, 0.2);
+            (run.asteps, run.t0, run.r0) = (100, 0.3, run.warm.max(run.r1));
+            (run.gt0, run.gr0) = (0.3, run.warm.max(run.gr1));
+        }
         (run, num(r, "seed").unwrap_or(1.0).max(0.0) as u64)
     }
 
@@ -82,7 +92,7 @@ impl Job {
             run.gens = 0;
             notes.push(why);
         }
-        let (pos0, turn0) = starts(&pr, held, run.cands, seed);
+        let (pos0, turn0) = if run.warm > 0.0 { starts_warm(&pr, held, run.cands, seed, run.warm) } else { starts(&pr, held, run.cands, seed) };
         let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64 ^ seed);
         evo.cap = run.cap;
         Ok(Job { pr, run, evo, pos0, turn0, notes })
@@ -200,8 +210,12 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
 
 /// What pcbcraft-gpu is asked, one line of JSON: the tables of the board, where the parts stand,
 /// and the run ("cands", "gens", "seed").
-pub fn ask(pr: &Problem, held: &[[f32; 2]], cands: usize, gens: usize, seed: u64) -> Json {
-    Json::obj(vec![("problem", pr.to_json()), ("held", nums(&held.concat())), ("cands", cands.into()), ("gens", gens.into()), ("seed", (seed as f64).into())])
+pub fn ask(pr: &Problem, held: &[[f32; 2]], cands: usize, gens: usize, seed: u64, warm: f64) -> Json {
+    let mut q = vec![("problem", pr.to_json()), ("held", nums(&held.concat())), ("cands", cands.into()), ("gens", gens.into()), ("seed", (seed as f64).into())];
+    if warm > 0.0 {
+        q.push(("warm", warm.into()));
+    }
+    Json::obj(q)
 }
 
 /// The job in such a question, with the GPU's limits.
@@ -318,7 +332,7 @@ mod tests {
         let (board, _) = crate::kicad::parse(&text).unwrap();
         let pr = Problem::from_board(&board, 1.0);
         let (held, _) = pr.read(&board);
-        let q = ask(&pr, &held, 64, 3, 9).write();
+        let q = ask(&pr, &held, 64, 3, 9, 0.0).write();
         let job = asked(Json::parse(&q).unwrap(), &Limits::default()).unwrap();
         assert_eq!(job.pr.pack(), pr.pack());
         assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));

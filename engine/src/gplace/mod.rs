@@ -105,6 +105,10 @@ pub struct Run {
     /// Any angle (PCB-395, a trial): how far a part turns per mm the smooth stage steps, radians
     /// (0: quarter turns only).
     pub aturn: f32,
+    /// A warm start (PCB-389, a trial): every candidate starts where the parts stand, all but the
+    /// first shaken by up to this many mm, and the run is a short one that keeps near (0: random
+    /// starts and the whole search).
+    pub warm: f32,
 }
 
 /// The distance (mm) at which a charge's push has its soft start.
@@ -173,6 +177,7 @@ impl Default for Run {
             creach: 4.0,
             cedge: 0.0,
             aturn: 0.0,
+            warm: 0.0,
         }
     }
 }
@@ -290,6 +295,24 @@ pub fn starts(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64) -> (Vec<
         }
     }
     (pos, turn)
+}
+
+/// Warm starts: every candidate where the parts stand at the turn they have, the parts that move
+/// shaken by up to `shake` mm in all candidates but the first.
+pub fn starts_warm(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64, shake: f32) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let mut rng = Rng(seed);
+    let mut pos = Vec::with_capacity(cands * pr.np);
+    for c in 0..cands {
+        for i in 0..pr.np {
+            if pr.movable[i] && c > 0 {
+                let p = [held[i][0] + (2.0 * rng.f() - 1.0) * shake, held[i][1] + (2.0 * rng.f() - 1.0) * shake];
+                pos.push(pr.hold(i, p, 0));
+            } else {
+                pos.push(held[i]);
+            }
+        }
+    }
+    (pos, vec![0; cands * pr.np])
 }
 
 /// The memory of one workgroup the annealing needs for this board, bytes: the parts' middles and

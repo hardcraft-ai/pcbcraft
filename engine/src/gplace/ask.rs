@@ -35,6 +35,12 @@ pub struct Placed {
 /// Place the unlocked parts of the board with `cands` candidates and `gens` generations; `say` is
 /// given the lines a person reads on the way.
 pub fn place(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
+    place_from(board, cands, gens, seed, fit, 0.0, say)
+}
+
+/// [`place`], and with `warm` above nothing from where the parts stand: every candidate starts
+/// there, shaken by up to so many mm, and the run is a short one that keeps near (a trial, PCB-389).
+pub fn place_from(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, warm: f64, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
     let pr = Problem::from_board(board, 1.0);
     if pr.n_movable() == 0 {
         return Err("nothing on the board moves".into());
@@ -44,7 +50,7 @@ pub fn place(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool,
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();
     let mut child = Command::new(&exe).arg("place").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-    let mut line = ask(&pr, &held, cands, gens, seed).write();
+    let mut line = ask(&pr, &held, cands, gens, seed, warm).write();
     line.push('\n');
     // Closed after the question. An error here is the program's own to tell, below.
     if let Some(mut i) = child.stdin.take() {
