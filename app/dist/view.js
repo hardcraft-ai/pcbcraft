@@ -10,6 +10,7 @@ import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
 import { groupLayout, groupCss, outlineBox, edgeArrowOf, partCorners, partMiddle, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
 import { fly } from './fly.js';
+import { glassFibre } from './fr4.js';
 import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND } from './mark.js';
 
 const T = 1.6; // board thickness, mm
@@ -18,13 +19,13 @@ const OPEN_RED = 0xff2d2d; // a link left open by the routing
 const LAYER_COLORS = [0xffb000, 0xa78bfa, 0x34d399, 0xf472b6, 0x60a5fa, 0x22d3ee];
 export const MASKS = {
   // `net` is the colour of the net names laid over the tracks: one that is neither the ink of
-  // the silkscreen nor lost on the mask.
+  // the silkscreen nor lost on the mask. `weave`: how clearly the glass cloth shows through.
   green: { mask: 0x0c5a31, trace: 0x1c8a4c, silk: 0xf2f2ea, net: 0xffd84a },
   black: { mask: 0x0b0c0e, trace: 0x1d2024, silk: 0xf2f2ea, net: 0xffd84a },
   blue: { mask: 0x0c2f6b, trace: 0x1b4fa3, silk: 0xf2f2ea, net: 0xffd84a },
   red: { mask: 0x7a1010, trace: 0xa82424, silk: 0xf2f2ea, net: 0xffd84a },
   purple: { mask: 0x3a1463, trace: 0x5a2896, silk: 0xf4e6b0, net: 0x6ee7f5 },
-  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b, net: 0x1d4ed8 },
+  white: { mask: 0xe6e6e0, trace: 0xcfcfc6, silk: 0x1b1b1b, net: 0x1d4ed8, weave: 0.08 },
 };
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -527,6 +528,15 @@ export class BoardView {
     }
     this.board = (data.vcuts || []).length ? scored(geo, maskMat, edgeMat, data.vcuts, ls) : new THREE.Mesh(geo, [maskMat, edgeMat]);
     this.board.traverse((m) => (m.receiveShadow = real));
+    // The glass fibre: faint through the mask, cut open at the edges.
+    if (real && data.outline) {
+      this.board.traverse((m) => {
+        if (!m.isMesh) return;
+        if (!Array.isArray(m.material)) return glassFibre(THREE, m.material, { edge: true });
+        glassFibre(THREE, m.material[0], { strength: look.weave });
+        glassFibre(THREE, m.material[1], { edge: true });
+      });
+    }
     this.board.visible = (data.outline || real) && !bare;
     this.root.add(this.board);
 
