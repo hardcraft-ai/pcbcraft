@@ -172,7 +172,7 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
     }
     let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
-    // A trial (PCB-394): the parts then turned to any angle, PCBCRAFT_GPLACE_ANYTURN=step[,rounds].
+    // A trial (PCB-395): the parts then turned to any angle, PCBCRAFT_GPLACE_ANYTURN=step[,rounds].
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((step, rounds, radius)) = super::anyturn::from_env() {
         let t = super::anyturn::settle(pr, board, step, rounds, radius);

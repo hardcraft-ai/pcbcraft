@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Parts turned to any angle (a trial, PCB-394): after the GPU's placement, with its quarter
+//! Parts turned to any angle (a trial, PCB-395): after the GPU's placement, with its quarter
 //! turns, is on the board, each part that may turn is tried at every `step` degrees round its
 //! middle and takes the angle at which its pins are nearest those they are joined to (and, where
 //! charges are on, lowest among the others' charges), as long as its body, turned, stays clear of
