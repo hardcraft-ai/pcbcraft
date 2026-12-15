@@ -21,7 +21,7 @@ fn bytes(w: &[u32]) -> Vec<u8> {
 }
 
 fn words(b: &[u8]) -> Vec<u32> {
-    b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
 /// What a caller sees of the run between pieces.
@@ -200,7 +200,7 @@ impl Gpu {
         let mut go = true;
         let mut tick = |s: &Session, stage: &'static str, go: &mut bool| {
             piece += 1;
-            if every > 0 && piece % every == 0 && *go {
+            if every > 0 && piece.is_multiple_of(every) && *go {
                 *go = look(&s.snapshot(stage, piece as f32 / total));
             }
         };
@@ -344,7 +344,7 @@ impl Session<'_> {
     pub fn scores(&self) -> Vec<[f32; 4]> {
         self.score();
         let w = self.read(&self.b_m, self.o_turn() + 2 * self.c * self.np, 4 * self.c);
-        w.chunks_exact(4).map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1]), f32::from_bits(q[2]), f32::from_bits(q[3])]).collect()
+        w.as_chunks::<4>().0.iter().map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1]), f32::from_bits(q[2]), f32::from_bits(q[3])]).collect()
     }
 
     /// Start a generation: the children made from their parents, the elite frozen, and then
@@ -375,7 +375,7 @@ impl Session<'_> {
 
     pub fn snapshot(&self, stage: &'static str, done: f32) -> Snapshot {
         let (c, np) = (self.c, self.np);
-        let pos = self.read(&self.b_pos[self.flip], 0, 2 * c * np).chunks_exact(2).map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1])]).collect();
+        let pos = self.read(&self.b_pos[self.flip], 0, 2 * c * np).as_chunks::<2>().0.iter().map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1])]).collect();
         let m = self.read(&self.b_m, self.o_turn(), 2 * c * np);
         Snapshot { stage, done, pos, turn: m[..c * np].iter().map(|t| t & 3).collect(), heat: m[c * np..].iter().map(|h| f32::from_bits(*h)).collect(), score: self.scores() }
     }
