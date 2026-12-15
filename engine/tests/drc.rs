@@ -247,3 +247,63 @@ fn ends_left_beside_their_nets_copper_are_settled() {
     assert!(!b.tracks.iter().any(|t| t.net == 1 && t.b.x == 8.9), "the piece that went nowhere is gone");
     assert!(b.tracks.iter().all(|t| !t.locked));
 }
+
+/// Branches of more than one piece, pieces laid beside one another out of one pad and joints whose
+/// copper only overlaps, at random on one net (GitHub #29): each end is followed back for itself,
+/// so an end that has to stay does not hold the others. No link opens by it.
+#[test]
+fn branches_that_go_nowhere_are_followed_back() {
+    use pcbcraft::{board::Track, geom::Pt};
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (footprint "q" (layer "F.Cu") (at 82 66) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1.5 0.3) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "r" (layer "F.Cu") (at 70 66) (property "Reference" "R1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 1 "A"))))"#;
+    let before = kicad::parse(text).unwrap().0;
+    let (mut had, mut left) = (0, 0);
+    for seed in 1..400u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut r = |a: f64, b: f64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            a + (x >> 11) as f64 / (1u64 << 53) as f64 * (b - a)
+        };
+        let w = if r(0.0, 1.0) < 0.5 { 0.15 } else { 0.3 };
+        let tr = |a: Pt, b: Pt| Track { a, b, width: w, layer: 0, net: 1, locked: false };
+        let mut b = before.clone();
+        let n = r(3.0, 7.0) as usize;
+        let mut p = Pt::new(82.0, 66.0);
+        for k in 1..=n {
+            let q = if k == n { Pt::new(70.0, 66.0) } else { Pt::new(82.0 - 12.0 * k as f64 / n as f64, 66.0 + r(-1.5, 1.5)) };
+            b.tracks.push(tr(p, q));
+            // The next one starts beside this one's end now and then, their copper overlapping only.
+            let (a, d) = (r(0.0, 6.28), r(0.5, 0.98) * w);
+            p = if k < n && r(0.0, 1.0) < 0.3 { Pt::new(q.x + d * a.cos(), q.y + d * a.sin()) } else { q };
+        }
+        for _ in 0..r(1.0, 4.0) as usize {
+            let on = b.tracks[r(0.0, b.tracks.len() as f64) as usize].clone();
+            let mut p = if r(0.0, 1.0) < 0.4 { Pt::new(82.0, 66.0) } else { on.a + (on.b - on.a) * r(0.0, 1.0) };
+            for _ in 0..r(1.0, 3.0) as usize {
+                let q = Pt::new(p.x - r(0.05, 1.5), p.y + if r(0.0, 1.0) < 0.5 { 0.0 } else { r(-0.8, 0.8) });
+                b.tracks.push(tr(p, q));
+                p = q;
+            }
+        }
+        if !drc::check(&b).airwires.is_empty() || drc::dangling(&b).is_empty() {
+            continue;
+        }
+        had += 1;
+        let kicad = drc::kicad_dangling(&b).len();
+        drc::settle_ends(&mut b, &before);
+        assert!(drc::check(&b).airwires.is_empty(), "a link opened, seed {seed}");
+        assert!(drc::kicad_dangling(&b).len() <= kicad, "seed {seed}");
+        assert_eq!(drc::ends_left(&b, &before).len(), drc::dangling(&b).len());
+        left += !drc::dangling(&b).is_empty() as usize;
+    }
+    assert!(had > 300, "{had}");
+    // Before: more than one net in five.
+    assert!(left * 50 <= had, "{left} of {had} nets keep an end");
+}

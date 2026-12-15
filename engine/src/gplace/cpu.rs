@@ -114,6 +114,16 @@ impl Cand<'_> {
                 g[1] -= lam * o[0] * sg(dd[1]);
             }
             let h = pr.halo[i];
+            let body = pr.body_at(i, pc, r);
+            for (b, _) in pr.blocks[..pr.gpu_blocks()].iter().filter(|b| b.1 & pr.sides(i) != 0) {
+                let o = [body[2].min(b[2]) - body[0].max(b[0]), body[3].min(b[3]) - body[1].max(b[1])];
+                if o[0] <= 0.0 || o[1] <= 0.0 {
+                    continue;
+                }
+                // The axis it reaches in least: pushed out along that one.
+                let a = (o[1] < o[0]) as usize;
+                g[a] -= lam * o[1 - a] * if ca[a] - (b[a] + b[a + 2]) * 0.5 >= 0.0 { 1.0 } else { -1.0 };
+            }
             for a in 0..2 {
                 let (lo, hi) = (alo[a] + h, ahi[a] - h);
                 g[a] += 2.0 * self.run.mu * ((hi - inner[a + 2]).max(0.0) - (inner[a] - lo).max(0.0));
@@ -173,6 +183,7 @@ impl Cand<'_> {
             let (blo, bhi) = self.bx(j, self.turn[j], self.pos[j]);
             ov += overlap(alo, ahi, blo, bhi);
         }
+        ov += pr.block_overlap(i, pc, r, pr.gpu_blocks());
         let h = pr.halo[i];
         let mut out = 0.0;
         for a in 0..2 {
@@ -239,6 +250,7 @@ pub fn score(pr: &Problem, pos: &[V2], turn: &[u32], penalty: f32) -> [f32; 4] {
             ov += pr.pair_overlap(i, pos[i], turn[i], j, pos[j], turn[j]);
         }
         if pr.movable[i] {
+            ov += pr.block_overlap(i, pos[i], turn[i], pr.gpu_blocks());
             let h = pr.halo[i];
             let (lo, hi) = ([alo[0] + h, alo[1] + h], [ahi[0] - h, ahi[1] - h]);
             let a = (hi[0] - lo[0]).max(0.0) * (hi[1] - lo[1]).max(0.0);

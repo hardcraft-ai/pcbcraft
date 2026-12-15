@@ -183,3 +183,55 @@ fn an_easy_board_has_no_rescue_in_its_time() {
         assert!(pr.run_max_s > pr.run_s && pr.run_max_s - pr.run_s <= pr.rescue_max_s + 1e-9);
     }
 }
+
+/// An edge connector with its pads on both faces has the pitch between neighbours, not 0 between
+/// the faces, and two locked parts that overlap do not make a board unplaced (GitHub #31).
+#[test]
+fn probe_of_pads_on_both_faces_and_locked_overlaps() {
+    let (b, _) = pcbcraft::kicad::parse(r#"(kicad_pcb (version 20260206) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (31 "F.CrtYd" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "A")
+  (net 2 "GND")
+  (net 3 "B")
+  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "EdgeSMA" (layer "F.Cu") (at 20 2)
+    (property "Reference" "J1" (at 0 -3) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 1) (size 1.5 4) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at -2.54 1) (size 1.5 4) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (pad "2" smd rect (at -2.54 1) (size 1.5 4) (layers "B.Cu" "B.Mask") (net 2 "GND"))
+    (pad "2" smd rect (at 2.54 1) (size 1.5 4) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (pad "2" smd rect (at 2.54 1) (size 1.5 4) (layers "B.Cu" "B.Mask") (net 2 "GND"))
+    (pad "3" smd rect (at -4.00 -1) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (pad "4" smd rect (at -2.00 -1) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (pad "5" smd rect (at 0.00 -1) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (pad "6" smd rect (at 2.00 -1) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (fp_rect (start -5 -2) (end 5 3.5) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")))
+  (footprint "R0603" (layer "F.Cu") (at 10 15)
+    (property "Reference" "R1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 3 "B"))
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")))
+  (footprint "R0603" (layer "F.Cu") (at 30 15)
+    (property "Reference" "R2" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 3 "B"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")))
+  (footprint "Frame" (locked yes) (layer "F.Cu") (at 20 24)
+    (property "Reference" "X1" (at 0 -3) (layer "F.SilkS"))
+    (pad "1" smd rect (at -4 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (fp_rect (start -5 -2) (end 5 2) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")))
+  (footprint "R0603" (locked yes) (layer "F.Cu") (at 20 24)
+    (property "Reference" "R3" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 3 "B"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask") (net 2 "GND"))
+    (fp_rect (start -1.5 -0.8) (end 1.5 0.8) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")))
+)"#).unwrap();
+    let pr = pcbcraft::probe::probe(&b, &RouteParams::default());
+    assert!((pr.finest_pitch - 2.0).abs() < 1e-6, "{}", pr.finest_pitch);
+    assert_eq!(pr.fine_parts, 0);
+    let chk = pcbcraft::drc::check(&b);
+    assert_eq!((chk.count("courtyard"), chk.courtyard_fixed(&b)), (1, 1));
+}

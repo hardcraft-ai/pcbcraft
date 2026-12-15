@@ -28,9 +28,9 @@ fn main() -> Result<(), String> {
     board.drop_copper();
     let weak = board.zone_nets();
     let pr = Problem::from_board(&board, 1.0);
-    println!("{path}: {} parts ({} move), {} pins, {} nets; annealing {}", pr.np, pr.n_movable(), pr.npin(), pr.nn(), if pcbcraft_gplace::fits_annealing(&pr) { "yes" } else { "no (too large)" });
-    let (held, _) = pr.read(&board);
     let g = gpu::Gpu::new()?;
+    println!("{path}: {} parts ({} move), {} pins, {} nets; annealing {}", pr.np, pr.n_movable(), pr.npin(), pr.nn(), pcbcraft_gplace::annealing_off(&pr, &g.limits).unwrap_or("yes".into()));
+    let (held, _) = pr.read(&board);
     println!("GPU {}", g.name);
 
     // 1. The shader against the processor.
@@ -68,13 +68,14 @@ fn main() -> Result<(), String> {
     let mut placed = board.clone();
     pr.apply(&mut placed, &pos, &turn);
     println!(
-        "GPU {cands} candidates: {:.0} ms (smooth {:.0}, annealing {:.0}, generations {:.0}), {looks} looks; best: wire {:.1}, overlap {:.2}; legalizer moved {moved}; engine's wire {:.1}",
+        "GPU {cands} candidates: {:.0} ms (smooth {:.0}, annealing {:.0}, generations {:.0}), {looks} looks; best: wire {:.1}, overlap {:.2}; legalizer: {}; engine's wire {:.1}",
         o.ms,
         o.ms_descent,
         o.ms_anneal,
         o.ms_evolve,
         o.score[b][0],
         o.score[b][1],
+        moved.words(&pr),
         engine_wire(&placed, &weak)
     );
 

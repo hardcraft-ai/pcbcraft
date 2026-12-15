@@ -86,6 +86,12 @@ pcbcraft mark board.kicad_pcb         # the board's name and revision printed on
 pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber zip, BOM, placement list (a trial run)
 ```
 
+With a GPU in the machine (any Mac with Apple silicon), `pcbcraft place board.kicad_pcb --gpu -o TRY.kicad_pcb` is
+worth trying beside the plain `place`: a thousand placements at once from random starts, in about ten seconds for 230
+parts, locked parts staying. It places from nothing, so not on a placement the user wants kept. Read its `overlaps` and
+`clearance` lines as for `place`, and compare the two with `points --rank` or by routing both. On a full board it
+leaves fewer overlaps; `pcbcraft-gpu info` says which GPU there is.
+
 Read the output: `check` prints open connections and rule errors, `route` prints one line per round and warnings.
 `route` starts with a `note` when the board has no net classes (every net then routes with the Default track) or
 empty inner layers: sort the classes and lay the planes before the run, not after comparing results. Courtyard

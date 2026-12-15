@@ -1150,8 +1150,9 @@ pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
     if nets.is_empty() {
         return 0;
     }
-    let faults = |b: &Board| check(b).violations.iter().filter(|v| v.kind != "dangling").count();
-    let was = faults(board);
+    let faults = |r: &Report| r.violations.iter().filter(|v| v.kind != "dangling").count();
+    let chk = check(board);
+    let (was, open) = (faults(&chk), chk.airwires.len());
     let mut done = 0;
     for n in nets {
         // What the net had before is held, as if locked, for the time of this.
@@ -1159,74 +1160,147 @@ pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
         let locks: (Vec<_>, Vec<_>) = (sub.tracks.iter().filter(|t| t.locked).map(key).collect(), sub.vias.iter().filter(|v| v.locked).map(vkey).collect());
         sub.tracks.iter_mut().for_each(|t| t.locked |= old.contains(&key(t)));
         sub.vias.iter_mut().for_each(|v| v.locked |= old_vias.contains(&vkey(v)));
-        let count = |b: &Board| (check(b).airwires.len(), kicad_dangling(b).len(), dangling(b).len());
-        let mut now = count(&sub);
-        let mut got = 0;
-        let better = |c: (usize, usize, usize), now: (usize, usize, usize)| c.0 <= now.0 && c.1 <= now.1 && c.2 < now.2;
-        // The piece goes.
-        for (i, _) in dangling(&sub).into_iter().rev().collect::<std::collections::BTreeMap<_, _>>().into_iter().rev() {
-            if sub.tracks[i].locked {
-                continue;
+        let unsettled = sub;
+        // Once with ends led on, and where that costs a fault beside another net, without.
+        for lead in [true, false] {
+            let mut sub = unsettled.clone();
+            let got = settle_net(&mut sub, lead);
+            if got == 0 {
+                break;
             }
-            let mut c = sub.clone();
-            c.tracks.remove(i);
-            let k = count(&c);
-            if better(k, now) {
-                (sub, now) = (c, k);
-                got += 1;
+            sub.tracks.iter_mut().for_each(|t| t.locked &= locks.0.contains(&key(t)));
+            sub.vias.iter_mut().for_each(|v| v.locked &= locks.1.contains(&vkey(v)));
+            let mut c = board.clone();
+            c.tracks.retain(|t| t.net != n);
+            c.vias.retain(|v| v.net != n);
+            c.tracks.append(&mut sub.tracks);
+            c.vias.append(&mut sub.vias);
+            let chk = check(&c);
+            if faults(&chk) <= was && chk.airwires.len() <= open {
+                *board = c;
+                done += got;
+                break;
             }
         }
-        let mut c = sub.clone();
-        let cut = drop_dangling(&mut c, &[n]);
-        let k = count(&c);
-        if cut > 0 && better(k, now) {
-            (sub, now) = (c, k);
-            got += cut;
+    }
+    done
+}
+
+/// A track end in nothing that `settle_ends` left, and why.
+pub struct EndLeft {
+    pub net: usize,
+    pub layer: usize,
+    pub at: Pt,
+    pub why: &'static str,
+}
+
+/// The ends in nothing on the tracks that are new since `before`, each with what holds it: told
+/// after the settling, so that one left is not a riddle. What the board came with is not named.
+pub fn ends_left(board: &Board, before: &Board) -> Vec<EndLeft> {
+    let same = |t: &Track, u: &Track| t.net == u.net && t.layer == u.layer && t.a.dist(u.a) < 1e-4 && t.b.dist(u.b) < 1e-4;
+    dangling(board)
+        .into_iter()
+        .filter(|&(i, _)| !before.tracks.iter().any(|u| same(&board.tracks[i], u)))
+        .map(|(i, at)| {
+            let t = &board.tracks[i];
+            let mut c = only_net(board, t.net);
+            let open = check(&c).airwires.len();
+            c.tracks.retain(|u| !same(t, u));
+            let why = if t.locked {
+                "locked"
+            } else if check(&c).airwires.len() > open {
+                "a link hangs on the piece"
+            } else {
+                "taken up, more ends would hang"
+            };
+            EndLeft { net: t.net, layer: t.layer, at, why }
+        })
+        .collect()
+}
+
+/// `settle_ends` for the one net whose copper alone is on `b` ([`only_net`]), what is held locked.
+/// Each end is followed back for itself, so that one that has to stay does not hold the others:
+/// the piece goes or is cut back to what meets it, and the one before it, as long as no link
+/// opens, until fewer ends are left than before. A branch of two pieces leaves as many ends with
+/// its outer piece gone as with it; only when both are gone is the board better.
+fn settle_net(b: &mut Board, lead: bool) -> usize {
+    type Count = (usize, usize, usize);
+    let count = |b: &Board| -> Count { (check(b).airwires.len(), kicad_dangling(b).len(), dangling(b).len()) };
+    let better = |c: Count, now: Count| c.0 <= now.0 && c.1 <= now.1 && c.2 < now.2;
+    let mut now = count(b);
+    let mut got = 0;
+    'again: while now.2 > 0 {
+        let ends: Vec<(usize, Pt)> = dangling(b).into_iter().filter(|x| !b.tracks[x.0].locked).collect();
+        for &(i, e) in &ends {
+            // Taken up, and on back along the branch: on to whatever end hangs that did not before,
+            // a second piece laid on this one too.
+            let hang = |c: &Board| [dangling(c), kicad_dangling(c)].concat();
+            let held: Vec<Pt> = hang(b).into_iter().map(|x| x.1).filter(|h| h.dist(e) > 1e-6).collect();
+            let mut c = b.clone();
+            let (mut j, mut at) = (i, e);
+            for step in 1..=64 {
+                match part_way(&c, j, at) {
+                    Some(cut) => {
+                        let t = &mut c.tracks[j];
+                        if t.a.dist(at) < t.b.dist(at) {
+                            t.a = cut;
+                        } else {
+                            t.b = cut;
+                        }
+                    }
+                    None => {
+                        c.tracks.remove(j);
+                    }
+                }
+                // A via the branch came through, met by nothing more.
+                let dead: Vec<usize> = dangling_vias(&c).into_iter().filter(|&(v, items, _)| items <= 1 && !c.vias[v].locked && dangling_vias(b).iter().all(|o| b.vias[o.0].pos != c.vias[v].pos)).map(|x| x.0).collect();
+                for &v in dead.iter().rev() {
+                    c.vias.remove(v);
+                }
+                let k = count(&c);
+                if k.0 > now.0 {
+                    break;
+                }
+                if better(k, now) {
+                    (*b, now) = (c, k);
+                    got += step;
+                    continue 'again;
+                }
+                let Some(next) = hang(&c).into_iter().find(|x| !c.tracks[x.0].locked && held.iter().all(|h| h.dist(x.1) > 1e-6)) else { break };
+                (j, at) = next;
+            }
+        }
+        if !lead {
+            break;
         }
         // The end is led on to the copper of its net that it overlaps.
-        let nl = sub.layers.len();
-        for (i, e) in dangling(&sub) {
-            let t = sub.tracks[i].clone();
-            if t.locked {
-                continue;
-            }
-            let to_track = sub.tracks.iter().enumerate().filter(|&(j, u)| j != i && u.layer == t.layer).flat_map(|(_, u)| {
+        let nl = b.layers.len();
+        for &(i, e) in &ends {
+            let t = b.tracks[i].clone();
+            let to_track = b.tracks.iter().enumerate().filter(|&(j, u)| j != i && u.layer == t.layer).flat_map(|(_, u)| {
                 let near = |p: Pt| p.dist(e) <= (t.width + u.width) / 2.0 + 1e-6;
                 let len2 = (u.b - u.a).dot(u.b - u.a);
                 let f = if len2 > 1e-12 { ((e - u.a).dot(u.b - u.a) / len2).clamp(0.0, 1.0) } else { 0.0 };
                 // An end of that track first, then the nearest point along it.
                 [(u.a, 0), (u.b, 0), (u.a + (u.b - u.a) * f, 1)].into_iter().filter(move |x| near(x.0)).map(move |(p, k)| (k, p, t.width.min(u.width)))
             });
-            let to_via = sub.vias.iter().filter(|v| v.layer_mask(nl) & (1 << t.layer) != 0 && v.pos.dist(e) <= (t.width + v.dia) / 2.0 + 1e-6).map(|v| (0, v.pos, t.width));
+            let to_via = b.vias.iter().filter(|v| v.layer_mask(nl) & (1 << t.layer) != 0 && v.pos.dist(e) <= (t.width + v.dia) / 2.0 + 1e-6).map(|v| (0, v.pos, t.width));
             let mut ways: Vec<(i32, Pt, f64)> = to_track.chain(to_via).filter(|w| w.1.dist(e) > 1e-6).collect();
             ways.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.dist(e).total_cmp(&y.1.dist(e))));
-            for (_, p, width) in ways.into_iter().take(4) {
-                let mut c = sub.clone();
+            for (_, p, width) in ways {
+                let mut c = b.clone();
                 c.tracks.push(Track { a: e, b: p, width, locked: false, ..t.clone() });
                 let k = count(&c);
                 if better(k, now) {
-                    (sub, now) = (c, k);
+                    (*b, now) = (c, k);
                     got += 1;
-                    break;
+                    continue 'again;
                 }
             }
         }
-        if got == 0 {
-            continue;
-        }
-        sub.tracks.iter_mut().for_each(|t| t.locked &= locks.0.contains(&key(t)));
-        sub.vias.iter_mut().for_each(|v| v.locked &= locks.1.contains(&vkey(v)));
-        let mut c = board.clone();
-        c.tracks.retain(|t| t.net != n);
-        c.vias.retain(|v| v.net != n);
-        c.tracks.append(&mut sub.tracks);
-        c.vias.append(&mut sub.vias);
-        if faults(&c) <= was && check(&c).airwires.len() <= check(board).airwires.len() {
-            *board = c;
-            done += got;
-        }
+        break;
     }
-    done
+    got
 }
 
 /// Take up the copper of other nets that comes nearer the pads of these parts than its clearance

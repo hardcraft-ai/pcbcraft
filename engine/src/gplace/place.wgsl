@@ -11,14 +11,14 @@ struct Params {
     lr0: f32, lr1: f32, mu: f32, penalty: f32,
     amoves: u32, asteps: u32, metric: u32, pad1: u32,
     t0: f32, t1: f32, r0: f32, r1: f32,
-    diag: f32, e1: f32, e2: f32, e3: f32,
+    diag: f32, nblock: u32, e2: f32, e3: f32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
 
 // Six storage buffers in all, so that the same shader runs in a browser (WebGPU lets a stage have
 // as few as eight; Chrome on a Mac gives ten) and natively (wgpu).
-// S: the board's tables, all in one, read only. S[0..10] are where each table starts, in words.
+// S: the board's tables, all in one, read only. S[0..11] are where each table starts, in words.
 @group(0) @binding(1) var<storage, read> S: array<u32>;
 // E: evolution, read only: the breeds (8 words each, P.pad1 of them), then from word 8 * P.c one
 // word per candidate, 1 if it is frozen.
@@ -61,6 +61,10 @@ fn netpins(k: u32) -> u32 { return S[S[7] + k]; }
 fn pnr(i: u32) -> vec2<u32> { return u2(S[8] + 2u * i); }
 // net, the part's pins on it (k0, k1)
 fn pnl(t: u32) -> vec4<u32> { return u4(S[9] + 4u * t); }
+
+// What else is closed to the bodies: a box, and the sides it is closed to (P.nblock of them).
+fn block(k: u32) -> vec4<f32> { return f4(S[10] + 5u * k); }
+fn block_side(k: u32) -> u32 { return S[S[10] + 5u * k + 4u]; }
 
 fn heat(id: u32) -> f32 { return bitcast<f32>(M[OH() + id]); }
 fn set_heat(id: u32, v: f32) { M[OH() + id] = bitcast<u32>(v); }
@@ -173,6 +177,15 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     // Outside the board: quadratic in the distance of the body (box without halo).
     let h = halo(i);
+    // Off what is closed to the body, along the axis where it reaches in least.
+    for (var k = 0u; k < P.nblock; k++) {
+        if ((info.x & block_side(k)) == 0u) { continue; }
+        let b = block(k);
+        let o = min(ahi - h, b.zw) - max(alo + h, b.xy);
+        if (o.x <= 0.0 || o.y <= 0.0) { continue; }
+        let d = (alo + ahi) * 0.5 - (b.xy + b.zw) * 0.5;
+        gr -= s.y * select(vec2<f32>(o.y * select(-1.0, 1.0, d.x >= 0.0), 0.0), vec2<f32>(0.0, o.x * select(-1.0, 1.0, d.y >= 0.0)), o.y < o.x);
+    }
     let blo = alo + h;
     let bhi = ahi - h;
     gr += 2.0 * P.mu * (max(bhi - P.inner.zw, vec2<f32>(0.0)) - max(P.inner.xy - blo, vec2<f32>(0.0)));
@@ -307,6 +320,15 @@ fn part_wire(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     return cost;
 }
 
+// Overlap of part i's body at p turned r with block k, mm².
+fn block_ov(i: u32, side: u32, p: vec2<f32>, r: u32, k: u32) -> f32 {
+    if ((side & block_side(k)) == 0u) { return 0.0; }
+    let e = ext(i * 4u + r);
+    let h = halo(i);
+    let b = block(k);
+    return box_overlap(p + e.xy + h, p + e.zw - h, b.xy, b.zw);
+}
+
 // Overlap of part i of candidate c with all others, standing at p turned r, mm².
 fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     let side = part(i).x;
@@ -316,6 +338,7 @@ fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
         let jd = c * P.np + j;
         ov += pair_ov(i, p, r, j, cur[jd], M[OT() + jd] & 3u);
     }
+    for (var k = 0u; k < P.nblock; k++) { ov += block_ov(i, side, p, r, k); }
     return ov;
 }
 
@@ -392,6 +415,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             let a = max(bhi - blo, vec2<f32>(0.0));
             let o = max(min(bhi, P.inner.zw) - max(blo, P.inner.xy), vec2<f32>(0.0));
             oh += a.x * a.y - o.x * o.y;
+            for (var k = 0u; k < P.nblock; k++) { ov += block_ov(i, part(i).x, cur[id], M[OT() + id], k); }
         }
     }
     set_score(c, vec4<f32>(wire, ov, oh, wire + P.penalty * (ov + oh)));
@@ -419,7 +443,8 @@ fn unit(s: ptr<function, u32>) -> f32 {
 // boxes of the nets (a net is read again only when a moving pin stood on the edge of its box, a
 // large one by all threads); thread 0 takes the move or not. A move that adds overlap is refused,
 // one that takes it away is welcome, and a jump anywhere lets a crowded part find room.
-// The sizes here are checked against the board in gpu.rs.
+// The sizes here are put to the board's own by `shader_for` (mod.rs), as far as the GPU's
+// workgroup memory goes.
 const MAX_NP = 96u;
 const MAX_NN = 128u;
 const MAX_PART_NETS = 48u;
@@ -517,6 +542,10 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             let q = s_pos[j];
             acc.x += pair_ov(i, old, oldr, j, q, s_turn[j]);
             acc.y += pair_ov(i, p, nr, j, q, s_turn[j]);
+        }
+        for (var k = l; k < P.nblock; k += WG) {
+            acc.x += block_ov(i, info.x, old, oldr, k);
+            acc.y += block_ov(i, info.x, p, nr, k);
         }
         red[l] = acc;
         workgroupBarrier();

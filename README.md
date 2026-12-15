@@ -217,9 +217,12 @@ descent holding more than a tenth of the population. The best is made free of ov
 WGSL shader (`engine/src/gplace/place.wgsl`) that runs in a browser with WebGPU (`app/dist/gplace.js`) and natively
 with wgpu (`gplace/`); the candidates are drawn while they move, the best large in colours of how much each part still
 moves. In the app: *Placer: GPU* in the Place step; in VS Code: **PCBCraft: Place the parts on the GPU** (the
-rocket over the board's tab); in the sandbox: *Placer: GPU, WebGPU*. On a made-up board of 40 parts it gave 11 %
-less track than the annealing (471 against 527 mm, both routed whole). The annealing on the GPU holds a candidate
-in a workgroup's memory: boards of up to 96 parts and 128 nets; larger ones get the smooth placement only.
+rocket over the board's tab); in the sandbox: *Placer: GPU, WebGPU*; on the command line: `pcbcraft place BOARD --gpu`.
+On a made-up board of 40 parts it gave 11 % less track than the annealing (471 against 527 mm, both routed whole).
+Areas closed to parts, an outline that is not a rectangle, the pads of locked frames and locked copper are weighed
+while the parts move, as their overlap is. The annealing on the GPU holds a candidate in a workgroup's memory, in
+tables sized by the board: 230 parts with 265 nets fit the 32 kB of an Apple M4. A board that does not fit the GPU
+at hand gets the smooth placement only, and the run says so.
 
 **Manufacturers** are data: a profile (`engine/makers/*.json`) holds what a maker produces without surcharge and its
 layer build-ups. JLCPCB is the first one, with the numbers read from its own pages and the date they were read:

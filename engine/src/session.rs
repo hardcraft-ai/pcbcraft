@@ -950,11 +950,12 @@ pub fn gplace_apply(params: String, state: &App) -> Result<String, String> {
     with(state, |s| {
         let mut board = s.board.clone();
         board.drop_copper();
-        let (_, outline) = job.apply(&mut board, &j)?;
+        let (legal, outline) = job.apply(&mut board, &j)?;
         s.board = board;
         s.router = None;
         s.outline = outline;
-        let run = j.get("run").cloned().unwrap_or(Json::obj(vec![]));
+        let mut run = j.get("run").cloned().unwrap_or(Json::obj(vec![]));
+        run.set("legalizer", legal.words(&job.pr).into());
         let seconds = j.get("seconds").and_then(|v| v.as_f64()).unwrap_or(0.0);
         commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), run, vec![("seconds", seconds.into()), ("placer", "gpu".into())])?;
         Ok(view(s).write())
@@ -986,13 +987,13 @@ pub fn run_gplace(params: String, app: Events, state: &App, driver: GpuDriver) -
         let mut board = board;
         board.drop_copper();
         let fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
-        let (_, outline) = job.apply_candidate(&mut board, &mut pos, &turn, fit)?;
+        let (legal, outline) = job.apply_candidate(&mut board, &mut pos, &turn, fit)?;
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
         s.router = None;
         s.outline = outline;
-        let run = Json::obj(vec![("cands", job.run.cands.into()), ("gens", job.run.gens.into()), ("seed", j.get("seed").cloned().unwrap_or(Json::Num(1.0)))]);
+        let run = Json::obj(vec![("cands", job.run.cands.into()), ("gens", job.run.gens.into()), ("seed", j.get("seed").cloned().unwrap_or(Json::Num(1.0))), ("legalizer", legal.words(&job.pr).into())]);
         commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), run, vec![("seconds", t0.elapsed().as_secs_f64().into()), ("placer", "gpu".into())])
     })
 }

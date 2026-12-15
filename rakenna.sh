@@ -46,6 +46,8 @@ signed() {
     "$s" "${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft" || echo "the build was not signed: $s failed"
     st="${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft-store"
     if [ -f "$st" ]; then "$s" "$st" || echo "pcbcraft-store was not signed: $s failed"; fi
+    gp="${CARGO_TARGET_DIR:-$PWD/target}/release/pcbcraft-gpu"
+    if [ -f "$gp" ]; then "$s" "$gp" || echo "pcbcraft-gpu was not signed: $s failed"; fi
   fi
 }
 # Every build says which commit it was made from, and whether the source had changes beside it
@@ -75,7 +77,7 @@ tests() {
 install() {
   [ -d "$H/cargo/bin" ] && [ "${CARGO_TARGET_DIR:-}" = "$H/target/pcbcraft" ] || return 0
   b="${PCBCRAFT_BIN:-$HOME/.local/bin}"; mkdir -p "$b"
-  for n in pcbcraft pcbcraft-store; do
+  for n in pcbcraft pcbcraft-store pcbcraft-gpu; do
     f="$CARGO_TARGET_DIR/release/$n"
     [ -f "$f" ] && { [ -L "$b/$n" ] || ! cmp -s "$f" "$b/$n"; } || continue
     if [ -x "${PCBCRAFT_SIGN:-$H/sign.sh}" ] && codesign -dv "$f" 2>&1 | grep -q '^Signature=adhoc'; then
@@ -90,6 +92,11 @@ install() {
 store() {
   sub="${1:-build}"; [ $# -eq 0 ] || shift
   (t="${CARGO_TARGET_DIR:-$PWD/target}"; cd ../store && CARGO_TARGET_DIR="$t" cargo "$sub" --release "$@")
+}
+# pcbcraft-gpu, the program behind pcbcraft place --gpu (wgpu), a crate of its own for the same reason.
+gpu() {
+  sub="${1:-build}"; [ $# -eq 0 ] || shift
+  (t="${CARGO_TARGET_DIR:-$PWD/target}"; cd ../gplace && CARGO_TARGET_DIR="$t" cargo "$sub" --release "$@")
 }
 # The database test of pcbcraft-store runs when PCBCRAFT_TEST_DB names a database, or test_db in
 # the service's settings.json does; without one it is left out.
@@ -172,8 +179,8 @@ case "${1:-build}" in
     echo "merge    next: sh rakenna.sh (this machine's command), the helpers and the app"
     ;;
   test) tests; test_db; store test; signed ;;
-  clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings ;;
-  run) shift; stamp; cargo build --release --quiet; store build --quiet; signed; install; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
+  clippy) cargo clippy --release -- -D warnings; store clippy -- -D warnings; gpu clippy --all-targets -- -D warnings ;;
+  run) shift; stamp; cargo build --release --quiet; store build --quiet; gpu build --quiet; signed; install; "${CARGO_TARGET_DIR:-target}/release/pcbcraft" "$@" ;;
   ci)
     # The runs are made here, each alone, so that the figures can be compared; the service is
     # tried on its own below.
@@ -181,12 +188,14 @@ case "${1:-build}" in
     stamp
     cargo build --release
     store
+    gpu
     signed
     tests
     cargo clippy --release -- -D warnings
     test_db
     store test
     store clippy -- -D warnings
+    gpu clippy --all-targets -- -D warnings
     # The sandbox's own test (made up, placed, routed, and the GPU's way without a GPU): its crate
     # is not in the engine's, and a change of the engine can break it unseen.
     (cd ../sandbox && cargo test --release --quiet)
@@ -194,6 +203,10 @@ case "${1:-build}" in
     out="$(mktemp -d)"
     "$exe" synth -o "$out/demo.kicad_pcb" --parts 80 >/dev/null
     "$exe" place "$out/demo.kicad_pcb" -o "$out/placed.kicad_pcb" --quiet >/dev/null
+    # On the GPU too, where this machine has one.
+    if "$(dirname "$exe")/pcbcraft-gpu" info; then
+      "$exe" place "$out/demo.kicad_pcb" --gpu --cands 64 --gens 2 -o "$out/gpu.kicad_pcb" --quiet | grep -E "^(place|legal|check)"
+    fi
     "$exe" route "$out/placed.kicad_pcb" -o "$out/routed.kicad_pcb" --quiet >/dev/null
     "$exe" check "$out/routed.kicad_pcb"
     # The same route through a daemon of its own: started by the command, the run kept, stopped.
@@ -236,7 +249,8 @@ case "${1:-build}" in
     "$exe" version
     if [ -d "$w/store" ]; then
       (cd "$w/store" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$(cd "$(dirname "$exe")/.." && pwd)" cargo build --release)
-      tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft pcbcraft-store
+      (cd "$w/gplace" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$(cd "$(dirname "$exe")/.." && pwd)" cargo build --release)
+      tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft pcbcraft-store pcbcraft-gpu
     else
       tar -czf "$w/pcbcraft-macos-arm64.tar.gz" -C "$(dirname "$exe")" pcbcraft
     fi
@@ -246,7 +260,8 @@ case "${1:-build}" in
       t="$(cd "$(dirname "$exe")/.." && pwd)"
       (cd "$w/engine" && PCBCRAFT_COMMIT="$(git rev-parse --short HEAD)" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$t" cargo build --release --target x86_64-apple-darwin)
       (cd "$w/store" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$t" cargo build --release --target x86_64-apple-darwin)
-      tar -czf "$w/pcbcraft-macos-x86_64.tar.gz" -C "$t/x86_64-apple-darwin/release" pcbcraft pcbcraft-store
+      (cd "$w/gplace" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$t" cargo build --release --target x86_64-apple-darwin)
+      tar -czf "$w/pcbcraft-macos-x86_64.tar.gz" -C "$t/x86_64-apple-darwin/release" pcbcraft pcbcraft-store pcbcraft-gpu
       gh release upload "$tag" "$w/pcbcraft-macos-x86_64.tar.gz" --clobber -R hardcraft-ai/pcbcraft
     fi
     git -C .. worktree remove --force "$w"
@@ -270,5 +285,5 @@ case "${1:-build}" in
       --baseImagesUrl https://raw.githubusercontent.com/hardcraft-ai/pcbcraft/main/vscode
     rm -rf media LICENSE NOTICE icon.png
     ;;
-  *) stamp; cargo build --release; store; signed; install ;;
+  *) stamp; cargo build --release; store; gpu; signed; install ;;
 esac
