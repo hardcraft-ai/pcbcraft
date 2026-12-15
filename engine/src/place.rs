@@ -483,6 +483,151 @@ impl State {
     }
 }
 
+/// A board whose fuller side has this share of its room under courtyards is tight. Measured on
+/// 1163 routed boards made by hand (the learning split of the corpus, 15.12.2026): half of them
+/// are under 47 %, three in four under 61 %, nine in ten under 77 %; 5.6 % are over 90 %, with
+/// courtyards on one another or a module larger than its board.
+pub const FILL_TIGHT: f64 = 0.75;
+/// And at this share, a tenth free, the parts do not fit with room for tracks between them: the
+/// user is told before anything is placed, to enlarge the board or choose smaller packages.
+pub const FILL_FULL: f64 = 0.9;
+/// The share a larger board is proposed for: where the boards made by hand are in the middle.
+pub const FILL_EASY: f64 = 0.5;
+
+/// How full a board is: the courtyards of its parts against the room inside its outline, side by
+/// side. A part with pins through the board takes its courtyard on its own side and the room of
+/// those pins on the other. What hangs over the edge of the board (a plug's front, an antenna's
+/// free end) takes no room on it.
+#[derive(Clone, Debug)]
+pub struct Fill {
+    /// The room inside the outline, cut-outs taken off, mm², and the outline's box (w, h).
+    pub room: f64,
+    pub size: (f64, f64),
+    /// The courtyards on the front and on the back, mm².
+    pub front: f64,
+    pub back: f64,
+    /// The largest courtyards on the fuller side: reference, footprint, mm².
+    pub largest: Vec<(String, String, f64)>,
+}
+
+impl Fill {
+    /// The share of the room the fuller side's courtyards take.
+    pub fn share(&self) -> f64 {
+        self.front.max(self.back) / self.room.max(1e-9)
+    }
+
+    /// 0 roomy, 1 tight, 2 full.
+    pub fn level(&self) -> usize {
+        (self.share() >= FILL_TIGHT) as usize + (self.share() >= FILL_FULL) as usize
+    }
+
+    /// The outline's box grown alike on both sides until the fuller side is at `share`.
+    pub fn size_for(&self, share: f64) -> (f64, f64) {
+        let k = (self.share() / share).sqrt().max(1.0);
+        let up = |v: f64| (v * k).ceil();
+        (up(self.size.0), up(self.size.1))
+    }
+
+    /// What to tell the user: the figures in one line, and on a tight board what can be done.
+    pub fn lines(&self) -> Vec<String> {
+        let pct = |a: f64| 100.0 * a / self.room.max(1e-9);
+        let mut l = vec![format!(
+            "fill       the parts' courtyards take {:.0} % of the board's room on the front, {:.0} % on the back ({:.1} cm2 inside the outline; {:.0} % of the fuller side is free)",
+            pct(self.front),
+            pct(self.back),
+            self.room / 100.0,
+            100.0 * (1.0 - self.share()).max(0.0)
+        )];
+        if self.level() == 0 {
+            return l;
+        }
+        let (w, h) = self.size_for(FILL_EASY);
+        let big: Vec<String> = self.largest.iter().map(|(r, f, a)| format!("{r} {f} {a:.0} mm2")).collect();
+        let (full, other) = (self.front.max(self.back), self.front.min(self.back));
+        l.push(format!(
+            "  {}  {}; a board of {w:.0} x {h:.0} mm would leave them room ({:.0} % taken), or smaller packages for the largest ({}){}",
+            if self.level() == 2 { "FULL   " } else { "tight  " },
+            if self.level() == 2 {
+                "the parts do not fit with room for tracks between them: enlarge the board or choose smaller packages before placing".to_string()
+            } else {
+                format!("fuller than nine in ten boards made by hand (half of them are under {:.0} %): tracks and vias will have little room", 100.0 * FILL_EASY)
+            },
+            100.0 * FILL_EASY,
+            big.join(", "),
+            if other < 0.5 * full { ", or parts moved to the emptier side" } else { "" }
+        ));
+        l
+    }
+
+    pub fn to_json(&self) -> crate::json::Json {
+        let r = |v: f64| crate::json::Json::from((v * 1000.0).round() / 1000.0);
+        crate::json::Json::obj(vec![
+            ("share", r(self.share())),
+            ("front", r(self.front / self.room.max(1e-9))),
+            ("back", r(self.back / self.room.max(1e-9))),
+            ("room_cm2", r(self.room / 100.0)),
+            ("level", ["roomy", "tight", "full"][self.level()].into()),
+        ])
+    }
+}
+
+/// How full the board is, or None on a board without an outline (its size is still to be chosen)
+/// or without parts.
+pub fn fill(board: &Board) -> Option<Fill> {
+    if board.edges.is_empty() {
+        return None;
+    }
+    let bb = board.bbox();
+    // The room: the largest closed line of the outline, the others (cut-outs) taken off; the
+    // outline's box where it does not close.
+    let ring_area = |r: &Vec<Pt>| ((0..r.len()).map(|i| r[i].cross(r[(i + 1) % r.len()])).sum::<f64>() / 2.0).abs();
+    let (rings, loose) = crate::enclosure::loops(&board.edges);
+    let mut areas: Vec<f64> = rings.iter().map(ring_area).collect();
+    areas.sort_by(|a, b| b.total_cmp(a));
+    let room = match areas.first() {
+        // A line as large again is the outline drawn twice, no cut-out.
+        Some(a) if loose == 0 && *a > 0.25 * bb.area() => (a - areas[1..].iter().filter(|c| **c < 0.5 * a).sum::<f64>()).max(0.25 * a),
+        _ => bb.area(),
+    };
+    if room <= 0.0 {
+        return None;
+    }
+    let (mut front, mut back) = (0.0, 0.0);
+    let mut parts: Vec<(&Part, f64, bool, bool)> = Vec::new();
+    for part in &board.parts {
+        // A part's own middle open to others (the walls of a shield) is not taken; a locked part
+        // the size of the board (a frame, a panel's drawing) is no part to find room for.
+        let whole = part.body.area();
+        if whole <= 0.0 || (part.locked && whole > 0.4 * room) {
+            continue;
+        }
+        // On the board: the share of its courtyard inside the outline's box. Beside it, not placed
+        // yet: all of it.
+        let on = part.abs_body().overlap(&bb);
+        let inside = if on > 0.0 { on / whole } else { 1.0 };
+        let a = (whole - part.hollow.map_or(0.0, |h| h.area())).max(0.0) * inside;
+        // The other side: the pads with holes, each with a quarter of a millimetre round it.
+        let holes: f64 = part.pads.iter().filter(|d| d.kind != PadKind::Smd).map(|d| (2.0 * d.hx + 0.5) * (2.0 * d.hy + 0.5)).sum();
+        let other = (holes * inside).min(a);
+        let (f, b) = if part.back { (other, a) } else { (a, other) };
+        front += f;
+        back += b;
+        parts.push((part, a, !part.back, part.back));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let fuller_front = front >= back;
+    parts.retain(|p| if fuller_front { p.2 } else { p.3 });
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.refdes.cmp(&b.0.refdes)));
+    let name = |f: &str| f.rsplit(':').next().unwrap_or(f).to_string();
+    let largest = parts.iter().take(3).map(|(p, a, ..)| (p.refdes.clone(), name(&p.footprint), *a)).collect();
+    Some(Fill { room, size: (bb.w(), bb.h()), front, back, largest })
+}
+
 /// Board size the placer would choose for these parts and parameters: (width, height) in mm.
 /// The finished board comes out a little smaller, drawn tight around the placed parts.
 pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {

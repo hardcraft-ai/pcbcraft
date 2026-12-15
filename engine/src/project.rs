@@ -778,6 +778,10 @@ pub fn characterize(board: &Board, rep: &drc::Report) -> Json {
     j.set("board_w", ((bb.w() * 100.0).round() / 100.0).into());
     j.set("board_h", ((bb.h() * 100.0).round() / 100.0).into());
     j.set("airwire_mm", ((board.airwire_length() * 10.0).round() / 10.0).into());
+    // How full the board is (the fuller side's courtyards against the room inside the outline).
+    if let Some(f) = crate::place::fill(board) {
+        j.set("fill", f.to_json());
+    }
     // How a hand would rate the copper (PCB-273): what ranks results equal in errors and open links.
     if !board.tracks.is_empty() {
         j.set("style", ((crate::style::measure(board).score * 10.0).round() / 10.0).into());

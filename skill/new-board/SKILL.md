@@ -19,14 +19,19 @@ command that writes saves a restore point, so nothing agreed here is final (`pcb
 ```sh
 pcbcraft erc board.kicad_sch           # the schematic must be clean first (the pcbcraft skill: The schematic first)
 pcbcraft new board.kicad_sch           # the board file: every footprint and net, nothing placed
-pcbcraft info BOARD                    # parts, nets, layers, rules, classes; how much of the board the parts
-                                       # take (density) and the finest pitch, with the parts that have it
+pcbcraft info BOARD                    # parts, nets, layers, rules, classes; how full the board is (fill)
+                                       # and the finest pitch, with the parts that have it
 pcbcraft packages BOARD                # each part's package and size
 pcbcraft classes BOARD                 # the net classes and their nets (the netclasses skill sorts them)
 ```
 
 From these, note for yourself: the parts with the finest pitch (`info`'s `pitch` line), the nets on them and their
-classes, the connectors and what must stand at an edge, and the parts' area (`info`'s `density` line). A board that
+classes, the connectors and what must stand at an edge, and how full the board is (`info`'s `fill` line: the share
+of the room inside the outline that the parts' courtyards take, on the front and on the back, the fuller side
+counted). When a line `tight` or `FULL` follows it, say so before anything else is discussed, with the three ways
+out it names: a larger board (it gives a size), smaller packages for the largest parts (it names them), or parts
+moved to the emptier side. `FULL` (a tenth of the room free or less) is no board to place: the size or the packages
+change first. On `tight` the user may go on, knowing that tracks and vias will have little room. A board that
 comes without a schematic (one drawn by hand, or made up with `pcbcraft synth`) skips `erc` and `new`; say that
 parts and nets are then as the board file has them. Without a `.kicad_pro` beside it the board has KiCad's default
 rules and no classes: say so, since every figure below rests on them.
