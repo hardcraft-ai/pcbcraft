@@ -11,7 +11,9 @@ struct Params {
     lr0: f32, lr1: f32, mu: f32, penalty: f32,
     amoves: u32, asteps: u32, metric: u32, pad1: u32,
     t0: f32, t1: f32, r0: f32, r1: f32,
-    diag: f32, nblock: u32, e2: f32, e3: f32,
+    diag: f32, nblock: u32, charge: f32, cpow: f32,
+    creach: f32, ccut: f32, nreal: u32, cedge: f32,
+    aturn: f32, around: f32, apad0: u32, apad1: u32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -39,6 +41,8 @@ fn OBOX() -> u32 { return P.c * P.np + 2u * P.c * P.nn; }
 fn OT() -> u32 { return 4u + P.c; }
 fn OH() -> u32 { return 4u + P.c + P.c * P.np; }
 fn OS() -> u32 { return 4u + P.c + 2u * P.c * P.np; }
+// Per cand*np + part three words: its angle as the smooth stage has it (radians), and Adam's moments of it.
+fn OAF() -> u32 { return 4u + P.c + 2u * P.c * P.np + 4u * P.c; }
 
 fn f4(o: u32) -> vec4<f32> { return vec4<f32>(bitcast<f32>(S[o]), bitcast<f32>(S[o + 1u]), bitcast<f32>(S[o + 2u]), bitcast<f32>(S[o + 3u])); }
 fn u4(o: u32) -> vec4<u32> { return vec4<u32>(S[o], S[o + 1u], S[o + 2u], S[o + 3u]); }
@@ -53,6 +57,61 @@ fn halo(i: u32) -> f32 { return bitcast<f32>(S[S[2] + i]); }
 fn pins(k: u32) -> vec2<u32> { return u2(S[3] + 2u * k); }
 // pin*4 + turn
 fn pinoff(k: u32) -> vec2<f32> { let o = S[4] + 2u * k; return vec2<f32>(bitcast<f32>(S[o]), bitcast<f32>(S[o + 1u])); }
+
+// Any angle (PCB-395, a trial; ANGLES false: none of it runs). A part's turn word holds its quarter
+// turn in the two low bits and above them, in ten bits, an angle on top of it in tenths of a
+// degree, -45.0 .. 45.0 (two's complement); nothing there is the quarter turn alone. The tables
+// are per quarter turn: a pin's offset is turned on by the angle, and a part's box is the box
+// round its body turned, the body's corners rounded by P.around (and its halo).
+const ANG_UNIT = 0.0017453293;
+// Set true by shader_for when the run asks for angles: a constant and no word of P, so that the
+// compiler drops the torque's sums from a run without angles and its figures stay bit for bit
+// what they were (Metal orders the sums of a slope otherwise when the torque is summed beside it).
+const ANGLES = false;
+const TURN_BITS = 0xFFFu;
+fn ang_of(r: u32) -> f32 {
+    let a = i32((r >> 2u) & 1023u);
+    return f32(select(a, a - 1024, a >= 512)) * ANG_UNIT;
+}
+fn ang_code(phi: f32) -> u32 {
+    let v = i32(round(clamp(phi / ANG_UNIT, -450.0, 450.0)));
+    return (u32(v) & 1023u) << 2u;
+}
+fn pinq(k: u32, r: u32) -> vec2<f32> {
+    let o = pinoff(k * 4u + (r & 3u));
+    if (!ANGLES || (r >> 2u) == 0u) { return o; }
+    let a = ang_of(r);
+    let c = cos(a);
+    let s = sin(a);
+    return vec2<f32>(o.x * c + o.y * s, -o.x * s + o.y * c);
+}
+// The half sizes of part i's box at quarter turn r inside the rounding of its corners, and the rounding.
+fn ext_in(i: u32, r: u32) -> vec3<f32> {
+    let e = ext(i * 4u + (r & 3u));
+    let hf = (e.zw - e.xy) * 0.5;
+    let ro = min(P.around + bitcast<f32>(S[S[2] + i]), min(hf.x, hf.y));
+    return vec3<f32>(hf - ro, ro);
+}
+fn extq(i: u32, r: u32) -> vec4<f32> {
+    let e = ext(i * 4u + (r & 3u));
+    if (!ANGLES || (r >> 2u) == 0u) { return e; }
+    let a = ang_of(r);
+    let c = cos(a);
+    let s = sin(a);
+    let m = (e.xy + e.zw) * 0.5;
+    let mc = vec2<f32>(m.x * c + m.y * s, -m.x * s + m.y * c);
+    let n = ext_in(i, r);
+    let h = vec2<f32>(n.x * abs(c) + n.y * abs(s), n.x * abs(s) + n.y * abs(c)) + n.z;
+    return vec4<f32>(mc - h, mc + h);
+}
+// How the half sizes of that box grow with the angle.
+fn ext_dh(i: u32, r: u32) -> vec2<f32> {
+    let a = ang_of(r);
+    let c = cos(a);
+    let s = sin(a);
+    let n = ext_in(i, r);
+    return vec2<f32>(-n.x * s + n.y * sign(s) * c, n.x * sign(s) * c - n.y * s);
+}
 // range in netpins
 fn netr(n: u32) -> vec2<u32> { return u2(S[5] + 2u * n); }
 fn netw(n: u32) -> f32 { return bitcast<f32>(S[S[6] + n]); }
@@ -96,7 +155,7 @@ fn sched() -> vec4<f32> {
 fn pin_pos(c: u32, k: u32) -> vec2<f32> {
     let i = pins(k).x;
     let id = c * P.np + i;
-    return cur[id] + pinoff(k * 4u + (M[OT() + id] & 3u));
+    return cur[id] + pinq(k, M[OT() + id] & TURN_BITS);
 }
 
 // The length a net's box stands for (d: its width and height): 0 Manhattan (across, a via, along),
@@ -152,10 +211,16 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     let ig = 1.0 / s.x;
     let r = M[OT() + id];
     var gr = vec2<f32>(0.0);
+    // The slope by the part's angle, where it may stand at any.
+    let ang = ANGLES && may_angle(i);
+    var tq = 0.0;
+    var dh = vec2<f32>(0.0);
+    if (ang) { dh = ext_dh(i, r); }
     // Wire: the slope of log-sum-exp is a softmax over the net's pins.
     for (var k = info.z; k < info.w; k++) {
         let n = pins(k).y;
-        let p = pc + pinoff(k * 4u + r);
+        let po = pinq(k, r);
+        let p = pc + po;
         let a = (c * P.nn + n) * 2u;
         let e = exp((quad(p) - W[OAGG() + a]) * ig) / W[OAGG() + a + 1u];
         var f = vec2<f32>(1.0);
@@ -164,17 +229,39 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
             let m = W[OAGG() + a] + s.x * log(W[OAGG() + a + 1u]);
             f = blen_slope(max(vec2<f32>(m.x + m.y, m.z + m.w), vec2<f32>(0.0)));
         }
-        gr += netw(n) * f * vec2<f32>(e.x - e.y, e.z - e.w);
+        let gk = netw(n) * f * vec2<f32>(e.x - e.y, e.z - e.w);
+        gr += gk;
+        tq += dot(gk, vec2<f32>(po.y, -po.x));
     }
     // Overlap: pushed apart along the axis where they overlap least, in proportion to the other.
-    let ea = ext(i * 4u + r);
+    let ea = extq(i, r);
     let alo = pc + ea.xy;
     let ahi = pc + ea.zw;
     for (var j = 0u; j < P.np; j++) {
         if (j == i || (info.x & part(j).x) == 0u) { continue; }
         let jd = c * P.np + j;
         gr -= s.y * pair_push(i, pc, r, j, cur[jd], M[OT() + jd]);
+        if (P.charge > 0.0) {
+            let cs = pair_charge_slope(i, pc, r, j, cur[jd], M[OT() + jd]);
+            gr += cs.xy;
+            tq += cs.z;
+        }
+        if (ang) {
+            // Overlap grows with the box: by the sides of this part's box that bound what they share.
+            let eb = extq(j, M[OT() + jd]);
+            let blo = cur[jd] + eb.xy;
+            let bhi = cur[jd] + eb.zw;
+            let o = min(ahi, bhi) - max(alo, blo);
+            if (o.x > 0.0 && o.y > 0.0) {
+                let nx = select(0.0, 1.0, ahi.x < bhi.x) + select(0.0, 1.0, alo.x > blo.x);
+                let ny = select(0.0, 1.0, ahi.y < bhi.y) + select(0.0, 1.0, alo.y > blo.y);
+                tq += s.y * (o.y * nx * dh.x + o.x * ny * dh.y);
+            }
+        }
     }
+    let es = part_edge_slope(i, pc, r);
+    gr += es.xy;
+    tq += es.z;
     // Outside the board: quadratic in the distance of the body (box without halo).
     let h = halo(i);
     // Off what is closed to the body, along the axis where it reaches in least.
@@ -200,6 +287,34 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     nxt[id] = np_;
     set_heat(id, 0.8 * heat(id) + 0.2 * length(np_ - pc) / max(s.z, 1e-3));
     W[id] = vec4<f32>(mm, vv);
+    if (ang) {
+        // Adam on the angle too; ang_commit puts it into the turn word once all have stepped.
+        let o = OAF() + 3u * id;
+        let am = 0.9 * bitcast<f32>(M[o + 1u]) + 0.1 * tq;
+        let av = 0.999 * bitcast<f32>(M[o + 2u]) + 0.001 * tq * tq;
+        let phi = bitcast<f32>(M[o]) - s.z * P.aturn * (am / (1.0 - pow(0.9, t))) / (sqrt(av / (1.0 - pow(0.999, t))) + 1e-6);
+        M[o] = bitcast<u32>(phi);
+        M[o + 1u] = bitcast<u32>(am);
+        M[o + 2u] = bitcast<u32>(av);
+    }
+}
+
+// The angles the smooth stage stepped to, into the turn words (tenths of a degree). Past 45
+// degrees the quarter turn goes on by one and the angle starts from the other side.
+@compute @workgroup_size(64)
+fn ang_commit(@builtin(global_invocation_id) g: vec3<u32>) {
+    let id = g.x + g.y * 65535u * 64u;
+    if (id >= P.c * P.np || !ANGLES) { return; }
+    if (!may_angle(id % P.np)) { return; }
+    let o = OAF() + 3u * id;
+    var phi = bitcast<f32>(M[o]);
+    var r = M[OT() + id] & 3u;
+    let q = 0.78539816;
+    if (phi > q) { phi -= 2.0 * q; r = (r + 1u) & 3u; }
+    if (phi < -q) { phi += 2.0 * q; r = (r + 3u) & 3u; }
+    phi = clamp(phi, -q, q);
+    M[o] = bitcast<u32>(phi);
+    M[OT() + id] = r | ang_code(phi);
 }
 
 // The middle held where the body stays inside the board; a body wider than the board in the middle.
@@ -211,7 +326,7 @@ fn keep_in(p: vec2<f32>, e: vec4<f32>, h: f32) -> vec2<f32> {
 
 // Part i's place held inside the board, and flush with its edge if it is bound to one.
 fn hold(i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
-    let e = ext(i * 4u + r);
+    let e = extq(i, r);
     let h = halo(i);
     var q = keep_in(p, e, h);
     let ed = u32(ext(P.np * 4u + i).z);
@@ -242,10 +357,22 @@ fn nsub(i: u32) -> vec2<u32> {
     return vec2<u32>(u32(v.x), u32(v.y));
 }
 
+// Box s of part i turned r: its one box at any angle, or one of a macro's at its quarter turn.
+fn subq(i: u32, a: vec2<u32>, r: u32, s: u32) -> vec4<f32> {
+    if (a.y == 1u) { return extq(i, r); }
+    return ext(a.x + (r & 3u) * a.y + s);
+}
+
+// May part i stand at any angle: it moves, no turn is asked of it, no edge holds it, it is one box.
+fn may_angle(i: u32) -> bool {
+    let v = ext(P.np * 4u + i);
+    return part(i).y == 1u && u32(v.w) == 0u && u32(v.z) == 0u && u32(v.y) == 1u;
+}
+
 // Do the outer boxes of two parts meet (the quick test before their own boxes)?
 fn outer_meet(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> bool {
-    let ea = ext(i * 4u + ri);
-    let eb = ext(j * 4u + rj);
+    let ea = extq(i, ri);
+    let eb = extq(j, rj);
     let o = min(p + ea.zw, q + eb.zw) - max(p + ea.xy, q + eb.xy);
     return o.x > 0.0 && o.y > 0.0;
 }
@@ -257,9 +384,9 @@ fn pair_ov(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> f32 
     let b = nsub(j);
     var o = 0.0;
     for (var s = 0u; s < a.y; s++) {
-        let ea = ext(a.x + ri * a.y + s);
+        let ea = subq(i, a, ri, s);
         for (var t = 0u; t < b.y; t++) {
-            let eb = ext(b.x + rj * b.y + t);
+            let eb = subq(j, b, rj, t);
             o += box_overlap(p + ea.xy, p + ea.zw, q + eb.xy, q + eb.zw);
         }
     }
@@ -274,11 +401,11 @@ fn pair_push(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> ve
     let a = nsub(i);
     let b = nsub(j);
     for (var s = 0u; s < a.y; s++) {
-        let ea = ext(a.x + ri * a.y + s);
+        let ea = subq(i, a, ri, s);
         let alo = p + ea.xy;
         let ahi = p + ea.zw;
         for (var t = 0u; t < b.y; t++) {
-            let eb = ext(b.x + rj * b.y + t);
+            let eb = subq(j, b, rj, t);
             let blo = q + eb.xy;
             let bhi = q + eb.zw;
             let o = min(ahi, bhi) - max(alo, blo);
@@ -289,6 +416,105 @@ fn pair_push(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> ve
         }
     }
     return g;
+}
+
+// Charge (PCB-386, a trial). Every pin of a board's net (the first P.nreal nets) carries a charge.
+// Pins of different nets on different parts push each other apart: P.charge times
+// (1 + r/R0)^-P.cpow, less what that is at the reach P.creach, where it ends. Pins of one net do
+// not push: the wire's length pulls them together. P.charge 0: none of this runs.
+const CHARGE_R0 = 0.5;
+
+// Do the outer boxes of two parts come nearer than the charges reach?
+fn charge_near(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> bool {
+    let ea = extq(i, ri);
+    let eb = extq(j, rj);
+    let gap = max(p + ea.xy - (q + eb.zw), q + eb.xy - (p + ea.zw));
+    return gap.x < P.creach && gap.y < P.creach;
+}
+
+// The energy of the charges of part i at p turned ri against those of part j at q turned rj.
+fn pair_charge(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> f32 {
+    if (!charge_near(i, p, ri, j, q, rj)) { return 0.0; }
+    let a = part(i);
+    let b = part(j);
+    var e = 0.0;
+    for (var k = a.z; k < a.w; k++) {
+        let n1 = pins(k).y;
+        if (n1 >= P.nreal) { continue; }
+        let pa = p + pinq(k, ri);
+        for (var m = b.z; m < b.w; m++) {
+            let n2 = pins(m).y;
+            if (n2 >= P.nreal || n2 == n1) { continue; }
+            let r = distance(pa, q + pinq(m, rj));
+            if (r < P.creach) { e += pow(1.0 + r / CHARGE_R0, -P.cpow) - P.ccut; }
+        }
+    }
+    return P.charge * e;
+}
+
+// The slope of that energy by where part i stands (x, y) and by its angle (z).
+fn pair_charge_slope(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> vec3<f32> {
+    var g = vec3<f32>(0.0);
+    if (!charge_near(i, p, ri, j, q, rj)) { return g; }
+    let a = part(i);
+    let b = part(j);
+    for (var k = a.z; k < a.w; k++) {
+        let n1 = pins(k).y;
+        if (n1 >= P.nreal) { continue; }
+        let oa = pinq(k, ri);
+        let pa = p + oa;
+        for (var m = b.z; m < b.w; m++) {
+            let n2 = pins(m).y;
+            if (n2 >= P.nreal || n2 == n1) { continue; }
+            let d = pa - (q + pinq(m, rj));
+            let r = length(d);
+            if (r < P.creach) {
+                let w = d / max(r, 1e-4) * pow(1.0 + r / CHARGE_R0, -P.cpow - 1.0);
+                g += vec3<f32>(w, dot(w, vec2<f32>(oa.y, -oa.x)));
+            }
+        }
+    }
+    return -P.charge * P.cpow / CHARGE_R0 * g;
+}
+
+// The edge of the board is a slope the charges are pushed off (PCB-393): every charged pin has,
+// for each side of the room, the energy of P.cedge charges standing on that side straight across
+// from it. Without it charges that reach far gather along the edges.
+fn edge_k(d: f32) -> f32 {
+    let x = max(d, 0.0);
+    if (x >= P.creach) { return 0.0; }
+    return pow(1.0 + x / CHARGE_R0, -P.cpow) - P.ccut;
+}
+fn edge_dk(d: f32) -> f32 {
+    let x = max(d, 0.0);
+    if (x >= P.creach) { return 0.0; }
+    return pow(1.0 + x / CHARGE_R0, -P.cpow - 1.0);
+}
+
+// The energy of part i's charges at p turned r against the edges, and its slope by p.
+fn part_edge(i: u32, p: vec2<f32>, r: u32) -> f32 {
+    if (P.charge <= 0.0 || P.cedge <= 0.0) { return 0.0; }
+    let a = part(i);
+    var e = 0.0;
+    for (var k = a.z; k < a.w; k++) {
+        if (pins(k).y >= P.nreal) { continue; }
+        let q = p + pinq(k, r);
+        e += edge_k(q.x - P.inner.x) + edge_k(P.inner.z - q.x) + edge_k(q.y - P.inner.y) + edge_k(P.inner.w - q.y);
+    }
+    return P.charge * P.cedge * e;
+}
+fn part_edge_slope(i: u32, p: vec2<f32>, r: u32) -> vec3<f32> {
+    var g = vec3<f32>(0.0);
+    if (P.charge <= 0.0 || P.cedge <= 0.0) { return g; }
+    let a = part(i);
+    for (var k = a.z; k < a.w; k++) {
+        if (pins(k).y >= P.nreal) { continue; }
+        let o = pinq(k, r);
+        let q = p + o;
+        let w = vec2<f32>(edge_dk(P.inner.z - q.x) - edge_dk(q.x - P.inner.x), edge_dk(P.inner.w - q.y) - edge_dk(q.y - P.inner.y));
+        g += vec3<f32>(w, dot(w, vec2<f32>(o.y, -o.x)));
+    }
+    return P.charge * P.cedge * P.cpow / CHARGE_R0 * g;
 }
 
 fn outside(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
@@ -311,7 +537,7 @@ fn part_wire(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
         for (var q = nr.x; q < nr.y; q++) {
             let pk = netpins(q);
             var x: vec2<f32>;
-            if (pins(pk).x == i) { x = p + pinoff(pk * 4u + r); } else { x = pin_pos(c, pk); }
+            if (pins(pk).x == i) { x = p + pinq(pk, r); } else { x = pin_pos(c, pk); }
             lo = min(lo, x);
             hi = max(hi, x);
         }
@@ -323,10 +549,23 @@ fn part_wire(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
 // Overlap of part i's body at p turned r with block k, mm².
 fn block_ov(i: u32, side: u32, p: vec2<f32>, r: u32, k: u32) -> f32 {
     if ((side & block_side(k)) == 0u) { return 0.0; }
-    let e = ext(i * 4u + r);
+    let e = extq(i, r);
     let h = halo(i);
     let b = block(k);
     return box_overlap(p + e.xy + h, p + e.zw - h, b.xy, b.zw);
+}
+
+// The energy of part i's charges against all others', standing at p turned r.
+fn part_charge(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
+    let side = part(i).x;
+    var e = 0.0;
+    if (P.charge <= 0.0) { return e; }
+    for (var j = 0u; j < P.np; j++) {
+        if (j == i || (side & part(j).x) == 0u) { continue; }
+        let jd = c * P.np + j;
+        e += pair_charge(i, p, r, j, cur[jd], M[OT() + jd] & TURN_BITS);
+    }
+    return e + part_edge(i, p, r);
 }
 
 // Overlap of part i of candidate c with all others, standing at p turned r, mm².
@@ -336,7 +575,7 @@ fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     for (var j = 0u; j < P.np; j++) {
         if (j == i || (side & part(j).x) == 0u) { continue; }
         let jd = c * P.np + j;
-        ov += pair_ov(i, p, r, j, cur[jd], M[OT() + jd] & 3u);
+        ov += pair_ov(i, p, r, j, cur[jd], M[OT() + jd] & TURN_BITS);
     }
     for (var k = 0u; k < P.nblock; k++) { ov += block_ov(i, side, p, r, k); }
     return ov;
@@ -345,9 +584,9 @@ fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
 // What part i of candidate c costs standing at turn r: its nets, its overlap, its distance outside.
 fn part_cost(c: u32, i: u32, r: u32, lam: f32) -> f32 {
     let pc = cur[c * P.np + i];
-    let ea = ext(i * 4u + r);
+    let ea = extq(i, r);
     let h = halo(i);
-    return part_wire(c, i, pc, r) + lam * part_overlap(c, i, pc, r) + P.mu * outside(pc + ea.xy + h, pc + ea.zw - h);
+    return part_wire(c, i, pc, r) + lam * part_overlap(c, i, pc, r) + P.mu * outside(pc + ea.xy + h, pc + ea.zw - h) + part_charge(c, i, pc, r);
 }
 
 @compute @workgroup_size(64)
@@ -358,18 +597,20 @@ fn rotate(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = id % P.np;
     if (part(i).y == 0u || fixed_turn(i) < 4u) { return; }
     let lam = sched().y;
-    let now = M[OT() + id] & 3u;
+    let now = M[OT() + id] & TURN_BITS;
     var best = now;
     var bc = part_cost(c, i, now, lam) - 1e-3;
-    for (var r = 0u; r < 4u; r++) {
+    for (var q = 0u; q < 4u; q++) {
+        // The angle on top of the quarter turn stays.
+        let r = (now & 0xFFCu) | q;
         if (r == now) { continue; }
         let k = part_cost(c, i, r, lam);
         if (k < bc) { bc = k; best = r; }
     }
-    // The new turn waits in the high bits while the others still read the old one in the low
+    // The new turn waits in the high bits (from bit 16) while the others still read the old one in the low
     // bits; rot_commit puts it in place once all have chosen (so the result does not hang on
     // which thread runs first).
-    M[OT() + id] = now | ((best + 1u) << 8u);
+    M[OT() + id] = now | ((best + 1u) << 16u);
 }
 
 @compute @workgroup_size(64)
@@ -377,7 +618,7 @@ fn rot_commit(@builtin(global_invocation_id) g: vec3<u32>) {
     let id = g.x + g.y * 65535u * 64u;
     if (id >= P.c * P.np) { return; }
     let t = M[OT() + id];
-    if (t > 255u) { M[OT() + id] = (t >> 8u) - 1u; }
+    if (t > 0xFFFFu) { M[OT() + id] = (t >> 16u) - 1u; }
 }
 
 @compute @workgroup_size(64)
@@ -398,17 +639,20 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     var ov = 0.0;
     var oh = 0.0;
+    var ch = 0.0;
     for (var i = 0u; i < P.np; i++) {
         let id = c * P.np + i;
-        let ea = ext(i * 4u + M[OT() + id]);
+        let ea = extq(i, M[OT() + id]);
         let alo = cur[id] + ea.xy;
         let ahi = cur[id] + ea.zw;
         for (var j = i + 1u; j < P.np; j++) {
             if ((part(i).x & part(j).x) == 0u || (part(i).y == 0u && part(j).y == 0u)) { continue; }
             let jd = c * P.np + j;
             ov += pair_ov(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]);
+            if (P.charge > 0.0) { ch += pair_charge(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]); }
         }
         if (part(i).y == 1u) {
+            ch += part_edge(i, cur[id], M[OT() + id]);
             let h = halo(i);
             let blo = alo + h;
             let bhi = ahi - h;
@@ -418,7 +662,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             for (var k = 0u; k < P.nblock; k++) { ov += block_ov(i, part(i).x, cur[id], M[OT() + id], k); }
         }
     }
-    set_score(c, vec4<f32>(wire, ov, oh, wire + P.penalty * (ov + oh)));
+    set_score(c, vec4<f32>(wire, ov, oh, wire + P.penalty * (ov + oh) + ch));
 }
 
 @compute @workgroup_size(1)
@@ -462,7 +706,7 @@ var<workgroup> w_i: u32;
 var<workgroup> w_r: u32;
 var<workgroup> w_p: vec2<f32>;
 var<workgroup> w_flag: u32;
-var<workgroup> red: array<vec2<f32>, WG>;
+var<workgroup> red: array<vec4<f32>, WG>;
 var<workgroup> rlo: array<vec2<f32>, WG>;
 var<workgroup> rhi: array<vec2<f32>, WG>;
 var<workgroup> nb: array<vec4<f32>, MAX_PART_NETS>;
@@ -488,8 +732,8 @@ fn net_box(@builtin(global_invocation_id) g: vec3<u32>) {
 // A pin where the candidate in the workgroup's memory has it, part i moved to p turned r.
 fn s_pin_moved(k: u32, i: u32, p: vec2<f32>, r: u32) -> vec2<f32> {
     let j = pins(k).x;
-    if (j == i) { return p + pinoff(k * 4u + r); }
-    return s_pos[j] + pinoff(k * 4u + s_turn[j]);
+    if (j == i) { return p + pinq(k, r); }
+    return s_pos[j] + pinq(k, s_turn[j]);
 }
 
 @compute @workgroup_size(WG)
@@ -517,8 +761,15 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             var p = old;
             let kind = unit(&s);
             if (kind < 0.1) {
-                nr = pcg(&s) % 4u;
+                nr = (nr & 0xFFCu) | (pcg(&s) % 4u);
                 if (fixed_turn(i) < 4u) { nr = fixed_turn(i); }
+                if (ANGLES && may_angle(i) && unit(&s) < 0.5) {
+                    // Half of the turns are a nudge of the angle instead, smaller as the reach shrinks.
+                    let a = i32((s_turn[i] >> 2u) & 1023u);
+                    let v = select(a, a - 1024, a >= 512);
+                    let nv = clamp(v + i32(round((unit(&s) * 2.0 - 1.0) * (5.0 + 40.0 * reach))), -450, 450);
+                    nr = (s_turn[i] & 3u) | ((u32(nv) & 1023u) << 2u);
+                }
             } else if (kind < 0.25) {
                 p = mix(P.inner.xy, P.inner.zw, vec2<f32>(unit(&s), unit(&s)));
             } else {
@@ -535,13 +786,18 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         let oldr = s_turn[i];
         let info = part(i);
         let pn = pnr(i);
-        // Overlap before and after, over the other parts in parallel.
-        var acc = vec2<f32>(0.0);
+        // Overlap before and after (x, y), and the charges' energy (z, w), over the other parts in
+        // parallel.
+        var acc = vec4<f32>(0.0);
         for (var j = l; j < P.np; j += WG) {
             if (j == i || (info.x & part(j).x) == 0u) { continue; }
             let q = s_pos[j];
             acc.x += pair_ov(i, old, oldr, j, q, s_turn[j]);
             acc.y += pair_ov(i, p, nr, j, q, s_turn[j]);
+            if (P.charge > 0.0) {
+                acc.z += pair_charge(i, old, oldr, j, q, s_turn[j]);
+                acc.w += pair_charge(i, p, nr, j, q, s_turn[j]);
+            }
         }
         for (var k = l; k < P.nblock; k += WG) {
             acc.x += block_ov(i, info.x, old, oldr, k);
@@ -564,8 +820,8 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
                 var inside = true;
                 var bx = ob;
                 for (var k = pe.y; k < pe.z; k++) {
-                    let a0 = old + pinoff(k * 4u + oldr);
-                    let b0 = p + pinoff(k * 4u + nr);
+                    let a0 = old + pinq(k, oldr);
+                    let b0 = p + pinq(k, nr);
                     if (any(a0 <= ob.xy + ON_EDGE) || any(a0 >= ob.zw - ON_EDGE)) { inside = false; }
                     bx = vec4<f32>(min(bx.xy, b0), max(bx.zw, b0));
                 }
@@ -623,7 +879,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             }
             let ov = red[0];
             if (ov.y <= ov.x + 1e-6) {
-                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x);
+                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x) + ov.w - ov.z + part_edge(i, p, nr) - part_edge(i, old, oldr);
                 if (d <= 0.0 || unit(&s) < exp(-d / temp)) {
                     s_pos[i] = p;
                     s_turn[i] = nr;

@@ -131,6 +131,12 @@ impl Part {
         b
     }
 
+    /// The corners of the courtyard on the board, drawn in by `tol`, in order round it.
+    pub fn turned_body(&self, tol: f64) -> [Pt; 4] {
+        let b = self.body.grow(-tol);
+        [b.lo, Pt::new(b.hi.x, b.lo.y), b.hi, Pt::new(b.lo.x, b.hi.y)].map(|p| self.to_abs(p))
+    }
+
     /// The hollow of a frame on the board, as an axis aligned box.
     pub fn abs_hollow(&self) -> Option<Aabb> {
         let h = self.hollow?;
@@ -147,9 +153,19 @@ impl Part {
     /// stands wholly in the hollow of the other. The sides they are on are not looked at.
     pub fn shares(&self, o: &Part, tol: f64) -> f64 {
         let (a, b) = (self.abs_body().grow(-tol), o.abs_body().grow(-tol));
-        let ov = a.overlap(&b);
+        let mut ov = a.overlap(&b);
         if ov <= 0.0 {
             return 0.0;
+        }
+        // A part at an angle off the quarter turns: its courtyard is the rectangle turned, not
+        // the box round it. Where the two are apart along a side of either they share nothing.
+        let quarter = |p: &Part| (p.rot / 90.0 - (p.rot / 90.0).round()).abs() < 1e-6;
+        if !quarter(self) || !quarter(o) {
+            let d = turned_overlap(&self.turned_body(tol), &o.turned_body(tol));
+            if d <= 0.0 {
+                return 0.0;
+            }
+            ov = ov.min(d * d);
         }
         let within = |x: &Aabb, h: Option<Aabb>| h.is_some_and(|h| x.lo.x >= h.lo.x - 1e-9 && x.lo.y >= h.lo.y - 1e-9 && x.hi.x <= h.hi.x + 1e-9 && x.hi.y <= h.hi.y + 1e-9);
         if within(&a, o.abs_hollow()) || within(&b, self.abs_hollow()) { 0.0 } else { ov }
@@ -315,6 +331,30 @@ impl AbsPad {
     pub fn holds_end(&self, t: &Track, within: f64) -> bool {
         self.layers & (1 << t.layer) != 0 && (self.shape.sdf(t.a) <= within || self.shape.sdf(t.b) <= within)
     }
+}
+
+/// How far two rectangles (corners in order) reach into each other: the least of their overlaps
+/// along the sides of both, mm; nothing or less when a side of one has the other wholly beyond it.
+pub fn turned_overlap(a: &[Pt; 4], b: &[Pt; 4]) -> f64 {
+    let mut least = f64::INFINITY;
+    for r in [a, b] {
+        for k in 0..2 {
+            let (p, q) = (r[k], r[k + 1]);
+            let len = p.dist(q);
+            if len < 1e-9 {
+                continue;
+            }
+            // The normal of this side; both rectangles cast on it.
+            let (nx, ny) = (-(q.y - p.y) / len, (q.x - p.x) / len);
+            let span = |c: &[Pt; 4]| c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                let d = v.x * nx + v.y * ny;
+                (lo.min(d), hi.max(d))
+            });
+            let (sa, sb) = (span(a), span(b));
+            least = least.min(sa.1.min(sb.1) - sa.0.max(sb.0));
+        }
+    }
+    least
 }
 
 /// A stroke of silkscreen ink. On a part: in the part's own frame.

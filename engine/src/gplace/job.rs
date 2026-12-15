@@ -12,7 +12,7 @@
 
 use super::evo::Evo;
 use super::legal::{legalize, Legal};
-use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, Limits, Problem, Run};
+use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, starts_warm, Limits, Problem, Run};
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
@@ -50,6 +50,18 @@ impl Job {
         if let Some(v) = num(r, "gens") {
             run.gens = (v as usize).min(200);
         }
+        run.charge_from_env();
+        run.angle_from_env();
+        // A warm start: a short run that keeps near where the parts stand.
+        if let Some(w) = num(r, "warm").filter(|w| *w > 0.0) {
+            run.warm = w as f32;
+            if num(r, "iters").is_none() {
+                run.iters = 200;
+            }
+            (run.gamma0, run.lam0, run.lr0) = (1.0, 10.0, 0.2);
+            (run.asteps, run.t0, run.r0) = (100, 0.3, run.warm.max(run.r1));
+            (run.gt0, run.gr0) = (0.3, run.warm.max(run.gr1));
+        }
         (run, num(r, "seed").unwrap_or(1.0).max(0.0) as u64)
     }
 
@@ -72,12 +84,18 @@ impl Job {
         if pr.ease < 1.0 {
             notes.push(format!("a full board: the parts have {:.0} % of the usual room round them", 100.0 * pr.ease));
         }
+        if run.charge > 0.0 {
+            notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
+        }
+        if run.aturn > 0.0 {
+            notes.push(format!("parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm (a trial)", run.aturn.to_degrees(), pr.around));
+        }
         if let Some(why) = annealing_off(&pr, &lim) {
             run.asteps = 0;
             run.gens = 0;
             notes.push(why);
         }
-        let (pos0, turn0) = starts(&pr, held, run.cands, seed);
+        let (pos0, turn0) = if run.warm > 0.0 { starts_warm(&pr, held, run.cands, seed, run.warm) } else { starts(&pr, held, run.cands, seed) };
         let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64 ^ seed);
         evo.cap = run.cap;
         Ok(Job { pr, run, evo, pos0, turn0, notes })
@@ -100,7 +118,7 @@ impl Job {
         let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();
         let pinoff: Vec<f32> = pr.pin_off.iter().flatten().copied().collect();
         let j = Json::obj(vec![
-            ("shader", shader_for(pr, anneal).into()),
+            ("shader", shader_for(pr, run, anneal).into()),
             ("S", nums(&pr.pack())),
             ("params", nums(&params_words(pr, run))),
             ("pos0", nums(&flat)),
@@ -151,7 +169,7 @@ impl Job {
     /// the legalizer did, and with "fit" (the default) the outline drawn round them.
     pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(Legal, Option<Aabb>), String> {
         let mut pos: Vec<[f32; 2]> = f32s(r, "pos").as_chunks::<2>().0.to_vec();
-        let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 3).collect();
+        let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 0xFFF).collect();
         self.apply_candidate(board, &mut pos, &turn, r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
@@ -168,6 +186,12 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
     }
     let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
+    // A trial (PCB-395): the parts then turned to any angle, PCBCRAFT_GPLACE_ANYTURN=step[,rounds].
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((step, rounds, radius, moves)) = super::anyturn::from_env() {
+        let t = super::anyturn::settle(pr, board, step, rounds, radius, moves);
+        eprintln!("gplace: any turn at {} degrees: {} part(s) turned, {} off the quarter turns; pins to their nearest {:.1} -> {:.1} mm", t.step, t.parts, t.askew, t.before, t.after);
+    }
     let mut outline = None;
     if fit {
         let mut bb = Aabb::empty();
@@ -189,8 +213,12 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
 
 /// What pcbcraft-gpu is asked, one line of JSON: the tables of the board, where the parts stand,
 /// and the run ("cands", "gens", "seed").
-pub fn ask(pr: &Problem, held: &[[f32; 2]], cands: usize, gens: usize, seed: u64) -> Json {
-    Json::obj(vec![("problem", pr.to_json()), ("held", nums(&held.concat())), ("cands", cands.into()), ("gens", gens.into()), ("seed", (seed as f64).into())])
+pub fn ask(pr: &Problem, held: &[[f32; 2]], cands: usize, gens: usize, seed: u64, warm: f64) -> Json {
+    let mut q = vec![("problem", pr.to_json()), ("held", nums(&held.concat())), ("cands", cands.into()), ("gens", gens.into()), ("seed", (seed as f64).into())];
+    if warm > 0.0 {
+        q.push(("warm", warm.into()));
+    }
+    Json::obj(q)
 }
 
 /// The job in such a question, with the GPU's limits.
@@ -218,7 +246,7 @@ mod tests {
         let (mut job, j) = Job::start(&board, &Json::parse(r#"{"cands":16,"seed":2,"gens":2}"#).unwrap()).unwrap();
         let np = job.pr.np;
         assert_eq!(j.get("pos0").unwrap().as_arr().len(), 16 * np * 2);
-        assert_eq!(j.get("params").unwrap().as_arr().len(), 28);
+        assert_eq!(j.get("params").unwrap().as_arr().len(), 36);
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);
@@ -307,7 +335,7 @@ mod tests {
         let (board, _) = crate::kicad::parse(&text).unwrap();
         let pr = Problem::from_board(&board, 1.0);
         let (held, _) = pr.read(&board);
-        let q = ask(&pr, &held, 64, 3, 9).write();
+        let q = ask(&pr, &held, 64, 3, 9, 0.0).write();
         let job = asked(Json::parse(&q).unwrap(), &Limits::default()).unwrap();
         assert_eq!(job.pr.pack(), pr.pack());
         assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));

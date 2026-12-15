@@ -17,6 +17,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ask;
+pub mod anyturn;
 pub mod evo;
 pub mod job;
 pub mod legal;
@@ -45,12 +46,13 @@ impl Default for Limits {
 
 /// The shader with the annealing's tables of this board's size. Without annealing (`annealing_off`)
 /// they are of a small size, so that the module compiles on any GPU.
-pub fn shader_for(pr: &Problem, anneal: bool) -> String {
+pub fn shader_for(pr: &Problem, run: &Run, anneal: bool) -> String {
     let (np, nn, pn) = if anneal { (pr.np, pr.nn(), pr.max_part_nets()) } else { (96, 128, 48) };
     SHADER
         .replace("const MAX_NP = 96u;", &format!("const MAX_NP = {}u;", np.max(1)))
         .replace("const MAX_NN = 128u;", &format!("const MAX_NN = {}u;", nn.max(1)))
         .replace("const MAX_PART_NETS = 48u;", &format!("const MAX_PART_NETS = {}u;", pn.max(1)))
+        .replace("const ANGLES = false;", &format!("const ANGLES = {};", run.aturn > 0.0))
 }
 
 /// Parameters of a run.
@@ -91,6 +93,50 @@ pub struct Run {
     /// Length of a net's box: 0 Manhattan, 1 a share `diag` straight, 2 octilinear.
     pub metric: u32,
     pub diag: f32,
+    /// Charge (PCB-386, a trial): every pin of a board's net carries a charge, and pins of
+    /// different nets on different parts push each other apart with `charge` (mm of wire at no
+    /// distance) times (1 + r/0.5 mm)^-cpow, out to `creach` mm. 0: no charge, as before.
+    pub charge: f32,
+    pub cpow: f32,
+    pub creach: f32,
+    /// The edge of the board as a slope (PCB-393): each side of the room pushes every charged
+    /// pin as so many charges standing on it straight across would. 0: no slope.
+    pub cedge: f32,
+    /// Any angle (PCB-395, a trial): how far a part turns per mm the smooth stage steps, radians
+    /// (0: quarter turns only).
+    pub aturn: f32,
+    /// A warm start (PCB-389, a trial): every candidate starts where the parts stand, all but the
+    /// first shaken by up to this many mm, and the run is a short one that keeps near (0: random
+    /// starts and the whole search).
+    pub warm: f32,
+}
+
+/// The distance (mm) at which a charge's push has its soft start.
+pub const CHARGE_R0: f32 = 0.5;
+
+impl Run {
+    /// The charge as PCBCRAFT_GPLACE_CHARGE gives it: strength[,power[,reach mm[,edge]]].
+    pub fn charge_from_env(&mut self) {
+        let Ok(v) = std::env::var("PCBCRAFT_GPLACE_CHARGE") else { return };
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        self.charge = n.first().copied().unwrap_or(0.0).max(0.0);
+        self.cpow = n.get(1).copied().unwrap_or(self.cpow).clamp(0.25, 12.0);
+        self.creach = n.get(2).copied().unwrap_or(self.creach).clamp(0.5, 50.0);
+        self.cedge = n.get(3).copied().unwrap_or(self.cedge).clamp(0.0, 1000.0);
+    }
+
+    /// Any angle, as the environment asks: `PCBCRAFT_GPLACE_ANGLE=degrees per mm[,rounding mm]`.
+    pub fn angle_from_env(&mut self) {
+        let Ok(v) = std::env::var("PCBCRAFT_GPLACE_ANGLE") else { return };
+        if let Some(d) = v.split(',').next().and_then(|d| d.trim().parse::<f32>().ok()).filter(|d| *d > 0.0) {
+            self.aturn = d.to_radians();
+        }
+    }
+
+    /// What the charge's law is worth at its reach: taken off, so that it ends at nothing there.
+    pub fn charge_cut(&self) -> f32 {
+        (1.0 + self.creach / CHARGE_R0).powf(-self.cpow)
+    }
 }
 
 impl Default for Run {
@@ -126,11 +172,17 @@ impl Default for Run {
             cap: 0.1,
             metric: 0,
             diag: 0.5,
+            charge: 0.0,
+            cpow: 2.0,
+            creach: 4.0,
+            cedge: 0.0,
+            aturn: 0.0,
+            warm: 0.0,
         }
     }
 }
 
-/// The uniform block of the shader (`Params` in place.wgsl): 28 words, 112 bytes. A generation
+/// The uniform block of the shader (`Params` in place.wgsl): 36 words, 144 bytes. A generation
 /// changes words `P_ASTEPS`, `P_BREEDS` and `P_TEMP..P_TEMP + 4` (t0, t1, r0, r1).
 pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
     let f = |x: f32| x.to_bits();
@@ -141,8 +193,16 @@ pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
         f(run.lr0), f(run.lr1), f(run.mu), f(run.penalty),
         run.amoves as u32, run.asteps as u32, run.metric, 0,
         f(run.t0), f(run.t1), f(run.r0), f(run.r1),
-        f(run.diag), pr.gpu_blocks() as u32, 0, 0,
+        f(run.diag), pr.gpu_blocks() as u32, f(run.charge), f(run.cpow),
+        f(run.creach), f(run.charge_cut()), if run.charge > 0.0 { pr.n_real as u32 } else { 0 }, f(run.cedge),
+        f(run.aturn), f(pr.around), 0, 0,
     ]
+}
+/// The words of the shader's `M`: counters, random states, turns, heat, figures, and with any
+/// angle on the angles of the smooth stage with their moments (three words a part).
+pub fn m_words(run: &Run, np: usize) -> usize {
+    let c = run.cands;
+    4 + c + 2 * c * np + 4 * c + if run.aturn > 0.0 { 3 * c * np } else { 0 }
 }
 pub const P_ASTEPS: usize = 17;
 pub const P_BREEDS: usize = 19;
@@ -237,10 +297,28 @@ pub fn starts(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64) -> (Vec<
     (pos, turn)
 }
 
+/// Warm starts: every candidate where the parts stand at the turn they have, the parts that move
+/// shaken by up to `shake` mm in all candidates but the first.
+pub fn starts_warm(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64, shake: f32) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let mut rng = Rng(seed);
+    let mut pos = Vec::with_capacity(cands * pr.np);
+    for c in 0..cands {
+        for i in 0..pr.np {
+            if pr.movable[i] && c > 0 {
+                let p = [held[i][0] + (2.0 * rng.f() - 1.0) * shake, held[i][1] + (2.0 * rng.f() - 1.0) * shake];
+                pos.push(pr.hold(i, p, 0));
+            } else {
+                pos.push(held[i]);
+            }
+        }
+    }
+    (pos, vec![0; cands * pr.np])
+}
+
 /// The memory of one workgroup the annealing needs for this board, bytes: the parts' middles and
 /// turns, the boxes of the nets, those of one part's nets twice over, and the threads' own sums.
 pub fn workgroup_bytes(pr: &Problem) -> u64 {
-    (pr.np * 12 + pr.nn() * 16 + pr.max_part_nets() * 20 + 32 * 24 + 64) as u64
+    (pr.np * 12 + pr.nn() * 16 + pr.max_part_nets() * 20 + 32 * 32 + 64) as u64
 }
 
 /// Why the annealing cannot take this board on this GPU, or None when it can; without it only the
