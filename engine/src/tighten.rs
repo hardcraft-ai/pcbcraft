@@ -728,7 +728,7 @@ fn split_over_pads(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
 fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<Node>) {
     let nl = b.layers.len();
     for _ in 0..8 {
-        let Some((i, e)) = crate::drc::dangling(b).into_iter().find(|&(i, e)| b.tracks[i].net == net && !b.tracks[i].locked && !was.contains(&key(e, b.tracks[i].layer))) else { return };
+        let Some((i, e)) = crate::drc::dangling_of(b, Some(&[net])).into_iter().find(|&(i, e)| !b.tracks[i].locked && !was.contains(&key(e, b.tracks[i].layer))) else { return };
         let t = b.tracks[i].clone();
         let o = if t.a.dist(e) < t.b.dist(e) { t.b } else { t.a };
         let len = o.dist(e);
@@ -774,9 +774,9 @@ fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
     if cands.is_empty() {
         return 0;
     }
-    let r = crate::drc::check(b);
-    let (open, dead): (usize, HashSet<Node>) = (r.missing_links(), crate::drc::dangling(b).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect());
-    let ok = |nb: &Board| crate::drc::check(nb).missing_links() <= open && crate::drc::dangling(nb).iter().all(|&(i, e)| dead.contains(&key(e, nb.tracks[i].layer)));
+    // Only this net's copper changes here: its own links and ends are all there is to ask.
+    let (open, dead): (usize, HashSet<Node>) = (crate::drc::links_open(b, net), crate::drc::dangling_of(b, Some(&[net])).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect());
+    let ok = |nb: &Board| crate::drc::links_open(nb, net) <= open && crate::drc::dangling_of(nb, Some(&[net])).iter().all(|&(i, e)| dead.contains(&key(e, nb.tracks[i].layer)));
     // All at once when that holds, else one at a time.
     let mut nb = b.clone();
     for &i in cands.iter().rev() {
@@ -841,8 +841,7 @@ fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
         }
         cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
         let (open, dead) = base.get_or_insert_with(|| {
-            let r = crate::drc::check(b);
-            (r.missing_links(), crate::drc::dangling(b).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect())
+            (crate::drc::links_open(b, net), crate::drc::dangling_of(b, Some(&[net])).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect())
         });
         for (_, _, tracks) in cands {
             let mut nb = b.clone();
@@ -852,7 +851,7 @@ fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
                 nb.tracks.remove(i);
             }
             trim(&mut nb, pads, net, dead);
-            if crate::drc::check(&nb).missing_links() <= *open && crate::drc::dangling(&nb).iter().all(|&(i, e)| dead.contains(&key(e, nb.tracks[i].layer))) {
+            if crate::drc::links_open(&nb, net) <= *open && crate::drc::dangling_of(&nb, Some(&[net])).iter().all(|&(i, e)| dead.contains(&key(e, nb.tracks[i].layer))) {
                 *b = nb;
                 taken += 1;
                 continue 'again;

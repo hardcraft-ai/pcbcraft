@@ -307,3 +307,30 @@ fn branches_that_go_nowhere_are_followed_back() {
     // Before: more than one net in five.
     assert!(left * 50 <= had, "{left} of {had} nets keep an end");
 }
+
+/// What the tidying asks of one net (its ends, its vias, its open links) is what the whole board's
+/// check says of it, with every net's copper beside it and pieces of it taken out at random.
+#[test]
+fn one_net_asked_alone_answers_as_on_the_whole_board() {
+    use pcbcraft::synth::{self, SynthParams};
+    let (mut b, _) = kicad::parse(&synth::board(&SynthParams { parts: 24, seed: 5, layers: 2, placed: true })).unwrap();
+    let p = pcbcraft::route::RouteParams { rescue_jobs: 1, ..Default::default() };
+    pcbcraft::route::route(&mut b, &p, &mut |_, _| true);
+    let mut x = 7u64;
+    let mut keep = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % 6 != 0
+    };
+    b.tracks.retain(|_| keep());
+    b.vias.retain(|_| keep());
+    let (ends, vias, chk) = (drc::dangling(&b), drc::dangling_vias(&b), drc::check(&b));
+    assert!(ends.len() > 5 && chk.missing_links() > 5, "{} {}", ends.len(), chk.missing_links());
+    for n in 1..b.nets.len() {
+        let of = |v: Vec<(usize, pcbcraft::geom::Pt)>| v.into_iter().map(|(i, e)| (i, e.x.to_bits(), e.y.to_bits())).collect::<Vec<_>>();
+        assert_eq!(of(drc::dangling_of(&b, Some(&[n]))), of(ends.iter().copied().filter(|e| b.tracks[e.0].net == n).collect()));
+        assert_eq!(drc::dangling_vias_of(&b, Some(&[n])), vias.iter().copied().filter(|v| b.vias[v.0].net == n).collect::<Vec<_>>());
+        assert_eq!(drc::links_open(&b, n), chk.unconnected.iter().filter(|u| u.0 == n).map(|u| u.1).sum::<usize>());
+    }
+}
