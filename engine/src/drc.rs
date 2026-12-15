@@ -754,7 +754,7 @@ pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
 /// nothing". Each item of the net whose copper overlaps the track is asked whether it reaches the
 /// track's start and its end (within half the track's width). A pad, via or zone that reaches both
 /// ends counts for both; another track that reaches both counts for one of them only: the end
-/// nearer one of that track's end points (the start on a tie). A track with an end nothing counted
+/// nearer one of that track's end points (the far end on a tie, in KiCad's whole nanometres). A track with an end nothing counted
 /// for dangles. So a short piece whose two ends both reach a trunk, its far end the nearer the
 /// trunk's end point, dangles in KiCad although its copper lies in the trunk's: the trunk counted
 /// for the far end. Each as the track's index and the end nothing counted for.
@@ -802,7 +802,9 @@ pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
                 continue;
             }
             let reach = |p: Pt| dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + half + tol;
-            let to_ends = |p: Pt| p.dist(u.a).min(p.dist(u.b));
+            // In whole nanometres, as KiCad has them: two ends as far off must tie here too, and
+            // not be told apart by the last digit of a millimetre (PCB-374).
+            let to_ends = |p: Pt| (p.dist(u.a).min(p.dist(u.b)) * 1e6).round();
             give(reach(t.a), reach(t.b), Some((to_ends(t.a), to_ends(t.b))));
         }
         for v in board.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & bit != 0) {
