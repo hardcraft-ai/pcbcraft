@@ -194,6 +194,10 @@ pub struct Profile {
     /// Cost fields worked out, and the time they took.
     pub fields: usize,
     pub field_ms: u128,
+    /// Harmonic parts worked out, the time they took and their iterations in all.
+    pub harmonics: usize,
+    pub harmonic_ms: u128,
+    pub harmonic_iters: usize,
     /// Escapes planned before the run, and of those kept.
     pub escapes: (usize, usize),
     /// Rounds of the rescue run, and the links it joined.
@@ -257,6 +261,9 @@ pub struct FreeOpts {
     /// and how much more than `weight` it weighs.
     pub field: Option<f64>,
     pub field_weight: f64,
+    /// A harmonic part in that estimate (a trial, PCB-384: `PCBCRAFT_FREE_HARMONIC`); with it every
+    /// run has the cost field, on the harmonic part's raster.
+    pub harmonic: Option<field::Harmonic>,
     /// Runs side by side, each a variant of these settings ([`FreeOpts::variants`]); the best is
     /// kept. 1: this one alone.
     pub side: usize,
@@ -285,7 +292,8 @@ impl FreeOpts {
             rescue: rescue_of_env().unwrap_or_default(),
             escapes: std::env::var("PCBCRAFT_FREE_ESCAPES").map_or(true, |v| v != "0"),
             weight: env_f64("PCBCRAFT_FREE_WEIGHT").unwrap_or(HEURISTIC),
-            field: env_f64("PCBCRAFT_FREE_FIELD").filter(|&c| c > 0.0),
+            field: env_f64("PCBCRAFT_FREE_FIELD").filter(|&c| c > 0.0).or(field::Harmonic::of_env().map(|h| h.cell)),
+            harmonic: field::Harmonic::of_env(),
             field_weight: env_f64("PCBCRAFT_FREE_FIELD_W").unwrap_or(1.0),
             side: env_f64("PCBCRAFT_FREE_SIDE").map_or(if p.rescue_jobs > 0 { p.rescue_jobs.min(VARIANTS) } else { SIDE }, |v| (v.max(1.0) as usize).min(VARIANTS)),
             stir: env_f64("PCBCRAFT_FREE_STIR").map_or(0, |v| v as u64),
@@ -318,6 +326,7 @@ impl FreeOpts {
             if out.len() >= self.side {
                 break;
             }
+            let f = if self.harmonic.is_some() { self.field } else { f };
             let o = FreeOpts { weight: w, field: f, field_weight: fw, stir, side: 1, ..self.clone() };
             if !out.iter().any(|x| x.weight == o.weight && x.field == o.field && x.field_weight == o.field_weight && x.stir == o.stir) {
                 out.push(o);
@@ -684,7 +693,7 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             p.side.0, p.side.1, p.escapes.1, p.escapes.0, p.transactions, p.rollbacks, p.evictions, p.max_cascade, p.rescue_rounds, p.rescued, p.rescue_spent[0], p.rescue_spent[1], p.rescue_spent[2], p.rescue_spent[3], p.polish_kept, p.polish_tried, p.stubs_taken, p.trimmed
         ),
         format!(
-            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching, {} fields in {} ms; {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
+            "fluva: per search {:.0} casts, {:.0} via casts, {:.0} expansions, {:.0} nodes; {} ms searching, {} fields in {} ms, {} harmonic in {} ms ({} iterations); {} sites pooled; acute corners {}, dangling as KiCad sees it {}",
             per(p.casts),
             per(p.via_casts),
             per(p.expansions),
@@ -692,6 +701,9 @@ pub fn profile_lines(out: &Outcome) -> Vec<String> {
             p.search_ms,
             p.fields,
             p.field_ms,
+            p.harmonics,
+            p.harmonic_ms,
+            p.harmonic_iters,
             p.sites_pooled,
             p.acute_corners,
             p.kicad_dangling
@@ -1285,9 +1297,19 @@ impl<'b> Run<'b> {
                     Some((p, q)) => (p, Some(q), a.layers),
                 }).collect();
                 let src: Vec<Pt> = task.sources.iter().map(|s| s.p).collect();
-                let f = m.field(&self.w, task.prices, net, task.layers, task.vias_ok, self.costs.via, &seeds, &src);
+                let mut f = m.field(&self.w, task.prices, net, task.layers, task.vias_ok, self.costs.via, &seeds, &src);
                 self.prof.fields += 1;
                 self.prof.field_ms += tf.elapsed().as_millis();
+                if let Some(h) = &self.opts.harmonic {
+                    let th = Instant::now();
+                    let from: Vec<(Pt, u32)> = task.sources.iter().map(|s| (s.p, s.layers)).collect();
+                    if let Some((g, iters)) = m.harmonic(&self.w, task.prices, net, task.layers, task.vias_ok, self.costs.via, &seeds, &from, &f, h) {
+                        f = g;
+                        self.prof.harmonics += 1;
+                        self.prof.harmonic_iters += iters;
+                    }
+                    self.prof.harmonic_ms += th.elapsed().as_millis();
+                }
                 Some(f)
             }
             _ => None,
