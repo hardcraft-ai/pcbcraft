@@ -4,6 +4,14 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.7
+
+- The 3D view draws the board's glass fibre: the weave faint through the solder mask, the plies at the cut edges.
+- It carries the program's 0.1.7: `pcbcraft place --gpu` places on the graphics processor, boards of any size (GitHub
+  #30, #31); FLUVA follows track ends left in nothing back to their net and says why one stays, and its tidying after
+  routing is many times faster on large boards (GitHub #29); `probe` counts neither pads on two faces as a pitch nor
+  overlaps between locked parts (GitHub #31); `info` and `place` say how full the board is.
+
 ## 0.1.6
 
 Nothing new in the extension itself: it carries the program's 0.1.6 (FLUVA lays the vias it keeps in walled balls only
