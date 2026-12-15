@@ -148,6 +148,8 @@ pub struct Task<'a> {
     pub field: Option<&'a super::field::Field>,
     /// How much more than the search's own weight the field's estimate weighs (1: as much).
     pub field_weight: f64,
+    /// The charges' terrain, where it is on (a trial, PCB-387): a piece is dearer the higher it runs.
+    pub terrain: Option<&'a super::terrain::Terrain>,
 }
 
 /// A path found: its points with their layers, in order from the source. Two points in a row on one
@@ -368,6 +370,20 @@ pub fn path_cost(c: &Costs, pts: &[(Pt, usize)]) -> f64 {
     cost
 }
 
+/// What the charges' terrain adds to a path's cost, as the search prices it.
+pub fn terrain_cost(c: &Costs, ter: &super::terrain::Terrain, net: usize, pts: &[(Pt, usize)]) -> f64 {
+    let mut cost = 0.0;
+    for w in pts.windows(2) {
+        let ((a, la), (b, lb)) = (w[0], w[1]);
+        let l = a.dist(b);
+        if la != lb || l < 1e-12 {
+            continue;
+        }
+        cost += ter.more(net, a, b, la, l * factor_of(c, la, (b - a) * (1.0 / l)));
+    }
+    cost
+}
+
 /// One search: the world as it stands, its hulls and the pass's via sites.
 pub struct Search<'w, 'h> {
     pub w: &'w World,
@@ -445,7 +461,7 @@ impl<'w, 'h> Search<'w, 'h> {
     }
 
     /// The cost of a run of points on a layer arriving at its first point going `d_in`.
-    fn run_cost(&self, pts: &[Pt], layer: usize, d_in: Pt) -> f64 {
+    fn run_cost(&self, pts: &[Pt], layer: usize, d_in: Pt, t: &Task) -> f64 {
         let mut cost = 0.0;
         let mut prev = d_in;
         for w in pts.windows(2) {
@@ -455,7 +471,11 @@ impl<'w, 'h> Search<'w, 'h> {
                 continue;
             }
             let d = v * (1.0 / l);
-            cost += l * self.factor(layer, d);
+            let base = l * self.factor(layer, d);
+            cost += base;
+            if let Some(ter) = t.terrain {
+                cost += ter.more(t.net, w[0], w[1], layer, base);
+            }
             if prev.len() > 0.5 {
                 cost += self.costs.turn * prev.dot(d).clamp(-1.0, 1.0).acos().to_degrees() / 45.0;
             }
@@ -605,8 +625,8 @@ impl<'w, 'h> Search<'w, 'h> {
         let mut opts = self.options(a, b);
         if opts.len() > 1 {
             // The cheaper knee first.
-            let c0 = self.run_cost(&opts[0], layer, d_in);
-            let c1 = self.run_cost(&opts[1], layer, d_in);
+            let c0 = self.run_cost(&opts[0], layer, d_in, t);
+            let c1 = self.run_cost(&opts[1], layer, d_in, t);
             if c1 < c0 {
                 opts.swap(0, 1);
             }
@@ -617,7 +637,7 @@ impl<'w, 'h> Search<'w, 'h> {
             }
             let r = self.run_cast(opt, layer, t, have);
             if r.ok && r.crossed.is_empty() && r.first.is_none() {
-                let cost = self.run_cost(opt, layer, d_in);
+                let cost = self.run_cost(opt, layer, d_in, t);
                 let last = unit(opt[opt.len() - 1] - opt[opt.len() - 2]);
                 return (Some(Edge { pts: opt.clone(), cost, last, crossed: Vec::new(), price: 0.0 }), None);
             }
@@ -625,7 +645,7 @@ impl<'w, 'h> Search<'w, 'h> {
                 blocker = r.first;
             }
             if r.ok && soft.as_ref().is_none_or(|e| r.price < e.price) {
-                let cost = self.run_cost(opt, layer, d_in);
+                let cost = self.run_cost(opt, layer, d_in, t);
                 let last = unit(opt[opt.len() - 1] - opt[opt.len() - 2]);
                 soft = Some(Edge { pts: opt.clone(), cost, last, crossed: r.crossed, price: r.price });
             }
@@ -642,7 +662,7 @@ impl<'w, 'h> Search<'w, 'h> {
         for parts in [2usize, 4] {
             let pts: Vec<Pt> = (0..=parts).map(|i| if i == 0 { a } else if i == parts { b } else { snap_pt(a + (b - a) * (i as f64 / parts as f64)) }).collect();
             if let Some(run) = self.greedy(&pts, layer, d_in, own_in, d_end, t) {
-                let cost = self.run_cost(&run, layer, d_in);
+                let cost = self.run_cost(&run, layer, d_in, t);
                 let last = unit(run[run.len() - 1] - run[run.len() - 2]);
                 return (Some(Edge { pts: run, cost, last, crossed: Vec::new(), price: 0.0 }), None);
             }
@@ -651,7 +671,7 @@ impl<'w, 'h> Search<'w, 'h> {
             let opt = vec![a, b];
             // Cast free above.
             if Search::bends_ok(&opt, d_in, d_end) && self.joints_ok(&opt, layer, own_in) {
-                let cost = self.run_cost(&opt, layer, d_in);
+                let cost = self.run_cost(&opt, layer, d_in, t);
                 return (Some(Edge { pts: opt, cost, last: unit(b - a), crossed: Vec::new(), price: 0.0 }), None);
             }
         }

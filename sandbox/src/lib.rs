@@ -694,7 +694,7 @@ mod tests {
         ok(&g);
         let np = g.get("np").and_then(|v| v.as_f64()).unwrap() as usize;
         assert_eq!(g.get("pos0").unwrap().as_arr().len(), 16 * np * 2);
-        assert_eq!(g.get("params").unwrap().as_arr().len(), 28);
+        assert_eq!(g.get("params").unwrap().as_arr().len(), 36);
         assert!(g.get("shader").and_then(|v| v.as_str()).unwrap().contains("fn anneal"));
         let score: Vec<Json> = (0..16).flat_map(|c| [Json::Num(100.0 + c as f64), Json::Num(0.0), Json::Num(0.0), Json::Num(100.0 + c as f64)]).collect();
         let e = got(call(&Json::obj(vec![("op", "gplace_evo".into()), ("score", Json::Arr(score))]).write(), &mut quiet));

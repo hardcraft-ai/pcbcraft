@@ -4,6 +4,14 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.8
+
+Nothing new in the extension itself: it carries the program's 0.1.8. Trials of a charge model, each off unless its
+option is given: `place --gpu --charge` (pins of different nets push each other apart), `--angle` (parts at any
+angle, found with the place) and `--settle`; `route --router fluva --any-angle`, `--terrain` and `--replace` (the
+placement asked again of the GPU while the board is routed). `check` takes the courtyard of a part at an angle as
+the rectangle turned, not the box round it.
+
 ## 0.1.7
 
 - The 3D view draws the board's glass fibre: the weave faint through the solder mask, the plies at the cut edges.

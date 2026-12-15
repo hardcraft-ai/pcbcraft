@@ -121,6 +121,22 @@ prices (vias dearer, direction freer), keeping what is cheaper.
 that comes out of that with a new acute corner or with a track KiCad would call dangling keeps its copper as
 routed. The board's own check has the last word: a path in any fault is taken back and named.
 
+## Trials
+
+Three options are trials, off unless given, and say so in a `fluva:` line when they run.
+
+- `--any-angle`: runs at any angle, not in steps of 45°. For boards whose parts stand at any angle
+  (`place --gpu --angle`), whose pads no 45° run meets squarely.
+- `--terrain W[,POWER[,REACH[,EDGE[,DROP]]]]`: every pad carries the charge of its net, a peak that falls
+  off with distance; all nets' charges summed are a terrain per layer, and a piece of track costs its length
+  times one plus `W` times the mean height along it, the track's own net left out. Tracks laid carry no charge
+  and the clearance stays the hard rule. With `DROP` a net that is joined lets its charges go.
+- `--replace STAGES[,CANDS[,GENS]]`: the nets are routed in stages, shortest link first, those a plane carries
+  last. After each stage the parts no copper has come to are placed again on the GPU (`pcbcraft-gpu`): the other
+  parts and the copper laid stand in the way, and nets the copper joins completely carry no charge, so there is
+  less that pushes apart as the wires are laid. The last stage routes the whole board anew on that placement. A
+  placement after which the board would check worse is not taken.
+
 ## Measured
 
 A 4-layer, 86-part board with two signal layers and 0.4 mm pitch parts, in seven placements; KiCad's check with

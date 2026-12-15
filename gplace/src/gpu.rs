@@ -5,7 +5,7 @@
 
 use pcbcraft::gplace::evo::Evo;
 use pcbcraft::gplace::problem::Problem;
-use pcbcraft::gplace::{annealing_off, evo_words, params_words, shader_for, Breed, Limits, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP};
+use pcbcraft::gplace::{annealing_off, evo_words, m_words, params_words, shader_for, Breed, Limits, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -55,6 +55,8 @@ pub struct Session<'g> {
     groups: [wgpu::BindGroup; 2],
     p_agg: wgpu::ComputePipeline,
     p_step: wgpu::ComputePipeline,
+    /// The angles of the smooth stage into the turn words, when parts may stand at any angle.
+    p_ang: Option<wgpu::ComputePipeline>,
     p_rot: wgpu::ComputePipeline,
     p_rot_commit: wgpu::ComputePipeline,
     p_score: wgpu::ComputePipeline,
@@ -120,14 +122,14 @@ impl Gpu {
         // W: Adam, log-sum-exp, net boxes.
         let b_w = buf("W", &vec![0u8; (c * np + 3 * c * nn).max(1) * 16], rw);
         // M: counters, random states, turns, heat, figures.
-        let mut m = vec![0u32; 4 + c + 2 * c * np + 4 * c];
+        let mut m = vec![0u32; m_words(run, np)];
         for k in 0..c {
             m[4 + k] = (k as u32).wrapping_mul(2654435761).wrapping_add(12345);
         }
         m[4 + c..4 + c + c * np].copy_from_slice(turn0);
         let b_m = buf("M", &bytes(&m), rw);
 
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_for(pr, self.anneals(pr)).into()) });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_for(pr, run, self.anneals(pr)).into()) });
         let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -170,6 +172,7 @@ impl Gpu {
             params,
             p_agg: pipe("net_agg"),
             p_step: pipe("step"),
+            p_ang: (run.aturn > 0.0).then(|| pipe("ang_commit")),
             p_rot: pipe("rotate"),
             p_rot_commit: pipe("rot_commit"),
             p_score: pipe("score_all"),
@@ -263,6 +266,10 @@ impl Session<'_> {
                 pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
                 self.flip ^= 1;
                 pass.set_bind_group(0, &self.groups[self.flip], &[]);
+                if let Some(p) = &self.p_ang {
+                    pass.set_pipeline(p);
+                    pass.dispatch_workgroups(self.part_grid.0, self.part_grid.1, 1);
+                }
                 let k = self.k;
                 if self.rot_every > 0 && k % self.rot_every == self.rot_every - 1 && (k as f32) < self.rot_until * self.iters as f32 {
                     pass.set_pipeline(&self.p_rot);
@@ -377,7 +384,7 @@ impl Session<'_> {
         let (c, np) = (self.c, self.np);
         let pos = self.read(&self.b_pos[self.flip], 0, 2 * c * np).as_chunks::<2>().0.iter().map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1])]).collect();
         let m = self.read(&self.b_m, self.o_turn(), 2 * c * np);
-        Snapshot { stage, done, pos, turn: m[..c * np].iter().map(|t| t & 3).collect(), heat: m[c * np..].iter().map(|h| f32::from_bits(*h)).collect(), score: self.scores() }
+        Snapshot { stage, done, pos, turn: m[..c * np].iter().map(|t| t & 0xFFF).collect(), heat: m[c * np..].iter().map(|h| f32::from_bits(*h)).collect(), score: self.scores() }
     }
 
     pub fn finish(&self) -> Out {
