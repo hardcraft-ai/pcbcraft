@@ -11,7 +11,7 @@ import { classColours, rimOf, shown } from './classes.js';
 import { groupLayout, groupCss, outlineBox, edgeArrowOf, partCorners, partMiddle, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
 import { fly } from './fly.js';
 import { glassFibre } from './fr4.js';
-import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND } from './mark.js';
+import { PICK_HEX, PICK_GROW, PICK_LINE, PICK_DASH, PICK_ROUND, LOCK_HEX, LOCK_GROW, LOCK_LINE, LOCK_DASH, LOCK_ROUND } from './mark.js';
 
 const T = 1.6; // board thickness, mm
 const OPEN = 0xff4d8d; // a link still to be made, of a net without a class
@@ -179,6 +179,82 @@ function area(pts) {
   return Math.abs(a) / 2;
 }
 
+// An outline with its sharp outer corners eased a little, as a cut board's are; the corners of a
+// cut-out and arcs already drawn stay as they are. Only for the eye: the board is not changed.
+const CORNER = 1; // mm
+function eased(pts) {
+  let turn = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) turn += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  const way = Math.sign(turn);
+  const out = [];
+  pts.forEach((p, i) => {
+    const a = pts[(i + pts.length - 1) % pts.length];
+    const b = pts[(i + 1) % pts.length];
+    const [la, lb] = [Math.hypot(a[0] - p[0], a[1] - p[1]), Math.hypot(b[0] - p[0], b[1] - p[1])];
+    const [ux, uy, vx, vy] = [(p[0] - a[0]) / la, (p[1] - a[1]) / la, (b[0] - p[0]) / lb, (b[1] - p[1]) / lb];
+    const bend = Math.atan2((ux * vy - uy * vx) * way, ux * vx + uy * vy);
+    // How far from the corner the arc begins.
+    const d = Math.min(CORNER * Math.tan(bend / 2), la * 0.3, lb * 0.3);
+    if (!(bend > 0.6 && bend < 2.6 && d > 0.02)) return out.push(p);
+    const r = d / Math.tan(bend / 2);
+    const [cx, cy] = [p[0] - ux * d - uy * way * r, p[1] - uy * d + ux * way * r];
+    const from = Math.atan2(p[1] - uy * d - cy, p[0] - ux * d - cx);
+    for (let k = 0; k <= 8; k++) out.push([cx + r * Math.cos(from + (way * bend * k) / 8), cy + r * Math.sin(from + (way * bend * k) / 8)]);
+  });
+  return out;
+}
+
+// The plain body of a part, middle at the origin: every edge a little round but those on the
+// board's side (down; up with `under`). `round`: a can standing on end.
+function bodyGeometry(w, h, d, { round = false, under = false } = {}) {
+  const [hx, hz] = round ? [Math.min(w, d) / 2, Math.min(w, d) / 2] : [w / 2, d / 2];
+  const r = Math.min(0.3, 0.3 * h, 0.24 * Math.min(hx, hz));
+  const R = round ? hx : r;
+  const around = round ? 8 : 4; // steps of a quarter round the corner
+  const over = 4; // steps from the side over to the top
+  const pos = [];
+  const nor = [];
+  const index = [];
+  const ring = (y, inset, up) => {
+    for (let q = 0; q < 4; q++) {
+      const [sx, sz] = [q === 0 || q === 3 ? 1 : -1, q < 2 ? 1 : -1];
+      for (let k = 0; k <= around; k++) {
+        const t = (q + k / around) * (Math.PI / 2);
+        const [c, s] = [Math.cos(t), Math.sin(t)];
+        pos.push(sx * (hx - R) + (R - inset) * c, y, sz * (hz - R) + (R - inset) * s);
+        nor.push(c * Math.cos(up), Math.sin(up), s * Math.cos(up));
+      }
+    }
+  };
+  ring(-h / 2, 0, 0);
+  for (let i = 0; i <= over; i++) {
+    const a = (i / over) * (Math.PI / 2);
+    ring(h / 2 - r + r * Math.sin(a), r * (1 - Math.cos(a)), a);
+  }
+  const n = 4 * (around + 1);
+  for (let i = 0; i <= over; i++) {
+    for (let k = 0; k < n; k++) {
+      const [a, b] = [i * n + k, i * n + ((k + 1) % n)];
+      index.push(a, a + n, b, b, a + n, b + n);
+    }
+  }
+  // The top, and the underside with normals of its own.
+  const top = (over + 1) * n;
+  for (let k = 1; k < n - 1; k++) index.push(top, top + k + 1, top + k);
+  const low = pos.length / 3;
+  for (let k = 0; k < n; k++) {
+    pos.push(pos[3 * k], pos[3 * k + 1], pos[3 * k + 2]);
+    nor.push(0, -1, 0);
+  }
+  for (let k = 1; k < n - 1; k++) index.push(low, low + k, low + k + 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setIndex(index);
+  if (under) geo.rotateX(Math.PI);
+  return geo;
+}
+
 function roundedRect(hx, hy, r) {
   const s = new THREE.Shape();
   r = Math.min(r, hx, hy);
@@ -222,12 +298,13 @@ function bodyLook(part, w, d) {
 }
 
 // A picked part on the board: a red dashed frame with round corners lying on the board around it,
-// the inside a shade darker (mark.js: the same as the 2D panels and the schematic).
-function pickMark(x0, z0, x1, z1, y) {
+// the inside a shade darker (mark.js: the same as the 2D panels and the schematic). `lock`: the
+// frame of a locked part, blue, closer in, without the shade.
+function partMark(x0, z0, x1, z1, y, lock = false) {
   const g = new THREE.Group();
-  const m = PICK_GROW;
+  const m = lock ? LOCK_GROW : PICK_GROW;
   const [a0, b0, a1, b1] = [x0 - m, z0 - m, x1 + m, z1 + m];
-  const r = Math.min(PICK_ROUND, (a1 - a0) / 2, (b1 - b0) / 2);
+  const r = Math.min(lock ? LOCK_ROUND : PICK_ROUND, (a1 - a0) / 2, (b1 - b0) / 2);
   // The way round, corners rounded.
   const pts = [];
   const arc = (cx, cz, from) => {
@@ -242,8 +319,8 @@ function pickMark(x0, z0, x1, z1, y) {
   arc(a0 + r, b0 + r, Math.PI);
   pts.push(pts[0]);
   // The dashes along it, each a flat ribbon.
-  const half = Math.max(0.06, PICK_LINE * 0.6) / 2;
-  const [on, off] = PICK_DASH;
+  const half = Math.max(0.06, (lock ? LOCK_LINE : PICK_LINE) * 0.6) / 2;
+  const [on, off] = lock ? LOCK_DASH : PICK_DASH;
   const pos = [];
   const quad = (p, q) => {
     const dx = q[0] - p[0];
@@ -283,8 +360,11 @@ function pickMark(x0, z0, x1, z1, y) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  const line = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: PICK_HEX, side: THREE.DoubleSide, toneMapped: false }));
+  const line = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: lock ? LOCK_HEX : PICK_HEX, side: THREE.DoubleSide, toneMapped: false }));
   line.renderOrder = 6;
+  g.visible = false;
+  g.add(line);
+  if (lock) return g;
   // The shade inside.
   const shape = new THREE.Shape();
   shape.moveTo(pts[0][0], -pts[0][1]);
@@ -295,8 +375,7 @@ function pickMark(x0, z0, x1, z1, y) {
   );
   shade.position.y = y;
   shade.renderOrder = 5;
-  g.add(shade, line);
-  g.visible = false;
+  g.add(shade);
   return g;
 }
 
@@ -334,6 +413,8 @@ export class BoardView {
     this.mode = 'real';
     this.maskName = 'green';
     this.showParts = true;
+    // How solid a part's plain body is drawn: less than 1 lets the tracks under it show.
+    this.bodyOpacity = 1;
     this.showAir = true;
     this.layerOn = [];
     this.parts = [];
@@ -500,6 +581,7 @@ export class BoardView {
     const [x0, y0, x1, y1] = data.bbox;
     if (!ls.length) ls = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
     ls.sort((a, b) => area(b) - area(a));
+    if (real) ls[0] = eased(ls[0]);
     const shape = new THREE.Shape(ls[0].map(([x, y]) => new THREE.Vector2(x, y)));
     for (const h of ls.slice(1)) shape.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
     // Round holes of pads and vias are drawn as dark plugs instead of cutting the substrate.
@@ -714,7 +796,7 @@ export class BoardView {
         g.add(tile);
         this.classMarks.push({ mark: tile, name });
       });
-      // A solid frame around the part: brass when it is locked, blue when it is picked.
+      // A solid frame around the part, for what a search found.
       const border = (color, grow, lift) => {
         const b = new THREE.Group();
         const mat = new THREE.MeshBasicMaterial({ color });
@@ -734,9 +816,9 @@ export class BoardView {
         g.add(b);
         return b;
       };
-      const lockFrame = border(0xe0b040, 0.12, 0.09);
-      const pickFrame = pickMark(bx0, by0, bx1, by1, yFace + side * 0.1);
-      g.add(pickFrame);
+      const lockFrame = partMark(bx0, by0, bx1, by1, yFace + side * 0.09, true);
+      const pickFrame = partMark(bx0, by0, bx1, by1, yFace + side * 0.1);
+      g.add(lockFrame, pickFrame);
       const foundFrame = border(0xff4fd8, 0.5, 0.12);
       // A footprint as large as the board (an edge connector drawn with the outline) is the
       // board itself: it gets no box, and is no glass either.
@@ -748,7 +830,7 @@ export class BoardView {
         const inset = Math.min(0.25, w * 0.15, d * 0.15);
         const bw = w - 2 * inset;
         const bd = d - 2 * inset;
-        const bgeo = lookB.round ? new THREE.CylinderGeometry(Math.min(bw, bd) / 2, Math.min(bw, bd) / 2, lookB.h, 28) : new THREE.BoxGeometry(bw, lookB.h, bd);
+        const bgeo = bodyGeometry(bw, lookB.h, bd, { round: lookB.round, under: side < 0 });
         // A part with other parts inside its outline (a shield can, a module, a socket) is glass:
         // what stands under it is the thing to see.
         const glass = real && part.holds >= HOLDS;
@@ -757,7 +839,7 @@ export class BoardView {
           roughness: glass ? 0.15 : lookB.rough,
           metalness: lookB.metal || 0,
           transparent: true,
-          opacity: glass ? GLASS : real ? 1 : 0.05,
+          opacity: glass ? GLASS : real ? this.bodyOpacity : 0.05,
           depthWrite: real && !glass,
         });
         body = new THREE.Mesh(bgeo, bm);
@@ -1557,7 +1639,7 @@ export class BoardView {
       it.foundFrame.visible = found && !chosen;
       if (!it.body) return;
       const m = it.body.material;
-      m.emissive.setHex(chosen ? 0x5a1016 : found ? 0x8a1f74 : it.part.locked ? 0x4a3500 : 0x000000);
+      m.emissive.setHex(chosen ? 0x5a1016 : found ? 0x8a1f74 : 0x000000);
       m.emissiveIntensity = chosen ? 0.9 : 0.6;
       if (it.model) {
         // A part drawn from its library model shows its box only as the selection glow.

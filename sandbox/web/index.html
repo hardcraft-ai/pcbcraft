@@ -23,6 +23,8 @@
   .pallo { width: 9px; height: 9px; border-radius: 50%; background: var(--korostus); }
   header p { margin: 0; color: var(--himmea); font-size: 13.5px; flex: 1; min-width: 14rem; }
   header a { color: var(--himmea); font-size: 13px; }
+  .pika { display: flex; align-items: center; gap: 8px; font: 600 14px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .pika button { font: inherit; letter-spacing: .06em; padding: 9px 16px; }
   .runko { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
   aside { border-right: 1px solid var(--viiva); padding: 12px 14px; overflow: auto; background: var(--pinta); }
   section.vaihe { border-bottom: 1px solid var(--viiva); padding: 8px 0 12px; }
@@ -62,6 +64,9 @@
 <body>
 <header>
   <div class="merkki"><span class="pallo" aria-hidden="true"></span>PCBCraft sandbox</div>
+  <div class="pika"><span>Route:</span>
+    <button id="helppo" class="paa" disabled title="a small new board, made, placed and routed" data-umami-event="sandbox-easy">EASY</button>
+    <button id="vaikea" class="paa" disabled title="a large, dense new board, made, placed and routed" data-umami-event="sandbox-hard">HARD</button></div>
   <p>Make up a circuit board, let PCBCraft place the parts and route the tracks, and compare the runs. The engine runs in your browser as WebAssembly: nothing is uploaded.</p>
   <a href="https://github.com/hardcraft-ai/pcbcraft" data-umami-event="sandbox-github">GitHub</a>
   <a href="https://hardcraft.ai" data-umami-event="sandbox-hardcraft">hardcraft.ai</a>
@@ -80,7 +85,7 @@
     </section>
     <section class="vaihe">
       <h2>2 · Place</h2>
-      <label><span>Placer<small id="gpuhuom">annealing on the processor, or many at once on the GPU</small></span><select id="sijoittaja"><option value="cpu">Annealing (CPU)</option><option value="gpu">GPU, WebGPU</option></select></label>
+      <label><span>Placer<small id="gpuhuom">annealing on the processor, or many at once on the GPU</small></span><select id="sijoittaja"><option value="gpu">GPU, WebGPU</option><option value="cpu">Annealing (CPU)</option></select></label>
       <label class="gpu"><span>Candidates<small>placements tried at once</small></span><input id="ehdokkaat" type="number" min="8" max="4096" step="8" value="512"></label>
       <label class="gpu"><span>Generations<small>keep the best, try again</small></span><input id="sukupolvet" type="number" min="0" max="100" value="10"></label>
       <label class="cpu"><span>Effort<small>work per part</small></span><input id="vaiva" type="number" min="0.1" max="10" step="0.1" value="1"></label>
@@ -122,7 +127,8 @@ const $ = (id) => document.getElementById(id);
 const ikkuna = () => $('levy').contentWindow;
 let katselinValmis = false;
 const katselimelle = (m) => katselinValmis && ikkuna().postMessage(m, '*');
-function nayta() { if (levy) katselimelle({ type: 'board', scene: levy.scene, say: $('tila').innerHTML }); }
+// `perassa`: once the tracks still on their way to the screen are drawn.
+function nayta(perassa = false) { if (levy) katselimelle({ type: 'board', scene: levy.scene, say: $('tila').innerHTML, after: perassa }); }
 window.addEventListener('message', (e) => {
   if (e.source !== ikkuna() || e.data?.from !== 'board') return;
   if (e.data.type === 'ready') { katselinValmis = true; nayta(); }
@@ -155,7 +161,7 @@ let kiire = false;
 function tila(html) { $('tila').innerHTML = html; }
 function napit(pois) {
   kiire = pois;
-  for (const b of document.querySelectorAll('aside button')) b.disabled = pois || (!levy && b.id !== 'uusi' && b.id !== 'noppa');
+  for (const b of document.querySelectorAll('aside button, .pika button')) b.disabled = pois || (!levy && !['uusi', 'noppa', 'helppo', 'vaikea'].includes(b.id));
 }
 
 async function aja(req, mita, pidaKiire = false) {
@@ -163,6 +169,7 @@ async function aja(req, mita, pidaKiire = false) {
   const t0 = performance.now();
   tila(`<b>${mita}</b>…`);
   const ans = await kysy(req, (p) => {
+    if (p.live) return katselimelle({ type: 'live', live: p.live });
     if (p.op === 'place') tila(`<b>Placing</b> · step ${p.step} of ${p.steps} · wiring ${p.wire.toFixed(0)} mm`);
     else tila(`<b>Routing</b> · ${p.stage} ${p.iter} · open ${p.missing} · vias ${p.vias} · ${p.length.toFixed(0)} mm`);
   });
@@ -178,7 +185,7 @@ function kirjaa(tulos, mita) {
   valittu = ajot.length - 1;
   piirraTaulu();
   kerroTila();
-  nayta();
+  nayta(true);
   napit(false);
 }
 
@@ -227,8 +234,9 @@ async function teeLevy() {
   p.s += t.s;
   kirjaa(p, `${nimi}, placed quickly${kokoSanoin()}`);
 }
-async function sijoita() {
-  if ($('sijoittaja').value === 'gpu') return gpuSijoita();
+// `aikaa`: seconds the GPU has at most; the best placement by then is taken.
+async function sijoita(aikaa = Infinity) {
+  if ($('sijoittaja').value === 'gpu') return gpuSijoita(aikaa);
   const t = await aja({ op: 'place', board: levy.board, seed: luku('psiemen'), effort: luku('vaiva'), fit: true, ...koko() }, 'Placing');
   if (t) kirjaa(t, `placed (effort ${luku('vaiva')}, seed ${luku('psiemen')}${kokoSanoin()})`);
   return t;
@@ -236,7 +244,7 @@ async function sijoita() {
 // Placing on the GPU: the engine (in the worker) gives the board as tables and random starts,
 // the GPU moves all candidates at once and the canvas shows them, the engine plans each
 // generation and at the end makes the best free of overlap and puts it on the board.
-async function gpuSijoita() {
+async function gpuSijoita(aikaa) {
   napit(true);
   const t0 = performance.now(), seed = luku('psiemen'), cands = luku('ehdokkaat'), gens = luku('sukupolvet');
   tila('<b>GPU</b> · preparing…');
@@ -253,8 +261,10 @@ async function gpuSijoita() {
   };
   const vaiheet = { descent: 'smooth placement', anneal: 'annealing', evolve: 'generations', done: 'done' };
   let res;
+  const alku = performance.now();
   try {
     res = await pcbcraftGPlace.run(prob, {
+      stop: () => performance.now() - alku > aikaa * 1000,
       look: (l) => {
         naytaGpu(l);
         let b = 0;
@@ -276,7 +286,7 @@ async function gpuSijoita() {
   const ap = await kysy({ op: 'gplace_apply', board: levy.board, pos: Array.from(res.pos.subarray(2 * b * np, 2 * (b + 1) * np)), turn: Array.from(res.turn.subarray(b * np, (b + 1) * np)), fit: true, ...koko() });
   if (!ap.ok) { tila(`<span class="huono">GPU placing failed:</span> ${ap.error}`); napit(false); nayta(); return null; }
   ap.s = (performance.now() - t0) / 1000;
-  kirjaa(ap, `placed on the GPU (${prob.c} candidates, ${prob.anneal ? gens : 0} generations, seed ${seed}${kokoSanoin()}, ${(res.ms / 1000).toFixed(1)} s on the GPU)`);
+  kirjaa(ap, `placed on the GPU (${prob.c} candidates, ${res.history.length} generations, seed ${seed}${kokoSanoin()}, ${(res.ms / 1000).toFixed(1)} s on the GPU)`);
   return ap;
 }
 function naytaSijoittaja() {
@@ -286,21 +296,54 @@ function naytaSijoittaja() {
 }
 $('sijoittaja').onchange = naytaSijoittaja;
 naytaSijoittaja();
-pcbcraftGPlace.available().then((miksi) => {
+const gpuSelvilla = pcbcraftGPlace.available().then((miksi) => {
   if (!miksi) return;
   const o = $('sijoittaja').querySelector('option[value=gpu]');
   o.disabled = true; o.textContent += ' (not here)';
   $('gpuhuom').textContent = `GPU: ${miksi}`;
+  $('sijoittaja').value = 'cpu';
+  naytaSijoittaja();
 });
 
 async function reitita() {
   const router = $('reititin').value;
-  const t = await aja({ op: 'route', board: levy.board, router, grid: luku('ruutu'), max_iter: luku('kierrokset'), passes: luku('passit'), via_cost: luku('viahinta') }, 'Routing');
+  katselimelle({ type: 'route_start' });
+  const t = await aja({ op: 'route', board: levy.board, router, grid: luku('ruutu'), max_iter: luku('kierrokset'), passes: luku('passit'), via_cost: luku('viahinta'), live: true }, 'Routing');
+  if (!t) nayta();
   if (t) kirjaa(t, `routed ${router.toUpperCase()} (grid ${luku('ruutu')}, ${luku('kierrokset')} rounds, ${luku('passit')} passes, via ${luku('viahinta')})`);
 }
+// The quick ones, for the hasty: a new board every time, placed and routed in one go.
+const PIKA_GPU = 8; // s
+const PIKALEVYT = {
+  helppo: { osat: 24, kerros: 2, kierrokset: 40 },
+  vaikea: { osat: 150, kerros: 2, kierrokset: 60 },
+};
+async function pikalevy(mika) {
+  napit(true);
+  await gpuSelvilla;
+  for (const [id, v] of Object.entries(PIKALEVYT[mika])) $(id).value = v;
+  $('leveys').value = $('korkeus').value = '';
+  $('siemen').value = Math.floor(Math.random() * 100000);
+  const parts = luku('osat'), seed = luku('siemen'), layers = luku('kerros');
+  const t = await aja({ op: 'synth', parts, seed, layers, placed: false }, 'Making a board', true);
+  if (!t) return;
+  const entinen = levy;
+  levy = { ...t, what: `board ${parts} parts, ${layers} layers, seed ${seed}` };
+  let p = await sijoita(PIKA_GPU);
+  if (!p && $('sijoittaja').value === 'gpu') {
+    // The GPU let us down: the processor places as well.
+    $('sijoittaja').value = 'cpu';
+    naytaSijoittaja();
+    p = await sijoita();
+  }
+  if (!p) { levy = entinen; return nayta(); }
+  await reitita();
+}
+$('helppo').onclick = () => pikalevy('helppo');
+$('vaikea').onclick = () => pikalevy('vaikea');
 $('uusi').onclick = teeLevy;
 $('noppa').onclick = () => { $('siemen').value = Math.floor(Math.random() * 100000); teeLevy(); };
-$('sijoita').onclick = sijoita;
+$('sijoita').onclick = () => sijoita();
 $('reitita').onclick = reitita;
 $('kaikki').onclick = async () => { if (await sijoita()) await reitita(); };
 $('lataa').onclick = () => {

@@ -14,13 +14,16 @@
 //! drawn by the app's own viewer in the page),
 //! the board's figures ("metrics", as the queue keeps them) and "ok"; or "ok": false and "error".
 //! While it works it tells the page how far it is through `pcbcraft_progress` (a line of JSON),
-//! which the page's worker passes on to the page.
+//! which the page's worker passes on to the page; a routing with "live": true tells the copper of
+//! every net as it changes too, {"live": [[net, tracks, vias], ...]}, as pcbcraft's app draws it.
 
 use pcbcraft::json::Json;
 use pcbcraft::geom::{Aabb, Pt};
 use pcbcraft::{kicad, place, route, scene, synth};
 use pcbcraft::gplace::job::Job;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 thread_local! {
     /// The board on the GPU now and its evolution, between the page's calls.
@@ -68,6 +71,70 @@ fn sized(b: &pcbcraft::board::Board, size: (f64, f64)) -> Aabb {
 
 fn edges_of(r: Aabb) -> Vec<(Pt, Pt)> {
     vec![(r.lo, Pt::new(r.hi.x, r.lo.y)), (Pt::new(r.hi.x, r.lo.y), r.hi), (r.hi, Pt::new(r.lo.x, r.hi.y)), (Pt::new(r.lo.x, r.hi.y), r.lo)]
+}
+
+/// The copper as the routing lays it, net by net, told to the page a screen refresh apart.
+struct Live {
+    /// Nets changed and not told yet: [net, tracks, vias], nothing in them when taken up.
+    waiting: Vec<Json>,
+    sent: pcbcraft::clock::Instant,
+    /// Each net's copper as last told, for a router that tells only how the whole board stands.
+    nets: BTreeMap<usize, String>,
+}
+
+impl Live {
+    fn new() -> Live {
+        Live { waiting: Vec::new(), sent: pcbcraft::clock::Instant::now(), nets: BTreeMap::new() }
+    }
+
+    fn send(&mut self) {
+        if !self.waiting.is_empty() {
+            tell(&Json::obj(vec![("op", "route".into()), ("live", Json::Arr(std::mem::take(&mut self.waiting)))]));
+        }
+        self.sent = pcbcraft::clock::Instant::now();
+    }
+
+    /// The whole board as it stands: the nets that differ from what was told last.
+    fn whole(&mut self, tracks: &[pcbcraft::board::Track], vias: &[pcbcraft::board::Via]) {
+        let mut now: BTreeMap<usize, (Vec<_>, Vec<_>)> = BTreeMap::new();
+        for t in tracks {
+            now.entry(t.net).or_default().0.push(t.clone());
+        }
+        for v in vias {
+            now.entry(v.net).or_default().1.push(v.clone());
+        }
+        let gone: Vec<usize> = self.nets.keys().filter(|n| !now.contains_key(n)).cloned().collect();
+        for n in gone {
+            self.nets.remove(&n);
+            self.waiting.push(Json::Arr(vec![n.into(), Json::Arr(vec![]), Json::Arr(vec![])]));
+        }
+        for (n, (t, v)) in now {
+            let (t, v) = scene::copper(&t, &v);
+            let line = Json::Arr(vec![n.into(), t, v]);
+            let text = line.write();
+            if self.nets.get(&n) != Some(&text) {
+                self.nets.insert(n, text);
+                self.waiting.push(line);
+            }
+        }
+    }
+}
+
+/// Tell the page something from inside the routing, where the caller's `progress` is not at hand.
+#[cfg(target_arch = "wasm32")]
+fn tell(j: &Json) {
+    web::tell(j);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tell(j: &Json) {
+    TOLD.with(|t| t.borrow_mut().push(j.write()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Off the web there is no page: what it would have been told, for the tests.
+    static TOLD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
@@ -146,7 +213,26 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             // The rescue has a time limit of its own: a page keeps it short.
             p.rescue_seconds = num(r, "rescue_seconds").unwrap_or(10.0).clamp(0.0, 60.0);
             p.grid = p.grid.clamp(0.05, 1.0);
-            let r = route::route(&mut b, &p, &mut |_, st| {
+            let live = r.get("live").and_then(|v| v.as_bool()).unwrap_or(false).then(|| Arc::new(Mutex::new(Live::new())));
+            let tap = live.clone().map(|l| -> route::Tap {
+                Box::new(move |net, tracks, vias| {
+                    let (t, v) = scene::copper(&tracks, &vias);
+                    let Ok(mut l) = l.lock() else { return };
+                    l.waiting.push(Json::Arr(vec![net.into(), t, v]));
+                    if l.sent.elapsed().as_millis() >= 16 {
+                        l.send();
+                    }
+                })
+            });
+            let free = p.router == route::RouterKind::Free;
+            let r = route::route_told(&mut b, &p, tap, &mut |rt, st| {
+                if let Some(mut l) = live.as_ref().and_then(|l| l.lock().ok()) {
+                    if free {
+                        let (t, v) = rt.emit();
+                        l.whole(&t, &v);
+                    }
+                    l.send();
+                }
                 progress(&Json::obj(vec![
                     ("op", "route".into()),
                     ("stage", st.stage.into()),
@@ -259,6 +345,13 @@ mod web {
         static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// A line for the page, as `progress` gives it.
+    pub fn tell(j: &super::Json) {
+        let s = j.write();
+        // SAFETY: a function of the page that reads `len` bytes at `ptr` and keeps nothing.
+        unsafe { pcbcraft_progress(s.as_ptr(), s.len()) }
+    }
+
     /// Room for a request of `len` bytes, which the page writes and `pcbcraft_call` frees.
     #[no_mangle]
     pub extern "C" fn pcbcraft_alloc(len: usize) -> *mut u8 {
@@ -275,11 +368,7 @@ mod web {
         // SAFETY: the page wrote `len` bytes at a place `pcbcraft_alloc(len)` gave it.
         let bytes = unsafe { Vec::from_raw_parts(ptr, len, len.max(1)) };
         let req = String::from_utf8_lossy(&bytes).to_string();
-        let out = super::call(&req, &mut |j| {
-            let s = j.write();
-            // SAFETY: a function of the page that reads `len` bytes at `ptr` and keeps nothing.
-            unsafe { pcbcraft_progress(s.as_ptr(), s.len()) }
-        });
+        let out = super::call(&req, &mut |j| tell(j));
         ANSWER.with(|a| *a.borrow_mut() = out.into_bytes());
     }
 
@@ -312,10 +401,20 @@ mod tests {
         let placed = p.get("board").and_then(|v| v.as_str()).unwrap().to_string();
         for router in ["vinka", "fluva"] {
             let mut said = 0;
-            let req = Json::obj(vec![("op", "route".into()), ("board", placed.clone().into()), ("router", router.into())]).write();
+            TOLD.with(|t| t.borrow_mut().clear());
+            let req = Json::obj(vec![("op", "route".into()), ("board", placed.clone().into()), ("router", router.into()), ("live", true.into())]).write();
             let r = got(call(&req, &mut |_| said += 1));
             assert_eq!(r.get("ok").and_then(|v| v.as_bool()), Some(true), "{router}: {}", r.write());
             assert!(said > 0, "{router} told nothing on the way");
+            // Drawn on the way: many nets, with copper in them.
+            let told = TOLD.with(|t| t.borrow().clone());
+            let nets: std::collections::BTreeSet<String> = told
+                .iter()
+                .flat_map(|s| Json::parse(s).unwrap().get("live").unwrap().as_arr().to_vec())
+                .filter(|n| !n.as_arr()[1].as_arr().is_empty())
+                .map(|n| n.as_arr()[0].write())
+                .collect();
+            assert!(nets.len() > 3, "{router} told the copper of {} nets", nets.len());
             let m = r.get("metrics").unwrap();
             assert!(m.get("tracks").is_some() || m.get("track_mm").is_some(), "{router}: {}", m.write());
             assert!(r.get("scene").and_then(|s| s.get("tracks")).is_some());

@@ -12,6 +12,15 @@ export const PICK_LINE = 0.18;
 export const PICK_DASH = [0.7, 0.45];
 export const PICK_ROUND = 0.6;
 
+// A locked part: the same idea in blue, closer to the part and finer, so that a part both locked
+// and picked shows both frames; nothing is shaded or tinted.
+export const LOCK = '#4da6ff';
+export const LOCK_HEX = 0x4da6ff;
+export const LOCK_GROW = 0.14;
+export const LOCK_LINE = 0.13;
+export const LOCK_DASH = [0.5, 0.35];
+export const LOCK_ROUND = 0.35;
+
 // A closed path with round corners through four corners in order (a turned rectangle too).
 export function roundPath(g, corners, r) {
   const n = corners.length;
