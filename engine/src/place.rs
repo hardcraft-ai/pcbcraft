@@ -232,7 +232,7 @@ struct NetP {
 
 /// Where a part may lie on a board that is not a plain rectangle: inside the outline and
 /// away from every edge, cut-outs included.
-struct Mask {
+pub(crate) struct Mask {
     x0: f64,
     y0: f64,
     step: f64,
@@ -242,7 +242,7 @@ struct Mask {
 }
 
 impl Mask {
-    fn build(edges: &[(Pt, Pt)], bb: Aabb, margin: f64) -> Mask {
+    pub(crate) fn build(edges: &[(Pt, Pt)], bb: Aabb, margin: f64) -> Mask {
         let step = 0.25;
         let (x0, y0) = (bb.lo.x - 2.0, bb.lo.y - 2.0);
         let nx = ((bb.w() + 4.0) / step).ceil() as usize + 1;
@@ -296,7 +296,7 @@ impl Mask {
         Mask { x0, y0, step, nx, ny, blocked }
     }
 
-    fn blocked(&self, p: Pt) -> bool {
+    pub(crate) fn blocked(&self, p: Pt) -> bool {
         let ix = ((p.x - self.x0) / self.step).round();
         let iy = ((p.y - self.y0) / self.step).round();
         if ix < 0.0 || iy < 0.0 || ix as usize >= self.nx || iy as usize >= self.ny {
@@ -512,9 +512,9 @@ pub fn propose_size(board: &Board, p: &PlaceParams) -> (f64, f64) {
 /// inner layers to parts with pins through the board. A track in pieces of a millimetre or so,
 /// so that a slanting one does not close the square around it.
 /// The side bit of the inner layers: a part with pins through the board stands on them too.
-const INNER: u8 = 4;
+pub(crate) const INNER: u8 = 4;
 
-fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
+pub(crate) fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
     let nl = board.layers.len();
     let room = board.rules.clearance;
     let side = |l: usize| if l == 0 { 1 } else if l + 1 == nl { 2 } else { INNER };

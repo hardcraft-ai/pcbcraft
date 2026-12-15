@@ -9,6 +9,10 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "pcbcraft-gpu"
+path = "src/main.rs"
+
 [dependencies]
 pcbcraft = { path = "../engine" }
 wgpu = "31"

@@ -3,23 +3,82 @@
 //! the largest parts first, each to the nearest free spot round where the GPU left it. This is what
 //! DREAMPlace and its kin do between the smooth placement and the detailed one; annealing is a poor
 //! tool for it, since a strong weight on overlap makes it trade parts across the board.
+//!
+//! Where the board is too full for that, a part settles for less rather than be left lying on
+//! another: first for a spot where its body fits without the room round it, then for one where the
+//! bodies meet but no pad comes nearer another's than the clearance. Closed areas, locked copper and
+//! the board's edge (`Problem::blocks`) hold for all three.
 
 use super::problem::Problem;
 
 const STEP: f32 = 0.25;
 const REACH: f32 = 25.0;
 
-fn boxes_meet(a: &[f32; 4], b: &[f32; 4]) -> bool {
-    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+/// What the legalizer did: how many parts it moved, how many of them all stand without the room
+/// round them they should have, how many with their body on another's (pads clear), and the parts
+/// that found no spot at all and lie where the GPU left them.
+#[derive(Clone, Debug, Default)]
+pub struct Legal {
+    pub moved: usize,
+    pub tight: usize,
+    pub close: usize,
+    pub stuck: Vec<usize>,
 }
 
-/// Moves the movable parts of one candidate until no two boxes on one side meet. Returns how many
-/// parts found no free spot within reach (left where they were).
-pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> usize {
-    let bx = |i: usize, p: [f32; 2]| {
-        let e = pr.ext[i * 4 + turn[i] as usize];
-        [p[0] + e[0], p[1] + e[1], p[0] + e[2], p[1] + e[3]]
+impl Legal {
+    /// In words, for a person: "12 moved, 3 without their usual room, 1 found no free spot (R7)".
+    pub fn words(&self, pr: &Problem) -> String {
+        let mut v = vec![format!("{} moved to a free spot", self.moved)];
+        if self.tight > 0 {
+            v.push(format!("{} stand without their usual room", self.tight));
+        }
+        if self.close > 0 {
+            v.push(format!("{} with their courtyard on another's, the pads clear", self.close));
+        }
+        if !self.stuck.is_empty() {
+            let names: Vec<&str> = self.stuck.iter().take(12).map(|&i| pr.refdes[i].as_str()).collect();
+            v.push(format!("{} found no free spot and lie on others ({}{})", self.stuck.len(), names.join(" "), if self.stuck.len() > 12 { " …" } else { "" }));
+        }
+        v.join(", ")
+    }
+}
+
+fn boxes_meet(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    a[0] < b[2] - 1e-4 && b[0] < a[2] - 1e-4 && a[1] < b[3] - 1e-4 && b[1] < a[3] - 1e-4
+}
+
+fn at(b: &[f32; 4], p: [f32; 2]) -> [f32; 4] {
+    [p[0] + b[0], p[1] + b[1], p[0] + b[2], p[1] + b[3]]
+}
+
+/// A part that stands: its box with the room round it, its body, the box round its pads.
+struct Stands {
+    i: usize,
+    full: [f32; 4],
+    body: [f32; 4],
+    pads: [f32; 4],
+}
+
+/// How much a spot has to give.
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    Room,
+    Body,
+    Pads,
+}
+
+/// Moves the movable parts of one candidate until no two boxes on one side meet, or as near to
+/// that as the board has room for.
+pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
+    let round = |i: usize, p: [f32; 2]| {
+        let mut b = [p[0], p[1], p[0], p[1]];
+        for (q, _) in &pr.pads[i * 4 + turn[i] as usize] {
+            let q = at(q, p);
+            b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[2]), b[3].max(q[3])];
+        }
+        b
     };
+    let stands = |i: usize, p: [f32; 2]| Stands { i, full: at(&pr.ext[i * 4 + turn[i] as usize], p), body: pr.body_at(i, p, turn[i]), pads: round(i, p) };
     // Where the middle may be so that the body stays inside the board.
     let range = |i: usize| {
         let e = pr.ext[i * 4 + turn[i] as usize];
@@ -28,50 +87,85 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> usize {
         let hi = [pr.inner[2] - (e[2] - h), pr.inner[3] - (e[3] - h)];
         (lo, hi)
     };
-    let mut placed: Vec<(usize, [f32; 4])> = (0..pr.np).filter(|i| !pr.movable[*i] && pr.side[*i] != 0).map(|i| (i, bx(i, pos[i]))).collect();
+    let mut placed: Vec<Stands> = (0..pr.np).filter(|i| !pr.movable[*i] && pr.side[*i] != 0).map(|i| stands(i, pos[i])).collect();
     let mut order: Vec<usize> = (0..pr.np).filter(|i| pr.movable[*i]).collect();
     let area = |i: usize| {
         let e = pr.ext[i * 4];
         (e[2] - e[0]) * (e[3] - e[1])
     };
     order.sort_by(|a, b| area(*b).total_cmp(&area(*a)));
-    let mut stuck = 0;
+    let mut out = Legal::default();
     for i in order {
         let (lo, hi) = range(i);
-        let free = |p: [f32; 2], placed: &[(usize, [f32; 4])]| {
+        let sides = pr.sides(i);
+        let free = |p: [f32; 2], placed: &[Stands], need: Need| {
             // A part bound to an edge looks along it only.
             if pr.edge[i] != 0 && pr.hold(i, p, turn[i]) != p {
                 return false;
             }
-            let b = bx(i, p);
-            p[0] >= lo[0] - 1e-4 && p[0] <= hi[0] + 1e-4 && p[1] >= lo[1] - 1e-4 && p[1] <= hi[1] + 1e-4 && !placed.iter().any(|(j, q)| pr.side[i] & pr.side[*j] != 0 && boxes_meet(&b, q) && (pr.sub_range[i][1] == 0 && pr.sub_range[*j][1] == 0 || pr.pair_overlap(i, p, turn[i], *j, pos[*j], turn[*j]) > 0.0))
-        };
-        let at = pr.hold(i, [pos[i][0].clamp(lo[0], hi[0].max(lo[0])), pos[i][1].clamp(lo[1], hi[1].max(lo[1]))], turn[i]);
-        let mut best: Option<[f32; 2]> = free(at, &placed).then_some(at);
-        // Rings of growing radius on a grid; on each ring the nearest free spot wins.
-        let mut ring: i32 = 1;
-        while best.is_none() && ring as f32 * STEP <= REACH {
-            let mut cand: Option<(f32, [f32; 2])> = None;
-            for dx in -ring..=ring {
-                for dy in -ring..=ring {
-                    if dx.abs() != ring && dy.abs() != ring {
-                        continue;
-                    }
-                    let p = [at[0] + dx as f32 * STEP, at[1] + dy as f32 * STEP];
-                    let d = ((p[0] - pos[i][0]).powi(2) + (p[1] - pos[i][1]).powi(2)).sqrt();
-                    if cand.is_none_or(|c| d < c.0) && free(p, &placed) {
-                        cand = Some((d, p));
+            if p[0] < lo[0] - 1e-4 || p[0] > hi[0] + 1e-4 || p[1] < lo[1] - 1e-4 || p[1] > hi[1] + 1e-4 {
+                return false;
+            }
+            let me = stands(i, p);
+            if pr.blocks.iter().any(|(b, s)| s & sides != 0 && boxes_meet(&me.body, b)) {
+                return false;
+            }
+            !placed.iter().any(|o| {
+                let j = o.i;
+                if sides & pr.sides(j) == 0 {
+                    return false;
+                }
+                match need {
+                    Need::Room => boxes_meet(&me.full, &o.full) && (pr.sub_range[i][1] == 0 && pr.sub_range[j][1] == 0 || pr.pair_overlap(i, p, turn[i], j, pos[j], turn[j]) > 0.0),
+                    Need::Body => boxes_meet(&me.body, &o.body),
+                    Need::Pads => {
+                        boxes_meet(&me.pads, &o.pads)
+                            && pr.pads[i * 4 + turn[i] as usize].iter().any(|(a, sa)| {
+                                let a = at(a, p);
+                                boxes_meet(&a, &o.pads) && pr.pads[j * 4 + turn[j] as usize].iter().any(|(b, sb)| sa & sb != 0 && boxes_meet(&a, &at(b, pos[j])))
+                            })
                     }
                 }
+            })
+        };
+        let from = pr.hold(i, [pos[i][0].clamp(lo[0], hi[0].max(lo[0])), pos[i][1].clamp(lo[1], hi[1].max(lo[1]))], turn[i]);
+        let mut found = None;
+        for need in [Need::Room, Need::Body, Need::Pads] {
+            let mut best: Option<[f32; 2]> = free(from, &placed, need).then_some(from);
+            // Rings of growing radius on a grid; on each ring the nearest free spot wins.
+            let mut ring: i32 = 1;
+            while best.is_none() && ring as f32 * STEP <= REACH {
+                let mut cand: Option<(f32, [f32; 2])> = None;
+                for dx in -ring..=ring {
+                    for dy in -ring..=ring {
+                        if dx.abs() != ring && dy.abs() != ring {
+                            continue;
+                        }
+                        let p = [from[0] + dx as f32 * STEP, from[1] + dy as f32 * STEP];
+                        let d = ((p[0] - pos[i][0]).powi(2) + (p[1] - pos[i][1]).powi(2)).sqrt();
+                        if cand.is_none_or(|c| d < c.0) && free(p, &placed, need) {
+                            cand = Some((d, p));
+                        }
+                    }
+                }
+                best = cand.map(|c| c.1);
+                ring += 1;
             }
-            best = cand.map(|c| c.1);
-            ring += 1;
+            if let Some(p) = best {
+                found = Some((p, need));
+                break;
+            }
         }
-        match best {
-            Some(p) => pos[i] = p,
-            None => stuck += 1,
+        match found {
+            Some((p, need)) => {
+                out.moved += ((p[0] - pos[i][0]).abs().max((p[1] - pos[i][1]).abs()) > 1e-3) as usize;
+                out.tight += (need == Need::Body) as usize;
+                out.close += (need == Need::Pads) as usize;
+                pos[i] = p;
+            }
+            None => out.stuck.push(i),
         }
-        placed.push((i, bx(i, pos[i])));
+        placed.push(stands(i, pos[i]));
     }
-    stuck
+    out
 }

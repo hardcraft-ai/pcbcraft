@@ -100,6 +100,21 @@ yours.
 Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped` (each schematic sheet an island) and
 `grid` (coarse grid, parts the same way round).
 
+`pcbcraft place BOARD --gpu` places on the machine's graphics processor instead: `--cands` placements at once (1024)
+from random starts, then `--gens` generations (10) in which the best are annealed again, and the best of all on the
+board. It starts from nothing: where the parts that are not locked stand now does not matter, and locked parts stay.
+It takes `--seed`, `--snap` and `--fit`; the styles and the other options are the processor's placer's. A program
+beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcraft-gpu info` names the GPU and what it
+can hold. What the run prints:
+
+- `legal`: how many parts were moved at the end to stand free of one another, and how many found room only for
+  their body or their pads, not their whole courtyard. Those are the parts to look at.
+- `note     a full board`: the parts were placed closer to one another than usual, as there is no room for more.
+- `off grid`: parts left where they were found, as on the grid their pads would have come too near another's.
+
+A full board is where it helps most. Overlaps that stay mean that the parts do not fit: a bigger board, or parts on
+the back.
+
 ## 5. Your check
 
 Move what has a fixed place and lock it: connectors, mounting holes, anything the enclosure decides. In the app: click,

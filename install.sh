@@ -24,6 +24,8 @@ tar -xzf "$tmp/cmd.tar.gz" -C "$tmp"
 install -m 755 "$tmp/pcbcraft" "$bin/pcbcraft"
 # pcbcraft-store speaks to a PostgreSQL database for pcbcraft db and the daemon; releases before 0.0.41 lack it.
 if [ -f "$tmp/pcbcraft-store" ]; then install -m 755 "$tmp/pcbcraft-store" "$bin/pcbcraft-store"; fi
+# pcbcraft-gpu places on the GPU for pcbcraft place --gpu; releases before 0.1.7 lack it.
+if [ -f "$tmp/pcbcraft-gpu" ]; then install -m 755 "$tmp/pcbcraft-gpu" "$bin/pcbcraft-gpu"; fi
 rm -rf "$share/skill" "$share/recipes" "$share/page"
 tar -xzf "$tmp/skills.tar.gz" -C "$share"
 for s in "$share"/skill/*; do

@@ -321,6 +321,11 @@ pcbcraft: automatic placement and routing for KiCad boards
       --shy X              what a millimetre missing between two parts that wish to stand apart
                            costs, in mm of wiring (default 1, 0 = wishes ignored)
       --seed N --effort X --no-rotate
+      --gpu [--cands 1024] [--gens 10]
+                           place on this machine's GPU instead: that many placements at once from
+                           random starts, the best bred on for that many generations, the winner
+                           made free of overlap. Keeps off locked copper and areas closed to parts.
+                           Goes with --seed, --snap and --fit; takes seconds, so try several seeds
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
                  [--width MM] [--gap MM] [--anew] [-o OUT]
@@ -5212,7 +5217,14 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
+    if !a.has("gpu") {
+        if let Some(o) = ["cands", "gens"].into_iter().find(|o| a.has(o)) {
+            return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
+        }
+    } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
+        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit)"));
+    }
     let source = a.board()?;
     let mut turned = None;
     let (mut b, doc) = match a.get("sides") {
@@ -5296,6 +5308,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         return Ok(missed.is_empty() && chk.count("courtyard") == fixed);
     }
     let quiet = a.has("quiet");
+    if a.has("gpu") {
+        return place_on_gpu(&a, b, &doc, &p, &board_path, &out, had_outline);
+    }
     let mut rec = Recorder::new(a.get("record"), &b)?;
     let rep = place::place(&mut b, &p, &mut |pb, st| {
         rec.event(|| pcbcraft::scene::place_event(pb, st));
@@ -5369,6 +5384,98 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "place", a.get("m").unwrap_or(""), place_params_json(&p), m)?;
     }
     Ok(rep.overlap < 1e-6)
+}
+
+/// `place --gpu`: many placements at once from random starts on this machine's GPU, the best one
+/// made free of overlap, snapped and written as the processor's would be.
+fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams, path: &std::path::Path, out: &std::path::Path, had_outline: bool) -> Result<bool, String> {
+    let quiet = a.has("quiet");
+    let cands = a.num("cands")?.unwrap_or(1024.0).max(8.0) as usize;
+    let gens = a.num("gens")?.unwrap_or(10.0).max(0.0) as usize;
+    let before = b.airwire_length();
+    let fit = p.fit || !had_outline;
+    let done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
+        if !quiet || l.starts_with("  note") {
+            println!("{l}");
+        }
+    })?;
+    println!(
+        "place      {} parts placed on the GPU ({}), the best of {} candidates after {} generation(s), airwires {:.1} -> {:.1} mm, {:.1} s",
+        done.moved_parts,
+        done.gpu,
+        done.cands,
+        done.gens,
+        before,
+        b.airwire_length(),
+        done.seconds
+    );
+    println!("legal      {}", done.words);
+    if p.snap > 0.0 {
+        let (free, was) = (b.clone(), drc::check(&b).count("clearance"));
+        for l in place::snap_lines(&place::snap_to_grid(&mut b, p.snap, None), p.snap) {
+            println!("{l}");
+        }
+        let back = unsnap(&mut b, &free, was);
+        if back > 0 {
+            println!("  off grid   {back} part(s) stay where they were found: on the grid their pads came too near another's");
+        }
+    }
+    if let Some(r) = &done.outline {
+        println!("outline    drawn round the parts: {:.1} x {:.1} mm", r.w(), r.h());
+    }
+    save_over(&b, doc, path, out, &kicad::SaveOptions { outline: done.outline })?;
+    let chk = drc::check(&b);
+    let fixed = chk.courtyard_fixed(&b);
+    println!("check      courtyard overlaps {}{}, clearance {}, edge {}, keep-out {}, airwires {:.1} mm", chk.count("courtyard"), fixed_note(fixed), chk.count("clearance"), chk.count("edge"), chk.count("keepout"), b.airwire_length());
+    if let Some(f) = a.get("svg") {
+        std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    println!("wrote {}", out.display());
+    let mut m = project::characterize(&b, &chk);
+    m.set("seconds", ((done.seconds * 10.0).round() / 10.0).into());
+    let params = Json::obj(vec![
+        ("placer", "gpu".into()),
+        ("gpu", done.gpu.as_str().into()),
+        ("cands", done.cands.into()),
+        ("gens", done.gens.into()),
+        ("seed", (p.seed as f64).into()),
+        ("snap", p.snap.into()),
+        ("fit", fit.into()),
+        ("legalizer", done.words.as_str().into()),
+    ]);
+    if a.has("o") {
+        pcbcraft::service::note_result("place", &params, &m);
+    } else {
+        save_point(out, "place", a.get("m").unwrap_or(""), params, m)?;
+    }
+    Ok(done.legal.stuck.is_empty() && chk.count("courtyard") == fixed)
+}
+
+/// After the snap: the parts whose pads came too near others' by it stand again as on `free`, until
+/// there are no more such faults than the `was` there were. How many went back.
+fn unsnap(b: &mut Board, free: &Board, was: usize) -> usize {
+    let mut back = std::collections::BTreeSet::new();
+    loop {
+        let chk = drc::check(b);
+        if chk.count("clearance") <= was {
+            return back.len();
+        }
+        let n = back.len();
+        for v in chk.violations.iter().filter(|v| v.kind == "clearance") {
+            // "pad U20.6 – pad R187.2": the parts of the pads.
+            for r in v.what.split(' ').filter_map(|w| w.rsplit_once('.').map(|x| x.0)) {
+                if let Some(i) = b.parts.iter().position(|q| q.refdes == r && !q.locked) {
+                    back.insert(i);
+                }
+            }
+        }
+        if back.len() == n {
+            return n;
+        }
+        for &i in &back {
+            b.parts[i].pos = free.parts[i].pos;
+        }
+    }
 }
 
 /// The overlaps between two locked parts, named apart: no placement changes them, and they do not

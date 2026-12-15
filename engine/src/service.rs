@@ -383,16 +383,22 @@ pub fn db_address(store: &Path) -> Option<String> {
 /// pcbcraft-store: named by `PCBCRAFT_STORE`, else beside this pcbcraft, else on the path. The
 /// engine has no dependencies; speaking to PostgreSQL takes some, so that is a program of its own.
 pub fn store_exe() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(STORE_EXE_ENV).filter(|p| !p.is_empty()) {
+    program_beside("pcbcraft-store", STORE_EXE_ENV)
+}
+
+/// A program that comes with this one: named by the environment variable, else beside this
+/// pcbcraft, else on the path.
+pub fn program_beside(name: &str, env: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env).filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    let name = if cfg!(windows) { "pcbcraft-store.exe" } else { "pcbcraft-store" };
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let me = std::env::current_exe().ok();
-    let beside = |p: &Path| p.parent().map(|d| d.join(name)).filter(|f| f.is_file());
+    let beside = |p: &Path| p.parent().map(|d| d.join(&name)).filter(|f| f.is_file());
     me.as_deref()
         .and_then(beside)
         .or_else(|| me.as_deref().and_then(|p| std::fs::canonicalize(p).ok()).as_deref().and_then(beside))
-        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(name)).find(|f| f.is_file())))
+        .or_else(|| std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(&name)).find(|f| f.is_file())))
 }
 
 /// The environment pcbcraft-store is run in: the store whose settings it reads, and the name of

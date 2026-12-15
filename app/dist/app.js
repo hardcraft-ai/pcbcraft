@@ -1275,7 +1275,7 @@ const STAGES = { descent: 'smooth placement', anneal: 'annealing', evolve: 'gene
 function gpuStatus(l) {
   let b = 0;
   for (let q = 1; q < l.c; q++) if (l.score[4 * q + 3] < l.score[4 * b + 3]) b = q;
-  status(`GPU · ${STAGES[l.stage] || l.stage} <b>${Math.round(100 * l.done)} %</b> · ${gprob.c} candidates · best wiring <b>${fmt(l.score[4 * b], 0)} mm</b>` + (gprob.anneal ? '' : ' · too large to anneal on the GPU, smooth placement only'));
+  status(`GPU · ${STAGES[l.stage] || l.stage} <b>${Math.round(100 * l.done)} %</b> · ${gprob.c} candidates · best wiring <b>${fmt(l.score[4 * b], 0)} mm</b>` + (gprob.notes || []).map((n) => ` · ${n}`).join(''));
 }
 let gpuWeb = null;
 const gpuHere = () => (gpuWeb ??= window.pcbcraftGPlace ? pcbcraftGPlace.available() : Promise.resolve('no gplace.js'));
@@ -1305,7 +1305,7 @@ async function gpuPlace(opts = {}) {
   setBusy(true);
   status('GPU · preparing…');
   try {
-    gprob = JSON.parse(await backend.call('gplace_start', { params: JSON.stringify(req) }));
+    gprob = JSON.parse(await backend.call('gplace_start', { params: JSON.stringify({ ...req, ...await pcbcraftGPlace.limits() }) }));
     gview.style.display = 'block';
     const res = await pcbcraftGPlace.run(gprob, {
       look: (l) => { drawGpu(l); gpuStatus(l); return true; },

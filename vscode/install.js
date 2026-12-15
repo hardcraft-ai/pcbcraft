@@ -73,8 +73,8 @@ async function install({ version = 'latest', dir = home(), base } = {}) {
     await unpack(path.join(tmp, name), tmp);
     fs.mkdirSync(dir, { recursive: true });
     let put = 0;
-    // pcbcraft-store (the database) is beside the command from 0.0.41 on.
-    for (const n of ['pcbcraft', 'pcbcraft-store']) {
+    // pcbcraft-store (the database) is beside the command from 0.0.41 on, pcbcraft-gpu from 0.1.7.
+    for (const n of ['pcbcraft', 'pcbcraft-store', 'pcbcraft-gpu']) {
       const src = path.join(tmp, n + exe);
       if (!fs.existsSync(src)) continue;
       const dst = path.join(dir, n + exe);

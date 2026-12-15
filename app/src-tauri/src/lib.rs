@@ -201,12 +201,17 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
 /// the GPU and sends the page the best candidates to draw while they move.
 #[tauri::command]
 fn run_gplace(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
+    // What this GPU gives goes with the request: the engine sizes the run by it.
+    let g = pcbcraft_gplace::gpu::Gpu::new()?;
+    let mut j = pcbcraft::json::Json::parse(&params)?;
+    j.set("max_binding", (g.limits.binding as f64).into());
+    j.set("max_workgroup", (g.limits.workgroup as f64).into());
+    let params = j.write();
     session::run_gplace(
         params,
         events(&app),
         &state,
-        Box::new(|pr, run, pos0, turn0, look| {
-            let g = pcbcraft_gplace::gpu::Gpu::new()?;
+        Box::new(move |pr, run, pos0, turn0, look| {
             let mut last = std::time::Instant::now();
             let o = g.run(pr, run, pos0, turn0, 1, &mut |s| {
                 // A few looks a second: each one is a read back from the GPU and a message.

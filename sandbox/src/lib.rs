@@ -164,11 +164,11 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             // The room the GPU had (op gplace), worked out again from the same board.
             let size = size_of(r);
             let room = size.map(|s| sized(&b, s));
-            let (moved, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
-                Some(job) => job.apply(&mut b, r),
+            let (legal, words, outline) = GPLACE.with(|g| match g.borrow().as_ref() {
+                Some(job) => job.apply(&mut b, r).map(|(l, o)| (l.moved, l.words(&job.pr), o)),
                 None => Err("no board on the GPU: op gplace first".to_string()),
             })?;
-            stats = Json::obj(vec![("legalized", moved.into())]);
+            stats = Json::obj(vec![("legalized", legal.into()), ("legalizer", words.into())]);
             save.outline = outline;
             // The sides given stay as given, centred on the parts (the GPU packs them tight, not
             // spread over the room); the others are drawn round the parts.
