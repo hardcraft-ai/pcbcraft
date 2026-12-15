@@ -10,7 +10,11 @@
 //! without worry): a body is its box drawn in by the radius and grown round again, so that parts
 //! turned against one another stand as near as their rounded corners let them.
 //!
-//! `PCBCRAFT_GPLACE_ANYTURN=step[,rounds[,radius mm]]` turns it on. A step of 90 is the control:
+//! With `moves` the parts may shift as well: that many sweeps in which each part is offered a small
+//! step and turn at once (from 2 mm and 30 degrees down to 0.1 mm and a degree), taken when its
+//! pins come nearer and its body stays clear. The offers come from a fixed sequence of numbers.
+//!
+//! `PCBCRAFT_GPLACE_ANYTURN=step[,rounds[,radius mm[,moves]]]` turns it on. A step of 90 is the control:
 //! the same step after the placement, with quarter turns only. The radius is 1 mm unless said, and
 //! never more than half the body's shorter side; 0 keeps the corners sharp.
 
@@ -31,14 +35,14 @@ pub struct Turned {
 }
 
 /// The step and rounds the environment asks for, if any.
-pub fn from_env() -> Option<(f64, usize, f64)> {
+pub fn from_env() -> Option<(f64, usize, f64, usize)> {
     let v = std::env::var("PCBCRAFT_GPLACE_ANYTURN").ok()?;
     let n: Vec<f64> = v.split(',').map(|s| s.trim().parse().unwrap_or(0.0)).collect();
     let step = n.first().copied().unwrap_or(0.0);
     if step <= 0.0 || step > 180.0 {
         return None;
     }
-    Some((step, n.get(1).copied().filter(|&r| r >= 1.0).map_or(4, |r| r as usize), n.get(2).copied().filter(|&r| r >= 0.0).unwrap_or(1.0)))
+    Some((step, n.get(1).copied().filter(|&r| r >= 1.0).map_or(4, |r| r as usize), n.get(2).copied().filter(|&r| r >= 0.0).unwrap_or(1.0), n.get(3).copied().filter(|&r| r >= 1.0).map_or(0, |r| r as usize)))
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +146,7 @@ fn pins_of(board: &Board, i: usize, c: Pt, a: f64) -> Vec<Pin> {
 }
 
 /// Turn the parts of a placed board that may turn, each to the best of every `step` degrees.
-pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius: f64) -> Turned {
+pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius: f64, moves: usize) -> Turned {
     let np = board.parts.len();
     let mut run = Run::default();
     run.charge_from_env();
@@ -231,7 +235,7 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
                 let ps = pins_of(board, i, mid[i], a);
                 let c = cost(i, &ps, &pins);
                 // A turn has to be worth something: a hundredth of what the part costs, and 0.05 mm.
-                if c.0 + c.1 < best.0 - (0.01 * (now.0 + now.1)).max(0.05) {
+                if c.0 <= now.0 && c.0 + c.1 < best.0 - (0.01 * (now.0 + now.1)).max(0.05) {
                     best = (c.0 + c.1, a, Some((b, ps)));
                 }
             }
@@ -244,6 +248,48 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
         }
         if moved == 0 {
             break;
+        }
+    }
+    // Shifts and turns at once, smaller sweep by sweep.
+    let mut shifted = vec![false; np];
+    if step < 90.0 && moves > 0 {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        for sweep in 0..moves {
+            let t = 1.0 - sweep as f64 / moves as f64;
+            let (dmax, amax) = (0.1 + 1.9 * t, 1.0 + 29.0 * t);
+            for i in 0..np {
+                let (dx, dy, da) = (rnd() * dmax, rnd() * dmax, rnd() * amax);
+                if !may[i] {
+                    continue;
+                }
+                let c = Pt::new(((mid[i].x + dx) * 100.0).round() / 100.0, ((mid[i].y + dy) * 100.0).round() / 100.0);
+                let a = norm_angle(((ang[i] + da) * 10.0).round() / 10.0);
+                let b = body(board, i, c, a, grow, radius);
+                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i]));
+                if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i])) {
+                    continue;
+                }
+                if (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && b.meets(&bodies[j]) && !bodies[i].meets(&bodies[j])) {
+                    continue;
+                }
+                let now = cost(i, &pins[i], &pins);
+                let ps = pins_of(board, i, c, a);
+                let new = cost(i, &ps, &pins);
+                // The charges may not buy a longer way: the pins come no further from theirs.
+                if new.0 <= now.0 && new.0 + new.1 < now.0 + now.1 - 0.01 {
+                    mid[i] = c;
+                    ang[i] = a;
+                    bodies[i] = b;
+                    pins[i] = ps;
+                    shifted[i] = true;
+                }
+            }
         }
     }
     // Off the quarter turns the angle is free: from the best of the steps each part is turned on
@@ -268,7 +314,7 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
                     }
                     let ps = pins_of(board, i, mid[i], a);
                     let c = cost(i, &ps, &pins);
-                    if c.0 + c.1 < best.0 {
+                    if c.0 <= now.0 && c.0 + c.1 < best.0 {
                         best = (c.0 + c.1, a, Some((b, ps)));
                     }
                 }
@@ -283,7 +329,7 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
     }
     for i in 0..np {
         let part = &mut board.parts[i];
-        if (norm_angle(ang[i] - part.rot)).abs() < 1e-9 {
+        if (norm_angle(ang[i] - part.rot)).abs() < 1e-9 && !shifted[i] {
             continue;
         }
         out.parts += 1;

@@ -174,8 +174,8 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
     pr.apply(board, pos, turn);
     // A trial (PCB-395): the parts then turned to any angle, PCBCRAFT_GPLACE_ANYTURN=step[,rounds].
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((step, rounds, radius)) = super::anyturn::from_env() {
-        let t = super::anyturn::settle(pr, board, step, rounds, radius);
+    if let Some((step, rounds, radius, moves)) = super::anyturn::from_env() {
+        let t = super::anyturn::settle(pr, board, step, rounds, radius, moves);
         eprintln!("gplace: any turn at {} degrees: {} part(s) turned, {} off the quarter turns; pins to their nearest {:.1} -> {:.1} mm", t.step, t.parts, t.askew, t.before, t.after);
     }
     let mut outline = None;
