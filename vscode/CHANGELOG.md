@@ -7,6 +7,7 @@ extension itself.
 ## 0.1.7
 
 - The 3D view draws the board's glass fibre: the weave faint through the solder mask, the plies at the cut edges.
+- Tracks are drawn with round corners, and locked parts have a blue dashed frame.
 - It carries the program's 0.1.7: `pcbcraft place --gpu` places on the graphics processor, boards of any size (GitHub
   #30, #31); FLUVA follows track ends left in nothing back to their net and says why one stays, and its tidying after
   routing is many times faster on large boards (GitHub #29); `probe` counts neither pads on two faces as a pitch nor
