@@ -6,7 +6,7 @@
 //! nets the copper joins completely without their charge (`Problem::from_board`): as the wires
 //! are laid there is less that pushes apart, and what is still free may come nearer.
 //!
-//!     PCBCRAFT_FREE_REPLACE=stages[,cands[,gens[,keep][,warm=MM]]]
+//! `PCBCRAFT_FREE_REPLACE=stages[,cands[,gens[,keep][,warm=MM]]]` (the option `--replace`).
 //!
 //! `stages` 2 or more (3: the placement is asked again after a third and after two thirds of the
 //! nets), `cands` and `gens` of each asking (128 and 2). The last stage routes the whole board
@@ -181,6 +181,7 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
             a.said.map_or(String::new(), |w| format!(" ({w})"))
         );
     }
+    eprintln!("fluva: stage {} of {}: the whole board routed{}", st.stages, st.stages, if st.keep { ", on the copper of the stages before" } else { " anew on the placement that came of it" });
     if st.keep {
         let mut p = params.clone();
         p.keep = true;
