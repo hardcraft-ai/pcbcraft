@@ -119,7 +119,9 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
         }
         let mut pitch = f64::INFINITY;
         for (i, a) in smd.iter().enumerate() {
-            for c in &smd[i + 1..] {
+            // Pads on different layers (an edge connector's on both faces), or one pad drawn in
+            // two pieces at one place, have no pitch between them (GitHub #31).
+            for c in smd[i + 1..].iter().filter(|c| a.layers & c.layers != 0 && a.pos.dist(c.pos) > 1e-3) {
                 pitch = pitch.min(a.pos.dist(c.pos));
             }
         }
@@ -159,7 +161,9 @@ pub fn probe(board: &Board, params: &RouteParams) -> Probe {
     if by_pitch > 0.0 {
         reasons.push(format!("pads at {:.2} mm pitch: little room between them for a {} mm track on a {} mm grid", finest_pitch, b.rules.track_width, params.grid));
     }
-    let overlaps = crate::drc::check(&b).count("courtyard");
+    // Two locked parts that overlap were put so (a shield frame and what is in it), as for `place`.
+    let chk = crate::drc::check(&b);
+    let overlaps = chk.count("courtyard") - chk.courtyard_fixed(&b);
     if overlaps * 4 > b.parts.len() {
         reasons.push(format!("{overlaps} courtyards overlap: the board is not placed yet, and these figures say little before it is"));
     }

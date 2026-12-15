@@ -4205,7 +4205,10 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
     let cores = a.num("jobs")?.map(|v| v as usize).unwrap_or(if hurry { all } else { explore::default_threads() });
     let levels = pcbcraft::probe::levels(pr.run_s, pr.run_max_s, cores, hurry);
     // Parts on each other: the board is not placed yet, and its figures say little.
-    let overlaps = drc::check(&b).count("courtyard");
+    // Those between two locked parts are put so and say nothing of it (GitHub #31).
+    let chk = drc::check(&b);
+    let fixed = chk.courtyard_fixed(&b);
+    let overlaps = chk.count("courtyard") - fixed;
     // The look is one round of VINKA, whichever router was asked for.
     let free = p.router == route::RouterKind::Free;
     if a.has("json") {
@@ -4215,6 +4218,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
             j.set("figures_of", route::RouterKind::Grid.name().into());
         }
         j.set("courtyard_overlaps", overlaps.into());
+        j.set("courtyard_fixed", fixed.into());
         j.set("placed", (overlaps == 0).into());
         j.set("cores", cores.into());
         j.set("hurry", hurry.into());
@@ -4264,7 +4268,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
     }
     if overlaps > 0 {
-        println!("placed     not yet: {overlaps} courtyard overlap(s). The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again");
+        println!("placed     not yet: {overlaps} courtyard overlap(s){}. The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again", if fixed == 0 { String::new() } else { format!(", and {fixed} between locked parts, which do not count") });
     }
     println!("difficulty {} ({:.2}): an estimate from one round, not a promise", pr.grade(), pr.difficulty);
     for r in &pr.reasons {
@@ -7359,6 +7363,11 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     let n = drc::settle_ends(b, before);
     if n > 0 {
         println!("  ends       {n} track end(s) that ended in nothing taken up or led on to their net's copper");
+    }
+    let left = drc::ends_left(b, before);
+    if !left.is_empty() {
+        let some: Vec<String> = left.iter().take(12).map(|l| format!("{} ({:.3}, {:.3}) {}: {}", b.net_name(l.net), l.at.x, l.at.y, b.layers[l.layer], l.why)).collect();
+        println!("  ends left  {} track end(s) of this run that end in nothing: {}{}", left.len(), some.join("; "), if left.len() > 12 { " …" } else { "" });
     }
 }
 
