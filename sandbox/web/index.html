@@ -240,7 +240,7 @@ async function gpuSijoita() {
   napit(true);
   const t0 = performance.now(), seed = luku('psiemen'), cands = luku('ehdokkaat'), gens = luku('sukupolvet');
   tila('<b>GPU</b> · preparing…');
-  const prob = await kysy({ op: 'gplace', board: levy.board, cands, seed, gens, ...koko() });
+  const prob = await kysy({ op: 'gplace', board: levy.board, cands, seed, gens, ...koko(), ...await pcbcraftGPlace.limits() });
   if (!prob.ok) { tila(`<span class="huono">GPU placing failed:</span> ${prob.error}`); napit(false); return null; }
   // The candidates are drawn by the app in the frame, as it draws its own GPU runs.
   katselimelle({ type: 'gplace_start', prob });
@@ -259,7 +259,7 @@ async function gpuSijoita() {
         naytaGpu(l);
         let b = 0;
         for (let q = 1; q < l.c; q++) if (l.score[4 * q + 3] < l.score[4 * b + 3]) b = q;
-        tila(`<b>GPU</b> · ${vaiheet[l.stage]} · ${Math.round(100 * l.done)} % · ${l.c} candidates · best wiring ${l.score[4 * b].toFixed(0)} mm` + (prob.anneal ? '' : ' · <span class="huono">too large to anneal on the GPU</span>'));
+        tila(`<b>GPU</b> · ${vaiheet[l.stage]} · ${Math.round(100 * l.done)} % · ${l.c} candidates · best wiring ${l.score[4 * b].toFixed(0)} mm` + (prob.notes || []).map((n) => ` · <span class="huono">${n}</span>`).join(''));
         return true;
       },
       plan: async (score) => {
@@ -276,7 +276,7 @@ async function gpuSijoita() {
   const ap = await kysy({ op: 'gplace_apply', board: levy.board, pos: Array.from(res.pos.subarray(2 * b * np, 2 * (b + 1) * np)), turn: Array.from(res.turn.subarray(b * np, (b + 1) * np)), fit: true, ...koko() });
   if (!ap.ok) { tila(`<span class="huono">GPU placing failed:</span> ${ap.error}`); napit(false); nayta(); return null; }
   ap.s = (performance.now() - t0) / 1000;
-  kirjaa(ap, `placed on the GPU (${cands} candidates, ${prob.anneal ? gens : 0} generations, seed ${seed}${kokoSanoin()}, ${(res.ms / 1000).toFixed(1)} s on the GPU)`);
+  kirjaa(ap, `placed on the GPU (${prob.c} candidates, ${prob.anneal ? gens : 0} generations, seed ${seed}${kokoSanoin()}, ${(res.ms / 1000).toFixed(1)} s on the GPU)`);
   return ap;
 }
 function naytaSijoittaja() {

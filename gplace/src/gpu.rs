@@ -5,7 +5,7 @@
 
 use pcbcraft::gplace::evo::Evo;
 use pcbcraft::gplace::problem::Problem;
-use pcbcraft::gplace::{evo_words, fits_annealing, params_words, Breed, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP, SHADER};
+use pcbcraft::gplace::{annealing_off, evo_words, params_words, shader_for, Breed, Limits, Out, Run, P_ASTEPS, P_BREEDS, P_TEMP};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -13,6 +13,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
+    pub limits: Limits,
 }
 
 fn bytes(w: &[u32]) -> Vec<u8> {
@@ -20,7 +21,7 @@ fn bytes(w: &[u32]) -> Vec<u8> {
 }
 
 fn words(b: &[u8]) -> Vec<u32> {
-    b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
 /// What a caller sees of the run between pieces.
@@ -84,10 +85,25 @@ impl Gpu {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }))
             .map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
-        // The defaults of WebGPU: what runs here runs in a browser too.
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("gplace"), required_limits: wgpu::Limits::default(), ..Default::default() }))
+        // WebGPU's least but for the sizes of buffers and of a workgroup's memory, where the adapter
+        // gives what it has: a large board with many candidates needs more than 128 MB (GitHub #31).
+        let has = adapter.limits();
+        let base = wgpu::Limits::default();
+        let want = wgpu::Limits {
+            max_storage_buffer_binding_size: has.max_storage_buffer_binding_size.max(base.max_storage_buffer_binding_size),
+            max_buffer_size: has.max_buffer_size.max(base.max_buffer_size),
+            max_compute_workgroup_storage_size: has.max_compute_workgroup_storage_size.max(base.max_compute_workgroup_storage_size),
+            ..base
+        };
+        let limits = Limits { binding: (want.max_storage_buffer_binding_size as u64).min(want.max_buffer_size), workgroup: want.max_compute_workgroup_storage_size as u64 };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("gplace"), required_limits: want, ..Default::default() }))
             .map_err(|e| format!("GPU: {e}"))?;
-        Ok(Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend) })
+        Ok(Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), limits })
+    }
+
+    /// Whether the annealing can take this board here.
+    pub fn anneals(&self, pr: &Problem) -> bool {
+        annealing_off(pr, &self.limits).is_none()
     }
 
     pub fn session(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32]) -> Session<'_> {
@@ -111,7 +127,7 @@ impl Gpu {
         m[4 + c..4 + c + c * np].copy_from_slice(turn0);
         let b_m = buf("M", &bytes(&m), rw);
 
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("place.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_for(pr, self.anneals(pr)).into()) });
         let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -145,7 +161,7 @@ impl Gpu {
             c,
             np,
             iters: run.iters,
-            asteps: if fits_annealing(pr) { run.asteps } else { 0 },
+            asteps: if self.anneals(pr) { run.asteps } else { 0 },
             rot_every: run.rot_every,
             rot_until: run.rot_until,
             k: 0,
@@ -177,14 +193,14 @@ impl Gpu {
     /// pieces with a snapshot when `every` pieces have passed (0: never); false from it stops.
     pub fn run(&self, pr: &Problem, run: &Run, pos0: &[[f32; 2]], turn0: &[u32], every: usize, look: &mut dyn FnMut(&Snapshot) -> bool) -> Out {
         let mut s = self.session(pr, run, pos0, turn0);
-        let anneal = fits_annealing(pr);
+        let anneal = self.anneals(pr);
         let gens = if anneal { run.gens } else { 0 };
         let total = (run.iters.div_ceil(50) + s.asteps.div_ceil(20) + gens * run.grounds.div_ceil(50)).max(1) as f32;
         let mut piece = 0usize;
         let mut go = true;
         let mut tick = |s: &Session, stage: &'static str, go: &mut bool| {
             piece += 1;
-            if every > 0 && piece % every == 0 && *go {
+            if every > 0 && piece.is_multiple_of(every) && *go {
                 *go = look(&s.snapshot(stage, piece as f32 / total));
             }
         };
@@ -328,7 +344,7 @@ impl Session<'_> {
     pub fn scores(&self) -> Vec<[f32; 4]> {
         self.score();
         let w = self.read(&self.b_m, self.o_turn() + 2 * self.c * self.np, 4 * self.c);
-        w.chunks_exact(4).map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1]), f32::from_bits(q[2]), f32::from_bits(q[3])]).collect()
+        w.as_chunks::<4>().0.iter().map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1]), f32::from_bits(q[2]), f32::from_bits(q[3])]).collect()
     }
 
     /// Start a generation: the children made from their parents, the elite frozen, and then
@@ -359,7 +375,7 @@ impl Session<'_> {
 
     pub fn snapshot(&self, stage: &'static str, done: f32) -> Snapshot {
         let (c, np) = (self.c, self.np);
-        let pos = self.read(&self.b_pos[self.flip], 0, 2 * c * np).chunks_exact(2).map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1])]).collect();
+        let pos = self.read(&self.b_pos[self.flip], 0, 2 * c * np).as_chunks::<2>().0.iter().map(|q| [f32::from_bits(q[0]), f32::from_bits(q[1])]).collect();
         let m = self.read(&self.b_m, self.o_turn(), 2 * c * np);
         Snapshot { stage, done, pos, turn: m[..c * np].iter().map(|t| t & 3).collect(), heat: m[c * np..].iter().map(|h| f32::from_bits(*h)).collect(), score: self.scores() }
     }

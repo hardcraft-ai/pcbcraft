@@ -5,12 +5,14 @@
 //! the page's (sandbox/web/gplace.js) or the native driver's (crate pcbcraft-gplace).
 //!
 //! Requests and answers are JSON, the same for every host:
-//!   start  {"cands":512,"seed":1,"iters":1500,"gens":10}
+//!   start  {"cands":512,"seed":1,"iters":1500,"gens":10,"max_binding":134217728,"max_workgroup":16384}
+//!          (the last two what the GPU gives, bytes; WebGPU's least when not told)
 //!   plan   {"score":[wire, overlap, overhang, total, ...]}
 //!   apply  {"pos":[x, y, ...],"turn":[...],"fit":true}
 
 use super::evo::Evo;
-use super::{evo_words, fits_annealing, params_words, starts, Problem, Run, SHADER};
+use super::legal::{legalize, Legal};
+use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, Limits, Problem, Run};
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
@@ -22,6 +24,8 @@ pub struct Job {
     /// The random starts: per candidate the middles and turns of all parts.
     pub pos0: Vec<[f32; 2]>,
     pub turn0: Vec<u32>,
+    /// What the person should know of the run: fewer candidates than asked, no annealing and why.
+    pub notes: Vec<String>,
 }
 
 fn num(r: &Json, k: &str) -> Option<f64> {
@@ -49,6 +53,36 @@ impl Job {
         (run, num(r, "seed").unwrap_or(1.0).max(0.0) as u64)
     }
 
+    /// The run of a board's tables with a request: no more candidates than the GPU's buffers hold,
+    /// the annealing where its memory is enough, the random starts (`held`: where the parts stand).
+    pub fn of(pr: Problem, held: &[[f32; 2]], r: &Json) -> Result<Job, String> {
+        let (mut run, seed) = Job::run_of(r);
+        let lim = Limits::default();
+        let lim = Limits { binding: num(r, "max_binding").map_or(lim.binding, |v| v as u64), workgroup: num(r, "max_workgroup").map_or(lim.workgroup, |v| v as u64) };
+        let mut notes = Vec::new();
+        // No more candidates than the GPU's buffers hold (GitHub #31).
+        let most = most_cands(&pr, &lim);
+        if most < 8 {
+            return Err(format!("this board is too large for the GPU: its buffers take {} MB, a candidate of {} parts and {} nets too much of it", lim.binding >> 20, pr.np, pr.nn()));
+        }
+        if run.cands > most {
+            notes.push(format!("{most} candidates in place of {}: the GPU takes buffers of {} MB at the most", run.cands, lim.binding >> 20));
+            run.cands = most;
+        }
+        if pr.ease < 1.0 {
+            notes.push(format!("a full board: the parts have {:.0} % of the usual room round them", 100.0 * pr.ease));
+        }
+        if let Some(why) = annealing_off(&pr, &lim) {
+            run.asteps = 0;
+            run.gens = 0;
+            notes.push(why);
+        }
+        let (pos0, turn0) = starts(&pr, held, run.cands, seed);
+        let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64 ^ seed);
+        evo.cap = run.cap;
+        Ok(Job { pr, run, evo, pos0, turn0, notes })
+    }
+
     /// The board for the GPU, and the answer to send the page: the shader, the board as tables,
     /// the run's parameters and starts, and what it needs to draw the candidates (each part's box
     /// in four turns with its halo, its pins).
@@ -59,25 +93,18 @@ impl Job {
         if pr.n_movable() == 0 {
             return Err("nothing on the board moves".into());
         }
-        let (mut run, seed) = Job::run_of(r);
-        let anneal = fits_annealing(&pr);
-        if !anneal {
-            run.asteps = 0;
-            run.gens = 0;
-        }
         let (held, _) = pr.read(&b);
-        let (pos0, turn0) = starts(&pr, &held, run.cands, seed);
-        let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64 ^ seed);
-        evo.cap = run.cap;
-        let flat: Vec<f32> = pos0.iter().flatten().copied().collect::<Vec<f32>>();
+        let job = Job::of(pr, &held, r)?;
+        let (pr, run, anneal) = (&job.pr, &job.run, job.run.asteps > 0);
+        let flat: Vec<f32> = job.pos0.iter().flatten().copied().collect::<Vec<f32>>();
         let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();
         let pinoff: Vec<f32> = pr.pin_off.iter().flatten().copied().collect();
         let j = Json::obj(vec![
-            ("shader", SHADER.into()),
+            ("shader", shader_for(pr, anneal).into()),
             ("S", nums(&pr.pack())),
-            ("params", nums(&params_words(&pr, &run))),
+            ("params", nums(&params_words(pr, run))),
             ("pos0", nums(&flat)),
-            ("turn0", nums(&turn0)),
+            ("turn0", nums(&job.turn0)),
             ("c", run.cands.into()),
             ("np", pr.np.into()),
             ("nn", pr.nn().into()),
@@ -89,6 +116,7 @@ impl Job {
             ("gens", run.gens.into()),
             ("grounds", run.grounds.into()),
             ("anneal", anneal.into()),
+            ("notes", Json::Arr(job.notes.iter().map(|s| s.as_str().into()).collect())),
             ("inner", nums(&pr.inner)),
             ("ext", nums(&ext)),
             ("halo", nums(&pr.halo)),
@@ -98,7 +126,7 @@ impl Job {
             ("pin_part", nums(&pr.pin_part)),
             ("pin_off", nums(&pinoff)),
         ]);
-        Ok((Job { pr, run, evo, pos0, turn0 }, j))
+        Ok((job, j))
     }
 
     /// The next generation from the candidates' figures (4 per candidate): the breeds and the
@@ -119,39 +147,62 @@ impl Job {
         ]))
     }
 
-    /// The winner on the board: made free of overlap, the parts put where it has them. Gives how
-    /// many parts the legalizer moved, and with "fit" (the default) the outline drawn round them.
-    pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(usize, Option<Aabb>), String> {
+    /// The winner on the board: made free of overlap, the parts put where it has them. Gives what
+    /// the legalizer did, and with "fit" (the default) the outline drawn round them.
+    pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(Legal, Option<Aabb>), String> {
         let mut pos: Vec<[f32; 2]> = f32s(r, "pos").as_chunks::<2>().0.to_vec();
         let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 3).collect();
         self.apply_candidate(board, &mut pos, &turn, r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
-    pub fn apply_candidate(&self, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(usize, Option<Aabb>), String> {
-        let pr = &self.pr;
-        if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
-            return Err(format!("a candidate of this board has {} parts", pr.np));
-        }
-        let moved = super::legal::legalize(pr, pos, turn);
-        pr.apply(board, pos, turn);
-        let mut outline = None;
-        if fit {
-            let mut bb = Aabb::empty();
-            for part in &board.parts {
-                let a = part.abs_body();
-                bb.add(a.lo);
-                bb.add(a.hi);
-            }
-            if !bb.is_empty() {
-                let g = bb.grow(crate::place::PlaceParams::default().edge_margin);
-                let (dn, up) = (|v: f64| (v * 2.0).floor() / 2.0, |v: f64| (v * 2.0).ceil() / 2.0);
-                let r = Aabb { lo: Pt::new(dn(g.lo.x), dn(g.lo.y)), hi: Pt::new(up(g.hi.x), up(g.hi.y)) };
-                board.edges = vec![(r.lo, Pt::new(r.hi.x, r.lo.y)), (Pt::new(r.hi.x, r.lo.y), r.hi), (r.hi, Pt::new(r.lo.x, r.hi.y)), (Pt::new(r.lo.x, r.hi.y), r.lo)];
-                outline = Some(r);
-            }
-        }
-        Ok((moved, outline))
+    pub fn apply_candidate(&self, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
+        apply_candidate(&self.pr, board, pos, turn, fit)
     }
+}
+
+/// A candidate put on the board: free of overlap first, then the parts where it has them, and with
+/// `fit` the outline drawn round them.
+pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
+    if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
+        return Err(format!("a candidate of this board has {} parts", pr.np));
+    }
+    let legal = legalize(pr, pos, turn);
+    pr.apply(board, pos, turn);
+    let mut outline = None;
+    if fit {
+        let mut bb = Aabb::empty();
+        for part in &board.parts {
+            let a = part.abs_body();
+            bb.add(a.lo);
+            bb.add(a.hi);
+        }
+        if !bb.is_empty() {
+            let g = bb.grow(crate::place::PlaceParams::default().edge_margin);
+            let (dn, up) = (|v: f64| (v * 2.0).floor() / 2.0, |v: f64| (v * 2.0).ceil() / 2.0);
+            let r = Aabb { lo: Pt::new(dn(g.lo.x), dn(g.lo.y)), hi: Pt::new(up(g.hi.x), up(g.hi.y)) };
+            board.edges = vec![(r.lo, Pt::new(r.hi.x, r.lo.y)), (Pt::new(r.hi.x, r.lo.y), r.hi), (r.hi, Pt::new(r.lo.x, r.hi.y)), (Pt::new(r.lo.x, r.hi.y), r.lo)];
+            outline = Some(r);
+        }
+    }
+    Ok((legal, outline))
+}
+
+/// What pcbcraft-gpu is asked, one line of JSON: the tables of the board, where the parts stand,
+/// and the run ("cands", "gens", "seed").
+pub fn ask(pr: &Problem, held: &[[f32; 2]], cands: usize, gens: usize, seed: u64) -> Json {
+    Json::obj(vec![("problem", pr.to_json()), ("held", nums(&held.concat())), ("cands", cands.into()), ("gens", gens.into()), ("seed", (seed as f64).into())])
+}
+
+/// The job in such a question, with the GPU's limits.
+pub fn asked(mut r: Json, lim: &Limits) -> Result<Job, String> {
+    let pr = Problem::from_json(r.get("problem").ok_or("no problem in the question")?)?;
+    let held: Vec<[f32; 2]> = f32s(&r, "held").as_chunks::<2>().0.to_vec();
+    if held.len() != pr.np {
+        return Err("the question does not say where every part stands".into());
+    }
+    r.set("max_binding", (lim.binding as f64).into());
+    r.set("max_workgroup", (lim.workgroup as f64).into());
+    Job::of(pr, &held, &r)
 }
 
 #[cfg(test)]
@@ -171,7 +222,7 @@ mod tests {
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);
-        assert!((0..9).all(|k| s[k] <= s[k + 1]) && s[0] == 10);
+        assert!((0..10).all(|k| s[k] <= s[k + 1]) && s[0] == 11);
         assert_eq!((s[1] - s[0]) as usize, job.pr.gpu_boxes().len() * 4);
         let score: Vec<Json> = (0..16).flat_map(|c| [Json::Num(50.0 + c as f64), Json::Num(0.0), Json::Num(0.0), Json::Num(50.0 + c as f64)]).collect();
         let p = job.plan(&Json::obj(vec![("score", Json::Arr(score))])).unwrap();
@@ -189,5 +240,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A full board: 60 parts where the usual spacing has room for a few, a locked part among them,
+    /// an area closed to parts and locked copper. No pad comes on another part's, nothing stands
+    /// in the area or on the copper, and what the legalizer did is told (GitHub #30).
+    #[test]
+    fn a_full_board_is_made_free_of_pads_on_pads() {
+        use crate::drc;
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 60, seed: 4, ..Default::default() });
+        let (mut board, _) = crate::kicad::parse(&text).unwrap();
+        board.drop_copper();
+        let body: f64 = board.parts.iter().map(|p| p.body.area()).sum();
+        let side = (body / 0.62).sqrt();
+        let (lo, hi) = (Pt::new(100.0, 100.0), Pt::new(100.0 + side, 100.0 + side));
+        board.edges = vec![(lo, Pt::new(hi.x, lo.y)), (Pt::new(hi.x, lo.y), hi), (hi, Pt::new(lo.x, hi.y)), (Pt::new(lo.x, hi.y), lo)];
+        for p in board.parts.iter_mut() {
+            p.locked = false;
+        }
+        let first = board.parts.iter().position(|p| p.pads.len() == 2).unwrap();
+        board.parts[first].locked = true;
+        board.parts[first].pos = Pt::new(100.0 + side / 2.0, 100.0 + side / 2.0);
+        let shut = [Pt::new(lo.x, lo.y), Pt::new(lo.x + 4.0, lo.y), Pt::new(lo.x + 4.0, lo.y + 4.0), Pt::new(lo.x, lo.y + 4.0)];
+        board.keepouts.push(crate::board::Keepout { poly: shut.to_vec(), layers: 0, no_tracks: false, no_vias: false, no_pour: false, no_parts: true });
+        board.tracks.push(crate::board::Track { a: Pt::new(hi.x - 5.0, hi.y - 5.0), b: Pt::new(hi.x - 2.0, hi.y - 5.0), width: 0.2, layer: 0, net: 1, locked: true });
+        let (job, j) = Job::start(&board, &Json::parse(r#"{"cands":8,"seed":3}"#).unwrap()).unwrap();
+        assert!(job.pr.ease < 1.0 && job.run.gens > 0, "{}", job.pr.ease);
+        assert_eq!(j.get("notes").unwrap().as_arr().len(), 1);
+        let np = job.pr.np;
+        for c in 0..4 {
+            let mut b = board.clone();
+            let mut pos = job.pos0[c * np..(c + 1) * np].to_vec();
+            let turn = job.turn0[c * np..(c + 1) * np].to_vec();
+            let (legal, _) = job.apply_candidate(&mut b, &mut pos, &turn, false).unwrap();
+            assert!(legal.stuck.is_empty(), "{}", legal.words(&job.pr));
+            let rep = drc::check(&b);
+            assert_eq!((rep.count("clearance"), rep.count("edge")), (0, 0), "{}", legal.words(&job.pr));
+            for i in (0..np).filter(|&i| job.pr.movable[i]) {
+                assert!(job.pr.block_overlap(i, pos[i], turn[i], job.pr.blocks.len()) < 1e-3, "{} in what is closed", job.pr.refdes[i]);
+            }
+        }
+    }
+
+    /// The annealing's tables take the board's own size, candidates are cut to what the buffers
+    /// hold, and a board past the GPU's memory is told why it goes without (GitHub #30, #31).
+    #[test]
+    fn sizes_follow_the_board_and_the_gpu() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 230, seed: 5, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let (job, j) = Job::start(&board, &Json::parse(r#"{"cands":64,"gens":3}"#).unwrap()).unwrap();
+        assert!(job.run.gens == 3 && job.pr.np >= 230, "230 parts are annealed");
+        assert!(j.get("shader").and_then(|s| s.as_str()).unwrap().contains(&format!("const MAX_NP = {}u;", job.pr.np)));
+        let (job, j) = Job::start(&board, &Json::parse(r#"{"cands":4096,"gens":3,"max_binding":8388608,"max_workgroup":2048}"#).unwrap()).unwrap();
+        let (np, nn) = (job.pr.np, job.pr.nn());
+        assert!(job.run.cands < 4096 && job.run.cands * (np + 3 * nn) * 16 <= 8388608);
+        assert_eq!((job.run.gens, job.run.asteps), (0, 0));
+        assert_eq!(job.pos0.len(), job.run.cands * np);
+        let notes = j.get("notes").unwrap().write();
+        assert!(notes.contains("in place of 4096") && notes.contains("annealing off"), "{notes}");
+    }
+
+    /// The question to pcbcraft-gpu holds the whole problem: what comes out of it is the same.
+    #[test]
+    fn the_question_survives_the_trip() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 40, seed: 6, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let pr = Problem::from_board(&board, 1.0);
+        let (held, _) = pr.read(&board);
+        let q = ask(&pr, &held, 64, 3, 9).write();
+        let job = asked(Json::parse(&q).unwrap(), &Limits::default()).unwrap();
+        assert_eq!(job.pr.pack(), pr.pack());
+        assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));
+        assert_eq!((job.pos0.clone(), job.turn0.clone()), starts(&pr, &held, 64, 9));
     }
 }

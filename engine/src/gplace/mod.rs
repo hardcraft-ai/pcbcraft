@@ -15,6 +15,8 @@
 //!
 //! The way began as the spike `spikes/gpuplace` on the branch spike/gpu-place (PCB-350).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ask;
 pub mod evo;
 pub mod job;
 pub mod legal;
@@ -25,8 +27,31 @@ pub mod cpu;
 
 pub use problem::Problem;
 
-/// The shader, for a driver of its own (the browser's).
-pub const SHADER: &str = include_str!("place.wgsl");
+const SHADER: &str = include_str!("place.wgsl");
+
+/// What the GPU gives: the largest storage buffer a shader may be bound to, and the memory of one
+/// workgroup, bytes. By default what WebGPU promises everywhere; most GPUs give more when asked.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub binding: u64,
+    pub workgroup: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { binding: 128 << 20, workgroup: 16 << 10 }
+    }
+}
+
+/// The shader with the annealing's tables of this board's size. Without annealing (`annealing_off`)
+/// they are of a small size, so that the module compiles on any GPU.
+pub fn shader_for(pr: &Problem, anneal: bool) -> String {
+    let (np, nn, pn) = if anneal { (pr.np, pr.nn(), pr.max_part_nets()) } else { (96, 128, 48) };
+    SHADER
+        .replace("const MAX_NP = 96u;", &format!("const MAX_NP = {}u;", np.max(1)))
+        .replace("const MAX_NN = 128u;", &format!("const MAX_NN = {}u;", nn.max(1)))
+        .replace("const MAX_PART_NETS = 48u;", &format!("const MAX_PART_NETS = {}u;", pn.max(1)))
+}
 
 /// Parameters of a run.
 #[derive(Clone, Debug)]
@@ -116,7 +141,7 @@ pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
         f(run.lr0), f(run.lr1), f(run.mu), f(run.penalty),
         run.amoves as u32, run.asteps as u32, run.metric, 0,
         f(run.t0), f(run.t1), f(run.r0), f(run.r1),
-        f(run.diag), 0, 0, 0,
+        f(run.diag), pr.gpu_blocks() as u32, 0, 0,
     ]
 }
 pub const P_ASTEPS: usize = 17;
@@ -212,12 +237,31 @@ pub fn starts(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64) -> (Vec<
     (pos, turn)
 }
 
-/// Sizes the annealing holds in a workgroup's memory (MAX_NP, MAX_NN, MAX_PART_NETS in place.wgsl).
-pub const MAX_NP: usize = 96;
-pub const MAX_NN: usize = 128;
-pub const MAX_PART_NETS: usize = 48;
+/// The memory of one workgroup the annealing needs for this board, bytes: the parts' middles and
+/// turns, the boxes of the nets, those of one part's nets twice over, and the threads' own sums.
+pub fn workgroup_bytes(pr: &Problem) -> u64 {
+    (pr.np * 12 + pr.nn() * 16 + pr.max_part_nets() * 20 + 32 * 24 + 64) as u64
+}
 
-/// Whether the annealing can take this board; without it only the smooth stage runs.
-pub fn fits_annealing(pr: &Problem) -> bool {
-    pr.np <= MAX_NP && pr.nn() <= MAX_NN && pr.max_part_nets() <= MAX_PART_NETS
+/// Why the annealing cannot take this board on this GPU, or None when it can; without it only the
+/// smooth stage runs.
+pub fn annealing_off(pr: &Problem, lim: &Limits) -> Option<String> {
+    let need = workgroup_bytes(pr);
+    (need > lim.workgroup).then(|| {
+        format!(
+            "annealing off, smooth placement only: {} parts and {} nets need {:.1} kB of the GPU's workgroup memory, it gives {:.1}",
+            pr.np,
+            pr.nn(),
+            need as f64 / 1024.0,
+            lim.workgroup as f64 / 1024.0
+        )
+    })
+}
+
+/// The most candidates of this board whose tables fit the GPU's buffers.
+pub fn most_cands(pr: &Problem, lim: &Limits) -> usize {
+    let (np, nn) = (pr.np as u64, pr.nn() as u64);
+    // The largest of them per candidate: Adam's moments and the nets' sums and boxes.
+    let per = ((np + 3 * nn) * 16).max(4 * (5 + 2 * np)).max(1);
+    (lim.binding.saturating_sub(64) / per) as usize
 }

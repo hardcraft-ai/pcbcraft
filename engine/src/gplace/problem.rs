@@ -2,9 +2,10 @@
 //! The board as flat arrays, the same for the GPU and the CPU: parts as boxes round their middle in
 //! four turns, pins as offsets from that middle, nets as lists of pins.
 
-use crate::board::{Board, NO_NET};
-use crate::place::{propose_size, PlaceParams};
+use crate::board::{Board, PadKind, NO_NET};
+use crate::place::{locked_copper, propose_size, Mask, PlaceParams, INNER};
 use crate::geom::{rot, Aabb, Pt};
+use crate::json::Json;
 
 /// Spacing and pin room as the engine's placer has them by default (place.rs, PlaceParams).
 pub const SPACING: f64 = 0.5;
@@ -13,6 +14,11 @@ pub const EDGE_MARGIN: f64 = 1.5;
 pub const WEAK: f32 = 0.2;
 pub const TIE_WEIGHT: f32 = 3.0;
 pub const GROUP_WEIGHT: f32 = 0.5;
+/// The most of the board's room the parts' boxes with their halos may take. On a fuller board the
+/// halos and the margin at the edge are drawn in together until this holds (`Problem::ease`):
+/// with the full spacing there would be no place for every part, and the legalizer, finding none,
+/// would leave parts on one another (GitHub #30).
+pub const FILL: f64 = 0.8;
 
 pub struct Problem {
     /// Parts (all of them, fixed ones too).
@@ -54,6 +60,25 @@ pub struct Problem {
     pub edge: Vec<u32>,
     /// Per part, a turn it must keep (a connector facing out), or -1.
     pub fix_turn: Vec<i32>,
+    /// What else is closed to the bodies of the parts that move, in board coordinates with the
+    /// sides it is closed to (1 front, 2 back, 4 parts with pins through the board): areas no part
+    /// may stand in, the room outside an outline that is no plain rectangle, the pads of fixed
+    /// frames and board-sized parts, locked copper with its clearance. The largest first.
+    pub blocks: Vec<([f32; 4], u32)>,
+    /// Per part and turn (4 per part), its pads as boxes round its middle, grown by half the
+    /// clearance, with their sides as in `blocks`: what must not meet where bodies have to.
+    pub pads: Vec<Vec<([f32; 4], u32)>>,
+    /// The share of the usual spacing the parts have: 1, or less on a board too full for it.
+    pub ease: f64,
+}
+
+/// The sides of a pad, as in `Problem::blocks`.
+fn pad_sides(d: &crate::board::Pad, nl: usize) -> u32 {
+    if d.kind == PadKind::Smd {
+        (d.layers & 1 != 0) as u32 | ((d.layers >> (nl - 1) & 1 != 0) as u32) << 1
+    } else {
+        3 | INNER as u32
+    }
 }
 
 /// The shape of a macro in its anchor's own frame: boxes with each its halo (mm), and the halo
@@ -89,6 +114,37 @@ impl Problem {
     pub fn from_board_shaped(board: &Board, room: f64, shapes: &std::collections::HashMap<String, Shape>) -> Problem {
         let outline = Self::room(board);
         let board_area = outline.area();
+        let nl = board.layers.len().max(1);
+        // A fixed part the size of the board, and a fixed frame (the walls of a shield), is no
+        // obstacle as a whole, for parts may stand in it: its pads are.
+        let open = |part: &crate::board::Part, movable: bool| !movable && (part.abs_body().area() > 0.4 * board_area || part.hollow.is_some());
+        let moves = |part: &crate::board::Part| !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
+        let full_halo = |part: &crate::board::Part| SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
+        // How near the edge a part may come at the least.
+        let near = (board.rules.edge_clearance + 0.05).min(EDGE_MARGIN);
+        let margin = |ease: f64| near + (EDGE_MARGIN - near) * ease;
+        // How full the fuller side is with that share of the spacing.
+        let fill = |ease: f64| {
+            let mut side = [0.0f64; 2];
+            for part in board.parts.iter().filter(|q| !open(q, moves(q))) {
+                let h = 2.0 * ease * full_halo(part);
+                let a = (part.body.w() + h) * (part.body.h() + h);
+                side[0] += if part.is_through() || !part.back { a } else { 0.0 };
+                side[1] += if part.is_through() || part.back { a } else { 0.0 };
+            }
+            let inner = outline.grow(-margin(ease));
+            side[0].max(side[1]) / if inner.is_empty() { 1e-9 } else { inner.area().max(1e-9) }
+        };
+        let ease = if board.edges.is_empty() || fill(1.0) <= FILL {
+            1.0
+        } else {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..20 {
+                let m = (lo + hi) / 2.0;
+                if fill(m) <= FILL { lo = m } else { hi = m }
+            }
+            lo
+        };
         let np = board.parts.len();
         let mut p = Problem {
             np,
@@ -113,7 +169,12 @@ impl Problem {
             sub: Vec::new(),
             edge: vec![0; np],
             fix_turn: vec![-1; np],
+            blocks: Vec::new(),
+            pads: Vec::new(),
+            ease,
         };
+        let mut walls: Vec<([f32; 4], u32)> = Vec::new();
+        let words = |b: &Aabb| [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32];
         let weak = board.zone_nets();
         // Per part, its pins: (offset from the middle in the frame of the part, net id).
         let mut net_of: Vec<Option<usize>> = vec![None; board.nets.len()];
@@ -130,13 +191,30 @@ impl Problem {
         };
         for (i, part) in board.parts.iter().enumerate() {
             let mid = part.center_local();
-            let movable = !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
+            let movable = moves(part);
             let shape = shapes.get(&part.refdes);
             let halo = match shape {
                 Some(s) => s.halo,
-                None => SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt(),
+                None => ease * full_halo(part),
             };
-            let big = !movable && part.abs_body().area() > 0.4 * board_area;
+            let big = open(part, movable);
+            // Its pads in each turn, each with half the clearance; two of them clear touch at most.
+            for r in 0..4 {
+                let a = if movable { part.rot + 90.0 * r as f64 } else { part.rot };
+                let boxes = part.pads.iter().map(|d| {
+                    let mut b = Aabb::empty();
+                    for q in [Pt::new(d.hx, d.hy), Pt::new(-d.hx, d.hy), Pt::new(d.hx, -d.hy), Pt::new(-d.hx, -d.hy)] {
+                        b.add(rot(d.pos + rot(q, d.rot) - mid, a));
+                    }
+                    (words(&b.grow(board.rules.clearance / 2.0)), pad_sides(d, nl))
+                });
+                p.pads.push(boxes.collect());
+            }
+            if big {
+                let c = part.center();
+                let (x, y) = (c.x as f32, c.y as f32);
+                walls.extend(p.pads[4 * i].iter().map(|(b, s)| ([b[0] + x, b[1] + y, b[2] + x, b[3] + y], *s)));
+            }
             p.movable.push(movable);
             p.side.push(if big { 0 } else if part.is_through() { 3 } else if part.back { 2 } else { 1 });
             p.halo.push(halo as f32);
@@ -250,9 +328,45 @@ impl Problem {
             }
             p.part_net_range.push([s, p.part_nets.len() as u32]);
         }
-        let inner = outline.grow(-EDGE_MARGIN);
-        p.inner = [inner.lo.x as f32, inner.lo.y as f32, inner.hi.x as f32, inner.hi.y as f32];
+        let inner = outline.grow(-margin(ease));
+        p.inner = words(&inner);
+        // What is closed to parts: areas, the room outside an outline that is no plain rectangle.
+        for k in board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3) {
+            walls.push((words(&k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b })), 3 | INNER as u32));
+        }
+        if board.edges.len() > 4 {
+            walls.extend(outside_of(&Mask::build(&board.edges, outline, margin(ease)), &inner).iter().map(|b| (words(b), 3 | INNER as u32)));
+        }
+        let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+        walls.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+        let mut copper: Vec<([f32; 4], u32)> = locked_copper(board).iter().map(|(b, s)| (words(b), *s as u32)).collect();
+        copper.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+        walls.extend(copper);
+        p.blocks = walls;
         p
+    }
+
+    /// How many of the `blocks` the GPU weighs: every step of every part looks at all of them, so
+    /// no more than double the work of looking at the parts. The legalizer keeps to them all.
+    pub fn gpu_blocks(&self) -> usize {
+        self.blocks.len().min(self.np.max(128))
+    }
+
+    /// The body (the box without its halo) of part i at p turned r.
+    pub fn body_at(&self, i: usize, p: [f32; 2], r: u32) -> [f32; 4] {
+        let (e, h) = (self.ext[i * 4 + r as usize], self.halo[i]);
+        [p[0] + e[0] + h, p[1] + e[1] + h, p[0] + e[2] - h, p[1] + e[3] - h]
+    }
+
+    /// The sides part i stands on, as in `blocks`.
+    pub fn sides(&self, i: usize) -> u32 {
+        if self.side[i] == 3 { 3 | INNER as u32 } else { self.side[i] }
+    }
+
+    /// Overlap (mm²) of part i's body at p turned r with the first `n` blocks.
+    pub fn block_overlap(&self, i: usize, p: [f32; 2], r: u32, n: usize) -> f32 {
+        let (b, s) = (self.body_at(i, p, r), self.sides(i));
+        self.blocks[..n].iter().filter(|k| k.1 & s != 0).map(|(k, _)| (b[2].min(k[2]) - b[0].max(k[0])).max(0.0) * (b[3].min(k[3]) - b[1].max(k[1])).max(0.0)).sum()
     }
 
     /// Where the parts go: the board's outline, or on a board without one (made from a
@@ -279,17 +393,17 @@ impl Problem {
         r
     }
 
-    /// The board's tables in one buffer for the shader (`S` in place.wgsl): ten words saying where
+    /// The board's tables in one buffer for the shader (`S` in place.wgsl): eleven words saying where
     /// each table starts, then the tables, floats as their bits.
     pub fn pack(&self) -> Vec<u32> {
-        let mut v = vec![0u32; 10];
+        let mut v = vec![0u32; 11];
         let put = |v: &mut Vec<u32>, slot: usize, words: Vec<u32>| {
             v[slot] = v.len() as u32;
             v.extend(words);
         };
         let fl = |a: &[f32]| a.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
         put(&mut v, 0, self.gpu_boxes().iter().flat_map(|b| fl(b)).collect());
-        put(&mut v, 1, (0..self.np).flat_map(|i| [self.side[i], self.movable[i] as u32, self.part_pins[i][0], self.part_pins[i][1]]).collect());
+        put(&mut v, 1, (0..self.np).flat_map(|i| [self.sides(i), self.movable[i] as u32, self.part_pins[i][0], self.part_pins[i][1]]).collect());
         put(&mut v, 2, fl(&self.halo));
         put(&mut v, 3, (0..self.npin()).flat_map(|k| [self.pin_part[k], self.pin_net[k]]).collect());
         put(&mut v, 4, self.pin_off.iter().flat_map(|o| fl(o)).collect());
@@ -298,11 +412,80 @@ impl Problem {
         put(&mut v, 7, self.net_pins.clone());
         put(&mut v, 8, self.part_net_range.iter().flatten().copied().collect());
         put(&mut v, 9, self.part_nets.iter().flatten().copied().collect());
+        put(&mut v, 10, self.blocks[..self.gpu_blocks()].iter().flat_map(|(b, s)| [b[0].to_bits(), b[1].to_bits(), b[2].to_bits(), b[3].to_bits(), *s]).collect());
         // A storage buffer may not be empty, and is read in whole words of four.
         while !v.len().is_multiple_of(4) {
             v.push(0);
         }
         v
+    }
+
+    /// The tables the GPU's work needs, for another program (pcbcraft-gpu): numbers as the bits of
+    /// their words, so that nothing is rounded on the way. The legalizer's part (pads, the blocks
+    /// past the GPU's) stays here.
+    pub fn to_json(&self) -> Json {
+        let f = |a: &mut dyn Iterator<Item = f32>| Json::Arr(a.map(|x| Json::Num(x.to_bits() as f64)).collect());
+        let u = |a: &mut dyn Iterator<Item = u32>| Json::Arr(a.map(|x| Json::Num(x as f64)).collect());
+        let blocks = &self.blocks[..self.gpu_blocks()];
+        Json::obj(vec![
+            ("np", self.np.into()),
+            ("ease", self.ease.into()),
+            ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
+            ("side", u(&mut self.side.iter().copied())),
+            ("halo", f(&mut self.halo.iter().copied())),
+            ("ext", f(&mut self.ext.iter().flatten().copied())),
+            ("pin_part", u(&mut self.pin_part.iter().copied())),
+            ("pin_net", u(&mut self.pin_net.iter().copied())),
+            ("pin_off", f(&mut self.pin_off.iter().flatten().copied())),
+            ("part_pins", u(&mut self.part_pins.iter().flatten().copied())),
+            ("net_pins", u(&mut self.net_pins.iter().copied())),
+            ("net_range", u(&mut self.net_range.iter().flatten().copied())),
+            ("net_w", f(&mut self.net_w.iter().copied())),
+            ("part_net_range", u(&mut self.part_net_range.iter().flatten().copied())),
+            ("part_nets", u(&mut self.part_nets.iter().flatten().copied())),
+            ("inner", f(&mut self.inner.iter().copied())),
+            ("sub_range", u(&mut self.sub_range.iter().flatten().copied())),
+            ("sub", f(&mut self.sub.iter().flatten().copied())),
+            ("edge", u(&mut self.edge.iter().copied())),
+            ("fix_turn", u(&mut self.fix_turn.iter().map(|t| (t + 1) as u32))),
+            ("blocks", f(&mut blocks.iter().flat_map(|b| b.0))),
+            ("block_sides", u(&mut blocks.iter().map(|b| b.1))),
+        ])
+    }
+
+    pub fn from_json(j: &Json) -> Result<Problem, String> {
+        let u = |k: &str| -> Vec<u32> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as u32).collect()).unwrap_or_default() };
+        let f = |k: &str| -> Vec<f32> { u(k).into_iter().map(f32::from_bits).collect() };
+        let np = j.get("np").and_then(|v| v.as_f64()).ok_or("a problem says how many parts it has")? as usize;
+        let p = Problem {
+            np,
+            movable: u("movable").iter().map(|m| *m != 0).collect(),
+            side: u("side"),
+            halo: f("halo"),
+            ext: f("ext").as_chunks::<4>().0.to_vec(),
+            start: Vec::new(),
+            base_rot: Vec::new(),
+            pin_part: u("pin_part"),
+            pin_net: u("pin_net"),
+            pin_off: f("pin_off").as_chunks::<2>().0.to_vec(),
+            part_pins: u("part_pins").as_chunks::<2>().0.to_vec(),
+            net_pins: u("net_pins"),
+            net_range: u("net_range").as_chunks::<2>().0.to_vec(),
+            net_w: f("net_w"),
+            part_net_range: u("part_net_range").as_chunks::<2>().0.to_vec(),
+            part_nets: u("part_nets").as_chunks::<4>().0.to_vec(),
+            inner: *f("inner").as_chunks::<4>().0.first().ok_or("a problem has a room")?,
+            refdes: Vec::new(),
+            sub_range: u("sub_range").as_chunks::<2>().0.to_vec(),
+            sub: f("sub").as_chunks::<4>().0.to_vec(),
+            edge: u("edge"),
+            fix_turn: u("fix_turn").iter().map(|t| *t as i32 - 1).collect(),
+            blocks: f("blocks").as_chunks::<4>().0.iter().copied().zip(u("block_sides")).collect(),
+            pads: Vec::new(),
+            ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
+        };
+        let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np;
+        if whole { Ok(p) } else { Err("a problem whose tables do not fit together".into()) }
     }
 
     /// The boxes of part i at turn r (its one box, or a macro's several).
@@ -395,4 +578,44 @@ impl Problem {
         }
         (pos, turn)
     }
+}
+
+/// Where parts may not stand for the outline, as boxes over the cells of a coarse grid inside
+/// `inner`: runs along the rows, equal runs of rows below one another made one.
+fn outside_of(m: &Mask, inner: &Aabb) -> Vec<Aabb> {
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let step = (inner.w().max(inner.h()) / 200.0).max(0.5);
+    let (nx, ny) = ((inner.w() / step).ceil() as usize, (inner.h() / step).ceil() as usize);
+    let mut done: Vec<Aabb> = Vec::new();
+    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    let cell = |a: usize, b: usize, y0: usize, y1: usize| Aabb {
+        lo: Pt::new(inner.lo.x + a as f64 * step, inner.lo.y + y0 as f64 * step),
+        hi: Pt::new(inner.lo.x + b as f64 * step, inner.lo.y + y1 as f64 * step),
+    };
+    for y in 0..=ny {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for x in 0..if y < ny { nx } else { 0 } {
+            if m.blocked(Pt::new(inner.lo.x + (x as f64 + 0.5) * step, inner.lo.y + (y as f64 + 0.5) * step)) {
+                match runs.last_mut() {
+                    Some(r) if r.1 == x => r.1 = x + 1,
+                    _ => runs.push((x, x + 1)),
+                }
+            }
+        }
+        open.retain(|&(a, b, y0)| {
+            let on = runs.contains(&(a, b));
+            if !on {
+                done.push(cell(a, b, y0, y));
+            }
+            on
+        });
+        for (a, b) in runs {
+            if !open.iter().any(|o| (o.0, o.1) == (a, b)) {
+                open.push((a, b, y));
+            }
+        }
+    }
+    done
 }

@@ -4,6 +4,7 @@
 // app (Tauri, VS Code's tab) and the sandbox (sandbox/rakenna.sh copies it) both load this file.
 //
 //   pcbcraftGPlace.available()                     -> Promise<string|null>   null, or why not
+//   pcbcraftGPlace.limits()                        -> Promise<{max_binding, max_workgroup}>   for the engine's request
 //   pcbcraftGPlace.run(prob, { look, plan, stop }) -> Promise<{pos, turn, score, best, ms}>
 //   pcbcraftGPlace.draw(ctx, w, h, prob, look)     draws the candidates into a 2D context
 //
@@ -30,12 +31,25 @@
     return g <= 65535 ? [g, 1] : [65535, Math.ceil(g / 65535)];
   };
 
+  // What the GPU gives beyond WebGPU's least: larger buffers and more memory for a workgroup. The
+  // engine is told (max_binding, max_workgroup) and sizes the run by it.
+  const wanted = (a) => {
+    const q = {};
+    for (const k of ['maxStorageBufferBindingSize', 'maxBufferSize', 'maxComputeWorkgroupStorageSize']) if (a.limits[k]) q[k] = a.limits[k];
+    return q;
+  };
+  async function limits() {
+    const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!a) return {};
+    return { max_binding: Math.min(a.limits.maxStorageBufferBindingSize, a.limits.maxBufferSize), max_workgroup: a.limits.maxComputeWorkgroupStorageSize };
+  }
+
   async function run(prob, opts = {}) {
     const look = opts.look || (() => true);
     const stop = opts.stop || (() => false);
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no GPU adapter');
-    const dev = await adapter.requestDevice();
+    const dev = await adapter.requestDevice({ requiredLimits: wanted(adapter) });
     let lost = null;
     dev.lost.then((i) => { lost = i.message || 'the GPU was lost'; });
     const c = prob.c, np = prob.np, nn = prob.nn;
@@ -242,5 +256,5 @@
     }
   }
 
-  globalThis.pcbcraftGPlace = { available, run, draw };
+  globalThis.pcbcraftGPlace = { available, limits, run, draw };
 })();
