@@ -37,6 +37,7 @@
 //! the grid default reads as not set; that is the one price of keeping `RouteParams` as it is.
 
 pub mod field;
+pub mod terrain;
 pub mod geom;
 pub mod hull;
 pub mod search;
@@ -869,6 +870,8 @@ struct Run<'b> {
     polish_from: usize,
     /// The raster of fixed things the searches' cost fields are worked out on (a trial).
     fixed_map: Option<field::FixedMap>,
+    /// The charges' terrain (a trial, PCB-387: PCBCRAFT_FREE_CHARGE).
+    terrain: Option<terrain::Terrain>,
     /// The prices of moving copper, as a share of the passes' (less in the rescue).
     price_share: f64,
 }
@@ -981,8 +984,13 @@ impl<'b> Run<'b> {
             cascade_depth: CASCADE,
             polish_from: 0,
             fixed_map: None,
+            terrain: None,
             price_share: 1.0,
         };
+        run.terrain = terrain::Terrain::from_env(&run.w);
+        if let Some(t) = &run.terrain {
+            eprintln!("fluva: {}", t.says());
+        }
         if let Some(cell) = opts.field {
             let narrow = board.classes.iter().map(|c| c.track_width).fold(board.rules.track_width, f64::min);
             let close = board.classes.iter().map(|c| c.clearance).fold(board.rules.clearance, f64::min);
@@ -1275,6 +1283,7 @@ impl<'b> Run<'b> {
             casts,
             field: None,
             field_weight: self.opts.field_weight,
+            terrain: self.terrain.as_ref(),
         };
         // The cost round what is fixed, for a link of some length (a trial: PCBCRAFT_FREE_FIELD).
         let field = match &self.fixed_map {
@@ -1439,7 +1448,22 @@ impl<'b> Run<'b> {
     /// What path `k` costs at the costs in force.
     fn cost(&self, k: usize) -> f64 {
         let p = &self.paths[k];
-        search::path_cost(&self.costs, &p.pts) + if p.land.is_some() { self.costs.via } else { 0.0 }
+        let ter = self.terrain.as_ref().map_or(0.0, |t| search::terrain_cost(&self.costs, t, p.net, &p.pts));
+        search::path_cost(&self.costs, &p.pts) + ter + if p.land.is_some() { self.costs.via } else { 0.0 }
+    }
+
+    /// Tell the terrain which nets are all joined: where charges are let go, theirs go (and come
+    /// back when a net is open again). Between passes, so that a pass sees one terrain.
+    fn sync_terrain(&mut self) {
+        if !self.terrain.as_ref().is_some_and(|t| t.drop) {
+            return;
+        }
+        let done: Vec<(usize, bool)> = self.nets.iter().map(|&(n, _)| (n, self.open(n) == 0)).collect();
+        if let Some(t) = self.terrain.as_mut() {
+            for (n, d) in done {
+                t.set_done(n, d);
+            }
+        }
     }
 
     /// The other nets' connections a found path crosses: None when something hard is in its way,
@@ -2051,6 +2075,7 @@ impl<'b> Run<'b> {
         loop {
             pass += 1;
             self.pass = pass;
+            self.sync_terrain();
             let open0 = self.total_open();
             let found0 = self.prof.found;
             self.frozen.clear();
@@ -2100,7 +2125,9 @@ impl<'b> Run<'b> {
                 break;
             }
         }
+        self.sync_terrain();
         self.rescue(cb, t0);
+        self.sync_terrain();
         self.polish(cb, t0);
         // What no path met of the stubs goes, on every net.
         let all: Vec<usize> = self.nets.iter().map(|x| x.0).collect();
