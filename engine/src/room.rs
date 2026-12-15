@@ -274,27 +274,27 @@ pub fn exits(board: &Board, part: usize, pad: usize, width: f64, reach: f64) -> 
             let first_block = |len: f64| -> Option<(String, f64, f64)> {
                 let (a, e) = (me.shape.c, me.shape.c + d * (edge + len));
                 let mut worst: Option<(String, f64, f64)> = None;
-                let mut note = |what: String, gap: f64, need: f64| {
+                let mut note = |what: &dyn Fn() -> String, gap: f64, need: f64| {
                     if gap < need - 1e-6 && worst.as_ref().is_none_or(|w| gap - need < w.1 - w.2) {
-                        worst = Some((what, gap.max(0.0), need));
+                        worst = Some((what(), gap.max(0.0), need));
                     }
                 };
                 for o in pads.iter().filter(|o| !(o.part == part && o.pad == pad) && o.layers & (1 << l) != 0 && other(o.net)) {
                     let gap = o.shape.dist_seg(a, e) - width / 2.0;
                     let need = if o.kind == PadKind::NpThru { board.rules.hole_clearance } else { board.pair_clearance(net, o.net) };
                     let p = &board.parts[o.part];
-                    note(format!("pad {}.{} ({})", p.refdes, p.pads[o.pad].name, names(o.net)), gap, need);
+                    note(&|| format!("pad {}.{} ({})", p.refdes, p.pads[o.pad].name, names(o.net)), gap, need);
                 }
                 for t in board.tracks.iter().filter(|t| t.layer == l && other(t.net)) {
                     let gap = crate::geom::dist_seg_seg(a, e, t.a, t.b) - (width + t.width) / 2.0;
-                    note(format!("track {} at ({:.2}, {:.2})", names(t.net), t.a.x, t.a.y), gap, board.pair_clearance(net, t.net));
+                    note(&|| format!("track {} at ({:.2}, {:.2})", names(t.net), t.a.x, t.a.y), gap, board.pair_clearance(net, t.net));
                 }
                 for v in board.vias.iter().filter(|v| v.layer_mask(nl) & (1 << l) != 0 && other(v.net)) {
                     let gap = crate::geom::dist_pt_seg(v.pos, a, e) - (width + v.dia) / 2.0;
-                    note(format!("via {} at ({:.2}, {:.2})", names(v.net), v.pos.x, v.pos.y), gap, board.pair_clearance(net, v.net));
+                    note(&|| format!("via {} at ({:.2}, {:.2})", names(v.net), v.pos.x, v.pos.y), gap, board.pair_clearance(net, v.net));
                 }
                 if let Some(ed) = board.edges.iter().map(|ed| crate::geom::dist_seg_seg(a, e, ed.0, ed.1) - width / 2.0).reduce(f64::min) {
-                    note("the board edge".into(), ed, board.rules.edge_clearance);
+                    note(&|| "the board edge".into(), ed, board.rules.edge_clearance);
                 }
                 worst
             };

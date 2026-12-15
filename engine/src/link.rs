@@ -501,7 +501,9 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
     if !planes.is_empty() {
         out.push(format!("  planes     {} (pads get a via to the plane)", planes.join(" ")));
     }
-    for (n, k) in r.failed() {
+    let failed = r.failed();
+    let chk = if failed.is_empty() { drc::Report::default() } else { drc::check(b) };
+    for (n, k) in failed {
         if skip.contains(&n) {
             continue;
         }
@@ -530,7 +532,7 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
         if !kept.is_empty() {
             out.push(format!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and ")));
         }
-        out.extend(walled_ends(b, n));
+        out.extend(walled_ends_in(b, &chk, n));
     }
     out
 }
@@ -606,9 +608,13 @@ pub fn fine_in_pad(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> boo
 /// nothing but its plane and can be dropped by name, tracks of other nets that can be laid again
 /// with this one, or, where neither would do, what stays in the way whatever is laid again.
 pub fn walled_ends(b: &Board, net: usize) -> Vec<String> {
+    walled_ends_in(b, &drc::check(b), net)
+}
+
+/// [`walled_ends`] with the board's check at hand: for net after net on one board.
+fn walled_ends_in(b: &Board, chk: &drc::Report, net: usize) -> Vec<String> {
     let mut out = Vec::new();
     use crate::room;
-    let chk = drc::check(b);
     let pads = b.abs_pads();
     // The width a track leaves a pad at: the class's, or a neck as wide as a pad narrower than
     // that (never narrower than the default track).

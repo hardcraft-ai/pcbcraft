@@ -711,24 +711,71 @@ fn corners(board: &Board, pads: &[AbsPad], rep: &mut Report) {
 /// Track ends that touch nothing of their net: no other track, via, pad or zone. KiCad's check
 /// calls such an end dangling. Each as the track's index and the end.
 pub fn dangling(board: &Board) -> Vec<(usize, Pt)> {
+    dangling_of(board, None)
+}
+
+/// The copper of a board sorted by net, so that what asks about one track looks at its own net's
+/// copper and not at the whole board's.
+struct ByNet {
+    /// Tracks by net and layer, in their order on the board.
+    tracks: HashMap<(usize, usize), Vec<usize>>,
+    vias: HashMap<usize, Vec<usize>>,
+    pads: HashMap<usize, Vec<AbsPad>>,
+}
+
+impl ByNet {
+    /// Of the nets named, or of all.
+    fn new(board: &Board, nets: Option<&[usize]>) -> ByNet {
+        let asked = |n: usize| n != NO_NET && nets.is_none_or(|v| v.contains(&n));
+        let mut by = ByNet { tracks: HashMap::new(), vias: HashMap::new(), pads: HashMap::new() };
+        for (i, t) in board.tracks.iter().enumerate().filter(|(_, t)| asked(t.net)) {
+            by.tracks.entry((t.net, t.layer)).or_default().push(i);
+        }
+        for (i, v) in board.vias.iter().enumerate().filter(|(_, v)| asked(v.net)) {
+            by.vias.entry(v.net).or_default().push(i);
+        }
+        for p in board.abs_pads().into_iter().filter(|p| asked(p.net)) {
+            by.pads.entry(p.net).or_default().push(p);
+        }
+        by
+    }
+
+    fn tracks(&self, net: usize, layer: usize) -> &[usize] {
+        self.tracks.get(&(net, layer)).map_or(&[], |v| v)
+    }
+
+    fn vias(&self, net: usize) -> &[usize] {
+        self.vias.get(&net).map_or(&[], |v| v)
+    }
+
+    fn pads(&self, net: usize) -> &[AbsPad] {
+        self.pads.get(&net).map_or(&[], |v| v)
+    }
+}
+
+/// [`dangling`] on the nets named alone (all when none are): what tidies net after net asks this,
+/// for the whole board's ends at each net took most of the time on a large board (GitHub #29).
+pub fn dangling_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, Pt)> {
     let nl = board.layers.len();
-    let pads = board.abs_pads();
+    let by = ByNet::new(board, nets);
     let near = 1e-3;
     let mut out = Vec::new();
     // A track laid twice, end on end: the copy joins nothing to it. Of the two the first is
     // looked at, as if the other were not there; the other is not looked at.
     let twin = |t: &Track, u: &Track| u.net == t.net && u.layer == t.layer && ((u.a.dist(t.a) < 1e-4 && u.b.dist(t.b) < 1e-4) || (u.a.dist(t.b) < 1e-4 && u.b.dist(t.a) < 1e-4));
     for (i, t) in board.tracks.iter().enumerate() {
-        if t.net == NO_NET || board.tracks[..i].iter().any(|u| twin(t, u)) {
+        // A track of no net, or of one not asked for, has none beside it here.
+        let mates = by.tracks(t.net, t.layer);
+        if mates.is_empty() || mates.iter().take_while(|&&j| j < i).any(|&j| twin(t, &board.tracks[j])) {
             continue;
         }
         let bit = 1u32 << t.layer;
         let touches = |u: &Track, p: Pt| !twin(t, u) && dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + near;
         // What else meets each end: other tracks by their index, and whether a via, pad or zone does.
         let meets = |e: Pt| -> (Vec<usize>, bool) {
-            let tracks = board.tracks.iter().enumerate().filter(|(j, u)| *j != i && u.net == t.net && u.layer == t.layer && touches(u, e)).map(|(j, _)| j).collect();
-            let other = board.vias.iter().any(|v| v.net == t.net && v.layer_mask(nl) & bit != 0 && e.dist(v.pos) <= v.dia / 2.0 + near)
-                || pads.iter().any(|p| p.net == t.net && p.layers & bit != 0 && p.shape.sdf(e) <= t.width / 2.0)
+            let tracks = mates.iter().copied().filter(|&j| j != i && touches(&board.tracks[j], e)).collect();
+            let other = by.vias(t.net).iter().map(|&k| &board.vias[k]).any(|v| v.layer_mask(nl) & bit != 0 && e.dist(v.pos) <= v.dia / 2.0 + near)
+                || by.pads(t.net).iter().any(|p| p.layers & bit != 0 && p.shape.sdf(e) <= t.width / 2.0)
                 || board.zones.iter().any(|z| {
                     z.net == t.net
                         && z.layers & bit != 0
@@ -840,31 +887,36 @@ pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
 /// track meets and nothing else, is the end of a way that goes on nowhere. A via that only a zone
 /// or a pad meets is left out: it stitches a plane, or stands in a pad, by intent.
 pub fn dangling_vias(board: &Board) -> Vec<(usize, usize, usize)> {
+    dangling_vias_of(board, None)
+}
+
+/// [`dangling_vias`] on the nets named alone (all when none are).
+pub fn dangling_vias_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usize)> {
     let nl = board.layers.len();
-    let pads = board.abs_pads();
+    let by = ByNet::new(board, nets);
     let near = 1e-3;
     let mut out = Vec::new();
     for (i, v) in board.vias.iter().enumerate() {
-        if v.net == NO_NET {
+        if by.vias(v.net).is_empty() {
             continue;
         }
         let mask = v.layer_mask(nl);
         let r = v.dia / 2.0 + near;
         let (mut items, mut layers, mut tracks) = (0usize, 0u32, 0usize);
-        for t in board.tracks.iter().filter(|t| t.net == v.net && mask & (1 << t.layer) != 0) {
+        for t in (0..nl).filter(|l| mask & (1 << l) != 0).flat_map(|l| by.tracks(v.net, l)).map(|&j| &board.tracks[j]) {
             if dist_pt_seg(v.pos, t.a, t.b) <= r + t.width / 2.0 {
                 items += 1;
                 tracks += 1;
                 layers |= 1 << t.layer;
             }
         }
-        for p in pads.iter().filter(|p| p.net == v.net && p.shape.sdf(v.pos) <= v.dia / 2.0) {
+        for p in by.pads(v.net).iter().filter(|p| p.shape.sdf(v.pos) <= v.dia / 2.0) {
             items += 1;
             layers |= p.layers & mask;
         }
         // Another via of the net at the same place (holes stacked) joins it on the layers it has.
-        for (j, u) in board.vias.iter().enumerate() {
-            if j != i && u.net == v.net && u.pos.dist(v.pos) < near {
+        for (j, u) in by.vias(v.net).iter().map(|&j| (j, &board.vias[j])) {
+            if j != i && u.pos.dist(v.pos) < near {
                 items += 1;
                 layers |= u.layer_mask(nl) & mask;
             }
@@ -895,12 +947,12 @@ pub fn drop_dangling(board: &mut Board, nets: &[usize]) -> usize {
     let mut taken = 0;
     loop {
         // A via that one piece of copper meets, or none, is the end of a run that leads nowhere.
-        let dead: Vec<usize> = dangling_vias(board).into_iter().filter(|&(i, items, _)| items <= 1 && !board.vias[i].locked && nets.contains(&board.vias[i].net)).map(|(i, _, _)| i).collect();
+        let dead: Vec<usize> = dangling_vias_of(board, Some(nets)).into_iter().filter(|&(i, items, _)| items <= 1 && !board.vias[i].locked).map(|(i, _, _)| i).collect();
         taken += dead.len();
         for &i in dead.iter().rev() {
             board.vias.remove(i);
         }
-        let mut loose: Vec<(usize, Pt)> = dangling(board).into_iter().filter(|&(i, _)| !board.tracks[i].locked && nets.contains(&board.tracks[i].net)).collect();
+        let mut loose: Vec<(usize, Pt)> = dangling_of(board, Some(nets)).into_iter().filter(|&(i, _)| !board.tracks[i].locked).collect();
         loose.sort_by_key(|d| d.0);
         loose.dedup_by_key(|d| d.0);
         if loose.is_empty() {
@@ -1128,6 +1180,18 @@ pub fn only_net(board: &Board, net: usize) -> Board {
     }
     b.parts.retain(|p| !p.pads.is_empty());
     b
+}
+
+/// The links open on one net, as the whole board's check counts them, at a fraction of its cost:
+/// every zone stays, and the parts that hold areas, for what another net's zone of a higher
+/// priority covers is not this one's.
+pub fn links_open(board: &Board, net: usize) -> usize {
+    let mut b = only_net(board, net);
+    b.zones = board.zones.clone();
+    for p in board.parts.iter().filter(|p| !p.keepouts.is_empty() && p.pads.iter().all(|d| d.net != net)) {
+        b.parts.push(crate::board::Part { pads: Vec::new(), ..p.clone() });
+    }
+    check(&b).missing_links()
 }
 
 /// The ends that KiCad lets pass, for the copper overlaps, and that still end in nothing

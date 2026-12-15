@@ -7488,6 +7488,7 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
     nets.sort_unstable();
     nets.dedup();
     let mut dropped = 0;
+    let mut faults = None;
     for n in nets {
         let mut sub = drc::only_net(b, n);
         let k = drop_net_stubs(&mut sub, before);
@@ -7497,8 +7498,9 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
         let mut c = b.clone();
         c.tracks.retain(|t| t.net != n);
         c.tracks.append(&mut sub.tracks);
-        if hard_faults(&c) <= hard_faults(b) {
-            *b = c;
+        let (now, was) = (hard_faults(&c), *faults.get_or_insert_with(|| hard_faults(b)));
+        if now <= was {
+            (*b, faults) = (c, Some(now));
             dropped += k;
         }
     }
@@ -7609,8 +7611,9 @@ fn drop_lone_vias(b: &mut Board, before: &Board) -> usize {
     let kept_in_pad = |v: &pcbcraft::board::Via| open_nets.contains(&v.net) && pads.iter().any(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6);
     let lone: Vec<usize> = (0..b.vias.len()).filter(|&i| !b.vias[i].locked && !old.contains(&key(&b.vias[i])) && layers_met(b, &b.vias[i]) < 2 && !kept_in_pad(&b.vias[i])).collect();
     let mut dropped = 0;
-    let open = drc::check(b).airwires.len();
     for &i in lone.iter().rev() {
+        // Only the via's own net can come apart by it.
+        let open = drc::links_open(b, b.vias[i].net);
         let v = b.vias.remove(i);
         // Tracks that end on its ring, not in its middle, led on to the middle: the via joined
         // them there, on its one layer. The new copper lies inside the ring.
@@ -7624,7 +7627,7 @@ fn drop_lone_vias(b: &mut Board, before: &Board) -> usize {
             .map(|(e, t)| pcbcraft::board::Track { a: e, b: v.pos, ..t.clone() })
             .collect();
         b.tracks.extend(leads);
-        if drc::check(b).airwires.len() > open {
+        if drc::links_open(b, v.net) > open {
             b.tracks.truncate(n0);
             b.vias.insert(i, v);
         } else {
