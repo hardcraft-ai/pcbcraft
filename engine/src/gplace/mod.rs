@@ -91,6 +91,31 @@ pub struct Run {
     /// Length of a net's box: 0 Manhattan, 1 a share `diag` straight, 2 octilinear.
     pub metric: u32,
     pub diag: f32,
+    /// Charge (PCB-386, a trial): every pin of a board's net carries a charge, and pins of
+    /// different nets on different parts push each other apart with `charge` (mm of wire at no
+    /// distance) times (1 + r/0.5 mm)^-cpow, out to `creach` mm. 0: no charge, as before.
+    pub charge: f32,
+    pub cpow: f32,
+    pub creach: f32,
+}
+
+/// The distance (mm) at which a charge's push has its soft start.
+pub const CHARGE_R0: f32 = 0.5;
+
+impl Run {
+    /// The charge as PCBCRAFT_GPLACE_CHARGE gives it: strength[,power[,reach mm]].
+    pub fn charge_from_env(&mut self) {
+        let Ok(v) = std::env::var("PCBCRAFT_GPLACE_CHARGE") else { return };
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        self.charge = n.first().copied().unwrap_or(0.0).max(0.0);
+        self.cpow = n.get(1).copied().unwrap_or(self.cpow).clamp(0.25, 12.0);
+        self.creach = n.get(2).copied().unwrap_or(self.creach).clamp(0.5, 50.0);
+    }
+
+    /// What the charge's law is worth at its reach: taken off, so that it ends at nothing there.
+    pub fn charge_cut(&self) -> f32 {
+        (1.0 + self.creach / CHARGE_R0).powf(-self.cpow)
+    }
 }
 
 impl Default for Run {
@@ -126,11 +151,14 @@ impl Default for Run {
             cap: 0.1,
             metric: 0,
             diag: 0.5,
+            charge: 0.0,
+            cpow: 2.0,
+            creach: 4.0,
         }
     }
 }
 
-/// The uniform block of the shader (`Params` in place.wgsl): 28 words, 112 bytes. A generation
+/// The uniform block of the shader (`Params` in place.wgsl): 32 words, 128 bytes. A generation
 /// changes words `P_ASTEPS`, `P_BREEDS` and `P_TEMP..P_TEMP + 4` (t0, t1, r0, r1).
 pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
     let f = |x: f32| x.to_bits();
@@ -141,7 +169,8 @@ pub fn params_words(pr: &Problem, run: &Run) -> Vec<u32> {
         f(run.lr0), f(run.lr1), f(run.mu), f(run.penalty),
         run.amoves as u32, run.asteps as u32, run.metric, 0,
         f(run.t0), f(run.t1), f(run.r0), f(run.r1),
-        f(run.diag), pr.gpu_blocks() as u32, 0, 0,
+        f(run.diag), pr.gpu_blocks() as u32, f(run.charge), f(run.cpow),
+        f(run.creach), f(run.charge_cut()), if run.charge > 0.0 { pr.n_real as u32 } else { 0 }, 0,
     ]
 }
 pub const P_ASTEPS: usize = 17;
@@ -240,7 +269,7 @@ pub fn starts(pr: &Problem, held: &[[f32; 2]], cands: usize, seed: u64) -> (Vec<
 /// The memory of one workgroup the annealing needs for this board, bytes: the parts' middles and
 /// turns, the boxes of the nets, those of one part's nets twice over, and the threads' own sums.
 pub fn workgroup_bytes(pr: &Problem) -> u64 {
-    (pr.np * 12 + pr.nn() * 16 + pr.max_part_nets() * 20 + 32 * 24 + 64) as u64
+    (pr.np * 12 + pr.nn() * 16 + pr.max_part_nets() * 20 + 32 * 32 + 64) as u64
 }
 
 /// Why the annealing cannot take this board on this GPU, or None when it can; without it only the

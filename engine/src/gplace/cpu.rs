@@ -30,6 +30,56 @@ fn overlap(alo: V2, ahi: V2, blo: V2, bhi: V2) -> f32 {
     ox * oy
 }
 
+/// The charges of part i at p turned ri against those of part j at q turned rj, as place.wgsl
+/// has them (PCB-386): the energy, and its slope by where part i stands.
+pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, q: V2, rj: u32) -> (f32, V2) {
+    let (ea, eb) = (pr.ext[i * 4 + ri as usize], pr.ext[j * 4 + rj as usize]);
+    let gap = [(p[0] + ea[0] - (q[0] + eb[2])).max(q[0] + eb[0] - (p[0] + ea[2])), (p[1] + ea[1] - (q[1] + eb[3])).max(q[1] + eb[1] - (p[1] + ea[3]))];
+    let (mut e, mut g) = (0.0, [0f32; 2]);
+    if run.charge <= 0.0 || gap[0] >= run.creach || gap[1] >= run.creach {
+        return (e, g);
+    }
+    let cut = run.charge_cut();
+    for k in pr.part_pins[i][0] as usize..pr.part_pins[i][1] as usize {
+        let n1 = pr.pin_net[k] as usize;
+        if n1 >= pr.n_real {
+            continue;
+        }
+        let o = pr.pin_off[k * 4 + ri as usize];
+        for m in pr.part_pins[j][0] as usize..pr.part_pins[j][1] as usize {
+            let n2 = pr.pin_net[m] as usize;
+            if n2 >= pr.n_real || n2 == n1 {
+                continue;
+            }
+            let o2 = pr.pin_off[m * 4 + rj as usize];
+            let d = [p[0] + o[0] - (q[0] + o2[0]), p[1] + o[1] - (q[1] + o2[1])];
+            let r = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if r < run.creach {
+                let base = 1.0 + r / super::CHARGE_R0;
+                e += base.powf(-run.cpow) - cut;
+                let f = base.powf(-run.cpow - 1.0) / r.max(1e-4);
+                g[0] += d[0] * f;
+                g[1] += d[1] * f;
+            }
+        }
+    }
+    let s = -run.charge * run.cpow / super::CHARGE_R0;
+    (run.charge * e, [s * g[0], s * g[1]])
+}
+
+/// The energy of all the charges of a placement.
+pub fn charge(pr: &Problem, run: &Run, pos: &[V2], turn: &[u32]) -> f32 {
+    let mut e = 0.0;
+    for i in 0..pr.np {
+        for j in i + 1..pr.np {
+            if pr.side[i] & pr.side[j] != 0 && (pr.movable[i] || pr.movable[j]) {
+                e += pair_charge(pr, run, i, pos[i], turn[i], j, pos[j], turn[j]).0;
+            }
+        }
+    }
+    e
+}
+
 impl Cand<'_> {
     fn sched(&self) -> [f32; 3] {
         let r = self.run;
@@ -100,6 +150,9 @@ impl Cand<'_> {
                 if j == i || pr.side[i] & pr.side[j] == 0 {
                     continue;
                 }
+                let cg = pair_charge(pr, self.run, i, pc, r, j, self.pos[j], self.turn[j]).1;
+                g[0] += cg[0];
+                g[1] += cg[1];
                 let (blo, bhi) = self.bx(j, self.turn[j], self.pos[j]);
                 let o = [ahi[0].min(bhi[0]) - alo[0].max(blo[0]), ahi[1].min(bhi[1]) - alo[1].max(blo[1])];
                 if o[0] <= 0.0 || o[1] <= 0.0 {
@@ -182,6 +235,7 @@ impl Cand<'_> {
             }
             let (blo, bhi) = self.bx(j, self.turn[j], self.pos[j]);
             ov += overlap(alo, ahi, blo, bhi);
+            cost += pair_charge(pr, self.run, i, pc, r, j, self.pos[j], self.turn[j]).0;
         }
         ov += pr.block_overlap(i, pc, r, pr.gpu_blocks());
         let h = pr.halo[i];
@@ -289,7 +343,8 @@ pub fn run(pr: &Problem, run: &Run, pos0: &[V2], turn0: &[u32], cands: usize) ->
                         }
                         cd.it += 1;
                     }
-                    let sc = score(pr, &cd.pos, &cd.turn, run.penalty);
+                    let mut sc = score(pr, &cd.pos, &cd.turn, run.penalty);
+                    sc[3] += charge(pr, run, &cd.pos, &cd.turn);
                     *slot = (cd.pos, cd.turn, sc);
                 }
             });
@@ -303,4 +358,52 @@ pub fn run(pr: &Problem, run: &Run, pos0: &[V2], turn0: &[u32], cands: usize) ->
         out.score.push(s);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The slope of the charges' energy is the energy's own: a small step along it changes the
+    /// energy by what the slope says. And charges of different nets push apart.
+    #[test]
+    fn the_charges_slope_is_the_energys() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 30, seed: 8, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let pr = Problem::from_board(&board, 1.0);
+        assert!(pr.n_real > 0 && pr.n_real <= pr.nn());
+        let (held, _) = pr.read(&board);
+        let (pos, turn) = super::super::starts(&pr, &held, 1, 5);
+        let mut seen = 0;
+        for cpow in [1.0, 2.0, 4.0] {
+            let run = Run { charge: 3.0, cpow, creach: 6.0, ..Default::default() };
+            for i in 0..pr.np {
+                for j in 0..pr.np {
+                    if i == j {
+                        continue;
+                    }
+                    let (e, g) = pair_charge(&pr, &run, i, pos[i], turn[i], j, pos[j], turn[j]);
+                    if e <= 1e-3 {
+                        continue;
+                    }
+                    seen += 1;
+                    let h = 1e-2;
+                    for a in 0..2 {
+                        let (mut lo, mut hi) = (pos[i], pos[i]);
+                        lo[a] -= h;
+                        hi[a] += h;
+                        let d = (pair_charge(&pr, &run, i, hi, turn[i], j, pos[j], turn[j]).0 - pair_charge(&pr, &run, i, lo, turn[i], j, pos[j], turn[j]).0) / (2.0 * h);
+                        assert!((d - g[a]).abs() <= 0.05 * g[a].abs().max(d.abs()) + 0.02, "power {cpow}, parts {i} and {j}: slope {} against {}", g[a], d);
+                    }
+                    // The same energy seen from the other part.
+                    let back = pair_charge(&pr, &run, j, pos[j], turn[j], i, pos[i], turn[i]).0;
+                    assert!((back - e).abs() < 1e-3 * e.max(1.0));
+                }
+            }
+        }
+        assert!(seen > 10, "{seen} pairs of parts in reach");
+        // No charge, no energy.
+        assert_eq!(charge(&pr, &Run::default(), &pos, &turn), 0.0);
+        assert!(charge(&pr, &Run { charge: 3.0, ..Default::default() }, &pos, &turn) > 0.0);
+    }
 }

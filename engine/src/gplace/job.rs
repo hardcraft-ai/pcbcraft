@@ -50,6 +50,7 @@ impl Job {
         if let Some(v) = num(r, "gens") {
             run.gens = (v as usize).min(200);
         }
+        run.charge_from_env();
         (run, num(r, "seed").unwrap_or(1.0).max(0.0) as u64)
     }
 
@@ -71,6 +72,9 @@ impl Job {
         }
         if pr.ease < 1.0 {
             notes.push(format!("a full board: the parts have {:.0} % of the usual room round them", 100.0 * pr.ease));
+        }
+        if run.charge > 0.0 {
+            notes.push(format!("charge {} with power {} out to {} mm: pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach));
         }
         if let Some(why) = annealing_off(&pr, &lim) {
             run.asteps = 0;
@@ -218,7 +222,7 @@ mod tests {
         let (mut job, j) = Job::start(&board, &Json::parse(r#"{"cands":16,"seed":2,"gens":2}"#).unwrap()).unwrap();
         let np = job.pr.np;
         assert_eq!(j.get("pos0").unwrap().as_arr().len(), 16 * np * 2);
-        assert_eq!(j.get("params").unwrap().as_arr().len(), 28);
+        assert_eq!(j.get("params").unwrap().as_arr().len(), 32);
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);

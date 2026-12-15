@@ -70,6 +70,9 @@ pub struct Problem {
     pub pads: Vec<Vec<([f32; 4], u32)>>,
     /// The share of the usual spacing the parts have: 1, or less on a board too full for it.
     pub ease: f64,
+    /// The first so many nets are the board's own; the rest hold parts together (ties, sheets).
+    /// Only the pins of the board's own nets carry charge (PCB-386).
+    pub n_real: usize,
 }
 
 /// The sides of a pad, as in `Problem::blocks`.
@@ -172,6 +175,7 @@ impl Problem {
             blocks: Vec::new(),
             pads: Vec::new(),
             ease,
+            n_real: 0,
         };
         let mut walls: Vec<([f32; 4], u32)> = Vec::new();
         let words = |b: &Aabb| [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32];
@@ -255,6 +259,7 @@ impl Problem {
                 nets[n].0.push((i, d.pos - mid));
             }
         }
+        let board_nets = nets.len();
         // A part that serves a chip at the pin it serves: a net of those two pads (as the engine).
         for t in crate::support::ties(board) {
             let (a, b) = (&board.parts[t.part], &board.parts[t.to]);
@@ -282,7 +287,9 @@ impl Problem {
             nets[n].0.extend(members.into_iter().map(|i| (i, Pt::default())));
         }
         // Only nets that reach two pins and a part that moves.
-        nets.retain(|(pins, _)| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]));
+        let kept = |(pins, _): &(Vec<(usize, Pt)>, f32)| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]);
+        p.n_real = nets[..board_nets].iter().filter(|n| kept(n)).count();
+        nets.retain(kept);
 
         // Pins sorted by part, each pin of one net; then the nets as lists of pin numbers.
         let mut by_part: Vec<Vec<(usize, Pt)>> = vec![Vec::new(); np];
@@ -430,6 +437,7 @@ impl Problem {
         Json::obj(vec![
             ("np", self.np.into()),
             ("ease", self.ease.into()),
+            ("n_real", self.n_real.into()),
             ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
             ("side", u(&mut self.side.iter().copied())),
             ("halo", f(&mut self.halo.iter().copied())),
@@ -483,6 +491,7 @@ impl Problem {
             blocks: f("blocks").as_chunks::<4>().0.iter().copied().zip(u("block_sides")).collect(),
             pads: Vec::new(),
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
+            n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
         };
         let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np;
         if whole { Ok(p) } else { Err("a problem whose tables do not fit together".into()) }

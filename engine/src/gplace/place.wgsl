@@ -11,7 +11,8 @@ struct Params {
     lr0: f32, lr1: f32, mu: f32, penalty: f32,
     amoves: u32, asteps: u32, metric: u32, pad1: u32,
     t0: f32, t1: f32, r0: f32, r1: f32,
-    diag: f32, nblock: u32, e2: f32, e3: f32,
+    diag: f32, nblock: u32, charge: f32, cpow: f32,
+    creach: f32, ccut: f32, nreal: u32, e7: u32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -174,6 +175,7 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
         if (j == i || (info.x & part(j).x) == 0u) { continue; }
         let jd = c * P.np + j;
         gr -= s.y * pair_push(i, pc, r, j, cur[jd], M[OT() + jd]);
+        if (P.charge > 0.0) { gr += pair_charge_slope(i, pc, r, j, cur[jd], M[OT() + jd]); }
     }
     // Outside the board: quadratic in the distance of the body (box without halo).
     let h = halo(i);
@@ -291,6 +293,61 @@ fn pair_push(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> ve
     return g;
 }
 
+// Charge (PCB-386, a trial). Every pin of a board's net (the first P.nreal nets) carries a charge.
+// Pins of different nets on different parts push each other apart: P.charge times
+// (1 + r/R0)^-P.cpow, less what that is at the reach P.creach, where it ends. Pins of one net do
+// not push: the wire's length pulls them together. P.charge 0: none of this runs.
+const CHARGE_R0 = 0.5;
+
+// Do the outer boxes of two parts come nearer than the charges reach?
+fn charge_near(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> bool {
+    let ea = ext(i * 4u + ri);
+    let eb = ext(j * 4u + rj);
+    let gap = max(p + ea.xy - (q + eb.zw), q + eb.xy - (p + ea.zw));
+    return gap.x < P.creach && gap.y < P.creach;
+}
+
+// The energy of the charges of part i at p turned ri against those of part j at q turned rj.
+fn pair_charge(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> f32 {
+    if (!charge_near(i, p, ri, j, q, rj)) { return 0.0; }
+    let a = part(i);
+    let b = part(j);
+    var e = 0.0;
+    for (var k = a.z; k < a.w; k++) {
+        let n1 = pins(k).y;
+        if (n1 >= P.nreal) { continue; }
+        let pa = p + pinoff(k * 4u + ri);
+        for (var m = b.z; m < b.w; m++) {
+            let n2 = pins(m).y;
+            if (n2 >= P.nreal || n2 == n1) { continue; }
+            let r = distance(pa, q + pinoff(m * 4u + rj));
+            if (r < P.creach) { e += pow(1.0 + r / CHARGE_R0, -P.cpow) - P.ccut; }
+        }
+    }
+    return P.charge * e;
+}
+
+// The slope of that energy by where part i stands.
+fn pair_charge_slope(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> vec2<f32> {
+    var g = vec2<f32>(0.0);
+    if (!charge_near(i, p, ri, j, q, rj)) { return g; }
+    let a = part(i);
+    let b = part(j);
+    for (var k = a.z; k < a.w; k++) {
+        let n1 = pins(k).y;
+        if (n1 >= P.nreal) { continue; }
+        let pa = p + pinoff(k * 4u + ri);
+        for (var m = b.z; m < b.w; m++) {
+            let n2 = pins(m).y;
+            if (n2 >= P.nreal || n2 == n1) { continue; }
+            let d = pa - (q + pinoff(m * 4u + rj));
+            let r = length(d);
+            if (r < P.creach) { g += d / max(r, 1e-4) * pow(1.0 + r / CHARGE_R0, -P.cpow - 1.0); }
+        }
+    }
+    return -P.charge * P.cpow / CHARGE_R0 * g;
+}
+
 fn outside(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
     let d = max(P.inner.xy - lo, vec2<f32>(0.0)) + max(hi - P.inner.zw, vec2<f32>(0.0));
     return dot(d, d);
@@ -329,6 +386,19 @@ fn block_ov(i: u32, side: u32, p: vec2<f32>, r: u32, k: u32) -> f32 {
     return box_overlap(p + e.xy + h, p + e.zw - h, b.xy, b.zw);
 }
 
+// The energy of part i's charges against all others', standing at p turned r.
+fn part_charge(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
+    let side = part(i).x;
+    var e = 0.0;
+    if (P.charge <= 0.0) { return e; }
+    for (var j = 0u; j < P.np; j++) {
+        if (j == i || (side & part(j).x) == 0u) { continue; }
+        let jd = c * P.np + j;
+        e += pair_charge(i, p, r, j, cur[jd], M[OT() + jd] & 3u);
+    }
+    return e;
+}
+
 // Overlap of part i of candidate c with all others, standing at p turned r, mm².
 fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     let side = part(i).x;
@@ -347,7 +417,7 @@ fn part_cost(c: u32, i: u32, r: u32, lam: f32) -> f32 {
     let pc = cur[c * P.np + i];
     let ea = ext(i * 4u + r);
     let h = halo(i);
-    return part_wire(c, i, pc, r) + lam * part_overlap(c, i, pc, r) + P.mu * outside(pc + ea.xy + h, pc + ea.zw - h);
+    return part_wire(c, i, pc, r) + lam * part_overlap(c, i, pc, r) + P.mu * outside(pc + ea.xy + h, pc + ea.zw - h) + part_charge(c, i, pc, r);
 }
 
 @compute @workgroup_size(64)
@@ -398,6 +468,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     var ov = 0.0;
     var oh = 0.0;
+    var ch = 0.0;
     for (var i = 0u; i < P.np; i++) {
         let id = c * P.np + i;
         let ea = ext(i * 4u + M[OT() + id]);
@@ -407,6 +478,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             if ((part(i).x & part(j).x) == 0u || (part(i).y == 0u && part(j).y == 0u)) { continue; }
             let jd = c * P.np + j;
             ov += pair_ov(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]);
+            if (P.charge > 0.0) { ch += pair_charge(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]); }
         }
         if (part(i).y == 1u) {
             let h = halo(i);
@@ -418,7 +490,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
             for (var k = 0u; k < P.nblock; k++) { ov += block_ov(i, part(i).x, cur[id], M[OT() + id], k); }
         }
     }
-    set_score(c, vec4<f32>(wire, ov, oh, wire + P.penalty * (ov + oh)));
+    set_score(c, vec4<f32>(wire, ov, oh, wire + P.penalty * (ov + oh) + ch));
 }
 
 @compute @workgroup_size(1)
@@ -462,7 +534,7 @@ var<workgroup> w_i: u32;
 var<workgroup> w_r: u32;
 var<workgroup> w_p: vec2<f32>;
 var<workgroup> w_flag: u32;
-var<workgroup> red: array<vec2<f32>, WG>;
+var<workgroup> red: array<vec4<f32>, WG>;
 var<workgroup> rlo: array<vec2<f32>, WG>;
 var<workgroup> rhi: array<vec2<f32>, WG>;
 var<workgroup> nb: array<vec4<f32>, MAX_PART_NETS>;
@@ -535,13 +607,18 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         let oldr = s_turn[i];
         let info = part(i);
         let pn = pnr(i);
-        // Overlap before and after, over the other parts in parallel.
-        var acc = vec2<f32>(0.0);
+        // Overlap before and after (x, y), and the charges' energy (z, w), over the other parts in
+        // parallel.
+        var acc = vec4<f32>(0.0);
         for (var j = l; j < P.np; j += WG) {
             if (j == i || (info.x & part(j).x) == 0u) { continue; }
             let q = s_pos[j];
             acc.x += pair_ov(i, old, oldr, j, q, s_turn[j]);
             acc.y += pair_ov(i, p, nr, j, q, s_turn[j]);
+            if (P.charge > 0.0) {
+                acc.z += pair_charge(i, old, oldr, j, q, s_turn[j]);
+                acc.w += pair_charge(i, p, nr, j, q, s_turn[j]);
+            }
         }
         for (var k = l; k < P.nblock; k += WG) {
             acc.x += block_ov(i, info.x, old, oldr, k);
@@ -623,7 +700,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             }
             let ov = red[0];
             if (ov.y <= ov.x + 1e-6) {
-                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x);
+                let d = w01.y - w01.x + P.penalty * (ov.y - ov.x) + ov.w - ov.z;
                 if (d <= 0.0 || unit(&s) < exp(-d / temp)) {
                     s_pos[i] = p;
                     s_turn[i] = nr;
