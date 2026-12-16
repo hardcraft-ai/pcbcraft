@@ -7582,6 +7582,10 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if n > 0 {
         println!("  stubs      {n} piece(s) KiCad would call dangling taken up: no link opened by it");
     }
+    let n = drc::drop_idle_vias(b, before);
+    if n > 0 {
+        println!("  vias       {n} via(s) that joined no two layers taken up: their copper goes on in its own layer");
+    }
     let (n, against) = drc::settle_ends_told(b, before);
     if n > 0 {
         println!("  ends       {n} track end(s) that ended in nothing taken up or led on to their net's copper");

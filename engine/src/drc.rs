@@ -892,6 +892,13 @@ pub fn dangling_vias(board: &Board) -> Vec<(usize, usize, usize)> {
 
 /// [`dangling_vias`] on the nets named alone (all when none are).
 pub fn dangling_vias_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usize)> {
+    via_meetings(board, nets).into_iter().filter(|m| m.1 == 0 || (m.1 == 1 && m.2 == 1)).map(|m| (m.0, m.1, m.3)).collect()
+}
+
+/// Every via of the nets named (all when none are) with what of its net's copper meets it: by
+/// index, the pieces (tracks, pads, zones, vias stacked on it), how many of them are tracks, and
+/// the number of layers they meet it on.
+fn via_meetings(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usize, usize)> {
     let nl = board.layers.len();
     let by = ByNet::new(board, nets);
     let near = 1e-3;
@@ -930,12 +937,47 @@ pub fn dangling_vias_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, us
                 }
             }
         }
-        let n = layers.count_ones() as usize;
-        if items == 0 || (items == 1 && tracks == 1) {
-            out.push((i, items, n));
-        }
+        out.push((i, items, tracks, layers.count_ones() as usize));
     }
     out
+}
+
+/// The vias new since `before` that join no two layers: tracks of the net meet one, and all that
+/// meets it lies on one layer, so the hole carries nothing (an escape made before routing that the
+/// path left in its own layer, GitHub #34). Each is taken up where its net has no more links open
+/// and no more ends in nothing without it. A via that only a pad or a zone meets stays: it stands
+/// in a pad or stitches a plane by intent. Locked vias stay. How many went.
+pub fn drop_idle_vias(board: &mut Board, before: &Board) -> usize {
+    let vkey = |v: &Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
+    let old: std::collections::HashSet<_> = before.vias.iter().map(vkey).collect();
+    let idle = |b: &Board| -> Vec<usize> { via_meetings(b, None).into_iter().filter(|m| m.2 >= 1 && m.3 <= 1 && !b.vias[m.0].locked && !old.contains(&vkey(&b.vias[m.0]))).map(|m| m.0).collect() };
+    let mut nets: Vec<usize> = idle(board).into_iter().map(|i| board.vias[i].net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let mut gone = 0;
+    for n in nets {
+        // On the net's own copper, every zone beside it (as `links_open` has it).
+        let mut sub = only_net(board, n);
+        sub.zones = board.zones.clone();
+        let count = |b: &Board| (check(b).airwires.len(), dangling(b).len(), kicad_dangling(b).len());
+        let mut now = count(&sub);
+        let mut tried: Vec<(i64, i64, usize)> = Vec::new();
+        while let Some(i) = idle(&sub).into_iter().find(|&i| !tried.contains(&vkey(&sub.vias[i]))) {
+            let k = vkey(&sub.vias[i]);
+            tried.push(k);
+            let mut c = sub.clone();
+            c.vias.remove(i);
+            let then = count(&c);
+            if then.0 <= now.0 && then.1 <= now.1 && then.2 <= now.2 {
+                (sub, now) = (c, then);
+                if let Some(j) = board.vias.iter().position(|v| !v.locked && vkey(v) == k) {
+                    board.vias.remove(j);
+                    gone += 1;
+                }
+            }
+        }
+    }
+    gone
 }
 
 /// Take up the tracks that lead nowhere: a track with an end that touches nothing, and then the

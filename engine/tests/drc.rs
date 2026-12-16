@@ -334,3 +334,38 @@ fn one_net_asked_alone_answers_as_on_the_whole_board() {
         assert_eq!(drc::links_open(&b, n), chk.unconnected.iter().filter(|u| u.0 == n).map(|u| u.1).sum::<usize>());
     }
 }
+
+/// A via the run made that joins no two layers goes where nothing opens or hangs by it (GitHub
+/// #34): the path went on from it in its own layer. One that copper on another layer comes to
+/// stays, and so does one the board came with.
+#[test]
+fn a_via_that_joins_no_two_layers_is_taken_up() {
+    use pcbcraft::{board::{Track, Via}, geom::Pt};
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (footprint "q" (layer "F.Cu") (at 10 10) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0 4) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (footprint "r" (layer "F.Cu") (at 20 10) (property "Reference" "R1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0 4) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "B"))))"#;
+    let mut b = kicad::parse(text).unwrap().0;
+    let tr = |net: usize, layer: usize, x0: f64, y0: f64, x1: f64, y1: f64| Track { a: Pt::new(x0, y0), b: Pt::new(x1, y1), width: 0.2, layer, net, locked: false };
+    let via = |net: usize, x: f64, y: f64| Via { pos: Pt::new(x, y), dia: 0.6, drill: 0.3, net, span: None, locked: false };
+    // The board came with a via of B that nothing but one layer's tracks meet: not this run's.
+    b.tracks = vec![tr(2, 0, 10.0, 14.0, 15.0, 14.0), tr(2, 0, 15.0, 14.0, 20.0, 14.0)];
+    b.vias = vec![via(2, 15.0, 14.0)];
+    let before = b.clone();
+    // A: out of the pad to an escape via, and on from it in the same layer; further on down to
+    // the back and up again, which those two vias carry; and a via in the far pad, where the
+    // track ends in the pad's own layer.
+    b.tracks.extend([tr(1, 0, 10.0, 10.0, 12.0, 10.0), tr(1, 0, 12.0, 10.0, 14.0, 10.0), tr(1, 1, 14.0, 10.0, 17.0, 10.0), tr(1, 0, 17.0, 10.0, 20.0, 10.0)]);
+    b.vias.extend([via(1, 12.0, 10.0), via(1, 14.0, 10.0), via(1, 17.0, 10.0), via(1, 20.0, 10.0)]);
+    assert_eq!(drc::check(&b).airwires.len(), 0);
+    assert_eq!(drc::drop_idle_vias(&mut b, &before), 2);
+    let at: Vec<f64> = b.vias.iter().filter(|v| v.net == 1).map(|v| v.pos.x).collect();
+    assert_eq!(at, vec![14.0, 17.0]);
+    assert_eq!(b.vias.iter().filter(|v| v.net == 2).count(), 1);
+    assert_eq!((drc::check(&b).airwires.len(), drc::dangling(&b).len()), (0, 0));
+}
