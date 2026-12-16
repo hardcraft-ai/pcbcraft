@@ -22,28 +22,56 @@ are decided there, and this skill says what EMC asks of them. Step 4 comes after
 Ask, in one message, what the board cannot tell you:
 
 - What is the product, and where is it sold and used: homes, offices, industry, vehicles, a laboratory?
-- Which ports does it have, and how long are the cables on each? Which leave the building?
-- How is it supplied: mains, a mains adapter, DC from an installation, a battery only?
-- Does it have a radio? A module certified by its maker, or a radio designed on this board?
+- Which ports does it have, and how long may the cable on each be, as the manual will say? Which leave the
+  building?
+- How is it supplied: mains, a mains adapter (its own, or any USB charger), DC from an installation, a battery?
+- Does it have a radio, and on which bands? A module certified by its maker, or a radio designed on this board?
 - What is round it: a metal box, a plastic box, nothing? Which parts can a person touch?
+- What is the highest frequency inside it: the fastest clock, a processor's internal clock, the radio?
 - Is there a standard the customer or the trade already names?
 
 Then say in a sentence or two what follows. Every such product is tested two ways. Emissions: the noise it puts
-on its supply cable (conducted, 150 kHz to 30 MHz) and into the air (radiated, from 30 MHz up, past 1 GHz when its
-clocks are fast). Immunity: it must go on working, or recover by itself, when a charged person touches it (ESD),
-in a radio field, with radio current driven onto its cables, with bursts of fast pulses on them, and with surges
-on mains and long lines. Limits are stricter for homes than for industry; immunity levels are the other way round.
-Cables matter: in the generic standards a signal port is commonly tested for bursts and conducted radio current
-only when its cable may be longer than 3 m, and for surges when it leaves the building or is very long.
+on its supply and network cables (conducted, 150 kHz to 30 MHz) and into the air (radiated, from 30 MHz up).
+Immunity: it must go on working, or recover by itself, when a charged person touches it (ESD), in a radio field,
+with radio current driven onto its cables, with bursts of fast pulses on them, with surges, and on mains with
+dips of the supply. Limits are stricter for homes than for industry; immunity levels are the other way round.
 
-Names to give the user, for them and their lab to settle; do not quote limits from memory. In Europe the EMC
-directive, and for anything with a radio the radio equipment directive. For computing and audio-visual equipment
-EN 55032 (emission; class B for homes, class A elsewhere) and EN 55035 (immunity); EN 61000-6-3 and 6-4
-(emission) and 6-1 and 6-2 (immunity) where no product standard fits; EN 61326 for measuring and laboratory
-equipment; EN 301 489 for equipment with a radio. The tests themselves are in EN 61000-4: part 2 ESD, 3 radiated
-field, 4 bursts, 5 surge, 6 conducted radio current. In the United States FCC Part 15 sets emission limits and
-asks for no immunity test. A radio module certified by its maker stays so only when used as its instructions say
-(antenna, antenna line, keep-out), and the product is still tested with the radio in it.
+What the answers decide in the usual standards; the lab says what holds for this product:
+
+- **Cable lengths.** Bursts and conducted radio current come to signal, network and DC supply ports only where
+  the cable may be longer than 3 m, and conducted emission is measured on a DC supply port on the same
+  condition. Surge comes to a signal line that leaves the building, and under the radio standards to a network
+  port whose indoor cable may be longer than 30 m: Ethernet allows 100 m unless the manual says less. A length
+  written into the manual is thus a design decision, and the user's.
+- **A mains adapter.** A product fed from one, a USB charger included, is measured on the adapter's mains side,
+  with its own adapter or a typical one; bursts, surges and dips reach the board through it.
+- **How far up.** The radiated measurement stops at 1 GHz when nothing inside runs above 108 MHz, at 2 GHz up
+  to 500 MHz, at 5 GHz up to 1 GHz, and above that at five times the highest frequency, 6 GHz at most. A radio
+  at 2.4 or 5 GHz takes it to 6 GHz. (In the United States the same steps, without the stop at 6 GHz.)
+- **A radio.** The product is then radio equipment as a whole: in Europe the radio equipment directive covers
+  its EMC and safety too, in place of the EMC directive, and the field test sweeps to 6 GHz with the radio link
+  holding. A module certified by its maker brings the test reports of the radio itself, and they count only
+  when it is fitted as its instructions say: an approved antenna, the antenna line of the reference design, a
+  host like the one it was tested in. The maker of the product answers for the whole: its EMC with the radio
+  working, the unwanted emissions of the combination, exposure, safety, security for a product on the internet.
+  How much of the radio is measured again is not agreed: ETSI's guide asks for nothing more when the module is
+  fitted as instructed, a notified body's guidance asks for spot checks on the product and a part for itself.
+  Say that it differs, and that the lab is to be asked early.
+- **The board's noise against the radio's limits.** In that check a clock harmonic may be held to the limit
+  for the radio's unwanted emissions while it receives: from 230 MHz to 1 GHz about 6 dB under the general
+  limit for homes (both taken to one distance), and measured on past 6 GHz. Whether a lab does so is its
+  practice: design for the tighter of the two.
+
+Names to give the user, for them and their lab to settle; do not quote limits from memory. For computing and
+audio-visual equipment EN 55032 (emission; class B for homes, class A elsewhere) and EN 55035 (immunity);
+EN 61000-6-3 and 6-4 (emission) and 6-1 and 6-2 (immunity) where no product standard fits; EN 61326 for
+measuring and laboratory equipment; with a radio, EN 301 489-1 and its part for that kind of radio beside
+them, and the radio's own standard (EN 300 328 at 2.4 GHz). The tests are in EN 61000-4: part 2 ESD, 3 radiated
+field, 4 bursts, 5 surge, 6 conducted radio current, 11 dips. In the United States FCC Part 15 sets emission
+limits and asks for no immunity test; a product with an approved module is still checked as a whole.
+
+A pass by a decibel or two is not safe: the uncertainty allowed in a lab's radiated measurement is about 6 dB,
+and two labs may differ by several on one unit. That is the margin to aim for.
 
 Write the answers down now (step 5): every later choice leans on them.
 
