@@ -58,11 +58,15 @@ impl Report {
         self.violations.iter().filter(|v| v.kind == kind).count()
     }
 
-    /// Courtyard overlaps between two locked parts: put so by the designer (a probe by a guide
-    /// pin), which no placement can change.
+    /// Courtyard overlaps that no placement can change or that are meant: between two locked parts,
+    /// put so by the designer (a probe by a guide pin), and of a part with a locked part the size
+    /// of the board (an outline or edge connector footprint), which the placers take for no
+    /// obstacle as a whole: only its pads are.
     pub fn courtyard_fixed(&self, board: &Board) -> usize {
         let locked: std::collections::HashSet<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
-        self.violations.iter().filter(|v| v.kind == "courtyard" && v.what.split(" – ").all(|r| locked.contains(r))).count()
+        let board_area = if board.edges.is_empty() { f64::INFINITY } else { board.bbox().area() };
+        let whole: std::collections::HashSet<&str> = board.parts.iter().filter(|p| p.locked && p.abs_body().area() >= 0.4 * board_area).map(|p| p.refdes.as_str()).collect();
+        self.violations.iter().filter(|v| v.kind == "courtyard" && (v.what.split(" – ").all(|r| locked.contains(r)) || v.what.split(" – ").any(|r| whole.contains(r)))).count()
     }
 
     pub fn clean(&self) -> bool {

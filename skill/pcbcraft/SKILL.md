@@ -407,10 +407,12 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
   The charges make the airwires and the tracks longer (a fifth on a small board): that is the room they buy. Where the
   plain run closes every link already, the plain run is the better board.
   `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
-- `--angle DEG[,ROUND]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
+- `--angle DEG[,ROUND[,LEAST]]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
   machines place at any angle; the board looks unusual, so say so before the user opens it. `ROUND` is how far the
   courtyards' corners are rounded when parts are packed (1 mm): KiCad checks square courtyards and may name
-  overlaps at corners, `--angle 5,0` keeps them square. `--settle 1` turns the parts after the placement instead
+  overlaps at corners, `--angle 5,0` keeps them square. A part turned by less than `LEAST` degrees off its quarter
+  turn (2) is left at the quarter turn: a turn that small does not help the wiring and looks like a mistake on the
+  assembled board (`--angle 5,1,0` keeps every turn). `--settle 1` turns the parts after the placement instead
   (`--settle 1,4,1,300` shifts them as well). Route such a board with `--router fluva --any-angle`; VINKA's grid
   does not suit pads that stand askew.
 - `--replace STAGES[,CANDS[,GENS]]` (with `route --router fluva`; `CANDS` and `GENS` are the candidates and
@@ -814,9 +816,17 @@ connectors stand at which edge is agreed with the user before placing too, with 
 `skill/placement-groups/SKILL.md`. `pcbcraft groups BOARD` proposes them with the reason for each part; what is
 agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge`, which `place` follows and the
 app shows on the schematic and the board.
-A board that leaves links open after a fair try is not tuned for hours: first find the layer stack-ups it routes
-on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few placements
-through the queue, show them and let the user choose or hone the cheapest: `skill/stackup-search/SKILL.md`.
+A board that leaves links open after a fair try is not tuned for hours. `route` ends with `cure` lines that sort
+the open links by what would get them routed, and each kind has its own answer: `fill` links need only
+`pcbcraft fill`; `walled` links have a pad with no way out on its layer (`pcbcraft exits BOARD REF.PAD` says by
+what) and want room by that pad or a via beside it or in it (`route --learn`), and more layers will not help
+them; `room` links are short of room, which is what layers cure. For those, first find the layer stack-ups the
+board routes on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few
+placements through the queue, show them and let the user choose or hone the cheapest:
+`skill/stackup-search/SKILL.md`. Two more layers often cost a little a board against days of work by hand, so
+say that choice early, with the fab's price for both layer counts when the user has it; pcbcraft does not know
+the fab's board prices. The other choices to put beside it: a larger board, parts in packages that are easier to
+route, another placement, other roles for the layers.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.

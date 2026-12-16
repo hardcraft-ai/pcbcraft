@@ -73,6 +73,9 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     if let Some(a) = super::problem::around_of(how.angle) {
         pr.around = a;
     }
+    if let Some(a) = super::problem::least_of(how.angle) {
+        pr.aleast = a;
+    }
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();
     let mut q = ask(&pr, &held, cands, gens, seed, how.warm);

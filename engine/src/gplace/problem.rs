@@ -76,6 +76,10 @@ pub struct Problem {
     /// Any angle (PCB-395, a trial): how far a body's corners are rounded when a part stands at an
     /// angle off the quarter turns, mm (`PCBCRAFT_GPLACE_ANGLE=rate[,radius]`, 1 unless said).
     pub around: f32,
+    /// Any angle: a part turned by less than this off its quarter turn, degrees, stays at the
+    /// quarter turn, for so small a turn helps no wiring and reads as a mistake on the assembled
+    /// board (GitHub #31). The third number of the angle's text, 2 unless said; 0 keeps every turn.
+    pub aleast: f32,
 }
 
 /// The angle a turn word carries on top of its quarter turn, degrees: ten bits above the two of
@@ -88,6 +92,19 @@ pub fn turn_deg(code: u32) -> f64 {
 /// The rounding the environment asks for bodies at an angle, mm.
 pub fn around_from_env() -> f32 {
     std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| around_of(&v)).unwrap_or(1.0)
+}
+
+/// The least turn the environment asks for parts at an angle, degrees.
+pub fn least_from_env() -> f32 {
+    std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| least_of(&v)).unwrap_or(LEAST_TURN)
+}
+
+/// The least turn kept unless the angle's text says another, degrees.
+pub const LEAST_TURN: f32 = 2.0;
+
+/// The least turn a text of the angle says (`rate,rounding,least`), degrees, when it says one.
+pub fn least_of(v: &str) -> Option<f32> {
+    v.split(',').nth(2).and_then(|r| r.trim().parse::<f32>().ok()).filter(|r| *r >= 0.0 && r.is_finite())
 }
 
 /// The rounding a text of the angle says (`rate,rounding`), mm, when it says one.
@@ -197,6 +214,7 @@ impl Problem {
             ease,
             n_real: 0,
             around: around_from_env(),
+            aleast: least_from_env(),
         };
         let mut walls: Vec<([f32; 4], u32)> = Vec::new();
         let words = |b: &Aabb| [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32];
@@ -507,6 +525,7 @@ impl Problem {
             ("ease", self.ease.into()),
             ("n_real", self.n_real.into()),
             ("around", (self.around as f64).into()),
+            ("aleast", (self.aleast as f64).into()),
             ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
             ("side", u(&mut self.side.iter().copied())),
             ("halo", f(&mut self.halo.iter().copied())),
@@ -562,6 +581,7 @@ impl Problem {
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             around: j.get("around").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+            aleast: j.get("aleast").and_then(|v| v.as_f64()).unwrap_or(LEAST_TURN as f64) as f32,
         };
         let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np;
         if whole { Ok(p) } else { Err("a problem whose tables do not fit together".into()) }

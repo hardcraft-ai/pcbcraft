@@ -108,8 +108,9 @@ beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcra
 can hold. What the run prints:
 
 Three trials go with it, each off unless given: `--charge S[,POWER[,REACH[,EDGE]]]` makes every pin a charge so
-that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND]`
-lets parts stand at any angle, found together with their place (`--angle 5`), and `--settle STEP[,…]` turns the
+that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND[,LEAST]]`
+lets parts stand at any angle, found together with their place (`--angle 5`; a part turned by less than LEAST
+degrees off its quarter turn, 2 unless given, is left at the quarter turn), and `--settle STEP[,…]` turns the
 parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.
 The skill's section "Trials" says what was measured and when to offer them. In the app the same three are fields
 of *Place* when the placer is the GPU: *Net charge*, *parts at any angle* with its turning and corner rounding, and
@@ -269,6 +270,12 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
 - **Why.** For every net that stays open `route` says which it is: other nets in the way (more room, another
   placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
   (nothing but a change to the board will help).
+- **What would cure them.** When links are left open, `route` ends with `cure` lines that sort them by what would
+  get them routed: `fill` (a zone of the net reaches both ends and is not filled: `pcbcraft fill`), `walled` (a pad
+  at an end has no way out on its layer: room by the pad, or a via beside it or in it; more layers will not help)
+  and `room` (the pads can be left and no way through was found: more signal layers, a larger board or another
+  placement). For the last kind the line gives the command that makes a copy of the board with two more layers to
+  route beside it: `pcbcraft layers BOARD N -o trial.kicad_pcb`.
 
 ### The schematic changed after routing
 

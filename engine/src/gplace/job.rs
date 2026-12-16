@@ -72,7 +72,7 @@ impl Job {
         if let Ok(Some(v)) = trial(r, "charge", 4, "") {
             run.charge_from(v);
         }
-        if let Ok(Some(v)) = trial(r, "angle", 2, "") {
+        if let Ok(Some(v)) = trial(r, "angle", 3, "") {
             run.angle_from(v);
         }
         // A warm start: a short run that keeps near where the parts stand.
@@ -92,8 +92,12 @@ impl Job {
     /// the annealing where its memory is enough, the random starts (`held`: where the parts stand).
     pub fn of(mut pr: Problem, held: &[[f32; 2]], r: &Json) -> Result<Job, String> {
         trial(r, "charge", 4, "strength[,power[,reach mm[,edge]]]")?;
-        if let Some(a) = trial(r, "angle", 2, "degrees per mm[,rounding mm]")?.and_then(super::problem::around_of) {
+        let angle = trial(r, "angle", 3, "degrees per mm[,rounding mm[,least turn in degrees]]")?;
+        if let Some(a) = angle.and_then(super::problem::around_of) {
             pr.around = a;
+        }
+        if let Some(a) = angle.and_then(super::problem::least_of) {
+            pr.aleast = a;
         }
         let settle = match trial(r, "settle", 4, "step in degrees[,rounds[,rounding mm[,moves]]]")? {
             Some(v) => Some(super::anyturn::of(v).ok_or_else(|| format!("settle: '{v}' has no step between 0 and 180 degrees"))?),
@@ -119,7 +123,12 @@ impl Job {
             notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
         }
         if run.aturn > 0.0 {
-            notes.push(format!("parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm (a trial)", run.aturn.to_degrees(), pr.around));
+            notes.push(format!(
+                "parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm{} (a trial)",
+                run.aturn.to_degrees(),
+                pr.around,
+                if pr.aleast > 0.0 { format!(", a part turned by less than {} degrees left at its quarter turn", pr.aleast) } else { String::new() }
+            ));
         }
         if let Some((step, rounds, ..)) = settle {
             notes.push(format!("the parts then turned where they stand, in steps of {step} degrees, {rounds} round(s) (a trial)"));
@@ -227,6 +236,10 @@ pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn
     if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
         return Err(format!("a candidate of this board has {} parts", pr.np));
     }
+    // A turn too small to count stays the quarter turn; the parts are made free of overlap as
+    // they then stand.
+    let turn: Vec<u32> = turn.iter().map(|t| if super::problem::turn_deg(*t).abs() < pr.aleast as f64 { t & 3 } else { *t }).collect();
+    let turn = &turn[..];
     let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
     // A trial (PCB-395): the parts then turned to any angle (PCBCRAFT_GPLACE_ANYTURN=step[,rounds],
@@ -292,14 +305,25 @@ mod tests {
         let ask = |more: &str| Job::start(&board, &Json::parse(&format!(r#"{{"cands":8,"seed":1,"gens":0{more}}}"#)).unwrap());
         let (job, j) = ask(r#","charge":"3,1,30","angle":"5,2","settle":"1.5,3""#).unwrap();
         assert_eq!((job.run.charge, job.run.cpow, job.run.creach), (3.0, 1.0, 30.0));
-        assert!((job.run.aturn.to_degrees() - 5.0).abs() < 1e-4 && job.pr.around == 2.0);
+        assert!((job.run.aturn.to_degrees() - 5.0).abs() < 1e-4 && job.pr.around == 2.0 && job.pr.aleast == 2.0);
+        // A part turned by less than the least turn is put at its quarter turn; one turned more keeps its angle.
+        let mut b = board.clone();
+        let (plain, _) = ask(r#","angle":"5,2""#).unwrap();
+        let (mut pos, _) = plain.pr.read(&b);
+        let free: Vec<usize> = (0..plain.pr.np).filter(|&i| plain.pr.movable[i]).take(2).collect();
+        let mut turn = vec![0u32; plain.pr.np];
+        (turn[free[0]], turn[free[1]]) = (10 << 2, 300 << 2);
+        plain.apply_candidate(&mut b, &mut pos, &turn, false).unwrap();
+        let off = |i: usize| (b.parts[i].rot / 90.0 - (b.parts[i].rot / 90.0).round()).abs() * 90.0;
+        assert!(off(free[0]) < 1e-6 && (off(free[1]) - 30.0).abs() < 1e-6, "{} {}", b.parts[free[0]].rot, b.parts[free[1]].rot);
+        assert_eq!(ask(r#","angle":"5,2,0""#).unwrap().0.pr.aleast, 0.0);
         assert_eq!(job.settle.map(|s| (s.0, s.1)), Some((1.5, 3)));
         assert!(j.get("shader").and_then(|s| s.as_str()).is_some_and(|s| s.contains("const ANGLES = true;")));
         assert_eq!(job.notes.iter().filter(|n| n.contains("a trial")).count(), 3);
         // Empty fields ask for nothing.
         let (job, _) = ask(r#","charge":"","angle":"  ""#).unwrap();
         assert!(job.run.charge == 0.0 && job.run.aturn == 0.0 && job.settle.is_none());
-        for bad in [r#","charge":"3,x""#, r#","angle":"5,1,2""#, r#","settle":"0""#, r#","charge":"-1""#] {
+        for bad in [r#","charge":"3,x""#, r#","angle":"5,1,2,3""#, r#","settle":"0""#, r#","charge":"-1""#] {
             assert!(ask(bad).is_err(), "{bad}");
         }
     }

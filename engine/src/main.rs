@@ -341,18 +341,22 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
                            EDGE the board's edge as that many charges pushing the pins inward (0).
                            --charge 3,1,30 left fewer links open on boards of four layers
-      --angle DEG[,ROUND]  with --gpu, a trial: parts stand at any angle, to a tenth of a degree,
+      --angle DEG[,ROUND[,LEAST]]
+                           with --gpu, a trial: parts stand at any angle, to a tenth of a degree,
                            not at quarter turns only, and the angle is found with the place. DEG
                            is how far a part may turn for each mm it would move (5 is a start),
                            ROUND how far a courtyard's corners are rounded for it, mm (1; 0 keeps
-                           them square, as KiCad checks them). Parts bound to an edge, parts
+                           them square, as KiCad checks them), LEAST the turn off its quarter
+                           turn below which a part is left at the quarter turn, degrees (2; 0
+                           keeps every turn). Parts bound to an edge, parts
                            whose turn is fixed and parts of several boxes keep quarter turns.
                            Route such a board with --router fluva --any-angle
       --settle STEP[,ROUNDS[,ROUND[,MOVES]]]
                            with --gpu, a trial: after the placement every part is turned where it
                            stands to the angle that brings its pins nearest those they join, in
                            steps of STEP degrees and then to a tenth (1 is a start; 90 keeps
-                           quarter turns), ROUNDS times (4), corners rounded by ROUND mm (1).
+                           quarter turns), ROUNDS times (4), corners rounded by ROUND mm (1; 0
+                           keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
       --svg FILE           picture of the result
@@ -385,7 +389,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            before is taken up. The line is locked, so later routing and
                                            tighten leave it; a zone of the net on its layer would pour up
                                            to it and is named
-  pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced)
+  pcbcraft route  BOARD -o OUT [options]   route the board (existing tracks are replaced). With links
+                                           left open it ends with what would cure them, kind by kind:
+                                           fill (a zone not filled joins them), walled (a pad with no
+                                           way out: room or a via by it, not more layers), room (more
+                                           signal layers, a larger board or another placement)
       --router vinka|fluva the router. VINKA, the grid router, the default: a search on a fine
                            raster, the nets negotiating for its points. FLUVA: tracks by exact
                            geometry, off any raster; every piece checked against the rules as it
@@ -2427,7 +2435,7 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
     let fluva = a.get("router").is_some_and(|r| route::RouterKind::named(r).is_ok_and(|k| k == route::RouterKind::Free));
     let all: [(&str, &str, usize, &str, bool); 6] = [
         ("charge", "PCBCRAFT_GPLACE_CHARGE", 4, "STRENGTH[,POWER[,REACH[,EDGE]]]", true),
-        ("angle", "PCBCRAFT_GPLACE_ANGLE", 2, "DEGREES[,ROUND]", true),
+        ("angle", "PCBCRAFT_GPLACE_ANGLE", 3, "DEGREES[,ROUND[,LEAST]]", true),
         ("settle", "PCBCRAFT_GPLACE_ANYTURN", 4, "STEP[,ROUNDS[,ROUND[,MOVES]]]", true),
         ("terrain", "PCBCRAFT_FREE_CHARGE", 5, "WEIGHT[,POWER[,REACH[,EDGE[,DROP]]]]", false),
         ("replace", "PCBCRAFT_FREE_REPLACE", 3, "STAGES[,CANDS[,GENS]]", false),
@@ -2844,6 +2852,10 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
+    // What would get the links left open routed, kind by kind (GitHub #33).
+    for l in pcbcraft::cure::lines(&b, &pcbcraft::cure::cures(&b, &rep), &p, &out.display().to_string()) {
+        println!("{l}");
+    }
     if let Some(f) = a.get("svg") {
         std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
@@ -4383,7 +4395,7 @@ fn probe_cmd(argv: &[String]) -> Result<bool, String> {
         println!("           one round {:.2} s here, a whole run about {}", pr.round_s, clock(pr.run_s));
     }
     if overlaps > 0 {
-        println!("placed     not yet: {overlaps} courtyard overlap(s){}. The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again", if fixed == 0 { String::new() } else { format!(", and {fixed} between locked parts, which do not count") });
+        println!("placed     not yet: {overlaps} courtyard overlap(s){}. The figures below are for the parts where they stand now; place first (pcbcraft place) and probe again", if fixed == 0 { String::new() } else { format!(", and {fixed} between locked parts or with a locked part the size of the board, which do not count") });
     }
     println!("difficulty {} ({:.2}): an estimate from one round, not a promise", pr.grade(), pr.difficulty);
     for r in &pr.reasons {
@@ -5600,7 +5612,7 @@ fn unsnap(b: &mut Board, free: &Board, was: usize) -> usize {
 /// The overlaps between two locked parts, named apart: no placement changes them, and they do not
 /// fail the command.
 fn fixed_note(n: usize) -> String {
-    if n == 0 { String::new() } else { format!(" ({n} between locked parts: not counted against the placement)") }
+    if n == 0 { String::new() } else { format!(" ({n} between locked parts or with a locked part the size of the board: not counted against the placement)") }
 }
 
 /// What a board lacks before routing that the result would show only afterwards: net classes, and

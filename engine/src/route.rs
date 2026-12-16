@@ -412,6 +412,8 @@ enum Goal<'a> {
 #[derive(Clone)]
 pub struct Router {
     knee: bool,
+    /// The board's edge and the distance copper keeps from it.
+    edge: (Vec<(Pt, Pt)>, f64),
     pub nx: usize,
     pub ny: usize,
     pub nl: usize,
@@ -1415,6 +1417,30 @@ impl Router {
                     grid.stamp(&mut edge_v, kbb, m(vd / 2.0), ALL, |p| poly_sdf(p, &k.poly));
                 }
             }
+            // A pad at the board edge, or in an area that keeps tracks out, stays reachable inside
+            // its own copper when it has no place where a track's end is clear of them. One that
+            // has such a place is entered there (GitHub #31).
+            let mut at_edge = vec![false; plane * nl];
+            for ap in pads.iter().filter(|ap| ap.net != NO_NET && ap.kind != PadKind::NpThru) {
+                let sh = ap.shape;
+                let bbx = sh.aabb();
+                let ix0 = ((bbx.lo.x - x0) / g).floor().max(0.0) as usize;
+                let ix1 = (((bbx.hi.x - x0) / g).ceil() as usize).min(nx - 1);
+                let iy0 = ((bbx.lo.y - y0) / g).floor().max(0.0) as usize;
+                let iy1 = (((bbx.hi.y - y0) / g).ceil() as usize).min(ny - 1);
+                for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
+                    let closed = |c: usize| edge_t[c] != FREE || outside[c] || keep_t[l * plane + c] != FREE;
+                    let cells = || (iy0..=iy1).flat_map(|iy| (ix0..=ix1).map(move |ix| (iy * nx + ix, Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g))));
+                    let clear = cells().any(|(c, p)| !closed(c) && sh.sdf(p) <= -w / 2.0 + 1e-9);
+                    if !clear {
+                        for (c, p) in cells() {
+                            if sh.sdf(p) <= 1e-9 {
+                                at_edge[l * plane + c] = true;
+                            }
+                        }
+                    }
+                }
+            }
             for iy in 0..ny {
                 for ix in 0..nx {
                     let c = iy * nx + ix;
@@ -1427,9 +1453,8 @@ impl Router {
                     }
                     for l in 0..nl {
                         let n = l * plane + c;
-                        // A pad at the board edge stays reachable inside its own copper.
                         // A layer the class keeps its tracks off is closed, its own pads there too.
-                        if band || roles[l] == LayerRole::Plane || sz.layers & (1 << l) == 0 || ((edge_t[c] != FREE || outside[c] || keep_t[n] != FREE) && inpad[n] == FREE) {
+                        if band || roles[l] == LayerRole::Plane || sz.layers & (1 << l) == 0 || ((edge_t[c] != FREE || outside[c] || keep_t[n] != FREE) && !at_edge[n]) {
                             ht[n] = ALL;
                         }
                     }
@@ -2221,6 +2246,7 @@ impl Router {
             .collect();
         let mut r = Router {
             knee: params.knee,
+            edge: (b.edges.clone(), rules.edge_clearance),
             nx,
             ny,
             nl,
@@ -3783,6 +3809,12 @@ impl Router {
                             None => term.center,
                         };
                         let nw = term.neck.unwrap_or(w);
+                        // A pad whose middle is too near the board's edge: the track ends where
+                        // it came onto the pad's copper, clear of the edge (GitHub #31).
+                        let at_edge = |a: Pt, e: Pt| self.edge.0.iter().any(|&(m, n)| dist_seg_seg(a, e, m, n) - nw / 2.0 < self.edge.1 - 1e-9);
+                        if term.shape.sdf(p) <= -nw / 2.0 + 1e-6 && at_edge(c, p) && !at_edge(p, p) {
+                            return;
+                        }
                         if let Some(&k) = term.elbows.get(&node) {
                             bends.push(tracks.len());
                             tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
@@ -3922,6 +3954,7 @@ impl Router {
         let why = out.nets.iter().filter(|n| n.missing > 0 && !n.why.is_empty()).map(|n| (n.net, n.why.clone())).collect();
         Router {
             knee: params.knee,
+            edge: (Vec::new(), 0.0),
             nx: 0,
             ny: 0,
             nl: b.layers.len(),

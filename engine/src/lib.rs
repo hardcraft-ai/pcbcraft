@@ -94,6 +94,7 @@ pub mod update;
 pub mod models;
 pub mod notes;
 pub mod crash;
+pub mod cure;
 pub mod snippet;
 pub mod watch;
 pub mod style;
