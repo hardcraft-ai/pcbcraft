@@ -7,6 +7,8 @@
 //! Requests and answers are JSON, the same for every host:
 //!   start  {"cands":512,"seed":1,"iters":1500,"gens":10,"max_binding":134217728,"max_workgroup":16384}
 //!          (the last two what the GPU gives, bytes; WebGPU's least when not told)
+//!          the trials, as the command line's options of the same names give them:
+//!          "charge":"3,1,30", "angle":"5,1", "settle":"1,4"
 //!   plan   {"score":[wire, overlap, overhang, total, ...]}
 //!   apply  {"pos":[x, y, ...],"turn":[...],"fit":true}
 
@@ -26,6 +28,20 @@ pub struct Job {
     pub turn0: Vec<u32>,
     /// What the person should know of the run: fewer candidates than asked, no annealing and why.
     pub notes: Vec<String>,
+    /// A trial (PCB-395): the winner's parts then turned to any angle where they stand: the step
+    /// in degrees, the rounds, the rounding of the corners in mm and the moves.
+    pub settle: Option<(f64, usize, f64, usize)>,
+}
+
+/// A trial's text in a request (`charge`, `angle`, `settle`): numbers with commas between them,
+/// none below nothing, no more of them than the trial takes. None when the request has none.
+fn trial<'a>(r: &'a Json, k: &str, most: usize, form: &str) -> Result<Option<&'a str>, String> {
+    let Some(v) = r.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let f: Vec<&str> = v.split(',').collect();
+    if f.len() > most || !f.iter().all(|x| x.trim().parse::<f64>().is_ok_and(|n| n >= 0.0 && n.is_finite())) {
+        return Err(format!("{k}: '{v}' is not {form}"));
+    }
+    Ok(Some(v))
 }
 
 fn num(r: &Json, k: &str) -> Option<f64> {
@@ -52,6 +68,13 @@ impl Job {
         }
         run.charge_from_env();
         run.angle_from_env();
+        // The trials a request names itself (the app's fields) come before the environment's.
+        if let Ok(Some(v)) = trial(r, "charge", 4, "") {
+            run.charge_from(v);
+        }
+        if let Ok(Some(v)) = trial(r, "angle", 2, "") {
+            run.angle_from(v);
+        }
         // A warm start: a short run that keeps near where the parts stand.
         if let Some(w) = num(r, "warm").filter(|w| *w > 0.0) {
             run.warm = w as f32;
@@ -67,7 +90,15 @@ impl Job {
 
     /// The run of a board's tables with a request: no more candidates than the GPU's buffers hold,
     /// the annealing where its memory is enough, the random starts (`held`: where the parts stand).
-    pub fn of(pr: Problem, held: &[[f32; 2]], r: &Json) -> Result<Job, String> {
+    pub fn of(mut pr: Problem, held: &[[f32; 2]], r: &Json) -> Result<Job, String> {
+        trial(r, "charge", 4, "strength[,power[,reach mm[,edge]]]")?;
+        if let Some(a) = trial(r, "angle", 2, "degrees per mm[,rounding mm]")?.and_then(super::problem::around_of) {
+            pr.around = a;
+        }
+        let settle = match trial(r, "settle", 4, "step in degrees[,rounds[,rounding mm[,moves]]]")? {
+            Some(v) => Some(super::anyturn::of(v).ok_or_else(|| format!("settle: '{v}' has no step between 0 and 180 degrees"))?),
+            None => super::anyturn::from_env(),
+        };
         let (mut run, seed) = Job::run_of(r);
         let lim = Limits::default();
         let lim = Limits { binding: num(r, "max_binding").map_or(lim.binding, |v| v as u64), workgroup: num(r, "max_workgroup").map_or(lim.workgroup, |v| v as u64) };
@@ -90,6 +121,9 @@ impl Job {
         if run.aturn > 0.0 {
             notes.push(format!("parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm (a trial)", run.aturn.to_degrees(), pr.around));
         }
+        if let Some((step, rounds, ..)) = settle {
+            notes.push(format!("the parts then turned where they stand, in steps of {step} degrees, {rounds} round(s) (a trial)"));
+        }
         if let Some(why) = annealing_off(&pr, &lim) {
             run.asteps = 0;
             run.gens = 0;
@@ -98,7 +132,7 @@ impl Job {
         let (pos0, turn0) = if run.warm > 0.0 { starts_warm(&pr, held, run.cands, seed, run.warm) } else { starts(&pr, held, run.cands, seed) };
         let mut evo = Evo::new(run.gens, run.grounds, run.elite, [run.gt0, run.gt1, run.gr0, run.gr1], run.cands as u64 ^ seed);
         evo.cap = run.cap;
-        Ok(Job { pr, run, evo, pos0, turn0, notes })
+        Ok(Job { pr, run, evo, pos0, turn0, notes, settle })
     }
 
     /// The board for the GPU, and the answer to send the page: the shader, the board as tables,
@@ -174,21 +208,33 @@ impl Job {
     }
 
     pub fn apply_candidate(&self, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
-        apply_candidate(&self.pr, board, pos, turn, fit)
+        apply_settled(&self.pr, board, pos, turn, fit, self.settle)
     }
 }
 
 /// A candidate put on the board: free of overlap first, then the parts where it has them, and with
 /// `fit` the outline drawn round them.
 pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let settle = super::anyturn::from_env();
+    #[cfg(target_arch = "wasm32")]
+    let settle = None;
+    apply_settled(pr, board, pos, turn, fit, settle)
+}
+
+/// The same with the step that turns the parts where they stand named (`Job::settle`), or none.
+pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool, settle: Option<(f64, usize, f64, usize)>) -> Result<(Legal, Option<Aabb>), String> {
     if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
         return Err(format!("a candidate of this board has {} parts", pr.np));
     }
     let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
-    // A trial (PCB-395): the parts then turned to any angle, PCBCRAFT_GPLACE_ANYTURN=step[,rounds].
+    // A trial (PCB-395): the parts then turned to any angle (PCBCRAFT_GPLACE_ANYTURN=step[,rounds],
+    // or the request's "settle").
+    #[cfg(target_arch = "wasm32")]
+    let _ = settle;
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((step, rounds, radius, moves)) = super::anyturn::from_env() {
+    if let Some((step, rounds, radius, moves)) = settle {
         let t = super::anyturn::settle(pr, board, step, rounds, radius, moves);
         eprintln!("gplace: any turn at {} degrees: {} part(s) turned, {} off the quarter turns; pins to their nearest {:.1} -> {:.1} mm", t.step, t.parts, t.askew, t.before, t.after);
     }
@@ -236,6 +282,27 @@ pub fn asked(mut r: Json, lim: &Limits) -> Result<Job, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The trials a request names (the app's fields): the charge, the angle with its rounding and
+    /// the step that turns the parts in place reach the run; a text that is no numbers is refused.
+    #[test]
+    fn trials_of_a_request() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 12, seed: 3, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let ask = |more: &str| Job::start(&board, &Json::parse(&format!(r#"{{"cands":8,"seed":1,"gens":0{more}}}"#)).unwrap());
+        let (job, j) = ask(r#","charge":"3,1,30","angle":"5,2","settle":"1.5,3""#).unwrap();
+        assert_eq!((job.run.charge, job.run.cpow, job.run.creach), (3.0, 1.0, 30.0));
+        assert!((job.run.aturn.to_degrees() - 5.0).abs() < 1e-4 && job.pr.around == 2.0);
+        assert_eq!(job.settle.map(|s| (s.0, s.1)), Some((1.5, 3)));
+        assert!(j.get("shader").and_then(|s| s.as_str()).is_some_and(|s| s.contains("const ANGLES = true;")));
+        assert_eq!(job.notes.iter().filter(|n| n.contains("a trial")).count(), 3);
+        // Empty fields ask for nothing.
+        let (job, _) = ask(r#","charge":"","angle":"  ""#).unwrap();
+        assert!(job.run.charge == 0.0 && job.run.aturn == 0.0 && job.settle.is_none());
+        for bad in [r#","charge":"3,x""#, r#","angle":"5,1,2""#, r#","settle":"0""#, r#","charge":"-1""#] {
+            assert!(ask(bad).is_err(), "{bad}");
+        }
+    }
 
     /// The way a page drives it, without a GPU: tables and starts, a generation's plan from
     /// made-up figures, a start put on the board free of overlap with an outline round it.

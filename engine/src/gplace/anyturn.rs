@@ -36,7 +36,12 @@ pub struct Turned {
 
 /// The step and rounds the environment asks for, if any.
 pub fn from_env() -> Option<(f64, usize, f64, usize)> {
-    let v = std::env::var("PCBCRAFT_GPLACE_ANYTURN").ok()?;
+    of(&std::env::var("PCBCRAFT_GPLACE_ANYTURN").ok()?)
+}
+
+/// The step, rounds, rounding and moves a text says (the environment's, or a request's "settle"):
+/// step[,rounds[,rounding mm[,moves]]].
+pub fn of(v: &str) -> Option<(f64, usize, f64, usize)> {
     let n: Vec<f64> = v.split(',').map(|s| s.trim().parse().unwrap_or(0.0)).collect();
     let step = n.first().copied().unwrap_or(0.0);
     if step <= 0.0 || step > 180.0 {
