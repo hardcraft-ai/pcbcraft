@@ -300,7 +300,7 @@ fn branches_that_go_nowhere_are_followed_back() {
         drc::settle_ends(&mut b, &before);
         assert!(drc::check(&b).airwires.is_empty(), "a link opened, seed {seed}");
         assert!(drc::kicad_dangling(&b).len() <= kicad, "seed {seed}");
-        assert_eq!(drc::ends_left(&b, &before).len(), drc::dangling(&b).len());
+        assert_eq!(drc::ends_left(&b, &before).iter().filter(|l| !l.kicad_only).count(), drc::dangling(&b).len());
         left += !drc::dangling(&b).is_empty() as usize;
     }
     assert!(had > 300, "{had}");

@@ -7582,14 +7582,23 @@ fn tighten_after(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     if n > 0 {
         println!("  stubs      {n} piece(s) KiCad would call dangling taken up: no link opened by it");
     }
-    let n = drc::settle_ends(b, before);
+    let (n, against) = drc::settle_ends_told(b, before);
     if n > 0 {
         println!("  ends       {n} track end(s) that ended in nothing taken up or led on to their net's copper");
     }
     let left = drc::ends_left(b, before);
     if !left.is_empty() {
-        let some: Vec<String> = left.iter().take(12).map(|l| format!("{} ({:.3}, {:.3}) {}: {}", b.net_name(l.net), l.at.x, l.at.y, b.layers[l.layer], l.why)).collect();
-        println!("  ends left  {} track end(s) of this run that end in nothing: {}{}", left.len(), some.join("; "), if left.len() > 12 { " …" } else { "" });
+        // Each with why it is still there: what stood against settling its net, where that is
+        // known, else what taking up the one piece would do.
+        let some: Vec<String> = left
+            .iter()
+            .take(12)
+            .map(|l| {
+                let why = against.iter().find(|x| x.0 == l.net).map_or(l.why, |x| x.1.as_str());
+                format!("{} ({:.3}, {:.3}) {}{}: {why}", b.net_name(l.net), l.at.x, l.at.y, b.layers[l.layer], if l.kicad_only { ", on its net's copper but not joined to it (KiCad's rule)" } else { "" })
+            })
+            .collect();
+        println!("  ends left  {} track end(s) of this run still end in nothing: {}{}", left.len(), some.join("; "), if left.len() > 12 { " …" } else { "" });
     }
 }
 
