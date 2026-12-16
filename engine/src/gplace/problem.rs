@@ -76,6 +76,8 @@ pub struct Problem {
     /// The first so many nets are the board's own; the rest hold parts together (ties, sheets).
     /// Only the pins of the board's own nets carry charge (PCB-386).
     pub n_real: usize,
+    /// The board's own nets that carry none: a plane carries them, or locked copper joins them.
+    pub n_quiet: usize,
     /// Any angle (PCB-395, a trial): how far a body's corners are rounded when a part stands at an
     /// angle off the quarter turns, mm (`PCBCRAFT_GPLACE_ANGLE=rate[,radius]`, 1 unless said).
     pub around: f32,
@@ -234,6 +236,7 @@ impl Problem {
             pads: Vec::new(),
             ease,
             n_real: 0,
+            n_quiet: 0,
             around: around_from_env(),
             aleast: least_from_env(),
         };
@@ -349,9 +352,12 @@ impl Problem {
             nets[n].0.extend(members.into_iter().map(|i| (i, Pt::default())));
         }
         // Nets their locked copper joins completely carry no charge (PCB-389: a wire laid pushes
-        // nothing apart any more): they come after the board's other nets, which do.
+        // nothing apart any more), nor do the nets a plane carries (PCB-384: a ground or a supply
+        // with a layer of its own needs a via and no room among the tracks). They come after the
+        // board's other nets, which do.
         let mut charged = board_nets;
-        let done = board.locked_nets();
+        let mut done = board.locked_nets();
+        done.extend((0..board.nets.len()).filter(|&n| n != NO_NET && board.plane_layers(n) != 0));
         if !done.is_empty() {
             let mut is_done = vec![false; board_nets];
             for b in done {
@@ -367,6 +373,7 @@ impl Problem {
         // Only nets that reach two pins and a part that moves.
         let kept = |(pins, ..): &Net| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]);
         p.n_real = nets[..charged].iter().filter(|n| kept(n)).count();
+        p.n_quiet = nets[charged..board_nets].iter().filter(|n| kept(n)).count();
         nets.retain(kept);
 
         // Pins sorted by part, each pin of one net; then the nets as lists of pin numbers.
@@ -549,6 +556,7 @@ impl Problem {
             ("np", self.np.into()),
             ("ease", self.ease.into()),
             ("n_real", self.n_real.into()),
+            ("n_quiet", self.n_quiet.into()),
             ("around", (self.around as f64).into()),
             ("aleast", (self.aleast as f64).into()),
             ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
@@ -609,6 +617,7 @@ impl Problem {
             pads: Vec::new(),
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
+            n_quiet: j.get("n_quiet").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             around: j.get("around").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
             aleast: j.get("aleast").and_then(|v| v.as_f64()).unwrap_or(LEAST_TURN as f64) as f32,
         };

@@ -130,7 +130,8 @@ Four options are trials, off unless given, and say so in a `fluva:` line when th
 - `--terrain W[,POWER[,REACH[,EDGE[,DROP]]]]`: every pad carries the charge of its net, a peak that falls
   off with distance; all nets' charges summed are a terrain per layer, and a piece of track costs its length
   times one plus `W` times the mean height along it, the track's own net left out. Tracks laid carry no charge
-  and the clearance stays the hard rule. With `DROP` a net that is joined lets its charges go.
+  and the clearance stays the hard rule. The pads of a net a plane carries have no charge. With `DROP` a net
+  that is joined lets its charges go.
 - `--replace STAGES[,CANDS[,GENS]]`: the nets are routed in stages, shortest link first, those a plane carries
   last. After each stage the parts no copper has come to are placed again on the GPU (`pcbcraft-gpu`): the other
   parts and the copper laid stand in the way, and nets the copper joins completely carry no charge, so there is

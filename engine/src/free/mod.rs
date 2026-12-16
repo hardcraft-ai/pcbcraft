@@ -1011,7 +1011,7 @@ impl<'b> Run<'b> {
             price_share: 1.0,
             layer_base,
         };
-        run.terrain = terrain::Terrain::from_env(&run.w);
+        run.terrain = terrain::Terrain::from_env(&run.w, &|net| run.plane.get(&net).copied().unwrap_or(false));
         if let Some(t) = &run.terrain {
             eprintln!("fluva: {}", t.says());
         }

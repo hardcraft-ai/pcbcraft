@@ -413,6 +413,8 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pc
   The charges make the airwires and the tracks longer (a fifth on a small board): that is the room they buy. Where the
   plain run closes every link already, the plain run is the better board.
   `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
+  The pins of a net a plane carries (a ground or a supply with a layer of its own) carry no charge: a via joins
+  them where they stand, so they need no room among the tracks. The figures above were measured while they did.
 - `--angle DEG[,ROUND[,LEAST]]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
   machines place at any angle; the board looks unusual, so say so before the user opens it. `ROUND` is how far the
   courtyards' corners are rounded when parts are packed (1 mm): KiCad checks square courtyards and may name

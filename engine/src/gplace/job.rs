@@ -121,6 +121,9 @@ impl Job {
         }
         if run.charge > 0.0 {
             notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
+            if pr.n_quiet > 0 {
+                notes.push(format!("{} net(s) carry no charge: a plane carries them, or locked copper joins them already", pr.n_quiet));
+            }
             // The nets whose charge has a factor of its own (GitHub #34).
             let own: Vec<f32> = pr.net_q.iter().take(pr.n_real).copied().filter(|q| *q != 1.0).collect();
             if !own.is_empty() {
@@ -444,6 +447,39 @@ mod tests {
         assert_eq!(job.pr.pack(), pr.pack());
         assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));
         assert_eq!((job.pos0.clone(), job.turn0.clone()), starts(&pr, &held, 64, 9));
+    }
+
+    /// A net a plane carries has no charge (PCB-384): it comes after the nets that have, is
+    /// counted, and the run says so.
+    #[test]
+    fn nets_a_plane_carries_have_no_charge() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 40, seed: 6, layers: 4, placed: true, ..Default::default() });
+        let (bare, mut doc) = crate::kicad::parse(&text).unwrap();
+        crate::planes::apply(&bare, &mut doc, &crate::planes::plan(&bare, 2, &[])).unwrap();
+        let (board, _) = crate::kicad::parse(&crate::kicad::to_string(&bare, &doc, &crate::kicad::SaveOptions::default())).unwrap();
+        let planes = (0..board.nets.len()).filter(|&n| board.plane_layers(n) != 0).count();
+        assert_eq!(planes, 2, "ground and a supply on the inner layers");
+        assert_eq!(Problem::from_board(&bare, 1.0).n_quiet, 0);
+        let pr = Problem::from_board(&board, 1.0);
+        assert_eq!(pr.n_quiet, planes);
+        // A net of the problem is its board net: found again by the pad its first pin is.
+        let of_plane = |n: usize| {
+            let k = pr.net_pins[pr.net_range[n][0] as usize] as usize;
+            let part = &board.parts[pr.pin_part[k] as usize];
+            let off = pr.pin_off[k * 4];
+            let pad = part.pads.iter().find(|d| d.net != crate::board::NO_NET && {
+                let o = crate::geom::rot(d.pos - part.center_local(), part.rot);
+                (o.x as f32, o.y as f32) == (off[0], off[1])
+            });
+            board.plane_layers(pad.expect("a pin is a pad").net) != 0
+        };
+        assert!((0..pr.n_real).all(|n| !of_plane(n)) && (pr.n_real..pr.n_real + pr.n_quiet).all(of_plane));
+        let (held, _) = pr.read(&board);
+        let mut q = Json::parse(&ask(&pr, &held, 64, 3, 9, 0.0).write()).unwrap();
+        q.set("charge", "3,1,30".into());
+        let job = asked(q, &Limits::default()).unwrap();
+        assert_eq!(job.pr.n_quiet, planes);
+        assert_eq!(job.notes.iter().filter(|n| n.contains("carry no charge")).count(), 1, "{:?}", job.notes);
     }
 
     /// The nets' charge factors (GitHub #34) go with the problem: through the question to
