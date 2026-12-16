@@ -26,7 +26,8 @@ are decided there, and this skill says what EMC asks of them. Step 4 comes after
 - **The build-up and the planes are agreed** (skill board-setup). When `pcbcraft calc BOARD` says `the board has
   no plane`, stop and settle that first: nothing in step 4 can be judged without one.
   `pcbcraft planes BOARD --net GND --net +3V3` gives the inner layers to those nets (`+3V3` stands for the
-  board's own supply net; it takes the tracks up: route again). A two-layer board has no inner layer: ground is poured on its back in KiCad, or it gets four.
+  board's own supply net; it takes the tracks up: route again). A two-layer board has no inner layer: ground
+  is poured on its back in KiCad, or it gets four.
 - **The nets are sorted into classes** (skill netclasses). Without them `route` says that every net goes with
   the Default track.
 
