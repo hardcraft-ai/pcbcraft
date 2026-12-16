@@ -3,7 +3,7 @@
 //! nothing goes to a server.
 //!
 //! One call, `pcbcraft_call`, takes a request as JSON and gives an answer as JSON:
-//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"width":0,"height":0,"fill":0.4}
+//!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"leds":4,"width":0,"height":0,"fill":0.4}
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
 //!   {"op":"view","board":TEXT}
@@ -298,6 +298,8 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         }
         p.placed = r.get("placed").and_then(|v| v.as_bool()).unwrap_or(false);
         p.plcc = num(r, "plcc").map_or(0, |v| v as usize);
+        p.leds = num(r, "leds").map_or(p.parts / 10, |v| v as usize);
+        p.circuit = true;
         p.size = size_of(r);
         p.thickness = THICK;
         // "fill": the size at which the parts take that share of the board, told in the answer.

@@ -25,6 +25,7 @@
   header a { color: var(--himmea); font-size: 13px; }
   .pika { display: flex; align-items: center; gap: 8px; font: 600 14px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
   .pika button { font: inherit; letter-spacing: .06em; padding: 9px 16px; }
+  #palikat[aria-pressed="true"] { background: #ffcd03; border-color: #ffcd03; color: #1a1a1a; }
   label.ruksi { grid-template-columns: 1fr auto; }
   label.ruksi input { width: 18px; height: 18px; accent-color: var(--korostus); }
   dialog { border: 1px solid var(--viiva); border-radius: 12px; background: var(--pinta); color: var(--teksti); padding: 20px 22px; max-width: 27rem; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
@@ -72,7 +73,8 @@
   <div class="merkki"><span class="pallo" aria-hidden="true"></span>PCBCraft sandbox</div>
   <div class="pika"><span>Route:</span>
     <button id="helppo" class="paa" disabled title="a small new board, made, placed and routed" data-umami-event="sandbox-easy">EASY</button>
-    <button id="vaikea" class="paa" disabled title="a large, dense new board, made, placed and routed" data-umami-event="sandbox-hard">HARD</button></div>
+    <button id="vaikea" class="paa" disabled title="a large, dense new board, made, placed and routed" data-umami-event="sandbox-hard">HARD</button>
+    <button id="palikat" aria-pressed="false" title="the parts as toy bricks" data-umami-event="sandbox-bricks">🧱 Bricks</button></div>
   <p>Make up a circuit board, let PCBCraft place the parts and route the tracks, and compare the runs. The engine runs in your browser as WebAssembly: nothing is uploaded.</p>
   <a href="https://github.com/hardcraft-ai/pcbcraft" data-umami-event="sandbox-github">GitHub</a>
   <a href="https://hardcraft.ai" data-umami-event="sandbox-hardcraft">hardcraft.ai</a>
@@ -81,7 +83,7 @@
   <aside>
     <section class="vaihe">
       <h2>1 · Board</h2>
-      <label><span>Parts<small>chips, ICs and headers</small></span><input id="osat" type="number" min="4" max="400" value="40"></label>
+      <label><span>Parts<small>resistors, LEDs, chips and headers</small></span><input id="osat" type="number" min="4" max="400" value="40"></label>
       <label><span>Copper layers</span><select id="kerros"><option value="2">2</option><option value="4">4</option></select></label>
       <label class="ruksi"><span>PLCC chips<small>two big square ones, pins on all four sides</small></span><input id="plcc" type="checkbox"></label>
       <label><span>Seed<small>the same seed, the same board</small></span><input id="siemen" type="number" min="0" value="1"></label>
@@ -145,8 +147,14 @@ const katselimelle = (m) => katselinValmis && ikkuna().postMessage(m, '*');
 function nayta(perassa = false) { if (levy) katselimelle({ type: 'board', scene: levy.scene, say: $('tila').innerHTML, after: perassa }); }
 window.addEventListener('message', (e) => {
   if (e.source !== ikkuna() || e.data?.from !== 'board') return;
-  if (e.data.type === 'ready') { katselinValmis = true; nayta(); }
+  if (e.data.type === 'ready') { katselinValmis = true; palikat(); nayta(); }
 });
+// The parts as toy bricks, or as they are. Works while a board is being routed too.
+function palikat() { katselimelle({ type: 'bricks', on: $('palikat').getAttribute('aria-pressed') === 'true' }); }
+$('palikat').onclick = () => {
+  $('palikat').setAttribute('aria-pressed', String($('palikat').getAttribute('aria-pressed') !== 'true'));
+  palikat();
+};
 
 // ---- the engine, in a worker ----
 let tyolainen, seuraava = 1;
@@ -176,7 +184,7 @@ const UUDESTAAN = Symbol('again, with the size proposed');
 function tila(html) { $('tila').innerHTML = html; }
 function napit(pois) {
   kiire = pois;
-  for (const b of document.querySelectorAll('aside button, .pika button')) b.disabled = pois || (!levy && !['uusi', 'noppa', 'helppo', 'vaikea'].includes(b.id));
+  for (const b of document.querySelectorAll('aside button, .pika button.paa')) b.disabled = pois || (!levy && !['uusi', 'noppa', 'helppo', 'vaikea'].includes(b.id));
 }
 
 // The parts do not fit on the size given: said before any placing, with a size that would do.

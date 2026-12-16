@@ -112,6 +112,8 @@
         drop();
         show();
       }
+    } else if (m.type === 'bricks') {
+      window.pcbcraft.view.set('bricks', !!m.on);
     } else if (m.type === 'route_start') {
       drop();
       nets = new Map();
