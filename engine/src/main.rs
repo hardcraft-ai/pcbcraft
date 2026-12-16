@@ -333,6 +333,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
                            EDGE the board's edge as that many charges pushing the pins inward (0).
                            --charge 3,1,30 left fewer links open on boards of four layers
+      --net-charge FILE    with --gpu --charge, a trial: each net's charge times a factor of its
+                           own, so that the nets named get more room round their pins (or less).
+                           FILE has a net on a line: NET FACTOR, the net's name, blanks, a number
+                           of 0 or more. Nets it does not name have 1. route --raise-open FILE
+                           makes the file from the nets a routing left open
       --angle DEG[,ROUND]  with --gpu, a trial: parts stand at any angle, to a tenth of a degree,
                            not at quarter turns only, and the angle is found with the place. DEG
                            is how far a part may turn for each mm it would move (5 is a start),
@@ -416,7 +421,22 @@ pcbcraft: automatic placement and routing for KiCad boards
                            routed anew on the placement that came of it. CANDS and GENS of each
                            asking (128 and 2). It moves parts: the output holds the new
                            placement. --charge and --angle as place --gpu takes them say how the
-                           parts are placed again (give those the board was placed with)
+                           parts are placed again (give those the board was placed with), and
+                           --net-charge FILE with --charge gives the nets' charges their factors
+      --balance BETA       with --router fluva, a trial: the copper is spread evenly over the
+                           layers for tracks. Before each net a layer costs its own cost times
+                           1 + BETA x (the copper area on it - that on the emptiest layer) / the
+                           mean of them, pads and vias counted. 1 is a start: shorter copper,
+                           more vias. 3 was too much
+      --raise-open FILE[,FACTOR]
+                           a trial, with any router: after the routing every net left with open
+                           links has its charge factor in FILE multiplied by FACTOR (1.5; 2 was
+                           too much). Nets a plane carries are left aside. FILE is made if it is
+                           not there, and the other nets' lines stay as they are. place --gpu
+                           --charge 3 --net-charge FILE then gives those nets room, and the two
+                           commands are a loop. Keep the best round, not the last (two or three
+                           rounds help on a large board, then the rounds swing), and count
+                           clearance faults and dangling tracks with the open links
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -2406,10 +2426,10 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
     Ok(s)
 }
 
-/// The options of the trials (charges, any angle, the placement asked again while routing). Each
-/// is a setting the engine reads from the environment (PCBCRAFT_GPLACE_…, PCBCRAFT_FREE_…), put
-/// there from the option so that a run the daemon makes has it too, and pcbcraft-gpu with it.
-/// `place`: the command places (else it routes).
+/// The options of the trials (charges, any angle, the placement asked again while routing, the
+/// layers kept even). Each is a setting the engine reads from the environment (PCBCRAFT_GPLACE_…,
+/// PCBCRAFT_FREE_…), put there from the option so that a run the daemon makes has it too, and
+/// pcbcraft-gpu with it. `place`: the command places (else it routes).
 fn trials(a: &Args, place: bool) -> Result<(), String> {
     // So many numbers, none below nothing.
     let numbers = |v: &str, most: usize| {
@@ -2417,26 +2437,28 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
         f.len() <= most && f.iter().all(|x| x.trim().parse::<f64>().is_ok_and(|n| n >= 0.0 && n.is_finite())) && f[0].trim().parse::<f64>().is_ok_and(|n| n > 0.0)
     };
     let fluva = a.get("router").is_some_and(|r| route::RouterKind::named(r).is_ok_and(|k| k == route::RouterKind::Free));
-    let all: [(&str, &str, usize, &str, bool); 6] = [
+    let all: [(&str, &str, usize, &str, bool); 7] = [
         ("charge", "PCBCRAFT_GPLACE_CHARGE", 4, "STRENGTH[,POWER[,REACH[,EDGE]]]", true),
         ("angle", "PCBCRAFT_GPLACE_ANGLE", 2, "DEGREES[,ROUND]", true),
         ("settle", "PCBCRAFT_GPLACE_ANYTURN", 4, "STEP[,ROUNDS[,ROUND[,MOVES]]]", true),
         ("terrain", "PCBCRAFT_FREE_CHARGE", 5, "WEIGHT[,POWER[,REACH[,EDGE[,DROP]]]]", false),
         ("replace", "PCBCRAFT_FREE_REPLACE", 3, "STAGES[,CANDS[,GENS]]", false),
+        ("balance", "PCBCRAFT_FREE_BALANCE", 1, "BETA, one number above 0", false),
         ("any-angle", "PCBCRAFT_FREE_ANGLES", 0, "", false),
     ];
-    for (opt, env, most, form, placing) in all {
-        let Some(v) = a.get(opt) else { continue };
+    // Where a trial's option goes: the placer's (`placing`) with place --gpu, and with route where
+    // --replace places the parts again; the router's with route --router fluva.
+    let goes = |opt: &str, placing: bool| -> Result<(), String> {
         if place {
             if !placing {
-                return Err(format!("--{opt} is the router's (route --router fluva): place takes --charge, --angle and --settle with --gpu"));
+                return Err(format!("--{opt} is the router's (route --router fluva): place takes --charge, --net-charge, --angle and --settle with --gpu"));
             }
             if !a.has("gpu") {
                 return Err(format!("--{opt} is for placing on the GPU: give --gpu with it"));
             }
         } else {
             if opt == "settle" {
-                return Err("--settle is place --gpu's: route takes --any-angle, --terrain and --replace with --router fluva".into());
+                return Err("--settle is place --gpu's: route takes --any-angle, --terrain, --balance and --replace with --router fluva".into());
             }
             if !fluva {
                 return Err(format!("--{opt} is FLUVA's: give --router fluva with it"));
@@ -2445,6 +2467,22 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
                 return Err(format!("--{opt} says how --replace places the parts again: give --replace with it"));
             }
         }
+        Ok(())
+    };
+    // --net-charge FILE: a factor for each net's charge (gplace::netq). The file is read here once,
+    // so that a line that is no net and number is told before any work; the placement reads it again.
+    if let Some(f) = a.get("net-charge") {
+        goes("net-charge", true)?;
+        if !a.has("charge") {
+            return Err("--net-charge gives the nets' charges their factors: give --charge with it".into());
+        }
+        let file = std::path::absolute(f).map_err(|e| format!("--net-charge {f}: {e}"))?;
+        pcbcraft::gplace::netq::read(&file).map_err(|e| format!("--net-charge: {e}"))?;
+        std::env::set_var(pcbcraft::gplace::netq::ENV, &file);
+    }
+    for (opt, env, most, form, placing) in all {
+        let Some(v) = a.get(opt) else { continue };
+        goes(opt, placing)?;
         if opt == "any-angle" {
             std::env::set_var(env, "any");
             continue;
@@ -2454,6 +2492,46 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
         }
         std::env::set_var(env, v);
     }
+    Ok(())
+}
+
+/// `route --raise-open FILE[,FACTOR]`: the file of the nets' charge factors (gplace::netq) and
+/// what an open net's factor is multiplied by, 1.5 unless given. Read before the routing, so that
+/// a file with a bad line costs no work.
+fn raise_open_of(a: &Args) -> Result<Option<(PathBuf, f32)>, String> {
+    use pcbcraft::gplace::netq;
+    let Some(v) = a.get("raise-open") else { return Ok(None) };
+    let (file, by) = match v.rsplit_once(',') {
+        Some((f, n)) => (f, n.trim().parse::<f32>().ok()),
+        None => (v, Some(netq::RAISE)),
+    };
+    let by = by.filter(|by| *by > 1.0 && by.is_finite() && !file.is_empty()).ok_or_else(|| format!("--raise-open {v}: FILE[,FACTOR] with a factor above 1 ({} unless given)", netq::RAISE))?;
+    let file = PathBuf::from(file);
+    if file.exists() {
+        netq::read(&file).map_err(|e| format!("--raise-open: {e}"))?;
+    }
+    Ok(Some((file, by)))
+}
+
+/// After a routing, for the next placement (`place --gpu --charge … --net-charge FILE`): every net
+/// the routing left with open links has its charge factor raised in the file, which is made if it
+/// is not there; the other nets' lines stay. Nets a plane carries are left aside (their pins are
+/// all over the board, and the fill joins them), and so are nets the routing was told to skip.
+fn raise_open(file: &Path, by: f32, b: &Board, p: &RouteParams, rep: &drc::Report) -> Result<(), String> {
+    use pcbcraft::gplace::netq;
+    let zones = b.zone_nets();
+    let routed: Vec<usize> = route::nets_to_route(b, p).into_iter().filter(|n| !n.1 && !zones.contains(&n.0)).map(|n| n.0).collect();
+    let mut open: Vec<&str> = rep.unconnected.iter().filter(|u| u.1 > 0 && routed.contains(&u.0)).map(|u| b.net_name(u.0)).collect();
+    open.sort();
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("--raise-open {}: {e}", file.display())),
+    };
+    let (text, most) = netq::raised(&text, &open, by).map_err(|e| format!("--raise-open: {}, {e}", file.display()))?;
+    std::fs::write(file, &text).map_err(|e| format!("--raise-open {}: {e}", file.display()))?;
+    let largest = if text.trim().is_empty() { "it names no net".to_string() } else { format!("the largest factor there is now {most}") };
+    println!("raise-open {} net(s) left open have their charge factor raised {by} times in {}; {largest}", open.len(), file.display());
     Ok(())
 }
 
@@ -2741,6 +2819,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let mut p = route_params(&b, a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
     let t0 = std::time::Instant::now();
+    let raise = raise_open_of(a)?;
     let (nets, router) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
     println!("route      {} net(s) with something open routed again, the rest kept, {:.1} s", nets.len(), t0.elapsed().as_secs_f64());
     if p.axial {
@@ -2763,6 +2842,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
+    if let Some((file, by)) = &raise {
+        raise_open(file, *by, &b, &p, &rep)?;
+    }
     print_wishes(&b, &doc, a, &nets, &out)?;
     println!("wrote {}", out.display());
     record(a, &out, &b, &rep, "route", "the rest", route_params_json(&p))?;
@@ -2772,6 +2854,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle"])?;
     note_rules(&a.board()?);
+    if a.has("raise-open") && ["sense", "link", "pair"].into_iter().any(|o| a.has(o)) {
+        return Err("--raise-open goes with a whole routing or with --rest: --link, --pair and --sense lay what they are told and leave the rest".into());
+    }
     if a.has("sense") {
         return route_sense(&a);
     }
@@ -2785,6 +2870,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let before = b.clone();
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
+    let raise = raise_open_of(&a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
@@ -2836,6 +2922,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
+    if let Some((file, by)) = &raise {
+        raise_open(file, *by, &b, &p, &rep)?;
+    }
     if let Some(f) = a.get("svg") {
         std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
@@ -5325,11 +5414,11 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "angle", "settle"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
-        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --angle and --settle)"));
+        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --net-charge, --angle and --settle)"));
     }
     trials(&a, true)?;
     let source = a.board()?;
@@ -5505,6 +5594,13 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
     let gens = a.num("gens")?.unwrap_or(10.0).max(0.0) as usize;
     let before = b.airwire_length();
     let fit = p.fit || !had_outline;
+    // --net-charge: a name in the file that is no net of this board changes nothing, and is told.
+    if let Some(table) = pcbcraft::gplace::netq::from_env()? {
+        let odd = pcbcraft::gplace::netq::strangers(&b, &table);
+        if !odd.is_empty() {
+            println!("  note     net-charge: {} of the file's {} name(s) are no nets of this board and change nothing: {}{}", odd.len(), table.len(), odd.iter().take(5).copied().collect::<Vec<_>>().join(", "), if odd.len() > 5 { ", …" } else { "" });
+        }
+    }
     let done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
         if !quiet || l.starts_with("  note") {
             println!("{l}");
