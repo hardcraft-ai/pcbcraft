@@ -17,6 +17,22 @@ Work in this order. Each step ends with something you show the user. Steps 1 to 
 skills new-board, board-setup, netclasses and placement-groups: layers, classes and what stands by which connector
 are decided there, and this skill says what EMC asks of them. Step 4 comes after placing and again after routing.
 
+## What must be there first
+
+- **The board is in the workspace** (the pcbcraft skill: `pcbcraft adopt FOLDER`, or `pcbcraft new` from a
+  schematic). Anywhere else it is only read: every command that writes, `notes --add` too, refuses.
+- **The nets have their real names**, from a schematic. Step 2 reads names; on a board whose nets are N1, N2 …
+  you ask the user instead, as step 2 says.
+- **The build-up and the planes are agreed** (skill board-setup). When `pcbcraft calc BOARD` says `the board has
+  no plane`, stop and settle that first: nothing in step 4 can be judged without one.
+  `pcbcraft planes BOARD --net GND --net +3V3` gives the inner layers to those nets (it takes the tracks up:
+  route again). A two-layer board has no inner layer: ground is poured on its back in KiCad, or it gets four.
+- **The nets are sorted into classes** (skill netclasses). Without them `route` says that every net goes with
+  the Default track.
+
+Where one is missing, do that skill's work first, or ask the user whether to go on without it, and say what
+cannot be checked then.
+
 ## 1. What the board must meet
 
 Ask, in one message, what the board cannot tell you:
@@ -85,6 +101,12 @@ pcbcraft classes BOARD --parts         # each part as radio, analog, fast, switc
 pcbcraft follow BOARD J1               # what each pin of a connector reaches, through series parts
 pcbcraft info BOARD                    # size, layers and their roles, classes
 ```
+
+The first two list only what shows something by its name (`--all` lists the rest, with nothing beside them). On
+a board whose nets and pins have no telling names they come out nearly empty: that is no finding. Ask the user
+which nets are clocks and fast lines, with their frequencies and what drives them, which parts are regulators
+and which the radio, and write the answers down as notes (step 5). The same without a schematic beside the
+board: frequencies are then asked, not read.
 
 **Sources**, each with its frequency and what drives it: every clock and oscillator, every bus with fast edges
 (memory, SD card, SPI, display, Ethernet, USB), every switching regulator (its switching frequency, and the
@@ -272,29 +294,47 @@ at by eye. Where no command checks a condition, you look, and you say that you l
 
 | Condition | Command | What it shows |
 |---|---|---|
-| The build-up; the plane each signal layer runs over, and how far away | `pcbcraft calc BOARD` | says when the build-up is none of the fab's; `pcbcraft stackups N` lists those, `pcbcraft layers BOARD N --stackup NAME` sets one |
+| The build-up; the plane each signal layer runs over, and how far away | `pcbcraft calc BOARD` | says when the build-up is none of the fab's; `pcbcraft stackups N` lists those, `pcbcraft layers BOARD N --stackup NAME` sets one (writes) |
 | Which net each plane carries | `pcbcraft info BOARD`, `pcbcraft planes BOARD --list` | each layer's role and zones |
 | Ground whole under a fast net | `pcbcraft line BOARD NET…` | `reference whole under all of it`, or the length and places where it is broken and by what |
 | A fast net on a layer over a supply plane | the same | told as `no ground on LAYER`; `--ground SUPPLY` then asks whether that plane is whole under it |
 | Ground vias beside a fast net | `pcbcraft line BOARD NET --reach 2.5` | how many, and the longest stretch without one |
-| Ground vias laid | `pcbcraft fence BOARD NET --pitch 2.5`; one at a time `pcbcraft copper BOARD --via GND:X,Y` | each via checked; those with no room left out and counted |
+| Ground vias laid (writes) | `pcbcraft fence BOARD NET --pitch 2.5`; one at a time `pcbcraft copper BOARD --via GND:X,Y` | each via checked; those with no room left out and counted |
 | A fast net kept to its layers, or without vias | `"layers"`, `"vias": 0` in its class (skill netclasses), then `pcbcraft check BOARD` | copper elsewhere is named under `keepout` |
-| Planes cut into pieces | `pcbcraft fill BOARD`, then `pcbcraft style BOARD` | `plane_split_pct`: the share of a plane outside its largest piece |
+| Planes cut into pieces | `pcbcraft fill BOARD` (writes), then `pcbcraft style BOARD` | `plane_split_pct`: the share of a plane outside its largest piece |
 | Analog and radio apart from fast and switching | `pcbcraft classes BOARD` | `near` for nets, `close` for parts |
 | Capacitors and crystals at their pins | `pcbcraft check BOARD` | each one too far from the pin it serves, and supply pins with none near |
-| Ground points and test points | `pcbcraft check BOARD` (`probe` lines); `pcbcraft testpoints BOARD --net NAME` adds | corners without a ground point |
-| Distances you work out yourself | `pcbcraft scene BOARD` | JSON with `edges`, `tracks`, `vias`, `nets`: a fast net's distance from the edge, the nearest ground via to each of its vias |
+| Ground points and test points | `pcbcraft check BOARD` (`probe` lines); `pcbcraft testpoints BOARD --net NAME` adds (writes) | corners without a ground point |
+| A fast net's distance from the edge; the nearest ground via to each of its vias | `pcbcraft scene BOARD \| python3 SKILL_FOLDER/emc_distances.py NET… [--ground GND] [--edge 2] [--via 2.5]` | a line per net and per via; `<` marks copper nearer the edge than `--edge` mm and a via with no ground via within `--via` mm |
 | What is near a place | `pcbcraft copper BOARD --at X,Y --radius R`, `pcbcraft pads BOARD REF`, `pcbcraft render BOARD --at X,Y --layer L -o FILE.png` | the copper, pads and a picture |
+
+Most of these only read. Those marked "writes" change the board, as do `planes`, `route` and `classes --apply`
+(the project's rules). In the workspace they write the board file itself and save a restore point
+(`pcbcraft points BOARD`, `pcbcraft restore BOARD N`). To see what one would do and leave the board as it is:
+`-o FILE` (all of them but `copper`), or `pcbcraft try fence BOARD NET --pitch 2.5`, which runs the command on a
+copy and says what changed. `fill` only pours the zones, and still writes: say so before it is run.
 
 How to read them:
 
+- `line` reads the ground zones as they are drawn, so it needs the planes and not `fill`. On a board with no
+  zone on the layer next to a track every net reads `no ground on LAYER`: that is a board without planes, not a
+  finding about the net (see "What must be there first"). Ground is the net called GND; `--ground NET` names
+  another (AGND, VSS), or asks the same of a supply plane. It changes nothing where no zone of that net lies
+  next to the track. `--reach` is 1 mm unless given.
 - `line` takes as the reference the layer next to the track that has ground under it, on either side. It does
   not weigh the distances: hold its answer against `calc`. A break is where the plane's zone ends, or where a
   track, via or pad of another net lies right under the track. A track between two holes whose clearances have
   run together is not seen.
-- `line` counts ground vias along the track, not at each layer change. For the vias of a fast net, take the
-  distances from `scene`, or look with `copper --at`. In `scene` a track is x1, y1, x2, y2, width, layer, net and
-  a via x, y, diameter, drill, net, the layer and the net as numbers into `layers` and `nets`.
+- `line` counts ground vias along the track, not at each layer change: `emc_distances.py` gives the nearest
+  ground via to each via (`SKILL_FOLDER` is the folder this file is in; Python's standard library only). It
+  counts vias only: a ground pin of a through-hole part serves as well, so look at what it marks (`copper --at`).
+- `check` prints a line only where something is wrong. No line about capacitors or crystals also means that
+  the board has none: say which it is. Without a schematic beside the board it guesses pin types and which chip
+  a capacitor serves from the nets' names, and says so in its `schematic` line.
+- The `probe` lines of `check` about corners are advice: each names a corner with no ground point for a probe's
+  clip. A ground point near a noisy source or a connector is what "Room to measure" asks: a loop or test point
+  on ground in the schematic, or `pcbcraft testpoints BOARD --net GND`, which chooses the place itself. Where
+  none is wanted, the note the line suggests lets the corner be. They may wait until the layout has settled.
 - A class kept to one layer is set before routing. Laid again on a routed board (`route --link NET --anew`), a
   net with no room on its layer is taken back as it was, and `check` goes on naming it.
 - `fence` and `copper --via` refuse a via that would stand too near other copper. A place with no room for one
@@ -302,9 +342,9 @@ How to read them:
 - `style` sees a plane cut in two, not a long slot that leaves it in one piece. The pictures draw tracks, vias
   and pads, not the poured plane: what is left of a plane after filling is seen in KiCad or in the editor. Look
   there under every fast net, and where vias stand in rows.
-- The conditions no command checks are listed under "What is not there": go through those by looking.
 
-`pcbcraft highlight BOARD --nets A,B --title "…"` shows the user in their editor the nets you are talking about.
+`pcbcraft highlight BOARD --nets A,B --title "…"` shows the user the nets you are talking about, when the board
+is open in their editor (otherwise it says that no editor shows the board, and the marks wait for one).
 
 ## 5. Write it down
 
@@ -319,19 +359,21 @@ pcbcraft notes BOARD --add "EMC: SD_CLK on the back over the 3V3 plane; 10 nF to
 pcbcraft notes BOARD --add "EMC: no room for a ground via by the layer change of /CLK50" --kind warn --about /CLK50
 pcbcraft notes BOARD --add "Firmware: lowest drive and slow slew on /SD_CLK, /CLK50; spread spectrum on" \
     --kind open --about U1
-pcbcraft notes BOARD --add "EMC: shell of J3 to ground direct or through 1 nF: try both" --kind open --about J3
 ```
 
 `decision` for what was agreed and why, `warn` for a condition not held, `open` for what someone must still do
 or try: firmware settings, values of unfitted parts, things to measure. Later measurements are `--kind measure`,
-and an open point is settled with `pcbcraft notes BOARD --done N --say "…"`.
+and an open point is settled with `pcbcraft notes BOARD --done N --say "…"`. Each note is committed to the
+project's repository as it is written, under git's name unless `--by WHO` says who wrote it.
 
 Then show the user one table: each condition, held or not, where, and what is proposed.
 
 ## Never without asking
 
 - Add, remove or change a part. Protection, filters and optional footprints are proposals until the user agrees.
-- Split a ground plane, open a ground plane to tracks, or change the layer count or the build-up.
+- Split a ground plane, open a ground plane to tracks, or change the layer count, the build-up or the planes.
+- Lay ground vias or add test points (`fence`, `copper --via`, `testpoints`), or route. Show first what it
+  would do (`-o FILE`, `pcbcraft try`); each is a restore point the user can go back from.
 - Drop a condition, or loosen a figure, so that a check reads well. A condition not held is a `warn` note.
 - Say that the board passes, meets a standard, or is ready for the lab. Say which conditions hold.
 
@@ -341,11 +383,12 @@ Then show the user one table: each condition, held or not, where, and what is pr
   practice and makers' guides; a board that holds them all can still fail, and its cables and box count as much
   as its copper.
 - No command lays the row of ground vias round the board, or checks that it is there.
-- No command checks that fast nets keep in from the edge; `check` knows only the rules' edge clearance.
+- `check` knows only the rules' edge clearance; a fast net's distance from the edge, and a ground via by each
+  of its vias, come from the script beside this file, not from a command. A capacitor between two planes at a
+  layer change nothing finds.
 - `calc` names the plane a layer runs over and `info` the net on it. `line` tells it of one net; nothing warns
   of a whole signal layer over a supply plane or far from any plane. After a change of layer count, read both
   again: the planes stay on the layers they had.
-- No command finds a ground via, or a capacitor between planes, at each layer change of a net.
 - A slot in a plane made by holes in a row, or a plane narrowed without being cut, is not found.
 - Nothing measures a regulator's hot loop, the size of its switch node, or what runs under its coil.
 - Nothing checks that a protection diode stands at its connector with a short way to ground, that a filter is

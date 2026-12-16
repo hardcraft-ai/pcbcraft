@@ -44,6 +44,8 @@ needed to start.
    where the noise comes from and gets out, then layers and reference planes, return current, edges, clocks,
    regulators, every connector, reset lines, a radio, footprints for tuning later and room to measure, each held
    against what the command shows and written down as notes. No verdict: a test lab gives that.
+   `skill/emc/emc_distances.py` works out a net's distance from the edge and its vias' from a ground via, from
+   `pcbcraft scene`, with Python only.
 12. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
