@@ -12,6 +12,15 @@ has come to yet are placed again on the GPU, with the net charge and the turning
 app: on a Mac whose view has WebGPU (macOS 26), placing on the GPU ended in "Command gplace_start not found"; the
 app now drives the GPU itself on every machine.
 
+In the program: `route` that leaves links open ends with what would cure them, kind by kind (`fill`, `walled`,
+`room`), with the command that tries two more layers beside the board. `layers` keeps locked copper and moves a
+plane and the keep-outs to the new layers. New trials: `place --gpu --net-charge FILE` (a charge factor for each
+net) with `route --raise-open FILE`, which raises it for the nets a routing left open, and `route --router fluva
+--balance BETA` (copper spread evenly over the layers). `--angle` takes a least turn, below which a part stays at
+its quarter turn (2°). Fixed: the grid router laid a track too near the board's edge inside a pad that stands at
+the edge; `probe` and `check` counted the overlaps with a locked part the size of the board; a via that joined no
+two layers could stay after routing; `ends left` says for each end why it stays.
+
 ## 0.1.9
 
 Nothing new in the extension itself: it carries the program's 0.1.9. The desktop app has the trials of placing on

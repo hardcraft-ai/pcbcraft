@@ -21,6 +21,7 @@ pub mod anyturn;
 pub mod evo;
 pub mod job;
 pub mod legal;
+pub mod netq;
 pub mod problem;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,7 +46,8 @@ impl Default for Limits {
 }
 
 /// The shader with the annealing's tables of this board's size. Without annealing (`annealing_off`)
-/// they are of a small size, so that the module compiles on any GPU.
+/// they are of a small size, so that the module compiles on any GPU. The nets' charge factors are
+/// read only when some net has one other than 1: the plain run's sums stay as they are to the bit.
 pub fn shader_for(pr: &Problem, run: &Run, anneal: bool) -> String {
     let (np, nn, pn) = if anneal { (pr.np, pr.nn(), pr.max_part_nets()) } else { (96, 128, 48) };
     SHADER
@@ -53,6 +55,7 @@ pub fn shader_for(pr: &Problem, run: &Run, anneal: bool) -> String {
         .replace("const MAX_NN = 128u;", &format!("const MAX_NN = {}u;", nn.max(1)))
         .replace("const MAX_PART_NETS = 48u;", &format!("const MAX_PART_NETS = {}u;", pn.max(1)))
         .replace("const ANGLES = false;", &format!("const ANGLES = {};", run.aturn > 0.0))
+        .replace("const NETQ = false;", &format!("const NETQ = {};", pr.net_charged()))
 }
 
 /// Parameters of a run.
@@ -95,7 +98,8 @@ pub struct Run {
     pub diag: f32,
     /// Charge (PCB-386, a trial): every pin of a board's net carries a charge, and pins of
     /// different nets on different parts push each other apart with `charge` (mm of wire at no
-    /// distance) times (1 + r/0.5 mm)^-cpow, out to `creach` mm. 0: no charge, as before.
+    /// distance) times (1 + r/0.5 mm)^-cpow, out to `creach` mm. 0: no charge, as before. Each
+    /// net's charge has a factor of its own besides (`Problem::net_q`), 1 unless said.
     pub charge: f32,
     pub cpow: f32,
     pub creach: f32,

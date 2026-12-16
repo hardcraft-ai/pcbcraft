@@ -377,7 +377,7 @@ How it works and what was measured: `docs/fluva.md`.
 
 ## Trials: charges, parts at any angle, the placement asked again while routing
 
-Four things are in pcbcraft as trials: they work and check clean, they are measured on a handful of boards only,
+Six things are in pcbcraft as trials: they work and check clean, they are measured on a handful of boards only,
 and each is off unless its option is given. Offer them when the plain run leaves links open or the user asks for
 them; do not use them unasked on a board that is on its way to the fab. Always make the plain run too, with `-o`
 to another file, and show both: links open, track length, vias, and the two boards side by side. The plain run is
@@ -399,6 +399,12 @@ pcbcraft route ANGLED.kicad_pcb --router fluva --any-angle -o ANGLED-ROUTED.kica
 pcbcraft route CHARGED.kicad_pcb --router fluva --replace 3 --charge 3,1,30 -o REPLACED.kicad_pcb
 # 4. The charges as a terrain for the router: a track costs more among other nets' pads
 pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
+# 5. A charge factor for each net, raised on the nets a routing left open: a loop of two commands
+pcbcraft route CHARGED.kicad_pcb --raise-open Q.txt -o ROUND0.kicad_pcb
+pcbcraft place board.kicad_pcb --gpu --charge 3,1,30 --net-charge Q.txt -o PLACED1.kicad_pcb
+pcbcraft route PLACED1.kicad_pcb --raise-open Q.txt -o ROUND1.kicad_pcb
+# 6. The copper spread evenly over the layers
+pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pcb
 ```
 
 - `--charge S[,POWER[,REACH[,EDGE]]]` (with `place --gpu`). `3,1,30` is the one that was measured: on seven
@@ -407,10 +413,12 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
   The charges make the airwires and the tracks longer (a fifth on a small board): that is the room they buy. Where the
   plain run closes every link already, the plain run is the better board.
   `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
-- `--angle DEG[,ROUND]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
+- `--angle DEG[,ROUND[,LEAST]]` (with `place --gpu`): parts stand at any angle to a tenth of a degree. Pick-and-place
   machines place at any angle; the board looks unusual, so say so before the user opens it. `ROUND` is how far the
   courtyards' corners are rounded when parts are packed (1 mm): KiCad checks square courtyards and may name
-  overlaps at corners, `--angle 5,0` keeps them square. `--settle 1` turns the parts after the placement instead
+  overlaps at corners, `--angle 5,0` keeps them square. A part turned by less than `LEAST` degrees off its quarter
+  turn (2) is left at the quarter turn: a turn that small does not help the wiring and looks like a mistake on the
+  assembled board (`--angle 5,1,0` keeps every turn). `--settle 1` turns the parts after the placement instead
   (`--settle 1,4,1,300` shifts them as well). Route such a board with `--router fluva --any-angle`; VINKA's grid
   does not suit pads that stand askew.
 - `--replace STAGES[,CANDS[,GENS]]` (with `route --router fluva`; `CANDS` and `GENS` are the candidates and
@@ -422,10 +430,27 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
   came out 2 to 3 % shorter with 3 and 6 stages.
 - `--terrain W` (with `route --router fluva`): first measurements are mixed (fewer vias and less track on one board,
   two links more open); `1` is the weight to start from.
+- `--net-charge FILE` (with `place --gpu --charge`) and `--raise-open FILE[,FACTOR]` (with `route`, any router):
+  each net's charge gets a factor of its own, so that the nets a routing could not close get more room round
+  their pins in the next placement. `FILE` has a net on a line, `NET FACTOR`; nets it does not name have 1.
+  `--raise-open` multiplies the factor of every net left with open links by 1.5, nets a plane carries (GND and
+  such) aside, makes the file if it is not there and leaves the other lines alone; it prints a `raise-open` line
+  with the number of nets and the largest factor. Place and route again with the same file, each round to files
+  of its own. Measured on two boards: an 800-part six-layer board went from 22 links open to 16 in round 2 and was
+  worse after (28, 28, 30); a 108-part card went from 2 to 6 open to 1 on three seeds. So: two or three rounds,
+  and **keep the best round, not the last**, for the rounds swing. Choose it by open links plus half the clearance
+  faults and dangling tracks, or a round with faults wins. Doubling (`FILE,2`) made every round worse on the
+  large board: the parts pushed apart ran into others. `route --router fluva --replace … --charge … --net-charge
+  FILE` gives the factors to the placements asked while routing; that is not measured yet.
+- `--balance BETA` (with `route --router fluva`): before each net a layer costs more the more copper it holds,
+  pads and vias counted. `1` evened the layers out on a six-layer card in three placements, with 3 to 7 % less
+  copper and 15 to 20 % more vias; the links left open went either way. `3` was too much. Offer it for shorter
+  copper or even layers, not for closing links.
 
 Each prints a `note` or a `fluva:` line saying it is a trial and with which numbers. What is not there: the grid
-router takes none of them, `explore` and `optimise` do not try them by themselves, and the app has no buttons for
-them. If one of them makes a board better or worse, say which board kind and by how much in an issue
+router takes none of them but `--raise-open`, and `explore` and `optimise` do not try them by themselves. In the
+app the charge, the angle and the turning in place are fields of *Place*, tracks at any angle and the stages
+fields of *Route*; `--net-charge`, `--raise-open` and `--balance` have no fields there yet. If one of them makes a board better or worse, say which board kind and by how much in an issue
 (`pcbcraft report`): that is what the trials are for.
 
 ## Where does a part fit
@@ -814,9 +839,17 @@ connectors stand at which edge is agreed with the user before placing too, with 
 `skill/placement-groups/SKILL.md`. `pcbcraft groups BOARD` proposes them with the reason for each part; what is
 agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge`, which `place` follows and the
 app shows on the schematic and the board.
-A board that leaves links open after a fair try is not tuned for hours: first find the layer stack-ups it routes
-on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few placements
-through the queue, show them and let the user choose or hone the cheapest: `skill/stackup-search/SKILL.md`.
+A board that leaves links open after a fair try is not tuned for hours. `route` ends with `cure` lines that sort
+the open links by what would get them routed, and each kind has its own answer: `fill` links need only
+`pcbcraft fill`; `walled` links have a pad with no way out on its layer past pads and locked copper (`pcbcraft exits BOARD REF.PAD` says by
+what) and want room by that pad or a via beside it or in it (`route --learn`), and more layers will not help
+them; `room` links are short of room, which is what layers cure. For those, first find the layer stack-ups the
+board routes on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few
+placements through the queue, show them and let the user choose or hone the cheapest:
+`skill/stackup-search/SKILL.md`. Two more layers often cost a little a board against days of work by hand, so
+say that choice early, with the fab's price for both layer counts when the user has it; pcbcraft does not know
+the fab's board prices. The other choices to put beside it: a larger board, parts in packages that are easier to
+route, another placement, other roles for the layers.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.

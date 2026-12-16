@@ -123,7 +123,7 @@ routed. The board's own check has the last word: a path in any fault is taken ba
 
 ## Trials
 
-Three options are trials, off unless given, and say so in a `fluva:` line when they run.
+Four options are trials, off unless given, and say so in a `fluva:` line when they run.
 
 - `--any-angle`: runs at any angle, not in steps of 45°. For boards whose parts stand at any angle
   (`place --gpu --angle`), whose pads no 45° run meets squarely.
@@ -135,7 +135,15 @@ Three options are trials, off unless given, and say so in a `fluva:` line when t
   last. After each stage the parts no copper has come to are placed again on the GPU (`pcbcraft-gpu`): the other
   parts and the copper laid stand in the way, and nets the copper joins completely carry no charge, so there is
   less that pushes apart as the wires are laid. The last stage routes the whole board anew on that placement. A
-  placement after which the board would check worse is not taken.
+  placement after which the board would check worse is not taken. `--charge`, `--angle` and `--net-charge FILE`
+  say how those placements are made, as for `place --gpu`.
+- `--balance BETA`: the copper is spread evenly over the layers for tracks. Before each net every such layer
+  costs its own cost (`--layer-cost`, 1 unless given) times 1 + `BETA` × (the copper area on it − that on the
+  emptiest such layer) / the mean of them. Tracks, vias and pads count alike by their area, so an outer layer
+  full of surface pads is dear from the start. It is the knob of `--layer-cost`, set anew as the board fills.
+  On a 108-part six-layer card in three placements, `1` evened the layers out (394 / 158 / 116 / 263 mm of track
+  on the four signal layers became 312 / 206 / 181 / 200), with 3 to 7 % less copper and 15 to 20 % more vias;
+  the links left open went either way (4, 5, 5 became 5, 3, 5). `3` left more open on every placement.
 
 ## Measured
 

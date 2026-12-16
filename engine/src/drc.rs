@@ -58,11 +58,15 @@ impl Report {
         self.violations.iter().filter(|v| v.kind == kind).count()
     }
 
-    /// Courtyard overlaps between two locked parts: put so by the designer (a probe by a guide
-    /// pin), which no placement can change.
+    /// Courtyard overlaps that no placement can change or that are meant: between two locked parts,
+    /// put so by the designer (a probe by a guide pin), and of a part with a locked part the size
+    /// of the board (an outline or edge connector footprint), which the placers take for no
+    /// obstacle as a whole: only its pads are.
     pub fn courtyard_fixed(&self, board: &Board) -> usize {
         let locked: std::collections::HashSet<&str> = board.parts.iter().filter(|p| p.locked).map(|p| p.refdes.as_str()).collect();
-        self.violations.iter().filter(|v| v.kind == "courtyard" && v.what.split(" – ").all(|r| locked.contains(r))).count()
+        let board_area = if board.edges.is_empty() { f64::INFINITY } else { board.bbox().area() };
+        let whole: std::collections::HashSet<&str> = board.parts.iter().filter(|p| p.locked && p.abs_body().area() >= 0.4 * board_area).map(|p| p.refdes.as_str()).collect();
+        self.violations.iter().filter(|v| v.kind == "courtyard" && (v.what.split(" – ").all(|r| locked.contains(r)) || v.what.split(" – ").any(|r| whole.contains(r)))).count()
     }
 
     pub fn clean(&self) -> bool {
@@ -892,6 +896,13 @@ pub fn dangling_vias(board: &Board) -> Vec<(usize, usize, usize)> {
 
 /// [`dangling_vias`] on the nets named alone (all when none are).
 pub fn dangling_vias_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usize)> {
+    via_meetings(board, nets).into_iter().filter(|m| m.1 == 0 || (m.1 == 1 && m.2 == 1)).map(|m| (m.0, m.1, m.3)).collect()
+}
+
+/// Every via of the nets named (all when none are) with what of its net's copper meets it: by
+/// index, the pieces (tracks, pads, zones, vias stacked on it), how many of them are tracks, and
+/// the number of layers they meet it on.
+fn via_meetings(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usize, usize)> {
     let nl = board.layers.len();
     let by = ByNet::new(board, nets);
     let near = 1e-3;
@@ -930,12 +941,47 @@ pub fn dangling_vias_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, us
                 }
             }
         }
-        let n = layers.count_ones() as usize;
-        if items == 0 || (items == 1 && tracks == 1) {
-            out.push((i, items, n));
-        }
+        out.push((i, items, tracks, layers.count_ones() as usize));
     }
     out
+}
+
+/// The vias new since `before` that join no two layers: tracks of the net meet one, and all that
+/// meets it lies on one layer, so the hole carries nothing (an escape made before routing that the
+/// path left in its own layer, GitHub #34). Each is taken up where its net has no more links open
+/// and no more ends in nothing without it. A via that only a pad or a zone meets stays: it stands
+/// in a pad or stitches a plane by intent. Locked vias stay. How many went.
+pub fn drop_idle_vias(board: &mut Board, before: &Board) -> usize {
+    let vkey = |v: &Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
+    let old: std::collections::HashSet<_> = before.vias.iter().map(vkey).collect();
+    let idle = |b: &Board| -> Vec<usize> { via_meetings(b, None).into_iter().filter(|m| m.2 >= 1 && m.3 <= 1 && !b.vias[m.0].locked && !old.contains(&vkey(&b.vias[m.0]))).map(|m| m.0).collect() };
+    let mut nets: Vec<usize> = idle(board).into_iter().map(|i| board.vias[i].net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let mut gone = 0;
+    for n in nets {
+        // On the net's own copper, every zone beside it (as `links_open` has it).
+        let mut sub = only_net(board, n);
+        sub.zones = board.zones.clone();
+        let count = |b: &Board| (check(b).airwires.len(), dangling(b).len(), kicad_dangling(b).len());
+        let mut now = count(&sub);
+        let mut tried: Vec<(i64, i64, usize)> = Vec::new();
+        while let Some(i) = idle(&sub).into_iter().find(|&i| !tried.contains(&vkey(&sub.vias[i]))) {
+            let k = vkey(&sub.vias[i]);
+            tried.push(k);
+            let mut c = sub.clone();
+            c.vias.remove(i);
+            let then = count(&c);
+            if then.0 <= now.0 && then.1 <= now.1 && then.2 <= now.2 {
+                (sub, now) = (c, then);
+                if let Some(j) = board.vias.iter().position(|v| !v.locked && vkey(v) == k) {
+                    board.vias.remove(j);
+                    gone += 1;
+                }
+            }
+        }
+    }
+    gone
 }
 
 /// Take up the tracks that lead nowhere: a track with an end that touches nothing, and then the
@@ -1201,6 +1247,12 @@ pub fn links_open(board: &Board, net: usize) -> usize {
 /// the copper it overlaps. How many were taken up or led on. Kept only where the board is no worse
 /// for it in any count.
 pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
+    settle_ends_told(board, before).0
+}
+
+/// [`settle_ends`], and for each net whose ends could not be settled what stood against it: no
+/// piece that could go, or what the whole board would have checked worse in.
+pub fn settle_ends_told(board: &mut Board, before: &Board) -> (usize, Vec<(usize, String)>) {
     let key = |t: &Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
     let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
     let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
@@ -1210,13 +1262,23 @@ pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
     nets.sort_unstable();
     nets.dedup();
     if nets.is_empty() {
-        return 0;
+        return (0, Vec::new());
     }
     let faults = |r: &Report| r.violations.iter().filter(|v| v.kind != "dangling").count();
     let chk = check(board);
     let (was, open) = (faults(&chk), chk.airwires.len());
+    let kinds = |r: &Report| -> std::collections::BTreeMap<&'static str, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for v in r.violations.iter().filter(|v| v.kind != "dangling") {
+            *m.entry(v.kind).or_default() += 1;
+        }
+        m
+    };
+    let kinds_was = kinds(&chk);
     let mut done = 0;
+    let mut told: Vec<(usize, String)> = Vec::new();
     for n in nets {
+        let mut against = String::new();
         // What the net had before is held, as if locked, for the time of this.
         let mut sub = only_net(board, n);
         let locks: (Vec<_>, Vec<_>) = (sub.tracks.iter().filter(|t| t.locked).map(key).collect(), sub.vias.iter().filter(|v| v.locked).map(vkey).collect());
@@ -1228,6 +1290,9 @@ pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
             let mut sub = unsettled.clone();
             let got = settle_net(&mut sub, lead);
             if got == 0 {
+                if against.is_empty() {
+                    against = "no piece of the net can go or be led on without a link opening or another end left in nothing".into();
+                }
                 break;
             }
             sub.tracks.iter_mut().for_each(|t| t.locked &= locks.0.contains(&key(t)));
@@ -1241,11 +1306,21 @@ pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
             if faults(&chk) <= was && chk.airwires.len() <= open {
                 *board = c;
                 done += got;
+                against.clear();
                 break;
             }
+            // What the whole board would check worse in with the net's ends settled.
+            let mut worse: Vec<String> = kinds(&chk).iter().filter(|(k, c)| **c > kinds_was.get(*k).copied().unwrap_or(0)).map(|(k, c)| format!("{k} {} -> {c}", kinds_was.get(k).copied().unwrap_or(0))).collect();
+            if chk.airwires.len() > open {
+                worse.push(format!("open links {open} -> {}", chk.airwires.len()));
+            }
+            against = format!("settled on its own net, but the board would check worse ({}){}", worse.join(", "), if lead { " with the ends led on" } else { "" });
+        }
+        if !against.is_empty() {
+            told.push((n, against));
         }
     }
-    done
+    (done, told)
 }
 
 /// A track end in nothing that `settle_ends` left, and why.
@@ -1254,28 +1329,35 @@ pub struct EndLeft {
     pub layer: usize,
     pub at: Pt,
     pub why: &'static str,
+    /// KiCad's rule alone calls it dangling: the end lies on its net's copper without being joined.
+    pub kicad_only: bool,
 }
 
 /// The ends in nothing on the tracks that are new since `before`, each with what holds it: told
 /// after the settling, so that one left is not a riddle. What the board came with is not named.
 pub fn ends_left(board: &Board, before: &Board) -> Vec<EndLeft> {
     let same = |t: &Track, u: &Track| t.net == u.net && t.layer == u.layer && t.a.dist(u.a) < 1e-4 && t.b.dist(u.b) < 1e-4;
-    dangling(board)
+    let plain = dangling(board);
+    // What KiCad alone calls dangling is named too: an end that lies on its net's copper unjoined.
+    let kicad: Vec<(usize, Pt)> = kicad_dangling(board).into_iter().filter(|k| !plain.iter().any(|p| p.0 == k.0 && p.1.dist(k.1) < 1e-6)).collect();
+    plain
         .into_iter()
-        .filter(|&(i, _)| !before.tracks.iter().any(|u| same(&board.tracks[i], u)))
-        .map(|(i, at)| {
+        .map(|x| (x, false))
+        .chain(kicad.into_iter().map(|x| (x, true)))
+        .filter(|&((i, _), _)| !before.tracks.iter().any(|u| same(&board.tracks[i], u)))
+        .map(|((i, at), kicad_only)| {
             let t = &board.tracks[i];
             let mut c = only_net(board, t.net);
             let open = check(&c).airwires.len();
             c.tracks.retain(|u| !same(t, u));
             let why = if t.locked {
-                "locked"
+                "it is locked"
             } else if check(&c).airwires.len() > open {
-                "a link hangs on the piece"
+                "it stays, a link of its net hangs on the piece"
             } else {
-                "taken up, more ends would hang"
+                "it stays, with the piece taken up as many ends would end in nothing"
             };
-            EndLeft { net: t.net, layer: t.layer, at, why }
+            EndLeft { net: t.net, layer: t.layer, at, why, kicad_only }
         })
         .collect()
 }
