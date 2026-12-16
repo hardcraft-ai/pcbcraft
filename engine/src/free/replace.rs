@@ -14,6 +14,10 @@
 //! it builds on the copper of the stages instead, which then stands as kept copper does. With
 //! `warm=MM` an asking starts from where the free parts stand, shaken by up to so many mm, and is
 //! a short run that keeps near (a quick proposal of a change); without it they start anywhere.
+//!
+//! An asking places as the environment says a placement on the GPU does: with the charge of
+//! `PCBCRAFT_GPLACE_CHARGE`, and each net's factor from the file `PCBCRAFT_GPLACE_NETQ` names
+//! (`gplace::netq`, the option `--net-charge`).
 
 use super::{route_with, FreeOpts};
 use crate::board::Board;
@@ -170,6 +174,9 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
     eprintln!("fluva: placement asked again while routing (a trial): {} stages, {} nets, {} candidates and {} generation(s) an asking{}", st.stages, all.len(), st.cands, st.gens, if st.keep { ", the last stage builds on the copper of the others" } else { "" });
     if st.warm > 0.0 {
         eprintln!("fluva: an asking starts from where the parts stand, shaken by up to {} mm", st.warm);
+    }
+    if let Some(f) = std::env::var_os(crate::gplace::netq::ENV).filter(|f| !f.is_empty()) {
+        eprintln!("fluva: an asking gives each net's charge its factor from {} (a trial)", f.to_string_lossy());
     }
     // Whoever listens hears of the stages too, as round `s` of the stage "staged", and may stop
     // the run there: what is still open is then laid in one pass on the copper that stands.

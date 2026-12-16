@@ -141,6 +141,21 @@ pub struct Item {
 }
 
 impl Item {
+    /// The area of its copper, mm²: a track, a via or a pad with copper, by its own shape (a
+    /// rounded box as the box round it). Nothing else has any.
+    pub fn copper_area(&self) -> f64 {
+        if !matches!(self.kind, Kind::Track { .. } | Kind::Via { .. } | Kind::Pad { .. }) || matches!(self.kind, Kind::Pad { kind: PadKind::NpThru, .. }) {
+            return 0.0;
+        }
+        let r = self.r;
+        match &self.core {
+            Core::Pt(_) => std::f64::consts::PI * r * r,
+            Core::Seg(a, b) => a.dist(*b) * 2.0 * r + std::f64::consts::PI * r * r,
+            Core::Rect(q) => (2.0 * q.ex + 2.0 * r) * (2.0 * q.ey + 2.0 * r),
+            Core::Poly(_) => 0.0,
+        }
+    }
+
     /// The hole's size, when it has one.
     pub fn drill(&self) -> Option<f64> {
         match self.kind {
@@ -405,6 +420,9 @@ pub struct World {
     by_conn: BTreeMap<u32, Vec<u32>>,
     dead: usize,
     alive: usize,
+    /// Per layer, the area of the copper that stands on it, mm² (`Item::copper_area`; pieces over
+    /// one another each counted): what the layer balance weighs (a trial, GitHub #34).
+    copper: Vec<f64>,
     /// The largest need of a track (clearance, hole clearance, edge) and of a via (and the gap
     /// to a surface pad of its own net), mm.
     reach_track: f64,
@@ -484,6 +502,7 @@ impl World {
             bounds,
             by_conn: BTreeMap::new(),
             dead: 0,
+            copper: vec![0.0; nl],
             reach_track,
             reach_via,
             max_drill: 0.0,
@@ -514,7 +533,26 @@ impl World {
         }
         self.items.push(it);
         self.alive += 1;
+        self.count_copper(id, 1.0);
         id
+    }
+
+    /// An item's copper comes onto its layers (`sign` 1) or goes from them (-1).
+    fn count_copper(&mut self, id: u32, sign: f64) {
+        let it = &self.items[id as usize];
+        let (area, layers) = (sign * it.copper_area(), it.layers);
+        if area != 0.0 {
+            for (l, c) in self.copper.iter_mut().enumerate() {
+                if layers & (1 << l) != 0 {
+                    *c += area;
+                }
+            }
+        }
+    }
+
+    /// Per layer, the area of the copper that stands on it now, mm².
+    pub fn copper(&self) -> &[f64] {
+        &self.copper
     }
 
     /// Every item, dead ones included; an item's id is its index.
@@ -561,6 +599,7 @@ impl World {
             if it.alive {
                 it.alive = false;
                 n += 1;
+                self.count_copper(id, -1.0);
             }
         }
         self.alive -= n;
@@ -608,7 +647,9 @@ impl World {
             self.items[id as usize].alive = true;
             self.alive += 1;
             self.dead = self.dead.saturating_sub(1);
+            self.count_copper(id, 1.0);
         } else {
+            self.count_copper(id, -1.0);
             self.items[id as usize].alive = false;
             self.alive -= 1;
             self.dead += 1;

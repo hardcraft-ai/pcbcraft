@@ -1609,7 +1609,7 @@ $('b_layers_set').addEventListener('click', async () => {
   const pick = (board.fab_stackups || []).filter((s) => s.layers === n)[+$('b_stackup').value];
   try {
     show(JSON.parse(await backend.call('set_layers', { layers: n, stackup: pick?.name ?? null, thickness: pick?.thickness ?? null })), true);
-    status(`The board now has <b>${n}</b> copper layers. Tracks were removed: route again.`);
+    status(`The board now has <b>${n}</b> copper layers. Tracks that are not locked were removed: route again.`);
   } catch (e) {
     status(String(e), true);
   }

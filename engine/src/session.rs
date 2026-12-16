@@ -428,7 +428,13 @@ pub fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>
         return Err("a run is in progress".into());
     }
     with(state, |s| {
-        crate::maker::set_copper_layers(&mut s.doc, layers)?;
+        // Another number of layers: locked copper stays on the layers of the same name, the rest
+        // is routed again. The same number and another build-up: the copper stays as it is.
+        let same = layers == s.board.layers.len();
+        if !same {
+            crate::maker::keep_locked(&mut s.board, layers, false)?;
+            crate::maker::set_copper_layers(&mut s.doc, layers)?;
+        }
         let maker = crate::maker::Maker::load("jlcpcb")?;
         let st = match stackup.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => maker.stackup_named(layers, name, thickness),
@@ -437,8 +443,6 @@ pub fn set_layers(layers: usize, stackup: Option<String>, thickness: Option<f64>
         if let Some(st) = st {
             crate::maker::set_stackup(&mut s.doc, &st)?;
         }
-        s.board.tracks.clear();
-        s.board.vias.clear();
         s.router = None;
         commit(s, "layers", &format!("{layers} layers"), Json::obj(vec![("layers", layers.into())]), Vec::new())?;
         Ok(view(s).write())

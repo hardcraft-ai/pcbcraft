@@ -221,9 +221,40 @@ impl Maker {
     }
 }
 
-/// Give the board file `n` copper layers. Inner layers that go take their zones with them;
-/// tracks have to be routed again by the caller.
-pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<(), String> {
+/// What giving a board another number of copper layers did to its zones (`set_copper_layers`).
+#[derive(Default, Debug)]
+pub struct LayerChange {
+    /// Planes moved with the last inner layer: the net (or the zone's name), from, to.
+    pub moved: Vec<(String, String, String)>,
+    /// Keep-outs that covered every copper layer and cover the new set.
+    pub widened: usize,
+    /// Zones that went with their layer: the net (or name) and the layer.
+    pub dropped: Vec<(String, String)>,
+}
+
+impl LayerChange {
+    /// The lines a person reads of it.
+    pub fn lines(&self) -> Vec<String> {
+        let mut l = Vec::new();
+        for (net, from, to) in &self.moved {
+            l.push(format!("plane {net} moved from {from} to {to}, the inner layer next to the back as before (fill it again)"));
+        }
+        if self.widened > 0 {
+            l.push(format!("{} keep-out(s) that covered every copper layer cover the new set of layers", self.widened));
+        }
+        for (net, layer) in &self.dropped {
+            l.push(format!("zone {net} went with its layer {layer}"));
+        }
+        l
+    }
+}
+
+/// Give the board file `n` copper layers. A plane on the last inner layer stays next to the back:
+/// its zone moves to the new last inner layer (going from 6 to 8, from In4.Cu to In6.Cu), unless
+/// another net's zone is there already. A keep-out that covered every copper layer covers the new
+/// ones. Other zones on inner layers that go, go with them. What becomes of the copper is the
+/// caller's (`keep_locked`).
+pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<LayerChange, String> {
     if n < 2 || !n.is_multiple_of(2) || n > 16 {
         return Err("copper layers: an even number from 2 to 16".into());
     }
@@ -231,22 +262,115 @@ pub fn set_copper_layers(doc: &mut Doc, n: usize) -> Result<(), String> {
     let keep: Vec<String> = (1..n - 1).map(|i| format!("In{i}.Cu")).collect();
     let root = doc.root.items_mut().ok_or("bad board file")?;
     let layers = root.iter_mut().find(|c| c.head() == "layers").and_then(|l| l.items_mut()).ok_or("board file without a layer table")?;
+    let old: Vec<String> = layers.iter().filter_map(|l| l.text(1)).filter(|l| l.ends_with(".Cu")).map(String::from).collect();
     layers.retain(|l| !l.text(1).map(inner).unwrap_or(false));
     let at = layers.iter().position(|l| l.text(1) == Some("F.Cu")).map(|i| i + 1).unwrap_or(1);
     for (i, name) in keep.iter().enumerate() {
         layers.insert(at + i, Sx::List(vec![Sx::atom((4 + 2 * i).to_string()), Sx::str(name.clone()), Sx::atom("signal")]));
     }
-    root.retain(|c| {
-        if c.head() != "zone" {
-            return true;
+    let mut change = LayerChange::default();
+    let all_new: Vec<String> = std::iter::once("F.Cu".to_string()).chain(keep.iter().cloned()).chain(std::iter::once("B.Cu".to_string())).collect();
+    // The layers a zone names, the short forms spelled out.
+    let named = |c: &Sx| -> Vec<String> {
+        let mut l: Vec<String> = c.child("layer").and_then(|l| l.text(1)).map(|l| vec![l.to_string()]).unwrap_or_default();
+        if let Some(ls) = c.child("layers") {
+            l.extend((1..ls.items().len()).filter_map(|k| ls.text(k)).map(String::from));
         }
-        let on = |name: &str| !inner(name) || keep.iter().any(|k| k == name);
-        let single = c.child("layer").and_then(|l| l.text(1)).map(on).unwrap_or(true);
-        let multi = c.child("layers").map(|l| (1..l.items().len()).filter_map(|i| l.text(i)).all(on)).unwrap_or(true);
-        single && multi
+        l.into_iter()
+            .flat_map(|x| match x.as_str() {
+                "*.Cu" => old.clone(),
+                "F&B.Cu" => vec!["F.Cu".to_string(), "B.Cu".to_string()],
+                _ => vec![x],
+            })
+            .collect()
+    };
+    let label = |c: &Sx| {
+        let of = |k: &str| c.child(k).and_then(|x| x.text(1)).filter(|x| !x.is_empty()).map(String::from);
+        of("net_name").or_else(|| of("name")).unwrap_or_else(|| "without a net".into())
+    };
+    let netted = |c: &Sx| c.child("keepout").is_none() && c.child("net").and_then(|x| x.f64(1)).is_some_and(|x| x > 0.0);
+    let (last_old, last_new) = (old.iter().rev().nth(1).filter(|l| inner(l)).cloned(), keep.last().cloned());
+    // Inner layers that stay and carry a net's zone already: no plane moves onto those.
+    let taken: Vec<String> = root.iter().filter(|c| c.head() == "zone" && netted(c)).flat_map(named).collect();
+    let on = |name: &str| !inner(name) || keep.iter().any(|k| k == name);
+    let mut gone: Vec<usize> = Vec::new();
+    for (i, c) in root.iter_mut().enumerate() {
+        if c.head() != "zone" {
+            continue;
+        }
+        let ls = named(c);
+        // A keep-out over every copper layer: over every one of the new set.
+        if c.child("keepout").is_some() && old.len() != n && old.iter().all(|o| ls.contains(o)) {
+            let wild = c.child("layers").is_some_and(|l| (1..l.items().len()).any(|k| l.text(k) == Some("*.Cu")));
+            if !wild {
+                if let Some(list) = c.items_mut() {
+                    list.retain(|x| !matches!(x.head(), "layer" | "layers"));
+                    let at = list.iter().position(|x| x.head() == "net_name").map(|k| k + 1).unwrap_or(1.min(list.len()));
+                    list.insert(at, Sx::list("layers", all_new.iter().map(|l| Sx::str(l.clone())).collect()));
+                }
+            }
+            change.widened += 1;
+            continue;
+        }
+        // A plane on the last inner layer: on the new last inner layer, when that one is free.
+        if let (true, Some(from), Some(to)) = (netted(c) && ls.len() == 1, last_old.as_ref().filter(|l| ls.first() == Some(*l)), last_new.as_ref()) {
+            if from != to && !taken.contains(to) {
+                change.moved.push((label(c), from.clone(), to.clone()));
+                if let Some(list) = c.items_mut() {
+                    // The fill was poured round the copper of the old layer.
+                    list.retain(|x| x.head() != "filled_polygon");
+                    for x in list.iter_mut().filter(|x| x.head() == "layer") {
+                        *x = Sx::list("layer", vec![Sx::str(to.clone())]);
+                    }
+                }
+                continue;
+            }
+        }
+        if !ls.iter().all(|l| on(l)) {
+            change.dropped.push((label(c), ls.iter().filter(|l| !on(l)).cloned().collect::<Vec<_>>().join(", ")));
+            gone.push(i);
+        }
+    }
+    let mut i = 0;
+    root.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
     });
     doc.reindex();
-    Ok(())
+    Ok(change)
+}
+
+/// The copper of a board that goes from its copper layers to `n`: what is locked stays, on the
+/// layers of the same name (F.Cu, B.Cu, In1.Cu …), and the rest is taken up, as the board is to be
+/// routed again. Locked copper on an inner layer the new board has not is refused with its nets
+/// named, or taken up with `drop`. The numbers of locked pieces kept and taken up.
+pub fn keep_locked(board: &mut crate::board::Board, n: usize, drop: bool) -> Result<(usize, usize), String> {
+    let m = board.layers.len();
+    // An inner layer keeps its name while it is no deeper than the new board's last inner one.
+    let goes = |l: usize| l > 0 && l + 1 < m && l + 2 > n;
+    let via_goes = |v: &crate::board::Via| v.span.is_some_and(|(a, b)| !v.through(m) && (goes(a) || goes(b)));
+    let mut nets: Vec<usize> = board.tracks.iter().filter(|t| t.locked && goes(t.layer)).map(|t| t.net).chain(board.vias.iter().filter(|v| v.locked && via_goes(v)).map(|v| v.net)).collect();
+    let lost = nets.len();
+    if lost > 0 && !drop {
+        nets.sort();
+        nets.dedup();
+        let names: Vec<&str> = nets.iter().take(8).map(|n| board.nets.get(*n).map(String::as_str).unwrap_or("?")).collect();
+        let layers: Vec<&str> = (0..m).filter(|l| goes(*l)).map(|l| board.layers[l].as_str()).collect();
+        return Err(format!(
+            "{lost} locked piece(s) of copper of {}{} lie on {}, which a board of {n} layers has not: unlock them first (pcbcraft unlock BOARD --net NAME), or say that they may be taken up (--drop-locked)",
+            names.join(", "),
+            if nets.len() > names.len() { format!(" and {} more net(s)", nets.len() - names.len()) } else { String::new() },
+            layers.join(", ")
+        ));
+    }
+    board.tracks.retain(|t| t.locked && !goes(t.layer));
+    let kept_vias: Vec<bool> = board.vias.iter().map(|v| v.locked && !via_goes(v)).collect();
+    let mut k = kept_vias.iter();
+    board.vias.retain(|_| *k.next().unwrap());
+    for z in board.zones.iter_mut() {
+        z.fills.clear();
+    }
+    Ok((board.tracks.len() + board.vias.len(), lost))
 }
 
 /// The layer build-up a board file carries, if it carries one: copper and what lies between,
@@ -348,4 +472,66 @@ pub fn set_stackup(doc: &mut Doc, st: &Stackup) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod layer_change_tests {
+    use super::*;
+
+    fn board(layers: usize) -> (crate::board::Board, Doc) {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 8, seed: 2, layers, ..Default::default() });
+        crate::kicad::parse(&text).unwrap()
+    }
+
+    /// Going to more layers, locked copper stays where it is and the rest goes; a plane on the
+    /// last inner layer moves to the new one, and a keep-out over every layer covers the new set.
+    #[test]
+    fn more_layers_keep_locked_copper_and_the_planes_place() {
+        let (mut b, mut doc) = board(4);
+        let net = b.nets.len() - 1;
+        let at = |x: f64| crate::geom::Pt::new(x, 1.0);
+        for (layer, locked) in [(0, true), (2, true), (3, true), (1, false)] {
+            b.tracks.push(crate::board::Track { a: at(1.0), b: at(2.0 + layer as f64), width: 0.2, layer, net, locked });
+        }
+        b.vias.push(crate::board::Via { pos: at(1.0), dia: 0.6, drill: 0.3, net, span: None, locked: true });
+        b.vias.push(crate::board::Via { pos: at(2.0), dia: 0.6, drill: 0.3, net, span: None, locked: false });
+        // A plane on In2.Cu and a keep-out over the four layers, as KiCad writes them.
+        let zones = Sx::parse(
+            r#"(x (zone (net 1) (net_name "GND") (layer "In2.Cu") (uuid "a") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))) (filled_polygon (layer "In2.Cu") (pts (xy 0 0) (xy 9 0) (xy 9 9))))
+                 (zone (net 0) (net_name "") (layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu") (uuid "b") (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))"#,
+        )
+        .unwrap();
+        doc.root.items_mut().unwrap().extend(zones.items()[1..].iter().cloned());
+        assert_eq!(keep_locked(&mut b, 6, false).unwrap(), (4, 0));
+        assert!(b.tracks.iter().all(|t| t.locked) && b.vias.len() == 1);
+        let change = set_copper_layers(&mut doc, 6).unwrap();
+        assert_eq!(change.moved, vec![("GND".to_string(), "In2.Cu".to_string(), "In4.Cu".to_string())]);
+        assert_eq!((change.widened, change.dropped.len()), (1, 0));
+        let text = doc.root.write();
+        assert!(text.contains(r#"(layer "In4.Cu")"#) && !text.contains("filled_polygon"));
+        assert!(text.contains(r#"(layers "F.Cu" "In1.Cu" "In2.Cu" "In3.Cu" "In4.Cu" "B.Cu")"#));
+    }
+
+    /// Going to fewer layers, locked copper on a layer that goes is refused with its net named,
+    /// or taken up when that is asked; the plane of the last inner layer stays the last inner one.
+    #[test]
+    fn fewer_layers_refuse_locked_copper_on_a_layer_that_goes() {
+        let (mut b, mut doc) = board(4);
+        let net = b.nets.len() - 1;
+        let at = |x: f64| crate::geom::Pt::new(x, 1.0);
+        for layer in [0, 2, 3] {
+            b.tracks.push(crate::board::Track { a: at(1.0), b: at(2.0 + layer as f64), width: 0.2, layer, net, locked: true });
+        }
+        let said = keep_locked(&mut b.clone(), 2, false).unwrap_err();
+        assert!(said.contains("In2.Cu") && said.contains(&b.nets[net]) && said.contains("--drop-locked"), "{said}");
+        assert_eq!(keep_locked(&mut b, 2, true).unwrap(), (2, 1));
+        assert!(b.tracks.iter().all(|t| t.layer != 2));
+        // Six layers with planes on In1 and In4 and a zone on In3, down to four.
+        set_copper_layers(&mut doc, 6).unwrap();
+        let zones = Sx::parse(r#"(x (zone (net 1) (net_name "+5V") (layer "In4.Cu") (uuid "a") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))) (zone (net 2) (net_name "SIG") (layer "In3.Cu") (uuid "c") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))))"#).unwrap();
+        doc.root.items_mut().unwrap().extend(zones.items()[1..].iter().cloned());
+        let change = set_copper_layers(&mut doc, 4).unwrap();
+        assert_eq!(change.moved, vec![("+5V".to_string(), "In4.Cu".to_string(), "In2.Cu".to_string())]);
+        assert_eq!(change.dropped, vec![("SIG".to_string(), "In3.Cu".to_string())]);
+    }
 }

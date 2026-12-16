@@ -72,7 +72,7 @@ impl Job {
         if let Ok(Some(v)) = trial(r, "charge", 4, "") {
             run.charge_from(v);
         }
-        if let Ok(Some(v)) = trial(r, "angle", 2, "") {
+        if let Ok(Some(v)) = trial(r, "angle", 3, "") {
             run.angle_from(v);
         }
         // A warm start: a short run that keeps near where the parts stand.
@@ -92,8 +92,12 @@ impl Job {
     /// the annealing where its memory is enough, the random starts (`held`: where the parts stand).
     pub fn of(mut pr: Problem, held: &[[f32; 2]], r: &Json) -> Result<Job, String> {
         trial(r, "charge", 4, "strength[,power[,reach mm[,edge]]]")?;
-        if let Some(a) = trial(r, "angle", 2, "degrees per mm[,rounding mm]")?.and_then(super::problem::around_of) {
+        let angle = trial(r, "angle", 3, "degrees per mm[,rounding mm[,least turn in degrees]]")?;
+        if let Some(a) = angle.and_then(super::problem::around_of) {
             pr.around = a;
+        }
+        if let Some(a) = angle.and_then(super::problem::least_of) {
+            pr.aleast = a;
         }
         let settle = match trial(r, "settle", 4, "step in degrees[,rounds[,rounding mm[,moves]]]")? {
             Some(v) => Some(super::anyturn::of(v).ok_or_else(|| format!("settle: '{v}' has no step between 0 and 180 degrees"))?),
@@ -117,9 +121,21 @@ impl Job {
         }
         if run.charge > 0.0 {
             notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
+            // The nets whose charge has a factor of its own (GitHub #34).
+            let own: Vec<f32> = pr.net_q.iter().take(pr.n_real).copied().filter(|q| *q != 1.0).collect();
+            if !own.is_empty() {
+                let (least, most) = (own.iter().copied().fold(f32::INFINITY, f32::min), own.iter().copied().fold(0.0, f32::max));
+                let range = if least == most { format!("of {most}") } else { format!("from {least} to {most}") };
+                notes.push(format!("{} net(s) with a charge factor of their own, {range}: their pins push that many times as hard (a trial)", own.len()));
+            }
         }
         if run.aturn > 0.0 {
-            notes.push(format!("parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm (a trial)", run.aturn.to_degrees(), pr.around));
+            notes.push(format!(
+                "parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm{} (a trial)",
+                run.aturn.to_degrees(),
+                pr.around,
+                if pr.aleast > 0.0 { format!(", a part turned by less than {} degrees left at its quarter turn", pr.aleast) } else { String::new() }
+            ));
         }
         if let Some((step, rounds, ..)) = settle {
             notes.push(format!("the parts then turned where they stand, in steps of {step} degrees, {rounds} round(s) (a trial)"));
@@ -141,7 +157,9 @@ impl Job {
     pub fn start(board: &Board, r: &Json) -> Result<(Job, Json), String> {
         let mut b = board.clone();
         b.drop_copper();
-        let pr = Problem::from_board(&b, 1.0);
+        // The nets' charge factors, when the environment names their file (a trial, GitHub #34).
+        let net_q = super::netq::from_env()?.map(|t| super::netq::of_board(&b, &t));
+        let pr = Problem::from_board_charged(&b, 1.0, &Default::default(), net_q.as_deref());
         if pr.n_movable() == 0 {
             return Err("nothing on the board moves".into());
         }
@@ -227,6 +245,10 @@ pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn
     if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
         return Err(format!("a candidate of this board has {} parts", pr.np));
     }
+    // A turn too small to count stays the quarter turn; the parts are made free of overlap as
+    // they then stand.
+    let turn: Vec<u32> = turn.iter().map(|t| if super::problem::turn_deg(*t).abs() < pr.aleast as f64 { t & 3 } else { *t }).collect();
+    let turn = &turn[..];
     let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
     // A trial (PCB-395): the parts then turned to any angle (PCBCRAFT_GPLACE_ANYTURN=step[,rounds],
@@ -282,6 +304,7 @@ pub fn asked(mut r: Json, lim: &Limits) -> Result<Job, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gplace::problem::TABLES;
 
     /// The trials a request names (the app's fields): the charge, the angle with its rounding and
     /// the step that turns the parts in place reach the run; a text that is no numbers is refused.
@@ -292,14 +315,25 @@ mod tests {
         let ask = |more: &str| Job::start(&board, &Json::parse(&format!(r#"{{"cands":8,"seed":1,"gens":0{more}}}"#)).unwrap());
         let (job, j) = ask(r#","charge":"3,1,30","angle":"5,2","settle":"1.5,3""#).unwrap();
         assert_eq!((job.run.charge, job.run.cpow, job.run.creach), (3.0, 1.0, 30.0));
-        assert!((job.run.aturn.to_degrees() - 5.0).abs() < 1e-4 && job.pr.around == 2.0);
+        assert!((job.run.aturn.to_degrees() - 5.0).abs() < 1e-4 && job.pr.around == 2.0 && job.pr.aleast == 2.0);
+        // A part turned by less than the least turn is put at its quarter turn; one turned more keeps its angle.
+        let mut b = board.clone();
+        let (plain, _) = ask(r#","angle":"5,2""#).unwrap();
+        let (mut pos, _) = plain.pr.read(&b);
+        let free: Vec<usize> = (0..plain.pr.np).filter(|&i| plain.pr.movable[i]).take(2).collect();
+        let mut turn = vec![0u32; plain.pr.np];
+        (turn[free[0]], turn[free[1]]) = (10 << 2, 300 << 2);
+        plain.apply_candidate(&mut b, &mut pos, &turn, false).unwrap();
+        let off = |i: usize| (b.parts[i].rot / 90.0 - (b.parts[i].rot / 90.0).round()).abs() * 90.0;
+        assert!(off(free[0]) < 1e-6 && (off(free[1]) - 30.0).abs() < 1e-6, "{} {}", b.parts[free[0]].rot, b.parts[free[1]].rot);
+        assert_eq!(ask(r#","angle":"5,2,0""#).unwrap().0.pr.aleast, 0.0);
         assert_eq!(job.settle.map(|s| (s.0, s.1)), Some((1.5, 3)));
         assert!(j.get("shader").and_then(|s| s.as_str()).is_some_and(|s| s.contains("const ANGLES = true;")));
         assert_eq!(job.notes.iter().filter(|n| n.contains("a trial")).count(), 3);
         // Empty fields ask for nothing.
         let (job, _) = ask(r#","charge":"","angle":"  ""#).unwrap();
         assert!(job.run.charge == 0.0 && job.run.aturn == 0.0 && job.settle.is_none());
-        for bad in [r#","charge":"3,x""#, r#","angle":"5,1,2""#, r#","settle":"0""#, r#","charge":"-1""#] {
+        for bad in [r#","charge":"3,x""#, r#","angle":"5,1,2,3""#, r#","settle":"0""#, r#","charge":"-1""#] {
             assert!(ask(bad).is_err(), "{bad}");
         }
     }
@@ -317,7 +351,10 @@ mod tests {
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);
-        assert!((0..10).all(|k| s[k] <= s[k + 1]) && s[0] == 11);
+        assert!((0..TABLES - 1).all(|k| s[k] <= s[k + 1]) && s[0] as usize == TABLES);
+        // The last of them the nets' charge factors, one a net: 1 when none were given.
+        assert!(s[TABLES - 1] as usize + job.pr.nn() <= s.len() && job.pr.net_q == vec![1.0; job.pr.nn()]);
+        assert!(s[s[TABLES - 1] as usize..][..job.pr.nn()].iter().all(|w| *w == 1f32.to_bits()));
         assert_eq!((s[1] - s[0]) as usize, job.pr.gpu_boxes().len() * 4);
         let score: Vec<Json> = (0..16).flat_map(|c| [Json::Num(50.0 + c as f64), Json::Num(0.0), Json::Num(0.0), Json::Num(50.0 + c as f64)]).collect();
         let p = job.plan(&Json::obj(vec![("score", Json::Arr(score))])).unwrap();
@@ -407,5 +444,63 @@ mod tests {
         assert_eq!(job.pr.pack(), pr.pack());
         assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));
         assert_eq!((job.pos0.clone(), job.turn0.clone()), starts(&pr, &held, 64, 9));
+    }
+
+    /// The nets' charge factors (GitHub #34) go with the problem: through the question to
+    /// pcbcraft-gpu into the shader's table, each at its own net, and the run says so. Nets that
+    /// hold parts together keep 1. A question of an engine that knew no factors has 1 for all.
+    #[test]
+    fn the_nets_charge_factors_survive_the_trip() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 40, seed: 6, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let plain = Problem::from_board(&board, 1.0);
+        // Every third net of the board gets a factor that tells which net it is.
+        let q: Vec<f32> = (0..board.nets.len()).map(|n| if n % 3 == 0 { 1.0 + n as f32 / 8.0 } else { 1.0 }).collect();
+        let pr = Problem::from_board_charged(&board, 1.0, &Default::default(), Some(&q));
+        assert_eq!((pr.nn(), pr.n_real, pr.net_q.len()), (plain.nn(), plain.n_real, plain.nn()));
+        assert!(plain.net_q.iter().all(|f| *f == 1.0) && pr.net_q[pr.n_real..].iter().all(|f| *f == 1.0));
+        let own = pr.net_q.iter().filter(|f| **f != 1.0).count();
+        assert!(own > 3, "{own} nets with a factor");
+        // A net's factor is its board net's: found again by the pad its first pin is.
+        for n in 0..pr.n_real {
+            let k = pr.net_pins[pr.net_range[n][0] as usize] as usize;
+            let part = &board.parts[pr.pin_part[k] as usize];
+            let off = pr.pin_off[k * 4];
+            let pad = part.pads.iter().find(|d| d.net != crate::board::NO_NET && {
+                let o = crate::geom::rot(d.pos - part.center_local(), part.rot);
+                (o.x as f32, o.y as f32) == (off[0], off[1])
+            });
+            assert_eq!(pad.map(|d| q[d.net]), Some(pr.net_q[n]), "net {n}");
+        }
+        // The tables but for the factors are the plain ones; the factors are the last table.
+        let (s, s0) = (pr.pack(), plain.pack());
+        let at = s[TABLES - 1] as usize;
+        assert_eq!(s[..at], s0[..at]);
+        assert_eq!(s[at..at + pr.nn()].iter().map(|w| f32::from_bits(*w)).collect::<Vec<f32>>(), pr.net_q);
+        let (held, _) = pr.read(&board);
+        let mut ask_json = Json::parse(&ask(&pr, &held, 64, 3, 9, 0.0).write()).unwrap();
+        ask_json.set("charge", "3,1,30".into());
+        let job = asked(ask_json.clone(), &Limits::default()).unwrap();
+        assert_eq!(job.pr.net_q, pr.net_q);
+        assert_eq!(job.pr.pack(), s);
+        assert_eq!(job.notes.iter().filter(|n| n.contains("charge factor of their own")).count(), 1, "{:?}", job.notes);
+        // The shader reads the factors when there are some, and not otherwise.
+        assert!(shader_for(&job.pr, &job.run, true).contains("const NETQ = true;") && shader_for(&plain, &job.run, true).contains("const NETQ = false;"));
+        // Without the charge the factors are not spoken of, and without factors neither.
+        assert!(asked(Json::parse(&ask(&pr, &held, 64, 3, 9, 0.0).write()).unwrap(), &Limits::default()).unwrap().notes.iter().all(|n| !n.contains("factor")));
+        let mut old = Json::parse(&ask(&plain, &held, 64, 3, 9, 0.0).write()).unwrap();
+        old.set("charge", "3,1,30".into());
+        assert!(asked(old.clone(), &Limits::default()).unwrap().notes.iter().all(|n| !n.contains("factor")));
+        let mut pj = plain.to_json();
+        if let Json::Obj(fields) = &mut pj {
+            fields.retain(|(k, _)| k != "net_q");
+        }
+        old.set("problem", pj);
+        assert_eq!(asked(old, &Limits::default()).unwrap().pr.net_q, vec![1.0; plain.nn()]);
+        // Factors for another number of nets do not fit.
+        let mut short = pr.to_json();
+        short.set("net_q", Json::Arr(vec![Json::Num(1f32.to_bits() as f64)]));
+        ask_json.set("problem", short);
+        assert!(asked(ask_json, &Limits::default()).is_err());
     }
 }

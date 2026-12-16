@@ -66,12 +66,18 @@ pub fn set_driver(d: Driver) {
 
 /// [`place_from`] with the trials named.
 pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, how: &How, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
-    let mut pr = Problem::from_board(board, 1.0);
+    // The nets' charge factors, when the environment names their file (a trial, GitHub #34): they
+    // go to pcbcraft-gpu with the problem.
+    let net_q = super::netq::from_env()?.map(|t| super::netq::of_board(board, &t));
+    let mut pr = Problem::from_board_charged(board, 1.0, &Default::default(), net_q.as_deref());
     if pr.n_movable() == 0 {
         return Err("nothing on the board moves".into());
     }
     if let Some(a) = super::problem::around_of(how.angle) {
         pr.around = a;
+    }
+    if let Some(a) = super::problem::least_of(how.angle) {
+        pr.aleast = a;
     }
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();

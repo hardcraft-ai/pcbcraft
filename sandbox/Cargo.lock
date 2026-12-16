@@ -18,5 +18,5 @@ dependencies = [
 
 [[package]]
 name = "sourcecraft"
-version = "0.0.12"
-source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=89d1a3633e0868927086a3611ead10846d0b85c6#89d1a3633e0868927086a3611ead10846d0b85c6"
+version = "0.0.30"
+source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=2911887fdf0974045026693ce4271cc8e854707f#2911887fdf0974045026693ce4271cc8e854707f"

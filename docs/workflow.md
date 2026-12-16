@@ -108,14 +108,26 @@ beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcra
 can hold. What the run prints:
 
 Three trials go with it, each off unless given: `--charge S[,POWER[,REACH[,EDGE]]]` makes every pin a charge so
-that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND]`
-lets parts stand at any angle, found together with their place (`--angle 5`), and `--settle STEP[,…]` turns the
+that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND[,LEAST]]`
+lets parts stand at any angle, found together with their place (`--angle 5`; a part turned by less than LEAST
+degrees off its quarter turn, 2 unless given, is left at the quarter turn), and `--settle STEP[,…]` turns the
 parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.
 The skill's section "Trials" says what was measured and when to offer them. In the app the same three are fields
 of *Place* when the placer is the GPU: *Net charge*, *parts at any angle* with its turning and corner rounding, and
 *Turn in place*. The free router's two trials are fields of *Route* there when the router is Fluva: *tracks at any
 angle* (`--any-angle`) and *Stages, parts placed again* (`--replace`) with the net charge and the turning of those
 placements (`--charge`, `--angle`).
+
+A fourth goes with `--charge`: `--net-charge FILE` gives each net's charge a factor of its own. The file has a net
+on a line, `NET FACTOR` (the net's name, blanks, a number of 0 or more), and a net it does not name has 1. A routing
+writes the file: `route --raise-open FILE` multiplies the factor of every net it left with open links by 1.5
+(`FILE,FACTOR` for another), nets a plane carries aside, and leaves the other lines alone. So the two commands are
+a loop: place with the file, route with `--raise-open`, place again. Keep each round's board and take the best, not
+the last: two or three rounds help on a large board, after that the rounds swing. Count clearance faults and
+dangling tracks with the open links when choosing. Doubling the factor was too much. `route --router fluva
+--replace` takes `--net-charge` too, for the placements it asks. The free router has one more trial of its own,
+`--balance BETA`, which spreads the copper evenly over the layers (`docs/fluva.md`). The app has no fields for
+these three yet.
 
 - `legal`: how many parts were moved at the end to stand free of one another, and how many found room only for
   their body or their pads, not their whole courtyard. Those are the parts to look at.
@@ -269,6 +281,12 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
 - **Why.** For every net that stays open `route` says which it is: other nets in the way (more room, another
   placement or more effort may help), or fixed copper in the way, with no route even if every other net yielded
   (nothing but a change to the board will help).
+- **What would cure them.** When links are left open, `route` ends with `cure` lines that sort them by what would
+  get them routed: `fill` (a zone of the net reaches both ends and is not filled: `pcbcraft fill`), `walled` (a pad
+  at an end has no way out on its layer past the pads and locked copper round it: room by the pad, or a via beside it or in it; more layers will not help)
+  and `room` (the pads can be left and no way through was found: more signal layers, a larger board or another
+  placement). For the last kind the line gives the command that makes a copy of the board with two more layers to
+  route beside it: `pcbcraft layers BOARD N -o trial.kicad_pcb`.
 
 ### The schematic changed after routing
 
