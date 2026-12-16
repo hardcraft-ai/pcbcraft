@@ -942,10 +942,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --process holds the parts against what a way of printing
                                            takes: fdm (a printer of your own), jlc3dp-sla, jlc3dp-mjf,
                                            jlc3dp-sls, jlc3dp-fdm
-  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--plcc N] [--placed]
+  pcbcraft synth -o OUT [--parts N] [--seed N] [--layers 2|4] [--plcc N] [--leds N] [--circuit] [--placed]
                                            a made-up board for trying things out (.kicad_pcb is
                                            added to OUT when it lacks it); --plcc: N of its chips in
-                                           PLCC packages, pins on all four sides
+                                           PLCC packages, pins on all four sides; --leds: N LEDs
+                                           with leads, each with its resistor; --circuit: resistors
+                                           on the pins of the chips (--leds asks for it too)
   pcbcraft snippet BOARD -o OUT [--around REF,REF… [--margin 3] | --at X,Y [--margin 5]] [--hide-classes] [--map FILE] [--note 'PLACE: TEXT']… [--notes all|N,…]
                                            a piece of the board that may be shown to others, for a bug
                                            report: the parts round REF (or a square round X,Y, or the
@@ -9851,7 +9853,7 @@ fn snippet_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 fn synth_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["placed"])?;
+    let a = Args::parse(argv, &["placed", "circuit"])?;
     let mut p = pcbcraft::synth::SynthParams::default();
     if let Some(v) = a.num("parts")? {
         p.parts = v as usize;
@@ -9865,6 +9867,10 @@ fn synth_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(v) = a.num("plcc")? {
         p.plcc = v as usize;
     }
+    if let Some(v) = a.num("leds")? {
+        p.leds = v as usize;
+    }
+    p.circuit = a.has("circuit");
     p.placed = a.has("placed");
     let out = a.get("o").ok_or("-o OUT.kicad_pcb missing")?;
     // A name without the board's extension gets it: the other commands know a board by it.

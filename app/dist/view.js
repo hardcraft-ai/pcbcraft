@@ -301,6 +301,83 @@ function plcc(part, bodyMat, real) {
   return body;
 }
 
+// An LED with leads (KiCad's LED_D5.0mm, LED_D3.0mm and their like): a coloured lens on a flange
+// that is cut flat on the cathode's side, the lead frame showing through.
+const LED_COLOURS = [[/red/i, 0xff2418], [/green/i, 0x16d94a], [/yellow/i, 0xffd000], [/blue/i, 0x1f6bff], [/white|clear/i, 0xf2f6ff], [/orange|amber/i, 0xff8a10]];
+function ledOf(part) {
+  const m = /LED_D(\d+(?:\.\d+)?)mm/i.exec(part.footprint || '');
+  if (!m || !part.through || part.pads.length !== 2) return null;
+  const d = Number(m[1]);
+  const said = `${part.footprint} ${part.value || ''}`;
+  const color = (LED_COLOURS.find(([re]) => re.test(said)) || LED_COLOURS[0])[1];
+  return { d, h: d === 5 ? 8.6 : d === 3 ? 5.3 : d * 1.75, color };
+}
+function ledBody(part, led, mat, real) {
+  const [R, h] = [led.d / 2, led.h];
+  const F = R + 0.4; // the flange
+  const fh = Math.min(1, h * 0.15);
+  const line = [new THREE.Vector2(0, fh), new THREE.Vector2(R, fh), new THREE.Vector2(R, h - R)];
+  for (let i = 1; i <= 10; i++) line.push(new THREE.Vector2(Math.max(0, R * Math.cos((i / 20) * Math.PI)), h - R + R * Math.sin((i / 20) * Math.PI)));
+  const body = new THREE.Mesh(new THREE.LatheGeometry(line, 32).translate(0, -h / 2, 0), mat);
+  const a = Math.acos(R / F);
+  const s = new THREE.Shape();
+  s.absarc(0, 0, F, a, 2 * Math.PI - a);
+  s.closePath();
+  const flange = new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: fh, bevelEnabled: false, curveSegments: 32 }).rotateX(-Math.PI / 2).translate(0, -h / 2, 0), mat);
+  const [p, q] = part.pads;
+  const flip = part.back ? -1 : 1; // a part on the back is turned over about the board's y
+  const ang = Math.atan2(p[1] - q[1], flip * (p[0] - q[0]));
+  // The drawing's +x, where the flange is flat, towards the cathode, pad 1.
+  const inner = new THREE.Group();
+  inner.rotation.y = -ang;
+  const tin = new THREE.MeshStandardMaterial({ color: 0xc9ccd1, roughness: 0.3, metalness: 0.9, transparent: !real, opacity: real ? 1 : 0.05 });
+  const bar = (x, w, y0, y1, t) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, y1 - y0, t), tin);
+    m.position.set(x, (y0 + y1) / 2 - h / 2, 0);
+    inner.add(m);
+  };
+  const top = h - R * 1.35;
+  const at = Math.min(1.27, R * 0.62);
+  bar(at, 0.5, 0.05, top, 0.5);
+  bar(at * 0.45, at * 1.3, top - R * 0.45, top, 0.7); // the cup, on the cathode
+  bar(-at, 0.5, 0.05, top - R * 0.1, 0.5);
+  inner.add(flange);
+  body.add(inner);
+  flange.castShadow = real;
+  if (part.back) body.rotation.z = Math.PI;
+  return body;
+}
+
+// Parts as toy bricks: a bright colour for each, studs on top.
+const BRICKS = [0xd6000a, 0xffb400, 0x0050c8, 0x008a32, 0xff5a00, 0x7cc000, 0x0098c0, 0xff2f88, 0xf0f0ea, 0x6a22c8];
+const STUD = 1.27; // mm from stud to stud on small parts, twice that on others
+function brickLook(part, w, d) {
+  const led = ledOf(part);
+  const pitch = Math.min(w, d) < 2.8 ? STUD : 2 * STUD;
+  let n = 7;
+  for (const c of part.ref) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  n = (n ^ (n >>> 7)) >>> 0;
+  return { color: led ? led.color : BRICKS[n % BRICKS.length], h: pitch * (part.through ? 1.2 : 0.8), rough: 0.22, pitch, round: !!led, clear: !!led };
+}
+function brick(part, look, w, d, mat, real) {
+  const body = new THREE.Mesh(bodyGeometry(w, look.h, d, { round: look.round, under: part.back }), mat);
+  const fit = (l) => Math.max(1, Math.round(l / look.pitch));
+  const [nx, nz] = [fit(w), fit(d)];
+  // Studs no farther apart than the part is wide.
+  const step = Math.min(look.pitch, w / nx, d / nz);
+  const r = step * 0.3;
+  const high = step * 0.21;
+  const studs = new THREE.InstancedMesh(new THREE.CylinderGeometry(r * 0.97, r, high, 20), mat, nx * nz);
+  const M = new THREE.Matrix4();
+  for (let i = 0; i < nx; i++) {
+    for (let k = 0; k < nz; k++) studs.setMatrixAt(i * nz + k, M.makeTranslation((i - (nx - 1) / 2) * step, ((part.back ? -1 : 1) * (look.h + high)) / 2, (k - (nz - 1) / 2) * step));
+  }
+  studs.castShadow = real;
+  studs.receiveShadow = real;
+  body.add(studs);
+  return body;
+}
+
 function roundedRect(hx, hy, r) {
   const s = new THREE.Shape();
   r = Math.min(r, hx, hy);
@@ -334,6 +411,8 @@ function bodyLook(part, w, d) {
   if (p === 'C') return smd ? { color: 0xb59a6d, h: Math.min(small * 0.6, 1.2), rough: 0.7 } : { color: 0x1a2a4a, h: Math.min(small * 1.1, 11), rough: 0.4, round: true };
   if (p === 'R') return { color: 0x16171a, h: Math.min(small * 0.4, 0.6), rough: 0.6 };
   if (p === 'L' || p === 'FB') return { color: 0x2d2f33, h: Math.min(small * 0.7, 3), rough: 0.8 };
+  const led = ledOf(part);
+  if (led) return { color: led.color, h: led.h, rough: 0.12, clear: true };
   if (p === 'D' || p === 'LED') return { color: p === 'LED' ? 0xe8e4d8 : 0x141414, h: Math.min(small * 0.6, 1.2), rough: 0.5 };
   if (p === 'Y' || p === 'X' || p === 'XTAL') return { color: 0xc4c7cc, h: Math.min(small * 0.5, 3.5), rough: 0.25, metal: 1 };
   if (/^(J|P|CN|CON|USB|K|RL|PWR|AUX|SW|S|BT)/.test(p)) {
@@ -462,6 +541,7 @@ export class BoardView {
     this.showParts = true;
     // How solid a part's plain body is drawn: less than 1 lets the tracks under it show.
     this.bodyOpacity = 1;
+    this.bricks = false; // the parts drawn as toy bricks
     this.showAir = true;
     this.layerOn = [];
     this.parts = [];
@@ -872,13 +952,13 @@ export class BoardView {
       // board itself: it gets no box, and is no glass either.
       const bb = data.bbox || [0, 0, 0, 0];
       part.huge = w * d > 0.5 * (bb[2] - bb[0]) * (bb[3] - bb[1]);
-      const lookB = part.huge ? null : bodyLook(part, w, d);
+      let lookB = part.huge ? null : bodyLook(part, w, d);
+      if (lookB && this.bricks) lookB = brickLook(part, w, d);
       let body = null;
       if (lookB && w > 0.3 && d > 0.3) {
         const inset = Math.min(0.25, w * 0.15, d * 0.15);
         const bw = w - 2 * inset;
         const bd = d - 2 * inset;
-        const bgeo = bodyGeometry(bw, lookB.h, bd, { round: lookB.round, under: side < 0 });
         // A part with other parts inside its outline (a shield can, a module, a socket) is glass:
         // what stands under it is the thing to see.
         const glass = real && part.holds >= HOLDS;
@@ -887,10 +967,16 @@ export class BoardView {
           roughness: glass ? 0.15 : lookB.rough,
           metalness: lookB.metal || 0,
           transparent: true,
-          opacity: glass ? GLASS : real ? this.bodyOpacity : 0.05,
+          opacity: glass ? GLASS : !real ? 0.05 : lookB.clear ? 0.8 : this.bricks ? 1 : this.bodyOpacity,
           depthWrite: real && !glass,
         });
-        body = isPlcc(part) ? plcc(part, bm, real) : new THREE.Mesh(bgeo, bm);
+        const led = ledOf(part);
+        if (this.bricks) body = brick(part, lookB, bw, bd, bm, real);
+        else if (led) body = ledBody(part, led, bm, real);
+        else if (isPlcc(part)) body = plcc(part, bm, real);
+        else body = new THREE.Mesh(bodyGeometry(bw, lookB.h, bd, { round: lookB.round, under: side < 0 }), bm);
+        // A coloured lens has a little light of its own.
+        body.userData.glow = lookB.clear ? lookB.color : 0;
         body.position.set((bx0 + bx1) / 2, yFace + side * (lookB.h / 2 + 0.06), (by0 + by1) / 2);
         body.castShadow = real && !glass;
         body.receiveShadow = real;
@@ -905,7 +991,7 @@ export class BoardView {
       g.add(hit);
       this.partGroup.add(g);
       // Reference, part number and the pin 1 mark on top of the part.
-      const label = part.huge ? null : this.makeLabel(part, bx0, by0, bx1, by1);
+      const label = part.huge || this.bricks || ledOf(part) ? null : this.makeLabel(part, bx0, by0, bx1, by1);
       if (label) {
         // The name of a glass part is written faintly, so that the names under it can be read.
         if (part.holds >= HOLDS && !part.huge) label.material.opacity = 0.45;
@@ -921,7 +1007,7 @@ export class BoardView {
       const item = { group: g, body, hit, frame, part, model: null, lockFrame, pickFrame, foundFrame, label };
       this.orientLabel(item);
       this.parts.push(item);
-      if (real && part.model && this.readModel && this.showModels) this.addModel(item, yFace, part.back);
+      if (real && part.model && this.readModel && this.showModels && !this.bricks) this.addModel(item, yFace, part.back);
     });
     this.markParts();
     this.markClasses();
@@ -1688,8 +1774,8 @@ export class BoardView {
       it.foundFrame.visible = found && !chosen;
       if (!it.body) return;
       const m = it.body.material;
-      m.emissive.setHex(chosen ? 0x5a1016 : found ? 0x8a1f74 : 0x000000);
-      m.emissiveIntensity = chosen ? 0.9 : 0.6;
+      m.emissive.setHex(chosen ? 0x5a1016 : found ? 0x8a1f74 : it.body.userData.glow || 0);
+      m.emissiveIntensity = chosen ? 0.9 : found ? 0.6 : 0.28;
       if (it.model) {
         // A part drawn from its library model shows its box only as the selection glow.
         it.body.visible = (chosen || found) && this.showParts;

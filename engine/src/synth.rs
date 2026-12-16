@@ -18,6 +18,13 @@ pub struct SynthParams {
     /// So many of the chips (as far as there are chips) in square packages with pins on all four
     /// sides, PLCC-28 or PLCC-44.
     pub plcc: usize,
+    /// So many of the small parts are LEDs with leads, 3 mm or 5 mm, each with a resistor of its
+    /// own (no more than half of the small parts).
+    pub leds: usize,
+    /// Nets as a circuit has them: each resistor belongs to a chip and hangs on its pins (a pull-up,
+    /// a resistor in series, one across two pins), the rest of the pins go from chip to chip and to
+    /// the headers. Otherwise every pin goes to whatever lies near. LEDs ask for it.
+    pub circuit: bool,
     /// The board's size, mm, a side of 0 chosen: the headers stand at its left edge, in as many
     /// columns as its height asks for. None: sized for the parts.
     pub size: Option<(f64, f64)>,
@@ -27,7 +34,7 @@ pub struct SynthParams {
 
 impl Default for SynthParams {
     fn default() -> SynthParams {
-        SynthParams { parts: 40, seed: 1, layers: 2, placed: false, plcc: 0, size: None, thickness: 1.6 }
+        SynthParams { parts: 40, seed: 1, layers: 2, placed: false, plcc: 0, leds: 0, circuit: false, size: None, thickness: 1.6 }
     }
 }
 
@@ -44,6 +51,22 @@ struct Proto {
 
 fn chip() -> Proto {
     Proto { name: "CHIP", prefix: "R", pads: vec![Pt::new(-0.825, 0.0), Pt::new(0.825, 0.0)], pad_size: (0.9, 0.95), drill: 0.0, half: (1.5, 0.75) }
+}
+
+/// An LED with leads, the flat of its flange on the side of pin 1, the cathode. Named as KiCad
+/// names them, with the colour after.
+fn led(rng: &mut Rng) -> Proto {
+    const FIVE: [&str; 5] = ["LED_D5.0mm_Red", "LED_D5.0mm_Green", "LED_D5.0mm_Yellow", "LED_D5.0mm_Blue", "LED_D5.0mm_White"];
+    const THREE: [&str; 5] = ["LED_D3.0mm_Red", "LED_D3.0mm_Green", "LED_D3.0mm_Yellow", "LED_D3.0mm_Blue", "LED_D3.0mm_White"];
+    let (names, half) = if rng.f64() < 0.6 { (FIVE, 3.25) } else { (THREE, 2.45) };
+    let colour = match rng.f64() {
+        v if v < 0.3 => 0,
+        v if v < 0.55 => 1,
+        v if v < 0.75 => 2,
+        v if v < 0.92 => 3,
+        _ => 4,
+    };
+    Proto { name: names[colour], prefix: "D", pads: vec![Pt::new(-1.27, 0.0), Pt::new(1.27, 0.0)], pad_size: (1.8, 1.8), drill: 0.9, half: (half, half) }
 }
 
 fn dual_row(pins: usize) -> Proto {
@@ -104,6 +127,109 @@ struct Inst {
     nets: Vec<usize>,
 }
 
+/// The tidy arrangement of a circuit: each chip with its small parts in columns beside it.
+fn tidy_by_chip(insts: &mut [Inst], home: &[usize], n_hdr: usize, n_ic: usize, start: (f64, f64), right: f64) {
+    let room = |i: &Inst| (2.0 * i.proto.half.0 + 1.6, 2.0 * i.proto.half.1 + 1.6);
+    let (mut x, mut y, mut row) = (start.0, start.1, 0.0f64);
+    for u in n_hdr..n_hdr + n_ic {
+        let (cw, ch) = room(&insts[u]);
+        // Where each stands, from the block's corner.
+        let mut at = vec![(u, cw / 2.0, ch / 2.0)];
+        let (mut cx, mut cy, mut col, mut low) = (cw, 0.0, 0.0f64, ch);
+        for i in (n_hdr + n_ic..insts.len()).filter(|&i| home[i] == u) {
+            let (w, h) = room(&insts[i]);
+            if cy > 0.0 && cy + h > ch {
+                cx += col;
+                cy = 0.0;
+                col = 0.0;
+            }
+            at.push((i, cx + w / 2.0, cy + h / 2.0));
+            cy += h;
+            col = col.max(w);
+            low = low.max(cy);
+        }
+        let wide = cx + col;
+        if x + wide > right && x > start.0 {
+            x = start.0;
+            y += row;
+            row = 0.0;
+        }
+        for (i, dx, dy) in at {
+            insts[i].pos = Pt::new(x + dx, y + dy);
+        }
+        x += wide;
+        row = row.max(low);
+    }
+}
+
+/// The nets of a circuit's small parts, hung on the pins of their chips. An LED goes from a pin
+/// through its resistor to ground, or from the supply through the resistor to a pin that pulls it
+/// down, or just shows that the supply is there. Any other resistor pulls a pin up or down, sits
+/// in series between a pin and another chip or a header, or goes across two pins of its chip.
+fn hang_on_chips(insts: &mut [Inst], home: &[usize], first: usize, n_led: usize, names: &mut Vec<String>, rng: &mut Rng) {
+    const GND: usize = 1;
+    const VCC: usize = 2;
+    const MOST: usize = 4; // parts on one signal net
+    let mut load = vec![0usize; names.len()];
+    let new_net = |names: &mut Vec<String>, load: &mut Vec<usize>| {
+        names.push(format!("N{}", names.len() - 2));
+        load.push(0);
+        names.len() - 1
+    };
+    // A signal pin of part `i` at random and its net, not the net `not`: an open pin when there is
+    // one, else (or when asked to share) one that has a net with room on it.
+    let pick = |insts: &mut [Inst], names: &mut Vec<String>, load: &mut Vec<usize>, rng: &mut Rng, i: usize, not: usize, share: bool| -> Option<usize> {
+        let open: Vec<usize> = (0..insts[i].nets.len()).filter(|&k| insts[i].nets[k] == 0).collect();
+        let used: Vec<usize> = insts[i].nets.iter().copied().filter(|&n| n > VCC && n != not && load[n] < MOST).collect();
+        if !used.is_empty() && (share || open.is_empty()) {
+            let n = used[rng.below(used.len())];
+            load[n] += 1;
+            return Some(n);
+        }
+        if open.is_empty() {
+            return None;
+        }
+        let n = new_net(names, load);
+        insts[i].nets[open[rng.below(open.len())]] = n;
+        load[n] = 2;
+        Some(n)
+    };
+    for k in 0..n_led {
+        let (d, r) = (first + k, first + n_led + k);
+        let u = home[d];
+        let mid = new_net(names, &mut load);
+        load[mid] = MOST;
+        let way = rng.f64();
+        let pin = if way < 0.9 { pick(insts, names, &mut load, rng, u, 0, false) } else { None };
+        let (far, cathode, anode) = match pin {
+            Some(n) if way < 0.6 => (n, GND, mid),
+            Some(n) => (VCC, n, mid),
+            None => (VCC, GND, mid),
+        };
+        insts[r].nets = vec![far, mid];
+        insts[d].nets = vec![cathode, anode];
+    }
+    for r in first + 2 * n_led..insts.len() {
+        let u = home[r];
+        let way = rng.f64();
+        let supply = if rng.f64() < 0.65 { VCC } else { GND };
+        // A pull-up mostly sits on a signal that goes somewhere else too.
+        let Some(a) = pick(insts, names, &mut load, rng, u, 0, way < 0.25) else {
+            insts[r].nets = vec![VCC, GND];
+            continue;
+        };
+        let b = if way < 0.45 {
+            None
+        } else if way < 0.85 {
+            let o = rng.below(first);
+            pick(insts, names, &mut load, rng, if o == u { 0 } else { o }, a, false)
+        } else {
+            pick(insts, names, &mut load, rng, u, a, false)
+        };
+        insts[r].nets = vec![a, b.unwrap_or(supply)];
+    }
+}
+
 /// A board file with `parts` parts, as text.
 pub fn board(p: &SynthParams) -> String {
     let mut rng = Rng::new(p.seed ^ 0x53_594E);
@@ -121,8 +247,27 @@ pub fn board(p: &SynthParams) -> String {
     for _ in n_plcc..n_ic {
         protos.push(dual_row([8, 14, 16][rng.below(3)]));
     }
-    for _ in 0..n_chip {
+    let n_led = p.leds.min(n_chip / 2);
+    let circuit = p.circuit || n_led > 0;
+    for _ in 0..n_led {
+        protos.push(led(&mut rng));
+    }
+    for _ in n_led..n_chip {
         protos.push(chip());
+    }
+    // In a circuit every small part has its chip, a chip of many pins more of them: the LEDs'
+    // resistors first, each with its LED, then the rest.
+    let mut home = vec![usize::MAX; protos.len()];
+    if circuit {
+        let first = n_hdr + n_ic;
+        let share: Vec<usize> = (n_hdr..first).flat_map(|i| vec![i; protos[i].pads.len() - 2]).collect();
+        for k in 0..n_chip - n_led {
+            let chip = share[rng.below(share.len())];
+            home[first + n_led + k] = chip;
+            if k < n_led {
+                home[first + k] = chip;
+            }
+        }
     }
 
     // Board sized for about a quarter of it covered by parts.
@@ -131,7 +276,7 @@ pub fn board(p: &SynthParams) -> String {
     let h = ((area / w) / 0.5).ceil() * 0.5;
     let up = |v: f64| (v / 0.5).ceil() * 0.5;
     let longest = 2.0 * protos.iter().map(|q| q.half.0.max(q.half.1)).fold(0.0, f64::max) + 6.0;
-    let (w, h) = match p.size {
+    let (w, mut h) = match p.size {
         Some((sw, sh)) if sw > 0.0 && sh > 0.0 => (sw, sh),
         Some((sw, _)) if sw > 0.0 => (sw, up((area / sw).max(longest))),
         Some((_, sh)) if sh > 0.0 => (up((area / sh).max(longest)), sh),
@@ -170,6 +315,13 @@ pub fn board(p: &SynthParams) -> String {
         };
         insts.push(Inst { nets: vec![0; proto.pads.len()], proto, refdes, pos, rot: 0.0, locked });
     }
+    if circuit {
+        tidy_by_chip(&mut insts, &home, n_hdr, n_ic, (hx + 5.5, oy + 3.0), ox + w - 2.0);
+        // A board that takes its size from the parts takes the tidy rows in too.
+        if p.placed && p.size.is_none() {
+            h = insts.iter().map(|i| up(i.pos.y + i.proto.half.1 + 1.0 - oy)).fold(h, f64::max);
+        }
+    }
 
     // Nets: ground and supply first, then signals between pins that lie close together.
     let mut names = vec![String::new(), "GND".to_string(), "VCC".to_string()];
@@ -184,6 +336,7 @@ pub fn board(p: &SynthParams) -> String {
                 inst.nets[0] = 1;
                 inst.nets[1] = 2;
             }
+            _ if circuit => {}
             _ => {
                 let r = rng.f64();
                 if r < 0.25 {
@@ -194,8 +347,15 @@ pub fn board(p: &SynthParams) -> String {
             }
         }
     }
+    if circuit {
+        hang_on_chips(&mut insts, &home, n_hdr + n_ic, n_led, &mut names, &mut rng);
+    }
     let mut pins: Vec<(usize, usize)> = Vec::new();
     for (i, inst) in insts.iter().enumerate() {
+        // The small parts of a circuit have their nets already.
+        if circuit && i >= n_hdr + n_ic {
+            break;
+        }
         for k in 0..inst.proto.pads.len() {
             pins.push((i, k));
         }
@@ -220,7 +380,7 @@ pub fn board(p: &SynthParams) -> String {
             .enumerate()
             .filter(|(_, &(j, m))| j != i && insts[j].nets[m] == 0)
             .map(|(b, &q)| (at(&insts, q).dist(here), b))
-            .filter(|(d, _)| *d < 18.0)
+            .filter(|(d, _)| *d < if circuit { 45.0 } else { 18.0 })
             .collect();
         near.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let mut members = vec![i];
@@ -261,7 +421,7 @@ pub fn board(p: &SynthParams) -> String {
     }
     for inst in &insts {
         let q = &inst.proto;
-        let _ = write!(s, " (footprint \"pcbcraft:{}{}\"", q.name, q.pads.len());
+        let _ = write!(s, " (footprint \"pcbcraft:{}\"", if q.prefix == "D" { q.name.to_string() } else { format!("{}{}", q.name, q.pads.len()) });
         if inst.locked {
             s.push_str(" (locked yes)");
         }
@@ -285,8 +445,8 @@ pub fn board(p: &SynthParams) -> String {
             if q.drill > 0.0 {
                 let _ = writeln!(
                     s,
-                    "  (pad \"{}\" thru_hole circle (at {} {} {}) (size {} {}) (drill {}) (layers \"*.Cu\" \"*.Mask\"){})",
-                    k + 1, pad.x, pad.y, inst.rot, q.pad_size.0, q.pad_size.1, q.drill, net_s
+                    "  (pad \"{}\" thru_hole {} (at {} {} {}) (size {} {}) (drill {}) (layers \"*.Cu\" \"*.Mask\"){})",
+                    k + 1, if q.prefix == "D" && k == 0 { "rect" } else { "circle" }, pad.x, pad.y, inst.rot, q.pad_size.0, q.pad_size.1, q.drill, net_s
                 );
             } else {
                 // Pads along the upper and lower side of a square package lie upright.
@@ -309,4 +469,45 @@ pub fn board(p: &SynthParams) -> String {
         oy + h
     );
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kicad;
+
+    /// In a circuit the resistors hang on chips and every LED has a resistor of its own.
+    #[test]
+    fn circuit_nets() {
+        for seed in 1..30 {
+            for (parts, leds) in [(4, 3), (16, 2), (40, 6), (150, 20), (400, 60)] {
+                let (b, _) = kicad::parse(&board(&SynthParams { parts, seed, leds, plcc: 1, circuit: true, ..Default::default() })).unwrap();
+                let on = |n: usize| b.parts.iter().filter(move |p| p.pads.iter().any(|d| d.net == n));
+                let (t, _) = kicad::parse(&board(&SynthParams { parts, seed, leds, plcc: 1, circuit: true, placed: true, ..Default::default() })).unwrap();
+                let o = t.bbox();
+                for p in &t.parts {
+                    let q = p.abs_body();
+                    assert!(q.lo.y >= o.lo.y && q.hi.y <= o.hi.y, "seed {seed}, {parts} parts: {} hangs over the tidy board", p.refdes);
+                }
+                let (mut chips, mut all) = (0, 0);
+                for p in b.parts.iter().filter(|p| !p.refdes.starts_with(['U', 'J'])) {
+                    let (x, y) = (p.pads[0].net, p.pads[1].net);
+                    assert!(x != 0 && y != 0 && x != y, "seed {seed}, {parts} parts: {} on {x} and {y}", p.refdes);
+                    for n in [x, y] {
+                        assert!(on(n).count() > 1, "{} alone on a net", p.refdes);
+                    }
+                    if p.refdes.starts_with('D') {
+                        assert_eq!(on(y).filter(|q| q.refdes.starts_with('R')).count(), 1, "{}", p.refdes);
+                        assert_eq!(on(y).count(), 2);
+                    } else {
+                        all += 1;
+                        chips += [x, y].iter().any(|&n| b.net_name(n).starts_with('N') && on(n).any(|q| q.refdes.starts_with('U'))) as usize;
+                    }
+                }
+                if parts >= 40 {
+                    assert!(chips as f64 > 0.8 * all as f64, "seed {seed}, {parts} parts: {chips} of {all} resistors on a chip");
+                }
+            }
+        }
+    }
 }

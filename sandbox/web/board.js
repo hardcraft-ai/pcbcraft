@@ -49,6 +49,7 @@
   let line = [];
   let then = null;
   let drawing = false;
+  let routing = false;
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const draw = () => {
     const P = window.pcbcraft;
@@ -102,6 +103,7 @@
         return;
       }
       scene = m.scene;
+      routing = false;
       // As a finished run: the GPU's candidates go away, the board is shown, the camera kept.
       const show = () => {
         emit('done', scene);
@@ -112,9 +114,14 @@
         drop();
         show();
       }
+    } else if (m.type === 'bricks') {
+      window.pcbcraft.view.set('bricks', !!m.on);
+      // Drawn anew, the board has the links to make back.
+      if (routing) window.pcbcraft.view.setAirwires([]);
     } else if (m.type === 'route_start') {
       drop();
       nets = new Map();
+      routing = true;
       // The links to make go: drawn loud beside the first tracks, they would hide them.
       window.pcbcraft.view.setAirwires([]);
       draw();
