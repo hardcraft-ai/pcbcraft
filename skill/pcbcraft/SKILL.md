@@ -432,6 +432,13 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pc
   run only (`PCBCRAFT_YARDS=shared`). `--yards apart` puts KiCad's rule back. Say to the user what it means before
   using it: less room for the nozzle and for rework by hand, and the fab's own least spacing for assembly still
   applies and is not checked here. The body is the footprint's drawing, not the datasheet's figure.
+  Measured on a made-up board of 120 parts, courtyards 64 % of its area, three seeds, with `--charge 3,1,30`:
+  airwires 6 % shorter, with the grid router 7 % less copper and 6 % fewer vias, with FLUVA one link open in all
+  against six. The same board narrower (72 %): both rules place it clean, shared with 11 % less copper and one
+  link open; narrower still (78 %) neither is clean, and the placement holds together only with shared (9 links
+  open against 57). On a roomy board few courtyards do overlap, as the placer keeps room for tracks between the
+  parts besides: each pair comes a quarter of a millimetre nearer. The GPU packs a box half way between a part's
+  courtyard and its core, and the step after it holds the rule itself for each pair.
 - `--replace STAGES[,CANDS[,GENS]]` (with `route --router fluva`; `CANDS` and `GENS` are the candidates and
   generations of each asking, 128 and 2, as `place --gpu` has them): it **moves parts**, those no track or via had come to when a
   stage ended, and the output holds the new placement. Never on a board whose placement the user has settled; locked

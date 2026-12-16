@@ -86,3 +86,26 @@ fn the_gpu_packs_the_box_half_way_to_the_core() {
     };
     assert!((width(&a) - 1.9).abs() < 1e-4 && (width(&s) - 1.65).abs() < 1e-4, "{} {}", width(&a), width(&s));
 }
+
+#[test]
+fn the_legalizer_holds_the_rule_between_unequal_courtyards() {
+    // The second part keeps 2 mm of room round it. At 1.8 mm the boxes the GPU packs, half way to
+    // the cores, clear each other with their room, and the first part still stands on the
+    // second's courtyard: the legalizer moves one of them off it.
+    let (mut b, _) = kicad::from_texts(&board(1.8, 2.0), Some(SHARED), None).unwrap();
+    assert_eq!(drc::check(&b).count("courtyard"), 1);
+    let pr = Problem::from_board(&b, 0.0);
+    let mut pos = pr.start.clone();
+    let turn = vec![0u32; pr.np];
+    let legal = pcbcraft::gplace::legal::legalize(&pr, &mut pos, &turn);
+    pr.apply(&mut b, &pos, &turn);
+    assert_eq!((legal.moved, drc::check(&b).count("courtyard")), (1, 0));
+    // With courtyards apart the same two parts are moved until the courtyards clear each other.
+    let (mut b, _) = kicad::from_texts(&board(1.8, 2.0), Some(APART), None).unwrap();
+    let pr = Problem::from_board(&b, 0.0);
+    assert!(pr.yards.is_empty());
+    let mut pos = pr.start.clone();
+    pcbcraft::gplace::legal::legalize(&pr, &mut pos, &turn);
+    pr.apply(&mut b, &pos, &turn);
+    assert_eq!(drc::check(&b).count("courtyard"), 0);
+}

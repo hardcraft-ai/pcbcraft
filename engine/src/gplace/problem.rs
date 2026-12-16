@@ -78,6 +78,11 @@ pub struct Problem {
     pub n_real: usize,
     /// The board's own nets that carry none: a plane carries them, or locked copper joins them.
     pub n_quiet: usize,
+    /// With shared courtyards (a trial, PCB-408): each part's courtyard and its core (pads and
+    /// body) at each of the four turns, about its middle. Empty when courtyards are kept apart.
+    /// The GPU packs the box half way between the two, which is the rule only where two
+    /// neighbours' courtyards are as wide; the legalizer holds the rule itself with these.
+    pub yards: Vec<[[f32; 4]; 2]>,
     /// Any angle (PCB-395, a trial): how far a body's corners are rounded when a part stands at an
     /// angle off the quarter turns, mm (`PCBCRAFT_GPLACE_ANGLE=rate[,radius]`, 1 unless said).
     pub around: f32,
@@ -237,6 +242,7 @@ impl Problem {
             ease,
             n_real: 0,
             n_quiet: 0,
+            yards: Vec::new(),
             around: around_from_env(),
             aleast: least_from_env(),
         };
@@ -301,6 +307,16 @@ impl Problem {
                 }
                 let b = b.grow(halo);
                 p.ext.push([b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32]);
+                if board.rules.shared_yards {
+                    let turned = |k: Aabb| {
+                        let mut b = Aabb::empty();
+                        for q in [k.lo, k.hi, Pt::new(k.lo.x, k.hi.y), Pt::new(k.hi.x, k.lo.y)] {
+                            b.add(rot(q - mid, a));
+                        }
+                        [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32]
+                    };
+                    p.yards.push([turned(part.body), turned(if part.core.is_empty() { part.body } else { part.core })]);
+                }
             }
             match shape {
                 Some(sh) if !sh.boxes.is_empty() => {
@@ -619,6 +635,7 @@ impl Problem {
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             n_quiet: j.get("n_quiet").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
+            yards: Vec::new(),
             around: j.get("around").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
             aleast: j.get("aleast").and_then(|v| v.as_f64()).unwrap_or(LEAST_TURN as f64) as f32,
         };

@@ -222,6 +222,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --hot [--cell 3] [--top 8]: where the open links gather, the
                                            ends counted on a grid of cells, with the parts they are at
                                            (place --area takes a cell)
+                                           --yards shared|apart: the rule of the courtyards for this
+                                           check, whatever the project says (a trial, see place)
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -462,6 +464,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            commands are a loop. Keep the best round, not the last (two or three
                            rounds help on a large board, then the rounds swing), and count
                            clearance faults and dangling tracks with the open links
+      --yards shared|apart a trial: the rule of the courtyards for this routing, whatever the
+                           project says (see place)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v

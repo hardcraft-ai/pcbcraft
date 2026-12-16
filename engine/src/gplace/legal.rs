@@ -87,6 +87,14 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         let hi = [pr.inner[2] - (e[2] - h), pr.inner[3] - (e[3] - h)];
         (lo, hi)
     };
+    // With shared courtyards (a trial, PCB-408) the rule itself: no core, a part's pads and body,
+    // on the courtyard of another. The boxes the GPU packed stand for it only between two parts
+    // whose courtyards are as wide.
+    let shared = pr.yards.len() == 4 * pr.np;
+    let clash = |i: usize, p: [f32; 2], j: usize, q: [f32; 2]| {
+        let (a, b) = (&pr.yards[i * 4 + (turn[i] & 3) as usize], &pr.yards[j * 4 + (turn[j] & 3) as usize]);
+        boxes_meet(&at(&a[1], p), &at(&b[0], q)) || boxes_meet(&at(&a[0], p), &at(&b[1], q))
+    };
     let mut placed: Vec<Stands> = (0..pr.np).filter(|i| !pr.movable[*i] && pr.side[*i] != 0).map(|i| stands(i, pos[i])).collect();
     let mut order: Vec<usize> = (0..pr.np).filter(|i| pr.movable[*i]).collect();
     let area = |i: usize| {
@@ -116,7 +124,10 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
                     return false;
                 }
                 match need {
-                    Need::Room => boxes_meet(&me.full, &o.full) && (pr.sub_range[i][1] == 0 && pr.sub_range[j][1] == 0 || pr.pair_overlap(i, p, turn[i], j, pos[j], turn[j]) > 0.0),
+                    Need::Room => {
+                        shared && clash(i, p, j, pos[j]) || boxes_meet(&me.full, &o.full) && (pr.sub_range[i][1] == 0 && pr.sub_range[j][1] == 0 || pr.pair_overlap(i, p, turn[i], j, pos[j], turn[j]) > 0.0)
+                    }
+                    Need::Body if shared => clash(i, p, j, pos[j]),
                     Need::Body => boxes_meet(&me.body, &o.body),
                     Need::Pads => {
                         boxes_meet(&me.pads, &o.pads)

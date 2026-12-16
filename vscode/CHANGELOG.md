@@ -21,6 +21,12 @@ its quarter turn (2°). Fixed: the grid router laid a track too near the board's
 the edge; `probe` and `check` counted the overlaps with a locked part the size of the board; a via that joined no
 two layers could stay after routing; `ends left` says for each end why it stays.
 
+Placing with `--charge`: a net a plane carries has no charge any more, in the placer and in FLUVA's terrain, as
+its pads need no track (3 % shorter airwires and copper on a made-up board with two planes). A new trial, `place
+--gpu --yards shared`: courtyards may lie over one another, and no pad or body of a part may stand on the courtyard
+of another, so that two parts keep the larger of their rooms between them and not the sum. The choice is kept in
+the project, where KiCad's courtyard overlaps are then ignored.
+
 ## 0.1.9
 
 Nothing new in the extension itself: it carries the program's 0.1.9. The desktop app has the trials of placing on
