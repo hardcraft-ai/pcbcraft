@@ -200,6 +200,9 @@ It also runs unattended and saves pictures of the view:
 PCBCraft myboard.kicad_pcb --auto place,route,optimize --snapshot shot.png --quit
 ```
 
+`--set "p_placer=gpu;p_charge=3,1,30;p_any=1"` gives fields of the panel their values before the stages run (the
+names are the fields' ids in `app/dist/index.html`).
+
 ## How it works
 
 **Placement** is simulated annealing: parts move, swap and turn at random, and a change is kept when it shortens the

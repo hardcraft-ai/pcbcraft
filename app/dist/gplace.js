@@ -206,6 +206,13 @@
     return `rgb(${a.map((v, j) => Math.round(v + (b[j] - v) * f)).join(',')})`;
   }
 
+  // The angle a turn word carries on top of its quarter turn, radians: ten bits above the two of
+  // the quarter turn, tenths of a degree in two's complement (place.wgsl, ang_of).
+  function angleOf(t) {
+    const a = (t >> 2) & 1023;
+    return ((a >= 512 ? a - 1024 : a) * Math.PI) / 1800;
+  }
+
   // One candidate into the box (x, y, w, h) of the canvas.
   function drawOne(g, prob, l, cand, x, y, w, h, big) {
     const inner = prob.inner, m = 1.5;
@@ -217,16 +224,24 @@
     const np = prob.np, base = cand * np;
     for (let i = 0; i < np; i++) {
       const px = l.pos[2 * (base + i)], py = l.pos[2 * (base + i) + 1];
-      const r = prob.movable[i] ? l.turn[base + i] : 0, e = 4 * (4 * i + r), hl = prob.halo[i];
-      const x0 = px + prob.ext[e] + hl, y0 = py + prob.ext[e + 1] + hl, x1 = px + prob.ext[e + 2] - hl, y1 = py + prob.ext[e + 3] - hl;
+      const t = prob.movable[i] ? l.turn[base + i] : 0, r = t & 3, a = angleOf(t), e = 4 * (4 * i + r), hl = prob.halo[i];
+      const x0 = prob.ext[e] + hl, y0 = prob.ext[e + 1] + hl, x1 = prob.ext[e + 2] - hl, y1 = prob.ext[e + 3] - hl;
       g.fillStyle = prob.movable[i] ? heatColour(l.heat[base + i] || 0) : '#777';
-      g.fillRect(ox + x0 * s, oy + y0 * s, Math.max(1, (x1 - x0) * s), Math.max(1, (y1 - y0) * s));
+      if (a) {
+        // A part at an angle: its box turned about the part's own middle, as the shader turns it.
+        g.save();
+        g.translate(ox + px * s, oy + py * s);
+        g.rotate(-a);
+        g.fillRect(x0 * s, y0 * s, Math.max(1, (x1 - x0) * s), Math.max(1, (y1 - y0) * s));
+        g.restore();
+      } else g.fillRect(ox + (px + x0) * s, oy + (py + y0) * s, Math.max(1, (x1 - x0) * s), Math.max(1, (y1 - y0) * s));
     }
     if (big) {
       g.fillStyle = 'rgba(255,230,120,.9)';
       for (let k = 0; k < prob.pin_part.length; k++) {
-        const i = prob.pin_part[k], r = prob.movable[i] ? l.turn[base + i] : 0, o = 2 * (4 * k + r);
-        const qx = l.pos[2 * (base + i)] + prob.pin_off[o], qy = l.pos[2 * (base + i) + 1] + prob.pin_off[o + 1];
+        const i = prob.pin_part[k], t = prob.movable[i] ? l.turn[base + i] : 0, o = 2 * (4 * k + (t & 3)), a = angleOf(t);
+        const c = Math.cos(a), sn = Math.sin(a), px = prob.pin_off[o], py = prob.pin_off[o + 1];
+        const qx = l.pos[2 * (base + i)] + px * c + py * sn, qy = l.pos[2 * (base + i) + 1] - px * sn + py * c;
         g.fillRect(ox + qx * s - 1, oy + qy * s - 1, 2, 2);
       }
       if (s > 9) {

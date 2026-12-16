@@ -87,7 +87,12 @@ pub fn turn_deg(code: u32) -> f64 {
 
 /// The rounding the environment asks for bodies at an angle, mm.
 pub fn around_from_env() -> f32 {
-    std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| v.split(',').nth(1).and_then(|r| r.trim().parse::<f32>().ok())).filter(|r| *r >= 0.0).unwrap_or(1.0)
+    std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| around_of(&v)).unwrap_or(1.0)
+}
+
+/// The rounding a text of the angle says (`rate,rounding`), mm, when it says one.
+pub fn around_of(v: &str) -> Option<f32> {
+    v.split(',').nth(1).and_then(|r| r.trim().parse::<f32>().ok()).filter(|r| *r >= 0.0 && r.is_finite())
 }
 
 /// The sides of a pad, as in `Problem::blocks`.

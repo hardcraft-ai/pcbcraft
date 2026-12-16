@@ -111,7 +111,9 @@ Three trials go with it, each off unless given: `--charge S[,POWER[,REACH[,EDGE]
 that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND]`
 lets parts stand at any angle, found together with their place (`--angle 5`), and `--settle STEP[,…]` turns the
 parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.
-The skill's section "Trials" says what was measured and when to offer them.
+The skill's section "Trials" says what was measured and when to offer them. In the app the same three are fields
+of *Place* when the placer is the GPU: *Net charge*, *parts at any angle* with its turning and corner rounding, and
+*Turn in place*.
 
 - `legal`: how many parts were moved at the end to stand free of one another, and how many found room only for
   their body or their pads, not their whole courtyard. Those are the parts to look at.

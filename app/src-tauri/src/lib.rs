@@ -23,6 +23,7 @@ fn startup_path() -> Option<String> {
 /// Unattended run from the command line:
 /// `PCBCraft BOARD.kicad_pcb --auto place,route,optimize --snapshot OUT.png --view layers --quit`
 /// runs the stages with their default parameters, saves pictures of the 3D view and closes.
+/// `--set "p_charge=3,1,30;p_any=1"` gives fields of the panel their values first.
 /// `--branch NAME` goes over to that branch of the project first, starting it when it is new.
 #[tauri::command]
 fn startup_script() -> String {
@@ -32,6 +33,7 @@ fn startup_script() -> String {
         ("auto", Json::Arr(val("--auto").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(|s| s.into()).collect())),
         ("snapshot", val("--snapshot").unwrap_or_default().into()),
         ("view", val("--view").unwrap_or_default().into()),
+        ("set", val("--set").unwrap_or_default().into()),
         ("move", val("--move").unwrap_or_default().into()),
         ("drag", val("--drag").unwrap_or_default().into()),
         ("hide", val("--hide").unwrap_or_default().into()),

@@ -993,7 +993,13 @@ pub fn run_gplace(params: String, app: Events, state: &App, driver: GpuDriver) -
         s.board = board;
         s.router = None;
         s.outline = outline;
-        let run = Json::obj(vec![("cands", job.run.cands.into()), ("gens", job.run.gens.into()), ("seed", j.get("seed").cloned().unwrap_or(Json::Num(1.0))), ("legalizer", legal.words(&job.pr).into())]);
+        let mut run = Json::obj(vec![("cands", job.run.cands.into()), ("gens", job.run.gens.into()), ("seed", j.get("seed").cloned().unwrap_or(Json::Num(1.0))), ("legalizer", legal.words(&job.pr).into())]);
+        // The trials the run was asked with stay in its record.
+        for k in ["charge", "angle", "settle"] {
+            if let Some(v) = j.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()) {
+                run.set(k, v.into());
+            }
+        }
         commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), run, vec![("seconds", t0.elapsed().as_secs_f64().into()), ("placer", "gpu".into())])
     })
 }

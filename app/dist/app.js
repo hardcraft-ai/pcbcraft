@@ -1282,8 +1282,10 @@ const gpuHere = () => (gpuWeb ??= window.pcbcraftGPlace ? pcbcraftGPlace.availab
 async function gpuPlace(opts = {}) {
   if (!board || busy) return;
   const p = placeParams();
-  const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, note: opts.note || '' };
-  const why = await gpuHere();
+  // The trials (a charge, parts at any angle) are the app's: its own driver of the GPU runs them.
+  const trials = gpuTrials();
+  const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, note: opts.note || '', ...trials };
+  const why = (await gpuHere()) || (Object.keys(trials).length ? 'a trial' : '');
   view.setCopper([], []);
   view.setAirwires([]);
   flat.setCopper([], []);
@@ -1349,12 +1351,29 @@ backend.listen('gplace_look', (l) => {
   drawGpu(l);
   gpuStatus(l);
 });
+// The app itself (not the page in a browser or in an editor): there the GPU has a driver of its own.
+const inApp = () => !!tauri && !backend.demo && !window.__pcbcraftHost;
+// The trials of placing on the GPU as the request names them: what the fields say, nothing when empty.
+function gpuTrials() {
+  const t = {};
+  if (!inApp()) return t;
+  const charge = $('p_charge').value.trim();
+  if (charge) t.charge = charge;
+  const num = (id, d) => ($(id).value !== '' && +$(id).value >= 0 ? +$(id).value : d);
+  if ($('p_any').checked) t.angle = `${num('p_aturn', 5) || 5},${num('p_around', 1)}`;
+  if (num('p_settle', 0) > 0) t.settle = String(num('p_settle', 0));
+  return t;
+}
 function showPlacer() {
-  const gpu = $('p_placer').value === 'gpu';
-  document.querySelectorAll('.gpuonly').forEach((e) => (e.style.display = gpu ? '' : 'none'));
-  document.querySelectorAll('.cpuonly').forEach((e) => (e.style.display = gpu ? 'none' : ''));
+  const gpu = $('p_placer').value === 'gpu', app = inApp(), any = $('p_any').checked;
+  document.querySelectorAll('.gpuonly, .cpuonly').forEach((e) => {
+    const c = e.classList;
+    const on = (c.contains('gpuonly') ? gpu : !gpu) && (!c.contains('apponly') || app) && (!c.contains('anyonly') || any);
+    e.style.display = on ? '' : 'none';
+  });
 }
 $('p_placer').addEventListener('change', showPlacer);
+$('p_any').addEventListener('change', showPlacer);
 showPlacer();
 // Route: what is open, keeping the rest; everything, when the board has no tracks yet.
 function routeSmart() {
@@ -1901,6 +1920,15 @@ async function script(s) {
     }
   }
   if (s.view) document.querySelector(`[data-mode="${s.view}"]`)?.click();
+  // --set "p_charge=3,1,30;p_any=1": fields of the panel given their values before the stages run.
+  for (const kv of (s.set || '').split(';')) {
+    const at = kv.indexOf('='), e = at > 0 ? $(kv.slice(0, at).trim()) : null;
+    if (!e) continue;
+    const v = kv.slice(at + 1).trim();
+    if (e.type === 'checkbox') e.checked = v === '1' || v === 'true';
+    else e.value = v;
+    e.dispatchEvent(new Event('change'));
+  }
   await shot(s.auto.length ? 'start' : '');
   for (const stage of s.auto) {
     const wait = done();

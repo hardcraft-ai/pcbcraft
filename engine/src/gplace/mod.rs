@@ -117,7 +117,14 @@ pub const CHARGE_R0: f32 = 0.5;
 impl Run {
     /// The charge as PCBCRAFT_GPLACE_CHARGE gives it: strength[,power[,reach mm[,edge]]].
     pub fn charge_from_env(&mut self) {
-        let Ok(v) = std::env::var("PCBCRAFT_GPLACE_CHARGE") else { return };
+        if let Ok(v) = std::env::var("PCBCRAFT_GPLACE_CHARGE") {
+            self.charge_from(&v);
+        }
+    }
+
+    /// The charge as a text gives it (the environment's, or a request's "charge"):
+    /// strength[,power[,reach mm[,edge]]].
+    pub fn charge_from(&mut self, v: &str) {
         let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         self.charge = n.first().copied().unwrap_or(0.0).max(0.0);
         self.cpow = n.get(1).copied().unwrap_or(self.cpow).clamp(0.25, 12.0);
@@ -127,7 +134,15 @@ impl Run {
 
     /// Any angle, as the environment asks: `PCBCRAFT_GPLACE_ANGLE=degrees per mm[,rounding mm]`.
     pub fn angle_from_env(&mut self) {
-        let Ok(v) = std::env::var("PCBCRAFT_GPLACE_ANGLE") else { return };
+        if let Ok(v) = std::env::var("PCBCRAFT_GPLACE_ANGLE") {
+            self.angle_from(&v);
+        }
+    }
+
+    /// Any angle as a text gives it (the environment's, or a request's "angle"): degrees per
+    /// mm[,rounding mm]; nothing above zero leaves the quarter turns.
+    pub fn angle_from(&mut self, v: &str) {
+        self.aturn = 0.0;
         if let Some(d) = v.split(',').next().and_then(|d| d.trim().parse::<f32>().ok()).filter(|d| *d > 0.0) {
             self.aturn = d.to_radians();
         }
