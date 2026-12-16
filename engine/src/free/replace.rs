@@ -27,18 +27,33 @@ pub struct Staged {
     pub gens: usize,
     pub keep: bool,
     pub warm: f64,
+    /// How an asking places, when the parameters say it themselves: the nets' charge and the
+    /// parts' angle as a placement on the GPU takes them. Empty: as the environment says.
+    pub charge: String,
+    pub angle: String,
+}
+
+/// The staging the parameters ask for, or else the environment.
+pub fn staging(params: &RouteParams) -> Option<Staged> {
+    let mut st = if params.replace.trim().is_empty() { from_env() } else { of(&params.replace) }?;
+    (st.charge, st.angle) = (params.replace_charge.trim().to_string(), params.replace_angle.trim().to_string());
+    Some(st)
 }
 
 /// The staging the environment asks for.
 pub fn from_env() -> Option<Staged> {
-    let v = std::env::var("PCBCRAFT_FREE_REPLACE").ok()?;
+    of(&std::env::var("PCBCRAFT_FREE_REPLACE").ok()?)
+}
+
+/// The staging a text asks for: `stages[,cands[,gens[,keep][,warm=MM]]]`, two stages at the least.
+pub fn of(v: &str) -> Option<Staged> {
     let mut f = v.split(',').map(str::trim);
     let stages = f.next()?.parse::<usize>().ok().filter(|s| *s >= 2)?;
     let cands = f.next().and_then(|c| c.parse().ok()).unwrap_or(128);
     let gens = f.next().and_then(|g| g.parse().ok()).unwrap_or(2);
     let words: Vec<&str> = f.collect();
     let warm = words.iter().find_map(|w| w.strip_prefix("warm=")).and_then(|w| w.parse::<f64>().ok()).filter(|w| *w > 0.0).unwrap_or(0.0);
-    Some(Staged { stages: stages.min(64), cands, gens, keep: words.contains(&"keep"), warm })
+    Some(Staged { stages: stages.min(64), cands, gens, keep: words.contains(&"keep"), warm, charge: String::new(), angle: String::new() })
 }
 
 /// The nets the stages take, by their shortest link between two pads of different parts as the
@@ -109,7 +124,8 @@ fn ask_again(board: &mut Board, st: &Staged, seed: u64) -> Asked {
     }
     board.tracks.iter_mut().for_each(|t| t.locked = true);
     board.vias.iter_mut().for_each(|v| v.locked = true);
-    let done = crate::gplace::ask::place_from(board, st.cands, st.gens, seed, false, st.warm, &mut |_| {});
+    let how = crate::gplace::ask::How { warm: st.warm, charge: &st.charge, angle: &st.angle };
+    let done = crate::gplace::ask::place_how(board, st.cands, st.gens, seed, false, &how, &mut |_| {});
     for (p, l) in board.parts.iter_mut().zip(&was.0) {
         p.locked = *l;
     }
@@ -155,6 +171,9 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
     if st.warm > 0.0 {
         eprintln!("fluva: an asking starts from where the parts stand, shaken by up to {} mm", st.warm);
     }
+    // Whoever listens hears of the stages too, as round `s` of the stage "staged", and may stop
+    // the run there: what is still open is then laid in one pass on the copper that stands.
+    let mut stopped = false;
     for s in 1..st.stages {
         let upto = all.len() * s / st.stages;
         let mut p = params.clone();
@@ -164,10 +183,15 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
         (o.passes, o.polish, o.centre, o.side) = (1, false, false, 1);
         o.rescue.rounds = 0;
         let mut open = 0;
-        route_with(board, &p, &o, &mut |_, st| {
+        route_with(board, &p, &o, &mut |r, st| {
             open = st.missing;
-            true
+            stopped |= !cb(r, &IterStat { stage: "staged", iter: s, ..st.clone() });
+            !stopped
         });
+        if stopped {
+            eprintln!("fluva: stopped in stage {s} of {}", st.stages);
+            break;
+        }
         let a = ask_again(board, st, s as u64);
         eprintln!(
             "fluva: stage {s} of {}: {upto} nets tried, {open} link(s) of them open, {} tracks; {} part(s) free of copper, {} moved, airwires {:.1} -> {:.1} mm, {:.1} s{}",
@@ -181,6 +205,15 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
             a.said.map_or(String::new(), |w| format!(" ({w})"))
         );
     }
+    if stopped {
+        let mut p = params.clone();
+        p.keep = true;
+        p.only_nets = route::nets_to_route(board, params).into_iter().map(|n| n.0).collect();
+        let mut o = FreeOpts::of(&p);
+        (o.passes, o.polish) = (1, false);
+        o.rescue.rounds = 0;
+        return route_with(board, &p, &o, cb);
+    }
     eprintln!("fluva: stage {} of {}: the whole board routed{}", st.stages, st.stages, if st.keep { ", on the copper of the stages before" } else { " anew on the placement that came of it" });
     if st.keep {
         let mut p = params.clone();
@@ -190,5 +223,23 @@ pub fn route(board: &mut Board, params: &RouteParams, st: &Staged, cb: &mut dyn 
     } else {
         board.drop_copper();
         super::route(board, params, cb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The staging the parameters name (the app's fields), with how an asking places; a text
+    /// with fewer than two stages asks for none.
+    #[test]
+    fn staging_of_the_parameters() {
+        assert!(of("1").is_none() && of("x").is_none());
+        let mut p = RouteParams { replace: "3".into(), replace_charge: " 3,1,30 ".into(), ..Default::default() };
+        let st = staging(&p).unwrap();
+        assert_eq!((st.stages, st.cands, st.gens, st.charge.as_str(), st.angle.as_str()), (3, 128, 2, "3,1,30", ""));
+        (p.replace, p.replace_angle) = ("4,64,1".into(), "5".into());
+        let st = staging(&p).unwrap();
+        assert_eq!((st.stages, st.cands, st.gens, st.angle.as_str()), (4, 64, 1, "5"));
     }
 }

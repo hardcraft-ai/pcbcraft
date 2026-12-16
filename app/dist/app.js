@@ -373,9 +373,31 @@ function routerOnly() {
       label.title = fluva ? `VINKA only: ${why}.` : el.dataset.title;
     }
   }
+  // FLUVA's trials (tracks at any angle, the placement asked again in stages): the app's fields.
+  const app = !!tauri && !backend.demo && !window.__pcbcraftHost, staged = +$('r_stages').value > 0;
+  document.querySelectorAll('.fluvaonly').forEach((e) => {
+    const c = e.classList;
+    e.style.display = fluva && (!c.contains('apponly') || app) && (!c.contains('stagedonly') || staged) ? '' : 'none';
+  });
 }
 $('r_router').addEventListener('change', routerOnly);
+$('r_stages').addEventListener('input', routerOnly);
+$('r_stages').addEventListener('change', routerOnly);
 routerOnly();
+// FLUVA's trials as a request to route names them: what the fields say, nothing where they are not shown.
+function routeTrials() {
+  const t = {};
+  if ($('r_router').value !== 'fluva' || $('r_any').closest('label').style.display === 'none') return t;
+  if ($('r_any').checked) t.any_angle = true;
+  const stages = Math.floor(+$('r_stages').value || 0);
+  if (stages > 0) {
+    t.replace = String(stages);
+    const charge = $('r_charge').value.trim();
+    if (charge) t.replace_charge = charge;
+    if (+$('r_aturn').value > 0) t.replace_angle = String(+$('r_aturn').value);
+  }
+  return t;
+}
 
 function points(list) {
   const routed = list.filter((p) => ['route', 'optimize'].includes(p.stage));
@@ -591,6 +613,7 @@ function routeParams(passes) {
     opt_dir_penalty: +$('o_dir').value,
     centre: $('o_centre').checked,
     live: $('r_live').checked,
+    ...routeTrials(),
   };
 }
 
@@ -1245,9 +1268,9 @@ $('kicad').addEventListener('click', () => backend.call('open_in_kicad').catch((
 $('place').addEventListener('click', () => ($('p_placer').value === 'gpu' ? gpuPlace() : run('run_place', placeParams(), 'place')));
 
 // ---- Placing on the GPU --------------------------------------------------------------------------
-// Where the page has WebGPU (VS Code's tab, a browser, newer WebKit) it drives the GPU itself
-// (gplace.js) and asks the session for the board's tables, each generation's plan and at the end
-// to take the winner; in the app without WebGPU the app drives the GPU natively and sends the
+// In an editor's tab or a browser the page drives the GPU itself where it has WebGPU (gplace.js)
+// and asks the session for the board's tables, each generation's plan and at the end to take the
+// winner; the app drives the GPU natively, whether its view has WebGPU or not, and sends the
 // candidates as events. Either way the candidates are drawn over the board while they move.
 const gview = $('gview');
 let gprob = null;
@@ -1285,12 +1308,15 @@ async function gpuPlace(opts = {}) {
   // The trials (a charge, parts at any angle) are the app's: its own driver of the GPU runs them.
   const trials = gpuTrials();
   const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, note: opts.note || '', ...trials };
-  const why = (await gpuHere()) || (Object.keys(trials).length ? 'a trial' : '');
+  // The app drives the GPU itself, whether its view has WebGPU or not: the session's commands
+  // the page's own driver asks (gplace_start …) are the editor's and the browser's.
+  const app = inApp();
+  const why = app ? '' : await gpuHere();
   view.setCopper([], []);
   view.setAirwires([]);
   flat.setCopper([], []);
   runStart = performance.now();
-  if (why && tauri && !backend.demo && !window.__pcbcraftHost) {
+  if (app) {
     // The app: the GPU driven natively, the candidates sent as events ('gplace_start', 'gplace_look').
     setBusy(true);
     status('GPU · starting…');

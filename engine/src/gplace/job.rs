@@ -35,7 +35,7 @@ pub struct Job {
 
 /// A trial's text in a request (`charge`, `angle`, `settle`): numbers with commas between them,
 /// none below nothing, no more of them than the trial takes. None when the request has none.
-fn trial<'a>(r: &'a Json, k: &str, most: usize, form: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn trial<'a>(r: &'a Json, k: &str, most: usize, form: &str) -> Result<Option<&'a str>, String> {
     let Some(v) = r.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
     let f: Vec<&str> = v.split(',').collect();
     if f.len() > most || !f.iter().all(|x| x.trim().parse::<f64>().is_ok_and(|n| n >= 0.0 && n.is_finite())) {

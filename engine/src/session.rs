@@ -838,7 +838,30 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
         p.roles = roles;
     }
     p.auto_planes = j.get("planes").and_then(|v| v.as_bool()).unwrap_or(true);
+    // The trials of the free router, as the page's fields name them (checked by `route_trials`).
+    if p.router == RouterKind::Free {
+        p.any_angle = j.get("any_angle").and_then(|v| v.as_bool()).unwrap_or(false);
+        let text = |k: &str| j.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
+        p.replace = text("replace");
+        if !p.replace.is_empty() {
+            (p.replace_charge, p.replace_angle) = (text("replace_charge"), text("replace_angle"));
+        }
+    }
     p
+}
+
+/// The trials a request to route names (`replace`, `replace_charge`, `replace_angle`) are texts
+/// of numbers: one that is not is told before the run starts, not passed by in silence.
+fn route_trials(j: &Json) -> Result<(), String> {
+    use crate::gplace::job::trial;
+    if let Some(v) = trial(j, "replace", 3, "stages[,candidates[,generations]]")? {
+        if !v.split(',').next().is_some_and(|s| s.trim().parse::<usize>().is_ok_and(|n| (2..=64).contains(&n))) {
+            return Err(format!("replace: '{v}' is not stages[,candidates[,generations]] with 2 to 64 stages"));
+        }
+    }
+    trial(j, "replace_charge", 4, "strength[,power[,reach mm[,edge]]]")?;
+    trial(j, "replace_angle", 2, "degrees per mm[,rounding mm]")?;
+    Ok(())
 }
 
 /// Board size the placer would pick with these parameters: "the proposal".
@@ -1037,6 +1060,7 @@ fn live_tap(app: &Events) -> (crate::route::Tap, Flush) {
 /// Stage one (and, with passes above zero, stage two right after it).
 pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String> {
     let j = Json::parse(&params)?;
+    route_trials(&j)?;
     spawn_run(app, state, move |app, session, stop| {
         let mut board = {
             let mut g = session.lock().map_err(|e| e.to_string())?;
@@ -1840,5 +1864,31 @@ pub fn call(state: &App, events: &Events, cmd: &str, args: &Json) -> Result<Json
         }
         "hits_habit" => text(hits_habit(a.text("name")?, a.text("scope")?, a.text("said")?, state)),
         other => Err(format!("no such command: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The trials a request to route names (the app's fields) reach the free router's parameters
+    /// and no other router's; a text that is no numbers, or fewer than two stages, is refused.
+    #[test]
+    fn trials_of_a_request_to_route() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 6, seed: 1, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let ask = |t: &str| Json::parse(t).unwrap();
+        let j = ask(r#"{"router":"fluva","any_angle":true,"replace":"3","replace_charge":"3,1,30","replace_angle":"5"}"#);
+        assert!(route_trials(&j).is_ok());
+        let p = route_params(&board, &j);
+        assert!(p.any_angle && p.replace == "3" && p.replace_charge == "3,1,30" && p.replace_angle == "5");
+        let p = route_params(&board, &ask(r#"{"router":"vinka","any_angle":true,"replace":"3"}"#));
+        assert!(!p.any_angle && p.replace.is_empty());
+        // How an asking places is said with the stages only.
+        let p = route_params(&board, &ask(r#"{"router":"fluva","replace_charge":"3,1,30"}"#));
+        assert!(p.replace.is_empty() && p.replace_charge.is_empty());
+        for bad in [r#"{"replace":"1"}"#, r#"{"replace":"3,x"}"#, r#"{"replace":"3","replace_charge":"-1"}"#, r#"{"replace":"3","replace_angle":"5,1,2"}"#] {
+            assert!(route_trials(&ask(bad)).is_err(), "{bad}");
+        }
     }
 }
