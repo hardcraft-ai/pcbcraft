@@ -349,7 +349,7 @@ function ledBody(part, led, mat, real) {
 }
 
 // Parts as toy bricks: a bright colour for each, studs on top.
-const BRICKS = [0xe8131d, 0xffcd03, 0x0b6fe0, 0x12a84b, 0xff7f11, 0x9bd41f, 0x18b9d4, 0xff5fa8, 0xf6f6f2, 0x8a45d6];
+const BRICKS = [0xd6000a, 0xffb400, 0x0050c8, 0x008a32, 0xff5a00, 0x7cc000, 0x0098c0, 0xff2f88, 0xf0f0ea, 0x6a22c8];
 const STUD = 1.27; // mm from stud to stud on small parts, twice that on others
 function brickLook(part, w, d) {
   const led = ledOf(part);
@@ -361,7 +361,7 @@ function brickLook(part, w, d) {
 }
 function brick(part, look, w, d, mat, real) {
   const body = new THREE.Mesh(bodyGeometry(w, look.h, d, { round: look.round, under: part.back }), mat);
-  const fit = (l) => Math.max(1, Math.floor(l / look.pitch + 0.15));
+  const fit = (l) => Math.max(1, Math.round(l / look.pitch));
   const [nx, nz] = [fit(w), fit(d)];
   // Studs no farther apart than the part is wide.
   const step = Math.min(look.pitch, w / nx, d / nz);

@@ -276,7 +276,7 @@ pub fn board(p: &SynthParams) -> String {
     let h = ((area / w) / 0.5).ceil() * 0.5;
     let up = |v: f64| (v / 0.5).ceil() * 0.5;
     let longest = 2.0 * protos.iter().map(|q| q.half.0.max(q.half.1)).fold(0.0, f64::max) + 6.0;
-    let (w, h) = match p.size {
+    let (w, mut h) = match p.size {
         Some((sw, sh)) if sw > 0.0 && sh > 0.0 => (sw, sh),
         Some((sw, _)) if sw > 0.0 => (sw, up((area / sw).max(longest))),
         Some((_, sh)) if sh > 0.0 => (up((area / sh).max(longest)), sh),
@@ -317,6 +317,10 @@ pub fn board(p: &SynthParams) -> String {
     }
     if circuit {
         tidy_by_chip(&mut insts, &home, n_hdr, n_ic, (hx + 5.5, oy + 3.0), ox + w - 2.0);
+        // A board that takes its size from the parts takes the tidy rows in too.
+        if p.placed && p.size.is_none() {
+            h = insts.iter().map(|i| up(i.pos.y + i.proto.half.1 + 1.0 - oy)).fold(h, f64::max);
+        }
     }
 
     // Nets: ground and supply first, then signals between pins that lie close together.
@@ -479,6 +483,12 @@ mod tests {
             for (parts, leds) in [(4, 3), (16, 2), (40, 6), (150, 20), (400, 60)] {
                 let (b, _) = kicad::parse(&board(&SynthParams { parts, seed, leds, plcc: 1, circuit: true, ..Default::default() })).unwrap();
                 let on = |n: usize| b.parts.iter().filter(move |p| p.pads.iter().any(|d| d.net == n));
+                let (t, _) = kicad::parse(&board(&SynthParams { parts, seed, leds, plcc: 1, circuit: true, placed: true, ..Default::default() })).unwrap();
+                let o = t.bbox();
+                for p in &t.parts {
+                    let q = p.abs_body();
+                    assert!(q.lo.y >= o.lo.y && q.hi.y <= o.hi.y, "seed {seed}, {parts} parts: {} hangs over the tidy board", p.refdes);
+                }
                 let (mut chips, mut all) = (0, 0);
                 for p in b.parts.iter().filter(|p| !p.refdes.starts_with(['U', 'J'])) {
                     let (x, y) = (p.pads[0].net, p.pads[1].net);
