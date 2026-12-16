@@ -39,7 +39,12 @@ needed to start.
    measures (a roomy size when none is given), the checklist of what makes a board routable (area, package pitch,
    layers, widths, directions, grid, narrow passages, room round fine-pitch parts) and a check that the whole makes
    sense, with the decisions written down as notes.
-11. `pcbcraft help`: every command and option, always up to date with the code.
+11. [skill/emc/SKILL.md](skill/emc/SKILL.md): the design conditions that make a board likely to pass its EMC
+   tests, gone through with the person before placing and checked after routing: what the product must meet,
+   where the noise comes from and gets out, then layers and reference planes, return current, edges, clocks,
+   regulators, every connector, reset lines, a radio, footprints for tuning later and room to measure, each held
+   against what the command shows and written down as notes. No verdict: a test lab gives that.
+12. `pcbcraft help`: every command and option, always up to date with the code.
 
 ## Build and check
 

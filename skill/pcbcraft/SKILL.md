@@ -817,6 +817,11 @@ app shows on the schematic and the board.
 A board that leaves links open after a fair try is not tuned for hours: first find the layer stack-ups it routes
 on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few placements
 through the queue, show them and let the user choose or hone the cheapest: `skill/stackup-search/SKILL.md`.
+A product that must pass EMC tests (anything sold with a cable, a clock or a radio) has its design conditions
+gone through with the user before placing and checked after routing: what it must meet, where its noise comes
+from and gets out, reference planes, return current, edges, clocks, regulators, every connector, reset lines,
+footprints for tuning later, each held against what `calc`, `line`, `check` and `style` show:
+`skill/emc/SKILL.md`. It gives no verdict; a test lab does.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
