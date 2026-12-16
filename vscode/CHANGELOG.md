@@ -4,6 +4,14 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.10
+
+Nothing new in the extension itself: it carries the program's 0.1.10. In the desktop app *Route* has the free
+router's two trials as fields when the router is Fluva: tracks at any angle, and stages in which the parts no copper
+has come to yet are placed again on the GPU, with the net charge and the turning of those placements. Fixed in the
+app: on a Mac whose view has WebGPU (macOS 26), placing on the GPU ended in "Command gplace_start not found"; the
+app now drives the GPU itself on every machine.
+
 ## 0.1.9
 
 Nothing new in the extension itself: it carries the program's 0.1.9. The desktop app has the trials of placing on
