@@ -496,6 +496,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
         return Err("not a KiCad board file".into());
     }
     let mut board = Board::default();
+    board.rules.shared_yards = yards_from_env().unwrap_or(false);
 
     // Copper layers, front first and back last.
     let mut copper: Vec<(i64, String)> = Vec::new();
@@ -1260,6 +1261,19 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         margin = 0.25;
     }
     let body = body.grow(margin);
+    // What stands there: the pads and the body as drawn, within the courtyard. A footprint that
+    // draws no body has its courtyard less the usual room round a part.
+    let mut core = extent(["F.Fab", "B.Fab"]);
+    if core.is_empty() || core.area() < 0.01 {
+        core = if pads.is_empty() { body.grow(-0.25) } else { Aabb::empty() };
+    }
+    for p in &pads {
+        let a = RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb();
+        core.add(a.lo);
+        core.add(a.hi);
+    }
+    let core = Aabb { lo: Pt::new(core.lo.x.max(body.lo.x), core.lo.y.max(body.lo.y)), hi: Pt::new(core.hi.x.min(body.hi.x), core.hi.y.min(body.hi.y)) };
+    let core = if core.is_empty() { body } else { core };
 
     Part {
         silk,
@@ -1287,6 +1301,7 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         locked: fp.flag("locked"),
         pads,
         body,
+        core,
         hollow,
     }
 }
@@ -1382,6 +1397,31 @@ fn pad_hollow(pads: &[Pad]) -> Option<Aabb> {
     (inner.w() >= 2.0 && inner.h() >= 2.0 && inner.area() >= 0.4 * span.area()).then_some(inner)
 }
 
+/// The rule of the courtyards the environment asks for (a trial, PCB-408): `PCBCRAFT_YARDS=shared`
+/// or `apart`, whatever the project says. None: as the project says.
+pub fn yards_from_env() -> Option<bool> {
+    match std::env::var("PCBCRAFT_YARDS").ok()?.as_str() {
+        "shared" => Some(true),
+        "apart" => Some(false),
+        _ => None,
+    }
+}
+
+/// The project's text with KiCad's courtyard overlaps ignored (`shared`) or errors again: the
+/// rule of the courtyards kept with the board. None when the text is no project.
+pub fn project_with_yards(project: &str, shared: bool) -> Option<String> {
+    let mut j = Json::parse(project).ok().filter(|j| matches!(j, Json::Obj(_)))?;
+    let of = |j: &Json, k: &str| j.get(k).cloned().filter(|v| matches!(v, Json::Obj(_))).unwrap_or_else(|| Json::obj(vec![]));
+    let mut board = of(&j, "board");
+    let mut settings = of(&board, "design_settings");
+    let mut severities = of(&settings, "rule_severities");
+    severities.set("courtyards_overlap", if shared { "ignore" } else { "error" }.into());
+    settings.set("rule_severities", severities);
+    board.set("design_settings", settings);
+    j.set("board", board);
+    Some(j.write())
+}
+
 /// Design rules from a KiCad project file: board minimums, net classes and which net is in which class.
 pub fn rules_from_project(j: &Json, board: &mut Board) {
     let m = |k: &str| j.path(&["board", "design_settings", "rules", k]).and_then(|v| v.as_f64());
@@ -1391,6 +1431,8 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     if let Some(v) = m("min_copper_edge_clearance") {
         r.edge_clearance = v;
     }
+    // A project that ignores KiCad's courtyard overlaps has its courtyards shared (PCB-408).
+    r.shared_yards = yards_from_env().unwrap_or(j.path(&["board", "design_settings", "rule_severities", "courtyards_overlap"]).and_then(|v| v.as_str()) == Some("ignore"));
     if let Some(v) = m("min_hole_clearance") {
         r.hole_clearance = v;
     }

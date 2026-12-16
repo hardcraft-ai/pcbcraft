@@ -423,6 +423,15 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pc
   assembled board (`--angle 5,1,0` keeps every turn). `--settle 1` turns the parts after the placement instead
   (`--settle 1,4,1,300` shifts them as well). Route such a board with `--router fluva --any-angle`; VINKA's grid
   does not suit pads that stand askew.
+- `--yards shared` (with `place --gpu`): the rule of the courtyards. KiCad lets no two courtyards overlap, which
+  counts the room round a part twice between two neighbours. Shared, courtyards may lie over one another and no
+  pad or body of a part (its pads and what the footprint draws on F.Fab) may stand on the courtyard of another:
+  two parts with 0.25 mm of room each stand 0.25 mm apart, not 0.5. That is a third less ground for a small chip
+  part, little for a large one. The choice is written to the project beside the board (KiCad's courtyard overlaps
+  ignored there), so `check`, `probe`, `route` and KiCad's own check follow it; without a project it holds for the
+  run only (`PCBCRAFT_YARDS=shared`). `--yards apart` puts KiCad's rule back. Say to the user what it means before
+  using it: less room for the nozzle and for rework by hand, and the fab's own least spacing for assembly still
+  applies and is not checked here. The body is the footprint's drawing, not the datasheet's figure.
 - `--replace STAGES[,CANDS[,GENS]]` (with `route --router fluva`; `CANDS` and `GENS` are the candidates and
   generations of each asking, 128 and 2, as `place --gpu` has them): it **moves parts**, those no track or via had come to when a
   stage ended, and the output holds the new placement. Never on a board whose placement the user has settled; locked

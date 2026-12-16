@@ -113,6 +113,10 @@ plane carries have no charge, as a via joins them where they stand), `--angle DE
 lets parts stand at any angle, found together with their place (`--angle 5`; a part turned by less than LEAST
 degrees off its quarter turn, 2 unless given, is left at the quarter turn), and `--settle STEP[,…]` turns the
 parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.
+A fourth is the rule of the courtyards: with `--yards shared` courtyards may lie over one another, and no pad or
+body of a part may stand on the courtyard of another, so that two parts keep the larger of their rooms between
+them and not the sum. The choice is kept in the project beside the board, where KiCad's courtyard overlaps are
+then ignored, and `check`, `probe` and `route` read it from there (`--yards apart` puts it back).
 The skill's section "Trials" says what was measured and when to offer them. In the app the same three are fields
 of *Place* when the placer is the GPU: *Net charge*, *parts at any angle* with its turning and corner rounding, and
 *Turn in place*. The free router's two trials are fields of *Route* there when the router is Fluva: *tracks at any

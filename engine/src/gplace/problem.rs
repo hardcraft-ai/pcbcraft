@@ -294,7 +294,8 @@ impl Problem {
             for r in 0..4 {
                 let a = if movable { part.rot + 90.0 * r as f64 } else { part.rot };
                 let mut b = Aabb::empty();
-                let body = part.body;
+                // With shared courtyards (a trial, PCB-408) the box half way to the part's core.
+                let body = part.packed(board.rules.shared_yards);
                 for q in [body.lo, body.hi, Pt::new(body.lo.x, body.hi.y), Pt::new(body.hi.x, body.lo.y)] {
                     b.add(rot(q - mid, a));
                 }

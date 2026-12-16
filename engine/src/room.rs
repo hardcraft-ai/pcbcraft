@@ -111,7 +111,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     // Why the part does not fit as `cand` stands: what kind, and what is in the way.
     let refuse = |cand: &Part| -> Option<(&'static str, String)> {
         let body = cand.abs_body();
-        if let Some(i) = bodies.iter().position(|(q, back, thru)| (*back == cand.back || *thru || cand.is_through()) && cand.shares(q, COURTYARD_TOL) > 0.0) {
+        if let Some(i) = bodies.iter().position(|(q, back, thru)| (*back == cand.back || *thru || cand.is_through()) && cand.meets(q, COURTYARD_TOL, board.rules.shared_yards) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
         }
         if let Some((_, net, what)) = exits.iter().find(|(lane, net, _)| body.overlap(lane) > 1e-6 && !cand.pads.iter().any(|d| d.net == *net)) {
@@ -591,7 +591,7 @@ pub fn standing_in_the_way(b: &Board) -> Vec<usize> {
             if p.locked && q.locked {
                 continue;
             }
-            if p.shares(q, tol) > 0.0 {
+            if p.meets(q, tol, b.rules.shared_yards) > 0.0 {
                 out.extend([i, j]);
             }
         }
