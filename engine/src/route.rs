@@ -220,6 +220,18 @@ pub struct RouteParams {
     /// place to 1e-4 mm and net: the free router takes up those that no path meets (the grid
     /// router leaves that to the command). Not kept in a job or restore point.
     pub stub_ends: Vec<(i64, i64, usize)>,
+    /// A trial, the free router's: tracks run at any angle, not in 45 degree steps (the
+    /// environment's PCBCRAFT_FREE_ANGLES=any says the same).
+    pub any_angle: bool,
+    /// A trial, the free router's: the placement asked again of the GPU while the board is routed,
+    /// `stages[,cands[,gens]]` as PCBCRAFT_FREE_REPLACE has it (`free::replace`). Empty: what the
+    /// environment says.
+    pub replace: String,
+    /// How such an asking places: the nets' charge and the parts' angle as a placement on the GPU
+    /// takes them (`strength[,power[,reach mm[,edge]]]`, `degrees per mm[,rounding mm]`). Empty:
+    /// what the environment says.
+    pub replace_charge: String,
+    pub replace_angle: String,
 }
 
 impl Default for RouteParams {
@@ -257,6 +269,10 @@ impl Default for RouteParams {
             rescue_seconds: 0.0,
             rescue_jobs: 0,
             stub_ends: Vec::new(),
+            any_angle: false,
+            replace: String::new(),
+            replace_charge: String::new(),
+            replace_angle: String::new(),
         }
     }
 }
@@ -4037,7 +4053,7 @@ pub fn route_told(board: &mut Board, params: &RouteParams, tap: Option<Tap>, cb:
     if params.router == RouterKind::Free {
         // A trial (PCB-389): the placement asked again of the GPU between stages of the routing.
         #[cfg(not(target_arch = "wasm32"))]
-        if let (Some(st), false) = (crate::free::replace::from_env(), params.keep) {
+        if let (Some(st), false) = (crate::free::replace::staging(params), params.keep) {
             return crate::free::replace::route(board, params, &st, cb);
         }
         return crate::free::route(board, params, cb);

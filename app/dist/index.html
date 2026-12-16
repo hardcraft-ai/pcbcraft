@@ -197,6 +197,10 @@ ul.warn { margin: 6px 0 0; padding-left: 16px; color: var(--brass); font-size: 1
 
   <section><h2><i>4</i>Route</h2><div>
     <label title="Vinka, the grid router, the default: a search on a fine raster, the nets negotiating for its points. Fluva lays tracks by exact geometry, off any raster, legal by construction: fewer vias, but slower, and it still leaves more open.">Router <select id="r_router"><option value="vinka" selected>Vinka</option><option value="fluva">Fluva</option></select></label>
+    <label class="check fluvaonly apponly" title="A trial: Fluva's tracks run at any angle, not in 45° steps. For a board whose parts stand at any angle; on other boards the 45° steps have left fewer links open."><input id="r_any" type="checkbox"><span>tracks at any angle (a trial)</span></label>
+    <label class="fluvaonly apponly" title="A trial, when the whole board is routed: the nets are routed in this many stages, shortest first, and after each the parts no copper has come to yet are placed again on the GPU, around the copper that stands; then the whole board is routed anew on the placement that came of it. 3 is a start, 0: not done. Undo takes the parts back with the copper.">Stages, parts placed again <input id="r_stages" type="number" step="1" min="0" max="64" value="0"></label>
+    <label class="fluvaonly apponly stagedonly" title="The nets' charge when the parts are placed again between the stages, as Net charge of Place: 3,1,30 is the long reach that was measured. Empty: no charge.">Their net charge <input id="r_charge" type="text" placeholder="e.g. 3,1,30" spellcheck="false" autocomplete="off"></label>
+    <label class="fluvaonly apponly stagedonly" title="Parts placed again between the stages may stand at any angle: how far one turns for each mm the search would move it, as Turning of Place (5 turns gently). 0: quarter turns only.">Their turning °/mm <input id="r_aturn" type="number" step="1" min="0" max="90" value="0"></label>
     <label>Grid mm <select id="r_grid"><option>0.2</option><option selected>0.1</option><option>0.05</option></select></label>
     <div class="hint" id="r_mem"></div>
     <div id="r_layers"></div>

@@ -274,8 +274,9 @@ impl FreeOpts {
     pub fn of(p: &RouteParams) -> FreeOpts {
         let grid = RouteParams::default();
         FreeOpts {
-            // A trial (PCB-395): tracks in any direction, PCBCRAFT_FREE_ANGLES=any.
-            angles: if std::env::var("PCBCRAFT_FREE_ANGLES").is_ok_and(|v| v == "any") { Angles::Any } else { Angles::Oct45 },
+            // A trial (PCB-395): tracks in any direction, asked for by the parameters or by
+            // PCBCRAFT_FREE_ANGLES=any.
+            angles: if p.any_angle || std::env::var("PCBCRAFT_FREE_ANGLES").is_ok_and(|v| v == "any") { Angles::Any } else { Angles::Oct45 },
             via_cost: if p.via_cost != grid.via_cost { p.via_cost } else { FREE_VIA_COST },
             dir_penalty: if p.dir_penalty != grid.dir_penalty { p.dir_penalty } else { FREE_DIR_PENALTY },
             casts: casts_of_env().map_or(CASTS, |c| c.0),

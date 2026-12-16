@@ -199,8 +199,9 @@ fn run_place(params: String, app: AppHandle, state: State<App>) -> Result<(), St
     session::run_place(params, events(&app), &state)
 }
 
-/// Placing on the GPU natively (wgpu): WKWebView has no WebGPU before macOS 26, so the app drives
-/// the GPU and sends the page the best candidates to draw while they move.
+/// Placing on the GPU natively (wgpu): the app drives the GPU on every machine, whether its view
+/// has WebGPU or not (WKWebView has none before macOS 26), and sends the page the best candidates
+/// to draw while they move.
 #[tauri::command]
 fn run_gplace(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
     // What this GPU gives goes with the request: the engine sizes the run by it.
@@ -356,6 +357,14 @@ fn stop_run(state: State<App>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The GPU is driven in this process: a routing that asks the placement again between its
+    // stages (a trial) needs no pcbcraft-gpu beside the app.
+    pcbcraft::gplace::ask::set_driver(Box::new(|q, out| {
+        pcbcraft_gplace::answer(q, &mut |j| {
+            out(j);
+            true
+        })
+    }));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(App::default())

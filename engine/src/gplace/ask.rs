@@ -41,30 +41,53 @@ pub fn place(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool,
 /// [`place`], and with `warm` above nothing from where the parts stand: every candidate starts
 /// there, shaken by up to so many mm, and the run is a short one that keeps near (a trial, PCB-389).
 pub fn place_from(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, warm: f64, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
-    let pr = Problem::from_board(board, 1.0);
+    place_how(board, cands, gens, seed, fit, &How { warm, ..Default::default() }, say)
+}
+
+/// What a placement is asked besides its size: the warm start of [`place_from`], and the trials
+/// when the asker names them itself (the nets' charge, the parts at any angle: the texts a request
+/// to place on the GPU carries, `job::Job::of`). Empty texts leave them to the environment.
+#[derive(Default)]
+pub struct How<'a> {
+    pub warm: f64,
+    pub charge: &'a str,
+    pub angle: &'a str,
+}
+
+/// Who answers a question in this process: given the question and a taker of the answer's lines.
+pub type Driver = Box<dyn Fn(Json, &mut dyn FnMut(Json)) -> Result<(), String> + Send + Sync>;
+static DRIVER: std::sync::OnceLock<Driver> = std::sync::OnceLock::new();
+
+/// A program that carries the GPU's driver itself (the app) answers the questions in its own
+/// process: it needs no pcbcraft-gpu beside it. Set once, at its start.
+pub fn set_driver(d: Driver) {
+    let _ = DRIVER.set(d);
+}
+
+/// [`place_from`] with the trials named.
+pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, how: &How, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
+    let mut pr = Problem::from_board(board, 1.0);
     if pr.n_movable() == 0 {
         return Err("nothing on the board moves".into());
     }
-    let exe = crate::service::program_beside("pcbcraft-gpu", GPU_EXE_ENV)
-        .ok_or("pcbcraft-gpu, the program that places on the GPU, is neither beside pcbcraft nor on the path (PCBCRAFT_GPU names it); it comes with pcbcraft from 0.1.7 on. Without --gpu the processor places")?;
+    if let Some(a) = super::problem::around_of(how.angle) {
+        pr.around = a;
+    }
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();
-    let mut child = Command::new(&exe).arg("place").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-    let mut line = ask(&pr, &held, cands, gens, seed, warm).write();
-    line.push('\n');
-    // Closed after the question. An error here is the program's own to tell, below.
-    if let Some(mut i) = child.stdin.take() {
-        let _ = i.write_all(line.as_bytes());
+    let mut q = ask(&pr, &held, cands, gens, seed, how.warm);
+    for (k, v) in [("charge", how.charge), ("angle", how.angle)] {
+        if !v.trim().is_empty() {
+            q.set(k, v.trim().into());
+        }
     }
     let mut gpu = String::new();
     let mut answer = None;
+    let mut failed = None;
     let num = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_f64());
-    for l in BufReader::new(child.stdout.take().ok_or("pcbcraft-gpu has no output")?).lines() {
-        let l = l.map_err(|e| format!("pcbcraft-gpu: {e}"))?;
-        let Ok(j) = Json::parse(&l) else { continue };
+    let mut take = |j: Json| {
         if let Some(e) = j.get("error").and_then(|v| v.as_str()) {
-            let _ = child.wait();
-            return Err(format!("pcbcraft-gpu: {e}"));
+            failed = Some(e.to_string());
         }
         if let Some(n) = j.get("gpu").and_then(|v| v.as_str()) {
             gpu = n.to_string();
@@ -78,9 +101,32 @@ pub fn place_from(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: 
         if j.get("pos").is_some() {
             answer = Some(j);
         }
+    };
+    let ended = if let Some(driver) = DRIVER.get() {
+        driver(q, &mut take).map_err(|e| format!("the GPU: {e}"))?;
+        "in this process".to_string()
+    } else {
+        let exe = crate::service::program_beside("pcbcraft-gpu", GPU_EXE_ENV)
+            .ok_or("pcbcraft-gpu, the program that places on the GPU, is neither beside pcbcraft nor on the path (PCBCRAFT_GPU names it); it comes with pcbcraft from 0.1.7 on. Without --gpu the processor places")?;
+        let mut child = Command::new(&exe).arg("place").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        let mut line = q.write();
+        line.push('\n');
+        // Closed after the question. An error here is the program's own to tell, below.
+        if let Some(mut i) = child.stdin.take() {
+            let _ = i.write_all(line.as_bytes());
+        }
+        for l in BufReader::new(child.stdout.take().ok_or("pcbcraft-gpu has no output")?).lines() {
+            let l = l.map_err(|e| format!("pcbcraft-gpu: {e}"))?;
+            if let Ok(j) = Json::parse(&l) {
+                take(j);
+            }
+        }
+        child.wait().map_err(|e| format!("pcbcraft-gpu: {e}"))?.to_string()
+    };
+    if let Some(e) = failed {
+        return Err(format!("pcbcraft-gpu: {e}"));
     }
-    let status = child.wait().map_err(|e| format!("pcbcraft-gpu: {e}"))?;
-    let j = answer.ok_or_else(|| format!("pcbcraft-gpu ended without an answer ({status})"))?;
+    let j = answer.ok_or_else(|| format!("pcbcraft-gpu ended without an answer ({ended})"))?;
     let nums = |k: &str| -> Vec<f64> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
     let mut pos: Vec<[f32; 2]> = nums("pos").as_chunks::<2>().0.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
     let turn: Vec<u32> = nums("turn").iter().map(|t| *t as u32 & 0xFFF).collect();
