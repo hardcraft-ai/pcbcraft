@@ -78,12 +78,20 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            take the size and shape, layers and build-up, design rules and
                                            net classes, mounting holes and zones from an earlier board
   pcbcraft layers BOARD N [-o OUT] [--stackup NAME | --hdi STRUCT] [--thickness MM] [--vias covered|open]
+                  [--drop-locked]
   pcbcraft layers BOARD --refit            the widths of the classes held to an impedance, for the build-up
                                            the board has now (layers N does it itself)
                                            change the number of copper layers (2, 4, 6 …) and write the
                                            fab's layer build-up into the board; route again afterwards.
                                            With the number the board has already only the build-up changes,
-                                           and the tracks stay. --vias says whether the vias are covered
+                                           and the tracks stay. With another number locked tracks and
+                                           vias stay on the layers of the same name (F.Cu, B.Cu, In1.Cu …)
+                                           and the rest is taken up; locked copper on an inner layer the
+                                           new board has not is refused with its nets named, or taken up
+                                           with --drop-locked. A plane on the last inner layer moves to
+                                           the new last inner layer (In4.Cu to In6.Cu from 6 to 8), and a
+                                           keep-out over every copper layer covers the new ones; each is
+                                           said. --vias says whether the vias are covered
                                            by solder mask (tented) or open in it: names are printed over
                                            covered vias only, and the pictures show them so. Without N
                                            it changes that alone. --hdi STRUCT (1+N+1, 2+N+2 …, as for
@@ -10815,7 +10823,7 @@ fn refit_impedance(path: &Path, a: &Args) -> Result<(), String> {
 }
 
 fn layers_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["refit"])?;
+    let a = Args::parse(argv, &["refit", "drop-locked"])?;
     let path = a.board()?;
     // Only the widths of the classes held to an impedance, for the build-up the board has now.
     if a.pos.get(1).is_none() && a.has("refit") && !a.has("vias") {
@@ -10843,7 +10851,17 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
     // The same number of layers and another build-up: the copper stays as it is.
     let same = n == b.layers.len();
     if !same {
-        pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+        // Locked copper stays on the layers of the same name; the rest was made for the old
+        // layers and is routed again.
+        let was = b.tracks.len() + b.vias.len();
+        let (kept, lost) = pcbcraft::maker::keep_locked(&mut b, n, a.has("drop-locked"))?;
+        let change = pcbcraft::maker::set_copper_layers(&mut doc, n)?;
+        if kept + lost > 0 {
+            println!("copper     {kept} locked piece(s) stay on their layers{}; {} unlocked taken up", if lost > 0 { format!(", {lost} on layers that are gone taken up") } else { String::new() }, was - kept - lost);
+        }
+        for l in change.lines() {
+            println!("zones      {l}");
+        }
     }
     if let (Some(spec), Some(m)) = (a.get("hdi"), maker_of(&a)?) {
         // A build-up for blind and buried vias: the fab's own if one takes them, else one made.
@@ -10887,11 +10905,6 @@ fn layers_cmd(argv: &[String]) -> Result<bool, String> {
                 }
             }
         }
-    }
-    // Tracks were made for the old layers.
-    if !same {
-        b.tracks.clear();
-        b.vias.clear();
     }
     let out = a.out(&path)?;
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
