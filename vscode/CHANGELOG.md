@@ -4,6 +4,13 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.9
+
+Nothing new in the extension itself: it carries the program's 0.1.9. The desktop app has the trials of placing on
+the GPU as fields of *Place*: a net charge, parts at any angle (how freely they turn, how far courtyards' corners
+are rounded) and turning the parts in place afterwards. The candidates are drawn at their angles while the GPU
+works.
+
 ## 0.1.8
 
 Nothing new in the extension itself: it carries the program's 0.1.8. Trials of a charge model, each off unless its
