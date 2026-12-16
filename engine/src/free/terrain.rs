@@ -48,7 +48,7 @@ pub struct Terrain {
 
 impl Terrain {
     /// The terrain the environment asks for, if any.
-    pub fn from_env(w: &World) -> Option<Terrain> {
+    pub fn from_env(w: &World, quiet: &dyn Fn(usize) -> bool) -> Option<Terrain> {
         let v = std::env::var("PCBCRAFT_FREE_CHARGE").ok()?;
         let n: Vec<f64> = v.split(',').map(|s| s.trim().parse().unwrap_or(0.0)).collect();
         let k = n.first().copied().unwrap_or(0.0);
@@ -59,10 +59,12 @@ impl Terrain {
         let reach = n.get(2).copied().filter(|&r| r > 0.0).unwrap_or(4.0);
         let edge = n.get(3).copied().unwrap_or(0.0).max(0.0);
         let drop = n.get(4).copied().unwrap_or(0.0) > 0.0;
-        Some(Terrain::new(w, k, pow, reach, edge, drop))
+        Some(Terrain::new(w, k, pow, reach, edge, drop, quiet))
     }
 
-    pub fn new(w: &World, k: f64, pow: f64, reach: f64, edge: f64, drop: bool) -> Terrain {
+    /// `quiet`: the nets whose pads carry no charge, those a plane carries (PCB-384: they are
+    /// joined by a via where they stand and take no room among the tracks).
+    pub fn new(w: &World, k: f64, pow: f64, reach: f64, edge: f64, drop: bool, quiet: &dyn Fn(usize) -> bool) -> Terrain {
         let bb = w.bounds();
         let (bw, bh) = (bb.hi.x - bb.lo.x, bb.hi.y - bb.lo.y);
         let cell = CELL.max(bw.max(bh) / CELLS);
@@ -72,7 +74,7 @@ impl Terrain {
         let mut nets = 0;
         let mut seen = BTreeSet::new();
         let mut list = Vec::new();
-        for x in w.items().iter().filter(|x| x.fixed && x.alive && x.net != NO_NET) {
+        for x in w.items().iter().filter(|x| x.fixed && x.alive && x.net != NO_NET && !quiet(x.net)) {
             if let Kind::Pad { kind, .. } = x.kind {
                 if kind == PadKind::NpThru {
                     continue;

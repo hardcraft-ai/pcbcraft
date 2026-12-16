@@ -108,7 +108,8 @@ beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcra
 can hold. What the run prints:
 
 Three trials go with it, each off unless given: `--charge S[,POWER[,REACH[,EDGE]]]` makes every pin a charge so
-that pins of different nets push each other apart (`--charge 3,1,30` is the one measured), `--angle DEG[,ROUND[,LEAST]]`
+that pins of different nets push each other apart (`--charge 3,1,30` is the one measured; the pins of a net a
+plane carries have no charge, as a via joins them where they stand), `--angle DEG[,ROUND[,LEAST]]`
 lets parts stand at any angle, found together with their place (`--angle 5`; a part turned by less than LEAST
 degrees off its quarter turn, 2 unless given, is left at the quarter turn), and `--settle STEP[,…]` turns the
 parts where they stand after the placement. Parts at an angle are routed with `route --router fluva --any-angle`.

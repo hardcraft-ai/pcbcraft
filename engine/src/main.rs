@@ -340,6 +340,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the strength (3 is a start), POWER how fast it falls with distance
                            (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
                            EDGE the board's edge as that many charges pushing the pins inward (0).
+                           The pins of a net a plane carries (a ground or a supply with a layer
+                           of its own) carry no charge: a via joins them where they stand.
                            --charge 3,1,30 left fewer links open on boards of four layers
       --net-charge FILE    with --gpu --charge, a trial: each net's charge times a factor of its
                            own, so that the nets named get more room round their pins (or less).
