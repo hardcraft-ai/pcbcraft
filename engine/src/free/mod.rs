@@ -266,6 +266,11 @@ pub struct FreeOpts {
     /// Stirs the order of the nets in a pass (0: none): each net's shortest link is taken as up to
     /// a third longer or shorter, by a number made of the net and this.
     pub stir: u64,
+    /// Layer balance (a trial, GitHub #34; `PCBCRAFT_FREE_BALANCE=beta`, the option `--balance`):
+    /// before each net every layer for tracks costs its own cost times 1 + beta · (the copper
+    /// area on it − that on the emptiest such layer) / the mean of them, so that the copper goes
+    /// where there is least of it. 0: the layers cost what they cost, as before.
+    pub balance: f64,
 }
 
 impl FreeOpts {
@@ -294,6 +299,7 @@ impl FreeOpts {
             field_weight: env_f64("PCBCRAFT_FREE_FIELD_W").unwrap_or(1.0),
             side: env_f64("PCBCRAFT_FREE_SIDE").map_or(if p.rescue_jobs > 0 { p.rescue_jobs.min(VARIANTS) } else { SIDE }, |v| (v.max(1.0) as usize).min(VARIANTS)),
             stir: env_f64("PCBCRAFT_FREE_STIR").map_or(0, |v| v as u64),
+            balance: env_f64("PCBCRAFT_FREE_BALANCE").filter(|b| *b > 0.0 && b.is_finite()).unwrap_or(0.0),
         }
     }
 }
@@ -382,6 +388,9 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
     for (tracks, via) in &escapes {
         board.tracks.extend(tracks.iter().cloned());
         board.vias.push(via.clone());
+    }
+    if opts.balance > 0.0 {
+        eprintln!("fluva: layer balance {}: a layer for tracks costs more the more copper it holds (a trial)", opts.balance);
     }
     let mut variants = opts.variants();
     // A web page has one thread: the first variant alone there.
@@ -472,6 +481,13 @@ pub fn route_profiled(board: &mut Board, params: &RouteParams, opts: &FreeOpts, 
         ms: t0.elapsed().as_millis(),
     };
     out.stats.push(st.clone());
+    // Layer balance (a trial): how the board's tracks came to lie on the layers for tracks.
+    if opts.balance > 0.0 {
+        let roles = route::roles_for(board, params);
+        let on = |l: usize| board.tracks.iter().filter(|t| t.layer == l).map(|t| t.a.dist(t.b)).sum::<f64>();
+        let each: Vec<String> = (0..board.layers.len()).filter(|&l| roles.get(l) != Some(&route::LayerRole::Plane)).map(|l| format!("{} {:.0}", board.layers[l], on(l))).collect();
+        eprintln!("fluva: layer balance: tracks on the board, mm: {}", each.join(", "));
+    }
     if std::env::var_os("PCBCRAFT_FREE_PROFILE").is_some() {
         for l in profile_lines(&out) {
             eprintln!("{l}");
@@ -878,6 +894,8 @@ struct Run<'b> {
     terrain: Option<terrain::Terrain>,
     /// The prices of moving copper, as a share of the passes' (less in the rescue).
     price_share: f64,
+    /// The layers' costs as the parameters give them: what the layer balance starts from.
+    layer_base: Vec<f64>,
 }
 
 /// Faults the router answers for on a board: clearance, edge, keep-out, via beside a pad (the
@@ -913,6 +931,7 @@ impl<'b> Run<'b> {
         let roles = route::roles_for(board, params);
         let nl = board.layers.len();
         let layer: Vec<f64> = (0..nl).map(|l| params.layer_cost.get(l).copied().unwrap_or(1.0).max(1.0)).collect();
+        let layer_base = layer.clone();
         let costs = Costs { angles: opts.angles, via: opts.via_cost, dir_penalty: opts.dir_penalty, turn: params.turn_cost, layer, roles: roles.clone(), casts: opts.casts, max_vias: opts.max_vias, depth: 3, goals: 3, weight: opts.weight };
         let opt_costs = Costs { via: opts.opt_via_cost, dir_penalty: opts.opt_dir_penalty, ..costs.clone() };
         // Clusters: gaps a track of the board's own width and clearance does not pass.
@@ -990,6 +1009,7 @@ impl<'b> Run<'b> {
             fixed_map: None,
             terrain: None,
             price_share: 1.0,
+            layer_base,
         };
         run.terrain = terrain::Terrain::from_env(&run.w);
         if let Some(t) = &run.terrain {
@@ -1454,6 +1474,32 @@ impl<'b> Run<'b> {
         let p = &self.paths[k];
         let ter = self.terrain.as_ref().map_or(0.0, |t| search::terrain_cost(&self.costs, t, p.net, &p.pts));
         search::path_cost(&self.costs, &p.pts) + ter + if p.land.is_some() { self.costs.via } else { 0.0 }
+    }
+
+    /// Layer balance (a trial, GitHub #34): the cost of each layer for tracks from the copper that
+    /// stands on it now, by area, tracks, vias and pads alike, so that an outer layer full of
+    /// surface pads counts as full. Before each net, so that the layers fill evenly as the board
+    /// does. The polish sweep keeps the costs the last net had.
+    fn sync_balance(&mut self) {
+        let beta = self.opts.balance;
+        if beta <= 0.0 {
+            return;
+        }
+        let area = self.w.copper();
+        let signal: Vec<usize> = (0..self.layer_base.len().min(area.len())).filter(|&l| self.costs.roles.get(l) != Some(&route::LayerRole::Plane)).collect();
+        if signal.len() < 2 {
+            return;
+        }
+        let mean = signal.iter().map(|&l| area[l]).sum::<f64>() / signal.len() as f64;
+        let least = signal.iter().map(|&l| area[l]).fold(f64::INFINITY, f64::min);
+        if mean <= 1e-6 {
+            return;
+        }
+        for l in signal {
+            let cost = self.layer_base[l] * (1.0 + beta * (area[l] - least).max(0.0) / mean);
+            self.costs.layer[l] = cost;
+            self.opt_costs.layer[l] = cost;
+        }
     }
 
     /// Tell the terrain which nets are all joined: where charges are let go, theirs go (and come
@@ -2094,6 +2140,7 @@ impl<'b> Run<'b> {
                     self.why.remove(&net);
                 }
                 let mut failed = BTreeSet::new();
+                self.sync_balance();
                 let cap = 2 * self.components(net).len() + 8;
                 for _ in 0..cap {
                     if self.stopped || self.link(net, &mut failed, true, None, 0) == Link::Nothing {
@@ -2166,6 +2213,7 @@ impl<'b> Run<'b> {
                 }
                 self.why.remove(&net);
                 let mut failed = BTreeSet::new();
+                self.sync_balance();
                 let cap = 2 * self.components(net).len() + 8;
                 for _ in 0..cap {
                     if self.stopped || over(self) || self.link(net, &mut failed, true, None, 0) == Link::Nothing {

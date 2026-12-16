@@ -1613,3 +1613,50 @@ fn a_net_pulled_tight_into_a_dangling_end_gets_its_copper_as_routed_back() {
     assert_eq!(pcbcraft::free::give_back(&mut slid, &routed, false), vec![1]);
     assert_eq!(slid.tracks.iter().map(|t| (t.a, t.b)).collect::<Vec<_>>(), routed.tracks.iter().map(|t| (t.a, t.b)).collect::<Vec<_>>());
 }
+
+/// The world keeps the area of the copper on each layer as copper comes and goes: a track on its
+/// layer, a via on all of them; taken up it is gone from the sum, put back it is there again.
+#[test]
+fn the_world_knows_the_copper_on_each_layer() {
+    let (b, p) = synth_board(4, 1, 8);
+    let mut w = World::new(&b, &p);
+    let net = nets_of(&b)[0];
+    let had = w.copper().to_vec();
+    assert_eq!(had.len(), 4);
+    // The parts' pads are on the outer layers; the inner ones hold what goes through at the most.
+    assert!(had[0] > had[1] && had[3] >= had[1] && had[1] == had[2], "{had:?}");
+    let (x, y) = (b.bbox().lo.x + 1.0, b.bbox().lo.y + 1.0);
+    let t = w.lay_track(Pt::new(x, y), Pt::new(x + 4.0, y), 0.2, 1, net, 7);
+    let v = w.lay_via(Pt::new(x + 4.0, y), 0.6, 0.3, net, 7);
+    let (track, via) = (4.0 * 0.2 + std::f64::consts::PI * 0.01, std::f64::consts::PI * 0.09);
+    let now = w.copper().to_vec();
+    for l in 0..4 {
+        let more = via + if l == 1 { track } else { 0.0 };
+        assert!((now[l] - had[l] - more).abs() < 1e-9, "layer {l}: {} more, not {more}", now[l] - had[l]);
+    }
+    assert_eq!(w.rip(7), 2);
+    assert!(w.copper().iter().zip(&had).all(|(a, b)| (a - b).abs() < 1e-9), "{:?} after, {had:?} before", w.copper());
+    w.revive(7, &[t, v]);
+    assert!(w.copper().iter().zip(&now).all(|(a, b)| (a - b).abs() < 1e-9));
+}
+
+/// Layer balance (a trial): a layer costs more the more copper it holds. Two surface pads far
+/// apart on the front, where every pad of the board is: plainly one straight piece on the front;
+/// with the balance the long way is laid on the empty back, through two vias. Off unless asked.
+#[test]
+fn with_the_balance_copper_goes_to_the_emptier_layer() {
+    let body = pad("P1", 5.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("P2", 25.0, 10.0, 1, "A", (1.0, 1.0), "F.Cu") + &pad("X1", 15.0, 3.0, 2, "B", (6.0, 3.0), "F.Cu");
+    let bare = little(2, &body);
+    let p = free_params();
+    let plain = pcbcraft::free::FreeOpts::of(&p);
+    assert_eq!(plain.balance, 0.0);
+    let mut b = bare.clone();
+    assert!(pcbcraft::free::route_with(&mut b, &p, &plain, &mut |_, _| true).failed().is_empty());
+    assert_eq!((b.tracks.len(), b.vias.len()), (1, 0), "{:?}", b.tracks);
+    let mut b = bare.clone();
+    let even = pcbcraft::free::FreeOpts { balance: 1.0, ..plain };
+    assert!(pcbcraft::free::route_with(&mut b, &p, &even, &mut |_, _| true).failed().is_empty());
+    assert_eq!(faults(&b), (0, 0), "{:?}", drc::check(&b).violations);
+    let on = |l: usize| b.tracks.iter().filter(|t| t.layer == l).map(|t| t.a.dist(t.b)).sum::<f64>();
+    assert!(b.vias.len() == 2 && on(1) > 15.0 && on(0) < 5.0, "{} mm on the front, {} mm on the back, {} via(s)", on(0), on(1), b.vias.len());
+}
