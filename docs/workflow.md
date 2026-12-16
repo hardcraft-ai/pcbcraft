@@ -283,7 +283,7 @@ over after 15 minutes (`--stale S`). A worker that is slow or goes away costs no
   (nothing but a change to the board will help).
 - **What would cure them.** When links are left open, `route` ends with `cure` lines that sort them by what would
   get them routed: `fill` (a zone of the net reaches both ends and is not filled: `pcbcraft fill`), `walled` (a pad
-  at an end has no way out on its layer: room by the pad, or a via beside it or in it; more layers will not help)
+  at an end has no way out on its layer past the pads and locked copper round it: room by the pad, or a via beside it or in it; more layers will not help)
   and `room` (the pads can be left and no way through was found: more signal layers, a larger board or another
   placement). For the last kind the line gives the command that makes a copy of the board with two more layers to
   route beside it: `pcbcraft layers BOARD N -o trial.kicad_pcb`.

@@ -841,7 +841,7 @@ agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge
 app shows on the schematic and the board.
 A board that leaves links open after a fair try is not tuned for hours. `route` ends with `cure` lines that sort
 the open links by what would get them routed, and each kind has its own answer: `fill` links need only
-`pcbcraft fill`; `walled` links have a pad with no way out on its layer (`pcbcraft exits BOARD REF.PAD` says by
+`pcbcraft fill`; `walled` links have a pad with no way out on its layer past pads and locked copper (`pcbcraft exits BOARD REF.PAD` says by
 what) and want room by that pad or a via beside it or in it (`route --learn`), and more layers will not help
 them; `room` links are short of room, which is what layers cure. For those, first find the layer stack-ups the
 board routes on (a plane layer opened to tracks, inner layers free in direction, two layers more), each on a few

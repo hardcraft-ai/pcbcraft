@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What would get the links left open routed (GitHub #33). The open links fall into kinds, and
 //! each kind has its own cure: a link a zone of its net joins needs the zones filled; one with a
-//! pad walled in at an end needs room by that pad, and more layers do not help it; the rest have
-//! pads that can be left and found no way through, which is what more signal layers, a larger
-//! board or another placement cure.
+//! pad walled in at an end, by pads or locked copper, needs room by that pad, and more layers do
+//! not help it; the rest have pads that can be left and found no way through, which is what more
+//! signal layers, a larger board or another placement cure.
 
 use crate::board::Board;
 use crate::drc;
@@ -14,7 +14,7 @@ use crate::route::{self, LayerRole, RouteParams};
 pub struct Cures {
     /// Links a zone of the net joins once it is filled.
     pub fill: usize,
-    /// Links with a pad walled in at an end.
+    /// Links with a pad walled in at an end by what no routing moves: pads, locked copper.
     pub walled: usize,
     /// Those pads, as (part, pad).
     pub walled_pads: Vec<(usize, usize)>,
@@ -48,8 +48,13 @@ pub fn cures(b: &Board, chk: &drc::Report) -> Cures {
     let left = poured.as_ref().unwrap_or(chk);
     c.fill = chk.missing_links().saturating_sub(left.missing_links());
     let pads = b.abs_pads();
+    // Walled in by what stays whatever the routing: pads, locked copper, the edge. A pad shut in
+    // by routed copper of other nets is short of room, and another routing may free it.
+    let mut bare = b.clone();
+    bare.tracks.retain(|t| t.locked);
+    bare.vias.retain(|v| v.locked);
     for &(net, _) in &left.unconnected {
-        let walled = crate::link::walled_pads(b, left, net);
+        let walled = crate::link::walled_pads(&bare, left, net);
         for &(p, q, _) in left.airwires.iter().filter(|w| w.2 == net) {
             let at_wall = |end| pads.iter().any(|ap| ap.net == net && walled.contains(&(ap.part, ap.pad)) && ap.shape.sdf(end) <= 1e-6);
             if at_wall(p) || at_wall(q) {
@@ -81,7 +86,7 @@ pub fn lines(b: &Board, c: &Cures, params: &RouteParams, board: &str) -> Vec<Str
         let names: Vec<String> = c.walled_pads.iter().take(6).map(|&(p, d)| format!("{}.{}", b.parts[p].refdes, b.parts[p].pads[d].name)).collect();
         let more = if c.walled_pads.len() > 6 { " …" } else { "" };
         out.push(format!(
-            "  walled     {}: a pad at an end has no way out on its layer ({}{more}; pcbcraft exits {board} REF.PAD says by what): room by the pad, or a via beside it or in it (route --learn 3). More layers will not help these",
+            "  walled     {}: a pad at an end has no way out on its layer past the pads and locked copper round it ({}{more}; pcbcraft exits {board} REF.PAD says by what): room by the pad, or a via beside it or in it (route --learn 3). More layers will not help these",
             c.walled,
             names.join(", ")
         ));
