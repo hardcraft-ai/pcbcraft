@@ -43,6 +43,9 @@ pub struct Problem {
     pub net_pins: Vec<u32>,
     pub net_range: Vec<[u32; 2]>,
     pub net_w: Vec<f32>,
+    /// Per net, the factor of its pins' charge (a trial, GitHub #34: `netq`). 1 unless the board's
+    /// nets were given factors; always 1 for the nets that hold parts together.
+    pub net_q: Vec<f32>,
     /// Per part, its distinct nets (each once), as a range into part_nets; each entry the net and
     /// the range of the part's pins on it (a part's pins are sorted by net).
     pub part_net_range: Vec<[u32; 2]>,
@@ -95,6 +98,13 @@ pub fn around_of(v: &str) -> Option<f32> {
     v.split(',').nth(1).and_then(|r| r.trim().parse::<f32>().ok()).filter(|r| *r >= 0.0 && r.is_finite())
 }
 
+/// The tables of `Problem::pack`: so many words at its start say where each begins.
+pub const TABLES: usize = 12;
+
+/// A net while the problem is made: its pins (part, offset from the part's middle), its weight and
+/// the factor of its charge.
+type Net = (Vec<(usize, Pt)>, f32, f32);
+
 /// The sides of a pad, as in `Problem::blocks`.
 fn pad_sides(d: &crate::board::Pad, nl: usize) -> u32 {
     if d.kind == PadKind::Smd {
@@ -126,6 +136,10 @@ impl Problem {
     pub fn n_movable(&self) -> usize {
         self.movable.iter().filter(|m| **m).count()
     }
+    /// Whether a net that carries charge has a factor of its own (`net_q` other than 1).
+    pub fn net_charged(&self) -> bool {
+        self.net_q.iter().take(self.n_real).any(|q| *q != 1.0)
+    }
 
     /// `room`: the room round a part's pins, as a multiple of the engine's (`PIN_SPACE` per square
     /// root of its pads); above 1 the parts stand apart, leaving way for tracks.
@@ -135,6 +149,12 @@ impl Problem {
 
     /// As `from_board`, and the parts named in `shapes` (by reference) of several boxes.
     pub fn from_board_shaped(board: &Board, room: f64, shapes: &std::collections::HashMap<String, Shape>) -> Problem {
+        Self::from_board_charged(board, room, shapes, None)
+    }
+
+    /// As `from_board_shaped`, and the charge of each of the board's nets with a factor of its own
+    /// (a trial, GitHub #34): `net_q` per net of the board (`netq::of_board`), or None for 1.
+    pub fn from_board_charged(board: &Board, room: f64, shapes: &std::collections::HashMap<String, Shape>, net_q: Option<&[f32]>) -> Problem {
         let outline = Self::room(board);
         let board_area = outline.area();
         let nl = board.layers.len().max(1);
@@ -184,6 +204,7 @@ impl Problem {
             net_pins: Vec::new(),
             net_range: Vec::new(),
             net_w: Vec::new(),
+            net_q: Vec::new(),
             part_net_range: Vec::new(),
             part_nets: Vec::new(),
             inner: [0.0; 4],
@@ -201,17 +222,19 @@ impl Problem {
         let mut walls: Vec<([f32; 4], u32)> = Vec::new();
         let words = |b: &Aabb| [b.lo.x as f32, b.lo.y as f32, b.hi.x as f32, b.hi.y as f32];
         let weak = board.zone_nets();
-        // Per part, its pins: (offset from the middle in the frame of the part, net id).
+        // Per part, its pins: (offset from the middle in the frame of the part, net id). A net is
+        // its pins, its weight and the factor of its charge.
         let mut net_of: Vec<Option<usize>> = vec![None; board.nets.len()];
-        let mut nets: Vec<(Vec<(usize, Pt)>, f32)> = Vec::new();
-        let mut net_for = |nets: &mut Vec<(Vec<(usize, Pt)>, f32)>, board_net: Option<usize>, w: f32| -> usize {
+        let mut nets: Vec<Net> = Vec::new();
+        let mut net_for = |nets: &mut Vec<Net>, board_net: Option<usize>, w: f32| -> usize {
             if let Some(b) = board_net {
                 if let Some(i) = net_of[b] {
                     return i;
                 }
                 net_of[b] = Some(nets.len());
             }
-            nets.push((Vec::new(), w));
+            let q = board_net.and_then(|b| net_q?.get(b).copied()).unwrap_or(1.0);
+            nets.push((Vec::new(), w, q));
             nets.len() - 1
         };
         for (i, part) in board.parts.iter().enumerate() {
@@ -324,13 +347,13 @@ impl Problem {
             nets = live.into_iter().chain(dead).map(|(n, _)| n).chain(rest).collect();
         }
         // Only nets that reach two pins and a part that moves.
-        let kept = |(pins, _): &(Vec<(usize, Pt)>, f32)| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]);
+        let kept = |(pins, ..): &Net| pins.len() >= 2 && pins.iter().any(|(i, _)| p.movable[*i]);
         p.n_real = nets[..charged].iter().filter(|n| kept(n)).count();
         nets.retain(kept);
 
         // Pins sorted by part, each pin of one net; then the nets as lists of pin numbers.
         let mut by_part: Vec<Vec<(usize, Pt)>> = vec![Vec::new(); np];
-        for (n, (pins, _)) in nets.iter().enumerate() {
+        for (n, (pins, ..)) in nets.iter().enumerate() {
             for (i, off) in pins {
                 by_part[*i].push((n, *off));
             }
@@ -358,6 +381,7 @@ impl Problem {
             p.net_pins.extend(m);
             p.net_range.push([s, p.net_pins.len() as u32]);
             p.net_w.push(nets[n].1);
+            p.net_q.push(nets[n].2);
         }
         for i in 0..np {
             let [a, b] = p.part_pins[i];
@@ -468,10 +492,10 @@ impl Problem {
         r
     }
 
-    /// The board's tables in one buffer for the shader (`S` in place.wgsl): eleven words saying where
+    /// The board's tables in one buffer for the shader (`S` in place.wgsl): twelve words saying where
     /// each table starts, then the tables, floats as their bits.
     pub fn pack(&self) -> Vec<u32> {
-        let mut v = vec![0u32; 11];
+        let mut v = vec![0u32; TABLES];
         let put = |v: &mut Vec<u32>, slot: usize, words: Vec<u32>| {
             v[slot] = v.len() as u32;
             v.extend(words);
@@ -488,6 +512,7 @@ impl Problem {
         put(&mut v, 8, self.part_net_range.iter().flatten().copied().collect());
         put(&mut v, 9, self.part_nets.iter().flatten().copied().collect());
         put(&mut v, 10, self.blocks[..self.gpu_blocks()].iter().flat_map(|(b, s)| [b[0].to_bits(), b[1].to_bits(), b[2].to_bits(), b[3].to_bits(), *s]).collect());
+        put(&mut v, 11, fl(&self.net_q));
         // A storage buffer may not be empty, and is read in whole words of four.
         while !v.len().is_multiple_of(4) {
             v.push(0);
@@ -518,6 +543,7 @@ impl Problem {
             ("net_pins", u(&mut self.net_pins.iter().copied())),
             ("net_range", u(&mut self.net_range.iter().flatten().copied())),
             ("net_w", f(&mut self.net_w.iter().copied())),
+            ("net_q", f(&mut self.net_q.iter().copied())),
             ("part_net_range", u(&mut self.part_net_range.iter().flatten().copied())),
             ("part_nets", u(&mut self.part_nets.iter().flatten().copied())),
             ("inner", f(&mut self.inner.iter().copied())),
@@ -534,6 +560,8 @@ impl Problem {
         let u = |k: &str| -> Vec<u32> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).map(|x| x as u32).collect()).unwrap_or_default() };
         let f = |k: &str| -> Vec<f32> { u(k).into_iter().map(f32::from_bits).collect() };
         let np = j.get("np").and_then(|v| v.as_f64()).ok_or("a problem says how many parts it has")? as usize;
+        // A question that says nothing of the nets' charge factors has 1 for every net.
+        let net_q = if j.get("net_q").is_some() { f("net_q") } else { vec![1.0; u("net_range").len() / 2] };
         let p = Problem {
             np,
             movable: u("movable").iter().map(|m| *m != 0).collect(),
@@ -549,6 +577,7 @@ impl Problem {
             net_pins: u("net_pins"),
             net_range: u("net_range").as_chunks::<2>().0.to_vec(),
             net_w: f("net_w"),
+            net_q,
             part_net_range: u("part_net_range").as_chunks::<2>().0.to_vec(),
             part_nets: u("part_nets").as_chunks::<4>().0.to_vec(),
             inner: *f("inner").as_chunks::<4>().0.first().ok_or("a problem has a room")?,
@@ -563,7 +592,7 @@ impl Problem {
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             around: j.get("around").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         };
-        let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np;
+        let whole = p.movable.len() == np && p.side.len() == np && p.halo.len() == np && p.ext.len() == 4 * np && p.part_pins.len() == np && p.edge.len() == np && p.net_q.len() == p.net_range.len();
         if whole { Ok(p) } else { Err("a problem whose tables do not fit together".into()) }
     }
 

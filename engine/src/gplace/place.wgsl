@@ -20,7 +20,7 @@ struct Params {
 
 // Six storage buffers in all, so that the same shader runs in a browser (WebGPU lets a stage have
 // as few as eight; Chrome on a Mac gives ten) and natively (wgpu).
-// S: the board's tables, all in one, read only. S[0..11] are where each table starts, in words.
+// S: the board's tables, all in one, read only. S[0..12] are where each table starts, in words.
 @group(0) @binding(1) var<storage, read> S: array<u32>;
 // E: evolution, read only: the breeds (8 words each, P.pad1 of them), then from word 8 * P.c one
 // word per candidate, 1 if it is frozen.
@@ -124,6 +124,10 @@ fn pnl(t: u32) -> vec4<u32> { return u4(S[9] + 4u * t); }
 // What else is closed to the bodies: a box, and the sides it is closed to (P.nblock of them).
 fn block(k: u32) -> vec4<f32> { return f4(S[10] + 5u * k); }
 fn block_side(k: u32) -> u32 { return S[S[10] + 5u * k + 4u]; }
+// The factor of a net's charge (a trial). NETQ: some net of the board was given a factor other
+// than 1. Without it the factors are not read at all, so that the sums are the plain ones to the bit.
+const NETQ = false;
+fn netq(n: u32) -> f32 { return bitcast<f32>(S[S[11] + n]); }
 
 fn heat(id: u32) -> f32 { return bitcast<f32>(M[OH() + id]); }
 fn set_heat(id: u32, v: f32) { M[OH() + id] = bitcast<u32>(v); }
@@ -420,8 +424,9 @@ fn pair_push(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> ve
 
 // Charge (PCB-386, a trial). Every pin of a board's net (the first P.nreal nets) carries a charge.
 // Pins of different nets on different parts push each other apart: P.charge times
-// (1 + r/R0)^-P.cpow, less what that is at the reach P.creach, where it ends. Pins of one net do
-// not push: the wire's length pulls them together. P.charge 0: none of this runs.
+// (1 + r/R0)^-P.cpow, less what that is at the reach P.creach, where it ends, times the factors
+// of both their nets (netq). Pins of one net do not push: the wire's length pulls them together.
+// P.charge 0: none of this runs.
 const CHARGE_R0 = 0.5;
 
 // Do the outer boxes of two parts come nearer than the charges reach?
@@ -446,7 +451,13 @@ fn pair_charge(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u32) -> 
             let n2 = pins(m).y;
             if (n2 >= P.nreal || n2 == n1) { continue; }
             let r = distance(pa, q + pinq(m, rj));
-            if (r < P.creach) { e += pow(1.0 + r / CHARGE_R0, -P.cpow) - P.ccut; }
+            if (r < P.creach) {
+                if (NETQ) {
+                    e += netq(n1) * netq(n2) * (pow(1.0 + r / CHARGE_R0, -P.cpow) - P.ccut);
+                } else {
+                    e += pow(1.0 + r / CHARGE_R0, -P.cpow) - P.ccut;
+                }
+            }
         }
     }
     return P.charge * e;
@@ -469,7 +480,8 @@ fn pair_charge_slope(i: u32, p: vec2<f32>, ri: u32, j: u32, q: vec2<f32>, rj: u3
             let d = pa - (q + pinq(m, rj));
             let r = length(d);
             if (r < P.creach) {
-                let w = d / max(r, 1e-4) * pow(1.0 + r / CHARGE_R0, -P.cpow - 1.0);
+                var w = d / max(r, 1e-4) * pow(1.0 + r / CHARGE_R0, -P.cpow - 1.0);
+                if (NETQ) { w *= netq(n1) * netq(n2); }
                 g += vec3<f32>(w, dot(w, vec2<f32>(oa.y, -oa.x)));
             }
         }

@@ -31,7 +31,8 @@ fn overlap(alo: V2, ahi: V2, blo: V2, bhi: V2) -> f32 {
 }
 
 /// The charges of part i at p turned ri against those of part j at q turned rj, as place.wgsl
-/// has them (PCB-386): the energy, and its slope by where part i stands.
+/// has them (PCB-386): the energy, and its slope by where part i stands. Each pair of pins counts
+/// times the factors of both its nets (`Problem::net_q`).
 pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, q: V2, rj: u32) -> (f32, V2) {
     let (ea, eb) = (pr.ext_of(i, ri), pr.ext_of(j, rj));
     let gap = [(p[0] + ea[0] - (q[0] + eb[2])).max(q[0] + eb[0] - (p[0] + ea[2])), (p[1] + ea[1] - (q[1] + eb[3])).max(q[1] + eb[1] - (p[1] + ea[3]))];
@@ -56,8 +57,9 @@ pub fn pair_charge(pr: &Problem, run: &Run, i: usize, p: V2, ri: u32, j: usize, 
             let r = (d[0] * d[0] + d[1] * d[1]).sqrt();
             if r < run.creach {
                 let base = 1.0 + r / super::CHARGE_R0;
-                e += base.powf(-run.cpow) - cut;
-                let f = base.powf(-run.cpow - 1.0) / r.max(1e-4);
+                let qq = pr.net_q[n1] * pr.net_q[n2];
+                e += qq * (base.powf(-run.cpow) - cut);
+                let f = qq * base.powf(-run.cpow - 1.0) / r.max(1e-4);
                 g[0] += d[0] * f;
                 g[1] += d[1] * f;
             }
@@ -459,5 +461,60 @@ mod tests {
         // No charge, no energy.
         assert_eq!(charge(&pr, &Run::default(), &pos, &turn), 0.0);
         assert!(charge(&pr, &Run { charge: 3.0, ..Default::default() }, &pos, &turn) > 0.0);
+    }
+
+    /// A factor for each net's charge (GitHub #34): a pair of pins counts times the factors of both
+    /// its nets. With every net but two at 0 the energy is that of the two alone, times both their
+    /// factors; with every net at 1 it is the plain energy to the bit; and the slope stays the
+    /// energy's own.
+    #[test]
+    fn the_nets_factors_scale_the_charge() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 30, seed: 8, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let with = |q: &[f32]| Problem::from_board_charged(&board, 1.0, &Default::default(), Some(q));
+        let plain = Problem::from_board(&board, 1.0);
+        let (held, _) = plain.read(&board);
+        let (pos, turn) = super::super::starts(&plain, &held, 1, 5);
+        let run = Run { charge: 3.0, cpow: 1.0, creach: 30.0, ..Default::default() };
+        let nb = board.nets.len();
+        assert_eq!(charge(&with(&vec![1.0; nb]), &run, &pos, &turn), charge(&plain, &run, &pos, &turn));
+        assert_eq!(charge(&with(&vec![0.0; nb]), &run, &pos, &turn), 0.0);
+        // The two nets of the board with the most pads.
+        let mut pads = vec![0usize; nb];
+        for d in board.parts.iter().flat_map(|p| &p.pads).filter(|d| d.net != crate::board::NO_NET) {
+            pads[d.net] += 1;
+        }
+        let mut by: Vec<usize> = (0..nb).collect();
+        by.sort_by_key(|n| std::cmp::Reverse(pads[*n]));
+        let two = |qa: f32, qb: f32| {
+            let mut q = vec![0.0; nb];
+            (q[by[0]], q[by[1]]) = (qa, qb);
+            charge(&with(&q), &run, &pos, &turn)
+        };
+        let (one, six) = (two(1.0, 1.0), two(2.0, 3.0));
+        assert!(one > 1e-2, "the two nets push each other: {one}");
+        assert!((six - 6.0 * one).abs() < 1e-4 * six, "{six} against 6 x {one}");
+        assert_eq!(two(1.0, 0.0), 0.0);
+        // The slope with factors of all sorts.
+        let q: Vec<f32> = (0..nb).map(|n| 0.5 * (1 + n % 4) as f32).collect();
+        let pr = with(&q);
+        let mut seen = 0;
+        for i in 0..pr.np {
+            for j in (0..pr.np).filter(|&j| j != i) {
+                let (e, g) = pair_charge(&pr, &run, i, pos[i], turn[i], j, pos[j], turn[j]);
+                if e <= 1e-3 {
+                    continue;
+                }
+                seen += 1;
+                for a in 0..2 {
+                    let (mut lo, mut hi) = (pos[i], pos[i]);
+                    lo[a] -= 1e-2;
+                    hi[a] += 1e-2;
+                    let d = (pair_charge(&pr, &run, i, hi, turn[i], j, pos[j], turn[j]).0 - pair_charge(&pr, &run, i, lo, turn[i], j, pos[j], turn[j]).0) / 2e-2;
+                    assert!((d - g[a]).abs() <= 0.05 * g[a].abs().max(d.abs()) + 0.02, "parts {i} and {j}: slope {} against {}", g[a], d);
+                }
+            }
+        }
+        assert!(seen > 10, "{seen} pairs of parts in reach");
     }
 }

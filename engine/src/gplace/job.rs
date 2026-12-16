@@ -117,6 +117,13 @@ impl Job {
         }
         if run.charge > 0.0 {
             notes.push(format!("charge {} with power {} out to {} mm, the edge as {} charge(s): pins of different nets push each other apart (a trial)", run.charge, run.cpow, run.creach, run.cedge));
+            // The nets whose charge has a factor of its own (GitHub #34).
+            let own: Vec<f32> = pr.net_q.iter().take(pr.n_real).copied().filter(|q| *q != 1.0).collect();
+            if !own.is_empty() {
+                let (least, most) = (own.iter().copied().fold(f32::INFINITY, f32::min), own.iter().copied().fold(0.0, f32::max));
+                let range = if least == most { format!("of {most}") } else { format!("from {least} to {most}") };
+                notes.push(format!("{} net(s) with a charge factor of their own, {range}: their pins push that many times as hard (a trial)", own.len()));
+            }
         }
         if run.aturn > 0.0 {
             notes.push(format!("parts at any angle: {:.1} degrees a mm, courtyards' corners rounded by {} mm (a trial)", run.aturn.to_degrees(), pr.around));
@@ -141,7 +148,9 @@ impl Job {
     pub fn start(board: &Board, r: &Json) -> Result<(Job, Json), String> {
         let mut b = board.clone();
         b.drop_copper();
-        let pr = Problem::from_board(&b, 1.0);
+        // The nets' charge factors, when the environment names their file (a trial, GitHub #34).
+        let net_q = super::netq::from_env()?.map(|t| super::netq::of_board(&b, &t));
+        let pr = Problem::from_board_charged(&b, 1.0, &Default::default(), net_q.as_deref());
         if pr.n_movable() == 0 {
             return Err("nothing on the board moves".into());
         }
@@ -282,6 +291,7 @@ pub fn asked(mut r: Json, lim: &Limits) -> Result<Job, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gplace::problem::TABLES;
 
     /// The trials a request names (the app's fields): the charge, the angle with its rounding and
     /// the step that turns the parts in place reach the run; a text that is no numbers is refused.
@@ -317,7 +327,10 @@ mod tests {
         // The tables start where the header says, in order, and end in whole words of four.
         let s = job.pr.pack();
         assert_eq!(s.len() % 4, 0);
-        assert!((0..10).all(|k| s[k] <= s[k + 1]) && s[0] == 11);
+        assert!((0..TABLES - 1).all(|k| s[k] <= s[k + 1]) && s[0] as usize == TABLES);
+        // The last of them the nets' charge factors, one a net: 1 when none were given.
+        assert!(s[TABLES - 1] as usize + job.pr.nn() <= s.len() && job.pr.net_q == vec![1.0; job.pr.nn()]);
+        assert!(s[s[TABLES - 1] as usize..][..job.pr.nn()].iter().all(|w| *w == 1f32.to_bits()));
         assert_eq!((s[1] - s[0]) as usize, job.pr.gpu_boxes().len() * 4);
         let score: Vec<Json> = (0..16).flat_map(|c| [Json::Num(50.0 + c as f64), Json::Num(0.0), Json::Num(0.0), Json::Num(50.0 + c as f64)]).collect();
         let p = job.plan(&Json::obj(vec![("score", Json::Arr(score))])).unwrap();
@@ -407,5 +420,63 @@ mod tests {
         assert_eq!(job.pr.pack(), pr.pack());
         assert_eq!((job.pr.np, job.pr.inner, job.run.cands, job.run.gens), (pr.np, pr.inner, 64, 3));
         assert_eq!((job.pos0.clone(), job.turn0.clone()), starts(&pr, &held, 64, 9));
+    }
+
+    /// The nets' charge factors (GitHub #34) go with the problem: through the question to
+    /// pcbcraft-gpu into the shader's table, each at its own net, and the run says so. Nets that
+    /// hold parts together keep 1. A question of an engine that knew no factors has 1 for all.
+    #[test]
+    fn the_nets_charge_factors_survive_the_trip() {
+        let text = crate::synth::board(&crate::synth::SynthParams { parts: 40, seed: 6, ..Default::default() });
+        let (board, _) = crate::kicad::parse(&text).unwrap();
+        let plain = Problem::from_board(&board, 1.0);
+        // Every third net of the board gets a factor that tells which net it is.
+        let q: Vec<f32> = (0..board.nets.len()).map(|n| if n % 3 == 0 { 1.0 + n as f32 / 8.0 } else { 1.0 }).collect();
+        let pr = Problem::from_board_charged(&board, 1.0, &Default::default(), Some(&q));
+        assert_eq!((pr.nn(), pr.n_real, pr.net_q.len()), (plain.nn(), plain.n_real, plain.nn()));
+        assert!(plain.net_q.iter().all(|f| *f == 1.0) && pr.net_q[pr.n_real..].iter().all(|f| *f == 1.0));
+        let own = pr.net_q.iter().filter(|f| **f != 1.0).count();
+        assert!(own > 3, "{own} nets with a factor");
+        // A net's factor is its board net's: found again by the pad its first pin is.
+        for n in 0..pr.n_real {
+            let k = pr.net_pins[pr.net_range[n][0] as usize] as usize;
+            let part = &board.parts[pr.pin_part[k] as usize];
+            let off = pr.pin_off[k * 4];
+            let pad = part.pads.iter().find(|d| d.net != crate::board::NO_NET && {
+                let o = crate::geom::rot(d.pos - part.center_local(), part.rot);
+                (o.x as f32, o.y as f32) == (off[0], off[1])
+            });
+            assert_eq!(pad.map(|d| q[d.net]), Some(pr.net_q[n]), "net {n}");
+        }
+        // The tables but for the factors are the plain ones; the factors are the last table.
+        let (s, s0) = (pr.pack(), plain.pack());
+        let at = s[TABLES - 1] as usize;
+        assert_eq!(s[..at], s0[..at]);
+        assert_eq!(s[at..at + pr.nn()].iter().map(|w| f32::from_bits(*w)).collect::<Vec<f32>>(), pr.net_q);
+        let (held, _) = pr.read(&board);
+        let mut ask_json = Json::parse(&ask(&pr, &held, 64, 3, 9, 0.0).write()).unwrap();
+        ask_json.set("charge", "3,1,30".into());
+        let job = asked(ask_json.clone(), &Limits::default()).unwrap();
+        assert_eq!(job.pr.net_q, pr.net_q);
+        assert_eq!(job.pr.pack(), s);
+        assert_eq!(job.notes.iter().filter(|n| n.contains("charge factor of their own")).count(), 1, "{:?}", job.notes);
+        // The shader reads the factors when there are some, and not otherwise.
+        assert!(shader_for(&job.pr, &job.run, true).contains("const NETQ = true;") && shader_for(&plain, &job.run, true).contains("const NETQ = false;"));
+        // Without the charge the factors are not spoken of, and without factors neither.
+        assert!(asked(Json::parse(&ask(&pr, &held, 64, 3, 9, 0.0).write()).unwrap(), &Limits::default()).unwrap().notes.iter().all(|n| !n.contains("factor")));
+        let mut old = Json::parse(&ask(&plain, &held, 64, 3, 9, 0.0).write()).unwrap();
+        old.set("charge", "3,1,30".into());
+        assert!(asked(old.clone(), &Limits::default()).unwrap().notes.iter().all(|n| !n.contains("factor")));
+        let mut pj = plain.to_json();
+        if let Json::Obj(fields) = &mut pj {
+            fields.retain(|(k, _)| k != "net_q");
+        }
+        old.set("problem", pj);
+        assert_eq!(asked(old, &Limits::default()).unwrap().pr.net_q, vec![1.0; plain.nn()]);
+        // Factors for another number of nets do not fit.
+        let mut short = pr.to_json();
+        short.set("net_q", Json::Arr(vec![Json::Num(1f32.to_bits() as f64)]));
+        ask_json.set("problem", short);
+        assert!(asked(ask_json, &Limits::default()).is_err());
     }
 }
