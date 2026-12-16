@@ -630,7 +630,8 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
-    // Courtyards of parts on the same side must not overlap.
+    // Courtyards of parts on the same side must not overlap; where the board's courtyards are
+    // shared (a trial, PCB-408), no pad or body of a part may stand on the courtyard of another.
     for i in 0..board.parts.len() {
         for j in i + 1..board.parts.len() {
             let (p, q) = (&board.parts[i], &board.parts[j]);
@@ -639,7 +640,7 @@ pub fn check(board: &Board) -> Report {
             }
             let (a, b) = (p.abs_body(), q.abs_body());
             // What stands wholly inside a frame (a shield's walls) is not on it.
-            let ov = p.shares(q, COURTYARD_TOL);
+            let ov = p.meets(q, COURTYARD_TOL, board.rules.shared_yards);
             if ov > 0.0 {
                 rep.violations.push(Violation {
                     kind: "courtyard",

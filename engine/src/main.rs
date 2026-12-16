@@ -222,6 +222,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --hot [--cell 3] [--top 8]: where the open links gather, the
                                            ends counted on a grid of cells, with the parts they are at
                                            (place --area takes a cell)
+                                           --yards shared|apart: the rule of the courtyards for this
+                                           check, whatever the project says (a trial, see place)
   pcbcraft render BOARD -o FILE.svg        picture of the board
   pcbcraft render BOARD --at X,Y [--radius R] [--layer L] [--net NAME] [--point N] -o FILE.png
                                            a close look at one place: the copper of layer L (default the
@@ -348,6 +350,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                            FILE has a net on a line: NET FACTOR, the net's name, blanks, a number
                            of 0 or more. Nets it does not name have 1. route --raise-open FILE
                            makes the file from the nets a routing left open
+      --yards shared|apart with --gpu, a trial: the rule of the courtyards. shared: courtyards
+                           may lie over one another, and no pad or body of a part (its pads and
+                           what the footprint draws on F.Fab) may stand on the courtyard of
+                           another, so that the room between two parts is the larger of theirs
+                           and not the sum. The choice is kept in the project beside the board
+                           (KiCad's courtyard overlaps ignored there), and check, probe and route
+                           read it from there. apart: as KiCad checks them, the default
       --angle DEG[,ROUND[,LEAST]]
                            with --gpu, a trial: parts stand at any angle, to a tenth of a degree,
                            not at quarter turns only, and the angle is found with the place. DEG
@@ -455,6 +464,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            commands are a loop. Keep the best round, not the last (two or three
                            rounds help on a large board, then the rounds swing), and count
                            clearance faults and dangling tracks with the open links
+      --yards shared|apart a trial: the rule of the courtyards for this routing, whatever the
+                           project says (see place)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
                            diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
@@ -1954,6 +1965,9 @@ fn print_check(b: &Board, rep: &drc::Report) {
     if rep.waiting > 0 {
         println!("waiting    {} part(s) beside the board, not placed yet: {} fault(s) among them not counted", rep.waiting, rep.waiting_faults);
     }
+    if b.rules.shared_yards {
+        println!("yards      shared: courtyards may lie over one another, and courtyard counts the parts with a pad or their body on the courtyard of another (a trial; the project ignores KiCad's courtyard overlaps)");
+    }
     if b.edges.is_empty() {
         println!("outline    none: the board has no edge (Edge.Cuts), so nothing was checked against it; KiCad's check will refuse it. place --fit or like draws one");
     }
@@ -2016,6 +2030,7 @@ fn learn_from_schematic(b: &mut Board, board: &Path) {
 
 fn check(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["json", "kicad", "hot"])?;
+    yards_option(&a)?;
     let (mut b, doc) = kicad::load(&a.board()?)?;
     if a.has("kicad") {
         return kicad_check(&a.board()?, a.has("json"));
@@ -2448,7 +2463,39 @@ fn hdi_of(b: &Board, a: &Args) -> Result<pcbcraft::hdi::Structure, String> {
 /// layers kept even). Each is a setting the engine reads from the environment (PCBCRAFT_GPLACE_…,
 /// PCBCRAFT_FREE_…), put there from the option so that a run the daemon makes has it too, and
 /// pcbcraft-gpu with it. `place`: the command places (else it routes).
+/// `--yards shared|apart`: the rule of the courtyards for this run (a trial, PCB-408), said before
+/// the board is read. Shared: courtyards may lie over one another, and no pad or body of a part
+/// may stand on the courtyard of another. Apart: as KiCad checks them.
+fn yards_option(a: &Args) -> Result<(), String> {
+    match a.get("yards") {
+        None => Ok(()),
+        Some(y @ ("shared" | "apart")) => {
+            std::env::set_var("PCBCRAFT_YARDS", y);
+            Ok(())
+        }
+        Some(other) => Err(format!("--yards: shared or apart, not '{other}'")),
+    }
+}
+
+/// The rule of the courtyards given with `--yards` is kept with the board: the project beside it
+/// ignores KiCad's courtyard overlaps (shared) or takes them for errors again (apart), and every
+/// command after reads the rule from there.
+fn keep_yards(a: &Args, out: &Path) {
+    let Some(y) = a.get("yards") else { return };
+    let shared = y == "shared";
+    let pro = out.with_extension("kicad_pro");
+    let rule = if shared { "shared: courtyards may lie over one another, no pad or body of a part on the courtyard of another (a trial)" } else { "apart: no two courtyards overlap, as KiCad checks them" };
+    match std::fs::read_to_string(&pro).ok().and_then(|t| kicad::project_with_yards(&t, shared)) {
+        Some(t) if std::fs::write(&pro, &t).is_ok() => println!("yards      {rule}; kept in {}, where KiCad's courtyard overlaps are {}", pro.display(), if shared { "ignored" } else { "errors" }),
+        _ => println!("yards      {rule}; for this run only, as no project lies beside the board to keep it in: PCBCRAFT_YARDS={y} says it to the commands after"),
+    }
+}
+
 fn trials(a: &Args, place: bool) -> Result<(), String> {
+    yards_option(a)?;
+    if place && a.has("yards") && !a.has("gpu") {
+        return Err("--yards is for placing on the GPU: give --gpu with it (the processor's placer keeps courtyards apart)".into());
+    }
     // So many numbers, none below nothing.
     let numbers = |v: &str, most: usize| {
         let f: Vec<&str> = v.split(',').collect();
@@ -5660,6 +5707,7 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         std::fs::write(f, svg::render(&b, &chk.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
     println!("wrote {}", out.display());
+    keep_yards(a, out);
     let mut m = project::characterize(&b, &chk);
     m.set("seconds", ((done.seconds * 10.0).round() / 10.0).into());
     let params = Json::obj(vec![

@@ -111,6 +111,10 @@ pub struct Part {
     pub pads: Vec<Pad>,
     /// Courtyard in the part's own frame.
     pub body: Aabb,
+    /// What stands on the board, in the part's own frame: the box round its pads and round its
+    /// body as the footprint draws it (F.Fab), within the courtyard. The courtyard without the
+    /// room it keeps round the part.
+    pub core: Aabb,
     /// A frame: the box in its middle, in the part's own frame, where other parts may stand (the
     /// walls of a shield round what it covers). From a courtyard drawn as a ring, or, for a
     /// footprint with no courtyard, from pads of one net that ring an empty middle.
@@ -152,7 +156,35 @@ impl Part {
     /// The area the courtyards of the two parts share, each drawn in by `tol`: none when one
     /// stands wholly in the hollow of the other. The sides they are on are not looked at.
     pub fn shares(&self, o: &Part, tol: f64) -> f64 {
-        let (a, b) = (self.abs_body().grow(-tol), o.abs_body().grow(-tol));
+        self.box_shares(self.body, o, o.body, tol)
+    }
+
+    /// The area two parts stand on each other's ground, by the rule of the board's courtyards
+    /// (`Rules::shared_yards`). Apart, as KiCad checks them: what the courtyards share. Shared
+    /// (a trial, PCB-408): the courtyards may lie over one another, and no pad or body of a part
+    /// may stand on the courtyard of another, so it is what the core of either shares with the
+    /// courtyard of the other.
+    pub fn meets(&self, o: &Part, tol: f64, shared: bool) -> f64 {
+        if shared {
+            self.box_shares(self.core, o, o.body, tol).max(self.box_shares(self.body, o, o.core, tol))
+        } else {
+            self.shares(o, tol)
+        }
+    }
+
+    /// A box of the part's own frame on the board, as an axis aligned box.
+    fn abs_box(&self, b: Aabb) -> Aabb {
+        let mut out = Aabb::empty();
+        for p in [b.lo, b.hi, Pt::new(b.lo.x, b.hi.y), Pt::new(b.hi.x, b.lo.y)] {
+            out.add(self.to_abs(p));
+        }
+        out
+    }
+
+    /// The area a box of this part (`mine`, in its own frame) shares with a box of the other
+    /// (`theirs`), each drawn in by `tol`: none when one stands wholly in the hollow of the other.
+    fn box_shares(&self, mine: Aabb, o: &Part, theirs: Aabb, tol: f64) -> f64 {
+        let (a, b) = (self.abs_box(mine).grow(-tol), o.abs_box(theirs).grow(-tol));
         let mut ov = a.overlap(&b);
         if ov <= 0.0 {
             return 0.0;
@@ -161,7 +193,11 @@ impl Part {
         // the box round it. Where the two are apart along a side of either they share nothing.
         let quarter = |p: &Part| (p.rot / 90.0 - (p.rot / 90.0).round()).abs() < 1e-6;
         if !quarter(self) || !quarter(o) {
-            let d = turned_overlap(&self.turned_body(tol), &o.turned_body(tol));
+            let corners = |p: &Part, b: Aabb| {
+                let b = b.grow(-tol);
+                [b.lo, Pt::new(b.hi.x, b.lo.y), b.hi, Pt::new(b.lo.x, b.hi.y)].map(|q| p.to_abs(q))
+            };
+            let d = turned_overlap(&corners(self, mine), &corners(o, theirs));
             if d <= 0.0 {
                 return 0.0;
             }
@@ -169,6 +205,17 @@ impl Part {
         }
         let within = |x: &Aabb, h: Option<Aabb>| h.is_some_and(|h| x.lo.x >= h.lo.x - 1e-9 && x.lo.y >= h.lo.y - 1e-9 && x.hi.x <= h.hi.x + 1e-9 && x.hi.y <= h.hi.y + 1e-9);
         if within(&a, o.abs_hollow()) || within(&b, self.abs_hollow()) { 0.0 } else { ov }
+    }
+
+    /// The box the placer on the GPU packs: the courtyard, or with shared courtyards (a trial,
+    /// PCB-408) the box half way between the core and the courtyard, so that two parts of the same
+    /// room round them stand with the core of each at the edge of the other's courtyard.
+    pub fn packed(&self, shared: bool) -> Aabb {
+        if !shared || self.core.is_empty() {
+            return self.body;
+        }
+        let mid = |a: Pt, b: Pt| Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+        Aabb { lo: mid(self.body.lo, self.core.lo), hi: mid(self.body.hi, self.core.hi) }
     }
 
     /// Middle of the part in its own frame: the middle of its pads, which is what the eye lines
@@ -268,6 +315,10 @@ pub struct Rules {
     pub hole_to_hole: f64,
     /// Smallest text the project's own rules allow, mm. 0: the project does not say.
     pub text_height: f64,
+    /// Courtyards may lie over one another, and no pad or body of a part may stand on the
+    /// courtyard of another (a trial, PCB-408). So when the project ignores KiCad's courtyard
+    /// overlaps (`rule_severities.courtyards_overlap`), or `PCBCRAFT_YARDS=shared` says so.
+    pub shared_yards: bool,
 }
 
 impl Default for Rules {
@@ -281,6 +332,7 @@ impl Default for Rules {
             hole_clearance: 0.25,
             hole_to_hole: 0.25,
             text_height: 0.0,
+            shared_yards: false,
         }
     }
 }
