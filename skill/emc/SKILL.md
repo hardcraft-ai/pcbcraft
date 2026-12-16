@@ -25,8 +25,8 @@ are decided there, and this skill says what EMC asks of them. Step 4 comes after
   you ask the user instead, as step 2 says.
 - **The build-up and the planes are agreed** (skill board-setup). When `pcbcraft calc BOARD` says `the board has
   no plane`, stop and settle that first: nothing in step 4 can be judged without one.
-  `pcbcraft planes BOARD --net GND --net +3V3` gives the inner layers to those nets (it takes the tracks up:
-  route again). A two-layer board has no inner layer: ground is poured on its back in KiCad, or it gets four.
+  `pcbcraft planes BOARD --net GND --net +3V3` gives the inner layers to those nets (`+3V3` stands for the
+  board's own supply net; it takes the tracks up: route again). A two-layer board has no inner layer: ground is poured on its back in KiCad, or it gets four.
 - **The nets are sorted into classes** (skill netclasses). Without them `route` says that every net goes with
   the Default track.
 
@@ -296,7 +296,7 @@ at by eye. Where no command checks a condition, you look, and you say that you l
 |---|---|---|
 | The build-up; the plane each signal layer runs over, and how far away | `pcbcraft calc BOARD` | says when the build-up is none of the fab's; `pcbcraft stackups N` lists those, `pcbcraft layers BOARD N --stackup NAME` sets one (writes) |
 | Which net each plane carries | `pcbcraft info BOARD`, `pcbcraft planes BOARD --list` | each layer's role and zones |
-| Ground whole under a fast net | `pcbcraft line BOARD NET…` | `reference whole under all of it`, or the length and places where it is broken and by what |
+| Ground whole under a fast net | `pcbcraft line BOARD NET…` | `reference whole under all of it`, or the length and places where it is broken and by what (it then ends with status 1: a finding, not a failure) |
 | A fast net on a layer over a supply plane | the same | told as `no ground on LAYER`; `--ground SUPPLY` then asks whether that plane is whole under it |
 | Ground vias beside a fast net | `pcbcraft line BOARD NET --reach 2.5` | how many, and the longest stretch without one |
 | Ground vias laid (writes) | `pcbcraft fence BOARD NET --pitch 2.5`; one at a time `pcbcraft copper BOARD --via GND:X,Y` | each via checked; those with no room left out and counted |
