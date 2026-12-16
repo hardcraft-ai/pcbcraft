@@ -117,6 +117,17 @@ of *Place* when the placer is the GPU: *Net charge*, *parts at any angle* with i
 angle* (`--any-angle`) and *Stages, parts placed again* (`--replace`) with the net charge and the turning of those
 placements (`--charge`, `--angle`).
 
+A fourth goes with `--charge`: `--net-charge FILE` gives each net's charge a factor of its own. The file has a net
+on a line, `NET FACTOR` (the net's name, blanks, a number of 0 or more), and a net it does not name has 1. A routing
+writes the file: `route --raise-open FILE` multiplies the factor of every net it left with open links by 1.5
+(`FILE,FACTOR` for another), nets a plane carries aside, and leaves the other lines alone. So the two commands are
+a loop: place with the file, route with `--raise-open`, place again. Keep each round's board and take the best, not
+the last: two or three rounds help on a large board, after that the rounds swing. Count clearance faults and
+dangling tracks with the open links when choosing. Doubling the factor was too much. `route --router fluva
+--replace` takes `--net-charge` too, for the placements it asks. The free router has one more trial of its own,
+`--balance BETA`, which spreads the copper evenly over the layers (`docs/fluva.md`). The app has no fields for
+these three yet.
+
 - `legal`: how many parts were moved at the end to stand free of one another, and how many found room only for
   their body or their pads, not their whole courtyard. Those are the parts to look at.
 - `note     a full board`: the parts were placed closer to one another than usual, as there is no room for more.

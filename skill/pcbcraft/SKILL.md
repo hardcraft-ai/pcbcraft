@@ -377,7 +377,7 @@ How it works and what was measured: `docs/fluva.md`.
 
 ## Trials: charges, parts at any angle, the placement asked again while routing
 
-Four things are in pcbcraft as trials: they work and check clean, they are measured on a handful of boards only,
+Six things are in pcbcraft as trials: they work and check clean, they are measured on a handful of boards only,
 and each is off unless its option is given. Offer them when the plain run leaves links open or the user asks for
 them; do not use them unasked on a board that is on its way to the fab. Always make the plain run too, with `-o`
 to another file, and show both: links open, track length, vias, and the two boards side by side. The plain run is
@@ -399,6 +399,12 @@ pcbcraft route ANGLED.kicad_pcb --router fluva --any-angle -o ANGLED-ROUTED.kica
 pcbcraft route CHARGED.kicad_pcb --router fluva --replace 3 --charge 3,1,30 -o REPLACED.kicad_pcb
 # 4. The charges as a terrain for the router: a track costs more among other nets' pads
 pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
+# 5. A charge factor for each net, raised on the nets a routing left open: a loop of two commands
+pcbcraft route CHARGED.kicad_pcb --raise-open Q.txt -o ROUND0.kicad_pcb
+pcbcraft place board.kicad_pcb --gpu --charge 3,1,30 --net-charge Q.txt -o PLACED1.kicad_pcb
+pcbcraft route PLACED1.kicad_pcb --raise-open Q.txt -o ROUND1.kicad_pcb
+# 6. The copper spread evenly over the layers
+pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pcb
 ```
 
 - `--charge S[,POWER[,REACH[,EDGE]]]` (with `place --gpu`). `3,1,30` is the one that was measured: on seven
@@ -422,6 +428,22 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --terrain 1 -o TERRAIN.kicad_pcb
   came out 2 to 3 % shorter with 3 and 6 stages.
 - `--terrain W` (with `route --router fluva`): first measurements are mixed (fewer vias and less track on one board,
   two links more open); `1` is the weight to start from.
+- `--net-charge FILE` (with `place --gpu --charge`) and `--raise-open FILE[,FACTOR]` (with `route`, any router):
+  each net's charge gets a factor of its own, so that the nets a routing could not close get more room round
+  their pins in the next placement. `FILE` has a net on a line, `NET FACTOR`; nets it does not name have 1.
+  `--raise-open` multiplies the factor of every net left with open links by 1.5, nets a plane carries (GND and
+  such) aside, makes the file if it is not there and leaves the other lines alone; it prints a `raise-open` line
+  with the number of nets and the largest factor. Place and route again with the same file, each round to files
+  of its own. Measured on two boards: an 800-part six-layer board went from 22 links open to 16 in round 2 and was
+  worse after (28, 28, 30); a 108-part card went from 2 to 6 open to 1 on three seeds. So: two or three rounds,
+  and **keep the best round, not the last**, for the rounds swing. Choose it by open links plus half the clearance
+  faults and dangling tracks, or a round with faults wins. Doubling (`FILE,2`) made every round worse on the
+  large board: the parts pushed apart ran into others. `route --router fluva --replace … --charge … --net-charge
+  FILE` gives the factors to the placements asked while routing; that is not measured yet.
+- `--balance BETA` (with `route --router fluva`): before each net a layer costs more the more copper it holds,
+  pads and vias counted. `1` evened the layers out on a six-layer card in three placements, with 3 to 7 % less
+  copper and 15 to 20 % more vias; the links left open went either way. `3` was too much. Offer it for shorter
+  copper or even layers, not for closing links.
 
 Each prints a `note` or a `fluva:` line saying it is a trial and with which numbers. What is not there: the grid
 router takes none of them, `explore` and `optimise` do not try them by themselves, and the app has no buttons for
