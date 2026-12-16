@@ -852,6 +852,11 @@ placements through the queue, show them and let the user choose or hone the chea
 say that choice early, with the fab's price for both layer counts when the user has it; pcbcraft does not know
 the fab's board prices. The other choices to put beside it: a larger board, parts in packages that are easier to
 route, another placement, other roles for the layers.
+A product that must pass EMC tests (anything sold with a cable, a clock or a radio) has its design conditions
+gone through with the user before placing and checked after routing: what it must meet, where its noise comes
+from and gets out, reference planes, return current, edges, clocks, regulators, every connector, reset lines,
+footprints for tuning later, each held against what `calc`, `line`, `check` and `style` show:
+`skill/emc/SKILL.md`. It gives no verdict; a test lab does.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
 After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.

@@ -76,6 +76,9 @@ Layers and planes:
   tracks gets a direction across its neighbour's.
 - **6 layers and up**: every signal layer next to a plane; ground planes more than power planes.
 - Two planes for the same net, a plane with no zone filled, or a supply with many pads and no plane: point it out.
+- For a product that must pass EMC tests, which plane each signal layer runs over and how far away
+  (`pcbcraft calc BOARD`) decides more than the count: that is the `emc` skill. Point there, and do not repeat
+  its work here.
 
 Directions per layer (`h`, `v`, `45`, `135`, `x` both diagonals, `any`, `plane`, front first):
 - Neighbouring signal layers cross: h over v, 45 over 135. Two signal layers with the same direction next to each

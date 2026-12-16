@@ -89,6 +89,8 @@ Before placing, look for what does not add up, and say it plainly:
 - a class wider than the pads of many of its pins, or a supply class too narrow for its current;
 - more layers than the nets need, or too few for the pins per square centimetre of the densest part;
 - an inner layer with nothing on it, a four-layer board without a ground plane;
+- a product sold with a cable, a fast clock or a radio, and nothing said yet of what its EMC tests ask of the
+  layers, the edges and the connectors (the emc skill goes through it, before placing);
 - a via larger than the room between the pins of the finest part;
 - parts without a footprint, a number to buy, or a 3D model where the height matters (the part-models skill);
 - anything outside the fab's limits (`pcbcraft check BOARD` says so).

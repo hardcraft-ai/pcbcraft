@@ -174,6 +174,10 @@ radio lines have something to keep away from. Pairs already in a class of their 
 named beside `Fast` wherever a class keeps apart. The switching node of a converter is not digital, and disturbs in
 the same way: its class (`Switching`) is named there too.
 
+What a product's EMC tests ask of these nets beyond a class (ground under them all the way, a ground via at each
+layer change, a series resistor at the source, room from the edge and from nets that go to a connector) is in
+skill emc.
+
 ### Analog lines
 
 A net whose voltage is the information: the inputs and the reference of a converter, a sensor bridge, a thermocouple
