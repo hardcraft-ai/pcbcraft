@@ -1829,9 +1829,10 @@ impl Doc {
     }
 
     /// Labels whose room on the page runs into another label's: the two texts, and where the
-    /// second of them stands.
+    /// second of them stands. By the room the names surely take as drawn, not the wider one a new
+    /// label is given: names side by side with a gap between them are clear of each other.
     pub fn labels_on_each_other(&self) -> Vec<(String, String, (f64, f64))> {
-        let rooms = self.label_rooms();
+        let rooms: Vec<(usize, [f64; 4])> = self.label_rooms().into_iter().map(|(i, _)| (i, check::drawn(&self.items()[i]))).collect();
         let text = |i: usize| self.items()[i].text(1).unwrap_or("").to_string();
         let mut out = Vec::new();
         for (n, (i, a)) in rooms.iter().enumerate() {
