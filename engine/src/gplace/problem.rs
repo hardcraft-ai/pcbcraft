@@ -193,6 +193,7 @@ impl Problem {
         let open = |part: &crate::board::Part, movable: bool| !movable && (part.abs_body().area() > 0.4 * board_area || part.hollow.is_some());
         let moves = |part: &crate::board::Part| !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
         let spacing = spacing_from_env();
+        let trim = std::env::var("PCBCRAFT_GPLACE_TRIM").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0 && v.is_finite()).unwrap_or(0.0);
         let full_halo = |part: &crate::board::Part| spacing / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
         // How near the edge a part may come at the least.
         let near = (board.rules.edge_clearance + 0.05).min(EDGE_MARGIN);
@@ -277,7 +278,9 @@ impl Problem {
             let shape = shapes.get(&part.refdes);
             let halo = match shape {
                 Some(s) => s.halo,
-                None => ease * full_halo(part),
+                // A control for the trial of shared courtyards (PCB-415): the room round every part
+                // less by so many mm (PCBCRAFT_GPLACE_TRIM), after what a full board takes of it.
+                None => (ease * full_halo(part) - trim).max(0.0),
             };
             let big = open(part, movable);
             // Its pads in each turn, each with half the clearance; two of them clear touch at most.
