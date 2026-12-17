@@ -73,7 +73,7 @@
   <div class="merkki"><span class="pallo" aria-hidden="true"></span>PCBCraft sandbox</div>
   <div class="pika"><span>Route:</span>
     <button id="helppo" class="paa" disabled title="a small new board, made, placed and routed" data-umami-event="sandbox-easy">EASY</button>
-    <button id="vaikea" class="paa" disabled title="a large, dense new board, made, placed and routed" data-umami-event="sandbox-hard">HARD</button>
+    <button id="vaikea" class="paa" disabled title="a large, dense new board of four layers, made, placed and routed" data-umami-event="sandbox-hard">HARD</button>
     <button id="palikat" aria-pressed="false" title="the parts as toy bricks" data-umami-event="sandbox-bricks">🧱 Bricks</button>
     <button id="linkki" disabled title="a link that opens this board: the same parts in the same places, routed anew" data-umami-event="sandbox-link">🔗 Copy link</button></div>
   <p>Make up a circuit board, let PCBCraft place the parts and route the tracks, and compare the runs. The engine runs in your browser as WebAssembly: nothing is uploaded.</p>
@@ -380,7 +380,7 @@ const PIKA_GPU = 8; // s
 const TIHEA = { vaikea: 0.4 }; // the share of the board its parts take; the others are sized to the parts
 const PIKALEVYT = {
   helppo: { osat: 24, kerros: 2, kierrokset: 40 },
-  vaikea: { osat: 150, kerros: 2, kierrokset: 60 },
+  vaikea: { osat: 150, kerros: 4, kierrokset: 60 }, // four layers: FLUVA routes it in about a minute and a half, on two not in four
 };
 async function pikalevy(mika) {
   napit(true);
