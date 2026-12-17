@@ -2790,10 +2790,15 @@ fn route_link(a: &Args) -> Result<bool, String> {
             let mut bare = b.clone();
             bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
             bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
-            let bundle = corridor::lanes(&bare, &ask.nets, &path, layer, ask.width, ask.gap)?;
+            // The path is where the bundle should go, the width how far from it it may: a lane
+            // that would run into other copper moves its leg aside inside the strip.
             let gap = ask.gap.unwrap_or_else(|| ask.nets.iter().map(|&n| b.class_of(n).clearance).fold(b.rules.clearance, f64::max));
+            let (bundle, way, aside) = corridor::fit(&bare, &ask.nets, &path, layer, ask.width, ask.gap, c.width)?;
             if bundle.gate + 2.0 * gap > c.width + 1e-9 {
                 return Err(format!("--corridor-width {}: the bundle is {:.2} mm across, {:.2} mm where it fans out at its ends, and needs {:.2} mm with its clearance at both sides", c.width, bundle.width, bundle.gate, bundle.gate + 2.0 * gap));
+            }
+            if aside > 0.0 {
+                println!("  fitted     the path as given runs into other nets' copper: its legs moved aside by up to {aside:.2} mm inside the corridor, to {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
             }
             for l in corridor::bundle_lines(&b, &bundle, layer) {
                 println!("{l}");

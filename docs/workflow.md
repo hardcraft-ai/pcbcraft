@@ -325,7 +325,10 @@ bundle lies on (left out: the layer most of the nets' pads are on).
 The command tells what it made of it before it routes: how wide and long the corridor is, how many of these
 tracks fit side by side, at which parts the pads are, and the order of the lanes. It refuses, with the reason,
 a path whose end is too close to the pads for the bundle to fan in, a turn too sharp for the bundle's width,
-and a way that is not free: copper of other nets, a keepout or the board's edge in a lane. Nets whose pads
+and a way that is not free: copper of other nets, a keepout or the board's edge in a lane. Before it refuses
+that, it moves the legs of the path aside inside the corridor, a leg at a time and the least that frees the way,
+and says in a `fitted` line which path the bundle took: the path is where the bundle should go, the width how far
+from it it may, so a rough path in a wide corridor is enough on a dense board. Nets whose pads
 stand in another order at the far end cross there, and the command says so (`crossed`): such a bundle is better
 turned at one end, or its nets swapped where the part allows it. Try it on a copy first
 (`pcbcraft try route board --link … --corridor …`), and see the result drawn before it is kept.

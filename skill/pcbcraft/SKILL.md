@@ -799,12 +799,15 @@ and the pads' neighbourhoods. `--on` names the layer. The nets' old copper is ta
   nets on another layer in a run of their own.
 - A refusal says what to change: the first or last leg too short for the bundle to fan in (start the path
   farther from the pads), a turn too sharp for the bundle's width (longer legs or a gentler turn), the way not
-  free (other nets' copper, a keepout or the board's edge in a lane: take another way, or lay those nets again
-  afterwards).
-- On a routed, dense board the first path is seldom free for a stiff bundle: a via or a pad of another net
-  stands in one lane. The refusal names each with its place; shift that leg by half a millimetre, or the turn
-  before it, and try again (a handful of tries on a copy cost a second each). End the path at the last turn and
-  let its last leg come to the pads at a slant where a straight one beside them would be too short.
+  free (see below).
+- The path is where the bundle should go, the width how far from it it may. Where a lane of the path as given
+  would run into a via, a pad or a track of another net, the legs are moved aside inside the corridor, the least
+  that frees the way, and a `fitted` line gives the path taken (on a routed four-layer board: 0.35 mm aside, a
+  second in all). So a rough path with a generous `--corridor-width` is enough on a dense board. When no leg
+  moved inside the corridor frees it, the refusal names what stands there with its place: widen the corridor,
+  lead the path another way, or lay those nets again afterwards.
+- End the path at the last turn and let its last leg come to the pads at a slant where a straight one beside
+  them would be too short ("no room to turn").
 - A pad of these nets away from the corridor (a test point, a pull-up) is named and left open: `route widget
   --link NET` joins it afterwards and keeps the bundle.
 - Take the points of the path from the board: `pcbcraft room` and the pictures (`render --at X,Y`) show where the

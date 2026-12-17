@@ -197,3 +197,31 @@ fn rows_one_behind_the_other_come_out_interleaved() {
         assert!(drc::check(&b).unconnected.is_empty(), "{}", kind.name());
     }
 }
+
+/// Other copper in a lane of the path as given: the bundle is refused there, and fitted beside
+/// it where the corridor is wide enough to go round.
+#[test]
+fn a_leg_is_moved_aside_where_the_path_is_not_free() {
+    let mut b = board();
+    // A short piece of the first net across the middle of the bottom leg.
+    b.tracks.push(pcbcraft::board::Track { a: Pt::new(20.0, 23.9), b: Pt::new(20.0, 24.1), width: 0.2, layer: 0, net: 1, locked: true });
+    let nets: Vec<usize> = (2..=NETS).collect();
+    let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(e.contains("the way is not free"), "{e}");
+    // In a corridor no wider than the bundle there is nowhere to go.
+    let narrow = corridor::fit(&b, &nets, &path(), 0, None, None, 2.0).unwrap_err();
+    assert!(narrow.contains("the way is not free"), "{narrow}");
+    let (bundle, way, aside) = corridor::fit(&b, &nets, &path(), 0, None, None, 5.0).unwrap();
+    assert!(aside > 1.0 && aside < 1.61, "{aside}");
+    assert_eq!(way.len(), path().len());
+    // Only the bottom leg moved: the ends are where they were given.
+    assert!(way[0].dist(path()[0]) < 1e-9 && way[5].dist(path()[5]) < 1e-9, "{way:?}");
+    assert!((way[2].y - way[3].y).abs() < 1e-9 && (way[2].y - 24.0).abs() > 1.0, "{way:?}");
+    let mut laid = b.clone();
+    laid.tracks.extend(bundle.tracks.iter().cloned());
+    let chk = drc::check(&laid);
+    assert_eq!(chk.count("clearance") + chk.count("edge"), 0, "{:?}", chk.violations);
+    // A free path comes back as it was given.
+    let (_, same, none) = corridor::fit(&board(), &nets, &path(), 0, None, None, 5.0).unwrap();
+    assert!(none == 0.0 && same == path());
+}
