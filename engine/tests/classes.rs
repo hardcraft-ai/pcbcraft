@@ -352,3 +352,77 @@ fn a_class_stands_at_its_edge_and_out_of_an_area() {
         assert!(body.hi.y <= mid + 1e-6, "{} is in the area", board.parts[i].refdes);
     }
 }
+
+/// Ground left out of the class the supplies are in is told of (issue #35): it would be laid at
+/// the default width beside supply tracks several times as wide. With ground in the class, or
+/// with no supply wider than it, nothing is said.
+#[test]
+fn ground_narrower_than_the_supplies_is_told_of() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 1, layers: 4, placed: true, ..Default::default() })).unwrap();
+    assert_eq!(classes::thin_grounds(&board), None, "nothing is sorted yet: every net has the same track");
+    let seen = classes::digest(&board);
+    let sign = |s: &str| seen.iter().find(|i| i.signs.iter().any(|x| x == s)).unwrap_or_else(|| panic!("no {s} net")).name.clone();
+    let (ground, supply) = (sign("ground"), sign("supply"));
+    let apply = |board: &mut Board, nets: &[&str]| {
+        let asked = format!(r#"{{"classes": [{{"name": "Power", "track_width": 0.4, "nets": [{}]}}]}}"#, nets.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "));
+        let mut project = Json::obj(vec![]);
+        classes::write_project(&mut project, &classes::parse_specs(&Json::parse(&asked).unwrap()).unwrap());
+        board.classes.clear();
+        board.net_class.iter_mut().for_each(|k| *k = 0);
+        kicad::rules_from_project(&Json::parse(&project.pretty()).unwrap(), board);
+    };
+    apply(&mut board, &[&supply]);
+    let said = classes::thin_grounds(&board).expect("ground is in Default, the supply in Power");
+    assert!(said.contains(&format!("ground {ground} (")) && said.contains("class Default") && said.contains("(Power, track 0.4 mm)") && said.ends_with(&format!("pcbcraft widen BOARD {ground} widens what is laid already")), "{said}");
+    assert_eq!(drc::check(&board).to_json(&board).get("thin_ground").and_then(|v| v.as_str()), Some(said.as_str()));
+    apply(&mut board, &[&supply, &ground]);
+    assert_eq!(classes::thin_grounds(&board), None);
+    // Ground alone in the wide class is as it should be.
+    apply(&mut board, &[&ground]);
+    assert_eq!(classes::thin_grounds(&board), None);
+}
+
+/// A classes file is tried on a copy (issue #36): `try` says what it would change and leaves the
+/// project as it was, --keep takes the board with its project file, and -o writes the board and
+/// the project file elsewhere, also for a board outside the workspace.
+#[test]
+fn a_classes_file_is_tried_on_a_copy() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-classes-try-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("made")).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    run(&["synth", "-o", "made/made.kicad_pcb", "--parts", "30", "--layers", "4", "--placed"]);
+    let (code, said) = run(&["adopt", "made"]);
+    assert_eq!(code, Some(0), "{said}");
+    std::fs::write(dir.join("cls.json"), r#"{"classes": [{"name": "Power", "track_width": 0.4, "nets": ["VCC"]}]}"#).unwrap();
+    let board = dir.join("home/made/kicad/made.kicad_pcb");
+    let (pro, was) = (board.with_extension("kicad_pro"), std::fs::read(&board).unwrap());
+
+    let (code, said) = run(&["try", "classes", "made", "--apply", "cls.json"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("a net class that was not there: Power") && said.contains("nets in another class: VCC (Default → Power)") && said.contains("kept       nothing"), "{said}");
+    assert!(said.contains("warning    ground GND"), "{said}");
+    assert!(!pro.exists() && std::fs::read(&board).unwrap() == was, "the project is as it was");
+
+    // Outside the workspace: to another file with -o, never over the board itself.
+    std::fs::create_dir_all(dir.join("copy")).unwrap();
+    std::fs::copy(&board, dir.join("copy/b.kicad_pcb")).unwrap();
+    let (code, said) = run(&["classes", "copy/b.kicad_pcb", "--apply", "cls.json", "-o", "copy/out.kicad_pcb"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(dir.join("copy/out.kicad_pcb").is_file() && !dir.join("copy/b.kicad_pro").exists(), "{said}");
+    assert!(std::fs::read_to_string(dir.join("copy/out.kicad_pro")).unwrap().contains("Power"));
+    let (code, said) = run(&["classes", "copy/b.kicad_pcb", "--apply", "cls.json", "-o", "copy/b.kicad_pcb"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("does not write over a board there"), "{said}");
+
+    let (code, said) = run(&["try", "classes", "made", "--apply", "cls.json", "--keep"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("kept       the result is the board now"), "{said}");
+    let (b, _) = kicad::load(&board).unwrap();
+    assert_eq!(b.class_of(b.nets.iter().position(|n| n == "VCC").unwrap()).name, "Power");
+    let _ = std::fs::remove_dir_all(&dir);
+}

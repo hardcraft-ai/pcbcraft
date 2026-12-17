@@ -104,7 +104,14 @@ class that named it before) and the lengths that must agree into the `.kicad_dru
 reads. Rules you wrote yourself in that file stay, and so do the rules of classes not in this file. It warns about
 a name that matches no net, a net asked into two classes, a figure below the fab's standard (a via by the fab's own rule:
 at JLCPCB a 0.2 mm hole in a 0.45 mm pad costs nothing extra), nets that end on
-pads narrower than their track, and a clearance larger than the gaps between the pads themselves.
+pads narrower than their track, a clearance larger than the gaps between the pads themselves, and ground left in a
+class with a narrower track than the supplies' (its tracks from a pad to the via of its plane would be laid that
+thin; `route` and `check` say the same for as long as it stands).
+
+`pcbcraft try classes board.kicad_pcb --apply classes.json` does it on a copy and tells what would change: the
+classes that are new or changed and the nets that move from one class to another, with the same warnings. The
+project is left as it was; `--keep` takes the result. With `-o OUT` the board goes to `OUT` with its project file
+and rules beside it instead.
 
 `pcbcraft classes board.kicad_pcb` shows the classes as they stand, for every match the routed lengths, and where
 classes that wish to keep apart come nearer than wished.

@@ -964,6 +964,36 @@ pub fn digest(board: &Board) -> Vec<NetInfo> {
     info
 }
 
+/// Ground in a class with a narrower track than a supply's: one line for the board, or none.
+/// Ground carries the current of every supply back, and where it has a plane each of its pads
+/// still reaches the plane by a track to a via, laid at the width of ground's class. Left out of
+/// the supplies' class it comes out at the default width beside supply tracks several times as
+/// wide, and nothing else shows it (issue #35).
+pub fn thin_grounds(board: &Board) -> Option<String> {
+    let ranked = crate::planes::rank(board);
+    let wide = ranked.iter().filter(|c| !c.ground).map(|c| board.class_of(c.net)).max_by(|a, b| a.track_width.total_cmp(&b.track_width))?;
+    let thin: Vec<(String, String)> = ranked
+        .iter()
+        .filter(|c| c.ground)
+        .filter_map(|c| {
+            let k = board.class_of(c.net);
+            (k.track_width + 1e-9 < wide.track_width).then(|| (c.name.clone(), format!("{} ({} pads, class {}, track {} mm)", c.name, c.pads, k.name, k.track_width)))
+        })
+        .collect();
+    if thin.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = thin.iter().map(|t| t.0.as_str()).collect();
+    Some(format!(
+        "ground {} is in a class narrower than the supplies' ({}, track {} mm): its tracks from a pad to the via of its plane come out thinner than the supply tracks beside them. Name it in {} or a wider class (pcbcraft classes BOARD --apply FILE); pcbcraft widen BOARD {} widens what is laid already",
+        thin.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(", "),
+        wide.name,
+        wide.track_width,
+        wide.name,
+        names.join(" ")
+    ))
+}
+
 /// What is odd about classes asked for on this board. `fab`: the fab whose narrowest track,
 /// smallest gap and vias the classes are held to.
 pub fn check(board: &Board, specs: &[ClassSpec], fab: Option<&crate::maker::Maker>) -> Vec<String> {

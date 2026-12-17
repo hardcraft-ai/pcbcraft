@@ -146,13 +146,18 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft classes BOARD --parts [--all]   the parts with what their pins show: radio, analog, fast
                                            digital, switching, or mixed for a part with pins of more
                                            than one kind
-  pcbcraft classes BOARD --apply FILE      write the classes in FILE (JSON, see docs/netclasses.md) into the
+  pcbcraft classes BOARD --apply FILE [-o OUT]
+                                           write the classes in FILE (JSON, see docs/netclasses.md) into the
                                            project file, lengths that must agree and wishes to keep apart
                                            into the design rules file beside it, where KiCad's own check
                                            reads them too, and component classes onto the parts of the board.
                                            A class with z0 or zdiff (ohm) is held to an impedance: its
                                            widths are worked out from the board's build-up, and again by
-                                           pcbcraft layers whenever the build-up changes
+                                           pcbcraft layers whenever the build-up changes.
+                                           Warns of ground left in a narrower class than the supplies.
+                                           With -o the board goes to OUT with its project file and rules
+                                           beside it, and the project is left as it was (pcbcraft try
+                                           classes BOARD --apply FILE shows what the file would change)
   pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
                                            after routing: make the nets of every match as long as its
                                            longest, by folding straight runs into meanders. Bumps stand
@@ -1312,7 +1317,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            run a command that writes the board on a copy, then say what it
                                            changed (diff) and how the check moved, and leave the board as
                                            it was; --keep takes the result as a restore point. For
-                                           example: pcbcraft try route widget --link SDA --on F.Cu
+                                           example: pcbcraft try route widget --link SDA --on F.Cu, or
+                                           pcbcraft try classes widget --apply classes.json
   pcbcraft recipes DIR [NAME…] [--record] [--summary FILE] [--json]
                                            put the recipes in DIR (recipes/) to the test: each on every test
                                            board of its job (DIR/jobs/JOB.targets), held to its expect line,
@@ -1951,6 +1957,9 @@ fn print_check(b: &Board, rep: &drc::Report) {
             "widths     {:.1} of {:.1} mm on {} net(s) narrower than the net class's width, in {} stretch(es) (necks; pcbcraft widen BOARD widens those with room)",
             necks.narrow_mm, necks.of_mm, necks.nets, necks.stretches
         );
+    }
+    if let Some(w) = pcbcraft::classes::thin_grounds(b) {
+        println!("classes    {w}");
     }
     let entries = pcbcraft::entries::entries(b);
     if !entries.is_empty() {
@@ -5782,6 +5791,7 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
             notes.push(format!("the {} inner layer(s) are empty: pcbcraft planes {shown} gives them to ground and the biggest supply", n - 2));
         }
     }
+    notes.extend(pcbcraft::classes::thin_grounds(b));
     notes
 }
 
@@ -6517,6 +6527,15 @@ fn try_cmd(argv: &[String]) -> Result<bool, String> {
     if keep {
         workspace::guard(&board)?;
         save_over(&after, &after_doc, &out, &board, &kicad::SaveOptions::default())?;
+        // What the command wrote into the project file and the rules beside the copy goes with
+        // the board (classes --apply writes little else).
+        for ext in ["kicad_pro", "kicad_dru"] {
+            let (tried, mine) = (out.with_extension(ext), board.with_extension(ext));
+            if tried.exists() && std::fs::read(&tried).ok() != std::fs::read(&mine).ok() {
+                std::fs::copy(&tried, &mine).map_err(|e| format!("{}: {e}", mine.display()))?;
+                println!("kept       {}", mine.display());
+            }
+        }
         // The point records the command that was tried, as it would have been run on the board.
         project::set_command(inner.iter().filter(|w| *w != "-o").cloned().collect());
         save_point(&board, cmd, "kept from try", Json::Null, project::characterize(&after, &ca))?;
@@ -11234,27 +11253,33 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         for w in classes::check(&b, &specs, fab.as_ref()) {
             println!("  warning    {w}");
         }
-        workspace::guard(&path)?;
-        keep_original(&path, &path)?;
+        // With -o the board goes elsewhere with its project file and rules beside it, and the
+        // project it was read from stays as it was (issue #36: so `try` can show what a classes
+        // file would change).
+        let out = a.out(&path)?;
+        let aside = a.has("o") && !matches!((std::fs::canonicalize(&path), std::fs::canonicalize(&out)), (Ok(x), Ok(y)) if x == y);
+        keep_original(&path, &out)?;
         let (changed, odd) = classes::apply_parts(&mut b, &part_specs);
         for w in odd {
             println!("  warning    {w}");
         }
-        if !changed.is_empty() {
+        if !changed.is_empty() || aside {
             for &i in &changed {
                 doc.set_classes(i, &b.parts[i].classes);
             }
-            kicad::save(&b, &doc, &path, &kicad::SaveOptions::default())?;
-            println!("wrote {} ({} parts with other component classes than before)", path.display(), changed.len());
+            kicad::save(&b, &doc, &out, &kicad::SaveOptions::default())?;
+            println!("wrote {} ({} parts with other component classes than before)", out.display(), changed.len());
         }
         let mut project = match std::fs::read_to_string(&pro) {
             Ok(t) => Json::parse(&t).map_err(|e| format!("{}: {e}", pro.display()))?,
             Err(_) => Json::obj(vec![("meta", Json::obj(vec![("filename", pro.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default().into()), ("version", 3.0.into())]))]),
         };
         classes::write_project(&mut project, &specs);
+        let old = std::fs::read_to_string(&dru).unwrap_or_default();
+        // From here on the files are those beside the board that was written.
+        let (path, pro, dru) = (out.clone(), out.with_extension("kicad_pro"), out.with_extension("kicad_dru"));
         std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
         println!("wrote {}", pro.display());
-        let old = std::fs::read_to_string(&dru).unwrap_or_default();
         let block = format!("{}{}{}", classes::rules(&specs), classes::impedance_rules(&specs, &b.layers, planes), classes::part_rules(&part_specs));
         // Lengths and wishes of classes not asked for this time stay as they are.
         let named: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
@@ -11265,8 +11290,15 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
             println!("wrote {}", dru.display());
         }
         (b, _) = kicad::load(&path)?;
+        if let Some(w) = classes::thin_grounds(&b) {
+            println!("  warning    {w}");
+        }
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).chain(part_specs.iter().map(|s| s.name.as_str())).collect();
-        save_point(&path, "classes", &names.join(", "), Json::Null, project::characterize(&b, &drc::check(&b)))?;
+        record(&a, &path, &b, &drc::check(&b), "classes", &names.join(", "), Json::Null)?;
+        if aside {
+            // The listing below is of the project as it stands: what was written is elsewhere.
+            return Ok(true);
+        }
     }
 
     let info = classes::digest(&b);

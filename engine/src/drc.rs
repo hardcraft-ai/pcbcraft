@@ -92,6 +92,7 @@ impl Report {
             ("right_corners", self.right_corners.into()),
             ("necks", crate::widen::necks(board).stretches.into()),
             ("narrow_mm", ((crate::widen::necks(board).narrow_mm * 10.0).round() / 10.0).into()),
+            ("thin_ground", crate::classes::thin_grounds(board).map(Json::from).unwrap_or(Json::Null)),
             (
                 "corners",
                 Json::Arr(
