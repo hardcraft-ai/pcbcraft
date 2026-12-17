@@ -382,11 +382,19 @@ pcbcraft: automatic placement and routing for KiCad boards
                            well, that many sweeps, where no connection gets longer
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
-                 [--width MM] [--gap MM] [--anew] [-o OUT]
+                 [--corridor X1,Y1,X2,Y2,… [--corridor-width MM]] [--width MM] [--gap MM] [--anew]
+                 [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
                                            own copper stays and is built on, every other net's stays where
                                            it is. --avoid keeps the new copper out of a rectangle, --on to
-                                           those layers (one layer: no vias). --width and --gap: the new
+                                           those layers (one layer: no vias). --corridor leads the nets
+                                           as a bundle along a path you give, from their pads at one end
+                                           to their pads at the other, side by side on the first layer
+                                           of --on, their old copper up first: the new copper stays in a strip
+                                           --corridor-width wide along the points (room for the bundle
+                                           twice over when not given) and round the nets' own pads, and
+                                           a leg that would run into other copper is moved aside in it; with
+                                           --pair too. --width and --gap: the new
                                            copper this wide and this far from other nets (an impedance
                                            line; a pad too small for the width needs a neck laid first
                                            with copper --track). --anew takes the nets' copper up first
@@ -2759,14 +2767,91 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let (x, y) = link::pair_named(&b, v)?;
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
+    // A corridor: the new copper of these nets stays in a strip along the path given, and round
+    // their own pads (PCB-289).
+    let mut walls: Vec<pcbcraft::board::Keepout> = Vec::new();
+    let mut away: Vec<(usize, Vec<String>)> = Vec::new();
+    if let Some(spec) = a.get("corridor") {
+        use pcbcraft::corridor;
+        let path = corridor::parse(spec)?;
+        let c = corridor::walls(&b, &ask.nets, &path, a.num("corridor-width")?)?;
+        for l in corridor::lines(&c, ask.nets.len(), a.get("on").map(|on| on.split(',').filter(|w| !w.trim().is_empty()).count())) {
+            println!("{l}");
+        }
+        if ask.pair.is_none() {
+            // The bundle is laid along the path here, the nets' old copper up first; the routing
+            // joins its ends to the pads. On the first layer of --on, else on the layer most of
+            // the nets' pads are on.
+            let layer = match a.get("on").and_then(|on| on.split(',').map(|l| l.trim()).find(|l| !l.is_empty())) {
+                Some(l) => b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?,
+                None => {
+                    let pads = b.abs_pads();
+                    (0..b.layers.len()).max_by_key(|&l| (pads.iter().filter(|ap| ask.nets.contains(&ap.net) && ap.layers & (1 << l) != 0).count(), std::cmp::Reverse(l))).unwrap_or(0)
+                }
+            };
+            let mut bare = b.clone();
+            bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
+            bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
+            // The path is where the bundle should go, the width how far from it it may: a lane
+            // that would run into other copper moves its leg aside inside the strip.
+            let (bundle, way, aside) = corridor::fit(&bare, &ask.nets, &path, layer, ask.width, ask.gap, c.width)?;
+            if bundle.gate > c.width + 1e-9 {
+                return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
+            }
+            if aside > 0.0 {
+                println!("  fitted     the legs of the path moved aside by up to {aside:.2} mm inside the corridor, to meet the middle of the pads at its ends and to clear other nets' copper: {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
+            }
+            for l in corridor::bundle_lines(&b, &bundle, layer) {
+                println!("{l}");
+            }
+            (ask.lanes, ask.anew) = (bundle.tracks, true);
+        }
+        // A pad left outside the corridor on purpose is not a link that failed.
+        for name in &c.away {
+            let net = b.parts.iter().flat_map(|part| part.pads.iter().map(move |pad| (part, pad))).find(|(part, pad)| format!("{}.{}", part.refdes, pad.name) == *name).map(|x| x.1.net);
+            if let Some(n) = net {
+                match away.iter_mut().find(|x| x.0 == n) {
+                    Some(x) => x.1.push(name.clone()),
+                    None => away.push((n, vec![name.clone()])),
+                }
+            }
+        }
+        walls = c.fence.clone();
+        ask.fence.extend(c.fence);
+    } else if a.has("corridor-width") {
+        return Err("--corridor-width goes with --corridor X1,Y1,X2,Y2,…".into());
+    }
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let start = b.clone();
     let t0 = std::time::Instant::now();
-    let mut done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    // The links to pads away from a corridor stay open as told before the run: they are named so
+    // again, not as links no way was found for.
+    let left_out: Vec<(String, String)> = away.iter().map(|(n, pads)| (format!("  failed     {} ({} link(s)):", b.net_name(*n), pads.len()), format!("  left       {}: {} away from the corridor, as told (pcbcraft route BOARD --link {} joins it afterwards)", b.net_name(*n), pads.join(", "), b.net_name(*n)))).collect();
+    let under = std::cell::Cell::new(false);
+    let mut done = link::run(&mut b, &ask, &p, &|line| {
+        if let Some((_, instead)) = left_out.iter().find(|(was, _)| line.starts_with(was.as_str())) {
+            under.set(true);
+            println!("{instead}");
+        } else if !(under.get() && line.starts_with("    ")) {
+            under.set(false);
+            println!("{line}");
+        }
+    });
     if rounds > 0 {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
-    tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    if walls.is_empty() {
+        tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
+    } else {
+        // Tidied up inside the corridor still, the lanes held as they were laid: pulled tight
+        // without its walls the bundle would be drawn straight across the board.
+        let mut held = came_with(&before, &ask.nets);
+        held.tracks.extend(ask.lanes.iter().filter(|l| b.tracks.iter().any(|t| t.net == l.net && t.layer == l.layer && t.a == l.a && t.b == l.b)).cloned());
+        let own = b.keepouts.len();
+        b.keepouts.extend(walls);
+        tighten_after(&mut b, &held, a, p.router == route::RouterKind::Free);
+        b.keepouts.truncate(own);
+    }
     for l in link::lay_kept(&mut b, &done.kept, &p) {
         println!("{l}");
     }
@@ -2774,6 +2859,8 @@ fn route_link(a: &Args) -> Result<bool, String> {
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
     }
+    // The board as it is written: pulling tight changed its copper and its corners.
+    done.check = drc::check(&b);
     print_check(&b, &done.check);
     print_wishes(&b, &doc, a, &ask.nets, &out)?;
     println!("wrote {}", out.display());

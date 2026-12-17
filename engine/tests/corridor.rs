@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A corridor: a bundle of nets led along a path somebody gave, by either router.
+
+use pcbcraft::board::Board;
+use pcbcraft::geom::Pt;
+use pcbcraft::route::{RouteParams, RouterKind};
+use pcbcraft::{corridor, drc, kicad, link};
+
+const NETS: usize = 6;
+
+/// A board 40 by 30 mm: six pads in a column at the left, the same six nets in a column at the
+/// right, straight across from them, and a pad of the first net far off at the bottom.
+fn board() -> Board {
+    let mut text = String::from(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "")
+"#,
+    );
+    for n in 1..=NETS {
+        text.push_str(&format!("  (net {n} \"D{n}\")\n"));
+    }
+    text.push_str("  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    for (name, x) in [("J1", 5.0), ("J2", 35.0)] {
+        text.push_str(&format!("  (footprint \"row\" (layer \"F.Cu\") (at {x} 6) (property \"Reference\" \"{name}\" (at 0 -2) (layer \"F.SilkS\"))\n"));
+        for n in 1..=NETS {
+            text.push_str(&format!("    (pad \"{n}\" smd rect (at 0 {}) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net {n} \"D{n}\"))\n", n as f64 - 1.0));
+        }
+        text.push_str("  )\n");
+    }
+    text.push_str("  (footprint \"pad\" (layer \"F.Cu\") (at 20 3) (property \"Reference\" \"TP1\" (at 0 -2) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net 1 \"D1\")))\n)");
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.2;
+    b.rules.track_width = 0.2;
+    b
+}
+
+/// The way round: down from the left column, along the bottom, up to the right column.
+fn path() -> Vec<Pt> {
+    corridor::parse("5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5").unwrap()
+}
+
+#[test]
+fn the_path_is_read_and_a_bad_one_refused() {
+    assert_eq!(path().len(), 6);
+    assert_eq!(corridor::parse("1,2;3,4").unwrap().len(), 2);
+    for bad in ["", "1,2", "1,2,3", "1,2,x,4", "1,2,1,2"] {
+        assert!(corridor::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_walls_close_round_the_strip_and_the_pads() {
+    let b = board();
+    let nets: Vec<usize> = (1..=NETS).collect();
+    assert!((corridor::bundle_width(&b, &nets) - 2.6).abs() < 1e-9);
+    let w = corridor::walls(&b, &nets, &path(), Some(4.0)).unwrap();
+    assert_eq!(w.fits, 9, "{w:?}");
+    assert!((w.length - 61.0).abs() < 1e-9);
+    assert_eq!(w.ends, vec![("J1".to_string(), NETS), ("J2".to_string(), NETS)]);
+    assert_eq!(w.away, vec!["TP1.1".to_string()], "the pad far off is told of");
+    // No wall inside the corridor: along the middle of the path and round the pads nothing is near.
+    let near = |p: Pt| w.fence.iter().any(|k| pcbcraft::geom::poly_sdf(p, &k.poly) < 0.5);
+    for leg in path().windows(2) {
+        for k in 0..=20 {
+            let p = leg[0] + (leg[1] - leg[0]) * (k as f64 / 20.0);
+            assert!(!near(p), "a wall at {p:?}");
+        }
+    }
+    // And closed: a straight line from the left column to the right one, outside the strip, meets a wall.
+    let crossed = (0..=600).filter(|k| near(Pt::new(5.0 + 30.0 * *k as f64 / 600.0, 4.0))).count();
+    assert!(crossed > 0, "the straight way across is not walled");
+    // The default width has room for the bundle twice over.
+    assert!((corridor::walls(&b, &nets, &path(), None).unwrap().width - 5.2).abs() < 1e-9);
+    // A path that comes near none of the pads is refused.
+    assert!(corridor::walls(&b, &nets, &corridor::parse("15,20,25,20").unwrap(), Some(2.0)).is_err());
+    let lines = corridor::lines(&w, NETS, Some(1));
+    assert!(lines[0].starts_with("corridor   4.00 mm wide, 61.0 mm long: 9 of these nets' tracks fit side by side on a layer; their pads at J1 (6), J2 (6)"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("TP1.1")), "{lines:?}");
+}
+
+/// The lanes: one for each net, side by side, in the order of the pads, round every turn of the
+/// path with no sharp corner, and clear of everything.
+#[test]
+fn the_lanes_lie_side_by_side_in_the_order_of_the_pads() {
+    let b = board();
+    let nets: Vec<usize> = (1..=NETS).rev().collect();
+    let w = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap();
+    assert_eq!(w.order, (1..=NETS).collect::<Vec<_>>(), "from the left of the path, whatever order they were named in");
+    assert!(w.crossed.is_empty());
+    assert!((w.width - 2.2).abs() < 1e-9, "six tracks of 0.2 and five gaps of 0.2: {}", w.width);
+    // Gate, two points at each of the four turns, gate: nine pieces a lane, and two more at
+    // each end for its fan.
+    assert_eq!(w.tracks.len(), NETS * 13);
+    let mut laid = b.clone();
+    laid.tracks.extend(w.tracks.iter().cloned());
+    let chk = drc::check(&laid);
+    assert_eq!(chk.count("clearance") + chk.count("edge"), 0, "{:?}", chk.violations);
+    assert_eq!((chk.acute_corners, chk.right_corners), (0, 0), "every turn of 90 degrees is taken in two of 45");
+    // Side by side all the way: 0.4 mm from middle to middle on the long leg at the bottom.
+    let mut ys: Vec<f64> = w.tracks.iter().filter(|t| (t.a.y - t.b.y).abs() < 1e-9 && t.a.y > 20.0).map(|t| t.a.y).collect();
+    ys.sort_by(f64::total_cmp);
+    assert_eq!(ys.len(), NETS);
+    assert!(ys.windows(2).all(|p| (p[1] - p[0] - 0.4).abs() < 1e-9), "{ys:?}");
+    // At the gates the lanes stand twice as far apart, 0.8 mm, and all begin in one line.
+    let mut gate: Vec<(f64, f64)> = w.order.iter().map(|&n| w.tracks.iter().filter(|t| t.net == n).map(|t| if t.a.x < t.b.x { (t.a.x, t.a.y) } else { (t.b.x, t.b.y) }).fold((f64::INFINITY, 0.0), |m, p| if p.0 < m.0 { p } else { m })).collect();
+    assert!(gate.iter().all(|g| (g.0 - 6.3).abs() < 1e-9), "{gate:?}");
+    gate.sort_by(|x, y| x.1.total_cmp(&y.1));
+    assert!(gate.windows(2).all(|p| (p[1].1 - p[0].1 - 0.8).abs() < 1e-9), "{gate:?}");
+    assert!((w.gate - 4.2).abs() < 1e-9);
+    // The lanes begin clear of the pads, with room to fan in.
+    assert!(w.tracks.iter().all(|t| t.a.x.min(t.b.x) > 6.29 && t.a.x.max(t.b.x) < 33.71));
+    // Something in the way is told, and nothing is laid.
+    let mut blocked = b.clone();
+    blocked.tracks.push(pcbcraft::board::Track { a: Pt::new(18.0, 20.0), b: Pt::new(18.0, 28.0), width: 0.2, layer: 0, net: 1, locked: true });
+    let e = corridor::lanes(&blocked, &(2..=NETS).collect::<Vec<_>>(), &path(), 0, None, None).unwrap_err();
+    assert!(e.contains("the way is not free"), "{e}");
+    // A turn too sharp for the bundle is refused.
+    let e = corridor::lanes(&b, &nets, &corridor::parse("5,8.5,12,8.5,12,10,5,10.5").unwrap(), 0, None, None).unwrap_err();
+    assert!(e.contains("--corridor"), "{e}");
+}
+
+/// The bundle is laid along the path and both routers join its ends to the pads inside the
+/// corridor: nothing is left open but the pad that stands away from it.
+#[test]
+fn a_bundle_goes_the_way_it_is_led() {
+    for kind in [RouterKind::Grid, RouterKind::Free] {
+        let mut b = board();
+        let nets: Vec<usize> = (1..=NETS).collect();
+        let w = corridor::walls(&b, &nets, &path(), Some(5.0)).unwrap();
+        let bundle = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap();
+        let mut fence = link::fence(&b, &[], Some("F.Cu")).unwrap();
+        fence.extend(w.fence.clone());
+        let ask = link::Ask { nets: nets.clone(), fence, anew: true, lanes: bundle.tracks.clone(), ..Default::default() };
+        let p = RouteParams { router: kind, grid: 0.1, ..RouteParams::default() };
+        let said = std::cell::RefCell::new(Vec::new());
+        link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+        let chk = drc::check(&b);
+        let open: usize = chk.unconnected.iter().map(|u| u.1).sum();
+        assert_eq!(open, 1, "{}: only TP1 stays unjoined: {:?}\n{}", kind.name(), chk.unconnected, said.borrow().join("\n"));
+        assert_eq!(chk.count("clearance") + chk.count("edge") + chk.count("keepout"), 0, "{}: {:?}", kind.name(), chk.violations);
+        assert!(b.vias.is_empty(), "{}", kind.name());
+        for t in &b.tracks {
+            for k in 0..=4 {
+                let q = t.a + (t.b - t.a) * (k as f64 / 4.0);
+                assert!(corridor::holds(&b, &nets, &path(), 5.0, q), "{}: {} leaves the corridor at {q:?}", kind.name(), b.net_name(t.net));
+            }
+        }
+        // The lanes are there as they were laid.
+        let kept = bundle.tracks.iter().filter(|l| b.tracks.iter().any(|t| t.net == l.net && t.a == l.a && t.b == l.b)).count();
+        assert!(kept >= bundle.tracks.len() - 2 * NETS, "{}: {kept} of {} lane pieces left", kind.name(), bundle.tracks.len());
+    }
+}
+
+/// A connector with its pads in two rows, one behind the other and half a step aside: the lanes
+/// come in the order of the pads across the path, not in that of their angles from the gate, and
+/// where the pads stand barely wider than the bundle the fan keeps the lanes' own distance.
+#[test]
+fn rows_one_behind_the_other_come_out_interleaved() {
+    let mut text = String::from("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\")\n");
+    for n in 1..=8 {
+        text.push_str(&format!("  (net {n} \"D{n}\")\n"));
+    }
+    text.push_str("  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    text.push_str("  (footprint \"two rows\" (layer \"F.Cu\") (at 5 6) (property \"Reference\" \"J1\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for n in 1..=8 {
+        text.push_str(&format!("    (pad \"{n}\" smd rect (at {} {}) (size 0.8 0.3) (layers \"F.Cu\" \"F.Mask\") (net {n} \"D{n}\"))\n", ((n - 1) % 2) as f64 * 1.2, (n - 1) as f64 * 0.5));
+    }
+    text.push_str("  )\n  (footprint \"side\" (layer \"F.Cu\") (at 35 14) (property \"Reference\" \"U2\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for n in 1..=8 {
+        text.push_str(&format!("    (pad \"{n}\" smd rect (at 0 {}) (size 1.0 0.35) (layers \"F.Cu\" \"F.Mask\") (net {n} \"D{n}\"))\n", (n - 1) as f64 * 0.65));
+    }
+    text.push_str("  )\n)");
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.2;
+    b.rules.track_width = 0.2;
+    let nets: Vec<usize> = (1..=8).collect();
+    let way = corridor::parse("7,7.75,15,7.75,15,24,27,24,27,16.275,34,16.275").unwrap();
+    let bundle = corridor::lanes(&b, &nets, &way, 0, None, None).unwrap();
+    assert_eq!(bundle.order, nets);
+    assert!(bundle.crossed.is_empty());
+    // Pads 0.5 and 0.65 mm apart, lanes 0.4 mm: the gates are wider than the bundle, and less
+    // than twice as wide.
+    assert!(bundle.gate > bundle.width + 0.5 && bundle.gate < 2.0 * bundle.width - 0.5, "{}", bundle.gate);
+    for kind in [RouterKind::Grid, RouterKind::Free] {
+        let mut b = b.clone();
+        let w = corridor::walls(&b, &nets, &way, None).unwrap();
+        let mut fence = link::fence(&b, &[], Some("F.Cu")).unwrap();
+        fence.extend(w.fence.clone());
+        let ask = link::Ask { nets: nets.clone(), fence, anew: true, lanes: bundle.tracks.clone(), ..Default::default() };
+        let p = RouteParams { router: kind, grid: 0.1, ..RouteParams::default() };
+        let said = std::cell::RefCell::new(Vec::new());
+        let done = link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+        assert!(done.good(), "{}:\n{}", kind.name(), said.borrow().join("\n"));
+        // The pads the lanes stood on for the routing are gone with it.
+        assert_eq!(b.parts.len(), 2, "{}", kind.name());
+        assert!(drc::check(&b).unconnected.is_empty(), "{}", kind.name());
+    }
+}
+
+/// Other copper in a lane of the path as given: the bundle is refused there, and fitted beside
+/// it where the corridor is wide enough to go round.
+#[test]
+fn a_leg_is_moved_aside_where_the_path_is_not_free() {
+    let mut b = board();
+    // A short piece of the first net across the middle of the bottom leg.
+    b.tracks.push(pcbcraft::board::Track { a: Pt::new(20.0, 23.9), b: Pt::new(20.0, 24.1), width: 0.2, layer: 0, net: 1, locked: true });
+    let nets: Vec<usize> = (2..=NETS).collect();
+    let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(e.contains("the way is not free"), "{e}");
+    // In a corridor no wider than the bundle there is nowhere to go.
+    let narrow = corridor::fit(&b, &nets, &path(), 0, None, None, 2.0).unwrap_err();
+    assert!(narrow.contains("the way is not free"), "{narrow}");
+    let (bundle, way, aside) = corridor::fit(&b, &nets, &path(), 0, None, None, 5.0).unwrap();
+    assert!(aside > 1.0 && aside < 1.61, "{aside}");
+    assert_eq!(way.len(), path().len());
+    // The ends meet the middle of the five nets' pads, half a millimetre below the path given.
+    assert!((way[0].y - 9.0).abs() < 1e-9 && (way[5].y - 9.0).abs() < 1e-9 && way[0].x == 5.0 && way[5].x == 35.0, "{way:?}");
+    assert!((way[2].y - way[3].y).abs() < 1e-9 && (way[2].y - 24.0).abs() > 1.0, "{way:?}");
+    let mut laid = b.clone();
+    laid.tracks.extend(bundle.tracks.iter().cloned());
+    let chk = drc::check(&laid);
+    assert_eq!(chk.count("clearance") + chk.count("edge"), 0, "{:?}", chk.violations);
+    // A free path that meets its pads in their middle comes back as it was given.
+    let all: Vec<usize> = (1..=NETS).collect();
+    let (_, same, none) = corridor::fit(&board(), &all, &path(), 0, None, None, 5.0).unwrap();
+    assert!(none == 0.0 && same == path());
+    // One that ends beside the middle of its pads is moved over to it.
+    let beside = corridor::parse("5,8.0,12,8.0,12,24,28,24,28,8.5,35,8.5").unwrap();
+    // (as far as the corridor has room for the fan: 6 mm here, for a fan 4.2 mm wide).
+    let (_, met, by) = corridor::fit(&board(), &all, &beside, 0, None, None, 6.0).unwrap();
+    assert!((by - 0.5).abs() < 1e-9 && (met[0].y - 8.5).abs() < 1e-9 && (met[1].y - 8.5).abs() < 1e-9, "{by} {met:?}");
+}
