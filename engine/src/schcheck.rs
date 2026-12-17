@@ -31,7 +31,7 @@ pub(super) fn inside(a: P, b: P, r: &[f64; 4]) -> Option<P> {
 
 /// The room a label's name surely takes as KiCad draws it: narrower than what a new label is
 /// given room for, so that only a wire that is on the name is said to be.
-fn drawn(it: &Sx) -> [f64; 4] {
+pub(super) fn drawn(it: &Sx) -> [f64; 4] {
     let (x, y, a) = at3(it);
     let size = label_size(it);
     let n = it.text(1).unwrap_or("").chars().count() as f64;

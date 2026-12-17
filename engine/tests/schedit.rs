@@ -1126,3 +1126,41 @@ fn names_of_two_supplies_on_each_other_are_told_and_moved() {
     assert!(schedit::tidy(&file, None, false).unwrap().found.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Texts with room only upright beside their part are put there once; run again, nothing moves.
+/// Names side by side with a gap between them are not told as lying on each other.
+#[test]
+fn texts_put_upright_stay_and_names_side_by_side_are_clear() {
+    let text = r#"(kicad_sch (version 20250114) (generator "test") (uuid "root") (paper "A4")
+  (lib_symbols (symbol "Device:R" (symbol "R_0_1" (rectangle (start -1 -2.5) (end 1 2.5) (stroke (width 0.254) (type default)) (fill (type none))))
+    (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                    (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))
+  (symbol (lib_id "Device:R") (at 101.6 101.6 0) (unit 1) (uuid "u1")
+    (property "Reference" "FB1" (at 101.6 101.6 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "600R@100MHz" (at 101.6 101.6 0) (effects (font (size 1.27 1.27))))
+    (instances (project "t" (path "/root" (reference "FB1") (unit 1)))))
+  (wire (pts (xy 95.25 76.2) (xy 95.25 127)) (uuid "w1"))
+  (wire (pts (xy 109.22 76.2) (xy 109.22 127)) (uuid "w2"))
+  (label "ENET1_TX_CLK_SOC" (at 127 50.8 0) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "l1"))
+  (label "WL_D2" (at 146.05 50.8 0) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "l2")))"#;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-upright-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    std::fs::write(&file, text).unwrap();
+    let on_top = schedit::open(&file, None).unwrap().labels_on_each_other();
+    assert!(on_top.is_empty(), "{on_top:?}");
+    std::fs::write(&file, text.replace("146.05 50.8", "139.7 50.8")).unwrap();
+    assert_eq!(schedit::open(&file, None).unwrap().labels_on_each_other().len(), 1);
+    std::fs::write(&file, text).unwrap();
+    let Ok(done) = schedit::tidy(&file, None, true) else {
+        eprintln!("no kicad-cli here: the drawing is not made");
+        return;
+    };
+    assert!(done.moved.iter().any(|m| m.contains("upright beside it")), "{:?} {:?}", done.moved, done.left);
+    let once = std::fs::read_to_string(&file).unwrap();
+    let again = schedit::tidy(&file, None, true).unwrap();
+    assert!(again.moved.is_empty(), "{:?}", again.moved);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), once);
+    std::fs::remove_dir_all(&dir).ok();
+}

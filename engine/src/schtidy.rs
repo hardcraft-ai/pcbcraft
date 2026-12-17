@@ -330,6 +330,18 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
         let pins: Vec<(P, P)> = d.pins.iter().map(|(_, a, b)| (*a, *b)).collect();
         // No clear side: each text is then moved on its own below, as far as it must.
         let Some(found) = fields::settle(&fields::body_of(&d), &pins, &sizes, &hit) else { continue };
+        // Where the only clear room is upright beside the part, its texts stand there already
+        // after the first time: nothing moves when the part would be written as it is.
+        let was = &doc.items()[d.item];
+        let mut now = was.clone();
+        for (k, s) in mine.iter().zip(&found) {
+            if let Owner::Field(_, name, _) = &texts[*k].owner {
+                fields::put(&mut now, name, s);
+            }
+        }
+        if over.is_empty() && !hidden.contains(&d.item) && now == *was {
+            continue;
+        }
         for (k, o) in &over {
             let b = texts[*k].bbox;
             done.found.push((format!("{} lies over {}", what_of(&texts[*k]), list(o)), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)));
@@ -342,7 +354,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
                 spots.push((d.item, name.clone(), *s));
             }
         }
-        done.moved.push(format!("{} {}: level beside it", d.reference, names.join(" and ")));
+        done.moved.push(format!("{} {}: {} beside it", d.reference, names.join(" and "), if found.iter().any(|s| s.upright) { "upright" } else { "level" }));
     }
     for k in 0..texts.len() {
         let movable = matches!(texts[k].owner, Owner::Field(..) | Owner::Text(_));
