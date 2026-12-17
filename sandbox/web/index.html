@@ -285,7 +285,10 @@ async function teeLevy() {
   p.s += t.s;
   kirjaa(p, `${nimi}, placed quickly${kokoSanoin()}`, { resepti });
 }
-// `aikaa`: seconds the GPU has at most; the best placement by then is taken.
+// `aikaa`: seconds after which the GPU begins no more generations; the best placement by then is
+// taken. Before the generations there is none to take: the parts are still in a heap, and a GPU
+// that has not spread them in GPU_ENINTAAN seconds is left for the processor.
+const GPU_ENINTAAN = 30;
 async function sijoita(aikaa = Infinity) {
   if ($('sijoittaja').value === 'gpu') return gpuSijoita(aikaa);
   const t = await aja({ op: 'place', board: levy.board, seed: luku('psiemen'), effort: luku('vaiva'), fit: true, ...koko() }, 'Placing');
@@ -313,12 +316,13 @@ async function gpuSijoita(aikaa) {
     katselimelle({ type: 'gplace_look', look: { stage: l.stage ?? 'done', done: l.done ?? 1, c: l.c ?? prob.c, pos: l.pos, turn: l.turn, heat: l.heat, score: l.score } });
   };
   const vaiheet = { descent: 'smooth placement', anneal: 'annealing', evolve: 'generations', done: 'done' };
-  let res;
+  let res, vaihe = 'descent';
   const alku = performance.now();
   try {
     res = await pcbcraftGPlace.run(prob, {
-      stop: () => performance.now() - alku > aikaa * 1000,
+      stop: () => performance.now() - alku > 1000 * (vaihe === 'evolve' || aikaa === Infinity ? aikaa : Math.max(aikaa, GPU_ENINTAAN)),
       look: (l) => {
+        vaihe = l.stage;
         naytaGpu(l);
         let b = 0;
         for (let q = 1; q < l.c; q++) if (l.score[4 * q + 3] < l.score[4 * b + 3]) b = q;
@@ -331,6 +335,7 @@ async function gpuSijoita(aikaa) {
         return e;
       },
     });
+    if (res.stopped && vaihe !== 'evolve') throw new Error('it is too slow here');
   } catch (e) {
     tila(`<span class="huono">GPU placing failed:</span> ${e.message || e}`); napit(false); nayta(); return null;
   }
