@@ -2900,6 +2900,9 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     let raise = raise_open_of(a)?;
     let (nets, router) = pcbcraft::rework::complete(&mut b, &p, &mut |_, _| true);
     println!("route      {} net(s) with something open routed again, the rest kept, {:.1} s", nets.len(), t0.elapsed().as_secs_f64());
+    // The nets taken up whole and laid again came with copper that is the board's no more: a
+    // piece laid again where one lay is this run's (issue #29).
+    let before = came_with(&before, &nets.iter().copied().filter(|&n| b.plane_layers(n) == 0).collect::<Vec<_>>());
     if p.axial {
         print_axial(pcbcraft::entries::straighten(&mut b, &nets));
     }
@@ -2945,7 +2948,6 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         return route_rest(&a);
     }
     let (mut b, doc) = kicad::load(&a.board()?)?;
-    let before = b.clone();
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     let raise = raise_open_of(&a)?;
@@ -2953,6 +2955,11 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
     b.drop_copper();
+    // What the board keeps of the copper it came with: the locked. A board that was routed
+    // before comes with that routing in it, and a piece laid again just where one lay then is
+    // this run's all the same: taken for the board's own it was held while the rest was pulled
+    // tight, and neither settled nor named when it ended in nothing (issue #29).
+    let before = b.clone();
     print_info(&b);
     print_maker(&b, &a)?;
     for n in make_up_notes(&b, &board_path) {
@@ -7744,6 +7751,15 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
         }
     }
     format!("{} net(s): {}; copper {:.1} → {:.1} mm", rep.nets, said.join(", "), rep.before_mm, rep.after_mm)
+}
+
+/// The board a run's tidying up is measured against: what the board came with and the run did not
+/// take up. Of the nets laid again whole (`relaid`) only the locked copper stayed.
+fn came_with(before: &Board, relaid: &[usize]) -> Board {
+    let mut c = before.clone();
+    c.tracks.retain(|t| t.locked || !relaid.contains(&t.net));
+    c.vias.retain(|v| v.locked || !relaid.contains(&v.net));
+    c
 }
 
 /// What was routed, pulled tight before it is written (`--no-tighten` leaves it as routed): only

@@ -250,3 +250,38 @@ fn what_holds_is_kept_and_no_net_is_given_back() {
     assert_eq!(chk.missing_links(), 0);
     assert!((rep.after_mm - 10.0).abs() < 1e-3, "{rep:?}");
 }
+
+/// A board that was routed comes with that routing in it, and routing it again takes all of it
+/// up (but what is locked). A piece laid again just where one lay then is the new run's own: the
+/// board comes out as it did the first time, tidied up alike. Taken for copper the board came
+/// with, such a piece was held while the rest was pulled tight, and an end of it in nothing was
+/// neither settled nor named (issue #29).
+#[test]
+fn a_routed_board_routed_again_comes_out_the_same() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-routed-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    run(&["synth", "-o", "b.kicad_pcb", "--parts", "50", "--seed", "5", "--layers", "4"]);
+    run(&["place", "b.kicad_pcb", "--quiet", "-o", "p.kicad_pcb"]);
+    for router in ["vinka", "fluva"] {
+        let (first, again) = (format!("{router}-1.kicad_pcb"), format!("{router}-2.kicad_pcb"));
+        let said = run(&["route", "p.kicad_pcb", "--router", router, "--quiet", "-o", &first]);
+        let said_again = run(&["route", &first, "--router", router, "--quiet", "-o", &again]);
+        let copper = |f: &str| {
+            let (b, _) = pcbcraft::kicad::load(&dir.join(f)).unwrap_or_else(|e| panic!("{e}\n{said}\n{said_again}"));
+            let mut v: Vec<String> = b.tracks.iter().map(|t| format!("{:.4} {:.4} {:.4} {:.4} {} {} {:.3}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.net, t.width)).collect();
+            v.extend(b.vias.iter().map(|v| format!("via {:.4} {:.4} {}", v.pos.x, v.pos.y, v.net)));
+            v.sort();
+            v
+        };
+        let (c1, c2) = (copper(&first), copper(&again));
+        assert!(!c1.is_empty(), "{said}");
+        assert!(c1 == c2, "{router}: {} pieces the first time, {} again; of the first {} are not in the second\n{said_again}", c1.len(), c2.len(), c1.iter().filter(|x| !c2.contains(x)).count());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
