@@ -69,7 +69,8 @@
     const pos0 = new Float32Array(prob.pos0);
     const bPos = [make(pos0, RW), make(pos0, RW)];
     const bW = dev.createBuffer({ size: Math.max(16, (c * np + 3 * c * nn) * 16), usage: RW });
-    const m = new Uint32Array(4 + c + 2 * c * np + 4 * c);
+    // With any angle the shader keeps three words more a part (gplace::m_words): the engine says how many.
+    const m = new Uint32Array(prob.m || 4 + c + 2 * c * np + 4 * c);
     for (let k = 0; k < c; k++) m[4 + k] = (Math.imul(k, 2654435761) + 12345) >>> 0;
     m.set(prob.turn0, 4 + c);
     const bM = make(m, RW);
@@ -146,7 +147,8 @@
     const snapshot = async (stage, done) => {
       const pos = new Float32Array((await read(bPos[flip], 0, 2 * c * np)).buffer);
       const mm = await read(bM, oT, 2 * c * np);
-      const turn = mm.slice(0, c * np).map((t) => t & 3);
+      // The whole turn word: its quarter turn and, with any angle, the angle above it.
+      const turn = mm.slice(0, c * np);
       const heat = new Float32Array(mm.slice(c * np).buffer);
       return { stage, done, pos, turn, heat, score: await scores(), c, np };
     };
