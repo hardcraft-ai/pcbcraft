@@ -14,7 +14,7 @@
 
 use super::evo::Evo;
 use super::legal::{legalize, Legal};
-use super::{annealing_off, evo_words, most_cands, params_words, shader_for, starts, starts_warm, Limits, Problem, Run};
+use super::{annealing_off, evo_words, m_words, most_cands, params_words, shader_for, starts, starts_warm, Limits, Problem, Run};
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
@@ -179,6 +179,7 @@ impl Job {
             ("pos0", nums(&flat)),
             ("turn0", nums(&job.turn0)),
             ("c", run.cands.into()),
+            ("m", m_words(run, pr.np).into()),
             ("np", pr.np.into()),
             ("nn", pr.nn().into()),
             ("iters", run.iters.into()),
@@ -332,6 +333,11 @@ mod tests {
         assert_eq!(ask(r#","angle":"5,2,0""#).unwrap().0.pr.aleast, 0.0);
         assert_eq!(job.settle.map(|s| (s.0, s.1)), Some((1.5, 3)));
         assert!(j.get("shader").and_then(|s| s.as_str()).is_some_and(|s| s.contains("const ANGLES = true;")));
+        // The page's driver is told how large M is: three words a part more with any angle.
+        let m = |j: &Json| j.get("m").and_then(|v| v.as_f64()).unwrap() as usize;
+        let (c, np) = (job.run.cands, job.pr.np);
+        assert_eq!(m(&j), 4 + c + 2 * c * np + 4 * c + 3 * c * np);
+        assert_eq!(m(&ask("").unwrap().1), 4 + c + 2 * c * np + 4 * c);
         assert_eq!(job.notes.iter().filter(|n| n.contains("a trial")).count(), 3);
         // Empty fields ask for nothing.
         let (job, _) = ask(r#","charge":"","angle":"  ""#).unwrap();

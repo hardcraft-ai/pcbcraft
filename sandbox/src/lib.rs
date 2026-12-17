@@ -5,9 +5,9 @@
 //! One call, `pcbcraft_call`, takes a request as JSON and gives an answer as JSON:
 //!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"leds":4,"width":0,"height":0,"fill":0.4}
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
-//!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,...}
+//!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,"any_angle":false,...}
 //!   {"op":"view","board":TEXT}
-//!   {"op":"gplace","board":TEXT,"cands":512,"seed":1,"width":0,"height":0}  the board for the GPU (web/gplace.js)
+//!   {"op":"gplace","board":TEXT,"cands":512,"seed":1,"width":0,"height":0,"angle":"5,1"}  the board for the GPU (web/gplace.js)
 //!   {"op":"gplace_evo","score":[...]}                       the next generation's plan
 //!   {"op":"gplace_apply","board":TEXT,"pos":[...],"turn":[...],"fit":true,"width":0,"height":0}
 //!   {"op":"pack","board":TEXT}                              its placement as a word for a link: "at"
@@ -419,6 +419,10 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             // The rescue has a time limit of its own: a page keeps it short.
             p.rescue_seconds = num(r, "rescue_seconds").unwrap_or(10.0).clamp(0.0, 60.0);
             p.grid = p.grid.clamp(0.05, 1.0);
+            // Tracks at any angle (FLUVA's alone): as asked, and when not asked, when some part
+            // stands at an angle that is not a quarter turn (placed on the GPU at any angle).
+            let askew = b.parts.iter().any(|q| (0.01..89.99).contains(&q.rot.rem_euclid(90.0)));
+            p.any_angle = p.router == route::RouterKind::Free && r.get("any_angle").and_then(|v| v.as_bool()).unwrap_or(askew);
             let live = r.get("live").and_then(|v| v.as_bool()).unwrap_or(false).then(|| Arc::new(Mutex::new(Live::new())));
             let tap = live.clone().map(|l| -> route::Tap {
                 Box::new(move |net, tracks, vias| {
