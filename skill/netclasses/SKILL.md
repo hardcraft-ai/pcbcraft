@@ -121,7 +121,9 @@ enclosure or a rail where millivolts matter wants less, and the command prints t
 - Group rails of like current into one class, named by its current (`Supply 2A`), instead of a class per net.
 - Small currents still get a floor: 0.3 to 0.4 mm for anything called a supply. It costs nothing and forgives a
   later change.
-- Ground goes with the largest supply class, or wider.
+- Ground goes with the largest supply class, or wider: name it in the file, it is easy to leave out. Left in a
+  narrower class, every ground track from a pad to the via of its plane is laid at that width. `--apply` warns of
+  it, `route` notes it at its start and `check` has a `classes` line for it.
 - The switching node of a converter (`SW`, `LX`) carries the inductor's peak current: class it by that, and tell
   the user it must be short. That too is placement.
 - A net on a plane is carried by the plane. Its class then sets only the stubs and the via.
@@ -277,6 +279,7 @@ Show the user the classes as a table (class, nets, width, clearance, via, why), 
 wait for a yes before:
 
 ```sh
+pcbcraft try classes board.kicad_pcb --apply classes.json   # on a copy: what the file would change, and the warnings
 pcbcraft classes board.kicad_pcb --apply classes.json
 pcbcraft classes board.kicad_pcb
 ```
