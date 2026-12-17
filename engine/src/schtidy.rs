@@ -405,20 +405,30 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
             None => done.left.push(format!("{what}: no clear place within {} mm", if matches!(texts[k].owner, Owner::Text(_)) { "50.8" } else { "12.7" })),
         }
     }
-    // A supply's name on a wire or touching one goes the least way clear, near its symbol.
+    // A supply's name on a wire or touching one, or written over the name of another supply,
+    // goes the least way clear, near its symbol.
+    let supply_texts: Vec<usize> = power_texts.iter().map(|p| p.0).collect();
     for (k, owner) in &power_texts {
         let Owner::Field(_, _, r) = owner else { continue };
         let grow = |b: &[f64; 4]| [b[0] - 0.3, b[1] - 0.3, b[2] + 0.3, b[3] + 0.3];
         let b = texts[*k].bbox;
         let wires: Vec<[f64; 4]> = solid.iter().zip(&solid_name).filter(|(_, n)| n.contains("wire")).map(|(o, _)| *o).collect();
-        if !wires.iter().any(|o| area(&grow(&b), o) > 0.0) {
+        let on_wire = wires.iter().any(|o| area(&grow(&b), o) > 0.0);
+        let core = inner(&b);
+        let on_names: Vec<String> = supply_texts.iter().filter(|j| *j != k && area(&core, &texts[**j].bbox) > 0.02).map(|j| format!("the supply name \"{}\" by {}", texts[*j].text, by(&b, &texts[*j].bbox))).collect();
+        if !on_wire && on_names.is_empty() {
             continue;
         }
-        let others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| j != k).map(|(_, t)| t.bbox).chain(solid.iter().zip(&solid_name).filter(|(_, n)| !n.ends_with(r.as_str()) && *n != r).map(|(o, _)| *o)).collect();
+        let mut others: Vec<[f64; 4]> = texts.iter().enumerate().filter(|(j, _)| j != k).map(|(_, t)| t.bbox).chain(solid.iter().zip(&solid_name).filter(|(_, n)| !n.ends_with(r.as_str()) && *n != r).map(|(o, _)| *o)).collect();
+        // Off another name it goes farther, to the side, and not onto a supply's own drawing.
+        let reach = if on_names.is_empty() { 2.54 } else { 7.62 };
+        if !on_names.is_empty() {
+            others.extend(supplies.iter().map(|s| s.1));
+        }
         let what = format!("{r} value \"{}\"", texts[*k].text);
         let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-        done.found.push((format!("{what} touches a wire"), mid));
-        match near.iter().copied().filter(|d| d.0.abs() + d.1.abs() <= 2.54).find(|d| {
+        done.found.push((if on_names.is_empty() { format!("{what} touches a wire") } else { format!("{what} lies over {}", list(&on_names)) }, mid));
+        match near.iter().copied().filter(|d| d.0.abs() + d.1.abs() <= reach).find(|d| {
             let nb = moved(&b, *d);
             nb[0] >= frame[0] && nb[1] >= frame[1] && nb[2] <= frame[2] && nb[3] <= frame[3] && !wires.iter().any(|o| area(&grow(&nb), o) > 0.0) && !hits(&nb, &others, 0.3)
         }) {
@@ -427,7 +437,7 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
                 shifts.push((owner.clone(), d));
                 done.moved.push(format!("{what} by ({}, {}) mm", fmt(d.0), fmt(d.1)));
             }
-            None => done.left.push(format!("{what}: no clear place within 2.54 mm")),
+            None => done.left.push(format!("{what}: no clear place within {} mm", fmt(reach))),
         }
     }
     if !write || shifts.is_empty() && spots.is_empty() && hidden.is_empty() {

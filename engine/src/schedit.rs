@@ -435,6 +435,15 @@ pub struct PinAt {
     pub out: (f64, f64),
 }
 
+/// A name on a wire: its words, whether it is known on every sheet, the supply symbol it is (its
+/// reference and library name) when it is one, and the pins it names there.
+struct NameOn {
+    name: String,
+    global: bool,
+    symbol: Option<(String, String)>,
+    pins: Vec<(String, u32, String)>,
+}
+
 /// A symbol placed on the sheet.
 #[derive(Clone, Debug)]
 pub struct Placed {
@@ -2908,6 +2917,12 @@ impl Doc {
         // cut has left only two wires at a branch (it is still the others' join).
         let stops = self.branches();
         let loose_before = self.loose_ends();
+        let names_before = self.loose_names();
+        let mut cut: Vec<P> = Vec::new();
+        for s in specs {
+            cut.extend(self.pins_of(s)?.iter().map(|(_, q)| (q.x, q.y)));
+        }
+        let had = self.names_by(&cut);
         let mut unflagged: Vec<String> = Vec::new();
         for s in specs {
             for (p, q) in self.pins_of(s)? {
@@ -2926,6 +2941,8 @@ impl Doc {
         if n > 0 {
             self.said.push(format!("cut        {n} wire(s) left leading to nothing"));
         }
+        self.prune_names(&names_before);
+        self.names_back(had)?;
         // A pin flagged as not connected is open once the flag goes, and the electrical check
         // counts it: said, with the way to put the flags back once the pins stand where they go.
         if !unflagged.is_empty() {
@@ -2950,6 +2967,123 @@ impl Doc {
                 let on_run = segs.iter().any(|(c, d)| k(c.0, c.1) != k(e.0, e.1) && k(d.0, d.1) != k(e.0, e.1) && on_segment(e, *c, *d));
                 if here <= 1 && !on_run {
                     out.insert(k(e.0, e.1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Local and global labels joined to nothing, by text and place: no pin, wire, flag or sheet
+    /// pin at them nor a wire through them. A hierarchical label is the sheet's port, and one
+    /// that stands alone is waited for (`connect` leads its net to it): it is not among these.
+    fn loose_names(&self) -> HashSet<(String, (i64, i64))> {
+        let pts = self.points();
+        let runs: Vec<Vec<P>> = self.items().iter().filter(|it| matches!(it.head(), "wire" | "bus")).map(wire_pts).collect();
+        let mut out = HashSet::new();
+        for it in self.items().iter().filter(|it| matches!(it.head(), "label" | "global_label")) {
+            let (x, y, _) = at3(it);
+            let held = pts.get(&k(x, y)).is_some_and(|v| v.iter().any(|s| !s.starts_with("label ") && s != "junction"));
+            if !held && !runs.iter().any(|r| r.windows(2).any(|s| on_segment((x, y), s[0], s[1]))) {
+                out.insert((it.text(1).unwrap_or("").to_string(), k(x, y)));
+            }
+        }
+        out
+    }
+
+    /// Take away the labels newly joined to nothing: the name of a wire that went, left standing
+    /// where the wire ran.
+    fn prune_names(&mut self, before: &HashSet<(String, (i64, i64))>) -> usize {
+        let mut gone: Vec<(String, (i64, i64))> = self.loose_names().into_iter().filter(|n| !before.contains(n)).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        gone.sort();
+        self.root.items_mut().unwrap().retain(|it| {
+            !matches!(it.head(), "label" | "global_label") || {
+                let (x, y, _) = at3(it);
+                !gone.contains(&(it.text(1).unwrap_or("").to_string(), k(x, y)))
+            }
+        });
+        let which: Vec<String> = gone.iter().map(|(t, p)| format!("{t} at ({}, {})", fmt(p.0 as f64 / 100.0), fmt(p.1 as f64 / 100.0))).collect();
+        self.said.push(format!("cut        {} label(s) joined to nothing: {}", gone.len(), which.join(", ")));
+        gone.len()
+    }
+
+    /// The labels and supply symbols on the wires at these points, each with the pins it names.
+    fn names_by(&self, at: &[P]) -> Vec<NameOn> {
+        let segs = self.wire_segs();
+        let near = wired_from(&segs, at);
+        let on = |p: P, led: &[bool]| segs.iter().zip(led).any(|((a, b), l)| *l && on_segment(p, *a, *b));
+        let placed = self.placed();
+        let mut names: Vec<(P, NameOn)> = Vec::new();
+        for it in self.items().iter().filter(|it| matches!(it.head(), "label" | "global_label")) {
+            let (x, y, _) = at3(it);
+            names.push(((x, y), NameOn { name: it.text(1).unwrap_or("").to_string(), global: it.head() == "global_label", symbol: None, pins: Vec::new() }));
+        }
+        for p in placed.iter().filter(|p| p.power && p.lib_id != "power:PWR_FLAG") {
+            names.extend(p.pins.iter().map(|q| ((q.x, q.y), NameOn { name: p.value.clone(), global: true, symbol: Some((p.reference.clone(), p.lib_id.clone())), pins: Vec::new() })));
+        }
+        names
+            .into_iter()
+            .filter(|n| on(n.0, &near))
+            .map(|(p, n)| {
+                let led = wired_from(&segs, &[p]);
+                let pins = placed.iter().filter(|p| !p.power).flat_map(|p| p.pins.iter().filter(|q| on((q.x, q.y), &led)).map(|q| (p.reference.clone(), p.unit, q.number.clone())).collect::<Vec<_>>()).collect();
+                NameOn { pins, ..n }
+            })
+            .collect()
+    }
+
+    /// Pins still wired whose net's name went with a cut elsewhere on the wire: the name is put
+    /// on what is left of it, as it was: a label, a global one, a supply symbol.
+    fn names_back(&mut self, had: Vec<NameOn>) -> Result<(), String> {
+        for h in had {
+            let mut left: Vec<(Placed, PinAt)> = self.placed().iter().flat_map(|p| p.pins.iter().filter(|q| h.pins.contains(&(p.reference.clone(), p.unit, q.number.clone()))).map(|q| (p.clone(), q.clone())).collect::<Vec<_>>()).collect();
+            while let Some(first) = left.first() {
+                let segs = self.wire_segs();
+                let led = wired_from(&segs, &[(first.1.x, first.1.y)]);
+                let on = |p: P| segs.iter().zip(&led).any(|((a, b), l)| *l && on_segment(p, *a, *b));
+                let (here, rest): (Vec<_>, Vec<_>) = left.iter().enumerate().partition(|(i, (_, q))| *i == 0 || on((q.x, q.y)));
+                let here: Vec<(Placed, PinAt)> = here.into_iter().map(|x| x.1.clone()).collect();
+                let rest: Vec<(Placed, PinAt)> = rest.into_iter().map(|x| x.1.clone()).collect();
+                let named = self.items().iter().filter(|it| matches!(it.head(), "label" | "global_label" | "hierarchical_label")).any(|it| {
+                    let (x, y, _) = at3(it);
+                    on((x, y))
+                }) || self.placed().iter().any(|p| p.power && p.lib_id != "power:PWR_FLAG" && p.pins.iter().any(|q| on((q.x, q.y))));
+                left = rest;
+                if named || !led.iter().any(|l| *l) {
+                    continue;
+                }
+                let (p, q) = here[0].clone();
+                let whose = here.iter().take(6).map(|(p, q)| format!("{}.{}", p.reference, q.number)).collect::<Vec<_>>().join(" ");
+                if let Some((_, id)) = &h.symbol {
+                    self.power_id_at(&p, &q, id, &h.name)?;
+                } else if h.global || !self.label_on_wire(&here, &h.name) {
+                    let l = self.label(&h.name, (q.x, q.y), q.out, h.global);
+                    self.push(l);
+                }
+                self.said.push(format!("name       {} put back for {whose}: it stood on the piece that was cut", h.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take away every local and global label of the sheet that is joined to nothing.
+    pub fn remove_loose_labels(&mut self) {
+        if self.prune_names(&HashSet::new()) == 0 {
+            self.said.push("note       no local or global label on this sheet is joined to nothing".into());
+        }
+    }
+
+    /// Supply symbols whose names are written over each other: both, and where.
+    pub fn supply_names_on_each_other(&self) -> Vec<(String, String, (f64, f64))> {
+        let names: Vec<(String, [f64; 4])> = self.placed().iter().filter(|p| p.power).flat_map(|p| self.shown(&self.items()[p.item]).into_iter().filter(|s| s.name == "Value").map(|s| (format!("{} ({})", p.value, p.reference), s.bbox)).collect::<Vec<_>>()).collect();
+        let mut out = Vec::new();
+        for (n, (an, a)) in names.iter().enumerate() {
+            let inner = [a[0] + 0.3, a[1] + 0.3, a[2] - 0.3, a[3] - 0.3];
+            for (bn, b) in &names[n + 1..] {
+                if overlaps(&inner, b) {
+                    out.push((an.clone(), bn.clone(), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)));
                 }
             }
         }
@@ -3755,6 +3889,11 @@ impl Doc {
         // of the part it hangs off, and is then not missed when its own turn comes.
         let refs: Vec<String> = refs.iter().map(|r| self.first_ref(r)).collect();
         let refs = &refs[..];
+        let names_before = self.loose_names();
+        let cut: Vec<P> = self.placed().iter().filter(|p| !p.power && refs.contains(&p.reference)).flat_map(|p| p.pins.iter().map(|q| (q.x, q.y)).collect::<Vec<_>>()).collect();
+        let mut had = self.names_by(&cut);
+        // A supply symbol named to go is not put back.
+        had.retain(|h| h.symbol.as_ref().is_none_or(|(r, _)| !refs.contains(r)));
         let there: Vec<String> = self.placed().into_iter().map(|p| p.reference).collect();
         if let Some(r) = refs.iter().find(|r| !there.contains(r)) {
             return Err(self.missing(r));
@@ -3785,7 +3924,8 @@ impl Doc {
             }
             self.said.push(format!("removed    {r}{}", if n > 0 { format!(", and {n} item(s) at its pins") } else { String::new() }));
         }
-        Ok(())
+        self.prune_names(&names_before);
+        self.names_back(had)
     }
 
     /// The paper, title and the rest of the title block.

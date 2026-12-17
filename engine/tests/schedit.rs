@@ -1035,3 +1035,94 @@ fn kicad_saves_the_sheet_as_it_was_written() {
     assert!(ours == theirs, "KiCad wrote it otherwise, {} lines to {}: {differ:#?}", ours.lines().count(), theirs.lines().count());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The name of a wired net stands on the wire: pins taken off it take the wire and the name, and
+/// joined again there is one name, not a second one beside the first.
+#[test]
+fn a_name_goes_with_the_wire_it_stood_on() {
+    if schedit::search(Path::new("."), &["Device".into(), "C".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    schedit::create(&file, "test", "A4").unwrap();
+    for i in 0..4 {
+        edit(&file, |d| d.add("Device:C", &AddOptions { value: Some("1u".into()), at: Some((101.6 + 12.7 * i as f64, 101.6)), ..Default::default() }).map(|_| ())).unwrap();
+    }
+    let pins: Vec<String> = (1..=4).map(|n| format!("C{n}.1")).collect();
+    let names = |file: &Path| schematic::load(file, false).unwrap().sheets[0].labels.iter().filter(|l| l.text == "VDD_SOC_IN").count();
+    edit(&file, |d| d.connect(&pins, Some("VDD_SOC_IN"), Some("wires"), &[])).unwrap();
+    assert_eq!(names(&file), 1);
+    // One pin off, whichever: the others keep the net and its name, wherever it stood.
+    let whole = std::fs::read_to_string(&file).unwrap();
+    for off in [0, 3] {
+        std::fs::write(&file, &whole).unwrap();
+        edit(&file, |d| d.disconnect(&pins[off..off + 1])).unwrap();
+        for c in (0..4).filter(|c| *c != off) {
+            assert_eq!(net(&file, &format!("C{}", c + 1), "1"), "VDD_SOC_IN", "C{} with C{} off", c + 1, off + 1);
+        }
+        assert_eq!(names(&file), 1);
+    }
+    // So too when the part itself goes.
+    std::fs::write(&file, &whole).unwrap();
+    edit(&file, |d| d.remove(&["C1".into()])).unwrap();
+    assert_eq!(net(&file, "C3", "1"), "VDD_SOC_IN");
+    std::fs::write(&file, &whole).unwrap();
+    edit(&file, |d| d.disconnect(&pins)).unwrap();
+    assert_eq!(names(&file), 0);
+    edit(&file, |d| d.connect(&pins, Some("VDD_SOC_IN"), Some("wires"), &[])).unwrap();
+    assert_eq!(names(&file), 1);
+    assert!(schematic::loose_labels(&schematic::load(&file, false).unwrap()).is_empty());
+
+    // A label left by something else before: an edit elsewhere leaves it, asked it goes. A port
+    // stays, it is the sheet's.
+    let t = std::fs::read_to_string(&file).unwrap();
+    let end = t.trim_end().strip_suffix(')').unwrap();
+    std::fs::write(&file, format!("{end}\n(label \"OLD\" (at 50.8 50.8 0) (uuid \"a1\"))\n(hierarchical_label \"PORT\" (shape input) (at 50.8 63.5 0) (uuid \"a2\"))\n)\n")).unwrap();
+    let loose = |file: &Path| schematic::loose_labels(&schematic::load(file, false).unwrap()).into_iter().map(|l| l.1).collect::<Vec<_>>();
+    edit(&file, |d| d.disconnect(&["C4.1".into()])).unwrap();
+    assert_eq!(loose(&file).len(), 2);
+    edit(&file, |d| {
+        d.remove_loose_labels();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(loose(&file), vec!["PORT".to_string()]);
+    assert_eq!(net(&file, "C1", "1"), "VDD_SOC_IN");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A ground under one part and a supply over the next, close: their names lie on each other,
+/// which is told, and tidy moves one clear.
+#[test]
+fn names_of_two_supplies_on_each_other_are_told_and_moved() {
+    if schedit::search(Path::new("."), &["Device".into(), "C".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcbcraft-supplies-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.kicad_sch");
+    schedit::create(&file, "test", "A4").unwrap();
+    edit(&file, |d| {
+        d.add("Device:C", &AddOptions { value: Some("1u".into()), at: Some((101.6, 101.6)), ..Default::default() })?;
+        d.add("Device:R", &AddOptions { value: Some("1k".into()), at: Some((101.6, 121.92)), ..Default::default() }).map(|_| ())
+    })
+    .unwrap();
+    edit(&file, |d| d.connect(&["C1.2".into()], Some("GND"), None, &[])).unwrap();
+    assert!(schedit::open(&file, None).unwrap().supply_names_on_each_other().is_empty());
+    edit(&file, |d| d.connect(&["R1.1".into()], Some("+3V3"), None, &[])).unwrap();
+    assert_eq!(schedit::open(&file, None).unwrap().supply_names_on_each_other().len(), 1);
+    let Ok(done) = schedit::tidy(&file, None, true) else {
+        eprintln!("no kicad-cli here: the drawing is not made");
+        return;
+    };
+    assert!(done.found.iter().any(|(w, _)| w.contains("lies over the supply name")), "{:?}", done.found);
+    assert!(schedit::open(&file, None).unwrap().supply_names_on_each_other().is_empty(), "{:?} {:?}", done.moved, done.left);
+    assert!(schedit::tidy(&file, None, false).unwrap().found.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

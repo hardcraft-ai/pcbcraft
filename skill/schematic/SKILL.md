@@ -90,7 +90,8 @@ another way.
   label, not by a power symbol: a symbol would make a second net of the same name.
 - `pcbcraft schematic disconnect FILE PIN…` takes away what joins a pin (its stub and label, or the wire up to the
   next branch). Several pins at once each stop where the wires branched before any was cut, so what stays keeps
-  its wire; a wire left leading to nothing goes too. `noconnect` flags pins that stay open. It says the net each
+  its wire; a wire left leading to nothing goes too, and so does the name that stood on it;
+  pins still wired together keep the name, put on what is left of their wire. `noconnect` flags pins that stay open. It says the net each
   pin was on: give that name back with `connect … --net NAME`. A hierarchical label at a cut pin goes only when
   another label of its name stays on the sheet (it is the sheet's port).
 - `connect` without `--net`, on pins with no name on the sheet, takes the name the project's board has for them,
@@ -188,6 +189,8 @@ another way.
 - Every edit (add, set, connect, remove…) reads the nets again after writing: an edit that joined two nets that
   were apart is refused and the sheet put back, with the nets and a pin of each named.
 - `pcbcraft schematic remove FILE REF…` takes parts away with what hangs off their pins, nothing further.
+  `pcbcraft schematic remove FILE --loose-labels` takes away labels joined to nothing (ERC: "Label not connected");
+  hierarchical labels stay, they are the sheet's ports.
 - `pcbcraft schematic text FILE "Power" --at 20,20 --size 2.5` for a heading over an area;
   `pcbcraft schematic page FILE --paper A3 --title … --rev …` for the paper and the title block.
 
@@ -320,7 +323,8 @@ it after drawing, and after the user has tidied a sheet by hand:
 - `texts`: a reference, a value, a label or a free text over a part's body, a pin, a wire or another text,
   measured from KiCad's drawing. Each line names what the text is over and by how much (`R4 value "4k7" lies over
   R4 by 2.03 × 1.33 mm`); strokes that reach less than a tenth of a millimetre into something are not counted, and
-  a text beside a body between two pins is in free room. A label over a part's body or a supply symbol is told as well. `tidy` moves references and values clear; labels and
+  a text beside a body between two pins is in free room. A label over a part's body or a supply symbol is told as well,
+  and so are the names of two supply symbols over each other (a GND under one part, a +3V3 above the next). `tidy` moves references and values clear; labels and
   wires are for moving by hand or with `disconnect` and `connect`.
 - `bends`: a wire that turns more than once between two things (pins, names, supply symbols, dots), with its two
   ends and its first corner: a step of a grid step or two says that one of the parts stands out of line by that much,
