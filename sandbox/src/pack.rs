@@ -6,9 +6,12 @@ use pcbcraft::board::Board;
 use pcbcraft::geom::{Aabb, Pt};
 
 const VERSION: u64 = 1;
-/// Steps the positions are written in, micrometres: the coarsest that has them all exactly.
-const STEPS: [i64; 8] = [1000, 500, 250, 100, 50, 10, 5, 1];
-const OFFSET: i64 = 1 << 23; // micrometres: what an outline's corner may lie below zero
+/// Steps the positions are written in, nanometres (the file's last decimal): the coarsest that has
+/// them all exactly. The GPU leaves parts anywhere, and a part moved by half a micrometre may come
+/// to lie on the next one.
+const STEPS: [i64; 8] = [1_000_000, 500_000, 250_000, 100_000, 50_000, 10_000, 1_000, 1];
+const FRAME: u32 = 34; // bits of an outline's corner and size
+const OFFSET: i64 = 1 << (FRAME - 1); // nanometres: what a corner may lie below zero
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 #[derive(Default)]
@@ -75,14 +78,14 @@ fn check(b: &Board) -> u64 {
     (h ^ h >> 24 ^ h >> 48) & 0xff_ffff
 }
 
-fn um(v: f64) -> i64 {
-    (v * 1000.0).round() as i64
+fn nm(v: f64) -> i64 {
+    (v * 1e6).round() as i64
 }
 
 /// The placement of `b`, or none when it is of a kind a link does not carry.
 pub fn pack(b: &Board) -> Option<String> {
     let o = b.bbox();
-    let at: Vec<(i64, i64)> = b.parts.iter().map(|p| (um(p.pos.x), um(p.pos.y))).collect();
+    let at: Vec<(i64, i64)> = b.parts.iter().map(|p| (nm(p.pos.x), nm(p.pos.y))).collect();
     let (x0, y0) = (at.iter().map(|a| a.0).min()?, at.iter().map(|a| a.1).min()?);
     if b.parts.iter().any(|p| p.back) {
         return None;
@@ -90,17 +93,20 @@ pub fn pack(b: &Board) -> Option<String> {
     let k = STEPS.iter().position(|s| at.iter().all(|a| (a.0 - x0) % s == 0 && (a.1 - y0) % s == 0))?;
     let most = at.iter().map(|a| (a.0 - x0).max(a.1 - y0) / STEPS[k]).max()? as u64;
     let wide = (64 - most.leading_zeros()).max(1);
+    if wide > 31 {
+        return None;
+    }
     // Turns in hundredths of a degree, -90 kept apart from 270: the file says what it said.
     let turn: Vec<i64> = b.parts.iter().map(|p| (p.rot * 100.0).round() as i64 % 36000).collect();
     let quarters = turn.iter().all(|t| t % 9000 == 0);
     let mut w = Out::default();
     w.put(VERSION, 6);
     w.put(check(b), 24);
-    for v in [um(o.lo.x) + OFFSET, um(o.lo.y) + OFFSET, um(o.w()), um(o.h()), x0 + OFFSET, y0 + OFFSET] {
-        if !(0..1 << 24).contains(&v) {
+    for v in [nm(o.lo.x) + OFFSET, nm(o.lo.y) + OFFSET, nm(o.w()), nm(o.h()), x0 + OFFSET, y0 + OFFSET] {
+        if !(0..1 << FRAME).contains(&v) {
             return None;
         }
-        w.put(v as u64, 24);
+        w.put(v as u64, FRAME);
     }
     w.put(k as u64, 3);
     w.put(wide as u64, 5);
@@ -126,9 +132,9 @@ pub fn unpack(b: &mut Board, text: &str) -> Result<Aabb, String> {
     }
     let mut v = [0i64; 6];
     for x in &mut v {
-        *x = r.get(24).ok_or(bad)? as i64;
+        *x = r.get(FRAME).ok_or(bad)? as i64;
     }
-    let mm = |u: i64| u as f64 / 1000.0;
+    let mm = |u: i64| u as f64 / 1e6;
     let lo = Pt::new(mm(v[0] - OFFSET), mm(v[1] - OFFSET));
     let o = Aabb { lo, hi: Pt::new(mm(v[0] - OFFSET + v[2]), mm(v[1] - OFFSET + v[3])) };
     if !(1.0..=2000.0).contains(&o.w()) || !(1.0..=2000.0).contains(&o.h()) {

@@ -641,7 +641,7 @@ mod tests {
             let made = text(&synth(parts, seed, w), "board");
             let placed = text(&ask(Json::obj(vec![("op", "place".into()), ("board", made.clone().into()), ("effort", 0.2.into()), ("width", w.into())])), "board");
             let at = text(&ask(Json::obj(vec![("op", "pack".into()), ("board", placed.clone().into())])), "at");
-            assert!(at.len() < 80 + 8 * parts as usize, "{parts} parts in {} letters", at.len());
+            assert!(at.len() < 100 + 10 * parts as usize, "{parts} parts in {} letters", at.len());
             let un = |board: &str, at: &str| ask(Json::obj(vec![("op", "unpack".into()), ("board", board.into()), ("at", at.into())]));
             let got = un(&made, &at);
             assert_eq!(text(&got, "board"), placed);
@@ -652,6 +652,14 @@ mod tests {
                 // The same word from the routed board: its tracks and print are not in it.
                 assert_eq!(text(&ask(Json::obj(vec![("op", "pack".into()), ("board", text(&routed, "board").into())])), "at"), at);
             }
+            // Parts anywhere, as the GPU leaves them.
+            let (mut b, d) = kicad::parse(&placed).unwrap();
+            for (i, p) in b.parts.iter_mut().enumerate() {
+                p.pos = Pt::new(p.pos.x + 0.000317 * i as f64, p.pos.y - 0.000001 * i as f64);
+            }
+            let loose = kicad::to_string(&b, &d, &kicad::SaveOptions::default());
+            let at_loose = text(&ask(Json::obj(vec![("op", "pack".into()), ("board", loose.clone().into())])), "at");
+            assert_eq!(text(&un(&made, &at_loose), "board"), loose);
             assert!(text(&un(&made, &at[..at.len() / 2]), "error").contains("damaged"));
             assert!(text(&un(&made, "Ä<b>"), "error").contains("damaged"));
             assert!(text(&un(&text(&synth(parts, seed + 1.0, w), "board"), &at), "error").contains("another version"));
