@@ -231,7 +231,7 @@ pub fn lines(w: &Walls, nets: usize, layers: Option<usize>) -> Vec<String> {
     }
     if !w.away.is_empty() {
         let few: Vec<&str> = w.away.iter().take(8).map(|s| s.as_str()).collect();
-        out.push(format!("  note       {} pad(s) of these nets stand away from the corridor and are not reached in this run: {}{}", w.away.len(), few.join(", "), if w.away.len() > 8 { " …" } else { "" }));
+        out.push(format!("  note       {} pad(s) of these nets stand away from the corridor and are left open in this run: {}{} (a pad within the corridor's width of the path is the bundle's; join the others afterwards, pcbcraft route BOARD --link NET)", w.away.len(), few.join(", "), if w.away.len() > 8 { " …" } else { "" }));
     }
     out
 }
@@ -250,6 +250,8 @@ pub struct Bundle {
     pub length: f64,
     /// How wide the lanes stand at the wider of the two gates, where they fan out to their pads: mm.
     pub gate: f64,
+    /// How much of the path's first and last leg goes to coming clear of the pads and fanning in: mm.
+    pub ends: [f64; 2],
     /// Nets whose pads at the far end stand in another order than the lanes arrive in.
     pub crossed: Vec<usize>,
 }
@@ -264,6 +266,12 @@ fn pad_near(pads: &[crate::board::AbsPad], net: usize, at: Pt) -> Option<&crate:
 /// be without the nets' own copper. Refused, with the reason, where the path turns too sharply
 /// for the bundle or something stands in its way.
 fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>) -> Result<Bundle, String> {
+    lay_to(b, nets, path, layer, track, gap, false)
+}
+
+/// [`lay`], and with `into` a lane whose end stands in line with its pad goes on straight into it.
+#[allow(clippy::too_many_arguments)]
+fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, into: bool) -> Result<Bundle, String> {
     if nets.is_empty() || path.len() < 2 {
         return Err("--corridor: nets and a path of two points or more".into());
     }
@@ -354,7 +362,7 @@ fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>,
     }
     let dirs: Vec<Pt> = line.windows(2).map(|w| unit(w[1] - w[0])).collect();
     let gate = f0.max(f1) * at[order.len() - 1] + nets.iter().map(|&n| width_of(n)).fold(0.0, f64::max);
-    let mut out = Bundle { order: order.clone(), width, gate, length: line.windows(2).map(|w| w[0].dist(w[1])).sum(), crossed, ..Default::default() };
+    let mut out = Bundle { order: order.clone(), width, gate, ends: [in0 + fan0, in1 + fan1], length: line.windows(2).map(|w| w[0].dist(w[1])).sum(), crossed, ..Default::default() };
     for (k, &net) in order.iter().enumerate() {
         let o = at[k] - mid;
         let pts: Vec<Pt> = (0..line.len())
@@ -387,6 +395,17 @@ fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>,
         let mut whole = vec![out0, out0 + dirs[0] * stub0];
         whole.extend(pts);
         whole.extend([out1 - dirs[last - 1] * stub1, out1]);
+        // A lane in line with its pad goes on into it: the router has nothing left to do there,
+        // and a pad row off its grid is met without a jog.
+        if into {
+            let on = |at: Pt, ahead: Pt| pad_near(&pads, net, at).filter(|ap| ap.layers & (1 << layer) != 0).map(|ap| ap.shape.c).filter(|c| (*c - at).cross(ahead).abs() < 0.01 && (*c - at).dot(ahead) > 0.0);
+            if let Some(c) = on(out0, dirs[0] * -1.0) {
+                whole.insert(0, c);
+            }
+            if let Some(c) = on(out1, dirs[last - 1]) {
+                whole.push(c);
+            }
+        }
         whole.dedup_by(|x, y| x.dist(*y) < 1e-6);
         for w in whole.windows(2) {
             out.tracks.push(Track { a: w[0], b: w[1], width: width_of(net), layer, net, locked: false });
@@ -399,9 +418,16 @@ fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>,
 /// The lanes of a bundle along `path` ([`lay`]), checked on the board: what they would run into
 /// is named, and nothing is laid.
 pub fn lanes(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>) -> Result<Bundle, String> {
-    let out = lay(b, nets, path, layer, track, gap)?;
     let faults = |x: &Board| -> Vec<String> { crate::drc::check(x).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect() };
     let was = faults(b);
+    // Into the pads where the lanes stand in line with them and that is clear.
+    let into = lay_to(b, nets, path, layer, track, gap, true)?;
+    let mut laid = b.clone();
+    laid.tracks.extend(into.tracks.iter().cloned());
+    if faults(&laid).iter().all(|f| was.contains(f)) {
+        return Ok(into);
+    }
+    let out = lay(b, nets, path, layer, track, gap)?;
     let mut laid = b.clone();
     laid.tracks.extend(out.tracks.iter().cloned());
     let new: Vec<String> = faults(&laid).into_iter().filter(|f| !was.contains(f)).collect();
@@ -455,44 +481,102 @@ fn moved(path: &[Pt], by: &[f64]) -> Vec<Pt> {
     out
 }
 
-/// A bundle along the path, or along one near it: where the lanes of the path as given would run
-/// into other nets' copper, each leg is moved aside inside a corridor `width` mm wide, the least
-/// that frees the way, a leg at a time. The path the bundle took comes back with it, and how far
-/// its legs were moved at most (0 when the path was free as given).
+/// A bundle along the path, or along one near it, inside a corridor `width` mm wide. The ends are
+/// first brought to the middle of the pads they are for (lanes that come in beside their pads
+/// step over to them one by one): the end leg is moved aside whole, or where that is not free
+/// its last few millimetres are slanted over. Where the lanes would then run into other nets'
+/// copper, each leg is moved aside, the least that frees the way, a leg at a time. The path the
+/// bundle took comes back with it, and how far it was moved at most (0 when the path was taken
+/// as given).
 pub fn fit(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64) -> Result<(Bundle, Vec<Pt>, f64), String> {
-    let first = match lanes(b, nets, path, layer, track, gap) {
-        Ok(bundle) => return Ok((bundle, path.to_vec(), 0.0)),
-        Err(e) => e,
-    };
-    if !first.contains("the way is not free") {
-        return Err(first);
-    }
     // The room a leg has to either side: the corridor less the bundle, which at the two ends is
     // as wide as its fan.
     let as_given = lay(b, nets, path, layer, track, gap)?;
-    let room = |leg: usize| ((width - if leg == 0 || leg + 2 == path.len() { as_given.gate } else { as_given.width }) / 2.0 - 0.01).max(0.0);
-    let slack = (0..path.len() - 1).map(room).fold(0.0, f64::max);
-    if slack < 0.05 {
+    let room = |leg: usize, legs: usize| ((width - if leg == 0 || leg + 1 == legs { as_given.gate } else { as_given.width }) / 2.0 - 0.01).max(0.0);
+    let pads = b.abs_pads();
+    let left = |d: Pt| Pt::new(-d.y, d.x);
+    let unit = |d: Pt| d * (1.0 / d.len().max(1e-12));
+    let legs = path.len() - 1;
+    let (d0, d1) = (unit(path[1] - path[0]), unit(path[legs] - path[legs - 1]));
+    // How far to the left of the path's end the middle of its pads stands, as far as the corridor
+    // has room for the fan there.
+    let off = |at: Pt, d: Pt| -> f64 {
+        let lat: Vec<f64> = nets.iter().filter_map(|&n| pad_near(&pads, n, at)).map(|ap| (ap.shape.c - at).dot(left(d))).collect();
+        if lat.is_empty() {
+            return 0.0;
+        }
+        let mid = (lat.iter().copied().fold(f64::INFINITY, f64::min) + lat.iter().copied().fold(f64::NEG_INFINITY, f64::max)) / 2.0;
+        mid.clamp(-room(0, legs), room(0, legs))
+    };
+    let (o0, o1) = (off(path[0], d0), off(path[legs], d1));
+    let most = |by: &[f64]| by.iter().fold(0.0, |m: f64, o| m.max(o.abs()));
+    // The ways to begin from: the end legs moved over whole, the ends slanted over, the path as
+    // it was given.
+    let mut starts: Vec<(Vec<Pt>, Vec<f64>, f64)> = Vec::new();
+    if o0.abs().max(o1.abs()) > 0.02 {
+        let mut met = vec![0.0; legs];
+        if legs == 1 {
+            met[0] = (o0 + o1) / 2.0;
+        } else {
+            (met[0], met[legs - 1]) = (o0, o1);
+        }
+        starts.push((path.to_vec(), met.clone(), most(&met)));
+        // The slant: over two or three times what it steps aside and no shorter than the bundle
+        // is wide, before the bundle comes clear of the pads and fans in, so that it reaches its
+        // pads straight; after the fan a straight piece for the turn, of a millimetre or as long
+        // as the bundle is wide. The slant nearest the pads first.
+        for (slope, extra) in [(3.0, 1.0), (2.0, 1.0), (3.0, as_given.width.max(1.0)), (2.0, as_given.width.max(1.0))] {
+            let straight = |end: f64| end + extra;
+            let over = |o: f64, end: f64| (slope * o.abs()).max(as_given.width.min(2.0 * slope * o.abs())).max(1.0) + straight(end);
+            let mut bent = path.to_vec();
+            if o1.abs() > 0.02 && path[legs].dist(path[legs - 1]) > over(o1, as_given.ends[1]) + 0.5 {
+                bent[legs] = path[legs] + left(d1) * o1;
+                bent.insert(legs, path[legs] - d1 * over(o1, as_given.ends[1]));
+                bent.insert(legs + 1, bent[legs + 1] - d1 * straight(as_given.ends[1]));
+            }
+            if o0.abs() > 0.02 && path[0].dist(path[1]) > over(o0, as_given.ends[0]) + 0.5 && (legs > 1 || bent.len() == path.len()) {
+                bent[0] = path[0] + left(d0) * o0;
+                bent.insert(1, path[0] + d0 * over(o0, as_given.ends[0]));
+                bent.insert(1, bent[0] + d0 * straight(as_given.ends[0]));
+            }
+            if bent.len() > path.len() {
+                let n = bent.len() - 1;
+                starts.push((bent, vec![0.0; n], o0.abs().max(o1.abs())));
+            }
+        }
+    }
+    starts.push((path.to_vec(), vec![0.0; legs], 0.0));
+    let cost = |way: &[Pt], by: &[f64]| lay(b, nets, &moved(way, by), layer, track, gap).map_or(usize::MAX, |bundle| blocked(b, &pads, &bundle.tracks));
+    let mut first = String::new();
+    for (way, by, aside) in &starts {
+        let taken = moved(way, by);
+        match lanes(b, nets, &taken, layer, track, gap) {
+            Ok(bundle) => return Ok((bundle, taken, *aside)),
+            // What is told is what stands in the way of the path as it was given.
+            Err(e) => first = e,
+        }
+    }
+    let Some((way, base, aside)) = starts.iter().min_by_key(|(way, by, _)| cost(way, by)).cloned() else { return Err(first) };
+    let legs = way.len() - 1;
+    if !first.contains("the way is not free") || (0..legs).map(|l| room(l, legs)).fold(0.0, f64::max) < 0.05 {
         return Err(first);
     }
-    let pads = b.abs_pads();
-    let cost = |by: &[f64]| lay(b, nets, &moved(path, by), layer, track, gap).map_or(usize::MAX, |bundle| blocked(b, &pads, &bundle.tracks));
-    let mut by = vec![0.0; path.len() - 1];
-    let mut now = cost(&by);
+    let mut by = base.clone();
+    let mut now = cost(&way, &by);
     for _round in 0..4 {
         if now == 0 {
             break;
         }
         let before = now;
-        for leg in 0..by.len() {
+        for leg in 0..legs {
             let mut best = (now, by[leg]);
-            let steps = (room(leg) / 0.05).floor() as i64;
+            let steps = (room(leg, legs) / 0.05).floor() as i64;
             for k in -steps..=steps {
                 let o = k as f64 * 0.05;
                 let mut tried = by.clone();
                 tried[leg] = o;
-                let c = cost(&tried);
-                if c < best.0 || (c == best.0 && o.abs() < best.1.abs() - 1e-9) {
+                let c = cost(&way, &tried);
+                if c < best.0 || (c == best.0 && (o - base[leg]).abs() < (best.1 - base[leg]).abs() - 1e-9) {
                     best = (c, o);
                 }
             }
@@ -502,17 +586,17 @@ pub fn fit(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f
             break;
         }
     }
-    let way = moved(path, &by);
-    match lanes(b, nets, &way, layer, track, gap) {
-        Ok(bundle) => Ok((bundle, way, by.iter().fold(0.0, |m: f64, o| m.max(o.abs())))),
-        Err(_) => Err(format!("{}. Moving its legs aside by up to {slack:.2} mm, as far as the corridor is wide, frees none of it: a wider corridor (--corridor-width) gives more room to look in", first.trim_end_matches(". Lead the path round what stands there, or move it"))),
+    let taken = moved(&way, &by);
+    match lanes(b, nets, &taken, layer, track, gap) {
+        Ok(bundle) => Ok((bundle, taken, most(&by).max(aside))),
+        Err(_) => Err(format!("{}. Moving its legs aside inside the corridor, {width:.2} mm wide, frees none of it: a wider corridor (--corridor-width) gives more room to look in", first.trim_end_matches(". Lead the path round what stands there, or move it"))),
     }
 }
 
 /// What a bundle says of itself.
 pub fn bundle_lines(b: &Board, w: &Bundle, layer: usize) -> Vec<String> {
     let names: Vec<&str> = w.order.iter().map(|&n| b.net_name(n)).collect();
-    let mut out = vec![format!("  bundle     {} lane(s) side by side on {}, {:.2} mm across and {:.1} mm long, from the left of the path: {}", w.order.len(), b.layers[layer], w.width, w.length, names.join(" "))];
+    let mut out = vec![format!("  bundle     {} lane(s) side by side on {}, {:.2} mm across and {:.1} mm long between the fans at its ends, from the left of the path: {}", w.order.len(), b.layers[layer], w.width, w.length, names.join(" "))];
     if !w.crossed.is_empty() {
         let mut c: Vec<&str> = w.crossed.iter().map(|&n| b.net_name(n)).collect();
         c.dedup();

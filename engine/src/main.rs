@@ -392,7 +392,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            to their pads at the other, side by side on the first layer
                                            of --on, their old copper up first: the new copper stays in a strip
                                            --corridor-width wide along the points (room for the bundle
-                                           twice over when not given) and round the nets' own pads; with
+                                           twice over when not given) and round the nets' own pads, and
+                                           a leg that would run into other copper is moved aside in it; with
                                            --pair too. --width and --gap: the new
                                            copper this wide and this far from other nets (an impedance
                                            line; a pad too small for the width needs a neck laid first
@@ -2769,6 +2770,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     // A corridor: the new copper of these nets stays in a strip along the path given, and round
     // their own pads (PCB-289).
     let mut walls: Vec<pcbcraft::board::Keepout> = Vec::new();
+    let mut away: Vec<(usize, Vec<String>)> = Vec::new();
     if let Some(spec) = a.get("corridor") {
         use pcbcraft::corridor;
         let path = corridor::parse(spec)?;
@@ -2792,18 +2794,27 @@ fn route_link(a: &Args) -> Result<bool, String> {
             bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
             // The path is where the bundle should go, the width how far from it it may: a lane
             // that would run into other copper moves its leg aside inside the strip.
-            let gap = ask.gap.unwrap_or_else(|| ask.nets.iter().map(|&n| b.class_of(n).clearance).fold(b.rules.clearance, f64::max));
             let (bundle, way, aside) = corridor::fit(&bare, &ask.nets, &path, layer, ask.width, ask.gap, c.width)?;
-            if bundle.gate + 2.0 * gap > c.width + 1e-9 {
-                return Err(format!("--corridor-width {}: the bundle is {:.2} mm across, {:.2} mm where it fans out at its ends, and needs {:.2} mm with its clearance at both sides", c.width, bundle.width, bundle.gate, bundle.gate + 2.0 * gap));
+            if bundle.gate > c.width + 1e-9 {
+                return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
             }
             if aside > 0.0 {
-                println!("  fitted     the path as given runs into other nets' copper: its legs moved aside by up to {aside:.2} mm inside the corridor, to {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
+                println!("  fitted     the legs of the path moved aside by up to {aside:.2} mm inside the corridor, to meet the middle of the pads at its ends and to clear other nets' copper: {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
             }
             for l in corridor::bundle_lines(&b, &bundle, layer) {
                 println!("{l}");
             }
             (ask.lanes, ask.anew) = (bundle.tracks, true);
+        }
+        // A pad left outside the corridor on purpose is not a link that failed.
+        for name in &c.away {
+            let net = b.parts.iter().flat_map(|part| part.pads.iter().map(move |pad| (part, pad))).find(|(part, pad)| format!("{}.{}", part.refdes, pad.name) == *name).map(|x| x.1.net);
+            if let Some(n) = net {
+                match away.iter_mut().find(|x| x.0 == n) {
+                    Some(x) => x.1.push(name.clone()),
+                    None => away.push((n, vec![name.clone()])),
+                }
+            }
         }
         walls = c.fence.clone();
         ask.fence.extend(c.fence);
@@ -2813,7 +2824,19 @@ fn route_link(a: &Args) -> Result<bool, String> {
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let start = b.clone();
     let t0 = std::time::Instant::now();
-    let mut done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    // The links to pads away from a corridor stay open as told before the run: they are named so
+    // again, not as links no way was found for.
+    let left_out: Vec<(String, String)> = away.iter().map(|(n, pads)| (format!("  failed     {} ({} link(s)):", b.net_name(*n), pads.len()), format!("  left       {}: {} away from the corridor, as told (pcbcraft route BOARD --link {} joins it afterwards)", b.net_name(*n), pads.join(", "), b.net_name(*n)))).collect();
+    let under = std::cell::Cell::new(false);
+    let mut done = link::run(&mut b, &ask, &p, &|line| {
+        if let Some((_, instead)) = left_out.iter().find(|(was, _)| line.starts_with(was.as_str())) {
+            under.set(true);
+            println!("{instead}");
+        } else if !(under.get() && line.starts_with("    ")) {
+            under.set(false);
+            println!("{line}");
+        }
+    });
     if rounds > 0 {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
@@ -2836,6 +2859,8 @@ fn route_link(a: &Args) -> Result<bool, String> {
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
     }
+    // The board as it is written: pulling tight changed its copper and its corners.
+    done.check = drc::check(&b);
     print_check(&b, &done.check);
     print_wishes(&b, &doc, a, &ask.nets, &out)?;
     println!("wrote {}", out.display());

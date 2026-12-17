@@ -783,35 +783,44 @@ go ("take the data bus round the left of the regulator", "the row from J3 goes u
 out scattered over the board, lead it:
 
 ```sh
-pcbcraft try route widget --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu \
-    --corridor 12,8.5,12,24,28,24,28,8.5 --corridor-width 5
+pcbcraft try route widget --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu --corridor 9,7.75,14,7.75,14,17,32,17
 ```
 
-`--corridor` is a path in millimetres on the board, X1,Y1,X2,Y2,…, from near the pads at one end to near the pads
-at the other, a point at every turn. The nets are laid along it as one bundle, side by side at their classes'
-widths and clearance, in the order of their pads at the first end, corners cut; the router joins the ends to the
-pads, and nothing of these nets goes outside the strip (`--corridor-width`, left out: twice the bundle's width)
-and the pads' neighbourhoods. `--on` names the layer. The nets' old copper is taken up first, as with `--anew`.
+`--corridor` is a path in millimetres on the board, X1,Y1,X2,Y2,…, a point at every turn. It starts two or three
+millimetres in front of the pads at one end, about at the middle of their row, and ends as far in front of the
+pads at the other (`pcbcraft pads BOARD` lists where the pads are; `render --at X,Y` shows what stands between).
+The nets are laid along it as one bundle, side by side at their classes' widths and clearance, in the order of
+their pads at the first end, corners cut, fanned out towards the pads at both ends; the router joins the ends to
+the pads. `--on` names the layer. The nets' old copper is taken up first, as with `--anew`.
 
+- **The path says where the bundle should go, the corridor's width how far from it it may.** Left out, the width
+  is twice the bundle's with its clearances, which always holds the fans at the ends; `--corridor-width` gives
+  more (a narrower one than the fans need is refused, with the figure). Inside it the path is moved where that
+  helps: its ends to the middle of their pads (the end leg moved over whole, or slanted over just before the fan
+  where something stands beside it), and any leg aside to get clear of a via, a pad or a track of another net,
+  the least that frees the way. A `fitted` line gives the path the bundle took. Lanes that so come in line with
+  their pads go on straight into them. So a
+  rough path is enough, also on a routed, dense board (four layers, three nets past a via and two pads: 0.35 mm
+  aside, a second in all). When no leg moved inside the corridor frees the way, the refusal names what stands
+  there with its place: widen the corridor, lead the path another way, or lay those nets again afterwards.
 - Read the `corridor` and `bundle` lines before the result: how many tracks fit side by side, the order of the
   lanes, the parts at the ends. `crossed` names nets whose pads stand in another order at the far end: they must
   cross there, which one layer cannot do. Turn the part, swap the nets where the part allows it, or lead those
   nets on another layer in a run of their own.
-- A refusal says what to change: the first or last leg too short for the bundle to fan in (start the path
-  farther from the pads), a turn too sharp for the bundle's width (longer legs or a gentler turn), the way not
-  free (see below).
-- The path is where the bundle should go, the width how far from it it may. Where a lane of the path as given
-  would run into a via, a pad or a track of another net, the legs are moved aside inside the corridor, the least
-  that frees the way, and a `fitted` line gives the path taken (on a routed four-layer board: 0.35 mm aside, a
-  second in all). So a rough path with a generous `--corridor-width` is enough on a dense board. When no leg
-  moved inside the corridor frees it, the refusal names what stands there with its place: widen the corridor,
-  lead the path another way, or lay those nets again afterwards.
-- End the path at the last turn and let its last leg come to the pads at a slant where a straight one beside
-  them would be too short ("no room to turn").
-- A pad of these nets away from the corridor (a test point, a pull-up) is named and left open: `route widget
-  --link NET` joins it afterwards and keeps the bundle.
-- Take the points of the path from the board: `pcbcraft room` and the pictures (`render --at X,Y`) show where the
-  free strip is. Lead the widest and the fastest groups first, each on a copy (`try`), and keep what reads well.
+- Each lane counts as a piece to be joined: a net of two pads shows `2 link(s) open → joined`, pad to lane and
+  lane to pad.
+- A refusal of the path's shape says what to change. "The first or the last leg is too short": start the path
+  farther from the pads. "Turns too sharply" or "no room to turn" at a place: the legs there are short for a
+  bundle this wide; make them longer, or leave the last turn out and let the last leg come to the pads at a
+  slant (the path then ends in front of the pads, its last point still about at the middle of their row).
+- A pad of these nets within the corridor's width of the path is taken as the bundle's and joined from it. One
+  farther off (a test point, a pull-up) is named in a `note` before the run and in a `left` line after it, and
+  the command ends with 1, as whenever a link is open: `route widget --link NET` joins it afterwards and keeps
+  the bundle (with `--on LAYER` where it should stay on the bundle's layer).
+- Judge the result by the picture (`render`) and by the `copper` line: a bundle that came out well has no acute
+  and few or no right-angle corners. Many right angles at one end mean the lanes step sideways into their pads:
+  the corridor was too narrow there to meet the pads' middle; widen it.
+- Lead the widest and the fastest groups first, each on a copy (`try`), and keep what reads well.
 
 ## Impedance lines: radio, USB, Ethernet, fast signals
 

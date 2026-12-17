@@ -214,14 +214,20 @@ fn a_leg_is_moved_aside_where_the_path_is_not_free() {
     let (bundle, way, aside) = corridor::fit(&b, &nets, &path(), 0, None, None, 5.0).unwrap();
     assert!(aside > 1.0 && aside < 1.61, "{aside}");
     assert_eq!(way.len(), path().len());
-    // Only the bottom leg moved: the ends are where they were given.
-    assert!(way[0].dist(path()[0]) < 1e-9 && way[5].dist(path()[5]) < 1e-9, "{way:?}");
+    // The ends meet the middle of the five nets' pads, half a millimetre below the path given.
+    assert!((way[0].y - 9.0).abs() < 1e-9 && (way[5].y - 9.0).abs() < 1e-9 && way[0].x == 5.0 && way[5].x == 35.0, "{way:?}");
     assert!((way[2].y - way[3].y).abs() < 1e-9 && (way[2].y - 24.0).abs() > 1.0, "{way:?}");
     let mut laid = b.clone();
     laid.tracks.extend(bundle.tracks.iter().cloned());
     let chk = drc::check(&laid);
     assert_eq!(chk.count("clearance") + chk.count("edge"), 0, "{:?}", chk.violations);
-    // A free path comes back as it was given.
-    let (_, same, none) = corridor::fit(&board(), &nets, &path(), 0, None, None, 5.0).unwrap();
+    // A free path that meets its pads in their middle comes back as it was given.
+    let all: Vec<usize> = (1..=NETS).collect();
+    let (_, same, none) = corridor::fit(&board(), &all, &path(), 0, None, None, 5.0).unwrap();
     assert!(none == 0.0 && same == path());
+    // One that ends beside the middle of its pads is moved over to it.
+    let beside = corridor::parse("5,8.0,12,8.0,12,24,28,24,28,8.5,35,8.5").unwrap();
+    // (as far as the corridor has room for the fan: 6 mm here, for a fan 4.2 mm wide).
+    let (_, met, by) = corridor::fit(&board(), &all, &beside, 0, None, None, 6.0).unwrap();
+    assert!((by - 0.5).abs() < 1e-9 && (met[0].y - 8.5).abs() < 1e-9 && (met[1].y - 8.5).abs() < 1e-9, "{by} {met:?}");
 }
