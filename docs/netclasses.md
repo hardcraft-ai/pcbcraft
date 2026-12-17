@@ -91,7 +91,7 @@ The classes go into a file:
 | `coplanar` | mm, with `z0`: ground poured beside the track on its own layer this far from it (a grounded coplanar line). |
 | `nets` | Net names. `*` stands for any run of characters, `?` for any one. A plain name means that net and no other. Left out for a class the project has already: its nets stay as they are. |
 | `pairs`, `within` | Pairs of nets whose routed lengths may differ by `within` mm at most. |
-| `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. |
+| `match` | The same for more than two nets: `[{"nets": ["/D0", "/D1", "/CLK"], "within": 1.0}]`. A name with `*` or `?` stands for every net it matches, as in `nets`: `["/DDR_A*", "/DDR_CK"]`. |
 | `layers` | Copper layers its tracks are kept to: `["F.Cu"]` for a radio line on the front. A rule, written into the `.kicad_dru` as KiCad's `disallow track`: the router looks for a route only there and leaves a link open rather than leave them, and `check` counts a track elsewhere as KiCad does. |
 | `vias` | `0`: no vias on its nets, the same way (`disallow via`). |
 | `apart` | Classes this one should keep away from, and by how many mm: `{"from": ["Fast"], "by": 1.0}`. A wish, kept where there is room. |
@@ -102,7 +102,8 @@ The classes go into a file:
 kept when you give none; other classes are left alone, except that a net named outright for a class here leaves the
 class that named it before) and the lengths that must agree into the `.kicad_dru` beside it, as `skew` rules that KiCad's own check
 reads. Rules you wrote yourself in that file stay, and so do the rules of classes not in this file. It warns about
-a name that matches no net, a net asked into two classes, a figure below what the maker makes, nets that end on
+a name that matches no net, a net asked into two classes, a figure below the fab's standard (a via by the fab's own rule:
+at JLCPCB a 0.2 mm hole in a 0.45 mm pad costs nothing extra), nets that end on
 pads narrower than their track, and a clearance larger than the gaps between the pads themselves.
 
 `pcbcraft classes board.kicad_pcb` shows the classes as they stand, for every match the routed lengths, and where
