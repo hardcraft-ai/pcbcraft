@@ -1216,6 +1216,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic noconnect FILE REF.PIN...    flag pins that stay open
   pcbcraft schematic pins FILE REF [--json]       a part's pins: number, name, kind, place, net
   pcbcraft schematic remove FILE REF...           take parts away, with their stubs and labels
+  pcbcraft schematic remove FILE --loose-labels   take away the labels joined to nothing (a sheet's
+                                           ports stay: hierarchical labels)
   pcbcraft schematic text FILE WORDS --at X,Y [--size MM]   a heading or a note on the sheet
   pcbcraft schematic text FILE WORDS --remove [--at X,Y]   the texts with those words taken away (--at: the
                                            one nearest there)
@@ -8104,7 +8106,7 @@ fn mirror_of(a: &Args) -> Result<Option<char>, String> {
 fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
     use pcbcraft::schedit::{self, AddOptions, SetOptions};
     use pcbcraft::schstyle;
-    let a = Args::parse(argv, &["json", "dnp", "portrait", "remove"])?;
+    let a = Args::parse(argv, &["json", "dnp", "portrait", "remove", "loose-labels"])?;
     if verb == "symbols" {
         let project = a.get("project").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let limit = a.num("limit")?.unwrap_or(15.0) as usize;
@@ -8323,6 +8325,12 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             }
             d.move_many(&items)?;
         }
+        "remove" if a.has("loose-labels") => {
+            if a.pos.len() > 1 {
+                d.remove(&a.pos[1..])?;
+            }
+            d.remove_loose_labels();
+        }
         "remove" => d.remove(&a.pos[1..])?,
         "connect" => {
             let mut via: Vec<(f64, f64)> = Vec::new();
@@ -8379,10 +8387,16 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
         let which: Vec<String> = on_top.iter().take(8).map(|(a, b, (x, y))| format!("{a} and {b} at ({}, {})", pcbcraft::schedit::fmt(*x), pcbcraft::schedit::fmt(*y))).collect();
         println!("check      {} label(s) lie on another: {}{} (a longer stub clears them: pcbcraft schematic disconnect the pin and connect it again, or move the label in KiCad)", on_top.len(), which.join(", "), if on_top.len() > 8 { " …" } else { "" });
     }
+    // Names of supply symbols written over each other, as when two parts stand close above one another.
+    let names = d.supply_names_on_each_other();
+    if !names.is_empty() {
+        let which: Vec<String> = names.iter().take(8).map(|(a, b, (x, y))| format!("{a} and {b} at ({}, {})", pcbcraft::schedit::fmt(*x), pcbcraft::schedit::fmt(*y))).collect();
+        println!("check      {} supply name(s) lie on another: {}{} (pcbcraft schematic tidy moves one clear; parts farther apart read better)", names.len(), which.join(", "), if names.len() > 8 { " …" } else { "" });
+    }
     // Labels left hanging, as when the part their wire went to was taken away.
     let hanging: Vec<String> = pcbcraft::schematic::loose_labels(&after).into_iter().filter(|(sh, _, _, _)| *sh == sheet_name).map(|(_, t, kind, _)| format!("{t} ({kind})")).collect();
     if !hanging.is_empty() {
-        println!("check      {} label(s) joined to nothing: {} (pcbcraft schematic connect a pin to it, or take it away in KiCad)", hanging.len(), hanging.join(", "));
+        println!("check      {} label(s) joined to nothing: {} (pcbcraft schematic connect a pin to it, or pcbcraft schematic remove FILE --loose-labels)", hanging.len(), hanging.join(", "));
     }
     println!("wrote {}", d.file.display());
     if !d.refs.is_empty() || !d.nets.is_empty() {
