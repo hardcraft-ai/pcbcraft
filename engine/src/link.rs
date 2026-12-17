@@ -23,6 +23,9 @@ pub struct Ask {
     /// A width and a gap for this routing only.
     pub width: Option<f64>,
     pub gap: Option<f64>,
+    /// Copper of the nets laid beforehand, to be built on: the lanes of a bundle led along a
+    /// corridor (`corridor::lanes`). It goes onto the board once the nets' old copper is up.
+    pub lanes: Vec<crate::board::Track>,
 }
 
 /// How it went. The board is as it is to be written.
@@ -112,6 +115,59 @@ pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepou
 
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
 pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
+    if ask.lanes.is_empty() {
+        return run_on(b, ask, p, say);
+    }
+    // A lane touches no pad yet, and the routers join pads: copper of a net that hangs on none of
+    // them is in their eyes only in the way. For the time of the routing each lane has a pad of
+    // its own, a round one as wide as the lane in the middle of its longest piece, and is joined
+    // from both of its ends like any pad with copper on it.
+    let parts = b.parts.len();
+    let mut seen: Vec<usize> = Vec::new();
+    for t in &ask.lanes {
+        if seen.contains(&t.net) {
+            continue;
+        }
+        seen.push(t.net);
+        let Some(long) = ask.lanes.iter().filter(|o| o.net == t.net).max_by(|x, y| x.a.dist(x.b).total_cmp(&y.a.dist(y.b))) else { continue };
+        let h = long.width / 2.0;
+        let pad = crate::board::Pad { name: (seen.len()).to_string(), net: long.net, pos: Pt::new(0.0, 0.0), rot: 0.0, hx: h, hy: h, r: h, kind: crate::board::PadKind::Smd, layers: 1 << long.layer, drill: 0.0, ring: 0.0, power: false, func: String::new(), pin_type: String::new() };
+        let room = crate::geom::Aabb { lo: Pt::new(-h, -h), hi: Pt::new(h, h) };
+        b.parts.push(crate::board::Part {
+            refdes: "(lane)".into(),
+            value: String::new(),
+            footprint: String::new(),
+            sheet: String::new(),
+            fields: Vec::new(),
+            attrs: Vec::new(),
+            variants: Vec::new(),
+            classes: Vec::new(),
+            model: None,
+            keepouts: Vec::new(),
+            zone_polys: Vec::new(),
+            pos: (long.a + long.b) * 0.5,
+            rot: 0.0,
+            back: false,
+            locked: true,
+            silk: Vec::new(),
+            texts: Vec::new(),
+            pads: vec![pad],
+            body: room,
+            core: room,
+            hollow: None,
+        });
+    }
+    let mut done = run_on(b, ask, p, say);
+    b.parts.truncate(parts);
+    done.check = drc::check(b);
+    // The links told were counted with the lanes' pads; what is open now is counted without.
+    for x in done.report.nets.iter_mut() {
+        x.2 = x.2.min(done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1));
+    }
+    done
+}
+
+fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
     let (nets, pair, fence) = (&ask.nets, ask.pair, &ask.fence);
     // --anew: the nets' own copper is taken up first (what is locked stays), and they are laid again.
     // A neck, narrower than the line, out of one of its pads, was laid on purpose and stays.
@@ -144,6 +200,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
             say(format!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len()));
         }
     }
+    b.tracks.extend(ask.lanes.iter().cloned());
     // A width and a gap for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());

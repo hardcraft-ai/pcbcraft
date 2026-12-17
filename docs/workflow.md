@@ -302,6 +302,34 @@ net keeps its copper, a new part waits beside the board, a part gone is taken of
 changed pad is taken up, with the stubs and vias it leaves; those nets stay open, and the command says which:
 `pcbcraft route board.kicad_pcb --link NET …` joins them and touches nothing else. Then `fill` and `check`.
 
+### Leading a bundle where it should go: a corridor
+
+A router takes each net the shortest way it finds. A bus, a memory's byte lane or a connector's row of signals
+is better led: all of it together, round the part that is in the way, by the way the designer has in mind.
+
+```sh
+pcbcraft route board.kicad_pcb --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu \
+    --corridor 12,8.5,12,24,28,24,28,8.5 --corridor-width 5
+```
+
+`--corridor` is a path in the board's millimetres, X1,Y1,X2,Y2,…, from near the pads at one end to near the pads
+at the other, with a point at every turn. The nets are laid as one bundle along it, side by side at their
+classes' widths and clearance, in the order their pads stand in at the path's first end, each corner cut so that
+no track turns more than half the path's turn at once (45 degrees at a square corner). At each end the bundle
+fans out towards its pads (to twice its pitch at most), and the router (either of them, `--router`) joins those ends to the pads; nothing of
+these nets is laid outside the strip and the pads' own neighbourhoods. A pad of these nets that stands away from
+the corridor is named and left open: join it afterwards with a plain `route --link NET`.
+`--corridor-width` is the strip's width (left out: twice the bundle's, at least 1 mm); `--on` names the layer the
+bundle lies on (left out: the layer most of the nets' pads are on).
+
+The command tells what it made of it before it routes: how wide and long the corridor is, how many of these
+tracks fit side by side, at which parts the pads are, and the order of the lanes. It refuses, with the reason,
+a path whose end is too close to the pads for the bundle to fan in, a turn too sharp for the bundle's width,
+and a way that is not free: copper of other nets, a keepout or the board's edge in a lane. Nets whose pads
+stand in another order at the far end cross there, and the command says so (`crossed`): such a bundle is better
+turned at one end, or its nets swapped where the part allows it. Try it on a copy first
+(`pcbcraft try route board --link … --corridor …`), and see the result drawn before it is kept.
+
 ### Moving a part after routing
 
 A routed board does not have to be routed again because one part should sit elsewhere:

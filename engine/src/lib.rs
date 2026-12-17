@@ -19,6 +19,7 @@ pub mod changes;
 pub mod classes;
 pub mod clock;
 pub mod copper;
+pub mod corridor;
 pub mod code2d;
 pub mod datasheet;
 pub mod diff;

@@ -776,6 +776,36 @@ For a pull request, `--pictures DIR --markdown FILE --picture-url URL` writes a 
 that shows them; `ci/board-diff.yml` with `ci/board-diff.mjs` does it in GitHub or Forgejo Actions on every pull request
 that changes a board.
 
+## A bundle led by hand: corridor
+
+A router takes each net the shortest way it finds, one by one. When the person says where a group of nets should
+go ("take the data bus round the left of the regulator", "the row from J3 goes up along the edge"), or a bus came
+out scattered over the board, lead it:
+
+```sh
+pcbcraft try route widget --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu \
+    --corridor 12,8.5,12,24,28,24,28,8.5 --corridor-width 5
+```
+
+`--corridor` is a path in millimetres on the board, X1,Y1,X2,Y2,…, from near the pads at one end to near the pads
+at the other, a point at every turn. The nets are laid along it as one bundle, side by side at their classes'
+widths and clearance, in the order of their pads at the first end, corners cut; the router joins the ends to the
+pads, and nothing of these nets goes outside the strip (`--corridor-width`, left out: twice the bundle's width)
+and the pads' neighbourhoods. `--on` names the layer. The nets' old copper is taken up first, as with `--anew`.
+
+- Read the `corridor` and `bundle` lines before the result: how many tracks fit side by side, the order of the
+  lanes, the parts at the ends. `crossed` names nets whose pads stand in another order at the far end: they must
+  cross there, which one layer cannot do. Turn the part, swap the nets where the part allows it, or lead those
+  nets on another layer in a run of their own.
+- A refusal says what to change: the first or last leg too short for the bundle to fan in (start the path
+  farther from the pads), a turn too sharp for the bundle's width (longer legs or a gentler turn), the way not
+  free (other nets' copper, a keepout or the board's edge in a lane: take another way, or lay those nets again
+  afterwards).
+- A pad of these nets away from the corridor (a test point, a pull-up) is named and left open: `route widget
+  --link NET` joins it afterwards and keeps the bundle.
+- Take the points of the path from the board: `pcbcraft room` and the pictures (`render --at X,Y`) show where the
+  free strip is. Lead the widest and the fastest groups first, each on a copy (`try`), and keep what reads well.
+
 ## Impedance lines: radio, USB, Ethernet, fast signals
 
 A line that must keep an impedance is laid by you, step by step, with the command line; the autorouter does not
