@@ -635,7 +635,8 @@ pub fn load_over(file: &Path, kicad: bool, over: Option<(&Path, &str)>) -> Resul
 }
 
 /// Pins with nothing at them: no wire, label, other pin or no-connect mark. A few are a fault of
-/// the schematic; many tell that the symbols were not placed as KiCad places them.
+/// the schematic; many tell that the symbols were not placed as KiCad places them. A pin whose
+/// electrical type is no_connect is meant to be left so, as KiCad's check leaves it.
 pub fn loose_pins(s: &Schematic) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     for sh in &s.sheets {
@@ -657,7 +658,7 @@ pub fn loose_pins(s: &Schematic) -> Vec<(String, String, String)> {
             *spots.entry(k(c.0, c.1)).or_default() += 1;
         }
         for y in &sh.symbols {
-            for p in y.pins.iter().filter(|p| !p.hidden) {
+            for p in y.pins.iter().filter(|p| !p.hidden && p.kind != "no_connect") {
                 let alone = spots.get(&k(p.x, p.y)).copied().unwrap_or(0) <= 1 && !sh.wires.iter().any(|w| on_segment((p.x, p.y), w.a, w.b));
                 if alone {
                     out.push((sh.names.join("/"), y.reference.clone(), p.number.clone()));

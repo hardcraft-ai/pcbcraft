@@ -61,3 +61,23 @@ fn nets_run_through_wires_labels_and_sheets() {
     assert!(loose_pins(&s).is_empty(), "{:?}", loose_pins(&s));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_pin_of_type_no_connect_is_not_loose() {
+    let dir = std::env::temp_dir().join(format!("pcbcraft-sch-nc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A module with one pin meant to be left open (type no_connect) and one plain pin, both bare.
+    let lib = r#"(lib_symbols (symbol "M:Mod" (symbol "Mod_1_1"
+  (pin no_connect line (at -5.08 0 0) (length 2.54) (name "NC") (number "1"))
+  (pin passive line (at 5.08 0 180) (length 2.54) (name "A") (number "2")))))"#;
+    let top = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {lib}
+  (symbol (lib_id "M:Mod") (at 100 50 0) (unit 1) (property "Reference" "U1" (at 0 0 0)) (property "Value" "Mod" (at 0 0 0))))"#
+    );
+    let file = dir.join("top.kicad_sch");
+    std::fs::write(&file, top).unwrap();
+    let s = load(&file, false).unwrap();
+    let loose: Vec<String> = loose_pins(&s).into_iter().map(|(_, r, p)| format!("{r}.{p}")).collect();
+    assert_eq!(loose, vec!["U1.2".to_string()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
