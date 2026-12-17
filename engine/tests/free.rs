@@ -1595,6 +1595,23 @@ fn kicad_gives_a_trunk_to_the_end_of_a_short_piece_nearer_its_end_points() {
     assert!(drc::kicad_dangling(&little(2, &body)).is_empty());
 }
 
+/// Two ends as far off from a track's end points tie in KiCad's whole nanometres, and the track
+/// goes to the far end; in the router's own millimetres the last digit told them apart, and the
+/// sliver was not seen until the board was read back from its file (PCB-374; the copper of ryhmat-s10's SWDIO nets, which KiCad 10.0.8 calls dangling).
+#[test]
+fn a_tie_between_a_slivers_ends_goes_to_its_far_end_as_in_kicad() {
+    let seg = |a: &str, b: &str| format!("  (segment (start {a}) (end {b}) (width 0.2) (layer \"F.Cu\") (net 1))\n");
+    let tms = seg("122.08 88.28", "122.1 88.3") + &seg("122.1 88.3", "122.934315 88.3") + &seg("120.5 88.28", "122.1 88.28") + &seg("122.1 88.28", "122.32 88.5") + &seg("122.32 88.5", "124.4 88.5");
+    let tck = seg("122.05 89.55", "122.1 89.5") + &seg("120.5 89.55", "122.1 89.55") + &seg("122.1 89.55", "122.1 89.5");
+    for body in [tms, tck] {
+        let mut b = little(2, &body);
+        assert!(drc::kicad_dangling(&b).iter().any(|d| d.0 == 0), "{:?}", drc::kicad_dangling(&b));
+        // As the router has it before the board is written: a hair off, which the file rounds away.
+        b.tracks[0].a.x += 1e-11;
+        assert!(drc::kicad_dangling(&b).iter().any(|d| d.0 == 0), "a hair off: {:?}", drc::kicad_dangling(&b));
+    }
+}
+
 #[test]
 fn a_net_pulled_tight_into_a_dangling_end_gets_its_copper_as_routed_back() {
     let routed = trunk_and_piece(Some(14.97));
