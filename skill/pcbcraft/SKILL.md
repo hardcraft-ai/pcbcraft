@@ -787,8 +787,12 @@ pcbcraft try route widget --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu --corridor 9,
 ```
 
 `--corridor` is a path in millimetres on the board, X1,Y1,X2,Y2,…, a point at every turn. It starts two or three
-millimetres in front of the pads at one end, about at the middle of their row, and ends as far in front of the
-pads at the other (`pcbcraft pads BOARD` lists where the pads are; `render --at X,Y` shows what stands between).
+millimetres in front of the pads at one end (in front of the pads nearest the path, where a part has rows one
+behind the other), about at the middle of their row, and ends as far in front of the pads at the other. Make
+the last leg at each end a straight one of a few millimetres, in line with the pads' row and level with its
+middle: the bundle fans out to the pads along it. Put the turns before it; a path that comes to the pads at a
+slant gives a ragged fan. The bundle is about (track + clearance) × nets wide, 0.4 mm a net with KiCad's
+default rules; the `bundle` line gives it exactly (`pcbcraft pads BOARD` lists where the pads are; `render --at X,Y` shows what stands between).
 The nets are laid along it as one bundle, side by side at their classes' widths and clearance, in the order of
 their pads at the first end, corners cut, fanned out towards the pads at both ends; the router joins the ends to
 the pads. `--on` names the layer. The nets' old copper is taken up first, as with `--anew`.
@@ -807,19 +811,21 @@ the pads. `--on` names the layer. The nets' old copper is taken up first, as wit
   lanes, the parts at the ends. `crossed` names nets whose pads stand in another order at the far end: they must
   cross there, which one layer cannot do. Turn the part, swap the nets where the part allows it, or lead those
   nets on another layer in a run of their own.
-- Each lane counts as a piece to be joined: a net of two pads shows `2 link(s) open → joined`, pad to lane and
-  lane to pad.
+- The lanes are laid before the routing, so the net lines count them: "its N piece(s) kept" are the lanes, a
+  lane is one more piece to join, and a net whose lanes went straight into both its pads is "whole already".
 - A refusal of the path's shape says what to change. "The first or the last leg is too short": start the path
   farther from the pads. "Turns too sharply" or "no room to turn" at a place: the legs there are short for a
-  bundle this wide; make them longer, or leave the last turn out and let the last leg come to the pads at a
-  slant (the path then ends in front of the pads, its last point still about at the middle of their row).
-- A pad of these nets within the corridor's width of the path is taken as the bundle's and joined from it. One
+  bundle this wide; make them longer, or put that turn farther from the pads.
+- A pad of these nets no farther from the path itself than the corridor is wide (twice as far as the corridor's
+  edge) is taken as the bundle's, listed among the parts in the `corridor` line, and joined in the same run. One
   farther off (a test point, a pull-up) is named in a `note` before the run and in a `left` line after it, and
-  the command ends with 1, as whenever a link is open: `route widget --link NET` joins it afterwards and keeps
+  the command ends with 1, as whenever a link of the nets named is open (other nets' links do not count): `route widget --link NET` joins it afterwards and keeps
   the bundle (with `--on LAYER` where it should stay on the bundle's layer).
-- Judge the result by the picture (`render`) and by the `copper` line: a bundle that came out well has no acute
-  and few or no right-angle corners. Many right angles at one end mean the lanes step sideways into their pads:
-  the corridor was too narrow there to meet the pads' middle; widen it.
+- Judge the result by the picture (`render --at X,Y` at each end) and by the `copper` line: a bundle that came
+  out well has no acute and few or no right-angle corners. Many right angles at one end mean the lanes step
+  sideways into their pads: the corridor was too narrow there to meet the pads' middle; widen it. An acute
+  corner, jogs or a lane dipping in a V at one end mean the last leg came to the pads at a slant or too short:
+  end the path with a straight leg in line with the pads.
 - Lead the widest and the fastest groups first, each on a copy (`try`), and keep what reads well.
 
 ## Impedance lines: radio, USB, Ethernet, fast signals

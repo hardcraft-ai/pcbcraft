@@ -312,7 +312,8 @@ pcbcraft route board.kicad_pcb --link D0,D1,D2,D3,D4,D5,D6,D7 --on F.Cu --corrid
 ```
 
 `--corridor` is a path in the board's millimetres, X1,Y1,X2,Y2,…, with a point at every turn, from two or three
-millimetres in front of the pads at one end to as far in front of the pads at the other. The nets are laid as
+millimetres in front of the pads at one end to as far in front of the pads at the other, its last leg at each end
+a straight one of a few millimetres in line with the pads' row (the bundle fans out along it). The nets are laid as
 one bundle along it, side by side at their classes' widths and clearance, in the order their pads stand in
 across the path at its first end, each corner cut so that no track turns more than half the path's turn at once
 (45 degrees at a square corner). At each end the bundle fans out towards its pads (to twice its pitch at most),
@@ -333,8 +334,8 @@ a path whose end is too close to the pads for the bundle to fan in, a turn too s
 corridor narrower than the fans at the ends, and a way that is not free anywhere in the corridor: copper of
 other nets, a keepout or the board's edge in a lane. Nets whose pads stand in another order at the far end
 cross there, and the command says so (`crossed`): such a bundle is better turned at one end, or its nets
-swapped where the part allows it. A pad of these nets farther from the path than the corridor is wide is named
-and left open (`note` before the run, `left` after it): join it afterwards with a plain `route --link NET`.
+swapped where the part allows it. A pad of these nets farther from the path itself than the corridor is wide is
+named and left open (`note` before the run, `left` after it): join it afterwards with a plain `route --link NET`.
 Try it on a copy first (`pcbcraft try route board --link … --corridor …`), and see the result drawn before it
 is kept.
 
