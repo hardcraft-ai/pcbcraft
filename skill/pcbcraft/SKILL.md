@@ -801,6 +801,10 @@ and the pads' neighbourhoods. `--on` names the layer. The nets' old copper is ta
   farther from the pads), a turn too sharp for the bundle's width (longer legs or a gentler turn), the way not
   free (other nets' copper, a keepout or the board's edge in a lane: take another way, or lay those nets again
   afterwards).
+- On a routed, dense board the first path is seldom free for a stiff bundle: a via or a pad of another net
+  stands in one lane. The refusal names each with its place; shift that leg by half a millimetre, or the turn
+  before it, and try again (a handful of tries on a copy cost a second each). End the path at the last turn and
+  let its last leg come to the pads at a slant where a straight one beside them would be too short.
 - A pad of these nets away from the corridor (a test point, a pull-up) is named and left open: `route widget
   --link NET` joins it afterwards and keeps the bundle.
 - Take the points of the path from the board: `pcbcraft room` and the pictures (`render --at X,Y`) show where the
