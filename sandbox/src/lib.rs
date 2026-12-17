@@ -10,7 +10,9 @@
 //!   {"op":"gplace","board":TEXT,"cands":512,"seed":1,"width":0,"height":0}  the board for the GPU (web/gplace.js)
 //!   {"op":"gplace_evo","score":[...]}                       the next generation's plan
 //!   {"op":"gplace_apply","board":TEXT,"pos":[...],"turn":[...],"fit":true,"width":0,"height":0}
-//! Each answer has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it,
+//!   {"op":"pack","board":TEXT}                              its placement as a word for a link: "at"
+//!   {"op":"unpack","board":TEXT,"at":WORD}                  that placement on the board made up again
+//! Each answer but that of "pack" has the board as text ("board"), what to draw ("scene", as pcbcraft's app has it,
 //! drawn by the app's own viewer in the page),
 //! the board's figures ("metrics", as the queue keeps them) and "ok"; or "ok": false and "error".
 //! A board size the parts do not fit on is said before anything is placed: "ok": false, "full": true,
@@ -18,6 +20,8 @@
 //! While it works it tells the page how far it is through `pcbcraft_progress` (a line of JSON),
 //! which the page's worker passes on to the page; a routing with "live": true tells the copper of
 //! every net as it changes too, {"live": [[net, tracks, vias], ...]}, as pcbcraft's app draws it.
+
+mod pack;
 
 use pcbcraft::board::Board;
 use pcbcraft::json::Json;
@@ -335,9 +339,13 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
     if op == "gplace" {
         return gplace(text, r);
     }
+    if op == "pack" {
+        let at = pack::pack(&kicad::parse(text)?.0).ok_or("this placement does not go into a link")?;
+        return Ok(Json::obj(vec![("at", at.into())]));
+    }
     let (mut b, mut doc) = kicad::parse(text)?;
     // A new placement takes the tracks and vias of the old one away, as `pcbcraft place` does.
-    if matches!(op, "place" | "gplace_apply") {
+    if matches!(op, "place" | "gplace_apply" | "unpack") {
         b.drop_copper();
     }
     // The print is of the board as it was: a routed board gets its own at the end.
@@ -358,6 +366,11 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
     let mut save = kicad::SaveOptions::default();
     match op {
         "view" => {}
+        "unpack" => {
+            let o = pack::unpack(&mut b, r.get("at").and_then(|v| v.as_str()).ok_or("no placement given")?)?;
+            b.edges = edges_of(o);
+            save.outline = Some(o);
+        }
         "place" => {
             let mut p = place::PlaceParams::default();
             if let Some(v) = num(r, "seed") {
@@ -452,7 +465,7 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
                 save.outline = Some(o);
             }
         }
-        _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo or gplace_apply")),
+        _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo, gplace_apply, pack or unpack")),
     }
     let mut text = kicad::to_string(&b, &doc, &save);
     if op == "route" {
@@ -615,6 +628,34 @@ mod tests {
         }
         let bad = got(call(r#"{"op":"nothing"}"#, &mut quiet));
         assert_eq!(bad.get("ok").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    /// A placement through a link: the receiver's board is the sender's to the letter, and routes
+    /// the same; a link cut short or of another board is told, not drawn.
+    #[test]
+    fn link() {
+        let ask = |j: Json| Json::parse(&call(&j.write(), &mut |_| {})).unwrap();
+        let text = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{}", j.write())).to_string();
+        let synth = |parts: f64, seed: f64, w: f64| ask(Json::obj(vec![("op", "synth".into()), ("parts", parts.into()), ("seed", seed.into()), ("plcc", 1.0.into()), ("width", w.into())]));
+        for (parts, seed, w) in [(24.0, 3.0, 0.0), (40.0, 8.0, 90.0), (150.0, 2.0, 0.0)] {
+            let made = text(&synth(parts, seed, w), "board");
+            let placed = text(&ask(Json::obj(vec![("op", "place".into()), ("board", made.clone().into()), ("effort", 0.2.into()), ("width", w.into())])), "board");
+            let at = text(&ask(Json::obj(vec![("op", "pack".into()), ("board", placed.clone().into())])), "at");
+            assert!(at.len() < 80 + 8 * parts as usize, "{parts} parts in {} letters", at.len());
+            let un = |board: &str, at: &str| ask(Json::obj(vec![("op", "unpack".into()), ("board", board.into()), ("at", at.into())]));
+            let got = un(&made, &at);
+            assert_eq!(text(&got, "board"), placed);
+            if parts < 30.0 {
+                let route = |b: &str| ask(Json::obj(vec![("op", "route".into()), ("board", b.into())]));
+                let routed = route(&placed);
+                assert_eq!(text(&route(&text(&got, "board")), "board"), text(&routed, "board"));
+                // The same word from the routed board: its tracks and print are not in it.
+                assert_eq!(text(&ask(Json::obj(vec![("op", "pack".into()), ("board", text(&routed, "board").into())])), "at"), at);
+            }
+            assert!(text(&un(&made, &at[..at.len() / 2]), "error").contains("damaged"));
+            assert!(text(&un(&made, "Ä<b>"), "error").contains("damaged"));
+            assert!(text(&un(&text(&synth(parts, seed + 1.0, w), "board"), &at), "error").contains("another version"));
+        }
     }
 
     /// A board size given is kept; a side left out is chosen round the parts.
