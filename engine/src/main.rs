@@ -315,6 +315,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --utilization X      share of a chosen board covered by parts, default 0.3
       --aspect X           width to height ratio of a chosen board, default 1.4
       --spacing MM         free space between courtyards, default 0.5
+                           (with --gpu a trial: the free space between two parts' boxes,
+                           the room round their pins on top of it)
       --snap MM            the routing grid the parts are snapped to at the end, default 0.1: each
                            part not locked moves by less than half a step so that the middles of its
                            pads stand on grid points, the small pads first (route --grid MM for
@@ -5486,8 +5488,14 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
-    } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
-        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --net-charge, --angle and --settle)"));
+    } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
+        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --net-charge, --angle, --settle, --spacing and --yards)"));
+    } else if let Some(v) = a.num("spacing")? {
+        // A trial with --gpu: the free space between two parts' boxes, the room round their pins on top.
+        if !(v >= 0.0 && v.is_finite()) {
+            return Err(format!("--spacing: {v} mm is not a space between parts, 0 or more"));
+        }
+        std::env::set_var("PCBCRAFT_GPLACE_SPACING", v.to_string());
     }
     trials(&a, true)?;
     let source = a.board()?;

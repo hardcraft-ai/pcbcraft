@@ -104,6 +104,12 @@ pub fn around_from_env() -> f32 {
     std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| around_of(&v)).unwrap_or(1.0)
 }
 
+/// The free space between the boxes of two parts, mm: `SPACING`, unless PCBCRAFT_GPLACE_SPACING
+/// (`place --gpu --spacing`, a trial) says another. The room round a part's pins comes on top.
+pub fn spacing_from_env() -> f64 {
+    std::env::var("PCBCRAFT_GPLACE_SPACING").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0 && v.is_finite()).unwrap_or(SPACING)
+}
+
 /// The least turn the environment asks for parts at an angle, degrees.
 pub fn least_from_env() -> f32 {
     std::env::var("PCBCRAFT_GPLACE_ANGLE").ok().and_then(|v| least_of(&v)).unwrap_or(LEAST_TURN)
@@ -186,7 +192,8 @@ impl Problem {
         // obstacle as a whole, for parts may stand in it: its pads are.
         let open = |part: &crate::board::Part, movable: bool| !movable && (part.abs_body().area() > 0.4 * board_area || part.hollow.is_some());
         let moves = |part: &crate::board::Part| !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
-        let full_halo = |part: &crate::board::Part| SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
+        let spacing = spacing_from_env();
+        let full_halo = |part: &crate::board::Part| spacing / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
         // How near the edge a part may come at the least.
         let near = (board.rules.edge_clearance + 0.05).min(EDGE_MARGIN);
         let margin = |ease: f64| near + (EDGE_MARGIN - near) * ease;
