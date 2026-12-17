@@ -11229,8 +11229,9 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
                 println!("impedance  {line}");
             }
         }
-        let limits = maker_of(&a)?.and_then(|m| m.limits(b.layers.len())).map(|l| (l.track, l.space, l.via_dia, l.via_drill));
-        for w in classes::check(&b, &specs, limits) {
+        classes::expand_matches(&mut specs, &b.nets);
+        let fab = maker_of(&a)?;
+        for w in classes::check(&b, &specs, fab.as_ref()) {
             println!("  warning    {w}");
         }
         workspace::guard(&path)?;

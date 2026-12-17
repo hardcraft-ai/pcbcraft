@@ -55,6 +55,19 @@ impl Stackup {
     }
 }
 
+/// A via's size at a fab (`Maker::via_cost`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViaCost {
+    /// Made without extra cost.
+    Standard,
+    /// Made at extra cost.
+    Extra,
+    /// Smaller than the fab makes: its smallest via, pad and hole.
+    NotMade { dia: f64, drill: f64 },
+    /// Under the standard size, and the profile does not say whether it costs extra or is not made.
+    Below,
+}
+
 pub struct Maker {
     pub name: String,
     data: Json,
@@ -146,6 +159,45 @@ impl Maker {
         Some(Limits { track: f("track")?, space: f("space")?, via_drill: f("via_drill")?, via_dia: f("via_dia")?, edge: f("edge")?, hole_to_hole: f("hole_to_hole")? })
     }
 
+    /// What a via of this pad and hole is at the fab on a board of this many layers: of its
+    /// standard size, made at extra cost, or smaller than it makes. A via under the standard size
+    /// is not always extra: JLCPCB's surcharge is for a hole of 0.15 mm or less, or of 0.25 mm or
+    /// less in a pad under 0.45 mm, as its profile's `via` says.
+    pub fn via_cost(&self, layers: usize, dia: f64, drill: f64) -> ViaCost {
+        let e = 1e-9;
+        if let Some(l) = self.limits(layers) {
+            if drill >= l.via_drill - e && dia >= l.via_dia - e {
+                return ViaCost::Standard;
+            }
+        }
+        let Some(v) = self.data.get("via") else { return ViaCost::Below };
+        let f = |j: &Json, k: &str| j.get(k).and_then(|x| x.as_f64());
+        if let Some(sm) = v.get("smallest") {
+            let (sd, sh) = (f(sm, "dia").unwrap_or(0.0), f(sm, "drill").unwrap_or(0.0));
+            if drill < sh - e || dia < sd - e {
+                return ViaCost::NotMade { dia: sd, drill: sh };
+            }
+        }
+        let Some(rules) = v.get("extra_cost") else { return ViaCost::Below };
+        let extra = rules.as_arr().iter().any(|r| f(r, "drill_at_most").is_none_or(|m| drill <= m + e) && f(r, "dia_under").is_none_or(|m| dia < m - e));
+        if extra {
+            ViaCost::Extra
+        } else {
+            ViaCost::Standard
+        }
+    }
+
+    /// What is wrong with a via of this pad and hole at the fab, if anything; `what` names it.
+    pub fn via_note(&self, layers: usize, what: &str, dia: f64, drill: f64) -> Option<String> {
+        let std = self.limits(layers).map(|l| format!("{}/{}", l.via_drill, l.via_dia)).unwrap_or_default();
+        match self.via_cost(layers, dia, drill) {
+            ViaCost::Standard => None,
+            ViaCost::Extra => Some(format!("{what} {drill}/{dia} mm (hole/pad) costs extra at {} (standard from {std} mm)", self.name)),
+            ViaCost::NotMade { dia: d, drill: h } => Some(format!("{what} {drill}/{dia} mm (hole/pad) is smaller than {} makes (smallest {h}/{d} mm)", self.name)),
+            ViaCost::Below => Some(format!("{what} {drill}/{dia} mm (hole/pad) is below {}'s standard {std} mm (extra cost, or not made)", self.name)),
+        }
+    }
+
     /// The build-up a board of this layer count gets when nothing else is asked for.
     pub fn stackup(&self, layers: usize) -> Option<Stackup> {
         self.stackups(layers).first().map(|s| (*s).clone())
@@ -168,12 +220,15 @@ impl Maker {
         let r = &board.rules;
         one("track width", r.track_width, l.track);
         one("clearance", r.clearance, l.space);
-        one("via drill", r.via_drill, l.via_drill);
-        one("via diameter", r.via_dia, l.via_dia);
         one("copper to edge clearance", r.edge_clearance, l.edge);
         for c in &board.classes {
             one(&format!("class {} track width", c.name), c.track_width, l.track);
             one(&format!("class {} clearance", c.name), c.clearance, l.space);
+        }
+        let n = board.layers.len();
+        out.extend(self.via_note(n, "via", r.via_dia, r.via_drill));
+        for c in &board.classes {
+            out.extend(self.via_note(n, &format!("class {} via", c.name), c.via_dia, c.via_drill));
         }
         let in_pads = crate::drc::vias_in_pads(board);
         if in_pads > 0 {
@@ -533,5 +588,18 @@ mod layer_change_tests {
         let change = set_copper_layers(&mut doc, 4).unwrap();
         assert_eq!(change.moved, vec![("+5V".to_string(), "In4.Cu".to_string(), "In2.Cu".to_string())]);
         assert_eq!(change.dropped, vec![("SIG".to_string(), "In3.Cu".to_string())]);
+    }
+
+    #[test]
+    fn a_via_under_the_standard_size_costs_extra_only_by_the_fab_s_rule() {
+        let m = Maker::load("jlcpcb").unwrap();
+        assert_eq!(m.via_cost(6, 0.45, 0.3), ViaCost::Standard);
+        // 0.2 mm hole in a 0.45 mm pad: under the standard hole, and still without surcharge.
+        assert_eq!(m.via_cost(6, 0.45, 0.2), ViaCost::Standard);
+        assert_eq!(m.via_cost(6, 0.4, 0.2), ViaCost::Extra);
+        assert_eq!(m.via_cost(6, 0.45, 0.15), ViaCost::Extra);
+        assert!(matches!(m.via_cost(6, 0.2, 0.1), ViaCost::NotMade { .. }));
+        assert_eq!(m.via_note(6, "via", 0.45, 0.2), None);
+        assert!(m.via_note(6, "via", 0.4, 0.2).unwrap().contains("costs extra"));
     }
 }

@@ -443,6 +443,29 @@ pub fn read_part_aparts(text: &str) -> Vec<(String, String, f64)> {
 
 /// Does a name as a class is asked for take this net? With `*` or `?` a wildcard, otherwise the
 /// name itself.
+/// The names of a match as the board's nets: a name with `*` or `?` stands for every net it
+/// matches, in the board's order, as it does in a class's `nets`. A pattern that matches nothing
+/// is kept, for `check` to name.
+pub fn expand_matches(specs: &mut [ClassSpec], nets: &[String]) {
+    for s in specs.iter_mut() {
+        for m in s.matches.iter_mut() {
+            let mut out: Vec<String> = Vec::new();
+            for asked in &m.nets {
+                let hit: Vec<&String> = if asked.contains('*') || asked.contains('?') { nets.iter().skip(1).filter(|n| glob(asked, n)).collect() } else { Vec::new() };
+                if hit.is_empty() && !out.contains(asked) {
+                    out.push(asked.clone());
+                }
+                for n in hit {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            }
+            m.nets = out;
+        }
+    }
+}
+
 fn takes(asked: &str, net: &str) -> bool {
     if asked.contains('*') || asked.contains('?') {
         glob(asked, net)
@@ -941,9 +964,10 @@ pub fn digest(board: &Board) -> Vec<NetInfo> {
     info
 }
 
-/// What is odd about classes asked for on this board. `limits`: the narrowest track, the
-/// smallest gap and the smallest via (pad and drill) the fab makes.
-pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, f64)>) -> Vec<String> {
+/// What is odd about classes asked for on this board. `fab`: the fab whose narrowest track,
+/// smallest gap and vias the classes are held to.
+pub fn check(board: &Board, specs: &[ClassSpec], fab: Option<&crate::maker::Maker>) -> Vec<String> {
+    let limits = fab.and_then(|m| m.limits(board.layers.len()));
     let mut out = Vec::new();
     let nets: Vec<&String> = board.nets.iter().skip(1).collect();
     let members = |s: &ClassSpec| -> Vec<usize> { (1..board.nets.len()).filter(|&i| s.nets.iter().any(|p| takes(p, &board.nets[i]))).collect() };
@@ -960,9 +984,14 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
                 _ => owner[i] = Some(&s.name),
             }
         }
-        if let Some((track, space, via, drill)) = limits {
-            let low = |what: &str, v: Option<f64>, least: f64| v.filter(|v| *v < least - 1e-9).map(|v| format!("class {}: {what} {v} mm is below what the fab makes ({least} mm)", s.name));
-            out.extend([low("track", s.track_width, track), low("pair track", s.diff_pair_width, track), low("clearance", s.clearance, space), low("pair gap", s.diff_pair_gap, space), low("via", s.via_diameter, via), low("via drill", s.via_drill, drill)].into_iter().flatten());
+        if let (Some(l), Some(m)) = (&limits, fab) {
+            let low = |what: &str, v: Option<f64>, least: f64| v.filter(|v| *v < least - 1e-9).map(|v| format!("class {}: {what} {v} mm is below {}'s standard {least} mm (extra cost, or not made)", s.name, m.name));
+            out.extend([low("track", s.track_width, l.track), low("pair track", s.diff_pair_width, l.track), low("clearance", s.clearance, l.space), low("pair gap", s.diff_pair_gap, l.space)].into_iter().flatten());
+            // A via under the standard size may still cost nothing extra: the fab's own rule says.
+            if s.via_diameter.is_some() || s.via_drill.is_some() {
+                let (d, h) = (s.via_diameter.unwrap_or(board.rules.via_dia), s.via_drill.unwrap_or(board.rules.via_drill));
+                out.extend(m.via_note(board.layers.len(), &format!("class {}: via", s.name), d, h));
+            }
         }
         if let (Some(d), Some(h)) = (s.via_diameter, s.via_drill) {
             if d <= h {
@@ -1028,7 +1057,7 @@ pub fn check(board: &Board, specs: &[ClassSpec], limits: Option<(f64, f64, f64, 
         }
         for m in &s.matches {
             for net in &m.nets {
-                if !board.nets.iter().any(|n| n == net) {
+                if !board.nets.iter().any(|n| takes(net, n)) {
                     out.push(format!("class {}: a match names {net}, and no net is called that", s.name));
                 }
             }
@@ -1469,5 +1498,14 @@ mod tests {
         // Asked again for one class, the other's target stays.
         assert!(kept_rules(&refit, &["USB"], &[]).contains("impedance z0 50 coplanar 0.2 on F.Cu: RF"));
         assert!(!kept_rules(&refit, &["USB"], &[]).contains(": USB\""));
+    }
+
+    #[test]
+    fn a_pattern_in_a_match_stands_for_the_nets_it_matches() {
+        let spec = Json::parse(r#"{"classes": [{"name": "DDR", "nets": ["/DDR_*"], "match": [{"nets": ["/DDR_A?", "/DDR_CK", "/NONE*"], "within": 1.0}]}]}"#).unwrap();
+        let mut specs = parse_specs(&spec).unwrap();
+        let nets: Vec<String> = ["", "/DDR_A0", "/DDR_CK", "/DDR_A1", "/DDR_A10", "/GND"].iter().map(|n| n.to_string()).collect();
+        expand_matches(&mut specs, &nets);
+        assert_eq!(specs[0].matches[0].nets, vec!["/DDR_A0", "/DDR_A1", "/DDR_CK", "/NONE*"]);
     }
 }
