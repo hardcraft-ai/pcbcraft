@@ -452,10 +452,8 @@ pub fn expand_matches(specs: &mut [ClassSpec], nets: &[String]) {
             let mut out: Vec<String> = Vec::new();
             for asked in &m.nets {
                 let hit: Vec<&String> = if asked.contains('*') || asked.contains('?') { nets.iter().skip(1).filter(|n| glob(asked, n)).collect() } else { Vec::new() };
-                if hit.is_empty() {
-                    if !out.contains(asked) {
-                        out.push(asked.clone());
-                    }
+                if hit.is_empty() && !out.contains(asked) {
+                    out.push(asked.clone());
                 }
                 for n in hit {
                     if !out.contains(n) {
