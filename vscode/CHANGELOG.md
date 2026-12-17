@@ -4,6 +4,13 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.11
+
+Nothing new in the extension itself: it carries the program's 0.1.11. In the schematic a name goes with the wire it
+stood on and stays with the pins that are left; two supply names on each other are told, and
+tidying leaves the texts it put upright where they are. The sandbox has LEDs with leads, resistors on the pins of
+chips and parts shown as toy bricks, and gives a link to the board it shows.
+
 ## 0.1.10
 
 Nothing new in the extension itself: it carries the program's 0.1.10. In the desktop app *Route* has the free
