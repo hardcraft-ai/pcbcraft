@@ -902,7 +902,8 @@ struct Run<'b> {
 /// check's) and hole-to-hole (KiCad's).
 fn faults(b: &Board) -> (usize, usize) {
     let r = drc::check(b);
-    (r.violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count(), world::hole_to_hole_faults(b).len())
+    let holes = r.count("hole_to_hole");
+    (r.faults() - holes, holes)
 }
 
 fn find(uf: &mut [usize], mut i: usize) -> usize {
@@ -2359,8 +2360,7 @@ impl<'b> Run<'b> {
             if !any {
                 // A fault the queries do not see: take back what is near it.
                 let rep = drc::check(&b);
-                let mut at: Vec<(Pt, usize, usize)> = rep.violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).map(|v| (v.at, v.nets.0, v.nets.1)).collect();
-                at.extend(world::hole_to_hole_faults(&b).iter().map(|v| (v.at, v.nets.0, v.nets.1)));
+                let at: Vec<(Pt, usize, usize)> = rep.violations.iter().filter(|v| drc::is_fault(v.kind)).map(|v| (v.at, v.nets.0, v.nets.1)).collect();
                 for k in 0..self.paths.len() {
                     let p = &self.paths[k];
                     if !p.alive {

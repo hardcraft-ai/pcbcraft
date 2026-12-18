@@ -129,6 +129,32 @@ fn a_via_that_joins_nothing_is_told_and_taken_up() {
     assert_eq!(drc::check(&b).count("dangling"), 0);
 }
 
+/// Two vias of one net in one place are a hole drilled twice, and a via in a pad that what meets it
+/// all meets on the pad's layer carries nothing: both as KiCad tells them (holes_co_located,
+/// via_dangling), the one a fault, the other a warning.
+#[test]
+fn a_via_on_a_via_and_a_via_joined_on_one_layer_are_told() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (footprint "tp" (layer "F.Cu") (at 0 0) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "tp" (layer "F.Cu") (at 10 0) (property "Reference" "TP2" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "s1"))
+  (via (at 0 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1")))"#;
+    let b = kicad::parse(text).unwrap().0;
+    let r = drc::check(&b);
+    assert_eq!((r.count("hole_to_hole"), r.count("dangling")), (0, 1), "{:?}", r.violations);
+    assert!(r.violations.iter().any(|v| v.kind == "dangling" && v.what.contains("one layer only")), "{:?}", r.violations);
+    // The same via twice over: a fault.
+    let twice = text.replace(r#"(uuid "v1")))"#, r#"(uuid "v1"))
+  (via (at 0 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v2")))"#);
+    let r = drc::check(&kicad::parse(&twice).unwrap().0);
+    assert_eq!(r.count("hole_to_hole"), 1, "{:?}", r.violations);
+    assert!(r.violations.iter().any(|v| v.what.contains("one hole on the other")) && r.faults() == 1, "{:?}", r.violations);
+}
+
 /// A small via (0.2 mm on a 0.15 mm hole) keeps the clearance of 0.1 mm to a track of another
 /// net, but its hole is then 0.125 mm from the track: under a hole clearance of 0.15 mm that is a
 /// fault, as KiCad has it, and the router keeps the room.

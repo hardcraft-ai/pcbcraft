@@ -212,7 +212,7 @@ pub fn lay(b: &mut Board, ask: &Ask, fence: &[Keepout], width: Option<f64>, p: &
         out.why = Some(format!("{} has no side free for a line {w} mm wide to come in by, {clr} mm from other copper and from its own net's", ask.to));
         return out;
     }
-    let faults = |x: &Board| drc::check(x).violations.into_iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count();
+    let faults = |x: &Board| drc::check(x).violations.into_iter().filter(|v| crate::drc::is_fault(v.kind)).count();
     let faults_before = faults(&work);
     for (i, e) in places.iter().take(6).enumerate() {
         out.tries = i + 1;
