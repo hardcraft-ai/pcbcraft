@@ -5921,12 +5921,21 @@ fn place_params_json(p: &PlaceParams) -> Json {
 }
 
 /// A board written elsewhere takes its project's rules along (.kicad_pro, .kicad_dru), so that
-/// KiCad and the next command check it by the same rules. What is there already is left alone.
+/// KiCad and the next command check it by the same rules. What is there already is left alone,
+/// and named where it differs from the project's.
 fn carry_project(from: &Path, out: &Path) {
+    let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     for ext in ["kicad_pro", "kicad_dru"] {
         let (src, dst) = (from.with_extension(ext), out.with_extension(ext));
-        if src.exists() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
-            println!("rules      {} copied beside the output, so that KiCad checks it by the project's rules", dst.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+        if !src.exists() || src == dst {
+            continue;
+        }
+        if !dst.exists() {
+            if std::fs::copy(&src, &dst).is_ok() {
+                println!("rules      {} copied beside the output, so that KiCad checks it by the project's rules", name(&dst));
+            }
+        } else if std::fs::read(&src).ok() != std::fs::read(&dst).ok() {
+            println!("rules      {} beside the output is not the same as {}: kept, and the board there is checked by it; remove it to take the project's rules along", name(&dst), name(&src));
         }
     }
 }
