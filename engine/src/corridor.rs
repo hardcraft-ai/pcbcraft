@@ -254,6 +254,8 @@ pub struct Bundle {
     pub ends: [f64; 2],
     /// Nets whose pads at the far end stand in another order than the lanes arrive in.
     pub crossed: Vec<usize>,
+    /// Whether the lanes fan out at the start and at the end of the path.
+    pub fans: [bool; 2],
 }
 
 /// The pad of `net` nearest to `at`, of those a track on `layer` or a via can reach.
@@ -405,7 +407,7 @@ fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f6
     }
     let dirs: Vec<Pt> = line.windows(2).map(|w| unit(w[1] - w[0])).collect();
     let gate = f0.max(f1) * at[order.len() - 1] + nets.iter().map(|&n| width_of(n)).fold(0.0, f64::max);
-    let mut out = Bundle { order: order.clone(), width, gate, ends: [in0 + fan0, in1 + fan1], length: line.windows(2).map(|w| w[0].dist(w[1])).sum(), crossed, ..Default::default() };
+    let mut out = Bundle { order: order.clone(), width, gate, ends: [in0 + fan0, in1 + fan1], length: line.windows(2).map(|w| w[0].dist(w[1])).sum(), crossed, fans, tracks: Vec::new() };
     for (k, &net) in order.iter().enumerate() {
         let o = at[k] - mid;
         let pts: Vec<Pt> = (0..line.len())
@@ -549,30 +551,102 @@ fn escapes(b: &Board, pads: &[crate::board::AbsPad], ends: &[(usize, &crate::boa
     found
 }
 
+/// Tracks that lead the lanes of `x` on from where they stop at one end of the path (`last`:
+/// the end, else the start) to their pads near `at`: one lane after another from one side of the
+/// bundle, each clear of those before it, so that none crosses another; from whichever side
+/// leads them all the shorter way. None when not every lane finds its pad.
+fn lead(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, layer: usize, at: Pt, last: bool) -> Option<Vec<Track>> {
+    let lanes: Vec<(usize, f64, Vec<Pt>)> = x.tracks.iter().map(|t| (t.net, t.width, vec![t.a, t.b])).collect();
+    let mut best: Option<(f64, Vec<Track>)> = None;
+    let far = |n: usize| {
+        let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
+        let from = if last { mine.last().map(|t| t.b) } else { mine.first().map(|t| t.a) };
+        match (from, pad_near(pads, n, at)) {
+            (Some(f), Some(p)) => f.dist(p.shape.c),
+            _ => 0.0,
+        }
+    };
+    let mut nearest = x.order.clone();
+    nearest.sort_by(|&p, &q| far(p).total_cmp(&far(q)));
+    let mut farthest = nearest.clone();
+    farthest.reverse();
+    let mut backward = x.order.clone();
+    backward.reverse();
+    'side: for seq in [x.order.clone(), backward, nearest, farthest] {
+        let mut taken = lanes.clone();
+        let (mut laid, mut length) = (Vec::new(), 0.0);
+        for &n in &seq {
+            let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
+            let (Some(first), Some(end)) = (mine.first(), mine.last()) else { continue 'side };
+            let from = if last { end.b } else { first.a };
+            let Some(pad) = pad_near(pads, n, at) else { continue 'side };
+            if pad.shape.sdf(from) <= 0.0 {
+                continue;
+            }
+            let w = end.width;
+            let mut bb = Aabb::empty();
+            bb.add(from);
+            bb.add(pad.shape.c);
+            let bb = bb.grow(1.5);
+            let deep = -(pad.shape.hx.min(pad.shape.hy) * 0.5).min(w / 2.0);
+            let Some(pts) = search(b, pads, n, layer, w, bb, Some(from), &taken, &|p| p.dist(from) < 1e-3, &|p| pad.shape.sdf(p) <= deep, true) else {
+                if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
+                    eprintln!("  no lead for {} from ({:.3},{:.3}) to ({:.2},{:.2}) after {}", b.net_name(n), from.x, from.y, pad.shape.c.x, pad.shape.c.y, laid.len());
+                }
+                continue 'side;
+            };
+            let mut pts = pts;
+            pts[0] = from;
+            length += pts.windows(2).map(|s| s[0].dist(s[1])).sum::<f64>();
+            for s in pts.windows(2) {
+                laid.push(Track { a: s[0], b: s[1], width: w, layer, net: n, locked: false });
+            }
+            taken.push((n, w, pts));
+        }
+        if best.as_ref().is_none_or(|(l, _)| length < *l) {
+            best = Some((length, laid));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
 /// One way of [`escapes`], clear of the ways `taken` before it.
 #[allow(clippy::too_many_arguments)]
 fn escape(b: &Board, pads: &[crate::board::AbsPad], net: usize, from: &crate::board::AbsPad, layer: usize, w: f64, (gate, span): (Pt, f64), out: Pt, taken: &[(usize, f64, Vec<Pt>)]) -> Option<Way> {
-    use crate::geom::{dist_pt_seg, dist_seg_seg};
     let left = Pt::new(-out.y, out.x);
     let mut bb = Aabb::empty();
     bb.add(from.shape.c);
     bb.add(gate + left * span);
     bb.add(gate - left * span);
-    let mut bb = bb.grow(1.5 + from.shape.hx.max(from.shape.hy));
+    let bb = bb.grow(1.5 + from.shape.hx.max(from.shape.hy));
+    let points = search(b, pads, net, layer, w, bb, None, taken, &|p| from.shape.sdf(p) <= 0.0, &|p| (p - gate).dot(out) >= 0.0 && (p - gate).dot(left).abs() <= span, false)?;
+    let end = *points.last()?;
+    Some(Way { at: (end - gate).dot(left), points })
+}
+
+/// The shortest way for a track of `net`, `w` mm wide, on `layer` inside `bb`, from the cells
+/// `start` says to the first cell `goal` says, past every pad of another net, other nets'
+/// copper, the board's edge and the ways `taken` at their clearances, searched on a fine raster.
+/// The raster is laid through `anchor` where one is given, else on the same lines for every
+/// search. `straight`: the way drawn in pieces at 0, 45 or 90 degrees, each as long as it can
+/// be; else every cell of it.
+#[allow(clippy::too_many_arguments)]
+fn search(b: &Board, pads: &[crate::board::AbsPad], net: usize, layer: usize, w: f64, mut bb: Aabb, anchor: Option<Pt>, taken: &[(usize, f64, Vec<Pt>)], start: &dyn Fn(Pt) -> bool, goal: &dyn Fn(Pt) -> bool, straight: bool) -> Option<Vec<Pt>> {
+    use crate::geom::{dist_pt_seg, dist_seg_seg};
     let size = (bb.hi.x - bb.lo.x).max(bb.hi.y - bb.lo.y);
     let g = (size / 400.0).max(0.025);
-    // On one raster for every pad, so that ways to the same place end at the same place.
-    bb.lo = Pt::new((bb.lo.x / g).floor() * g, (bb.lo.y / g).floor() * g);
+    let o = anchor.unwrap_or(Pt::new(0.0, 0.0));
+    bb.lo = Pt::new(o.x + ((bb.lo.x - o.x) / g).floor() * g, o.y + ((bb.lo.y - o.y) / g).floor() * g);
     let (nx, ny) = (((bb.hi.x - bb.lo.x) / g).ceil() as usize + 1, ((bb.hi.y - bb.lo.y) / g).ceil() as usize + 1);
     let at = |i: usize| Pt::new(bb.lo.x + (i % nx) as f64 * g, bb.lo.y + (i / nx) as f64 * g);
     let mut blocked = vec![false; nx * ny];
     let half = w / 2.0;
     let mut stamp = |lo: Pt, hi: Pt, hit: &dyn Fn(Pt) -> bool| {
-        let (x0, x1) = (((lo.x - bb.lo.x) / g).floor().max(0.0) as usize, (((hi.x - bb.lo.x) / g).ceil().max(0.0) as usize).min(nx - 1));
-        let (y0, y1) = (((lo.y - bb.lo.y) / g).floor().max(0.0) as usize, (((hi.y - bb.lo.y) / g).ceil().max(0.0) as usize).min(ny - 1));
         if lo.x > bb.hi.x || lo.y > bb.hi.y || hi.x < bb.lo.x || hi.y < bb.lo.y {
             return;
         }
+        let (x0, x1) = (((lo.x - bb.lo.x) / g).floor().max(0.0) as usize, (((hi.x - bb.lo.x) / g).ceil().max(0.0) as usize).min(nx - 1));
+        let (y0, y1) = (((lo.y - bb.lo.y) / g).floor().max(0.0) as usize, (((hi.y - bb.lo.y) / g).ceil().max(0.0) as usize).min(ny - 1));
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let i = y * nx + x;
@@ -583,7 +657,7 @@ fn escape(b: &Board, pads: &[crate::board::AbsPad], net: usize, from: &crate::bo
         }
     };
     // Every other pad is a wall, the bundle's own too, and so are the ways found before.
-    for (other, ow, points) in taken {
+    for (other, ow, points) in taken.iter().filter(|t| t.0 != net) {
         let need = half + ow / 2.0 + b.pair_clearance(net, *other);
         for s in points.windows(2) {
             let (lo, hi) = (Pt::new(s[0].x.min(s[1].x) - need, s[0].y.min(s[1].y) - need), Pt::new(s[0].x.max(s[1].x) + need, s[0].y.max(s[1].y) + need));
@@ -609,33 +683,31 @@ fn escape(b: &Board, pads: &[crate::board::AbsPad], net: usize, from: &crate::bo
         let (lo, hi) = (Pt::new(m.x.min(e.x) - need, m.y.min(e.y) - need), Pt::new(m.x.max(e.x) + need, m.y.max(e.y) + need));
         stamp(lo, hi, &|p| dist_seg_seg(p, p, m, e) < need);
     }
-    // From the cells on the pad itself, out to the first cell past the gate's line.
     let mut dist = vec![f64::INFINITY; nx * ny];
     let mut prev = vec![usize::MAX; nx * ny];
     let mut heap = std::collections::BinaryHeap::new();
     for i in 0..nx * ny {
-        if from.shape.sdf(at(i)) <= 0.0 {
+        if start(at(i)) {
             dist[i] = 0.0;
             blocked[i] = false;
             heap.push(std::cmp::Reverse((0u64, i)));
         }
     }
-    let mut found = None;
+    let mut cells = None;
     while let Some(std::cmp::Reverse((d, i))) = heap.pop() {
         let d = d as f64 / 1e6;
         if d > dist[i] + 1e-12 {
             continue;
         }
-        let p = at(i);
-        if (p - gate).dot(out) >= 0.0 && (p - gate).dot(left).abs() <= span {
-            let mut points = vec![p];
+        if goal(at(i)) {
+            let mut way = vec![i];
             let mut k = i;
             while prev[k] != usize::MAX {
                 k = prev[k];
-                points.push(at(k));
+                way.push(k);
             }
-            points.reverse();
-            found = Some(Way { at: (p - gate).dot(left), points });
+            way.reverse();
+            cells = Some(way);
             break;
         }
         let (x, y) = ((i % nx) as i64, (i / nx) as i64);
@@ -656,7 +728,29 @@ fn escape(b: &Board, pads: &[crate::board::AbsPad], net: usize, from: &crate::bo
             }
         }
     }
-    found
+    let cells = cells?;
+    if !straight {
+        return Some(cells.into_iter().map(at).collect());
+    }
+    // From each corner on, the farthest cell of the way reached by a free straight piece at
+    // 0, 45 or 90 degrees.
+    let line_free = |a: usize, c: usize| {
+        let (ax, ay, cx, cy) = ((a % nx) as i64, (a / nx) as i64, (c % nx) as i64, (c / nx) as i64);
+        let (dx, dy) = (cx - ax, cy - ay);
+        if !(dx == 0 || dy == 0 || dx.abs() == dy.abs()) {
+            return false;
+        }
+        let n = dx.abs().max(dy.abs());
+        (1..n).all(|s| !blocked[((ay + dy.signum() * s) as usize) * nx + (ax + dx.signum() * s) as usize])
+    };
+    let mut corners = vec![cells[0]];
+    let mut i = 0;
+    while i < cells.len() - 1 {
+        let j = (i + 1..cells.len()).rev().find(|&j| line_free(cells[i], cells[j])).unwrap_or(i + 1);
+        corners.push(cells[j]);
+        i = j;
+    }
+    Some(corners.into_iter().map(at).collect())
 }
 
 /// The lanes of a bundle along `path` ([`lay`]), checked on the board: what they would run into
@@ -677,8 +771,33 @@ fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Optio
     };
     for fans in [[true, true], [false, true], [true, false], [false, false]] {
         for into in [true, false] {
-            let x = lay_to(b, nets, path, layer, track, gap, into, fans)?;
+            let mut x = lay_to(b, nets, path, layer, track, gap, into, fans)?;
             if free(&x) {
+                // Without a fan the lanes end inside a ball field: they are led on to their pads
+                // here, where the order of all of them is known, and the router has none of
+                // them to untangle.
+                let pads = b.abs_pads();
+                for (k, at) in [(0, path[0]), (1, path[path.len() - 1])] {
+                    if fans[k] {
+                        continue;
+                    }
+                    let got = lead(b, &pads, &x, layer, at, k == 1);
+                    if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
+                        eprintln!("lead end {k} fans {fans:?} into {into}: {:?}", got.as_ref().map(|t| t.len()));
+                    }
+                    if let Some(more) = got {
+                        let mut y = x.clone();
+                        y.tracks.extend(more);
+                        if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
+                            let mut laid = b.clone();
+                            laid.tracks.extend(y.tracks.iter().cloned());
+                            eprintln!("  new faults: {:?}", faults(&laid).into_iter().filter(|f| !was.contains(f)).take(5).collect::<Vec<_>>());
+                        }
+                        if free(&y) {
+                            x = y;
+                        }
+                    }
+                }
                 return Ok(x);
             }
         }
