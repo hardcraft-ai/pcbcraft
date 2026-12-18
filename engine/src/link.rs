@@ -23,6 +23,8 @@ pub struct Ask {
     /// A width and a gap for this routing only.
     pub width: Option<f64>,
     pub gap: Option<f64>,
+    /// A via for this routing only: its diameter and drill, mm.
+    pub via: Option<(f64, f64)>,
     /// Copper of the nets laid beforehand, to be built on: the lanes of a bundle led along a
     /// corridor (`corridor::lanes`). It goes onto the board once the nets' old copper is up.
     pub lanes: Vec<crate::board::Track>,
@@ -201,11 +203,11 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     b.tracks.extend(ask.lanes.iter().cloned());
-    // A width and a gap for this routing only: the nets go into a class of their own for it, and
+    // A width, a gap and a via for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
     let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
-    if (ask.width.is_some() || ask.gap.is_some()) && pair.is_none() {
+    if (ask.width.is_some() || ask.gap.is_some() || ask.via.is_some()) && pair.is_none() {
         let mut noted: Vec<String> = Vec::new();
         for &n in nets {
             let base = b.class_of(n);
@@ -236,8 +238,8 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
                 name: format!("link {}", b.net_name(n)),
                 clearance: ask.gap.unwrap_or(base.clearance),
                 track_width: ask.width.unwrap_or(base.track_width),
-                via_dia: base.via_dia,
-                via_drill: base.via_drill,
+                via_dia: ask.via.map_or(base.via_dia, |v| v.0),
+                via_drill: ask.via.map_or(base.via_drill, |v| v.1),
             });
             if b.net_class.len() <= n {
                 b.net_class.resize(n + 1, 0);
@@ -264,7 +266,8 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             let open_before = |n: usize, r: &drc::Report| r.unconnected.iter().find(|u| u.0 == n).map_or(0, |u| u.1);
             let before = drc::check(b);
             let t0 = crate::clock::Instant::now();
-            let r = crate::pair::route(b, x, y, (w, gap, c.via_dia, c.via_drill), fence, p);
+            let (vd, drill) = ask.via.unwrap_or((c.via_dia, c.via_drill));
+            let r = crate::pair::route(b, x, y, (w, gap, vd, drill), fence, p);
             say(format!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y)));
             match &r.why {
                 None => say(format!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias)),
