@@ -826,6 +826,10 @@ the pads. `--on` names the layer. The nets' old copper is taken up first, as wit
   sideways into their pads: the corridor was too narrow there to meet the pads' middle; widen it. An acute
   corner, jogs or a lane dipping in a V at one end mean the last leg came to the pads at a slant or too short:
   end the path with a straight leg in line with the pads.
+- Out of a ball field (BGA) the path may start inside the field, in an empty row or between the balls, where
+  there is no room for a fan. The lanes are then ordered by how each net gets out from its ball to the path
+  between the other balls, and led on to their balls there, so nothing of the bundle is left to untangle. Where
+  the balls at the other end stand in another order (`crossed`), that end is left to the router.
 - Lead the widest and the fastest groups first, each on a copy (`try`), and keep what reads well.
 
 ## Impedance lines: radio, USB, Ethernet, fast signals
