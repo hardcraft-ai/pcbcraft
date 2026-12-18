@@ -605,7 +605,8 @@ fn lead_in(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, layer: usize, a
         let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
         let (Some(first), Some(end)) = (mine.first(), mine.last()) else { return Err(n) };
         let from = if last { end.b } else { first.a };
-        let Some(pad) = pad_near(pads, n, at) else { return Err(n) };
+        // A pad on another layer is the router's to reach, by a via.
+        let Some(pad) = pad_near(pads, n, at).filter(|ap| ap.layers & (1 << layer) != 0) else { return Err(n) };
         if pad.shape.sdf(from) <= 0.0 {
             continue;
         }
