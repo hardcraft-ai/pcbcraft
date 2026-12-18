@@ -17,9 +17,91 @@ use crate::project::{self, Project};
 use crate::{drc, workspace};
 use std::path::{Path, PathBuf};
 
-/// Today, as a title block writes it.
+/// Today, as a title block writes it: the day where the person is, not in UTC. A note written in
+/// Finland at one in the night belongs to the day that has begun there, which in UTC is still the
+/// day before. Where the system gives no local day (the sandbox in a browser), the UTC day.
 pub fn today() -> String {
-    project::now_iso()[..10].to_string()
+    match local_day::now() {
+        Some((y, m, d)) => ymd(y, m, d),
+        None => project::now_iso()[..10].to_string(),
+    }
+}
+
+fn ymd(y: i32, m: u32, d: u32) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The date of the machine's own time zone, from the C library or the system.
+#[cfg(unix)]
+mod local_day {
+    use std::os::raw::{c_char, c_int, c_long};
+
+    // struct tm as macOS, the BSDs and Linux (glibc, musl) lay it out: nine ints, then the offset
+    // from UTC and the zone's name. time_t is a long on all of them.
+    #[repr(C)]
+    struct Tm {
+        sec: c_int,
+        min: c_int,
+        hour: c_int,
+        mday: c_int,
+        mon: c_int,
+        year: c_int,
+        wday: c_int,
+        yday: c_int,
+        isdst: c_int,
+        gmtoff: c_long,
+        zone: *const c_char,
+    }
+
+    extern "C" {
+        fn time(t: *mut c_long) -> c_long;
+        fn localtime_r(t: *const c_long, tm: *mut Tm) -> *mut Tm;
+    }
+
+    pub fn now() -> Option<(i32, u32, u32)> {
+        let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+        // SAFETY: both pointers are to locals that live through the calls; localtime_r writes only
+        // into the struct it is given, laid out as the C library's struct tm.
+        let ok = unsafe {
+            let t = time(std::ptr::null_mut());
+            !localtime_r(&t, &mut tm).is_null()
+        };
+        (ok && (1..=31).contains(&tm.mday) && (0..12).contains(&tm.mon)).then(|| (tm.year + 1900, tm.mon as u32 + 1, tm.mday as u32))
+    }
+}
+
+#[cfg(windows)]
+mod local_day {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(t: *mut SystemTime);
+    }
+
+    pub fn now() -> Option<(i32, u32, u32)> {
+        let mut t = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
+        // SAFETY: GetLocalTime fills the SYSTEMTIME it is given, a local that lives through the call.
+        unsafe { GetLocalTime(&mut t) };
+        (t.year > 0 && (1..=12).contains(&t.month) && (1..=31).contains(&t.day)).then(|| (t.year as i32, t.month as u32, t.day as u32))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod local_day {
+    pub fn now() -> Option<(i32, u32, u32)> {
+        None
+    }
 }
 
 /// What a board made from the file now is: its revision, and whether that is a release.
@@ -353,4 +435,57 @@ pub fn to_database(db: &mut crate::service::Db, path: &Path, rev: &str, replace:
     let r = record(path, rev)?;
     let ans = db.ask(&crate::json::Json::obj(vec![("op", "release".into()), ("release", r), ("replace", replace.into())]), std::time::Duration::from_secs(60))?;
     Ok(ans.get("written").and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// The day `date` gives under a time zone, or None where there is no `date`.
+    fn date_in(tz: Option<&str>) -> Option<String> {
+        let mut c = Command::new("date");
+        c.arg("+%Y-%m-%d");
+        if let Some(tz) = tz {
+            c.env("TZ", tz);
+        }
+        let out = c.output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    #[test]
+    fn the_day_is_the_one_where_the_machine_is() {
+        let Some(want) = date_in(None) else { return };
+        assert_eq!(today(), want);
+    }
+
+    /// Run by the test below in a process of its own, with the zone it sets.
+    #[test]
+    #[ignore]
+    fn print_today() {
+        println!("DAY={}", today());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn zones_a_day_apart_give_their_own_days() {
+        // UTC+14 and UTC-12 are 26 hours apart, so their days differ at any moment, and at least
+        // one of them is not the UTC day.
+        let exe = std::env::current_exe().unwrap();
+        let mut days = vec![];
+        for tz in ["Pacific/Kiritimati", "Etc/GMT+12"] {
+            let Some(want) = date_in(Some(tz)) else { return };
+            let out = Command::new(&exe).args(["release::tests::print_today", "--exact", "--ignored", "--nocapture"]).env("TZ", tz).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let day = text.lines().find_map(|l| l.strip_prefix("DAY=")).unwrap_or_else(|| panic!("no day under {tz}: {text}")).to_string();
+            assert_eq!(day, want, "under {tz}");
+            days.push(day);
+        }
+        assert_ne!(days[0], days[1]);
+    }
+
+    #[test]
+    fn a_day_is_written_with_its_zeros() {
+        assert_eq!(ymd(2026, 1, 5), "2026-01-05");
+    }
 }
