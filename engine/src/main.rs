@@ -382,7 +382,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            well, that many sweeps, where no connection gets longer
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
-                 [--corridor X1,Y1,X2,Y2,… [--corridor-width MM]] [--width MM] [--gap MM] [--anew]
+                 [--corridor X1,Y1,X2,Y2,… [--corridor-width MM]] [--width MM] [--gap MM] [--via DIA/DRILL] [--anew]
                  [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
                                            own copper stays and is built on, every other net's stays where
@@ -397,10 +397,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            --pair too. --width and --gap: the new
                                            copper this wide and this far from other nets (an impedance
                                            line; a pad too small for the width needs a neck laid first
-                                           with copper --track). --anew takes the nets' copper up first
+                                           with copper --track). --via: the new vias this size, a via
+                                           into a ball too (--in-pad), over the nets' class. --anew takes the nets' copper up first
                                            and lays them again. Per net: links open before and after,
                                            pieces kept, tracks and vias added, and why one failed
-  pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--avoid …]… [--on LAYER,…] [-o OUT]
+  pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--via DIA/DRILL] [--avoid …]… [--on LAYER,…] [-o OUT]
                                            a differential pair as a pair: two tracks --width wide (the
                                            class's track) --gap apart (the class's clearance) side by side
                                            all the way, changing layer only together through a via pair,
@@ -2390,6 +2391,13 @@ fn net_list(b: &Board, names: &[String]) -> Result<Vec<usize>, String> {
     names.iter().map(|n| b.net_id(n).ok_or_else(|| format!("no net named '{n}'"))).collect()
 }
 
+/// `--via DIA/DRILL` for the nets of a --link or --pair run.
+fn link_via(a: &Args) -> Result<Option<(f64, f64)>, String> {
+    let Some(v) = a.get("via") else { return Ok(None) };
+    let (d, h) = v.split_once('/').ok_or("--via wants DIA/DRILL, for example 0.6/0.3")?;
+    Ok(Some((d.parse().map_err(|_| "--via: bad diameter")?, h.parse().map_err(|_| "--via: bad drill")?)))
+}
+
 fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
     if let Some(v) = a.num("width")? {
         b.rules.track_width = v;
@@ -2741,7 +2749,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if a.has("width") || a.has("gap") {
         p.knee = false;
     }
-    let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, ..Default::default() };
+    let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, via: link_via(a)?, ..Default::default() };
     // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
     // poured (GitHub #21). A zone joins them when, poured over its whole outline, it would leave
     // nothing of the net open; a plane that only vias reach is no such zone, and its net is
@@ -5913,12 +5921,21 @@ fn place_params_json(p: &PlaceParams) -> Json {
 }
 
 /// A board written elsewhere takes its project's rules along (.kicad_pro, .kicad_dru), so that
-/// KiCad and the next command check it by the same rules. What is there already is left alone.
+/// KiCad and the next command check it by the same rules. What is there already is left alone,
+/// and named where it differs from the project's.
 fn carry_project(from: &Path, out: &Path) {
+    let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     for ext in ["kicad_pro", "kicad_dru"] {
         let (src, dst) = (from.with_extension(ext), out.with_extension(ext));
-        if src.exists() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
-            println!("rules      {} copied beside the output, so that KiCad checks it by the project's rules", dst.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+        if !src.exists() || src == dst {
+            continue;
+        }
+        if !dst.exists() {
+            if std::fs::copy(&src, &dst).is_ok() {
+                println!("rules      {} copied beside the output, so that KiCad checks it by the project's rules", name(&dst));
+            }
+        } else if std::fs::read(&src).ok() != std::fs::read(&dst).ok() {
+            println!("rules      {} beside the output is not the same as {}: kept, and the board there is checked by it; remove it to take the project's rules along", name(&dst), name(&src));
         }
     }
 }

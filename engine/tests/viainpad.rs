@@ -582,3 +582,30 @@ fn named_balls_get_their_vias_through_layers_closed_to_tracks() {
     assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
     assert_eq!(drc::check(&b).count("clearance"), 0);
 }
+
+/// A via asked for one link run (`route --link … --on B.Cu --via 0.25/0.15`) is the size of the
+/// vias it lays, the one into a named ball too, over the net's class.
+#[test]
+fn a_link_run_lays_the_via_asked_into_a_named_ball() {
+    let mut b = board();
+    let net = b.parts[0].pads.iter().find(|d| d.name == "B2").unwrap().net;
+    b.classes.push(pcbcraft::board::NetClass { name: "wide".into(), clearance: 0.1, track_width: 0.1, via_dia: 0.45, via_drill: 0.2 });
+    if b.net_class.len() <= net {
+        b.net_class.resize(net + 1, 0);
+    }
+    b.net_class[net] = b.classes.len();
+    // Its test pad on the bottom, so that the way to it is through a via in the ball.
+    let bottom = 1 << b.layers.iter().position(|l| l == "B.Cu").unwrap();
+    let tp = b.parts.iter().position(|q| q.refdes.starts_with("TP") && q.pads[0].net == net).unwrap();
+    b.parts[tp].pads[0].layers = bottom;
+    let p = RouteParams { in_pad: vec!["U1.B2".into()], ..Default::default() };
+    // On the bottom only, as --on B.Cu: the ball is reached through its via.
+    let fence = pcbcraft::link::fence(&b, &[], Some("B.Cu")).unwrap();
+    let ask = pcbcraft::link::Ask { nets: vec![net], fence, via: Some((0.25, 0.15)), ..Default::default() };
+    let said = std::cell::RefCell::new(Vec::new());
+    pcbcraft::link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+    let mine: Vec<_> = b.vias.iter().filter(|v| v.net == net).collect();
+    assert!(!mine.is_empty(), "{}", said.borrow().join("\n"));
+    assert!(mine.iter().all(|v| (v.dia - 0.25).abs() < 1e-9 && (v.drill - 0.15).abs() < 1e-9), "{:?}", mine.iter().map(|v| (v.dia, v.drill)).collect::<Vec<_>>());
+    assert_eq!(b.class_of(net).via_dia, 0.45, "the project's class stays as it was");
+}
