@@ -418,7 +418,7 @@ fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f6
 /// The lanes of a bundle along `path` ([`lay`]), checked on the board: what they would run into
 /// is named, and nothing is laid.
 pub fn lanes(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>) -> Result<Bundle, String> {
-    let faults = |x: &Board| -> Vec<String> { crate::drc::check(x).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect() };
+    let faults = |x: &Board| -> Vec<String> { crate::drc::check(x).violations.iter().filter(|v| crate::drc::is_fault(v.kind)).map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect() };
     let was = faults(b);
     // Into the pads where the lanes stand in line with them and that is clear.
     let into = lay_to(b, nets, path, layer, track, gap, true)?;

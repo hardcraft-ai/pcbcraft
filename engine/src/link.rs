@@ -357,7 +357,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     (b.classes, b.net_class) = classes_before;
     // A fault the new copper brought, by the project's own rules: the net it came with is taken
     // back to what it was, as copper refuses a new fault, and stays open with the fault named.
-    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).collect() };
+    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| crate::drc::is_fault(v.kind)).collect() };
     let mut start_ruled = start.clone();
     (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
     let old = faults(&start_ruled);

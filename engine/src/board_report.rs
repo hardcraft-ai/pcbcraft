@@ -465,9 +465,9 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
         f.fact("Released", &revs.iter().map(|r| format!("r{r}")).collect::<Vec<_>>().join(", "));
     }
     let mut kinds: Vec<String> = Vec::new();
-    for k in ["clearance", "edge", "courtyard", "keepout", "via_pad"] {
+    for k in ["clearance", "edge", "courtyard", "keepout", "via_pad", "hole_to_hole"] {
         if check.count(k) > 0 {
-            kinds.push(format!("{} {}", check.count(k), k.replace('_', " to ")));
+            kinds.push(format!("{} {}", check.count(k), if k == "via_pad" { "via to pad".to_string() } else { k.replace('_', " ") }));
         }
     }
     f.fact(

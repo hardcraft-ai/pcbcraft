@@ -37,7 +37,7 @@ impl Score {
 }
 
 fn faults(chk: &drc::Report) -> usize {
-    chk.violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count()
+    chk.violations.iter().filter(|v| crate::drc::is_fault(v.kind)).count()
 }
 
 /// The pads walled in at the ends of the open links, as (part, pad).
