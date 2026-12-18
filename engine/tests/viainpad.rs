@@ -566,3 +566,19 @@ fn fluva_keeps_the_via_of_a_named_ball_whose_net_stays_open() {
         assert_eq!(chk.count(k), 0, "{k}");
     }
 }
+
+/// The inner signal layers closed to tracks, as `--on F.Cu,B.Cu` or a class kept to the outer
+/// layers closes them: a via through them still goes into a named ball. Every ball of the outer
+/// ring is named, so no ball is left a way out of its own to hold the room of the next.
+#[test]
+fn named_balls_get_their_vias_through_layers_closed_to_tracks() {
+    let mut b = board();
+    let closed = ["In2.Cu", "In3.Cu"].iter().fold(0u32, |m, l| m | 1 << b.layers.iter().position(|x| x == l).unwrap());
+    let pt = pcbcraft::geom::Pt::new;
+    b.keepouts.push(pcbcraft::board::Keepout { poly: vec![pt(0.0, 0.0), pt(22.0, 0.0), pt(22.0, 30.0), pt(0.0, 30.0)], layers: closed, no_tracks: true, no_vias: false, no_pour: false, no_parts: false });
+    let names: Vec<String> = ["A2", "A3", "A5", "B1", "C1", "D1", "E1"].iter().map(|n| format!("U1.{n}")).collect();
+    let p = RouteParams { in_pad: names.clone(), ..Default::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    assert!(r.in_pad_missed.is_empty(), "{:?}", r.in_pad_missed);
+    assert_eq!(drc::check(&b).count("clearance"), 0);
+}

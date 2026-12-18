@@ -1993,7 +1993,9 @@ impl Router {
                         let tracks_clear = b.tracks.iter().all(|t| {
                             t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vk(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
                         });
-                        let room_clear = (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || allowed(hard_t[k][l * plane + v], net));
+                        // A layer closed to this class's tracks (ALL: its layers, --on) is no
+                        // wall to a via going through it; other nets' copper there is.
+                        let room_clear = (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || hard_t[k][l * plane + v] == ALL || allowed(hard_t[k][l * plane + v], net));
                         if !pads_clear || !vias_clear || !tracks_clear || !room_clear {
                             if named {
                                 let what = if !pads_clear {
