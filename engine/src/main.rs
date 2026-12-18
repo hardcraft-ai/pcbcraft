@@ -2749,7 +2749,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if a.has("width") || a.has("gap") {
         p.knee = false;
     }
-    let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, via: link_via(&a)?, ..Default::default() };
+    let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, via: link_via(a)?, ..Default::default() };
     // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
     // poured (GitHub #21). A zone joins them when, poured over its whole outline, it would leave
     // nothing of the net open; a plane that only vias reach is no such zone, and its net is
