@@ -552,11 +552,13 @@ fn escapes(b: &Board, pads: &[crate::board::AbsPad], ends: &[(usize, &crate::boa
 }
 
 /// Tracks that lead the lanes of `x` on from where they stop at one end of the path (`last`:
-/// the end, else the start) to their pads near `at`: one lane after another from one side of the
-/// bundle, each clear of those before it, so that none crosses another; from whichever side
-/// leads them all the shorter way. None when not every lane finds its pad.
-fn lead(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, layer: usize, at: Pt, last: bool) -> Option<Vec<Track>> {
-    let lanes: Vec<(usize, f64, Vec<Pt>)> = x.tracks.iter().map(|t| (t.net, t.width, vec![t.a, t.b])).collect();
+/// the end, else the start) to their pads near `at`, clear of the copper `laid` already: one
+/// lane after another, each clear of those before it, so that none crosses another. Tried from
+/// either side of the bundle and from the nearest and the farthest pad; a lane that finds no way
+/// goes first in the next try. The shortest set that leads them all, or None.
+#[allow(clippy::too_many_arguments)]
+fn lead(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, laid: &[Track], layer: usize, at: Pt, last: bool) -> Option<Vec<Track>> {
+    let lanes: Vec<(usize, f64, Vec<Pt>)> = laid.iter().map(|t| (t.net, t.width, vec![t.a, t.b])).collect();
     let mut best: Option<(f64, Vec<Track>)> = None;
     let far = |n: usize| {
         let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
@@ -572,42 +574,56 @@ fn lead(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, layer: usize, at: 
     farthest.reverse();
     let mut backward = x.order.clone();
     backward.reverse();
-    'side: for seq in [x.order.clone(), backward, nearest, farthest] {
-        let mut taken = lanes.clone();
-        let (mut laid, mut length) = (Vec::new(), 0.0);
-        for &n in &seq {
-            let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
-            let (Some(first), Some(end)) = (mine.first(), mine.last()) else { continue 'side };
-            let from = if last { end.b } else { first.a };
-            let Some(pad) = pad_near(pads, n, at) else { continue 'side };
-            if pad.shape.sdf(from) <= 0.0 {
-                continue;
-            }
-            let w = end.width;
-            let mut bb = Aabb::empty();
-            bb.add(from);
-            bb.add(pad.shape.c);
-            let bb = bb.grow(1.5);
-            let deep = -(pad.shape.hx.min(pad.shape.hy) * 0.5).min(w / 2.0);
-            let Some(pts) = search(b, pads, n, layer, w, bb, Some(from), &taken, &|p| p.dist(from) < 1e-3, &|p| pad.shape.sdf(p) <= deep, true) else {
-                if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
-                    eprintln!("  no lead for {} from ({:.3},{:.3}) to ({:.2},{:.2}) after {}", b.net_name(n), from.x, from.y, pad.shape.c.x, pad.shape.c.y, laid.len());
+    // A lane that finds no way goes first in the next try, up to once for each lane.
+    for first in [x.order.clone(), backward, nearest, farthest] {
+        let mut seq = first;
+        for _ in 0..=seq.len() {
+            match lead_in(b, pads, x, layer, at, last, &seq, &lanes) {
+                Ok((length, laid)) => {
+                    if best.as_ref().is_none_or(|(l, _)| length < *l) {
+                        best = Some((length, laid));
+                    }
+                    break;
                 }
-                continue 'side;
-            };
-            let mut pts = pts;
-            pts[0] = from;
-            length += pts.windows(2).map(|s| s[0].dist(s[1])).sum::<f64>();
-            for s in pts.windows(2) {
-                laid.push(Track { a: s[0], b: s[1], width: w, layer, net: n, locked: false });
+                Err(n) => {
+                    seq.retain(|&m| m != n);
+                    seq.insert(0, n);
+                }
             }
-            taken.push((n, w, pts));
-        }
-        if best.as_ref().is_none_or(|(l, _)| length < *l) {
-            best = Some((length, laid));
         }
     }
     best.map(|(_, t)| t)
+}
+
+/// The lanes of [`lead`] led on in the order `seq`: their length and tracks, or the first net
+/// that finds no way.
+#[allow(clippy::too_many_arguments)]
+fn lead_in(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, layer: usize, at: Pt, last: bool, seq: &[usize], lanes: &[(usize, f64, Vec<Pt>)]) -> Result<(f64, Vec<Track>), usize> {
+    let mut taken = lanes.to_vec();
+    let (mut laid, mut length) = (Vec::new(), 0.0);
+    for &n in seq {
+        let mine: Vec<&Track> = x.tracks.iter().filter(|t| t.net == n).collect();
+        let (Some(first), Some(end)) = (mine.first(), mine.last()) else { return Err(n) };
+        let from = if last { end.b } else { first.a };
+        let Some(pad) = pad_near(pads, n, at) else { return Err(n) };
+        if pad.shape.sdf(from) <= 0.0 {
+            continue;
+        }
+        let w = end.width;
+        let mut bb = Aabb::empty();
+        bb.add(from);
+        bb.add(pad.shape.c);
+        let bb = bb.grow(1.5);
+        let deep = -(pad.shape.hx.min(pad.shape.hy) * 0.5).min(w / 2.0);
+        let Some(mut pts) = search(b, pads, n, layer, w, bb, Some(from), &taken, &|p| p.dist(from) < 1e-3, &|p| pad.shape.sdf(p) <= deep, true) else { return Err(n) };
+        pts[0] = from;
+        length += pts.windows(2).map(|s| s[0].dist(s[1])).sum::<f64>();
+        for s in pts.windows(2) {
+            laid.push(Track { a: s[0], b: s[1], width: w, layer, net: n, locked: false });
+        }
+        taken.push((n, w, pts));
+    }
+    Ok((length, laid))
 }
 
 /// One way of [`escapes`], clear of the ways `taken` before it.
@@ -683,35 +699,44 @@ fn search(b: &Board, pads: &[crate::board::AbsPad], net: usize, layer: usize, w:
         let (lo, hi) = (Pt::new(m.x.min(e.x) - need, m.y.min(e.y) - need), Pt::new(m.x.max(e.x) + need, m.y.max(e.y) + need));
         stamp(lo, hi, &|p| dist_seg_seg(p, p, m, e) < need);
     }
-    let mut dist = vec![f64::INFINITY; nx * ny];
-    let mut prev = vec![usize::MAX; nx * ny];
+    // A state is a cell and the way it was entered (8 for a start). With `straight` every turn
+    // costs as much as a few cells, 90 degrees twice 45, so that of ways as short the one with
+    // the fewest corners wins.
+    const STEPS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+    let turn = if straight { 3.0 * g } else { 0.0 };
+    let states = nx * ny * 9;
+    let mut dist = vec![f64::INFINITY; states];
+    let mut prev = vec![usize::MAX; states];
     let mut heap = std::collections::BinaryHeap::new();
     for i in 0..nx * ny {
         if start(at(i)) {
-            dist[i] = 0.0;
+            dist[i * 9 + 8] = 0.0;
             blocked[i] = false;
-            heap.push(std::cmp::Reverse((0u64, i)));
+            heap.push(std::cmp::Reverse((0u64, i * 9 + 8)));
         }
     }
     let mut cells = None;
-    while let Some(std::cmp::Reverse((d, i))) = heap.pop() {
+    while let Some(std::cmp::Reverse((d, st))) = heap.pop() {
         let d = d as f64 / 1e6;
-        if d > dist[i] + 1e-12 {
+        if d > dist[st] + 1e-12 {
             continue;
         }
+        let (i, came) = (st / 9, st % 9);
         if goal(at(i)) {
             let mut way = vec![i];
-            let mut k = i;
+            let mut k = st;
             while prev[k] != usize::MAX {
                 k = prev[k];
-                way.push(k);
+                if way.last() != Some(&(k / 9)) {
+                    way.push(k / 9);
+                }
             }
             way.reverse();
             cells = Some(way);
             break;
         }
         let (x, y) = ((i % nx) as i64, (i / nx) as i64);
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+        for (dir, &(dx, dy)) in STEPS.iter().enumerate() {
             let (x2, y2) = (x + dx, y + dy);
             if x2 < 0 || y2 < 0 || x2 >= nx as i64 || y2 >= ny as i64 {
                 continue;
@@ -720,11 +745,16 @@ fn search(b: &Board, pads: &[crate::board::AbsPad], net: usize, layer: usize, w:
             if blocked[j] {
                 continue;
             }
-            let nd = d + if dx != 0 && dy != 0 { g * std::f64::consts::SQRT_2 } else { g };
-            if nd < dist[j] - 1e-12 {
-                dist[j] = nd;
-                prev[j] = i;
-                heap.push(std::cmp::Reverse(((nd * 1e6) as u64, j)));
+            let bend = if came == 8 { 0 } else { (dir as i64 - came as i64).rem_euclid(8).min((came as i64 - dir as i64).rem_euclid(8)) };
+            if bend > 2 {
+                continue;
+            }
+            let nd = d + if dx != 0 && dy != 0 { g * std::f64::consts::SQRT_2 } else { g } + turn * bend as f64;
+            let sj = j * 9 + dir;
+            if nd < dist[sj] - 1e-12 {
+                dist[sj] = nd;
+                prev[sj] = st;
+                heap.push(std::cmp::Reverse(((nd * 1e6) as u64, sj)));
             }
         }
     }
@@ -777,22 +807,15 @@ fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Optio
                 // here, where the order of all of them is known, and the router has none of
                 // them to untangle.
                 let pads = b.abs_pads();
+                let lanes = x.clone();
                 for (k, at) in [(0, path[0]), (1, path[path.len() - 1])] {
-                    if fans[k] {
+                    // And where the pads at the far end stand in another order than the lanes.
+                    if fans[k] && !(k == 1 && !x.crossed.is_empty()) {
                         continue;
                     }
-                    let got = lead(b, &pads, &x, layer, at, k == 1);
-                    if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
-                        eprintln!("lead end {k} fans {fans:?} into {into}: {:?}", got.as_ref().map(|t| t.len()));
-                    }
-                    if let Some(more) = got {
+                    if let Some(more) = lead(b, &pads, &lanes, &x.tracks, layer, at, k == 1) {
                         let mut y = x.clone();
                         y.tracks.extend(more);
-                        if std::env::var("PCBCRAFT_DEBUG_LEAD").is_ok() {
-                            let mut laid = b.clone();
-                            laid.tracks.extend(y.tracks.iter().cloned());
-                            eprintln!("  new faults: {:?}", faults(&laid).into_iter().filter(|f| !was.contains(f)).take(5).collect::<Vec<_>>());
-                        }
                         if free(&y) {
                             x = y;
                         }

@@ -113,6 +113,62 @@ pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepou
     Ok(fence)
 }
 
+/// Short jogs a router leaves where it takes up a lane's end off its raster: a piece no longer
+/// than the track is wide between two others of the net, at corners on no pad. The longer of the
+/// two pieces either side is drawn to the far end of the jog instead, so the jog and the sharp
+/// corner it makes are gone; and a stub as short that ends on nothing is taken up. Kept only
+/// where that brings nothing too near anything else.
+fn drop_jogs(b: &mut Board, nets: &[usize]) {
+    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count();
+    let was = faults(b);
+    let saved = b.tracks.clone();
+    let pads = b.abs_pads();
+    let mut dropped = 0;
+    'again: loop {
+        for i in 0..b.tracks.len() {
+            let t = b.tracks[i].clone();
+            let len = t.a.dist(t.b);
+            if !nets.contains(&t.net) || len > t.width + 1e-9 || len < 1e-9 {
+                continue;
+            }
+            let at = |p: Pt| -> Vec<(usize, bool)> {
+                b.tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, o)| *k != i && o.net == t.net && o.layer == t.layer)
+                    .filter_map(|(k, o)| if o.a.dist(p) < 1e-6 { Some((k, true)) } else if o.b.dist(p) < 1e-6 { Some((k, false)) } else { None })
+                    .collect()
+            };
+            let (na, nb) = (at(t.a), at(t.b));
+            let on_pad = |p: Pt| pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.sdf(p) <= 0.0);
+            // A stub that ends on nothing goes first.
+            if (na.is_empty() && !nb.is_empty() && !on_pad(t.a)) || (nb.is_empty() && !na.is_empty() && !on_pad(t.b)) {
+                b.tracks.remove(i);
+                dropped += 1;
+                continue 'again;
+            }
+            if na.len() != 1 || nb.len() != 1 || on_pad(t.a) || on_pad(t.b) {
+                continue;
+            }
+            let length = |k: usize| b.tracks[k].a.dist(b.tracks[k].b);
+            // The longer neighbour reaches over the jog to its other end.
+            let ((k, k_a), to) = if length(na[0].0) >= length(nb[0].0) { (na[0], t.b) } else { (nb[0], t.a) };
+            if k_a {
+                b.tracks[k].a = to;
+            } else {
+                b.tracks[k].b = to;
+            }
+            b.tracks.remove(i);
+            dropped += 1;
+            continue 'again;
+        }
+        break;
+    }
+    if dropped > 0 && faults(b) > was {
+        b.tracks = saved;
+    }
+}
+
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
 pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
     if ask.lanes.is_empty() {
@@ -159,6 +215,7 @@ pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> D
     }
     let mut done = run_on(b, ask, p, say);
     b.parts.truncate(parts);
+    drop_jogs(b, &seen);
     done.check = drc::check(b);
     // The links told were counted with the lanes' pads; what is open now is counted without.
     for x in done.report.nets.iter_mut() {
