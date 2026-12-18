@@ -937,41 +937,7 @@ fn entry(core: &Core, a: Pt, b: Pt, reach: f64, tc: f64) -> f64 {
     hi
 }
 
-/// Holes nearer each other than the board's hole-to-hole distance, as KiCad counts them and
-/// `drc::check` does not: every via and drilled pad against every other, of any nets, with the
-/// check's tolerance of 1 µm. Pads of one part are left out (their spacing is the footprint's).
-/// Kind "hole_to_hole"; `actual` and `required` are edge-to-edge gaps.
+/// Holes nearer each other than the board's hole-to-hole distance ([`drc::hole_to_hole`]).
 pub fn hole_to_hole_faults(board: &Board) -> Vec<Violation> {
-    let need = board.rules.hole_to_hole;
-    // (centre, drill, net, part, what)
-    let mut holes: Vec<(Pt, f64, usize, Option<usize>, String)> = Vec::new();
-    for ap in board.abs_pads() {
-        if ap.kind != PadKind::Smd && ap.drill > 0.0 {
-            let part = &board.parts[ap.part];
-            holes.push((ap.shape.c, ap.drill, ap.net, Some(ap.part), format!("hole of pad {}.{}", part.refdes, part.pads[ap.pad].name)));
-        }
-    }
-    for v in &board.vias {
-        holes.push((v.pos, v.drill, v.net, None, format!("via {}", board.net_name(v.net))));
-    }
-    // Swept along x: a pair further apart in x than the largest reach cannot fault.
-    holes.sort_by(|p, q| p.0.x.total_cmp(&q.0.x).then(p.0.y.total_cmp(&q.0.y)));
-    let big = holes.iter().map(|h| h.1).fold(0.0, f64::max);
-    let mut out = Vec::new();
-    for i in 0..holes.len() {
-        for j in i + 1..holes.len() {
-            let (a, b) = (&holes[i], &holes[j]);
-            if b.0.x - a.0.x > big + need + 1e-6 {
-                break;
-            }
-            if a.3.is_some() && a.3 == b.3 {
-                continue;
-            }
-            let gap = a.0.dist(b.0) - (a.1 + b.1) / 2.0;
-            if gap < need - 1e-6 {
-                out.push(Violation { kind: "hole_to_hole", nets: (a.2, b.2), at: (a.0 + b.0) * 0.5, actual: gap, required: need, what: format!("{} – {}", a.4, b.4) });
-            }
-        }
-    }
-    out
+    crate::drc::hole_to_hole(board)
 }

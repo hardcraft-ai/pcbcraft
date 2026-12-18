@@ -1200,7 +1200,7 @@ pub fn run_optimize(params: String, app: Events, state: &App) -> Result<(), Stri
             let mut tight = board.clone();
             let rep = crate::tighten::tighten(&mut tight, &[]);
             let now = drc::check(&tight);
-            let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+            let errs = |r: &drc::Report| r.faults();
             if rep.nets > 0 && errs(&now) <= errs(&was) && now.missing_links() <= was.missing_links() {
                 board = tight;
                 note = format!("pulled tight: {} detour(s) cut, {} corner(s) eased, {} entr(ies) laid along their pads, {} piece(s) taken away", rep.cuts, rep.corners, rep.entries, rep.doubles + rep.twins);

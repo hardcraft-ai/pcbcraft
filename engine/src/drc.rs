@@ -69,6 +69,12 @@ impl Report {
         self.violations.iter().filter(|v| v.kind == "courtyard" && (v.what.split(" – ").all(|r| locked.contains(r)) || v.what.split(" – ").any(|r| whole.contains(r)))).count()
     }
 
+    /// The faults that make a board wrong to make: copper too near (holes too), off the edge, in
+    /// a keep-out, a via beside a pad.
+    pub fn faults(&self) -> usize {
+        self.violations.iter().filter(|v| is_fault(v.kind)).count()
+    }
+
     pub fn clean(&self) -> bool {
         self.violations.is_empty() && self.unconnected.is_empty()
     }
@@ -85,6 +91,7 @@ impl Report {
             ("courtyard", self.count("courtyard").into()),
             ("keepout", self.count("keepout").into()),
             ("via_pad", self.count("via_pad").into()),
+            ("hole_to_hole", self.count("hole_to_hole").into()),
             ("dangling", self.count("dangling").into()),
             ("track_mm", ((self.track_length * 10.0).round() / 10.0).into()),
             ("vias", self.vias.into()),
@@ -666,6 +673,17 @@ pub fn check(board: &Board) -> Report {
         let what = if items == 0 { "joins nothing" } else { "ends a track and joins it to nothing" };
         rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} {what}", board.net_name(v.net)) });
     }
+    // And one that tracks meet, all of them and what else meets it on one layer: a pad and the
+    // track out of it, so that the hole carries nothing (KiCad's via_dangling). One track alone is
+    // said above; a via that only a pad or a zone meets stands in a pad or stitches by intent.
+    for (i, items, tracks, layers) in via_meetings(board, None) {
+        if tracks >= 1 && items >= 2 && layers == 1 {
+            let v = &board.vias[i];
+            rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} joins copper on one layer only: the hole carries nothing", board.net_name(v.net)) });
+        }
+    }
+    // Holes nearer each other than the fab drills them, of any nets, a via on a via too.
+    rep.violations.extend(hole_to_hole(board));
     let waiting = board.waiting();
     rep.waiting = waiting.iter().filter(|w| **w).count();
     if rep.waiting > 0 {
@@ -885,6 +903,53 @@ pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
         }
         if at_start == 0 || at_end == 0 {
             out.push((i, if at_start == 0 { t.a } else { t.b }));
+        }
+    }
+    out
+}
+
+/// Whether a kind of violation is a fault that makes the board wrong to make (the others, such as
+/// dangling copper and courtyards, are warnings or the placer's).
+pub fn is_fault(kind: &str) -> bool {
+    matches!(kind, "clearance" | "edge" | "keepout" | "via_pad" | "hole_to_hole")
+}
+
+/// Holes nearer each other than the board's hole-to-hole distance, as KiCad counts them: every
+/// via and drilled pad against every other, of any nets (two vias of one net in one place too,
+/// KiCad's holes_co_located), with the check's tolerance of 1 µm. Pads of one part are left out
+/// (their spacing is the footprint's). Kind "hole_to_hole"; `actual` and `required` are
+/// edge-to-edge gaps.
+pub fn hole_to_hole(board: &Board) -> Vec<Violation> {
+    let need = board.rules.hole_to_hole;
+    // (centre, drill, net, part, what)
+    let mut holes: Vec<(Pt, f64, usize, Option<usize>, String)> = Vec::new();
+    for ap in board.abs_pads() {
+        if ap.kind != PadKind::Smd && ap.drill > 0.0 {
+            let part = &board.parts[ap.part];
+            holes.push((ap.shape.c, ap.drill, ap.net, Some(ap.part), format!("hole of pad {}.{}", part.refdes, part.pads[ap.pad].name)));
+        }
+    }
+    for v in &board.vias {
+        holes.push((v.pos, v.drill, v.net, None, format!("via {}", board.net_name(v.net))));
+    }
+    // Swept along x: a pair further apart in x than the largest reach cannot fault.
+    holes.sort_by(|p, q| p.0.x.total_cmp(&q.0.x).then(p.0.y.total_cmp(&q.0.y)));
+    let big = holes.iter().map(|h| h.1).fold(0.0, f64::max);
+    let mut out = Vec::new();
+    for i in 0..holes.len() {
+        for j in i + 1..holes.len() {
+            let (a, b) = (&holes[i], &holes[j]);
+            if b.0.x - a.0.x > big + need + 1e-6 {
+                break;
+            }
+            if a.3.is_some() && a.3 == b.3 {
+                continue;
+            }
+            let gap = a.0.dist(b.0) - (a.1 + b.1) / 2.0;
+            if gap < need - 1e-6 {
+                let what = if a.0.dist(b.0) < 1e-3 { format!("{} – {}: one hole on the other", a.4, b.4) } else { format!("{} – {}", a.4, b.4) };
+                out.push(Violation { kind: "hole_to_hole", nets: (a.2, b.2), at: (a.0 + b.0) * 0.5, actual: gap, required: need, what });
+            }
         }
     }
     out

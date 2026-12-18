@@ -1921,7 +1921,7 @@ fn print_axial(done: (usize, usize)) {
 
 fn print_check(b: &Board, rep: &drc::Report) {
     println!(
-        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}, via by pad {}, dangling {}",
+        "check      {} nets, {} missing links in {} nets, clearance {}, edge {}, courtyard {}, keep-out {}, via by pad {}, dangling {}, holes {}",
         rep.nets_total,
         rep.missing_links(),
         rep.unconnected.len(),
@@ -1930,7 +1930,8 @@ fn print_check(b: &Board, rep: &drc::Report) {
         rep.count("courtyard"),
         rep.count("keepout"),
         rep.count("via_pad"),
-        rep.count("dangling")
+        rep.count("dangling"),
+        rep.count("hole_to_hole")
     );
     // Frames: parts that other parts may stand inside, and how many do.
     let frames: Vec<String> = b
@@ -2096,7 +2097,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
     // --kind dangling[,clearance…]: every fault of those kinds, none left out for the others.
     if let Some(kinds) = a.get("kind") {
         let kinds: Vec<&str> = kinds.split(',').map(str::trim).collect();
-        let known = ["clearance", "edge", "courtyard", "keepout", "via_pad", "dangling"];
+        let known = ["clearance", "edge", "courtyard", "keepout", "via_pad", "hole_to_hole", "dangling"];
         if let Some(k) = kinds.iter().find(|k| !rep.violations.iter().any(|v| v.kind == **k) && !known.contains(k)) {
             return Err(format!("--kind {k}: one of {}", known.join(", ")));
         }
@@ -3029,7 +3030,7 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     print_wishes(&b, &doc, a, &nets, &out)?;
     println!("wrote {}", out.display());
     record(a, &out, &b, &rep, "route", "the rest", route_params_json(&p))?;
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
+    Ok(rep.faults() == 0)
 }
 
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
@@ -3130,7 +3131,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     } else {
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
-    Ok(rep.count("clearance") == 0 && rep.count("edge") == 0 && rep.count("keepout") == 0 && rep.count("via_pad") == 0)
+    Ok(rep.faults() == 0)
 }
 
 /// One whole routing of a board with its copper taken up: straight pieces out of the pads first,
@@ -3303,7 +3304,7 @@ fn open_by_net(b: &Board) -> std::collections::HashMap<usize, usize> {
 
 /// Faults that keep a board from being made: copper too near, at the edge, in a keep-out.
 fn hard_faults(b: &Board) -> usize {
-    drc::check(b).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count()
+    drc::check(b).violations.iter().filter(|v| pcbcraft::drc::is_fault(v.kind)).count()
 }
 
 /// After `nets` were routed again on `b`, give each that came out with more open links than it had
@@ -3538,7 +3539,7 @@ fn branch_line(job: &explore::Job, m: &Json) {
             "  branch {:>3}: {:>3} open, {:>2} errors,{} {:>8.1} mm, {:>4} vias, {:>5.1} s{who}  ({})",
             job.n,
             n("unconnected_links"),
-            n("clearance") + n("edge") + n("keepout") + n("via_pad"),
+            n("clearance") + n("edge") + n("keepout") + n("via_pad") + n("hole_to_hole"),
             if job.place.is_some() { format!(" {:>2} overlaps,", n("courtyard") - n("courtyard_fixed")) } else { String::new() },
             n("track_mm"),
             n("vias"),
@@ -5332,7 +5333,7 @@ fn queue_cmd(argv: &[String]) -> Result<bool, String> {
                 jobs.retain(|j| run_figure(j, "unconnected_links").is_some());
                 let key = |j: &Json| {
                     let n = |k: &str| run_figure(j, k).unwrap_or(0.0);
-                    (n("unconnected_links"), n("clearance") + n("edge") + n("keepout") + n("via_pad"), -run_figure(j, "style").unwrap_or(0.0).round(), n("vias"), n("track_mm"))
+                    (n("unconnected_links"), n("clearance") + n("edge") + n("keepout") + n("via_pad") + n("hole_to_hole"), -run_figure(j, "style").unwrap_or(0.0).round(), n("vias"), n("track_mm"))
                 };
                 jobs.sort_by(|x, y| key(x).partial_cmp(&key(y)).unwrap_or(std::cmp::Ordering::Equal));
                 jobs.truncate(a.num("top")?.map(|n| n as usize).unwrap_or(10).max(1));
@@ -7742,7 +7743,7 @@ fn entries_cmd(argv: &[String]) -> Result<bool, String> {
         let chk0 = drc::check(&b);
         let (done, left) = entries::straighten(&mut b, &nets);
         let chk = drc::check(&b);
-        let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+        let errs = |r: &drc::Report| r.faults();
         if errs(&chk) > errs(&chk0) || chk.missing_links() > chk0.missing_links() {
             return Err(format!("laying the entries again brought {} fault(s) and {} open link(s) more: nothing written", errs(&chk).saturating_sub(errs(&chk0)), chk.missing_links().saturating_sub(chk0.missing_links())));
         }
@@ -7805,7 +7806,7 @@ fn widen_cmd(argv: &[String]) -> Result<bool, String> {
     let before = widen::necks(&b);
     let rep = widen::widen(&mut b, &nets, &p);
     let chk = drc::check(&b);
-    let errs = |r: &drc::Report| r.count("clearance") + r.count("edge") + r.count("keepout") + r.count("via_pad");
+    let errs = |r: &drc::Report| r.faults();
     if errs(&chk) > errs(&chk0) || chk.missing_links() > chk0.missing_links() {
         return Err(format!("widening brought {} fault(s) and {} open link(s) more: nothing written", errs(&chk).saturating_sub(errs(&chk0)), chk.missing_links().saturating_sub(chk0.missing_links())));
     }
@@ -8095,7 +8096,7 @@ fn pull_tight(b: &mut Board, before: &Board, a: &Args, corners: bool) {
     for &i in &held {
         tight.tracks[i].locked = true;
     }
-    let (rep, kept, _) = pcbcraft::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "dangling"]);
+    let (rep, kept, _) = pcbcraft::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
     for t in tight.tracks.iter_mut().filter(|t| t.locked) {
         if keys.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)) {
             t.locked = false;
@@ -8173,7 +8174,7 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
     let nets: Vec<usize> = if a.pos.len() > 1 { net_list(&b, &a.pos[1..])? } else { Vec::new() };
     let out = a.out(&path)?;
     let chk0 = drc::check(&b);
-    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &nets, &["clearance", "edge", "keepout", "via_pad"]);
+    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole"]);
     if kept.all {
         return Err("tightening made the board check worse (a fault or an open link more), and giving the nets at fault their copper back did not mend it: nothing written. Name the nets to pull tight (pcbcraft tighten BOARD NET...) to find which".into());
     }
@@ -9638,7 +9639,7 @@ fn points_ranked(a: &Args) -> Result<bool, String> {
     let mut pts: Vec<(String, project::Point)> = if a.has("all") { proj.all_points()? } else { proj.points().into_iter().map(|p| (String::new(), p)).collect() };
     pts.retain(|(_, p)| p.metrics.get("unconnected_links").is_some() && p.metrics.get("track_mm").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0);
     let n = |p: &project::Point, k: &str| p.metrics.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let faults = |p: &project::Point| n(p, "clearance") + n(p, "edge") + n(p, "keepout") + n(p, "via_pad");
+    let faults = |p: &project::Point| n(p, "clearance") + n(p, "edge") + n(p, "keepout") + n(p, "via_pad") + n(p, "hole_to_hole");
     pts.sort_by(|(_, x), (_, y)| n(x, "unconnected_links").total_cmp(&n(y, "unconnected_links")).then(faults(x).total_cmp(&faults(y))).then(n(x, "vias").total_cmp(&n(y, "vias"))).then(n(x, "track_mm").total_cmp(&n(y, "track_mm"))));
     let top = a.num("top")?.unwrap_or(10.0) as usize;
     let shown: Vec<&(String, project::Point)> = pts.iter().take(top).collect();
