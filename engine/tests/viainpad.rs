@@ -645,3 +645,49 @@ fn a_via_in_a_ball_from_an_earlier_run_is_not_drilled_again() {
     assert!(!rep.violations.iter().any(|v| v.kind == "dangling" && v.what.contains("one layer only")), "{said}\n{:?}", rep.violations);
     assert!(!rep.airwires.iter().any(|w| w.2 == net), "{said}");
 }
+
+/// Gives `net` a class of its own whose track is `w` mm wide.
+fn widen(b: &mut pcbcraft::board::Board, net: usize, w: f64) {
+    b.classes.push(pcbcraft::board::NetClass { name: "supply".into(), clearance: 0.09, track_width: w, via_dia: 0.25, via_drill: 0.15 });
+    if b.net_class.len() <= net {
+        b.net_class.resize(net + 1, 0);
+    }
+    b.net_class[net] = b.classes.len();
+}
+
+/// A ball named whose class's track is wider than the ball (a supply) still gets its via in the
+/// pad: a via needs no room for a track end on the pad.
+#[test]
+fn a_ball_of_a_wide_class_named_gets_its_via_in_the_pad() {
+    let mut b = board();
+    let ball = b.abs_pads().into_iter().find(|ap| b.parts[ap.part].refdes == "U1" && b.parts[ap.part].pads[ap.pad].name == "A2").unwrap();
+    widen(&mut b, ball.net, 0.3);
+    // Its test pad on the bottom, so that the way to it is through a via.
+    let bottom = 1 << b.layers.iter().position(|l| l == "B.Cu").unwrap();
+    let tp = b.parts.iter().position(|q| q.refdes.starts_with("TP") && q.pads[0].net == ball.net).unwrap();
+    b.parts[tp].pads[0].layers = bottom;
+    let p = RouteParams { in_pad: vec!["U1.A2".into()], ..Default::default() };
+    let r = route::route(&mut b, &p, &mut |_, _| true);
+    let mine: Vec<_> = b.vias.iter().filter(|v| v.net == ball.net).map(|v| (v.pos, ball.shape.sdf(v.pos))).collect();
+    assert!(mine.iter().any(|v| v.1 <= 0.0), "{mine:?} {:?}", r.in_pad_missed);
+    assert_eq!(drc::check(&b).count("clearance"), 0);
+}
+
+/// The ground balls of a ground class wider than the balls: the inner ones get their vias in
+/// the middle of the ball, not at the end of a neck beside it, and no track at the class's width
+/// leaves a ball among the others.
+#[test]
+fn the_balls_of_a_class_wider_than_them_keep_their_vias_in_the_ball() {
+    let mut b = board();
+    widen(&mut b, 1, 0.3);
+    route::route(&mut b, &RouteParams::default(), &mut |_, _| true);
+    let balls: Vec<_> = b.abs_pads().into_iter().filter(|ap| ap.net == 1 && b.parts[ap.part].refdes == "U1").collect();
+    let inner: Vec<_> = balls.iter().filter(|ap| (ap.shape.c.x - 11.0).abs() < 0.3 && (ap.shape.c.y - 15.0).abs() < 0.3).collect();
+    assert_eq!(inner.len(), 4);
+    for ap in &inner {
+        assert!(b.vias.iter().any(|v| v.net == 1 && ap.shape.sdf(v.pos) <= 0.0), "a via in the ball at {:?}: {:?}", ap.shape.c, b.vias.iter().filter(|v| v.net == 1).map(|v| v.pos).collect::<Vec<_>>());
+    }
+    let wide: Vec<_> = b.tracks.iter().filter(|t| t.net == 1 && t.width > 0.2 + 1e-9 && balls.iter().any(|ap| ap.shape.c.dist(t.a) < 1e-6 || ap.shape.c.dist(t.b) < 1e-6)).map(|t| (t.a, t.b, t.width)).collect();
+    assert!(wide.is_empty(), "{wide:?}");
+    assert_eq!(drc::check(&b).count("clearance"), 0);
+}

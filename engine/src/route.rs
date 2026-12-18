@@ -1959,7 +1959,29 @@ impl Router {
                         } else {
                             ap.shape.c
                         };
-                        let Some(&start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer).min_by(|a, c| cell_pos(**a as usize % plane).dist(target).total_cmp(&cell_pos(**c as usize % plane).dist(target))) else {
+                        // A via needs no room for a track end: where the class's track is wider
+                        // than the ball (a supply), the pad's cells are those of its neck, off the
+                        // pad, or none; the grid point nearest the middle inside the pad serves
+                        // then (its room is checked below).
+                        let in_pad_cell = || -> Option<u32> {
+                            let (ix, iy) = (((target.x - x0) / g).round(), ((target.y - y0) / g).round());
+                            let mut best: Option<(f64, u32)> = None;
+                            for dy in -2..=2i64 {
+                                for dx in -2..=2i64 {
+                                    let (jx, jy) = (ix as i64 + dx, iy as i64 + dy);
+                                    if jx < 0 || jy < 0 || jx as usize >= nx || jy as usize >= ny {
+                                        continue;
+                                    }
+                                    let p = Pt::new(x0 + jx as f64 * g, y0 + jy as f64 * g);
+                                    let d = p.dist(target);
+                                    if ap.shape.sdf(p) <= 0.0 && best.is_none_or(|(e, _)| d < e) {
+                                        best = Some((d, (layer * plane + jy as usize * nx + jx as usize) as u32));
+                                    }
+                                }
+                            }
+                            best.map(|b| b.1)
+                        };
+                        let Some(start) = nets[ni].terms[ti].cells.iter().filter(|&&c| c as usize / plane == layer && ap.shape.sdf(cell_pos(c as usize % plane)) <= 0.0).min_by(|a, c| cell_pos(**a as usize % plane).dist(target).total_cmp(&cell_pos(**c as usize % plane).dist(target))).copied().or_else(in_pad_cell) else {
                             why("no grid point in the pad: a finer --grid gives it one".into());
                             continue;
                         };
@@ -3800,11 +3822,14 @@ impl Router {
                     continue;
                 }
                 let (l, first) = self.pos(fan.stub[0]);
+                // A pad smaller than its class's track is left through a neck: its escape among
+                // the neighbouring pads is laid at the neck's width too, as a hand lays a dog-bone.
+                let sw = term.neck.unwrap_or(w);
                 if first.dist(term.center) > 1e-6 {
-                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
+                    tracks.push(Track { a: term.center, b: first, width: sw, layer: l, net: ns.net, locked: false });
                 }
                 if upto > 0 {
-                    tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: w, layer: l, net: ns.net, locked: false });
+                    tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: sw, layer: l, net: ns.net, locked: false });
                 }
                 if via_used {
                     vias.push(Via { pos: self.pos(fan.stub[upto]).1, dia: vd, drill, net: ns.net, span: self.via_span(fan.span), locked: false });
