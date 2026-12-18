@@ -286,55 +286,93 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     (gained, bumps)
 }
 
-/// Bring the nets of every match to the length of its longest.
+/// Bring the nets of every match to the length of its longest. A net that an earlier, tighter
+/// match holds (a pair inside the byte it belongs to) is lengthened with the others of that match
+/// together, and left as it is where they would come apart by more than that match allows.
 pub fn tune(board: &mut Board, matches: &[Match], stack: Option<&Stackup>, p: &TuneParams) -> Vec<Tuned> {
     let mut out = Vec::new();
-    for m in matches {
-        let ids: Vec<Option<usize>> = m.nets.iter().map(|n| board.nets.iter().position(|x| x == n).filter(|&i| board.tracks.iter().any(|t| t.net == i))).collect();
+    let id = |b: &Board, n: &str| b.nets.iter().position(|x| x == n).filter(|&i| b.tracks.iter().any(|t| t.net == i));
+    for (k, m) in matches.iter().enumerate() {
+        let ids: Vec<Option<usize>> = m.nets.iter().map(|n| id(board, n)).collect();
         let missing: Vec<String> = m.nets.iter().zip(&ids).filter(|(_, i)| i.is_none()).map(|(n, _)| n.clone()).collect();
         let nets: Vec<usize> = ids.into_iter().flatten().collect();
         let before: Vec<f64> = nets.iter().map(|&i| length(board, i, stack)).collect();
         let mut bumps = 0;
         if missing.is_empty() {
             let longest = before.iter().cloned().fold(0.0, f64::max);
-            for (&i, &len) in nets.iter().zip(&before) {
-                if longest - len <= 1e-9 {
+            // The nets in units: those an earlier, tighter match of nets all in this one holds
+            // go together, with that match's tolerance; the rest one by one.
+            let mut units: Vec<(Vec<usize>, Option<f64>)> = Vec::new();
+            for &i in &nets {
+                if units.iter().any(|u| u.0.contains(&i)) {
                     continue;
                 }
-                // Two ways, and the one that comes nearer is kept: bumps to one side of each
-                // run only, which looks tidier, or to both where one side has too little room.
-                let mut tried: Vec<(f64, usize, Board)> = Vec::new();
-                for both in [false, true] {
-                    let mut trial = board.clone();
-                    let mut laid = 0;
-                    // More than once: what one pass could not place whole, the next adds on
-                    // other runs.
-                    for _ in 0..3 {
-                        let short = longest - length(&trial, i, stack);
-                        if short <= (m.within / 4.0).max(0.05) {
-                            break;
-                        }
-                        let (gained, n) = lengthen(&mut trial, i, short, p, both);
-                        laid += n;
-                        if gained <= 0.0 {
-                            break;
-                        }
-                    }
-                    let short = (longest - length(&trial, i, stack)).max(0.0);
-                    let done = short <= (m.within / 4.0).max(0.05);
-                    tried.push((short, laid, trial));
-                    if done {
-                        break;
+                let held = matches[..k].iter().filter(|e| e.nets.len() >= 2 && e.within < m.within && e.nets.iter().all(|n| m.nets.contains(n))).find_map(|e| {
+                    let own: Vec<usize> = e.nets.iter().filter_map(|n| id(board, n)).collect();
+                    (own.len() == e.nets.len() && own.contains(&i)).then_some((own, e.within))
+                });
+                units.push(match held {
+                    Some((own, within)) => (own, Some(within)),
+                    None => (vec![i], None),
+                });
+            }
+            for (unit, held) in units {
+                let mut trial = board.clone();
+                let mut laid = 0;
+                for &i in &unit {
+                    let (n, b) = fit(&trial, i, longest, m.within, stack, p);
+                    laid += n;
+                    trial = b;
+                }
+                // A unit held together keeps within its own match, or stays as it was.
+                if let Some(within) = held {
+                    let lens: Vec<f64> = unit.iter().map(|&i| length(&trial, i, stack)).collect();
+                    let spread = lens.iter().cloned().fold(f64::MIN, f64::max) - lens.iter().cloned().fold(f64::MAX, f64::min);
+                    if spread > within + 1e-6 {
+                        continue;
                     }
                 }
-                tried.sort_by(|x, y| x.0.total_cmp(&y.0));
-                let (_, laid, best) = tried.swap_remove(0);
                 bumps += laid;
-                *board = best;
+                *board = trial;
             }
         }
         let after: Vec<f64> = nets.iter().map(|&i| length(board, i, stack)).collect();
         out.push(Tuned { nets: m.nets.clone(), within: m.within, before, after, bumps, missing });
     }
     out
+}
+
+/// One net brought towards `longest`: the bumps laid and the board with them. Two ways, and the
+/// one that comes nearer is kept: bumps to one side of each run only, which looks tidier, or to
+/// both where one side has too little room.
+fn fit(board: &Board, i: usize, longest: f64, within: f64, stack: Option<&Stackup>, p: &TuneParams) -> (usize, Board) {
+    if longest - length(board, i, stack) <= 1e-9 {
+        return (0, board.clone());
+    }
+    let mut tried: Vec<(f64, usize, Board)> = Vec::new();
+    for both in [false, true] {
+        let mut trial = board.clone();
+        let mut laid = 0;
+        // More than once: what one pass could not place whole, the next adds on other runs.
+        for _ in 0..3 {
+            let short = longest - length(&trial, i, stack);
+            if short <= (within / 4.0).max(0.05) {
+                break;
+            }
+            let (gained, n) = lengthen(&mut trial, i, short, p, both);
+            laid += n;
+            if gained <= 0.0 {
+                break;
+            }
+        }
+        let short = (longest - length(&trial, i, stack)).max(0.0);
+        let done = short <= (within / 4.0).max(0.05);
+        tried.push((short, laid, trial));
+        if done {
+            break;
+        }
+    }
+    tried.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let (_, laid, best) = tried.swap_remove(0);
+    (laid, best)
 }

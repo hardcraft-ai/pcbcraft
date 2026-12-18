@@ -1975,6 +1975,14 @@ impl Router {
                         // clearance a via of 0.25/0.15 fits there with 0.01 mm to spare, which the
                         // grid point nearest the middle may lose (GitHub #28).
                         let at = if params.router == RouterKind::Free && !edge(i) { target } else { cell_pos(v) };
+                        // A via of the net in the pad already (an earlier run's) is the pad's way
+                        // down: another on it would be a hole drilled twice.
+                        if b.vias.iter().any(|w| w.net == ap.net && ap.shape.sdf(w.pos) <= 0.0) {
+                            if named {
+                                named_fate.insert(pad_name(i), None);
+                            }
+                            continue;
+                        }
                         // The via is filled and capped: a pad of its own net beside it has no paste
                         // to lose into it, so only pads of other nets keep their clearance.
                         let pad_short = |j: usize, q: &AbsPad| -> Option<(f64, f64)> {

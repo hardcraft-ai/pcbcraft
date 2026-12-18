@@ -625,3 +625,23 @@ fn a_run_on_one_layer_lays_no_via_into_a_ball() {
     assert!(b.vias.iter().all(|v| v.net != net), "{said}");
     assert!(said.contains("U1.B2") && said.contains("would lead nowhere"), "{said}");
 }
+
+/// A ball with a via of its net in it from an earlier run: the run that routes the net again
+/// lays no second via on it (a hole drilled twice), and where it goes on by the ball's own layer
+/// the old via, left joining nothing on another, is taken up.
+#[test]
+fn a_via_in_a_ball_from_an_earlier_run_is_not_drilled_again() {
+    let mut b = board();
+    let ball = b.abs_pads().into_iter().find(|ap| b.parts[ap.part].refdes == "U1" && b.parts[ap.part].pads[ap.pad].name == "B2").unwrap();
+    let net = ball.net;
+    b.vias.push(pcbcraft::board::Via { pos: ball.shape.c, dia: 0.25, drill: 0.15, net, span: None, locked: false });
+    let p = RouteParams { in_pad: vec!["U1.B2".into()], ..Default::default() };
+    let ask = pcbcraft::link::Ask { nets: vec![net], ..Default::default() };
+    let said = std::cell::RefCell::new(Vec::new());
+    pcbcraft::link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+    let said = said.borrow().join("\n");
+    let rep = drc::check(&b);
+    assert_eq!(rep.count("hole_to_hole"), 0, "{said}\n{:?}", rep.violations);
+    assert!(!rep.violations.iter().any(|v| v.kind == "dangling" && v.what.contains("one layer only")), "{said}\n{:?}", rep.violations);
+    assert!(!rep.airwires.iter().any(|w| w.2 == net), "{said}");
+}

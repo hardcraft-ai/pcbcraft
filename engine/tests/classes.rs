@@ -116,6 +116,25 @@ fn a_short_track_is_folded() {
     assert_eq!(tight.tracks.len(), 4);
 }
 
+/// A pair inside a larger match (a strobe in its byte): the larger match lengthens the pair's two
+/// together, and where one of them has no room the pair stays as it was, matched, rather than
+/// coming apart.
+#[test]
+fn a_pair_inside_a_larger_match_stays_together() {
+    let mut b = Board { layers: vec!["F.Cu".into(), "B.Cu".into()], nets: vec!["".into(), "/A".into(), "/P".into(), "/N".into(), "/W".into()], net_class: vec![0; 5], ..Board::default() };
+    let corners = [Pt::new(0.0, 0.0), Pt::new(40.0, 0.0), Pt::new(40.0, 40.0), Pt::new(0.0, 40.0)];
+    b.edges = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
+    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net, locked: false };
+    b.tracks = vec![track(Pt::new(5.0, 5.0), Pt::new(35.0, 5.0), 1), track(Pt::new(5.0, 15.0), Pt::new(25.0, 15.0), 2), track(Pt::new(5.0, 30.0), Pt::new(25.0, 30.0), 3)];
+    // N walled in on both sides: no bump fits it.
+    b.tracks.extend([track(Pt::new(4.0, 29.5), Pt::new(26.0, 29.5), 4), track(Pt::new(4.0, 30.5), Pt::new(26.0, 30.5), 4)]);
+    let m = [Match { nets: vec!["/P".into(), "/N".into()], within: 0.2 }, Match { nets: vec!["/A".into(), "/P".into(), "/N".into()], within: 0.5 }];
+    let done = tune::tune(&mut b, &m, None, &TuneParams::default());
+    assert!(done[0].ok(), "{:?}", done[0]);
+    assert!((done[1].after[1] - done[1].after[2]).abs() <= 0.2 + 1e-6, "the pair came apart: {:?}", done[1]);
+    assert!(!done[1].ok(), "{:?}", done[1]);
+}
+
 /// On a routed board: nets of like length are matched in pairs, and the board is as legal after
 /// as before.
 #[test]

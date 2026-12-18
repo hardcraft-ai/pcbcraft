@@ -517,8 +517,20 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // The vias the nets had before stay, set by hand or by `copper --via` for the router to use.
     let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
     let old_vias: std::collections::HashSet<_> = start.vias.iter().filter(|v| !v.locked).map(vkey).collect();
-    for v in b.vias.iter_mut() {
-        v.locked |= old_vias.contains(&vkey(v));
+    // But not one in a pad of its net that the routing left joining one layer: its tracks and the
+    // pad all on the pad's layer, the hole carries nothing (an earlier run's via in the pad that
+    // this one went round by the pad's own layer).
+    let idle_in_pad = |b: &Board, v: &crate::board::Via| {
+        let nl = b.layers.len();
+        let span = v.layer_mask(nl);
+        let pads: Vec<_> = b.abs_pads().into_iter().filter(|ap| ap.net == v.net && ap.shape.sdf(v.pos) <= 0.0).collect();
+        let tracks: Vec<&crate::board::Track> = b.tracks.iter().filter(|t| t.net == v.net && span & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= v.dia / 2.0 + t.width / 2.0).collect();
+        let met = tracks.iter().fold(0u32, |m, t| m | 1 << t.layer) | pads.iter().fold(0u32, |m, ap| m | (ap.layers & span));
+        !pads.is_empty() && !tracks.is_empty() && met.count_ones() == 1 && !b.zones.iter().any(|z| z.net == v.net && z.layers & span & !met != 0)
+    };
+    let idle: Vec<bool> = b.vias.iter().map(|v| nets.contains(&v.net) && idle_in_pad(b, v)).collect();
+    for (v, idle) in b.vias.iter_mut().zip(idle) {
+        v.locked |= old_vias.contains(&vkey(v)) && !idle;
     }
     // A net taken back is as it was, loose ends and all: the tidy is for what this routing laid.
     let tidied: Vec<usize> = nets.iter().copied().filter(|n| !backed.contains(n)).collect();
