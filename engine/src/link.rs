@@ -155,7 +155,7 @@ pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepou
 /// corner it makes are gone; and a stub as short that ends on nothing is taken up. Kept only
 /// where that brings nothing too near anything else.
 fn drop_jogs(b: &mut Board, nets: &[usize]) {
-    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| matches!(v.kind, "clearance" | "edge" | "keepout" | "via_pad")).count();
+    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| drc::is_fault(v.kind)).count();
     let was = faults(b);
     let saved = b.tracks.clone();
     let pads = b.abs_pads();
