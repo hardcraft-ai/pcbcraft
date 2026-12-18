@@ -1994,8 +1994,13 @@ impl Router {
                             t.net == ap.net || mask & (1 << t.layer) == 0 || crate::geom::dist_seg_seg(t.a, t.b, at, at) >= sz_vk(k) / 2.0 + t.width / 2.0 + sz_gap(k, t.net) - 1e-6
                         });
                         // A layer closed to this class's tracks (ALL: its layers, --on) is no
-                        // wall to a via going through it; other nets' copper there is.
-                        let room_clear = (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || hard_t[k][l * plane + v] == ALL || allowed(hard_t[k][l * plane + v], net));
+                        // wall to a via going through it; other nets' copper there is. The via
+                        // must come out on a layer open to the net, else it leads nowhere and only
+                        // takes room (route --on F.Cu: no vias at all).
+                        let open = |l: usize| l != layer && roles[l] != LayerRole::Plane && hard_t[k][l * plane + v] != ALL;
+                        let closed = |l: usize| l != layer && roles[l] != LayerRole::Plane && hard_t[k][l * plane + v] == ALL;
+                        let leads = !(span.0..=span.1).any(closed) || (span.0..=span.1).any(open);
+                        let room_clear = leads && (span.0..=span.1).all(|l| roles[l] == LayerRole::Plane || l == layer || hard_t[k][l * plane + v] == ALL || allowed(hard_t[k][l * plane + v], net));
                         if !pads_clear || !vias_clear || !tracks_clear || !room_clear {
                             if named {
                                 let what = if !pads_clear {
@@ -2009,6 +2014,8 @@ impl Router {
                                     format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
                                 } else if !tracks_clear {
                                     "a track of another net that stays (locked, or kept by this run) passes too near".to_string()
+                                } else if !leads {
+                                    format!("no layer it goes through ({}) is open to the net beside the pad's own: the via would lead nowhere (the layers of --on, or of the net's class)", span_name(span, nl))
                                 } else {
                                     format!("the escape of another pad holds the room on the layers it goes through ({})", span_name(span, nl))
                                 };

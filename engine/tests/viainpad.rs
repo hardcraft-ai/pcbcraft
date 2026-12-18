@@ -609,3 +609,19 @@ fn a_link_run_lays_the_via_asked_into_a_named_ball() {
     assert!(mine.iter().all(|v| (v.dia - 0.25).abs() < 1e-9 && (v.drill - 0.15).abs() < 1e-9), "{:?}", mine.iter().map(|v| (v.dia, v.drill)).collect::<Vec<_>>());
     assert_eq!(b.class_of(net).via_dia, 0.45, "the project's class stays as it was");
 }
+
+/// A run kept to one layer (`route --link … --on F.Cu`) lays no via into a ball, named or found
+/// walled: through layers closed to the net it would lead nowhere and only take the room of others.
+#[test]
+fn a_run_on_one_layer_lays_no_via_into_a_ball() {
+    let mut b = board();
+    let net = b.parts[0].pads.iter().find(|d| d.name == "B2").unwrap().net;
+    let p = RouteParams { in_pad: vec!["U1.B2".into()], ..Default::default() };
+    let fence = pcbcraft::link::fence(&b, &[], Some("F.Cu")).unwrap();
+    let ask = pcbcraft::link::Ask { nets: vec![net], fence, ..Default::default() };
+    let said = std::cell::RefCell::new(Vec::new());
+    pcbcraft::link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+    let said = said.borrow().join("\n");
+    assert!(b.vias.iter().all(|v| v.net != net), "{said}");
+    assert!(said.contains("U1.B2") && said.contains("would lead nowhere"), "{said}");
+}
