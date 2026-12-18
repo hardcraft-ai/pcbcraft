@@ -2829,6 +2829,11 @@ fn route_link(a: &Args) -> Result<bool, String> {
     } else if a.has("corridor-width") {
         return Err("--corridor-width goes with --corridor X1,Y1,X2,Y2,…".into());
     }
+    if let Some(on) = a.get("on") {
+        for line in link::on_beside_classes(&b, &ask.nets, on)? {
+            println!("{line}");
+        }
+    }
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let start = b.clone();
     let t0 = std::time::Instant::now();

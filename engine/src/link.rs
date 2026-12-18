@@ -88,6 +88,44 @@ pub fn pair_named(b: &Board, v: &str) -> Result<(usize, usize), String> {
     Ok((id(x)?, id(y)?))
 }
 
+/// The layers named by --on F.Cu,In2.Cu as a mask.
+pub fn on_layers(b: &Board, on: &str) -> Result<u32, String> {
+    let mut allowed = 0u32;
+    for l in on.split(',').map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
+        allowed |= 1 << i;
+    }
+    Ok(allowed)
+}
+
+/// Where --on names layers that the class of a net keeps it off: the route of such a net is looked
+/// for only on the layers both allow, and on none when they share none. Said before the run, one
+/// line per class, so that the reason does not come out as a net walled in.
+pub fn on_beside_classes(b: &Board, nets: &[usize], on: &str) -> Result<Vec<String>, String> {
+    let allowed = on_layers(b, on)?;
+    let names = |m: u32| b.layers.iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(" ");
+    let mut by_class: Vec<(String, u32, Vec<&str>)> = Vec::new();
+    for &n in nets {
+        let kept = b.layers_of(n);
+        if allowed & !kept == 0 {
+            continue;
+        }
+        let class = b.class_of(n).name;
+        match by_class.iter_mut().find(|c| c.0 == class) {
+            Some(c) => c.2.push(b.net_name(n)),
+            None => by_class.push((class, kept, vec![b.net_name(n)])),
+        }
+    }
+    let mut out = Vec::new();
+    for (class, kept, nets) in by_class {
+        let both = allowed & kept;
+        let shown = if nets.len() > 4 { format!("{} and {} more", nets[..3].join(" "), nets.len() - 3) } else { nets.join(" ") };
+        let what = if both == 0 { "none of them, so nothing is laid".to_string() } else { format!("only on {}", names(both)) };
+        out.push(format!("layers     --on {}: class {class} keeps {shown} to {}: routed {what}; to let {} on {}, give the class those layers (pcbcraft classes BOARD --apply FILE) or the nets a class of their own", names(allowed), names(kept), if nets.len() == 1 { "it" } else { "them" }, names(allowed & !kept)));
+    }
+    Ok(out)
+}
+
 /// Fences for the new copper: areas to keep out of (--avoid X1,Y1,X2,Y2) and the layers it may
 /// use (--on F.Cu,In2.Cu); on one layer only, no vias either.
 pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepout>, String> {
@@ -101,11 +139,7 @@ pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepou
         fence.push(Keepout { poly: rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)), layers: all, no_tracks: true, no_vias: true, no_pour: false, no_parts: false });
     }
     if let Some(on) = on {
-        let mut allowed = 0u32;
-        for l in on.split(',').map(|l| l.trim()) {
-            let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
-            allowed |= 1 << i;
-        }
+        let allowed = on_layers(b, on)?;
         let whole = rect(bb.lo.x, bb.lo.y, bb.hi.x, bb.hi.y);
         fence.push(Keepout { poly: whole.clone(), layers: all & !allowed, no_tracks: true, no_vias: false, no_pour: false, no_parts: false });
         if allowed.count_ones() == 1 {

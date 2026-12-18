@@ -284,3 +284,23 @@ fn a_part_in_the_way_out_of_a_fine_pitch_pin_is_named() {
     let lines = link::walled_ends(&b, b.net_id("N1").unwrap());
     assert!(!lines.iter().any(|l| l.contains("stands in the way")), "{lines:?}");
 }
+
+#[test]
+fn layers_of_on_that_a_class_keeps_its_nets_off_are_told_before_the_run() {
+    use pcbcraft::link;
+    let (mut b, _) = kicad::parse(BOARD).unwrap();
+    b.classes = vec![pcbcraft::board::NetClass { name: "Front".into(), clearance: 0.2, track_width: 0.25, via_dia: 0.6, via_drill: 0.3 }];
+    let (na, nb) = (b.net_id("A").unwrap(), b.net_id("B").unwrap());
+    b.net_class = vec![0; 3];
+    b.net_class[na] = 1;
+    b.class_layers = vec![("Front".into(), vec!["F.Cu".into()])];
+    // On both layers: A is held to the front, B is free.
+    let lines = link::on_beside_classes(&b, &[na, nb], "F.Cu,B.Cu").unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("class Front keeps A to F.Cu: routed only on F.Cu") && lines[0].contains("on B.Cu"), "{lines:?}");
+    // On the back only: nothing of A can be laid.
+    let lines = link::on_beside_classes(&b, &[na], "B.Cu").unwrap();
+    assert!(lines[0].contains("none of them, so nothing is laid"), "{lines:?}");
+    // Layers the class allows: nothing to tell.
+    assert!(link::on_beside_classes(&b, &[na, nb], "F.Cu").unwrap().is_empty());
+}
