@@ -477,7 +477,8 @@ mod tests {
             let Some(want) = date_in(Some(tz)) else { return };
             let out = Command::new(&exe).args(["release::tests::print_today", "--exact", "--ignored", "--nocapture"]).env("TZ", tz).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            let day = text.lines().find_map(|l| l.strip_prefix("DAY=")).unwrap_or_else(|| panic!("no day under {tz}: {text}")).to_string();
+            // With one test thread the harness writes the test's name on the same line before it.
+            let day = text.lines().find_map(|l| l.split_once("DAY=").map(|x| x.1.trim())).unwrap_or_else(|| panic!("no day under {tz}: {text}")).to_string();
             assert_eq!(day, want, "under {tz}");
             days.push(day);
         }
