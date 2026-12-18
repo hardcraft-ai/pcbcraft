@@ -231,3 +231,65 @@ fn a_leg_is_moved_aside_where_the_path_is_not_free() {
     let (_, met, by) = corridor::fit(&board(), &all, &beside, 0, None, None, 6.0).unwrap();
     assert!((by - 0.5).abs() < 1e-9 && (met[0].y - 8.5).abs() < 1e-9 && (met[1].y - 8.5).abs() < 1e-9, "{by} {met:?}");
 }
+
+/// A ball field at one end with an empty row through it, as a processor has: four nets on the
+/// balls either side of that channel near its far end, every other ball ground. The path starts in
+/// the channel, where there is no room for a fan: the lanes end there and are led on to their
+/// balls between the others, and both routers join every net on the one layer, with no via and
+/// no fault.
+#[test]
+fn a_bundle_comes_out_of_a_ball_field() {
+    const N: usize = 4;
+    let mut text = String::from("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\")\n");
+    for n in 1..=N {
+        text.push_str(&format!("  (net {n} \"D{n}\")\n"));
+    }
+    text.push_str("  (net 5 \"GND\")\n");
+    text.push_str("  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    // Columns 0..7 at x = 5 + 0.8 c, rows 0..6 at y = 12.6 + 0.8 r, row 3 (y 15) empty. The nets
+    // on columns 2 and 3, rows 2 and 4: D1 above and D2 below at column 2, D3 and D4 at 3.
+    text.push_str("  (footprint \"bga\" (layer \"F.Cu\") (at 5 12.6) (property \"Reference\" \"U1\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for c in 0..8 {
+        for r in 0..7 {
+            if r == 3 {
+                continue;
+            }
+            let net = match (c, r) {
+                (2, 2) => 1,
+                (2, 4) => 2,
+                (3, 2) => 3,
+                (3, 4) => 4,
+                _ => 5,
+            };
+            let name = if net == 5 { "GND".to_string() } else { format!("D{net}") };
+            text.push_str(&format!("    (pad \"{}{}\" smd circle (at {:.1} {:.1}) (size 0.4 0.4) (layers \"F.Cu\" \"F.Mask\") (net {net} \"{name}\"))\n", (b'A' + r as u8) as char, c + 1, 0.8 * c as f64, 0.8 * r as f64));
+        }
+    }
+    text.push_str("  )\n  (footprint \"row\" (layer \"F.Cu\") (at 35 14.25) (property \"Reference\" \"J2\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for n in 1..=N {
+        text.push_str(&format!("    (pad \"{n}\" smd rect (at 0 {:.2}) (size 0.8 0.3) (layers \"F.Cu\" \"F.Mask\") (net {n} \"D{n}\"))\n", (n - 1) as f64 * 0.5));
+    }
+    text.push_str("  )\n)");
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.1;
+    b.rules.track_width = 0.1;
+    let nets: Vec<usize> = (1..=N).collect();
+    let way = corridor::parse("6.2,15,34,15").unwrap();
+    let bundle = corridor::lanes(&b, &nets, &way, 0, None, None).unwrap();
+    assert!(!bundle.fans[0], "no room for a fan in the channel");
+    for kind in [RouterKind::Grid, RouterKind::Free] {
+        let mut b = b.clone();
+        let w = corridor::walls(&b, &nets, &way, None).unwrap();
+        let mut fence = link::fence(&b, &[], Some("F.Cu")).unwrap();
+        fence.extend(w.fence.clone());
+        let ask = link::Ask { nets: nets.clone(), fence, anew: true, lanes: bundle.tracks.clone(), ..Default::default() };
+        let p = RouteParams { router: kind, grid: 0.05, ..RouteParams::default() };
+        let said = std::cell::RefCell::new(Vec::new());
+        link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+        let chk = drc::check(&b);
+        let open: Vec<&str> = chk.unconnected.iter().filter(|u| nets.contains(&u.0)).map(|u| b.net_name(u.0)).collect();
+        assert!(open.is_empty(), "{}: open {open:?}\n{}", kind.name(), said.borrow().join("\n"));
+        assert_eq!(chk.faults(), 0, "{}: {:?}", kind.name(), chk.violations);
+        assert!(b.vias.is_empty(), "{}", kind.name());
+    }
+}

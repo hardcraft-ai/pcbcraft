@@ -321,6 +321,14 @@ and the router (either of them, `--router`) joins those ends to the pads; nothin
 the strip and the neighbourhoods of the pads. `--on` names the layer the bundle lies on (left out: the layer
 most of the nets' pads are on).
 
+Out of a ball field (a processor's or a memory's BGA) the path may start inside the field, in an empty row or
+between the balls, where there is no room for a fan. The order of the lanes is then the order in which each net
+comes out to the path by the shortest way from its ball, between the other balls: the balls nearest the path
+first, each way after them clear of those found before it. Ways laid so cannot cross, so the order lies on one
+layer. At an end without a fan the lanes are led on to their balls there, each clear of the lanes before it,
+so that the router has nothing of the bundle left to untangle. Where the balls at the other end stand in a different order, only one end can be led
+whole on one layer, and the router joins the other.
+
 The path is where the bundle should go, and the corridor's width how far from it it may: `--corridor-width`,
 left out twice the bundle's width with its clearances. Inside the corridor the legs of the path are moved aside
 where that helps, the least that does it: its ends to the middle of their pads (the end leg moved over whole, or
