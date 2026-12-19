@@ -296,6 +296,60 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     (gained, bumps)
 }
 
+/// Nets held against a clock's length, as tuned.
+#[derive(Debug)]
+pub struct TunedAgainst {
+    pub nets: Vec<String>,
+    /// The clock's length: its shortest net's, mm.
+    pub clock: f64,
+    pub from: f64,
+    pub to: f64,
+    pub before: Vec<f64>,
+    pub after: Vec<f64>,
+    pub bumps: usize,
+    /// Nets (of the clock too) the board does not have, or that have no track.
+    pub missing: Vec<String>,
+}
+
+impl TunedAgainst {
+    /// The nets outside the window after tuning: too short (no room for more) or too long.
+    pub fn outside(&self) -> Vec<(String, f64)> {
+        let (lo, hi) = (self.clock + self.from, self.clock + self.to);
+        self.nets.iter().zip(&self.after).filter(|(_, l)| **l < lo - 1e-6 || **l > hi + 1e-6).map(|(n, l)| (n.clone(), *l)).collect()
+    }
+
+    pub fn ok(&self) -> bool {
+        self.missing.is_empty() && self.outside().is_empty()
+    }
+}
+
+/// Lengthen each net shorter than the clock's window into it, towards its top (PCB-425). A net
+/// longer than the window is left as it is: tune does not shorten.
+pub fn tune_against(board: &mut Board, g: &crate::classes::Against, stack: Option<&Stackup>, p: &TuneParams) -> TunedAgainst {
+    let id = |b: &Board, n: &str| b.nets.iter().position(|x| x == n).filter(|&i| b.tracks.iter().any(|t| t.net == i));
+    let mut missing: Vec<String> = g.clock.iter().chain(&g.nets).filter(|n| id(board, n).is_none()).cloned().collect();
+    missing.dedup();
+    let clock = g.clock.iter().filter_map(|n| id(board, n)).map(|i| length(board, i, stack)).fold(f64::INFINITY, f64::min);
+    let ids: Vec<Option<usize>> = g.nets.iter().map(|n| id(board, n)).collect();
+    let before: Vec<f64> = ids.iter().map(|i| i.map(|i| length(board, i, stack)).unwrap_or(0.0)).collect();
+    let mut bumps = 0;
+    if clock.is_finite() {
+        let (lo, hi) = (clock + g.from, clock + g.to);
+        for (k, i) in ids.iter().enumerate() {
+            let Some(i) = *i else { continue };
+            if before[k] < lo - 1e-6 {
+                let (n, b) = fit(board, i, hi, g.to - g.from, stack, p);
+                if length(&b, i, stack) <= hi + 1e-6 {
+                    bumps += n;
+                    *board = b;
+                }
+            }
+        }
+    }
+    let after: Vec<f64> = ids.iter().map(|i| i.map(|i| length(board, i, stack)).unwrap_or(0.0)).collect();
+    TunedAgainst { nets: g.nets.clone(), clock: if clock.is_finite() { clock } else { 0.0 }, from: g.from, to: g.to, before, after, bumps, missing }
+}
+
 /// Bring the nets of every match to the length of its longest. A net that another, tighter
 /// match holds (a pair inside the byte it belongs to) is lengthened with the others of that match
 /// together, and left as it is where they would come apart by more than that match allows.

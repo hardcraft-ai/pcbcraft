@@ -82,6 +82,13 @@ A bundle is several nets clocked together (a memory card, a parallel camera, RGM
 `match` over all of them with the clock. The tolerance comes from the bus's timing budget: ask the user or the
 datasheet. If you cannot find one, say so and leave the match out rather than invent a figure.
 
+Where a guide sets the lengths beside the clock's rather than among themselves (DDR3 address, command and control:
+from the clock's length less 5 mm up to the clock's), give the class an `against` instead:
+`"against": [{"nets": ["/DDR_A*", "/DDR_BA*"], "clock": ["/DDR_CK_P", "/DDR_CK_N"], "from": -5, "to": 0}]`. The
+clock's length is its shortest net's. KiCad's check holds the nets to one another by the window's width (a skew rule);
+`pcbcraft check` names a net outside the window, and `pcbcraft tune` lengthens the short ones into it (a net longer
+than the clock allows is said: route it shorter or the clock longer).
+
 ### Radio lines
 
 A net from a radio's antenna pin through a matching network to an antenna or a coaxial connector: 50 ohm unless

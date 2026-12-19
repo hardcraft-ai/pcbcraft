@@ -26,6 +26,18 @@ pub struct Match {
     pub within: f64,
 }
 
+/// Nets held to a length against a clock's (PCB-425): each between the clock's length plus
+/// `from` and plus `to`, the clock's length that of the shortest of its nets. DDR3 address and
+/// control: `"against": [{"nets": ["/DDR_A*"], "clock": ["/DDR_CK_P", "/DDR_CK_N"], "from": -5,
+/// "to": 0}]`, Clock(min) − 5 mm … Clock(min).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Against {
+    pub nets: Vec<String>,
+    pub clock: Vec<String>,
+    pub from: f64,
+    pub to: f64,
+}
+
 /// One class as it is asked for. What is left open is taken from the Default class.
 #[derive(Clone, Debug, Default)]
 pub struct ClassSpec {
@@ -42,6 +54,8 @@ pub struct ClassSpec {
     /// Net names; `*` and `?` stand for any run of characters and any one.
     pub nets: Vec<String>,
     pub matches: Vec<Match>,
+    /// Lengths held against a clock's.
+    pub against: Vec<Against>,
     /// Classes this one should keep away from where there is room, and by how much, mm.
     pub apart: Vec<(String, f64)>,
     /// The copper layers its tracks are kept to; empty: any.
@@ -229,6 +243,18 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             let within = m.get("within").and_then(|w| w.as_f64()).filter(|w| *w > 0.0).ok_or_else(|| format!("class {name}: a match needs \"within\", the millimetres its nets may differ by"))?;
             matches.push(Match { nets: m.get("nets").map(names).unwrap_or_default(), within });
         }
+        let mut against = Vec::new();
+        for m in c.get("against").map(|m| m.as_arr()).unwrap_or(&[]) {
+            let bad = |what: &str| format!("class {name}: \"against\" {what}: {{\"nets\": [...], \"clock\": [...], \"from\": -5, \"to\": 0}}, the lengths in mm beside the clock's");
+            let nets = m.get("nets").map(names).filter(|v| !v.is_empty()).ok_or_else(|| bad("needs its nets"))?;
+            let clock = m.get("clock").map(names).filter(|v| !v.is_empty()).ok_or_else(|| bad("needs the clock's nets"))?;
+            let from = m.get("from").and_then(|v| v.as_f64()).ok_or_else(|| bad("needs from"))?;
+            let to = m.get("to").and_then(|v| v.as_f64()).ok_or_else(|| bad("needs to"))?;
+            if to <= from {
+                return Err(bad("needs from below to"));
+            }
+            against.push(Against { nets, clock, from, to });
+        }
         if let Some(pairs) = c.get("pairs") {
             let within = c.get("within").and_then(|w| w.as_f64()).filter(|w| *w > 0.0).ok_or_else(|| format!("class {name}: pairs need \"within\", the millimetres the two tracks may differ by"))?;
             for p in pairs.as_arr() {
@@ -269,6 +295,7 @@ pub fn parse_specs(j: &Json) -> Result<Vec<ClassSpec>, String> {
             diff_pair_gap: num("diff_pair_gap")?,
             nets: c.get("nets").map(names).unwrap_or_default(),
             matches,
+            against,
             apart,
             layers: c.get("layers").map(names).unwrap_or_default(),
             no_vias,
@@ -447,21 +474,29 @@ pub fn read_part_aparts(text: &str) -> Vec<(String, String, f64)> {
 /// matches, in the board's order, as it does in a class's `nets`. A pattern that matches nothing
 /// is kept, for `check` to name.
 pub fn expand_matches(specs: &mut [ClassSpec], nets: &[String]) {
-    for s in specs.iter_mut() {
-        for m in s.matches.iter_mut() {
-            let mut out: Vec<String> = Vec::new();
-            for asked in &m.nets {
-                let hit: Vec<&String> = if asked.contains('*') || asked.contains('?') { nets.iter().skip(1).filter(|n| glob(asked, n)).collect() } else { Vec::new() };
-                if hit.is_empty() && !out.contains(asked) {
-                    out.push(asked.clone());
-                }
-                for n in hit {
-                    if !out.contains(n) {
-                        out.push(n.clone());
-                    }
+    let expand = |list: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for asked in list {
+            let hit: Vec<&String> = if asked.contains('*') || asked.contains('?') { nets.iter().skip(1).filter(|n| glob(asked, n)).collect() } else { Vec::new() };
+            if hit.is_empty() && !out.contains(asked) {
+                out.push(asked.clone());
+            }
+            for n in hit {
+                if !out.contains(n) {
+                    out.push(n.clone());
                 }
             }
-            m.nets = out;
+        }
+        out
+    };
+    for s in specs.iter_mut() {
+        for m in s.matches.iter_mut() {
+            m.nets = expand(&m.nets);
+        }
+        for g in s.against.iter_mut() {
+            g.clock = expand(&g.clock);
+            let clock = g.clock.clone();
+            g.nets = expand(&g.nets).into_iter().filter(|n| !clock.contains(n)).collect();
         }
     }
 }
@@ -565,6 +600,20 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             m.nets.join(" "),
             cond.join(" || "),
             m.within
+        ));
+    }
+    // Against a clock: KiCad holds the nets to one another by the width of the window; the
+    // window itself, beside the clock's length, pcbcraft's check and tune keep.
+    for (c, g) in specs.iter().flat_map(|c| c.against.iter().map(move |g| (c, g))) {
+        let cond: Vec<String> = g.nets.iter().map(|net| format!("A.NetName == '{net}'")).collect();
+        s.push_str(&format!(
+            "(rule \"pcbcraft against {} to {} of {} in {}\"\n\t(condition \"{}\")\n\t(constraint skew (max {:.4}mm)))\n",
+            g.from,
+            g.to,
+            g.clock.join(" "),
+            c.name,
+            cond.join(" || "),
+            g.to - g.from
         ));
     }
     // Layers and vias, as rules KiCad's own check keeps too.
@@ -755,6 +804,37 @@ pub fn read_matches_named(text: &str) -> Vec<(String, Match)> {
                     out.push((std::mem::take(&mut class), Match { nets, within: w }));
                 }
                 within = None;
+            }
+        }
+    }
+    out
+}
+
+/// The lengths held against a clock, as `rules` wrote them, with the class of each.
+pub fn read_against(text: &str) -> Vec<(String, Against)> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut head: Option<(f64, f64, Vec<String>, String)> = None;
+    for line in text.lines() {
+        let l = line.trim();
+        if l == RULES_END {
+            inside = false;
+        } else if begins(l) {
+            inside = true;
+        } else if inside {
+            if let Some(rest) = l.strip_prefix("(rule \"pcbcraft against ").and_then(|r| r.strip_suffix('"')) {
+                // "-5 to 0 of /CK_P /CK_N in DDR"
+                head = (|| {
+                    let (from, rest) = rest.split_once(" to ")?;
+                    let (to, rest) = rest.split_once(" of ")?;
+                    let (clock, class) = rest.rsplit_once(" in ")?;
+                    Some((from.parse().ok()?, to.parse().ok()?, clock.split(' ').map(String::from).collect(), class.to_string()))
+                })();
+            } else if let (Some((from, to, clock, class)), Some(cond)) = (head.take(), l.strip_prefix("(condition \"")) {
+                let nets: Vec<String> = cond.split('\'').skip(1).step_by(2).map(String::from).collect();
+                if !nets.is_empty() {
+                    out.push((class, Against { nets, clock, from, to }));
+                }
             }
         }
     }
