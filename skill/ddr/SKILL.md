@@ -72,7 +72,7 @@ pcbcraft corridors BOARD            # the corridors kept with the board
 A path may start or end in a ball field: where the bundle cannot be led along it over the other balls, it ends
 at the field's edge (`field` line) and the routing takes each line from there to its ball; a channel without
 balls is used as given. The clock pair runs between the SoC and the memory; its terminating resistor and a probe on it are joined
-afterwards by plain tracks. `--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor; a pair routed
+afterwards by plain tracks. `--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor that was laid (one refused is not kept); a pair routed
 without one is not kept, so route the clock first and lock it (`pcbcraft lock`) before the rest.
 The strobes go in their byte's bundle, in the `--link` list with its data lines, not as a `--pair` of their own
 first: a strobe pair laid before its byte takes the room the byte's corridor needs at the chips' edges, and the

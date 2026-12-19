@@ -432,7 +432,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and lays them again. Per net: links open before and after,
                                            pieces kept, tracks and vias added, and why one failed
                                            --name NAME with --corridor keeps the corridor with the
-                                           project: a whole route lays it first, held while the rest is
+                                           project (one that was not laid is not kept): a whole route lays it first, held while the rest is
                                            routed round it (--no-corridors leaves the kept ones out);
                                            a later --link or --pair of other nets goes round its strip
   pcbcraft corridors BOARD [--remove NAME] [--json]
@@ -2934,7 +2934,15 @@ fn print_failed(b: &Board, r: &route::Router) {
 }
 
 /// `route --link`: add what joins up the nets named, and touch nothing else.
-fn route_link(a: &Args) -> Result<bool, String> {
+/// What a `route --link` or `--pair` run came to: whether the board was written, and whether what
+/// was written is whole and without faults. A run that would only add copper joined to nothing
+/// writes nothing.
+struct Linked {
+    written: bool,
+    good: bool,
+}
+
+fn route_link(a: &Args) -> Result<Linked, String> {
     use pcbcraft::link;
     let path = a.board()?;
     // Where it goes is settled before any work is spent.
@@ -3054,11 +3062,16 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let told: usize = away.iter().map(|x| x.1.len()).sum();
         let (was, now) = (open(&drc::check(&start)).saturating_sub(told), open(&done.check).saturating_sub(told));
         // As many open as before, and some: nothing joined, only copper added.
-        if now > was || (now == was && now > 0) {
+        if done.unlaid || now > was || (now == was && now > 0) {
             let what = if ask.pair.is_some() { "pair      " } else { "link      " };
             let names: Vec<&str> = ask.nets.iter().map(|&n| start.net_name(n)).collect();
-            println!("{what} {} not laid: {now} link(s) of these nets would be open, {was} before; the board is left as it was and nothing is written", short_list(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 6));
-            return Ok(false);
+            let names = short_list(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 6);
+            if done.unlaid {
+                println!("{what} {names} not laid: no way was found for the pair; the board is left as it was and nothing is written");
+            } else {
+                println!("{what} {names} not laid: {now} link(s) of these nets would be open, {was} before; the board is left as it was and nothing is written");
+            }
+            return Ok(Linked { written: false, good: false });
         }
     }
     // The fences of this run hold for the tidy too: pulled tight past them the new copper would
@@ -3092,7 +3105,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
     println!("wrote {}", out.display());
     let names: Vec<&str> = ask.nets.iter().map(|&n| b.net_name(n)).collect();
     record(a, &out, &b, &done.check, "route", &format!("link {}", names.join(" ")), route_params_json(&p))?;
-    Ok(done.good())
+    Ok(Linked { written: true, good: done.good() })
 }
 
 /// `route --link … --learn N` (PCB-377): the rounds of `route --learn` for the nets asked. The
@@ -3312,9 +3325,14 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         return Err("--name keeps a corridor with the project: it goes with --link NETS --corridor X1,Y1,X2,Y2,…".into());
     }
     if a.has("link") || a.has("pair") {
-        let ok = route_link(&a)?;
-        // A corridor named is kept: a whole routing of the board lays it again first.
-        if let (Some(name), true) = (a.get("name"), a.has("corridor")) {
+        let done = route_link(&a)?;
+        let ok = done.good;
+        // A corridor named is kept: a whole routing of the board lays it again first. One that
+        // was not laid is not kept: it would hold its strip against other runs and be tried
+        // again by every whole routing.
+        if let (Some(name), true, false) = (a.get("name"), a.has("corridor"), done.written) {
+            println!("corridor   {name} not kept: it was not laid. Lead the path another way and name it again");
+        } else if let (Some(name), true) = (a.get("name"), a.has("corridor")) {
             // With the board written: the one routed again later.
             let board = a.out(&a.board()?)?;
             let had = pcbcraft::corridor::keep(&board, pcbcraft::corridor::Saved { name: name.to_string(), args: corridor_words(argv, &a) })?;
@@ -3337,16 +3355,20 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let kept = if a.has("no-corridors") { Vec::new() } else { pcbcraft::corridor::saved(&board_path)? };
     let mut src = board_path.clone();
     let mut corridor_names: Vec<String> = Vec::new();
+    let mut laid = 0;
     for c in &kept {
         println!("corridor   {}: pcbcraft route BOARD {}", c.name, c.args.join(" "));
         let mut words = vec![src.display().to_string()];
         words.extend(c.args.iter().cloned());
         words.extend(["-o".to_string(), out.display().to_string()]);
         match Args::parse(&words, ROUTE_FLAGS).and_then(|la| route_link(&la)) {
-            Ok(_) => {
+            // Written: the rest is routed on from it, with the corridor's copper held.
+            Ok(l) if l.written => {
                 src = out.clone();
+                laid += 1;
                 corridor_names.extend(pcbcraft::corridor::link_words(&c.args));
             }
+            Ok(_) => println!("corridor   {}: not laid; its nets are routed with the rest", c.name),
             Err(e) => println!("corridor   {}: not laid ({e}); the rest is routed without it", c.name),
         }
     }
@@ -3363,8 +3385,8 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         v.locked = true;
         held.insert(key(v.pos, v.pos, v.net));
     }
-    if !kept.is_empty() {
-        println!("corridor   {} kept corridor(s) laid, their copper held while the rest is routed", corridor_names.len().min(kept.len()));
+    if laid > 0 {
+        println!("corridor   {laid} kept corridor(s) laid, their copper held while the rest is routed");
     }
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;

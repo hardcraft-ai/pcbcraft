@@ -198,6 +198,22 @@ fn a_pair_that_cannot_be_laid_again_leaves_the_board_as_it_was() {
     let said = run(&["route", gs, "--pair", "DP,DN", "--on", "F.Cu", "-o", hs.to_str().unwrap()]);
     assert!(said.contains("not laid") && said.contains("left as it was"), "{said}");
     assert!(!hs.exists(), "{said}");
+    // The library itself leaves the board as it came, whoever calls it: the pair's old copper
+    // is taken up for the new and comes back when none is laid.
+    let (mut b, _) = kicad::parse(&laid).unwrap();
+    let copper = |b: &pcbcraft::board::Board| {
+        let mut c: Vec<String> = b.tracks.iter().map(|t| format!("t {} {} {:.4} {:.4} {:.4} {:.4}", t.net, t.layer, t.a.x, t.a.y, t.b.x, t.b.y)).chain(b.vias.iter().map(|v| format!("v {} {:.4} {:.4}", v.net, v.pos.x, v.pos.y))).collect();
+        c.sort();
+        c
+    };
+    let came = copper(&b);
+    assert!(!came.is_empty());
+    let (dp, dn) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let ask = link::Ask { nets: vec![dp, dn], pair: Some((dp, dn)), fence: link::fence(&b, &[], Some("F.Cu")).unwrap(), ..Default::default() };
+    let done = link::run(&mut b, &ask, &RouteParams::default(), &|_| {});
+    assert!(done.unlaid, "the pair finds no way on the front alone");
+    assert_eq!(copper(&b), came, "the board's copper is as it came");
+    assert!(done.taken_up.0.is_empty() && done.taken_up.1.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

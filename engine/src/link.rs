@@ -50,6 +50,9 @@ pub struct Done {
     /// that a piece laid again just where one lay is this run's when the run is tidied up after
     /// (issue #29, PCB-427).
     pub taken_up: (Vec<crate::board::Track>, Vec<crate::board::Via>),
+    /// A pair was asked and no way was found for it: the copper the two nets came with is on
+    /// the board again, as it was.
+    pub unlaid: bool,
 }
 
 impl Done {
@@ -436,6 +439,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     let start = b.clone();
+    let mut unlaid = false;
     let (rep, router) = match pair {
         Some((x, y)) => {
             let c = b.class_of(x);
@@ -458,12 +462,22 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
                     for f in &r.failed {
                         say(format!("    {f}"));
                     }
+                    // Its old copper was taken up for the new pair: with none laid it comes back,
+                    // whoever called (the command line, the app, a round of learning).
+                    b.tracks.retain(|t| t.net != x && t.net != y);
+                    b.vias.retain(|v| v.net != x && v.net != y);
+                    b.tracks.extend(came.tracks.iter().filter(|t| t.net == x || t.net == y).cloned());
+                    b.vias.extend(came.vias.iter().filter(|v| v.net == x || v.net == y).cloned());
+                    taken_up = Default::default();
+                    unlaid = true;
                 }
             }
             let after = drc::check(b);
             let mut lr = crate::rework::LinkReport { ms: t0.elapsed().as_millis(), ..Default::default() };
             for n in [x, y] {
-                lr.nets.push((n, open_before(n, &before), open_before(n, &after), 0, b.tracks.iter().filter(|t| t.net == n).count(), b.vias.iter().filter(|v| v.net == n).count()));
+                let (tracks, vias) = (b.tracks.iter().filter(|t| t.net == n).count(), b.vias.iter().filter(|v| v.net == n).count());
+                // Not laid: as open as it came, its old copper kept and nothing added.
+                lr.nets.push(if unlaid { (n, open_before(n, &after), open_before(n, &after), tracks, 0, 0) } else { (n, open_before(n, &before), open_before(n, &after), 0, tracks, vias) });
             }
             (lr, None)
         }
@@ -668,7 +682,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // A net taken back has the copper it came with again: the board's own.
     taken_up.0.retain(|t| !backed.contains(&t.net));
     taken_up.1.retain(|v| !backed.contains(&v.net));
-    Done { report: rep, backed, reopened, check, kept, taken_up }
+    Done { report: rep, backed, reopened, check, kept, taken_up, unlaid }
 }
 
 /// What the router did for the pads of dense parts before routing: the escapes, the vias in
