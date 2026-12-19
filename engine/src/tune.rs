@@ -112,7 +112,10 @@ impl Around<'_> {
     /// from, `laid` what the same run has laid already.
     fn clear(&self, a: Pt, b: Pt, width: f64, layer: usize, net: usize, host: usize, tracks: &[Track], laid: &[(Pt, Pt)]) -> bool {
         let b0 = self.board;
-        let cl = |other: usize| b0.class_of(net).clearance.max(b0.class_of(other).clearance) + 1e-4;
+        let cl = |other: usize| b0.pair_clearance(net, other) + 1e-4;
+        // A drilled hole wants the board's hole clearance to its edge, as the check counts it:
+        // past the ring round it, what is left of that.
+        let by_hole = |ring: f64| (b0.rules.hole_clearance - ring).max(0.0) + 1e-4;
         let edge = b0.rules.edge_clearance.max(0.0);
         for p in [a, b] {
             if p.x < self.lo.x + edge || p.x > self.hi.x - edge || p.y < self.lo.y + edge || p.y > self.hi.y - edge {
@@ -135,7 +138,7 @@ impl Around<'_> {
         if laid.iter().any(|&(p, q)| dist_seg_seg(a, b, p, q) < 2.0 * width) {
             return false;
         }
-        if b0.vias.iter().any(|v| dist_pt_seg(v.pos, a, b) < width / 2.0 + v.dia / 2.0 + cl(v.net)) {
+        if b0.vias.iter().any(|v| dist_pt_seg(v.pos, a, b) < width / 2.0 + v.dia / 2.0 + cl(v.net).max(by_hole((v.dia - v.drill) / 2.0))) {
             return false;
         }
         for pad in &self.pads {
@@ -143,7 +146,11 @@ impl Around<'_> {
             if !hole && pad.layers & (1 << layer) == 0 {
                 continue;
             }
-            let keep = if pad.kind == PadKind::NpThru { cl(pad.net).max(b0.rules.hole_clearance) } else { cl(pad.net) };
+            let keep = match pad.kind {
+                PadKind::NpThru => cl(pad.net).max(b0.rules.hole_clearance),
+                PadKind::Thru if pad.drill > 0.0 => cl(pad.net).max(by_hole(pad.ring)),
+                _ => cl(pad.net),
+            };
             if pad.shape.dist_seg(a, b) < width / 2.0 + keep {
                 return false;
             }
