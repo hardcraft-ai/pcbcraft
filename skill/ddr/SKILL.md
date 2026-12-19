@@ -1,0 +1,100 @@
+---
+name: ddr
+description: Lay out a DDR memory (DDR3, DDR3L, LPDDR2, one chip beside a processor) on a KiCad board with pcbcraft - the classes of the byte lanes, the clock and the address, command and control group with their impedance, each byte lane matched to its strobe and the address group held to the clock's length, the memory placed tight to the processor, each byte lane and the address group led along a corridor of its own on the layers the processor's hardware guide names, the lengths tuned into their windows and checked. Use when a board has a DDR memory chip, when the user asks how to route DDR, byte lanes, DQS, fly-by or length matching against a clock, or when a processor board (i.MX, STM32MP, a SoC) is about to be placed.
+---
+
+# DDR memory on a board
+
+A DDR memory is the hardest part of most processor boards and the one with the least freedom: the processor's
+hardware guide says which layers, which impedance, which lengths, and the board follows. Read the guide first and
+take its figures; where a figure is not in it, say so and ask, never invent one. pcbcraft does the clerk's work:
+classes, corridors, lengths, the check.
+
+## The groups
+
+A DDR3 interface with one 16-bit chip is four groups. Each gets a class of its own:
+
+| Group | Nets | Held to |
+|---|---|---|
+| Byte lane 0 | DQ0–DQ7, DM0, DQS0 pair | its strobe DQS0 |
+| Byte lane 1 | DQ8–DQ15, DM1, DQS1 pair | its strobe DQS1 |
+| Clock | CK pair | itself (the pair within a fraction of a mm) |
+| Address, command, control | A*, BA*, RAS, CAS, WE, CS, CKE, ODT | the clock: a window below the clock's length |
+
+The lanes are matched each to its own strobe, not to each other: lane 0 may be 10 mm longer than lane 1. That is
+what `against` is for: the strobe is the lane's clock.
+
+```json
+{"classes": [
+  {"name": "DDR_LANE0", "z0": 40, "layers": ["F.Cu", "In2.Cu"],
+   "nets": ["/DDR_DQ0", "/DDR_DQ1", "/DDR_DQ2", "/DDR_DQ3", "/DDR_DQ4", "/DDR_DQ5", "/DDR_DQ6", "/DDR_DQ7", "/DDR_DM0", "/DDR_DQS0_P", "/DDR_DQS0_N"],
+   "pairs": [["/DDR_DQS0_P", "/DDR_DQS0_N"]], "within": 0.1,
+   "against": [{"nets": ["/DDR_DQ?", "/DDR_DM0"], "clock": ["/DDR_DQS0_P", "/DDR_DQS0_N"], "from": -1, "to": 1}]},
+  {"name": "DDR_CLK", "zdiff": 80, "nets": ["/DDR_CK_P", "/DDR_CK_N"], "pairs": [["/DDR_CK_P", "/DDR_CK_N"]], "within": 0.1},
+  {"name": "DDR_ADDR", "z0": 40,
+   "nets": ["/DDR_A*", "/DDR_BA*", "/DDR_RAS", "/DDR_CAS", "/DDR_WE", "/DDR_CS*", "/DDR_CKE", "/DDR_ODT"],
+   "against": [{"nets": ["/DDR_A*", "/DDR_BA*", "/DDR_RAS", "/DDR_CAS", "/DDR_WE", "/DDR_CS*", "/DDR_CKE", "/DDR_ODT"],
+                "clock": ["/DDR_CK_P", "/DDR_CK_N"], "from": -5, "to": 0}]}
+]}
+```
+
+The figures here are placeholders for the guide's. A name with `*` or `?` stands for every net it matches (`/DDR_DQ?`
+is DQ0–DQ9: list a lane's nets one by one where the next lane's would match too). The names must be the board's: `pcbcraft classes BOARD --nets`
+lists them. Write the file, then `pcbcraft classes BOARD --apply ddr.json`; `pcbcraft classes BOARD` shows the
+classes, their widths worked out from the build-up, and the windows. See the netclasses skill for impedance and
+how matches and windows are written into the rules.
+
+## Layers before routing
+
+The guide says how many layers and which carry the lanes; a DDR3 under a 0.8 mm ball field needs four at the
+least, with an unbroken ground plane next to every layer a lane runs on. Set the build-up first (board-setup
+skill, `pcbcraft layers BOARD N`). A supply on a plane layer under the memory (VDDQ, VREF) goes as an island:
+`pcbcraft planes BOARD --island In3.Cu:/DDR_VDDQ:X0,Y0,X1,Y1`.
+
+## Placing
+
+The memory goes as close to the processor as the courtyards and the decoupling allow, turned so that its byte
+lanes face the processor's DDR balls: the shorter the lanes, the less there is to match. Lock the two once they
+stand (`pcbcraft lock`), so that a later placing does not move them.
+
+## Routing, group by group
+
+Lay each group along a corridor of its own, named so that every later routing of the board lays it first:
+
+```sh
+pcbcraft route BOARD --pair /DDR_CK_P,/DDR_CK_N
+pcbcraft route BOARD --link /DDR_DQ0,/DDR_DQ1,/DDR_DQ2,/DDR_DQ3,/DDR_DQ4,/DDR_DQ5,/DDR_DQ6,/DDR_DQ7,/DDR_DM0,/DDR_DQS0_P,/DDR_DQS0_N \
+    --corridor X1,Y1,X2,Y2 --on F.Cu,In2.Cu --name LANE0
+pcbcraft route BOARD --link /DDR_A0,/DDR_A1,…,/DDR_ODT --corridor … --on In2.Cu,B.Cu --name ADDR
+pcbcraft corridors BOARD            # the corridors kept with the board
+```
+
+`--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor; a pair routed
+without one is not kept, so route the clock first and lock it (`pcbcraft lock`) before the rest.
+
+Out of a ball field the lanes come between the balls; `--in-pad` puts a lane's via into its ball where the field
+is too dense for that (see the pcbcraft skill). A group wider than one layer's corridor is cut across onto the
+next layers of `--on` (the `layers` line). Clock first, then the lanes, then the address group: the address
+window is the clock's length, so the clock must be there.
+
+Look at each group before the next (`pcbcraft render BOARD --at X,Y`); route the rest of the board afterwards
+with a whole `pcbcraft route BOARD`, which lays the kept corridors first and the rest round them.
+
+## Lengths
+
+```sh
+pcbcraft check BOARD      # names each net outside its window, and the lane or pair it belongs to
+pcbcraft tune BOARD       # meanders the short ones into their windows
+pcbcraft check BOARD
+```
+
+A net longer than its window allows is not tuned shorter: route it more directly, or the clock or strobe longer.
+Tune the clock pair before the address group, as the window follows it.
+
+## Two chips or more (fly-by)
+
+Two chips side by side on one interface share the address group as a fly-by: one line from the processor past
+each chip in turn, ending at a termination. pcbcraft does not yet lay a fly-by along a corridor: a corridor joins
+the pads at its two ends and leaves the chips between them open. Route the fly-by group with the router and the
+corridor between each two chips, one at a time, and say to the user that the order of the chips along the line
+is theirs to check.
