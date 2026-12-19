@@ -105,7 +105,8 @@ enum Mark {
 
 impl Doc {
     /// A hierarchical label at a pin: on its wire when it has one, else at the end of a stub.
-    fn hier_at(&mut self, q: &PinAt, name: &str, shape: &str) -> Result<(), String> {
+    /// A net that has its hierarchical label already gets a plain label: one port a net.
+    fn hier_at(&mut self, q: &PinAt, name: &str, shape: &str, port: bool) -> Result<(), String> {
         let pts = self.points();
         let here = self.at_pin(q, &pts);
         let e = if here.iter().any(|s| s == "wire") {
@@ -116,8 +117,18 @@ impl Doc {
             self.push(w);
             e
         };
-        let u = self.uuid();
-        self.push(hier_label(name, shape, e, q.out, u));
+        if port {
+            let u = self.uuid();
+            self.push(hier_label(name, shape, e, q.out, u));
+        } else {
+            let u = self.uuid();
+            let mut l = hier_label(name, shape, e, q.out, u);
+            if let Sx::List(v) = &mut l {
+                v[0] = Sx::atom("label");
+                v.retain(|x| x.head() != "shape");
+            }
+            self.push(l);
+        }
         Ok(())
     }
 }
@@ -412,6 +423,8 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     let box_uuid = src.rng.uuid();
     let new_path = format!("{here_path}/{box_uuid}");
     let mut moved: Vec<Sx> = Vec::new();
+    // The names given their hierarchical label inside; a net gets one, its other labels stay plain.
+    let mut ported: HashSet<String> = HashSet::new();
     {
         let v = src.root.items_mut().ok_or("the sheet is empty")?;
         for &i in moving.iter().rev() {
@@ -419,7 +432,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
             if it.head() == "symbol" {
                 move_paths(&mut it, &here_path, &new_path);
             }
-            if to_hier.contains(&i) {
+            if to_hier.contains(&i) && ported.insert(it.text(1).unwrap_or("").to_string()) {
                 let (x, y, a) = at3(&it);
                 let d = match a as i64 {
                     0 => (1.0, 0.0),
@@ -540,7 +553,10 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     for (r, num_, mark) in &marks {
         let Some((_, q)) = inner.placed().into_iter().filter(|p| &p.reference == r).find_map(|p| p.pins.iter().find(|q| &q.number == num_).cloned().map(|q| (p, q))) else { continue };
         let res = match mark {
-            Mark::Hier(nm, shape) => inner.hier_at(&q, nm, shape),
+            Mark::Hier(nm, shape) => {
+                let port = ported.insert(nm.clone());
+                inner.hier_at(&q, nm, shape, port)
+            }
             Mark::Supply(lib, value) => {
                 let p = inner.placed().into_iter().find(|p| &p.reference == r && p.pins.iter().any(|x| x.number == q.number)).unwrap();
                 if lib.is_empty() {

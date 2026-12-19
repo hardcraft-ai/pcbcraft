@@ -162,3 +162,37 @@ fn a_pwr_flag_left_without_its_rail_is_told_of() {
     assert!(second.said.iter().any(|l| l.starts_with("warning") && l.contains(&format!("{flag} (PWR_FLAG on +5V)"))), "{:?}", second.said);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_net_that_crosses_to_many_moved_pins_gets_one_port_inside() {
+    // R1, R2 and R3 hang on VREF by their pin 1, wired to R4, which stays.
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let text = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {} {} {}
+  (wire (pts (xy 50 46.19) (xy 50 40))) (wire (pts (xy 70 46.19) (xy 70 40))) (wire (pts (xy 90 46.19) (xy 90 40))) (wire (pts (xy 110 46.19) (xy 110 40)))
+  (wire (pts (xy 50 40) (xy 70 40))) (wire (pts (xy 70 40) (xy 90 40))) (wire (pts (xy 90 40) (xy 110 40)))
+  (junction (at 70 40)) (junction (at 90 40))
+  (label "VREF" (at 110 40 0))
+  (global_label "GND" (shape passive) (at 50 53.81 0)) (global_label "GND" (shape passive) (at 70 53.81 0)) (global_label "GND" (shape passive) (at 90 53.81 0)) (global_label "GND" (shape passive) (at 110 53.81 0)))"#,
+        r("R1", "100n", 50.0, 50.0),
+        r("R2", "100n", 70.0, 50.0),
+        r("R3", "100n", 90.0, 50.0),
+        r("R4", "1k", 110.0, 50.0)
+    );
+    let f = d.join("flat.kicad_sch");
+    std::fs::write(&f, text).unwrap();
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "DECOUPLING".into(), file: None, at: Some((150.0, 100.0)) };
+    let done = make_sheet(&f, None, &["R1".to_string(), "R2".to_string(), "R3".to_string()], &o).unwrap();
+    assert_eq!(done.pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), vec!["VREF"]);
+    let after = load(&f, false).unwrap();
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    assert_eq!(net(&f, "R1", "1"), net(&f, "R4", "1"));
+    assert_eq!(net(&f, "R3", "1"), net(&f, "R4", "1"));
+    assert_eq!(net(&f, "R4", "1"), "/VREF", "the net keeps the name it has above");
+    let inner = std::fs::read_to_string(&done.file).unwrap();
+    assert_eq!(inner.matches("(hierarchical_label \"VREF\"").count(), 1, "{inner}");
+    let _ = std::fs::remove_dir_all(&d);
+}
