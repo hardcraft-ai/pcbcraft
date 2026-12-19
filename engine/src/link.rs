@@ -149,6 +149,20 @@ pub fn fence(b: &Board, avoid: &[String], on: Option<&str>) -> Result<Vec<Keepou
     Ok(fence)
 }
 
+/// Does a track lie in a fence that keeps tracks out of its layer: an end inside, or an edge of
+/// the fence nearer than half its width?
+fn in_fence(fence: &[Keepout], t: &crate::board::Track) -> bool {
+    fence.iter().filter(|k| k.no_tracks && k.layers & (1 << t.layer) != 0).any(|k| {
+        let n = k.poly.len();
+        crate::geom::point_in_poly(t.a, &k.poly) || crate::geom::point_in_poly(t.b, &k.poly) || (0..n).any(|i| crate::geom::dist_seg_seg(t.a, t.b, k.poly[i], k.poly[(i + 1) % n]) < t.width / 2.0)
+    })
+}
+
+/// Does a via stand in a fence that keeps vias out of a layer it goes through?
+fn via_in_fence(fence: &[Keepout], v: &crate::board::Via, nl: usize) -> bool {
+    fence.iter().any(|k| k.no_vias && k.layers & v.layer_mask(nl) != 0 && crate::geom::point_in_poly(v.pos, &k.poly))
+}
+
 /// Short jogs a router leaves where it takes up a lane's end off its raster: a piece no longer
 /// than the track is wide between two others of the net, at corners on no pad. The longer of the
 /// two pieces either side is drawn to the far end of the jog instead, so the jog and the sharp
@@ -465,6 +479,16 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             }
             let (w, o) = (was.get(&n).copied().unwrap_or(0), now.get(&n).copied().unwrap_or(0));
             if o <= w {
+                continue;
+            }
+            // Copper it came with where --avoid or --on keeps the new out was asked away: it
+            // does not come back (PCB-453).
+            let fenced = came.tracks.iter().filter(|t| t.net == n && !t.locked).filter(|t| in_fence(fence, t)).count() + came.vias.iter().filter(|v| v.net == n && !v.locked && via_in_fence(fence, v, b.layers.len())).count();
+            if fenced > 0 {
+                say(format!(
+                    "  open       {}: laid again it has {o} link(s) open where it came with {w}; {fenced} piece(s) of the copper it came with lie where --avoid or --on keeps it out, so it is left open (no way round was found: a smaller --avoid, more layers in --on, or --gap)",
+                    b.net_name(n)
+                ));
                 continue;
             }
             let mut with = b.clone();

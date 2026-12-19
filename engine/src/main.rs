@@ -501,7 +501,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (default: nets with a zone covering half the board on an inner plane layer)
       --no-planes          route plane nets as tracks too
       --skip NET           leave a net alone
-      --width MM --clearance MM --via DIA/DRILL   override the design rules
+      --width MM --clearance MM --via DIA/DRILL   override the design rules of the Default class (a net in a class of its own keeps its class's; --link takes --gap for this run)
       --max-iter N         negotiation rounds, default 40
       --via-cost MM --dir-penalty X --turn-cost MM
       --layer-cost F.Cu=2  a step on that layer costs that many times one on the others: the copper
@@ -2878,6 +2878,13 @@ fn route_link(a: &Args) -> Result<bool, String> {
         p.knee = false;
     }
     let mut ask = link::Ask { nets: link::nets_named(&b, &a.all("link"))?, fence: link::fence(&b, &a.all("avoid"), a.get("on"))?, anew: a.has("anew"), width: a.num("width")?, gap: a.num("gap")?, via: link_via(a)?, ..Default::default() };
+    // --clearance is the Default class's: nets of a class of their own keep their class's (PCB-453).
+    if let Some(c) = a.num("clearance")? {
+        let own: Vec<String> = ask.nets.iter().filter(|&&n| b.class_of(n).name != "Default").map(|&n| format!("{} ({} {})", b.net_name(n), b.class_of(n).name, b.class_of(n).clearance)).collect();
+        if !own.is_empty() {
+            println!("rules      --clearance {c} is the Default class's: {} of the nets named keep their own class's clearance: {}{}; --gap MM sets it for this run", own.len(), own.iter().take(6).cloned().collect::<Vec<_>>().join(", "), if own.len() > 6 { ", …" } else { "" });
+        }
+    }
     // "open" leaves alone the nets a zone of theirs is to join: open only while the zone is not
     // poured (GitHub #21). A zone joins them when, poured over its whole outline, it would leave
     // nothing of the net open; a plane that only vias reach is no such zone, and its net is
