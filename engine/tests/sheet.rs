@@ -106,3 +106,18 @@ fn a_free_text_is_taken_away_by_its_words() {
     assert_eq!(text.matches("\"Power\"").count(), 1);
     assert!(text.contains("(at 20.32 20.32"), "the far one went, the near one to (20, 20) stays: {text}");
 }
+
+/// A text of two lines is found by its words typed with `\n`, as it was put there (PCB-432).
+#[test]
+fn a_text_of_two_lines_is_taken_away_by_its_words_with_a_new_line_typed() {
+    let f = flat("text2");
+    let mut d = pcbcraft::schedit::open(&f, None).unwrap();
+    d.text("Power\\nin", 20.0, 20.0, 2.0);
+    d.save().unwrap();
+    let mut d = pcbcraft::schedit::open(&f, None).unwrap();
+    let none = d.remove_text("Power", None).unwrap_err();
+    assert!(none.contains("\"Power\\nin\""), "the texts named as they are typed: {none}");
+    assert_eq!(d.remove_text("Power\\nin", None).unwrap(), 1);
+    d.save().unwrap();
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("Power"));
+}
