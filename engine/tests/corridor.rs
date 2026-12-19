@@ -530,3 +530,51 @@ fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
     assert!(String::from_utf8_lossy(&said.stdout).contains("corridor   BUS:"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A path that starts inside a ball field: the bundle cannot be led over the other balls to its
+/// own, so it ends at the field's edge and the routing takes each line to its ball (PCB-468).
+#[test]
+fn a_path_from_inside_a_ball_field_ends_the_bundle_at_its_edge() {
+    const N: usize = 4;
+    let mut text = String::from("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\")\n");
+    for n in 1..=N {
+        text.push_str(&format!("  (net {n} \"D{n}\")\n"));
+    }
+    text.push_str("  (net 5 \"GND\")\n  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    // Six by six balls at 0.8 mm from (5, 12); the nets on the fourth column, rows 1 to 4, two
+    // columns of ground balls between them and the field's right-hand edge.
+    text.push_str("  (footprint \"bga\" (layer \"F.Cu\") (at 5 12) (property \"Reference\" \"U1\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for c in 0..6 {
+        for r in 0..6 {
+            let net = if c == 3 && (1..=4).contains(&r) { r } else { 5 };
+            let name = if net == 5 { "GND".to_string() } else { format!("D{net}") };
+            text.push_str(&format!("    (pad \"{}{}\" smd circle (at {:.1} {:.1}) (size 0.4 0.4) (layers \"F.Cu\" \"F.Mask\") (net {net} \"{name}\"))\n", (b'A' + r as u8) as char, c + 1, 0.8 * c as f64, 0.8 * r as f64));
+        }
+    }
+    text.push_str("  )\n  (footprint \"row\" (layer \"F.Cu\") (at 35 13.6) (property \"Reference\" \"J2\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for n in 1..=N {
+        text.push_str(&format!("    (pad \"{n}\" smd rect (at 0 {:.2}) (size 0.8 0.3) (layers \"F.Cu\" \"F.Mask\") (net {n} \"D{n}\"))\n", (n - 1) as f64 * 0.5));
+    }
+    text.push_str("  )\n)");
+    let mut b = kicad::parse(&text).unwrap().0;
+    b.rules.clearance = 0.1;
+    b.rules.track_width = 0.1;
+    let nets: Vec<usize> = (1..=N).collect();
+    // From the middle of the field out to the right and along to the row.
+    let spec = corridor::Spec { path: corridor::parse("7,14,34,14.35").unwrap(), width: Some(3.0), on: vec![0], change_at: None };
+    let mut ask = link::Ask { nets: nets.clone(), ..Default::default() };
+    let mut said = Vec::new();
+    let laid = corridor::prepare(&b, &mut ask, &spec, &mut |l| said.push(l)).unwrap_or_else(|e| panic!("{e}\n{}", said.join("\n")));
+    assert!(said.iter().any(|l| l.contains("ends in U1's ball field")), "{}", said.join("\n"));
+    // No lane runs over the field.
+    assert!(ask.lanes.iter().all(|t| t.a.x > 9.4 && t.b.x > 9.4), "{:?}", ask.lanes);
+    let mut ask = ask;
+    ask.fence.extend(laid.walls.iter().cloned());
+    let p = RouteParams { grid: 0.05, ..RouteParams::default() };
+    let said = std::cell::RefCell::new(said);
+    link::run(&mut b, &ask, &p, &|l| said.borrow_mut().push(l));
+    let chk = drc::check(&b);
+    let open: Vec<&str> = chk.unconnected.iter().filter(|u| nets.contains(&u.0)).map(|u| b.net_name(u.0)).collect();
+    assert!(open.is_empty(), "open {open:?}\n{}", said.borrow().join("\n"));
+    assert_eq!(chk.faults(), 0, "{:?}", chk.violations);
+}

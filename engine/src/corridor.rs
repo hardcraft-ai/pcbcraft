@@ -334,6 +334,10 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
         // many on each as fit, the bundle cut across where the nets stand side by side at
         // the start of the path, so that each layer's part keeps its order (PCB-436).
         let groups = corridor::split(&bare, &ask.nets, &path, c.fits, layers.len());
+        // An end in a ball field, where the bundle cannot be led along the path to the balls
+        // (a channel without balls it can): it stops at the field's edge (PCB-468).
+        let (cut, open, fields) = corridor::out_of_fields(b, &path, 0.8, corridor::bundle_width(b, &ask.nets) / 2.0);
+        let mut told = false;
         if groups.len() > 1 {
             let names: Vec<String> = groups.iter().zip(&layers).map(|(g, &l)| format!("{} on {}", g.len(), b.layers[l])).collect();
             say(format!("  layers     {} nets and room for {} side by side on a layer: the bundle is cut in {} across the path, {}", ask.nets.len(), c.fits, groups.len(), names.join(", ")));
@@ -342,7 +346,18 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
         for (nets, &layer) in groups.iter().zip(&layers) {
             // The path is where the bundle should go, the width how far from it it may: a lane
             // that would run into other copper moves its leg aside inside the strip.
-            let (bundle, way, aside) = corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width)?;
+            let (bundle, way, aside) = match corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width) {
+                Err(e) if e.contains("the way is not free") && !fields.is_empty() => {
+                    if !told {
+                        for (part, at) in &fields {
+                            say(format!("  field      the path ends in {part}'s ball field, where the bundle finds no free way to the balls: it ends at the field's edge, at {:.2},{:.2}, and the routing takes each line from there to its ball", at.x, at.y));
+                        }
+                        told = true;
+                    }
+                    corridor::fit_open(&bare, nets, &cut, layer, ask.width, ask.gap, c.width, open)?
+                }
+                other => other?,
+            };
             if bundle.gate > c.width + 1e-9 {
                 return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
             }
@@ -1224,6 +1239,83 @@ fn moved(path: &[Pt], by: &[f64]) -> Vec<Pt> {
 /// as given).
 pub fn fit(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64) -> Result<(Bundle, Vec<Pt>, f64), String> {
     remembering(|| fit_here(b, nets, path, layer, track, gap, width, [false, false]))
+}
+
+/// [`fit`] with ends that meet no pads (`open`): the bundle stops there and the routing goes on.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_open(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64, open: [bool; 2]) -> Result<(Bundle, Vec<Pt>, f64), String> {
+    remembering(|| fit_here(b, nets, path, layer, track, gap, width, open))
+}
+
+/// A path whose end lies in a ball field (PCB-468): the lanes cannot be led over the other balls
+/// to theirs, so the bundle ends at the field's edge, where the path comes out of it, and the
+/// routing takes each line from there to its ball. The path cut there, which ends were cut, and
+/// for each the part and the point. `half`: half the bundle's width.
+pub fn out_of_fields(b: &Board, path: &[Pt], fanout_pitch: f64, half: f64) -> (Vec<Pt>, [bool; 2], Vec<(String, Pt)>) {
+    let pads = b.abs_pads();
+    // The ball fields: per part with fine balls, the box of its balls out to half a pitch.
+    let mut fields: Vec<(usize, crate::geom::Pt, crate::geom::Pt)> = Vec::new();
+    for (q, part) in b.parts.iter().enumerate() {
+        if !(0..part.pads.len()).any(|d| crate::link::fine_ball(b, q, d, fanout_pitch)) {
+            continue;
+        }
+        let mine: Vec<Pt> = pads.iter().filter(|ap| ap.part == q).map(|ap| ap.shape.c).collect();
+        let (mut lo, mut hi) = (Pt::new(f64::INFINITY, f64::INFINITY), Pt::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for c in &mine {
+            (lo.x, lo.y, hi.x, hi.y) = (lo.x.min(c.x), lo.y.min(c.y), hi.x.max(c.x), hi.y.max(c.y));
+        }
+        let m = fanout_pitch / 2.0;
+        fields.push((q, Pt::new(lo.x - m, lo.y - m), Pt::new(hi.x + m, hi.y + m)));
+    }
+    let inside = |p: Pt, lo: Pt, hi: Pt| p.x > lo.x && p.x < hi.x && p.y > lo.y && p.y < hi.y;
+    let mut way = path.to_vec();
+    let mut open = [false, false];
+    let mut said = Vec::new();
+    for end in 0..2 {
+        if end == 1 {
+            way.reverse();
+        }
+        if let Some(&(q, lo, hi)) = fields.iter().find(|f| inside(way[0], f.1, f.2)) {
+            // Along the path from this end to where it leaves the box, and on until the bundle,
+            // `half` to each side of the path, is clear of it.
+            let mut cut = None;
+            for i in 0..way.len() - 1 {
+                if inside(way[i + 1], lo, hi) {
+                    continue;
+                }
+                let (a, d) = (way[i], way[i + 1] - way[i]);
+                let len = d.len();
+                let mut t = 0.0;
+                while t < len && inside(a + d * (t / len), lo, hi) {
+                    t += 0.01;
+                }
+                let t = (t + half * 1.5 + fanout_pitch / 2.0).min(len);
+                cut = Some((i, a + d * (t / len)));
+                break;
+            }
+            if let Some((i, at)) = cut {
+                // A leg left shorter than the bundle is wide gives it no room to turn at the
+                // next corner: the bundle starts there.
+                let turns = i + 2 < way.len();
+                if at.dist(way[i + 1]) > if turns { 2.0 * half + fanout_pitch } else { 0.05 } {
+                    way.splice(0..=i, [at]);
+                } else {
+                    way.drain(0..=i);
+                }
+                if way.len() >= 2 {
+                    open[end] = true;
+                    said.push((b.parts[q].refdes.clone(), way[0]));
+                }
+            }
+        }
+        if end == 1 {
+            way.reverse();
+        }
+    }
+    if way.len() < 2 {
+        return (path.to_vec(), [false, false], Vec::new());
+    }
+    (way, open, said)
 }
 
 #[allow(clippy::too_many_arguments)]
