@@ -74,7 +74,8 @@ without one is not kept, so route the clock first and lock it (`pcbcraft lock`) 
 
 Out of a ball field the lanes come between the balls; `--in-pad` puts a lane's via into its ball where the field
 is too dense for that (see the pcbcraft skill). A group wider than one layer's corridor is cut across onto the
-next layers of `--on` (the `layers` line). Clock first, then the lanes, then the address group: the address
+next layers of `--on` (the `layers` line); a group that must go to the other layer on the way, or come out in
+another bit order at the memory, changes layer at one place (`--change-at X,Y --on L1,L2`). Clock first, then the lanes, then the address group: the address
 window is the clock's length, so the clock must be there.
 
 Look at each group before the next (`pcbcraft render BOARD --at X,Y`); route the rest of the board afterwards

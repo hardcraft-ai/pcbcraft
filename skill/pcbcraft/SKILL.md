@@ -806,6 +806,17 @@ more layers (`--on In1.Cu,In2.Cu`), the bundle is cut across where the pads stan
 layer as share out evenly, each part laid on its layer (a `layers` line tells the cut); the router joins the ends
 with vias where a pad is on another layer. The nets' old copper is taken up first, as with `--anew`.
 
+To have the whole bundle go on on another layer at one place, give that place, `--change-at X,Y` (a point on a
+straight leg of the path, with room either side), and two layers, `--on F.Cu,B.Cu`: the bundle runs on the first
+up to there and on the second after it, a via for each lane. Where the pads at both ends stand in one order the
+vias stand in a row across the bundle, the lanes spread out to pass between them and every other via a step on;
+where the far pads stand in another order (a connector on the back, the other way up) the vias stand in a line
+along the bundle and the lanes cross over there, each going over or under the vias before its own, so that
+neither layer has a crossing. A `change` line tells which and how long it is (a row a few millimetres, a cross
+over about a millimetre a lane). An order one change cannot reach is refused, with the reason: two corridors,
+or the far end left to the router. The change spreads wider than the bundle; a corridor too narrow for it is
+refused with the width it needs.
+
 - **The path says where the bundle should go, the corridor's width how far from it it may.** Left out, the width
   is twice the bundle's with its clearances, which always holds the fans at the ends; `--corridor-width` gives
   more (a narrower one than the fans need is refused, with the figure). Inside it the path is moved where that

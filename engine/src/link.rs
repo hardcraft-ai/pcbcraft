@@ -28,6 +28,8 @@ pub struct Ask {
     /// Copper of the nets laid beforehand, to be built on: the lanes of a bundle led along a
     /// corridor (`corridor::lanes`). It goes onto the board once the nets' old copper is up.
     pub lanes: Vec<crate::board::Track>,
+    /// And the vias between them, where a bundle changes layer (`corridor::change`).
+    pub vias: Vec<crate::board::Via>,
 }
 
 /// How it went. The board is as it is to be written.
@@ -194,7 +196,7 @@ fn drop_jogs(b: &mut Board, nets: &[usize]) {
                     .collect()
             };
             let (na, nb) = (at(t.a), at(t.b));
-            let on_pad = |p: Pt| pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.sdf(p) <= 0.0);
+            let on_pad = |p: Pt| pads.iter().any(|ap| ap.net == t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.sdf(p) <= 0.0) || b.vias.iter().any(|v| v.net == t.net && v.pos.dist(p) < 1e-6);
             // A stub that ends on nothing goes first.
             if (na.is_empty() && !nb.is_empty() && !on_pad(t.a)) || (nb.is_empty() && !na.is_empty() && !on_pad(t.b)) {
                 b.tracks.remove(i);
@@ -316,6 +318,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     b.tracks.extend(ask.lanes.iter().cloned());
+    b.vias.extend(ask.vias.iter().cloned());
     // A width, a gap and a via for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
     let classes_before = (b.classes.clone(), b.net_class.clone());
