@@ -87,7 +87,8 @@ from the clock's length less 5 mm up to the clock's), give the class an `against
 `"against": [{"nets": ["/DDR_A*", "/DDR_BA*"], "clock": ["/DDR_CK_P", "/DDR_CK_N"], "from": -5, "to": 0}]`. The
 clock's length is its shortest net's. KiCad's check holds the nets to one another by the window's width (a skew rule);
 `pcbcraft check` names a net outside the window, and `pcbcraft tune` lengthens the short ones into it (a net longer
-than the clock allows is said: route it shorter or the clock longer).
+than the clock allows is said: route it shorter or the clock longer). A DDR memory as a whole, its byte lanes each
+held to their strobe this way: the `ddr` skill.
 
 ### Radio lines
 
