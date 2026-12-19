@@ -399,6 +399,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
+      --halo ADD[,FILL]    with --gpu, a trial: ADD mm more room round every part than the
+                           engine's own (below nought less: -0.125), and FILL the most of the
+                           board the parts with their room may take before it is drawn in
+                           (0.8). The placement's line says what was asked
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
                  [--corridor X1,Y1,X2,Y2,… [--corridor-width MM] [--change-at X,Y]] [--width MM] [--gap MM] [--via DIA/DRILL] [--anew]
@@ -2729,7 +2733,7 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
     let goes = |opt: &str, placing: bool| -> Result<(), String> {
         if place {
             if !placing {
-                return Err(format!("--{opt} is the router's (route --router fluva): place takes --charge, --net-charge, --angle and --settle with --gpu"));
+                return Err(format!("--{opt} is the router's (route --router fluva): place takes --charge, --net-charge, --angle, --settle and --halo with --gpu"));
             }
             if !a.has("gpu") {
                 return Err(format!("--{opt} is for placing on the GPU: give --gpu with it"));
@@ -2757,6 +2761,15 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
         let file = std::path::absolute(f).map_err(|e| format!("--net-charge {f}: {e}"))?;
         pcbcraft::gplace::netq::read(&file).map_err(|e| format!("--net-charge: {e}"))?;
         std::env::set_var(pcbcraft::gplace::netq::ENV, &file);
+    }
+    // --halo ADD[,FILL]: the room round each part on the GPU, ADD mm more (or less) than the
+    // engine's, and the most of the board the parts with it may fill (PCB-421).
+    if let Some(v) = a.get("halo") {
+        goes("halo", true)?;
+        if pcbcraft::gplace::problem::halo_of(v).is_none() {
+            return Err(format!("--halo: '{v}' is not ADD[,FILL]: mm more round each part (below nought less), and the most of the board they may fill, above 0 and at most 1 ({} unless given)", pcbcraft::gplace::problem::FILL));
+        }
+        std::env::set_var("PCBCRAFT_GPLACE_HALO", v);
     }
     for (opt, env, most, form, placing) in all {
         let Some(v) = a.get(opt) else { continue };
@@ -6035,11 +6048,11 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
-        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --net-charge, --angle and --settle)"));
+        return Err(format!("--{o} is the processor's placer's: it does not go with --gpu (which takes --cands, --gens, --seed, --snap and --fit, and the trials --charge, --net-charge, --angle, --settle and --halo)"));
     }
     trials(&a, true)?;
     let source = a.board()?;
