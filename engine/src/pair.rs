@@ -7,9 +7,10 @@
 //! where the pads lead straight out of the pin rows. The two tracks are then that track's centre
 //! line moved out to either side by half the pair's pitch, a via pair where it changes layer,
 //! and at each end a piece to the point out of the pad and on into the pad. An end whose two pins
-//! stand apart (a jack with them in two rows) is a fan-out: the pair ends at the part's front, and
-//! each line is routed from there to its pin as any net is. Everything else on the board stays as
-//! it is.
+//! stand apart (a jack with them in two rows), or two balls of a ball field, is a fan-out: the pair ends at the part's front, and
+//! each line is routed from there to its pin as any net is, at the pair's width and vias; out of a
+//! ball field between the balls, the room for the other balls' vias kept. Everything else on the
+//! board stays as it is.
 
 use crate::board::{Board, Keepout, NetClass, Track, Via};
 use crate::geom::Pt;
@@ -78,7 +79,11 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     // An end whose two pads stand far apart (a jack with its pins in two rows, another pin between
     // them) is not led into side by side: the pair comes to the front of the part, and from there
     // each line goes its own way to its pin (a fan-out), routed as any net is.
-    let split: Vec<bool> = ends.iter().map(|(a, b)| a.shape.c.dist(b.shape.c) > 3.0 * pitch).collect();
+    // Two balls of a ball field are a fan-out too, side by side or not: led straight out they
+    // would run along the rows, through the balls on their layer and under them on the others
+    // (PCB-443).
+    let ball = |x: &crate::board::AbsPad| crate::link::fine_ball(board, x.part, x.pad, params.fanout_pitch);
+    let split: Vec<bool> = ends.iter().map(|(a, b)| a.shape.c.dist(b.shape.c) > 3.0 * pitch || (ball(a) && ball(b))).collect();
     for (e, (a, b)) in ends.iter().enumerate() {
         let part = &board.parts[a.part];
         let body = part.abs_body();
@@ -409,7 +414,47 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         let held_v: Vec<usize> = (v0..board.vias.len()).filter(|&i| !board.vias[i].locked).collect();
         held.iter().for_each(|&i| board.tracks[i].locked = true);
         held_v.iter().for_each(|&i| board.vias[i].locked = true);
-        let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
+        // Out of a ball field the lines go between the balls, not under them: every other ball
+        // there that has no way out yet keeps the room for a via in it on the layers below
+        // (PCB-443). A line led straight under the rows would take that room from the
+        // neighbours, and their nets would find themselves walled in.
+        let mut fence = fence.to_vec();
+        fence.extend(via_sites(board, &ends.iter().enumerate().filter(|(e, _)| split[*e]).flat_map(|(_, (a, b))| [a.part, b.part]).collect::<Vec<_>>(), &[p, n], vd, class.clearance, params.fanout_pitch));
+        // The lines of the fan-out are the pair's: its width and its vias, not the class's.
+        let classes_before = (board.classes.clone(), board.net_class.clone(), board.class_layers.clone(), board.class_no_vias.clone());
+        board.classes.push(NetClass { name: format!("pair {}", class.name), clearance: class.clearance, track_width: w, via_dia: vd, via_drill: drill });
+        let own = board.classes.len();
+        if board.net_class.len() <= p.max(n) {
+            board.net_class.resize(p.max(n) + 1, 0);
+        }
+        (board.net_class[p], board.net_class[n]) = (own, own);
+        if let Some(l) = board.class_layers.iter().find(|(c, _)| *c == class.name).map(|x| x.1.clone()) {
+            board.class_layers.push((format!("pair {}", class.name), l));
+        }
+        if board.no_vias(p) {
+            board.class_no_vias.push(format!("pair {}", class.name));
+        }
+        // One end at a time, the pad of each line at the other end standing in meanwhile as a
+        // speck at the pair's end on this side: each line goes from its pin to the pair, not past
+        // it to the pin at the far end, which would leave the pair side by side leading nowhere.
+        let laid: Vec<Track> = board.tracks[t0..].to_vec();
+        for e in (0..2).filter(|&e| split[e]) {
+            let far = [ends[1 - e].0, ends[1 - e].1];
+            let was: Vec<crate::board::Pad> = far.iter().map(|x| board.parts[x.part].pads[x.pad].clone()).collect();
+            for (x, net) in far.into_iter().zip([p, n]) {
+                // The end of this line's copper nearest to where the pair ends on this side.
+                let Some((tip, layer)) = laid.iter().filter(|t| t.net == net).flat_map(|t| [(t.a, t.layer), (t.b, t.layer)]).min_by(|u, v| u.0.dist(breakout[e].2).total_cmp(&v.0.dist(breakout[e].2))) else { continue };
+                let part = &mut board.parts[x.part];
+                let at = crate::geom::rot(tip - part.pos, -part.rot);
+                let pad = &mut part.pads[x.pad];
+                (pad.pos, pad.hx, pad.hy, pad.r, pad.kind, pad.layers) = (at, w / 4.0, w / 4.0, 0.0, crate::board::PadKind::Smd, 1 << layer);
+            }
+            let _ = crate::rework::link(board, &[p, n], &fence, params, &mut |_, _| true);
+            for (x, pad) in far.into_iter().zip(was) {
+                board.parts[x.part].pads[x.pad] = pad;
+            }
+        }
+        (board.classes, board.net_class, board.class_layers, board.class_no_vias) = classes_before;
         held.iter().for_each(|&i| board.tracks[i].locked = false);
         held_v.iter().for_each(|&i| board.vias[i].locked = false);
         // Where a line of the fan-out met the pair's end part-way, the bit beyond leads nowhere.
@@ -428,4 +473,31 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     }
     rep.ok = true;
     rep
+}
+
+/// Keep-outs for tracks and vias where the balls of `parts` that have no copper of their own yet
+/// would take a via `vd` wide: a disc at each ball's middle, the via with its clearance, on the
+/// layers the ball is not on. Balls of `skip`'s nets, and balls of parts that are no ball field,
+/// keep none.
+fn via_sites(b: &Board, parts: &[usize], skip: &[usize], vd: f64, clearance: f64, fanout_pitch: f64) -> Vec<Keepout> {
+    let mut out = Vec::new();
+    let all = b.all_layers();
+    let r = vd / 2.0 + clearance;
+    for ap in b.abs_pads() {
+        if !parts.contains(&ap.part) || skip.contains(&ap.net) || ap.net == crate::board::NO_NET || !crate::link::fine_ball(b, ap.part, ap.pad, fanout_pitch) {
+            continue;
+        }
+        let c = ap.shape.c;
+        let touched = b.tracks.iter().any(|t| t.net == ap.net && (ap.shape.sdf(t.a) <= 0.0 || ap.shape.sdf(t.b) <= 0.0)) || b.vias.iter().any(|v| v.net == ap.net && ap.shape.sdf(v.pos) <= 0.0);
+        if touched {
+            continue;
+        }
+        let poly: Vec<Pt> = (0..8).map(|k| {
+            let a = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / 8.0;
+            // The octagon round the disc, so that the whole disc is kept.
+            c + Pt::new(a.cos(), a.sin()) * (r / (std::f64::consts::PI / 8.0).cos())
+        }).collect();
+        out.push(Keepout { poly, layers: all & !ap.layers, no_tracks: true, no_vias: true, no_pour: false, no_parts: false });
+    }
+    out
 }
