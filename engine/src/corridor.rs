@@ -1181,6 +1181,10 @@ fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Optio
     laid.tracks.extend(out.tracks.iter().cloned());
     let new: Vec<String> = faults(&laid).into_iter().filter(|f| !was.contains(f)).collect();
     if !new.is_empty() {
+        // What stands in the way, where it stands; the faults themselves where nothing of
+        // another net is to be named (the edge, a class's layers).
+        let things = in_the_way(b, &out.tracks);
+        let new = if things.is_empty() { new } else { things };
         return Err(format!(
             "--corridor: the way is not free for a bundle {:.2} mm wide on {}: {}{}. Lead the path round what stands there, or move it",
             out.width,
@@ -1190,6 +1194,38 @@ fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Optio
         ));
     }
     Ok(out)
+}
+
+/// The things of other nets the lanes come too near, each named once where it itself stands: a
+/// via or a pad by its middle, a track by its ends (PCB-473). Not where the lanes touch them.
+fn in_the_way(b: &Board, lanes: &[Track]) -> Vec<String> {
+    use crate::geom::{dist_pt_seg, dist_seg_seg};
+    let pads = b.abs_pads();
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |s: String| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for t in lanes {
+        let half = t.width / 2.0;
+        for o in b.tracks.iter().filter(|o| o.net != t.net && o.layer == t.layer) {
+            if dist_seg_seg(t.a, t.b, o.a, o.b) < half + o.width / 2.0 + b.pair_clearance(t.net, o.net) - 1e-6 {
+                add(format!("track {} from ({:.2}, {:.2}) to ({:.2}, {:.2})", b.net_name(o.net), o.a.x, o.a.y, o.b.x, o.b.y));
+            }
+        }
+        for v in b.vias.iter().filter(|v| v.net != t.net && v.layer_mask(b.layers.len()) & (1 << t.layer) != 0) {
+            if dist_pt_seg(v.pos, t.a, t.b) < half + v.dia / 2.0 + b.via_gap(t.net, v) - 1e-6 {
+                add(format!("via {} at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y));
+            }
+        }
+        for ap in pads.iter().filter(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0) {
+            if ap.shape.dist_seg(t.a, t.b) < half + b.pair_clearance(t.net, ap.net) - 1e-6 {
+                add(format!("pad {}.{} at ({:.2}, {:.2})", b.parts[ap.part].refdes, b.parts[ap.part].pads[ap.pad].name, ap.shape.c.x, ap.shape.c.y));
+            }
+        }
+    }
+    out
 }
 
 /// How many things of other nets the lanes come too near: tracks, vias and pads on their layer,

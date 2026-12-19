@@ -303,10 +303,11 @@ fn run_lanes(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) ->
         seen.push(t.net);
         let Some(long) = ask.lanes.iter().filter(|o| o.net == t.net).max_by(|x, y| x.a.dist(x.b).total_cmp(&y.a.dist(y.b))) else { continue };
         let h = long.width / 2.0;
-        let pad = crate::board::Pad { name: (seen.len()).to_string(), net: long.net, pos: Pt::new(0.0, 0.0), rot: 0.0, hx: h, hy: h, r: h, kind: crate::board::PadKind::Smd, layers: 1 << long.layer, drill: 0.0, ring: 0.0, power: false, func: String::new(), pin_type: String::new() };
+        // Named by its net, so that a lane the router could not leave is told by what it carries.
+        let pad = crate::board::Pad { name: "1".into(), net: long.net, pos: Pt::new(0.0, 0.0), rot: 0.0, hx: h, hy: h, r: h, kind: crate::board::PadKind::Smd, layers: 1 << long.layer, drill: 0.0, ring: 0.0, power: false, func: String::new(), pin_type: String::new() };
         let room = crate::geom::Aabb { lo: Pt::new(-h, -h), hi: Pt::new(h, h) };
         b.parts.push(crate::board::Part {
-            refdes: "(lane)".into(),
+            refdes: format!("(lane of {})", b.net_name(long.net)),
             value: String::new(),
             footprint: String::new(),
             sheet: String::new(),

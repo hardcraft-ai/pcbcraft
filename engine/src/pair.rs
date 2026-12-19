@@ -325,6 +325,38 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                 (None, None) => (Pt::new(0.0, 1.0), 1.0),
             }
         };
+        // Where the line changes layer at a turn, the two vias side by side along the turn's mean
+        // normal may stand too near the other net's track leaving the turn (PCB-474): across the
+        // leg before or after it, or a little farther apart, whichever first keeps the clearance
+        // of both vias from the other line and its lead into its via.
+        let lane = |sign: f64, j: usize| {
+            let (m, f) = corner(j);
+            pts[j] + m * (sign * s * f)
+        };
+        let reach = vd / 2.0 + w / 2.0 + class.clearance;
+        let mut vias_at: HashMap<usize, (Pt, f64)> = HashMap::new();
+        for c in 1..last {
+            if layers[c] == layers[c - 1] {
+                continue;
+            }
+            let (m, _) = corner(c);
+            let choices = [m, left(unit(pts[c] - pts[c - 1])), left(unit(pts[c + 1] - pts[c]))];
+            let clear = |dir: Pt, half: f64| -> bool {
+                [(sp, -sp), (-sp, sp)].iter().all(|&(mine, other)| {
+                    let v = pts[c] + dir * (mine * half);
+                    let ov = pts[c] + dir * (other * half);
+                    let lead = (lane(other, c), ov);
+                    (0..last).all(|j| crate::geom::dist_pt_seg(v, lane(other, j), lane(other, j + 1)) >= reach - 1e-6) && crate::geom::dist_pt_seg(v, lead.0, lead.1) >= reach - 1e-6
+                })
+            };
+            let pick = [1.0, 1.25, 1.5].iter().flat_map(|k| choices.iter().map(move |d| (*d, via_pitch / 2.0 * k))).find(|&(d, h)| clear(d, h));
+            match pick {
+                Some(x) => {
+                    vias_at.insert(c, x);
+                }
+                None => return Err(format!("the vias where the pair changes layer at ({:.2}, {:.2}) come too near the other line at that turn: lay it there by hand", pts[c].x, pts[c].y)),
+            }
+        }
         let mut new_tracks: Vec<Track> = Vec::new();
         let mut new_vias: Vec<Via> = Vec::new();
         for (net, sign) in [(p, sp), (n, -sp)] {
@@ -336,8 +368,8 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                 new_tracks.push(Track { a: off(i), b: off(i + 1), width: w, layer: layers[i], net, locked: false });
                 // A change of layer: a via for each net, side by side across the line.
                 if i + 1 < last && layers[i + 1] != layers[i] {
-                    let (m, _) = corner(i + 1);
-                    let v = pts[i + 1] + m * (sign * via_pitch / 2.0);
+                    let (m, half) = vias_at[&(i + 1)];
+                    let v = pts[i + 1] + m * (sign * half);
                     new_vias.push(Via { pos: v, dia: vd, drill, net, span: None, locked: false });
                     if v.dist(off(i + 1)) > 1e-6 {
                         for l in [layers[i], layers[i + 1]] {
