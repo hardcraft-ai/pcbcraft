@@ -931,7 +931,9 @@ footprints for tuning later, each held against what `calc`, `line`, `check` and 
 `skill/emc/SKILL.md`. It gives no verdict; a test lab does.
 The parts' 3D models (missing, none, sitting off their pads, a box of the right height) have theirs:
 `skill/part-models/SKILL.md`, with `pcbcraft models BOARD`.
-After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for.
+After the last routing stage, `pcbcraft tune board.kicad_pcb` matches the lengths the classes ask for; `--match CLASS`
+tunes one group at a time (a pair inside it still goes as one), and the `new fault` lines name what a meander would
+break.
 
 ## A box for the board
 

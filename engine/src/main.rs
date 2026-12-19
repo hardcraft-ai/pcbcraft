@@ -158,12 +158,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            With -o the board goes to OUT with its project file and rules
                                            beside it, and the project is left as it was (pcbcraft try
                                            classes BOARD --apply FILE shows what the file would change)
-  pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
+  pcbcraft tune   BOARD [-o OUT] [--match NAME,…] [--amplitude MM] [--spacing N]
                                            after routing: make the nets of every match as long as its
                                            longest, by folding straight runs into meanders. Bumps stand
                                            out at most --amplitude mm (default 1), their legs --spacing
                                            track widths apart (default 3). Only where everything keeps
-                                           its clearance; a net with no room stays short and is named
+                                           its clearance; a net with no room stays short and is named.
+                                           --match: only the matches of those classes (DDR_B0) or with
+                                           those nets; a tighter match inside one (a pair in its byte)
+                                           still holds its nets together. Meanders that would bring a
+                                           fault are named and not written over the board; with -o
+                                           they are written to OUT for a look, and the command ends
+                                           with 1
   pcbcraft calc   BOARD [options]          the numbers a net class is made of, worked out from the
                                            board's own layer build-up. Without options: the build-up
                                            and what every copper layer runs over
@@ -11551,15 +11557,33 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let dru = path.with_extension("kicad_dru");
-    let matches = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches(&t)).unwrap_or_default();
+    let named = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches_named(&t)).unwrap_or_default();
+    let matches: Vec<pcbcraft::classes::Match> = named.iter().map(|x| x.1.clone()).collect();
     if matches.is_empty() {
         println!("tune       no lengths are asked to agree: give a class \"pairs\" or a \"match\" (pcbcraft classes BOARD --apply FILE)");
         return Ok(true);
     }
+    // --match: the matches of the classes named, or with the nets named.
+    let mut only = Vec::new();
+    if let Some(list) = a.get("match") {
+        for want in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            let hit: Vec<usize> = named.iter().enumerate().filter(|(_, (class, m))| class == want || m.nets.iter().any(|n| n == want || n.trim_start_matches('/') == want.trim_start_matches('/'))).map(|(i, _)| i).collect();
+            if hit.is_empty() {
+                let mut classes: Vec<&str> = named.iter().map(|x| x.0.as_str()).collect();
+                classes.dedup();
+                return Err(format!("--match {want}: no match of that class nor with that net; the classes with matches: {}", classes.join(", ")));
+            }
+            only.extend(hit);
+        }
+        only.sort();
+        only.dedup();
+    }
     let d = TuneParams::default();
-    let p = TuneParams { amplitude: a.num("amplitude")?.unwrap_or(d.amplitude), spacing: a.num("spacing")?.unwrap_or(d.spacing).max(1.5) };
+    let p = TuneParams { amplitude: a.num("amplitude")?.unwrap_or(d.amplitude), spacing: a.num("spacing")?.unwrap_or(d.spacing).max(1.5), only };
     let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
     let before = drc::check(&b);
+    // A net not joined yet has the length of the copper laid so far, not its own.
+    let open: std::collections::BTreeSet<usize> = before.unconnected.iter().map(|u| u.0).collect();
     let done = tune::tune(&mut b, &matches, stack.as_ref(), &p);
     let mut all = true;
     for t in &done {
@@ -11571,11 +11595,45 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
             println!("  {}  within {} mm: {} mm ({} bumps){}", if t.ok() { "match   " } else { "SHORT   " }, t.within, pairs.join(", "), t.bumps, if t.ok() { String::new() } else { format!(": {:.2} mm apart, no room for more", t.spread()) });
             all &= t.ok();
         }
+        let unjoined: Vec<&str> = t.nets.iter().filter(|n| b.nets.iter().position(|x| x == *n).is_some_and(|i| open.contains(&i))).map(|n| n.as_str()).collect();
+        if !unjoined.is_empty() {
+            println!("  open       {}: not joined yet, so the length is of the copper laid so far; route it first (pcbcraft route BOARD --link NET)", unjoined.join(", "));
+            all = false;
+        }
     }
     let after = drc::check(&b);
     let errors = |r: &drc::Report| r.violations.len() + r.missing_links();
     if errors(&after) > errors(&before) {
-        return Err(format!("the meanders would break rules ({} errors before, {} after): nothing written", errors(&before), errors(&after)));
+        // The faults the meanders bring, by what they are and where.
+        let key = |v: &drc::Violation| format!("{} {}", v.kind, v.what);
+        let mut had: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for v in &before.violations {
+            *had.entry(key(v)).or_default() += 1;
+        }
+        let mut new = Vec::new();
+        for v in &after.violations {
+            match had.get_mut(&key(v)) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => new.push(v),
+            }
+        }
+        for v in new.iter().take(12) {
+            println!("  new fault  {}: {} at ({:.2}, {:.2}){}", v.kind, v.what, v.at.x, v.at.y, if v.required > 0.0 { format!(": {:.3} mm, needs {:.3}", v.actual, v.required) } else { String::new() });
+        }
+        if new.len() > 12 {
+            println!("  new fault  … and {} more", new.len() - 12);
+        }
+        if after.missing_links() > before.missing_links() {
+            println!("  new open   {} link(s) more", after.missing_links() - before.missing_links());
+        }
+        let said = format!("the meanders would break rules ({} errors before, {} after)", errors(&before), errors(&after));
+        if let Some(o) = a.get("o").map(PathBuf::from).filter(|o| o != &path) {
+            save_over(&b, &doc, &path, &o, &kicad::SaveOptions::default())?;
+            println!("wrote {} for a look, with the faults named above; the board itself is left as it was", o.display());
+            println!("tune       {said}");
+            return Ok(false);
+        }
+        return Err(format!("{said}: nothing written (-o OUT writes them to another file for a look)"));
     }
     if done.iter().any(|t| t.bumps > 0) {
         let out = a.out(&path)?;
@@ -11583,7 +11641,14 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {}", out.display());
         record(&a, &out, &b, &after, "tune", &format!("{} matches", done.len()), Json::Null)?;
     } else {
-        println!("tune       nothing to do");
+        let why = if done.iter().all(|t| t.missing.is_empty() && t.ok()) {
+            "every match is within its tolerance already"
+        } else if done.iter().any(|t| !t.missing.is_empty()) {
+            "a net of a match has no track (named above)"
+        } else {
+            "no straight run of the short nets had room for a bump (named above)"
+        };
+        println!("tune       nothing laid: {why}");
     }
     Ok(all)
 }

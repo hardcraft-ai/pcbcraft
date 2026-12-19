@@ -729,9 +729,15 @@ pub fn merge_rules(old: &str, block: &str) -> String {
 
 /// The matches a design rules file carries, as `rules` wrote them.
 pub fn read_matches(text: &str) -> Vec<Match> {
+    read_matches_named(text).into_iter().map(|x| x.1).collect()
+}
+
+/// [`read_matches`], each with the name of the class it was written for.
+pub fn read_matches_named(text: &str) -> Vec<(String, Match)> {
     let mut out = Vec::new();
     let mut inside = false;
     let mut within: Option<f64> = None;
+    let mut class = String::new();
     for line in text.lines() {
         let l = line.trim();
         if l == RULES_END {
@@ -741,10 +747,12 @@ pub fn read_matches(text: &str) -> Vec<Match> {
         } else if inside {
             if let Some(rest) = l.strip_prefix("(rule \"pcbcraft match within ") {
                 within = rest.split([' ', ':']).next().and_then(|v| v.parse().ok());
+                // "0.635 in DDR_B0: …"
+                class = rest.split_once(" in ").and_then(|(_, r)| r.split_once(':')).map(|(c, _)| c.trim().to_string()).unwrap_or_default();
             } else if let (Some(w), Some(cond)) = (within, l.strip_prefix("(condition \"")) {
                 let nets: Vec<String> = cond.split('\'').skip(1).step_by(2).map(String::from).collect();
                 if nets.len() >= 2 {
-                    out.push(Match { nets, within: w });
+                    out.push((std::mem::take(&mut class), Match { nets, within: w }));
                 }
                 within = None;
             }

@@ -135,6 +135,39 @@ fn a_pair_inside_a_larger_match_stays_together() {
     assert!(!done[1].ok(), "{:?}", done[1]);
 }
 
+/// Only the group asked for is lengthened (tune --match), the pair's own match left out of the
+/// run and listed after it: the pair still goes as one, and nothing else is touched.
+#[test]
+fn a_group_tuned_alone_keeps_its_pair_together() {
+    let mut b = Board { layers: vec!["F.Cu".into(), "B.Cu".into()], nets: vec!["".into(), "/A".into(), "/P".into(), "/N".into(), "/X".into(), "/Y".into()], net_class: vec![0; 6], ..Board::default() };
+    let corners = [Pt::new(0.0, 0.0), Pt::new(60.0, 0.0), Pt::new(60.0, 60.0), Pt::new(0.0, 60.0)];
+    b.edges = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
+    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net, locked: false };
+    b.tracks = vec![track(Pt::new(5.0, 5.0), Pt::new(35.0, 5.0), 1), track(Pt::new(5.0, 15.0), Pt::new(25.0, 15.0), 2), track(Pt::new(5.0, 25.0), Pt::new(25.0, 25.0), 3), track(Pt::new(5.0, 40.0), Pt::new(45.0, 40.0), 4), track(Pt::new(5.0, 50.0), Pt::new(25.0, 50.0), 5)];
+    // N walled in on both sides: no bump fits it, so lengthening P alone would split the pair.
+    b.tracks.extend([track(Pt::new(4.0, 24.5), Pt::new(26.0, 24.5), 5), track(Pt::new(4.0, 25.5), Pt::new(26.0, 25.5), 5)]);
+    let m = [
+        Match { nets: vec!["/A".into(), "/P".into(), "/N".into()], within: 0.5 },
+        Match { nets: vec!["/X".into(), "/Y".into()], within: 0.5 },
+        Match { nets: vec!["/P".into(), "/N".into()], within: 0.2 },
+    ];
+    let y = tune::length(&b, 5, None);
+    let done = tune::tune(&mut b, &m, None, &TuneParams { only: vec![0], ..Default::default() });
+    assert_eq!(done.len(), 1, "only the match asked for: {done:?}");
+    assert!((done[0].after[1] - done[0].after[2]).abs() <= 0.2 + 1e-6, "the pair came apart: {:?}", done[0]);
+    assert!((tune::length(&b, 5, None) - y).abs() < 1e-9, "the match not asked for is left alone");
+}
+
+/// The rules file names the class each match was written for: tune --match finds it by that.
+#[test]
+fn the_class_of_a_match_is_read_back() {
+    let rules = "# pcbcraft: classes\n(rule \"pcbcraft match within 0.635 in DDR_B0: /D0 /D1\"\n\t(condition \"A.NetName == '/D0' || A.NetName == '/D1'\")\n\t(constraint skew (max 0.6350mm)))\n";
+    let named = classes::read_matches_named(rules);
+    assert_eq!(named.len(), 1, "{rules}");
+    assert_eq!(named[0].0, "DDR_B0");
+    assert_eq!(named[0].1.nets, vec!["/D0".to_string(), "/D1".to_string()]);
+}
+
 /// On a routed board: nets of like length are matched in pairs, and the board is as legal after
 /// as before.
 #[test]
