@@ -141,7 +141,10 @@ pub fn tidy(file: &Path, sheet: Option<&str>, write: bool) -> Result<TidyDone, S
     let mut doc = open(file, sheet)?;
     let before = doc.sch.clone();
     let this = before.sheets.iter().find(|s| s.path == doc.paths[0]).ok_or("the sheet is not in the schematic")?.clone();
-    let dir = std::env::temp_dir().join(format!("pcbcraft-tidy-{}", std::process::id()));
+    // A folder of this call's own: tidies run side by side in one process (the tests) would
+    // otherwise draw into one folder and take it away under each other (PCB-464).
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("pcbcraft-tidy-{}-{}", std::process::id(), CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     schematic::draw(&before.root, &dir)?;
     let svg = std::fs::read_to_string(dir.join(schematic::svg_name(&before.root, &this))).map_err(|e| format!("KiCad's drawing of the sheet: {e}"));
     let _ = std::fs::remove_dir_all(&dir);
