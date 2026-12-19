@@ -192,3 +192,36 @@ fn a_pair_that_cannot_be_laid_again_leaves_the_board_as_it_was() {
     assert!(!hs.exists(), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pair whose nets have more than two pads, a terminating resistor across the two near one end
+/// and a probe resistor on one: the pair runs between the connectors, the parts with the most
+/// pins, and the resistors are joined to it by plain tracks (PCB-466).
+#[test]
+fn a_pair_with_a_terminator_and_a_probe_runs_between_the_chips() {
+    let fp = |r: &str, x: f64, y: f64, pads: &[(&str, f64, f64, usize)]| {
+        let mut s = format!("  (footprint \"p\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -1.5) (layer \"F.SilkS\"))\n");
+        for (name, px, py, net) in pads {
+            let net = match net { 1 => "(net 1 \"DP\")", 2 => "(net 2 \"DN\")", _ => "" };
+            s.push_str(&format!("    (pad \"{name}\" smd rect (at {px} {py}) (size 0.6 0.3) (layers \"F.Cu\" \"F.Mask\") {net})\n"));
+        }
+        s + "  )\n"
+    };
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"DP\") (net 2 \"DN\")\n  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n{}{}{}{})",
+        fp("J1", 3.0, 0.0, &[("1", 0.0, 9.6, 1), ("2", 0.0, 10.4, 2), ("3", 0.0, 11.6, 0)]),
+        fp("J2", 27.0, 0.0, &[("1", 0.0, 9.6, 1), ("2", 0.0, 10.4, 2), ("3", 0.0, 11.6, 0)]),
+        fp("R1", 22.0, 15.0, &[("1", -0.5, 0.0, 1), ("2", 0.5, 0.0, 2)]),
+        fp("R2", 15.0, 4.0, &[("1", -0.5, 0.0, 1), ("2", 0.5, 0.0, 0)]),
+    );
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let params = RouteParams { grid: 0.1, ..RouteParams::default() };
+    let r = pair::route(&mut b, p, n, (0.2, 0.2, 0.6, 0.3), &[], &params);
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    assert_eq!(r.ends.as_deref(), Some("J1.1 … J2.1"), "{r:?}");
+    let mut joined = r.joined.clone();
+    joined.sort();
+    assert_eq!(joined, ["R1.1", "R1.2", "R2.1"]);
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
+}

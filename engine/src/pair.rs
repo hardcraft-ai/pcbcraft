@@ -27,12 +27,77 @@ pub struct PairReport {
     pub vias: usize,
     /// The router's notes for the pair's centre line, when it did not get through.
     pub failed: Vec<String>,
+    /// Of nets with more than two pads: the pads the pair runs between, and the other pads,
+    /// joined to it afterwards by plain tracks (PCB-466).
+    pub ends: Option<String>,
+    pub joined: Vec<String>,
 }
 
 /// Lay `p` and `n` as a pair of tracks `w` wide, `gap` apart, with vias of `vd` and `drill`.
 /// Their own copper, but for what is locked, must be taken up first. The new copper is added to
 /// the board; nothing else changes.
-pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
+pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
+    let pads = board.abs_pads();
+    let (pp, np): (Vec<_>, Vec<_>) = (pads.iter().filter(|a| a.net == p).collect(), pads.iter().filter(|a| a.net == n).collect());
+    if pp.len() <= 2 && np.len() <= 2 {
+        return route_two(board, p, n, size, fence, params);
+    }
+    // More pads than two (PCB-466): a terminating resistor, a probe. The pair runs between the
+    // two parts that have a pad of each and the most pins, the chips; the other pads are joined
+    // to it afterwards by plain tracks, the pair held.
+    let mut couples: Vec<(usize, usize, usize)> = Vec::new(); // (part, pad of p, pad of n)
+    for a in &pp {
+        if let Some(b) = np.iter().filter(|b| b.part == a.part).min_by(|x, y| x.shape.c.dist(a.shape.c).total_cmp(&y.shape.c.dist(a.shape.c))) {
+            if !couples.iter().any(|c| c.0 == a.part) {
+                couples.push((a.part, a.pad, b.pad));
+            }
+        }
+    }
+    couples.sort_by_key(|c| std::cmp::Reverse(board.parts[c.0].pads.len()));
+    if couples.len() < 2 {
+        return PairReport {
+            why: Some(format!(
+                "a pair runs from one end to the other: {} has {} pad(s) and {} {}, and no two parts have a pad of each to be its ends",
+                board.net_name(p),
+                pp.len(),
+                board.net_name(n),
+                np.len()
+            )),
+            ..Default::default()
+        };
+    }
+    let ends = [couples[0], couples[1]];
+    let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (e.1 == d || e.2 == d));
+    // The other pads out of the two nets while the pair is laid: copper of no net to keep clear of.
+    let others: Vec<(usize, usize, usize)> = pp.iter().chain(np.iter()).filter(|a| !is_end(a.part, a.pad)).map(|a| (a.part, a.pad, a.net)).collect();
+    for &(q, d, _) in &others {
+        board.parts[q].pads[d].net = 0;
+    }
+    let mut rep = route_two(board, p, n, size, fence, params);
+    for &(q, d, net) in &others {
+        board.parts[q].pads[d].net = net;
+    }
+    if !rep.ok {
+        return rep;
+    }
+    let held: Vec<usize> = (0..board.tracks.len()).filter(|&i| (board.tracks[i].net == p || board.tracks[i].net == n) && !board.tracks[i].locked).collect();
+    let held_v: Vec<usize> = (0..board.vias.len()).filter(|&i| (board.vias[i].net == p || board.vias[i].net == n) && !board.vias[i].locked).collect();
+    held.iter().for_each(|&i| board.tracks[i].locked = true);
+    held_v.iter().for_each(|&i| board.vias[i].locked = true);
+    let (t0, v0) = (board.tracks.len(), board.vias.len());
+    let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
+    held.iter().for_each(|&i| board.tracks[i].locked = false);
+    held_v.iter().for_each(|&i| board.vias[i].locked = false);
+    rep.tracks += board.tracks.len().saturating_sub(t0);
+    rep.vias += board.vias.len().saturating_sub(v0);
+    let name = |q: usize, d: usize| format!("{}.{}", board.parts[q].refdes, board.parts[q].pads[d].name);
+    rep.ends = Some([name(ends[0].0, ends[0].1), name(ends[1].0, ends[1].1)].join(" … "));
+    rep.joined = others.iter().map(|&(q, d, _)| name(q, d)).collect();
+    rep
+}
+
+/// [`route`] for two nets of two pads each.
+fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
     let mut rep = PairReport::default();
     let pads = board.abs_pads();
     let (pp, np): (Vec<_>, Vec<_>) = (pads.iter().filter(|a| a.net == p).collect(), pads.iter().filter(|a| a.net == n).collect());
