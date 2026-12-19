@@ -362,6 +362,10 @@ named and left open (`note` before the run, `left` after it): join it afterwards
 Try it on a copy first (`pcbcraft try route board --link … --corridor …`), and see the result drawn before it
 is kept.
 
+A corridor kept by name holds its strip against the runs that come after it: a later `--link` or `--pair` of
+other nets goes round where its bundle goes, outside the ball fields, whether the bundle is laid yet or not
+(`--no-corridors` lets a run through).
+
 The app does the same from two calls a page can make while a corridor is drawn over the board:
 `corridor_preview` lays the lanes and vias the bundle would get and shows them, with what the command above would
 say, without changing the board, so the path can be moved until it fits; `corridor_route` lays and routes it as

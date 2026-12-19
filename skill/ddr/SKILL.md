@@ -77,6 +77,10 @@ without one is not kept, so route the clock first and lock it (`pcbcraft lock`) 
 The strobes go in their byte's bundle, in the `--link` list with its data lines, not as a `--pair` of their own
 first: a strobe pair laid before its byte takes the room the byte's corridor needs at the chips' edges, and the
 bundle then finds its way blocked by it. Only the clock is laid as a pair before the lanes.
+A corridor kept with the board (`--name`) holds its strip, a bundle wide along its path outside the ball fields,
+against every later `--link` and `--pair` of other nets, laid or not (`corridor … is kept` line): where the clock
+and a byte want the same room between the chips, the byte gets it and the clock goes round its strip.
+`--no-corridors` lets a run through; `--avoid X1,Y1,X2,Y2` keeps a single run out of a box.
 
 Out of a ball field the lanes come between the balls; `--in-pad` puts a lane's via into its ball where the field
 is too dense for that (see the pcbcraft skill). A group wider than one layer's corridor is cut across onto the

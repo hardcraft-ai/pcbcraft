@@ -433,7 +433,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            pieces kept, tracks and vias added, and why one failed
                                            --name NAME with --corridor keeps the corridor with the
                                            project: a whole route lays it first, held while the rest is
-                                           routed round it (--no-corridors leaves the kept ones out)
+                                           routed round it (--no-corridors leaves the kept ones out);
+                                           a later --link or --pair of other nets goes round its strip
   pcbcraft corridors BOARD [--remove NAME] [--json]
                                            the corridors kept with the board, as the runs that laid them
   pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--via DIA/DRILL] [--avoid …]… [--on LAYER,…] [-o OUT]
@@ -2979,6 +2980,14 @@ fn route_link(a: &Args) -> Result<bool, String> {
         let (x, y) = link::pair_named(&b, v)?;
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
+    // The corridors kept with the board hold their strips against a run of other nets, laid
+    // or not (PCB-477): a pair or a link laid before them goes round where their bundles go.
+    if !a.has("corridor") && !a.has("no-corridors") {
+        for (name, f) in pcbcraft::corridor::reserved(&b, &pcbcraft::corridor::saved(&path)?, &ask.nets) {
+            println!("corridor   {name} is kept: its strip is held for its bundle, and these nets go round it (--no-corridors lets them through)");
+            ask.fence.extend(f);
+        }
+    }
     // A corridor: the new copper of these nets stays in a strip along the path given, and round
     // their own pads (PCB-289); the bundle laid along it here (pcbcraft::corridor::prepare).
     let mut walls: Vec<pcbcraft::board::Keepout> = Vec::new();
@@ -3052,6 +3061,10 @@ fn route_link(a: &Args) -> Result<bool, String> {
             return Ok(false);
         }
     }
+    // The fences of this run hold for the tidy too: pulled tight past them the new copper would
+    // be drawn back through a strip held for a corridor or a box --avoid kept it out of.
+    let fenced = b.keepouts.len();
+    b.keepouts.extend(ask.fence.iter().filter(|k| k.no_tracks || k.no_vias).cloned());
     if walls.is_empty() {
         tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     } else {
@@ -3064,6 +3077,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
         tighten_after(&mut b, &held, a, p.router == route::RouterKind::Free);
         b.keepouts.truncate(own);
     }
+    b.keepouts.truncate(fenced);
     for l in link::lay_kept(&mut b, &done.kept, &p) {
         println!("{l}");
     }

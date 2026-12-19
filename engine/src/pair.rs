@@ -191,6 +191,11 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                 board.tracks.iter().all(|x| x.net == p || x.net == n || on & (1 << x.layer) == 0 || crate::geom::dist_pt_seg(q, x.a, x.b) >= r + x.width / 2.0)
                     && board.vias.iter().all(|v| v.net == p || v.net == n || q.dist(v.pos) >= r + v.dia / 2.0)
                     && pads.iter().all(|x| x.net == p || x.net == n || x.layers & on == 0 || x.shape.sdf(q) >= r)
+                    // Nor in a fence of the run: an --avoid box, a strip held for a corridor.
+                    && fence.iter().filter(|k| k.no_tracks && k.layers & on != 0).all(|k| {
+                        let m = k.poly.len();
+                        !crate::geom::point_in_poly(q, &k.poly) && (0..m).all(|i| crate::geom::dist_pt_seg(q, k.poly[i], k.poly[(i + 1) % m]) >= r)
+                    })
             };
             if !free(at) {
                 let to = mids[1 - e] - mid0;
@@ -382,6 +387,13 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
             pts[j] + m * (sign * s * f)
         };
         let reach = vd / 2.0 + w / 2.0 + class.clearance;
+        // Nor too near the copper of other nets: a via goes through every layer.
+        let clear_of_others = |v: Pt| {
+            let r = vd / 2.0 + class.clearance;
+            board.tracks.iter().all(|x| x.net == p || x.net == n || crate::geom::dist_pt_seg(v, x.a, x.b) >= r + x.width / 2.0 - 1e-6)
+                && board.vias.iter().all(|x| x.net == p || x.net == n || v.dist(x.pos) >= r + x.dia / 2.0 - 1e-6)
+                && pads.iter().all(|x| x.net == p || x.net == n || x.shape.sdf(v) >= r - 1e-6)
+        };
         let mut vias_at: HashMap<usize, (Pt, f64)> = HashMap::new();
         for c in 1..last {
             if layers[c] == layers[c - 1] {
@@ -394,7 +406,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                     let v = pts[c] + dir * (mine * half);
                     let ov = pts[c] + dir * (other * half);
                     let lead = (lane(other, c), ov);
-                    (0..last).all(|j| crate::geom::dist_pt_seg(v, lane(other, j), lane(other, j + 1)) >= reach - 1e-6) && crate::geom::dist_pt_seg(v, lead.0, lead.1) >= reach - 1e-6
+                    (0..last).all(|j| crate::geom::dist_pt_seg(v, lane(other, j), lane(other, j + 1)) >= reach - 1e-6) && crate::geom::dist_pt_seg(v, lead.0, lead.1) >= reach - 1e-6 && clear_of_others(v)
                 })
             };
             let pick = [1.0, 1.25, 1.5].iter().flat_map(|k| choices.iter().map(move |d| (*d, via_pitch / 2.0 * k))).find(|&(d, h)| clear(d, h));
@@ -402,7 +414,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                 Some(x) => {
                     vias_at.insert(c, x);
                 }
-                None => return Err(format!("the vias where the pair changes layer at ({:.2}, {:.2}) come too near the other line at that turn: lay it there by hand", pts[c].x, pts[c].y)),
+                None => return Err(format!("the vias where the pair changes layer at ({:.2}, {:.2}) come too near the other line or other nets' copper at that turn: lay it there by hand", pts[c].x, pts[c].y)),
             }
         }
         let mut new_tracks: Vec<Track> = Vec::new();

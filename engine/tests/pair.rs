@@ -2,7 +2,7 @@
 //! route --pair: two nets laid side by side at one gap, changing layer together.
 
 use pcbcraft::route::RouteParams;
-use pcbcraft::{drc, kicad, pair, tune};
+use pcbcraft::{drc, kicad, link, pair, tune};
 
 /// Two connectors facing each other, each with the pair's two pads at its rim. `swap` turns the
 /// right one's pads over, so that the pair would have to cross; `wall` closes the front in the
@@ -239,6 +239,27 @@ fn a_pair_with_a_terminator_and_a_probe_runs_between_the_chips() {
 /// board has room for it (PCB-474).
 #[test]
 fn a_second_pair_out_of_a_ball_field_starts_beside_the_first() {
+    let text = two_pairs_board();
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    b.rules.clearance = 0.1;
+    for c in b.classes.iter_mut() {
+        c.clearance = 0.1;
+    }
+    let params = RouteParams { grid: 0.05, in_pad: vec!["U1.C6".into(), "U1.D6".into(), "U1.C4".into(), "U1.D4".into()], ..RouteParams::default() };
+    let size = (0.12, 0.2, 0.45, 0.2);
+    let (ap, an, bp, bn) = (b.net_id("AP").unwrap(), b.net_id("AN").unwrap(), b.net_id("BP").unwrap(), b.net_id("BN").unwrap());
+    let r = pair::route(&mut b, ap, an, size, &[], &params);
+    assert!(r.ok, "first: {:?} {:?}", r.why, r.failed);
+    let r = pair::route(&mut b, bp, bn, size, &[], &params);
+    assert!(r.ok, "second: {:?} {:?}", r.why, r.failed);
+    let chk = drc::check(&b);
+    let open: Vec<_> = chk.unconnected.iter().filter(|u| [ap, an, bp, bn].contains(&u.0)).collect();
+    assert!(open.is_empty() && chk.faults() == 0, "{open:?} {:?}", chk.violations);
+}
+
+/// A ball field of GND with two pairs in it, AP/AN at its right side and BP/BN two columns in,
+/// and a connector for each at the right.
+fn two_pairs_board() -> String {
     let mut text = String::from("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"AP\") (net 2 \"AN\") (net 3 \"BP\") (net 4 \"BN\") (net 5 \"GND\")\n  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
     text.push_str("  (footprint \"bga\" (layer \"F.Cu\") (at 8 12) (property \"Reference\" \"U1\" (at 0 -2) (layer \"F.SilkS\"))\n");
     for c in 0..6 {
@@ -259,20 +280,26 @@ fn a_second_pair_out_of_a_ball_field_starts_beside_the_first() {
         text.push_str(&format!("    (pad \"1\" smd rect (at 0 1.6) (size 1.2 0.3) (layers \"F.Cu\" \"F.Mask\") (net {} \"{}\"))\n", p.0, p.1));
         text.push_str(&format!("    (pad \"2\" smd rect (at 0 2.4) (size 1.2 0.3) (layers \"F.Cu\" \"F.Mask\") (net {} \"{}\")))\n", n.0, n.1));
     }
-    text.push_str(")");
-    let (mut b, _) = kicad::parse(&text).unwrap();
+    text.push(')');
+    text
+}
+
+/// A pair out of a ball field does not start in a box --avoid keeps copper out of: straight out
+/// of the field is fenced, and the pair starts beside it (PCB-477).
+#[test]
+fn a_pair_out_of_a_ball_field_starts_out_of_a_fence() {
+    let (mut b, _) = kicad::parse(&two_pairs_board()).unwrap();
     b.rules.clearance = 0.1;
     for c in b.classes.iter_mut() {
         c.clearance = 0.1;
     }
-    let params = RouteParams { grid: 0.05, in_pad: vec!["U1.C6".into(), "U1.D6".into(), "U1.C4".into(), "U1.D4".into()], ..RouteParams::default() };
-    let size = (0.12, 0.2, 0.45, 0.2);
-    let (ap, an, bp, bn) = (b.net_id("AP").unwrap(), b.net_id("AN").unwrap(), b.net_id("BP").unwrap(), b.net_id("BN").unwrap());
-    let r = pair::route(&mut b, ap, an, size, &[], &params);
-    assert!(r.ok, "first: {:?} {:?}", r.why, r.failed);
-    let r = pair::route(&mut b, bp, bn, size, &[], &params);
-    assert!(r.ok, "second: {:?} {:?}", r.why, r.failed);
+    let params = RouteParams { grid: 0.05, in_pad: vec!["U1.C6".into(), "U1.D6".into()], ..RouteParams::default() };
+    let (ap, an) = (b.net_id("AP").unwrap(), b.net_id("AN").unwrap());
+    let fence = link::fence(&b, &["12.2,13.5,13.5,14.5".into()], None).unwrap();
+    let r = pair::route(&mut b, ap, an, (0.12, 0.2, 0.45, 0.2), &fence, &params);
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
     let chk = drc::check(&b);
-    let open: Vec<_> = chk.unconnected.iter().filter(|u| [ap, an, bp, bn].contains(&u.0)).collect();
-    assert!(open.is_empty() && chk.faults() == 0, "{open:?} {:?}", chk.violations);
+    assert!(chk.unconnected.iter().all(|u| u.0 != ap && u.0 != an) && chk.faults() == 0, "{:?}", chk.violations);
+    let inside = |q: pcbcraft::geom::Pt| (12.2..13.5).contains(&q.x) && (13.5..14.5).contains(&q.y);
+    assert!(b.tracks.iter().filter(|t| t.net == ap || t.net == an).all(|t| !inside(t.a) && !inside(t.b)), "no track of the pair ends in the box");
 }

@@ -568,7 +568,6 @@ fn a_path_from_inside_a_ball_field_ends_the_bundle_at_its_edge() {
     assert!(said.iter().any(|l| l.contains("ends in U1's ball field")), "{}", said.join("\n"));
     // No lane runs over the field.
     assert!(ask.lanes.iter().all(|t| t.a.x > 9.4 && t.b.x > 9.4), "{:?}", ask.lanes);
-    let mut ask = ask;
     ask.fence.extend(laid.walls.iter().cloned());
     let p = RouteParams { grid: 0.05, ..RouteParams::default() };
     let said = std::cell::RefCell::new(said);
@@ -620,5 +619,53 @@ fn a_bundle_joined_to_nothing_is_not_written() {
         .unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(said.contains("not laid") && said.contains("left as it was") && !out.exists(), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A corridor kept by name holds its strip against a run of other nets before it is laid: they
+/// go round where its bundle will go, and through it with --no-corridors (PCB-477).
+#[test]
+fn a_kept_corridor_holds_its_strip_before_it_is_laid() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    let words: Vec<String> = ["--link", "D1,D2,D3", "--corridor", "5,7,12,7,12,24,28,24,28,7,35,7", "--on", "F.Cu"].iter().map(|s| s.to_string()).collect();
+    corridor::keep(&f, corridor::Saved { name: "BUS".into(), args: words }).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    // Does D6 cross a leg of the strip, at x 12 or 28 between y 8 and 23?
+    let through = |file: &std::path::Path| {
+        let b = kicad::load(file).unwrap().0;
+        let d6 = b.net_id("D6").unwrap();
+        let mine: Vec<_> = b.tracks.iter().filter(|t| t.net == d6).collect();
+        assert!(!mine.is_empty(), "D6 laid");
+        mine.iter().any(|t| {
+            [12.0, 28.0].iter().any(|&x| {
+                let (lo, hi) = (t.a.x.min(t.b.x), t.a.x.max(t.b.x));
+                if !(lo <= x && x <= hi) || (hi - lo) < 1e-9 {
+                    return false;
+                }
+                let y = t.a.y + (t.b.y - t.a.y) * (x - t.a.x) / (t.b.x - t.a.x);
+                (8.0..23.0).contains(&y)
+            })
+        })
+    };
+    let held = dir.join("held.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "--link", "D6", "--on", "F.Cu", "-o", held.to_str().unwrap()]);
+    assert!(said.contains("corridor   BUS is kept: its strip is held"), "{said}");
+    assert!(!through(&held), "D6 goes round the strip: {said}");
+    let free = dir.join("free.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "--link", "D6", "--on", "F.Cu", "--no-corridors", "-o", free.to_str().unwrap()]);
+    assert!(!said.contains("is kept: its strip"), "{said}");
+    assert!(through(&free), "without it D6 goes straight across: {said}");
+    // The corridor's own nets are not kept out of it.
+    let own = dir.join("own.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "--link", "D2", "--on", "F.Cu", "-o", own.to_str().unwrap()]);
+    assert!(!said.contains("is kept: its strip"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
