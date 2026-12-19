@@ -545,7 +545,9 @@ fn vias_under_the_projects_minimums_are_counted() {
 /// the window's width, read back, and tuned into the window on a routed board.
 #[test]
 fn lengths_held_against_a_clock_are_written_read_back_and_tuned_into_its_window() {
-    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
+    // A board on which the three nets have room to grow: most seeds leave one of them none, and
+    // which do changes with the routing.
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 2, layers: 2, placed: true, ..Default::default() })).unwrap();
     route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
     let mut by_length: Vec<(f64, usize)> = (1..board.nets.len()).map(|n| (tune::length(&board, n, None), n)).filter(|(l, _)| *l > 6.0).collect();
     by_length.sort_by(|a, b| a.0.total_cmp(&b.0));

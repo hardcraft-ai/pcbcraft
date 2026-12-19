@@ -200,7 +200,7 @@ fn a_ball_named_gets_its_via_in_the_pad() {
 fn walled_balls_named_are_reached_through_their_pads() {
     let p = RouteParams::default();
     let mut b = board();
-    wall(&mut b);
+    wall(&mut b); open_on_top(&mut b);
     let r = route::route(&mut b, &p, &mut |_, _| true);
     let chk = drc::check(&b);
     let mut walled = Vec::new();
@@ -211,7 +211,7 @@ fn walled_balls_named_are_reached_through_their_pads() {
     eprintln!("open {} walled {:?}", chk.airwires.len(), names);
     assert!(!names.is_empty(), "open {}: the walled balls are named", chk.airwires.len());
     let mut again = board();
-    wall(&mut again);
+    wall(&mut again); open_on_top(&mut again);
     let r2 = route::route(&mut again, &RouteParams { in_pad: names.clone(), ..p.clone() }, &mut |_, _| true);
     let chk2 = drc::check(&again);
     eprintln!("open {} -> {}, in pad {} -> {}", chk.airwires.len(), chk2.airwires.len(), r.in_pad, r2.in_pad);
@@ -302,6 +302,13 @@ fn the_rescue_side_by_side_ends_as_on_one_core() {
     assert!(four.3 .2 == 0 || four.3 .0 == 4, "{:?}", four.3);
 }
 
+/// Vias left open in the mask on the top: a via keeps 0.25 mm from a ball of its own net there, so
+/// no dog-bone stands between four balls and a ball walled in is reached only through a via in
+/// its pad. With covered vias (0.1 mm) a dog-bone frees one of the three walled balls by itself.
+fn open_on_top(b: &mut pcbcraft::board::Board) {
+    b.open_vias = [true, false];
+}
+
 /// A locked GND track round three balls of the BGA: they are walled in.
 fn wall(b: &mut pcbcraft::board::Board) {
     let gnd = b.net_id("GND").unwrap();
@@ -360,7 +367,7 @@ fn named_balls_get_their_vias_when_the_rest_is_routed() {
     let p = RouteParams::default();
     // The balls a whole-board route leaves walled in, as route --learn names them.
     let mut first = board();
-    wall(&mut first);
+    wall(&mut first); open_on_top(&mut first);
     let r = route::route(&mut first, &p, &mut |_, _| true);
     let chk = drc::check(&first);
     let mut walled = Vec::new();
@@ -373,7 +380,7 @@ fn named_balls_get_their_vias_when_the_rest_is_routed() {
     // One line first, of a ball that is not named, then the rest: with the names and without.
     let run = |q: &RouteParams| {
         let mut b = board();
-        wall(&mut b);
+        wall(&mut b); open_on_top(&mut b);
         let line = b.parts[0].pads.iter().find(|d| d.name == "F1").unwrap().net;
         let (_, r1) = pcbcraft::rework::link(&mut b, &[line], &[], q, &mut |_, _| true);
         let (_, r2) = pcbcraft::rework::complete(&mut b, q, &mut |_, _| true);
@@ -381,7 +388,7 @@ fn named_balls_get_their_vias_when_the_rest_is_routed() {
     };
     // What a whole-board route with the same names gives, to hold the two runs against.
     let mut whole = board();
-    wall(&mut whole);
+    wall(&mut whole); open_on_top(&mut whole);
     let rw = route::route(&mut whole, &named, &mut |_, _| true);
     let (plain, _, _) = run(&p);
     let (b, r1, r2) = run(&named);
