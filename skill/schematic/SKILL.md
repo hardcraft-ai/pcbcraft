@@ -360,7 +360,9 @@ It reads where KiCad draws each text (kicad-cli), so it needs KiCad. A supply sy
 `--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
 names: what is left is said, and is for moving the wires or the parts (`set --at`). `\n` in the words of `text` starts a new line. A free text no longer wanted:
-`pcbcraft schematic text FILE "Words" --remove [--at X,Y]`.
+`pcbcraft schematic text FILE "Words" --remove [--at X,Y]`. One that belongs on another sheet:
+`pcbcraft schematic text FILE "Words" --to SHEET [--at X,Y]` (it keeps its place). `sheet --new` takes a heading
+along with its parts: a free text within 10 mm of the parts that go, nearer to them than to any part that stays.
 
 ## Checking that the circuit did not change
 

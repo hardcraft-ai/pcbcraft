@@ -411,6 +411,21 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
             }
         }
     }
+    // A free text (a heading, a note) by the parts that go, nearer to them than to any part
+    // that stays, goes with them.
+    let gone: Vec<[f64; 4]> = placed.iter().filter(|p| picked(p)).map(|p| p.bbox).collect();
+    let kept: Vec<[f64; 4]> = placed.iter().filter(|p| !p.power && !picked(p)).map(|p| p.bbox).collect();
+    let off = |r: &[f64; 4], (x, y): (f64, f64)| ((r[0] - x).max(x - r[2]).max(0.0)).hypot((r[1] - y).max(y - r[3]).max(0.0));
+    let mut headings: Vec<String> = Vec::new();
+    for (i, it) in items.iter().enumerate().filter(|(_, it)| it.head() == "text") {
+        let (x, y, _) = at3(it);
+        let to_gone = gone.iter().map(|r| off(r, (x, y))).fold(f64::INFINITY, f64::min);
+        let to_kept = kept.iter().map(|r| off(r, (x, y))).fold(f64::INFINITY, f64::min);
+        if to_gone <= 10.16 && to_gone < to_kept {
+            moving.push(i);
+            headings.push(it.text(1).unwrap_or("").replace('\n', "\\n"));
+        }
+    }
     moving.sort();
     moving.dedup();
 
@@ -555,7 +570,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
 
     // Inside: each moved pin whose net crosses gets its mark.
     let full: Vec<String> = sch.sheets[this].names.iter().cloned().chain(std::iter::once(name.to_string())).collect();
-    let mut said = Vec::new();
+    let mut said: Vec<String> = headings.iter().map(|t| format!("text       \"{t}\" goes with its parts")).collect();
     let mut inner = match open(&root_file, Some(&full.join("/"))) {
         Ok(d) => d,
         Err(e) => return Err(put_back(format!("the new sheet could not be read: {e}"))),

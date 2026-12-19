@@ -225,3 +225,25 @@ fn the_box_goes_where_it_is_free_when_the_parts_place_is_taken() {
     assert!(clear, "the box at {x0},{y0}–{x1},{y1} reaches R2");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_heading_by_the_parts_goes_with_them_and_a_text_moves_to_another_sheet() {
+    let f = flat("heading");
+    let text = std::fs::read_to_string(&f).unwrap();
+    let text = text.trim_end().strip_suffix(')').unwrap().to_string()
+        + r#" (text "Load" (at 88 40 0) (effects (font (size 1.27 1.27))) (uuid "t1")) (text "Input" (at 48 40 0) (effects (font (size 1.27 1.27))) (uuid "t2")))"#;
+    std::fs::write(&f, text).unwrap();
+    let o = SheetOptions { name: "LOAD".into(), file: None, at: Some((150.0, 100.0)) };
+    let done = make_sheet(&f, None, &["R3".to_string()], &o).unwrap();
+    assert!(done.said.iter().any(|l| l.contains("\"Load\" goes with its parts")), "{:?}", done.said);
+    let inner = std::fs::read_to_string(&done.file).unwrap();
+    let top = std::fs::read_to_string(&f).unwrap();
+    assert!(inner.contains("(text \"Load\"") && !top.contains("(text \"Load\""));
+    assert!(top.contains("(text \"Input\"") && !inner.contains("(text \"Input\""));
+    // And by hand, from the top onto the new sheet.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft")).args(["schematic", "text", f.to_str().unwrap(), "Input", "--to", "LOAD"]).env("PCBCRAFT_NO_DAEMON", "1").output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"Input\" moved to LOAD"));
+    assert!(std::fs::read_to_string(&done.file).unwrap().contains("(text \"Input\""));
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("(text \"Input\""));
+}

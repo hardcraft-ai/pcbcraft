@@ -1248,6 +1248,8 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft schematic text FILE WORDS --at X,Y [--size MM]   a heading or a note on the sheet
   pcbcraft schematic text FILE WORDS --remove [--at X,Y]   the texts with those words taken away (--at: the
                                            one nearest there)
+  pcbcraft schematic text FILE WORDS --to SHEET [--at X,Y]   the texts moved onto another sheet, where
+                                           they stood (sheet --new takes a heading by its parts along)
   pcbcraft schematic tidy FILE [--sheet S] [--dry-run] [--json]
                                            texts moved off each other: a part's reference or value over
                                            another part, a wire or another text goes the least way to
@@ -8641,6 +8643,20 @@ fn schematic_edit(verb: &str, argv: &[String]) -> Result<bool, String> {
             if a.has("remove") {
                 let near = a.get("at").map(|s| xy_of(s, "at")).transpose()?;
                 d.remove_text(words, near)?;
+            } else if let Some(to) = a.get("to") {
+                // Onto another sheet, where it stood on this one.
+                let near = a.get("at").map(|s| xy_of(s, "at")).transpose()?;
+                let mut t = schedit::open(&file, Some(to))?;
+                if t.paths == d.paths {
+                    return Err(format!("--to {to} is the sheet the text is on"));
+                }
+                let moved = d.take_text(words, near)?;
+                let n = moved.len();
+                for it in moved {
+                    t.push_item(it);
+                }
+                t.save()?;
+                d.said.push(format!("text       \"{words}\" moved to {to}{}", if n > 1 { format!(" ({n} of them)") } else { String::new() }));
             } else {
                 let (x, y) = xy_of(a.get("at").ok_or("--at X,Y: where the text goes")?, "at")?;
                 d.text(words, x, y, a.num("size")?.unwrap_or(1.27));

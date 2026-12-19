@@ -685,6 +685,11 @@ impl Doc {
         self.root.items()
     }
 
+    /// An item as it is (a text from another sheet), put onto this sheet.
+    pub fn push_item(&mut self, it: Sx) {
+        self.push(it);
+    }
+
     fn push(&mut self, it: Sx) {
         // Before the closing lists KiCad keeps at the end.
         let v = self.root.items_mut().unwrap();
