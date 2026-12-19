@@ -325,6 +325,19 @@ pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
         j.set("branches", Json::Arr(project.branches().unwrap_or_default().iter().map(|b| b.to_json()).collect()));
     }
     j.set("roles", Json::Arr(crate::route::default_roles(board).iter().map(|r| r.name().into()).collect()));
+    // The corridors kept with the board: name, width and the path as x1, y1, x2, y2, … (PCB-435).
+    let kept = crate::corridor::saved(path).unwrap_or_default();
+    j.set(
+        "corridors",
+        Json::Arr(
+            kept.iter()
+                .filter_map(|c| {
+                    let (pts, w) = crate::corridor::drawn(board, c)?;
+                    Some(Json::obj(vec![("name", c.name.as_str().into()), ("width", n(w)), ("path", Json::Arr(pts.iter().flat_map(|p| [n(p.x), n(p.y)]).collect()))]))
+                })
+                .collect(),
+        ),
+    );
     if let Ok(m) = crate::maker::Maker::load("jlcpcb") {
         j.set("fab", m.name.as_str().into());
         j.set("fab_layers", Json::Arr(m.layer_counts().into_iter().map(|n| n.into()).collect()));

@@ -318,6 +318,13 @@ fn a_corridor_kept_by_name_is_laid_by_a_whole_routing() {
     let (f, fs) = (laid.clone(), laid.to_str().unwrap());
     assert!(said.contains("corridor   BUS kept"), "{said}");
     assert!(run(&["corridors", fs]).contains("corridor   BUS: pcbcraft route BOARD --link D1,D2,D3,D4,D5,D6 --corridor"));
+    // Drawn over the board in a picture and in the app's view (PCB-435).
+    let svg = dir.join("bus.svg");
+    assert!(run(&["render", fs, "-o", svg.to_str().unwrap()]).contains("with the corridor(s) BUS"));
+    let pic = std::fs::read_to_string(&svg).unwrap();
+    assert!(pic.contains("#ffb000") && pic.contains(">BUS</text>") && pic.contains("stroke-width=\"5.000\""), "{pic}");
+    let view = run(&["scene", fs, "--view"]);
+    assert!(view.contains("\"corridors\":[{\"name\":\"BUS\",\"width\":5"), "{}", &view[..view.len().min(400)]);
     let low = |file: &std::path::Path| {
         let b = kicad::load(file).unwrap().0;
         let d3 = b.net_id("D3").unwrap();

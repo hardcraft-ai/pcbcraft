@@ -1068,3 +1068,18 @@ pub fn keep(board: &std::path::Path, c: Saved) -> Result<bool, String> {
 pub fn link_words(args: &[String]) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == "--link" || w[0] == "--pair").flat_map(|w| w[1].split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect()
 }
+
+/// A kept corridor as it is drawn: its path and the width of its strip, mm (the width given, or
+/// twice the bundle's as a routing takes it). None when its words no longer read.
+pub fn drawn(b: &Board, c: &Saved) -> Option<(Vec<Pt>, f64)> {
+    let at = |flag: &str| c.args.iter().position(|w| w == flag).and_then(|i| c.args.get(i + 1));
+    let path = parse(at("--corridor")?).ok()?;
+    let width = match at("--corridor-width").and_then(|w| w.parse::<f64>().ok()) {
+        Some(w) => w,
+        None => {
+            let nets = crate::link::nets_named(b, &link_words(&c.args)).ok()?;
+            walls(b, &nets, &path, None).ok()?.width
+        }
+    };
+    Some((path, width))
+}

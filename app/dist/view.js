@@ -1018,6 +1018,10 @@ export class BoardView {
     this.air = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, toneMapped: false }));
     this.root.add(this.air);
     this.setAirwires(data.airwires || []);
+    // The corridors kept with the board: the strip's edges and its middle, over the top layer.
+    this.corridors = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffb000, transparent: true, opacity: 0.9, depthTest: false, toneMapped: false }));
+    this.root.add(this.corridors);
+    this.setCorridors(data.corridors || []);
     this.conflicts = new THREE.Points(
       new THREE.BufferGeometry(),
       new THREE.PointsMaterial({ color: 0xff2a2a, size: this.size * 0.012, transparent: true, depthTest: false, blending: THREE.AdditiveBlending }),
@@ -1597,6 +1601,29 @@ export class BoardView {
   }
 
   // A link still to be made wears the colour of its net's class, like the copper that is there.
+  // Each corridor as kept: its path's middle and the two edges of its strip, a segment at a time.
+  setCorridors(list) {
+    if (!this.corridors) return;
+    const y = this.layerY(0) + 0.7;
+    const pts = [];
+    for (const c of list) {
+      const p = c.path || [];
+      const h = (c.width || 0) / 2;
+      for (let i = 0; i + 3 < p.length; i += 2) {
+        const [x0, z0, x1, z1] = [p[i], p[i + 1], p[i + 2], p[i + 3]];
+        const len = Math.hypot(x1 - x0, z1 - z0) || 1;
+        const [nx, nz] = [(-(z1 - z0) / len) * h, ((x1 - x0) / len) * h];
+        pts.push(x0, y, z0, x1, y, z1);
+        pts.push(x0 + nx, y, z0 + nz, x1 + nx, y, z1 + nz);
+        pts.push(x0 - nx, y, z0 - nz, x1 - nx, y, z1 - nz);
+      }
+    }
+    this.corridors.geometry.dispose();
+    this.corridors.geometry = new THREE.BufferGeometry();
+    this.corridors.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.corridors.visible = pts.length > 0;
+  }
+
   setAirwires(lines) {
     if (!this.air) return;
     this.airLines = lines;
