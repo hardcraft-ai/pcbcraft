@@ -390,7 +390,7 @@ pub fn check(board: &Board) -> Report {
     }
     let mut zone_root: HashMap<usize, usize> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
-        if it.net == NO_NET || board.plane_layers(it.net) == 0 {
+        if it.net == NO_NET || board.zone_layers(it.net) & plane_mask == 0 {
             continue;
         }
         let (at, layers) = match it.kind {

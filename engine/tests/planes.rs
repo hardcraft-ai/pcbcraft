@@ -103,3 +103,42 @@ fn an_island_of_another_supply_on_a_plane_layer_is_poured_and_used() {
     assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "clearance"));
     assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
 }
+
+/// An inner layer poured over that carries tracks of several nets under its pour is a signal layer
+/// with a fill, not a plane, and the router lays on it (PCB-482); one with no tracks, or with a
+/// piece or two, stays a plane.
+#[test]
+fn a_poured_layer_with_tracks_of_its_own_is_a_signal_layer() {
+    let (board, mut doc) = kicad::parse(&synth::board(&SynthParams { parts: 10, seed: 1, layers: 4, placed: true, ..Default::default() })).unwrap();
+    let plan = planes::plan(&board, 2, &[]);
+    planes::apply(&board, &mut doc, &plan).unwrap();
+    let (mut board, _) = kicad::parse(&kicad::to_string(&board, &doc, &kicad::SaveOptions::default())).unwrap();
+    board.tracks.clear();
+    assert_eq!(board.plane_layer_mask(), 0b0110, "both inner layers poured, no tracks: planes");
+    let poured = board.zones.iter().filter(|z| z.layers & 0b0100 != 0).map(|z| z.net).collect::<Vec<_>>();
+    let others: Vec<usize> = (1..board.nets.len()).filter(|n| !poured.contains(n)).collect();
+    let track = |net: usize, y: f64| pcbcraft::board::Track { a: Pt::new(2.0, y), b: Pt::new(8.0, y), width: 0.2, layer: 2, net, locked: false };
+    // Three nets on it: a supply crossing, a stray piece; still a plane.
+    for (i, &n) in others.iter().take(pcbcraft::board::SIGNAL_POUR_NETS - 1).enumerate() {
+        board.tracks.push(track(n, 2.0 + i as f64));
+    }
+    assert_eq!(board.plane_layer_mask(), 0b0110);
+    // A fourth: tracks of that many nets make it a signal layer with a fill.
+    board.tracks.push(track(others[pcbcraft::board::SIGNAL_POUR_NETS - 1], 6.0));
+    assert_eq!(board.plane_layer_mask(), 0b0010);
+    assert_eq!(board.poured_layer_mask(), 0b0110, "poured all the same");
+    // Tracks of the pour's own net do not count.
+    board.tracks.retain(|t| t.layer != 2);
+    for i in 0..6 {
+        board.tracks.push(track(poured[0], 2.0 + i as f64));
+    }
+    assert_eq!(board.plane_layer_mask(), 0b0110);
+    // The router's roles follow: the signal layer gets a direction.
+    board.tracks.retain(|t| t.layer != 2);
+    for (i, &n) in others.iter().take(5).enumerate() {
+        board.tracks.push(track(n, 2.0 + i as f64));
+    }
+    let roles = route::default_roles(&board);
+    assert_eq!(roles[1], LayerRole::Plane);
+    assert_ne!(roles[2], LayerRole::Plane);
+}
