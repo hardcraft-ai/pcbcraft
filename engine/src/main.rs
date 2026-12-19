@@ -414,7 +414,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            of --on up to that point of the path and on the second after
                                            it, a via for each lane in a row across the bundle, or along
                                            it where the far pads stand in another order and the lanes
-                                           cross over there), their old copper up first: the new copper stays in a strip
+                                           cross over there; a part the path passes between its ends
+                                           gets a via on each pad's lane and a stub to the pad, fly-by),
+                                           their old copper up first: the new copper stays in a strip
                                            --corridor-width wide along the points (room for the bundle
                                            twice over when not given) and round the nets' own pads, and
                                            a leg that would run into other copper is moved aside in it; with
@@ -3053,6 +3055,32 @@ fn route_link(a: &Args) -> Result<bool, String> {
                     Some(x) => x.1.push(name.clone()),
                     None => away.push((n, vec![name.clone()])),
                 }
+            }
+        }
+        // Fly-by: the parts the bundle passes get their pads joined to the lanes once it is laid
+        // from end to end (PCB-437).
+        if ask.pair.is_none() {
+            let parts = corridor::taps(&b, &ask.nets, &path, &c.away);
+            let mut bare = b.clone();
+            bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
+            bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
+            for q in parts {
+                // On the layer most of the lanes by the part are on.
+                let Some(layer) = (0..b.layers.len()).max_by_key(|&l| ask.lanes.iter().filter(|t| t.layer == l).count()) else { continue };
+                let t = corridor::tap(&bare, &mut ask.lanes, &ask.nets, q, layer, ask.width, ask.gap, ask.via);
+                let pads = b.parts[q].pads.iter().filter(|p| ask.nets.contains(&p.net)).count();
+                println!(
+                    "  fly-by     {} on the way: {} of its {} pad(s) a via on the lane across and a stub, {:.1} mm at most{}{}",
+                    b.parts[q].refdes,
+                    t.stubs.len(),
+                    pads,
+                    t.longest,
+                    if t.spread { "; the lanes spread out by it to make room for the vias" } else { "" },
+                    if t.left.is_empty() { String::new() } else { format!("; {} left to the router after the bundle", t.left.len()) }
+                );
+                ask.lanes.extend(t.stubs);
+                ask.vias.extend(t.vias);
+                ask.taps.extend(t.left);
             }
         }
         walls = c.fence.clone();

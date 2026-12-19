@@ -431,3 +431,66 @@ fn a_bundle_changes_layer_once_through_a_row_of_vias_or_crossing_over() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A board 50 by 30 mm for fly-by: six nets from a column of pads at the left (U1) past two
+/// parts with a row of pads each (M1, M2, above the way) to a column at the right (RN1).
+fn board_fly_by() -> String {
+    let mut text = String::from(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "")
+"#,
+    );
+    for n in 1..=NETS {
+        text.push_str(&format!("  (net {n} \"A{n}\")\n"));
+    }
+    text.push_str("  (gr_rect (start 0 0) (end 50 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    for (name, x, y, row) in [("U1", 5.0, 12.0, false), ("M1", 18.0, 10.0, true), ("M2", 30.0, 10.0, true), ("RN1", 44.0, 12.0, false)] {
+        text.push_str(&format!("  (footprint \"x\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{name}\" (at 0 -3) (layer \"F.SilkS\"))\n"));
+        for n in 1..=NETS {
+            let (px, py) = if row { (n as f64 - 3.5, 0.0) } else { (0.0, n as f64 - 1.0) };
+            text.push_str(&format!("    (pad \"{n}\" smd rect (at {px} {py}) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net {n} \"A{n}\"))\n"));
+        }
+        text.push_str("  )\n");
+    }
+    text.push(')');
+    text
+}
+
+#[test]
+fn a_bundle_passing_parts_on_its_way_gives_each_pad_a_stub_from_its_lane() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-fly-by-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_fly_by()).unwrap();
+    let out = dir.join("laid.kicad_pcb");
+    let o = std::process::Command::new(exe)
+        .args(["route", f.to_str().unwrap(), "--link", "A1,A2,A3,A4,A5,A6", "--corridor", "5,14.5,44,14.5", "--corridor-width", "14", "--on", "B.Cu,F.Cu", "-o", out.to_str().unwrap()])
+        .current_dir(&dir)
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    for m in ["M1", "M2"] {
+        assert!(said.contains(&format!("fly-by     {m} on the way: 6 of its 6 pad(s) a via on the lane across and a stub")), "{said}");
+    }
+    assert!(said.contains("clearance 0,") && said.contains("0 missing links in 0 nets"), "{said}");
+    let b = kicad::load(&out).unwrap().0;
+    let back = b.layers.iter().position(|l| l == "B.Cu").unwrap();
+    for (m, x0) in [("M1", 18.0), ("M2", 30.0)] {
+        for n in 1..=NETS {
+            let net = b.net_id(&format!("A{n}")).unwrap();
+            let x = x0 + n as f64 - 3.5;
+            // Straight below the pad, a via of its net on a lane of its net that runs on past it.
+            let via = b.vias.iter().find(|v| v.net == net && (v.pos.x - x).abs() < 0.01 && v.pos.y > 12.0).unwrap_or_else(|| panic!("{m}.{n}: no via below the pad: {said}"));
+            let on = b.tracks.iter().filter(|t| t.net == net && t.layer == back && pcbcraft::geom::dist_pt_seg(via.pos, t.a, t.b) < 1e-3).count();
+            assert!(on >= 1, "{m}.{n}: the via is on no lane");
+            assert!(b.tracks.iter().any(|t| t.net == net && t.layer != back && (t.a.x - x).abs() < 0.01 && (t.b.x - x).abs() < 0.01), "{m}.{n}: no straight stub");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
