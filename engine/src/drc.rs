@@ -1536,3 +1536,23 @@ pub fn take_up_near(board: &mut Board, parts: &[usize]) -> (usize, usize, Vec<us
     board.vias.retain(|_| !*iv.next().unwrap());
     (nt, nv, taken)
 }
+
+/// The vias through the board under the project's minimums (`Rules::min_via`, `min_drill`,
+/// `min_ring`), as (diameter, drill, how many), most first: KiCad's check calls them errors.
+pub fn vias_under_minimums(b: &Board) -> Vec<(f64, f64, usize)> {
+    let r = &b.rules;
+    let nl = b.layers.len();
+    let mut out: Vec<(f64, f64, usize)> = Vec::new();
+    for v in b.vias.iter().filter(|v| v.through(nl)) {
+        let under = v.dia < r.min_via - 1e-9 || v.drill < r.min_drill - 1e-9 || (v.dia - v.drill) / 2.0 < r.min_ring - 1e-9;
+        if !under {
+            continue;
+        }
+        match out.iter_mut().find(|o| (o.0 - v.dia).abs() < 1e-6 && (o.1 - v.drill).abs() < 1e-6) {
+            Some(o) => o.2 += 1,
+            None => out.push((v.dia, v.drill, 1)),
+        }
+    }
+    out.sort_by_key(|o| std::cmp::Reverse(o.2));
+    out
+}

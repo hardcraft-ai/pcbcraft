@@ -2053,6 +2053,20 @@ fn print_check(b: &Board, rep: &drc::Report) {
     if acute.len() > 12 {
         println!("  … {} more (check --json lists every corner, the right angles too)", acute.len() - 12);
     }
+    // Vias under the project's own minimums: KiCad's check calls each one an error (PCB-463).
+    let under = drc::vias_under_minimums(b);
+    if !under.is_empty() {
+        let r = &b.rules;
+        let sizes: Vec<String> = under.iter().map(|&(d, h, n)| format!("{n} of {d}/{h}")).collect();
+        println!(
+            "vias       {} under the project's minimums (via {}, hole {}, ring {} mm): {}; KiCad's check calls them errors: the minimums lowered to the fab's smallest (KiCad's Board Setup, Constraints; pcbcraft classes BOARD --minimums shows them), or larger vias",
+            under.iter().map(|u| u.2).sum::<usize>(),
+            r.min_via,
+            r.min_drill,
+            r.min_ring,
+            sizes.join(", ")
+        );
+    }
     let necks = pcbcraft::widen::necks(b);
     if necks.stretches > 0 {
         println!(
@@ -2514,8 +2528,17 @@ fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
         let (d, h) = v.split_once('/').ok_or("--via wants DIA/DRILL, for example 0.6/0.3")?;
         b.rules.via_dia = d.parse().map_err(|_| "--via: bad diameter")?;
         b.rules.via_drill = h.parse().map_err(|_| "--via: bad drill")?;
+        note_via_minimums(b, b.rules.via_dia, b.rules.via_drill);
     }
     Ok(())
+}
+
+/// A via asked for under the project's minimums: KiCad's check calls each one an error (PCB-463).
+fn note_via_minimums(b: &Board, dia: f64, drill: f64) {
+    let r = &b.rules;
+    if dia < r.min_via - 1e-9 || drill < r.min_drill - 1e-9 || (dia - drill) / 2.0 < r.min_ring - 1e-9 {
+        println!("rules      --via {dia}/{drill} is under the project's minimums (via {}, hole {}, ring {} mm): KiCad's check calls every such via an error", r.min_via, r.min_drill, r.min_ring);
+    }
 }
 
 /// The memory a run took: the router's maps, and the most the process held.

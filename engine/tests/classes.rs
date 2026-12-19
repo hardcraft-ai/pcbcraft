@@ -523,3 +523,20 @@ fn the_fabs_minimums_are_read_back_as_the_boards() {
     assert_eq!((board.rules.hole_clearance, board.rules.hole_to_hole, board.rules.edge_clearance), (of("min_hole_clearance"), of("min_hole_to_hole"), of("min_copper_edge_clearance")));
     assert!(board.rules.hole_clearance < before.hole_clearance, "KiCad's default 0.25 is not the fab's");
 }
+
+/// Vias under the project's minimums are counted by size: KiCad's check calls each an error
+/// (PCB-463).
+#[test]
+fn vias_under_the_projects_minimums_are_counted() {
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (via (at 5 5) (size 0.3) (drill 0.15) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 7 5) (size 0.3) (drill 0.15) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 9 5) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1)))"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    assert!(drc::vias_under_minimums(&b).is_empty(), "no minimums, none under");
+    let project = Json::parse(r#"{"board": {"design_settings": {"rules": {"min_via_diameter": 0.45, "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.1}}}}"#).unwrap();
+    kicad::rules_from_project(&project, &mut b);
+    assert_eq!(drc::vias_under_minimums(&b), vec![(0.3, 0.15, 2)]);
+}

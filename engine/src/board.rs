@@ -319,6 +319,11 @@ pub struct Rules {
     /// courtyard of another (a trial, PCB-408). So when the project ignores KiCad's courtyard
     /// overlaps (`rule_severities.courtyards_overlap`), or `PCBCRAFT_YARDS=shared` says so.
     pub shared_yards: bool,
+    /// The project's board minimums for a via through the board: its diameter, its hole and its
+    /// ring, mm. 0: the project does not say. KiCad's check calls a via under them an error.
+    pub min_via: f64,
+    pub min_drill: f64,
+    pub min_ring: f64,
 }
 
 impl Default for Rules {
@@ -333,6 +338,9 @@ impl Default for Rules {
             hole_to_hole: 0.25,
             text_height: 0.0,
             shared_yards: false,
+            min_via: 0.0,
+            min_drill: 0.0,
+            min_ring: 0.0,
         }
     }
 }
