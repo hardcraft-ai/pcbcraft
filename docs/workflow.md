@@ -362,6 +362,13 @@ named and left open (`note` before the run, `left` after it): join it afterwards
 Try it on a copy first (`pcbcraft try route board --link … --corridor …`), and see the result drawn before it
 is kept.
 
+The app does the same from two calls a page can make while a corridor is drawn over the board:
+`corridor_preview` lays the lanes and vias the bundle would get and shows them, with what the command above would
+say, without changing the board, so the path can be moved until it fits; `corridor_route` lays and routes it as
+one step that can be undone, a restore point like any routing, and with a name keeps the corridor with the
+project as `--name` does. Both take the nets, the path, and as wished the width, the layers, the point of the
+layer change, the track width and gap and the name; the answer names the route command that would do the same.
+
 ### Moving a part after routing
 
 A routed board does not have to be routed again because one part should sit elsewhere:
