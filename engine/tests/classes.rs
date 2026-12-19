@@ -540,3 +540,40 @@ fn vias_under_the_projects_minimums_are_counted() {
     kicad::rules_from_project(&project, &mut b);
     assert_eq!(drc::vias_under_minimums(&b), vec![(0.3, 0.15, 2)]);
 }
+
+/// Lengths held against a clock's (PCB-425): parsed with patterns, written as KiCad's skew over
+/// the window's width, read back, and tuned into the window on a routed board.
+#[test]
+fn lengths_held_against_a_clock_are_written_read_back_and_tuned_into_its_window() {
+    let (mut board, _) = kicad::parse(&synth::board(&SynthParams { parts: 30, seed: 4, layers: 2, placed: true, ..Default::default() })).unwrap();
+    route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
+    let mut by_length: Vec<(f64, usize)> = (1..board.nets.len()).map(|n| (tune::length(&board, n, None), n)).filter(|(l, _)| *l > 6.0).collect();
+    by_length.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Three nets of like length are to come within 5 mm below a clock 6 to 12 mm longer.
+    let (clock_len, clock) = *by_length.iter().find(|x| x.0 > by_length[2].0 + 6.0 && x.0 < by_length[0].0 + 12.0).expect("a net to stand for the clock");
+    let nets: Vec<String> = by_length.iter().take(3).map(|x| board.nets[x.1].clone()).collect();
+    let spec = Json::parse(&format!(
+        r#"{{"classes": [{{"name": "ADDR", "nets": [], "against": [{{"nets": ["{}", "{}", "{}"], "clock": ["{}"], "from": -5, "to": 0}}]}}]}}"#,
+        nets[0], nets[1], nets[2], board.nets[clock]
+    ))
+    .unwrap();
+    let mut specs = classes::parse_specs(&spec).unwrap();
+    classes::expand_matches(&mut specs, &board.nets);
+    let rules = format!("# pcbcraft: classes\n{}{}\n", classes::rules(&specs), "# pcbcraft: end");
+    assert!(rules.contains("(constraint skew (max 5.0000mm))"), "{rules}");
+    let read = classes::read_against(&rules);
+    assert_eq!(read.len(), 1, "{rules}");
+    assert_eq!(read[0].0, "ADDR");
+    assert_eq!(read[0].1, specs[0].against[0]);
+    let before = drc::check(&board);
+    let t = tune::tune_against(&mut board, &read[0].1, None, &TuneParams::default());
+    assert!(t.missing.is_empty() && (t.clock - clock_len).abs() < 1e-6, "{t:?}");
+    assert!(t.bumps > 0, "{t:?}");
+    for (x, y) in t.before.iter().zip(&t.after) {
+        assert!(y >= x, "nothing gets shorter: {t:?}");
+        assert!(*y <= clock_len + 1e-6, "nothing past the clock: {t:?}");
+    }
+    assert!(t.outside().is_empty(), "all came into the window: {t:?}");
+    let after = drc::check(&board);
+    assert_eq!((after.violations.len(), after.missing_links()), (before.violations.len(), before.missing_links()));
+}

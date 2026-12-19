@@ -167,6 +167,12 @@ first, then the supplies by the number of pads on them. Show the user the rankin
 propose (two is usual), then `pcbcraft planes board.kicad_pcb --count N`, or `--net NAME` in order when the user
 wants it otherwise. Do it before routing: making planes removes the tracks.
 
+A layer split between supplies (a core supply under the processor, the rest of the layer 3.3 V): the plane first,
+then `pcbcraft planes board.kicad_pcb --island In2.Cu:+1V35` for each other supply - an island over the net's pads
+(or `--island In2.Cu:+1V35:X0,Y0,X1,Y1` over a rectangle), above the plane in priority, so KiCad pours it there and
+the router takes it as that net's plane. When the pads spread over most of the board it says so: give the
+rectangle. Vias of the plane left in the island are said; `route --rest` gives them new ones.
+
 ## Blind and buried vias
 
 Only as the fab makes them: `route --blind` uses laser holes one layer deep from each outer layer, buried holes

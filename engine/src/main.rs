@@ -99,6 +99,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            fab's own if one takes them, else one made for them (laser
                                            prepreg in the steps), to agree with the fab, and how the
                                            board is made, step by step
+  pcbcraft planes BOARD --island LAYER:NET[:X0,Y0,X1,Y1]... [-o OUT]
+                                           islands of other supplies on a plane layer (In2.Cu:+1V35):
+                                           a zone over the rectangle, or over the net's pads, above the
+                                           plane in priority so KiCad pours it there; the rest of the
+                                           layer keeps its plane. Vias of the plane left in an island
+                                           are said: route --rest gives them new ones
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
@@ -2233,6 +2239,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         return Ok(only.is_empty());
     }
     let skews = match_skews(&b, &doc, &a)?;
+    let against = against_misses(&b, &doc, &a)?;
     if a.has("json") {
         let mut j = rep.to_json(&b);
         let st = pcbcraft::fiducial::status(&b, &doc, pcbcraft::fiducial::Params::default().clear);
@@ -2256,10 +2263,14 @@ fn check(argv: &[String]) -> Result<bool, String> {
         j.set("probe", pcbcraft::access::review_excusing(&b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(&a.board()?)).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         j.set("variant_cuts", cuts_json(&pcbcraft::variant::cuts(&b)));
+        j.set("against", Json::Arr(against.iter().map(|(net, len, lo, hi)| Json::obj(vec![("net", net.as_str().into()), ("mm", ((len * 100.0).round() / 100.0).into()), ("from", ((lo * 100.0).round() / 100.0).into()), ("to", ((hi * 100.0).round() / 100.0).into())])).collect()));
         println!("{}", j.pretty());
     } else {
         print_check(&b, &rep);
         print_skews(&skews);
+        for (net, len, lo, hi) in &against {
+            println!("  against    {net} {len:.2} mm, the clock's window {lo:.2} to {hi:.2} mm: {}", if len < lo { "pcbcraft tune BOARD lengthens it" } else { "longer than the clock allows: route it shorter, or the clock longer" });
+        }
         print_near(&b, &pcbcraft::classes::near(&b));
         print_marks(&b, &a.board()?);
         for n in pcbcraft::testpoints::review(&b) {
@@ -2275,7 +2286,30 @@ fn check(argv: &[String]) -> Result<bool, String> {
             println!("  variant    {}", c.say());
         }
     }
-    Ok(rep.clean() && skews.is_empty())
+    Ok(rep.clean() && skews.is_empty() && against.is_empty())
+}
+
+/// The nets held against a clock that lie outside its window: name, length, the window (PCB-425).
+fn against_misses(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<Vec<(String, f64, f64, f64)>, String> {
+    let dru = a.board()?.with_extension("kicad_dru");
+    let list = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_against(&t)).unwrap_or_default();
+    let stack = stack_for(b, doc, a).ok().map(|s| s.0);
+    let routed = |n: usize| b.tracks.iter().any(|t| t.net == n);
+    let mut out = Vec::new();
+    for (_, g) in &list {
+        let clock = g.clock.iter().filter_map(|n| b.net_id(n)).filter(|&n| routed(n)).map(|n| pcbcraft::tune::length(b, n, stack.as_ref())).fold(f64::INFINITY, f64::min);
+        if !clock.is_finite() {
+            continue;
+        }
+        let (lo, hi) = (clock + g.from, clock + g.to);
+        for n in g.nets.iter().filter_map(|n| b.net_id(n)).filter(|&n| routed(n)) {
+            let len = pcbcraft::tune::length(b, n, stack.as_ref());
+            if len < lo - 1e-6 || len > hi + 1e-6 {
+                out.push((b.net_name(n).to_string(), len, lo, hi));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The length matches of the board's classes that are out of range: their nets, the range, and the
@@ -5079,6 +5113,10 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("list") {
         return Ok(true);
     }
+    let islands = a.all("island");
+    if !islands.is_empty() {
+        return planes_islands(&a, &path, b, doc, &islands);
+    }
     let inner = b.layers.len().saturating_sub(2);
     if inner == 0 {
         return Err("a two layer board has no inner layer for a plane: pcbcraft layers BOARD 4 first".into());
@@ -5105,6 +5143,62 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
     let made: Vec<String> = rep.made.iter().map(|(l, n, _)| format!("{n} on {l}")).collect();
     record(&a, &out, &b, &drc::check(&b), "planes", &format!("planes {}", made.join(", ")), Json::Null)?;
+    Ok(true)
+}
+
+/// `planes BOARD --island LAYER:NET[:X0,Y0,X1,Y1]...`: islands of supplies on a plane layer
+/// (PCB-426), each over the rectangle given or over its net's pads.
+fn planes_islands(a: &Args, path: &Path, b: Board, mut doc: kicad::Doc, islands: &[String]) -> Result<bool, String> {
+    let mut made: Vec<String> = Vec::new();
+    let mut on_layer: HashMap<usize, i64> = HashMap::new();
+    for spec in islands {
+        let bad = || format!("--island {spec}: LAYER:NET, or LAYER:NET:X0,Y0,X1,Y1 for the rectangle (In2.Cu:+1V35)");
+        let mut it = spec.splitn(3, ':');
+        let (Some(ln), Some(nn)) = (it.next(), it.next()) else { return Err(bad()) };
+        let layer = b.layers.iter().position(|l| l == ln).ok_or_else(|| format!("--island {spec}: no layer {ln} (the board has {})", b.layers.join(", ")))?;
+        let net = b.net_id(nn).ok_or_else(|| format!("--island {spec}: no net named '{nn}'"))?;
+        let rect = match it.next() {
+            None => None,
+            Some(r) => {
+                let v: Vec<f64> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if v.len() != 4 {
+                    return Err(bad());
+                }
+                Some([v[0], v[1], v[2], v[3]])
+            }
+        };
+        if b.plane_layer_mask() & (1 << layer) == 0 && !on_layer.contains_key(&layer) {
+            println!("  note     {ln} has no plane: an island is taken as its net's plane only on a plane layer; pcbcraft planes BOARD --net NET gives the layer its plane first");
+        }
+        let after = on_layer.entry(layer).or_insert(0);
+        let i = pcbcraft::planes::island(&b, &mut doc, layer, net, rect, *after)?;
+        *after += 1;
+        println!(
+            "  island   {}: {} over ({:.2}, {:.2})–({:.2}, {:.2}), {:.0} % of the board, priority {}; {} of its pads inside{}",
+            i.layer,
+            i.net,
+            i.rect[0],
+            i.rect[1],
+            i.rect[2],
+            i.rect[3],
+            i.share * 100.0,
+            i.priority,
+            i.pads_in,
+            if i.pads_out > 0 { format!(", {} outside reach it by tracks", i.pads_out) } else { String::new() }
+        );
+        if rect.is_none() && i.share > 0.5 {
+            println!("  note     the pads of {} spread over most of the board: give the island's rectangle (--island {}:{}:X0,Y0,X1,Y1)", i.net, i.layer, i.net);
+        }
+        for (n, k) in &i.cut_off {
+            println!("  cut off  {k} via(s) of {n} stand in the island and reach its plane there no more: pcbcraft route {} --rest gives them new ones", path.display());
+        }
+        made.push(format!("{} on {}", i.net, i.layer));
+    }
+    let out = a.out(path)?;
+    save_over(&b, &doc, path, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {} (KiCad fills the islands, or pcbcraft fab does; route again for their vias)", out.display());
+    let (b2, _) = kicad::load(&out)?;
+    record(a, &out, &b2, &drc::check(&b2), "planes", &format!("islands {}", made.join(", ")), Json::Null)?;
     Ok(true)
 }
 
@@ -11693,6 +11787,12 @@ fn classes_cmd(argv: &[String]) -> Result<bool, String> {
         let lengths: Vec<String> = m.nets.iter().map(|n| b.nets.iter().position(|x| x == n).map(|i| format!("{n} {:.2} mm", pcbcraft::tune::length(&b, i, stack.as_ref()))).unwrap_or_else(|| format!("{n} (no such net)"))).collect();
         println!("  match      within {} mm: {}", m.within, lengths.join(", "));
     }
+    for (class, g) in std::fs::read_to_string(&dru).map(|t| classes::read_against(&t)).unwrap_or_default() {
+        let len = |n: &String| b.nets.iter().position(|x| x == n).filter(|&i| b.tracks.iter().any(|t| t.net == i)).map(|i| pcbcraft::tune::length(&b, i, stack.as_ref()));
+        let clock = g.clock.iter().filter_map(len).fold(f64::INFINITY, f64::min);
+        let window = if clock.is_finite() { format!(" ({:.2} to {:.2} mm now)", clock + g.from, clock + g.to) } else { " (the clock not routed yet)".to_string() };
+        println!("  against    {class}: {} nets {} to {} mm beside the clock {}{window}", g.nets.len(), g.from, g.to, g.clock.join(" "));
+    }
     // Classes held to an impedance: does their width still agree with the build-up?
     let held = std::fs::read_to_string(&dru).map(|t| classes::read_impedances(&t)).unwrap_or_default();
     if let (false, Some(st)) = (held.is_empty(), stack.as_ref()) {
@@ -11762,16 +11862,20 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
     let dru = path.with_extension("kicad_dru");
     let named = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches_named(&t)).unwrap_or_default();
     let matches: Vec<pcbcraft::classes::Match> = named.iter().map(|x| x.1.clone()).collect();
-    if matches.is_empty() {
-        println!("tune       no lengths are asked to agree: give a class \"pairs\" or a \"match\" (pcbcraft classes BOARD --apply FILE)");
+    let against = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_against(&t)).unwrap_or_default();
+    if matches.is_empty() && against.is_empty() {
+        println!("tune       no lengths are asked to agree: give a class \"pairs\", a \"match\" or an \"against\" (pcbcraft classes BOARD --apply FILE)");
         return Ok(true);
     }
     // --match: the matches of the classes named, or with the nets named.
     let mut only = Vec::new();
+    let mut only_against: Vec<usize> = Vec::new();
     if let Some(list) = a.get("match") {
         for want in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
             let hit: Vec<usize> = named.iter().enumerate().filter(|(_, (class, m))| class == want || m.nets.iter().any(|n| n == want || n.trim_start_matches('/') == want.trim_start_matches('/'))).map(|(i, _)| i).collect();
-            if hit.is_empty() {
+            let by_clock: Vec<usize> = against.iter().enumerate().filter(|(_, (class, g))| class == want || g.nets.iter().any(|n| n == want || n.trim_start_matches('/') == want.trim_start_matches('/'))).map(|(i, _)| i).collect();
+            only_against.extend(by_clock.iter().copied());
+            if hit.is_empty() && by_clock.is_empty() {
                 let mut classes: Vec<&str> = named.iter().map(|x| x.0.as_str()).collect();
                 classes.dedup();
                 return Err(format!("--match {want}: no match of that class nor with that net; the classes with matches: {}", classes.join(", ")));
@@ -11787,7 +11891,8 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
     let before = drc::check(&b);
     // A net not joined yet has the length of the copper laid so far, not its own.
     let open: std::collections::BTreeSet<usize> = before.unconnected.iter().map(|u| u.0).collect();
-    let done = tune::tune(&mut b, &matches, stack.as_ref(), &p);
+    // --match that names only lengths held against a clock tunes no match.
+    let done = if a.get("match").is_some() && p.only.is_empty() { Vec::new() } else { tune::tune(&mut b, &matches, stack.as_ref(), &p) };
     let mut all = true;
     for t in &done {
         let pairs: Vec<String> = t.nets.iter().zip(t.before.iter().zip(&t.after)).map(|(n, (x, y))| if (x - y).abs() < 1e-6 { format!("{n} {y:.2}") } else { format!("{n} {x:.2} -> {y:.2}") }).collect();
@@ -11803,6 +11908,33 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
             println!("  open       {}: not joined yet, so the length is of the copper laid so far; route it first (pcbcraft route BOARD --link NET)", unjoined.join(", "));
             all = false;
         }
+    }
+    let mut held_bumps = 0;
+    for (k, (class, g)) in against.iter().enumerate() {
+        if a.get("match").is_some() && !only_against.contains(&k) {
+            continue;
+        }
+        let t = tune::tune_against(&mut b, g, stack.as_ref(), &p);
+        held_bumps += t.bumps;
+        if !t.missing.is_empty() {
+            println!("  no track   {}: nothing to hold against the clock ({class})", t.missing.join(", "));
+            all = false;
+            continue;
+        }
+        let out = t.outside();
+        let changed: Vec<String> = t.nets.iter().zip(t.before.iter().zip(&t.after)).filter(|(_, (x, y))| (*x - *y).abs() > 1e-6).map(|(n, (x, y))| format!("{n} {x:.2} -> {y:.2}")).collect();
+        println!(
+            "  {}  {class}: {} nets {:.2} to {:.2} mm beside the clock's {:.2} ({} bumps){}{}",
+            if out.is_empty() { "against " } else { "OUTSIDE " },
+            t.nets.len(),
+            t.clock + t.from,
+            t.clock + t.to,
+            t.clock,
+            t.bumps,
+            if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) },
+            if out.is_empty() { String::new() } else { format!("; outside still: {}", out.iter().map(|(n, l)| format!("{n} {l:.2}{}", if *l > t.clock + t.to { " (longer)" } else { " (no room for more)" })).collect::<Vec<_>>().join(", ")) }
+        );
+        all &= out.is_empty();
     }
     let after = drc::check(&b);
     let errors = |r: &drc::Report| r.violations.len() + r.missing_links();
@@ -11838,16 +11970,18 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
         }
         return Err(format!("{said}: nothing written (-o OUT writes them to another file for a look)"));
     }
-    if done.iter().any(|t| t.bumps > 0) {
+    if done.iter().any(|t| t.bumps > 0) || held_bumps > 0 {
         let out = a.out(&path)?;
         save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
         println!("wrote {}", out.display());
         record(&a, &out, &b, &after, "tune", &format!("{} matches", done.len()), Json::Null)?;
     } else {
-        let why = if done.iter().all(|t| t.missing.is_empty() && t.ok()) {
+        let why = if all {
             "every match is within its tolerance already"
         } else if done.iter().any(|t| !t.missing.is_empty()) {
             "a net of a match has no track (named above)"
+        } else if done.iter().all(|t| t.ok()) {
+            "what is named above is longer than its clock allows, or had no room for a bump"
         } else {
             "no straight run of the short nets had room for a bump (named above)"
         };
