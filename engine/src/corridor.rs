@@ -1851,6 +1851,53 @@ pub fn drawn(b: &Board, c: &Saved) -> Option<(Vec<Pt>, f64)> {
     Some((path, width))
 }
 
+/// The strips the corridors kept for a board hold for their bundles, as fences for a run of other
+/// nets: tracks and vias of those nets stay out of each strip, a bundle wide along its path, on
+/// the layers the corridor was given (PCB-477). A corridor that shares a net with `nets` holds
+/// nothing for this run. Each with the corridor's name.
+pub fn reserved(b: &Board, kept: &[Saved], nets: &[usize]) -> Vec<(String, Vec<crate::board::Keepout>)> {
+    let mut out = Vec::new();
+    for c in kept {
+        let Ok(own) = crate::link::nets_named(b, &link_words(&c.args)) else { continue };
+        if own.is_empty() || own.iter().any(|n| nets.contains(n)) {
+            continue;
+        }
+        let at = |flag: &str| c.args.iter().position(|w| w == flag).and_then(|i| c.args.get(i + 1));
+        let Some(Ok(path)) = at("--corridor").map(|s| parse(s)) else { continue };
+        let layers = match at("--on") {
+            Some(on) => match crate::link::on_layers(b, on) {
+                Ok(l) => l,
+                Err(_) => continue,
+            },
+            None => b.all_layers(),
+        };
+        let h = bundle_width(b, &own) / 2.0;
+        // In a ball field the lines go each its own way to its ball, not as a bundle: the strip is
+        // held from the field's edge, as the corridor lays it.
+        let (path, _, _) = out_of_fields(b, &path, 0.8, h);
+        if path.len() < 2 {
+            continue;
+        }
+        let fence = |poly: Vec<Pt>| crate::board::Keepout { poly, layers, no_tracks: true, no_vias: true, no_pour: false, no_parts: false };
+        let mut f: Vec<crate::board::Keepout> = Vec::new();
+        for w in path.windows(2) {
+            let d = w[1] - w[0];
+            if d.len() < 1e-9 {
+                continue;
+            }
+            let n = Pt::new(-d.y, d.x) * (h / d.len());
+            f.push(fence(turned(vec![w[0] + n, w[1] + n, w[1] - n, w[0] - n])));
+        }
+        // The bends: a round joint where two legs meet (the ends are left to the pads).
+        let r = h / (std::f64::consts::PI / JOINT as f64).cos();
+        for &p in &path[1..path.len() - 1] {
+            f.push(fence(turned((0..JOINT).map(|k| p + crate::geom::rot(Pt::new(r, 0.0), 360.0 * k as f64 / JOINT as f64)).collect())));
+        }
+        out.push((c.name.clone(), f));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::peel;
