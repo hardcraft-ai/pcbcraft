@@ -402,8 +402,22 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     };
     match &router {
         Some(r) => escape_lines(p, r).into_iter().for_each(say),
-        // Nothing was routed (a pair laid side by side, or every net whole): the names were not looked at.
-        None if !p.in_pad.is_empty() => say(format!("  named      0 of {} pad(s) named with --in-pad got their via in the pad: nothing was routed in this run", p.in_pad.len())),
+        // No router ran (a pair laid side by side, or every net whole): the pads named are told by
+        // the vias that stand in them now (PCB-443).
+        None if !p.in_pad.is_empty() => {
+            let pads = b.abs_pads();
+            let has_via = |w: &String| -> bool {
+                let Some((r, n)) = w.split_once('.') else { return false };
+                pads.iter().any(|ap| b.parts[ap.part].refdes == r && b.parts[ap.part].pads[ap.pad].name == n && b.vias.iter().any(|v| v.net == ap.net && ap.shape.sdf(v.pos) <= 1e-6))
+            };
+            let given = p.in_pad.iter().filter(|w| has_via(w)).count();
+            let none: Vec<&str> = p.in_pad.iter().filter(|w| !has_via(w)).map(|w| w.as_str()).collect();
+            say(format!(
+                "  named      {given} of {} pad(s) named with --in-pad have their via in the pad{}",
+                p.in_pad.len(),
+                if none.is_empty() { String::new() } else { format!("; none in {} (no router ran in this run to set them)", none.join(" ")) }
+            ))
+        }
         None => {}
     }
     (b.apart, b.class_layers, b.class_no_vias) = apart_before;

@@ -343,3 +343,31 @@ fn laid_anew_round_an_avoid_a_net_does_not_get_back_the_copper_in_it() {
     assert!(lines.iter().any(|l| l.starts_with("  open       B:") && l.contains("--avoid or --on keeps it out")), "{lines:?}");
     assert!(!x.tracks.iter().any(|t| t.net == nb && t.a.x.max(t.b.x) > 10.0 && t.a.x.min(t.b.x) < 20.0), "nothing of B in the avoided area");
 }
+
+/// A pair laid side by side runs no router: the pads named with --in-pad are told by the vias that
+/// stand in them, not as "0 of N" (PCB-443).
+#[test]
+fn a_pair_tells_the_named_pads_by_the_vias_in_them() {
+    use pcbcraft::link;
+    let text = r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "P") (net 2 "N") (net 3 "X")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "BGA" (layer "F.Cu") (at 8 10) (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))
+    (pad "A1" smd circle (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 1 "P"))
+    (pad "A2" smd circle (at 0 0.8) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 2 "N"))
+    (pad "B1" smd circle (at -0.8 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 3 "X")))
+  (footprint "J" (layer "F.Cu") (at 22 10) (property "Reference" "J1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 1 "P"))
+    (pad "2" smd rect (at 0 0.8) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net 2 "N")))
+  (via locked (at 8 10) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1"))
+  (via locked (at 8 10.8) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net 2) (uuid "v2"))
+)"#;
+    let (mut b, _) = kicad::parse(text).unwrap();
+    let (pn, nn) = (b.net_id("P").unwrap(), b.net_id("N").unwrap());
+    let p = RouteParams { grid: 0.1, in_pad: vec!["U1.A1".into(), "U1.A2".into(), "U1.B1".into()], ..RouteParams::default() };
+    let (lines, say) = told();
+    link::run(&mut b, &link::Ask { nets: vec![pn, nn], pair: Some((pn, nn)), width: Some(0.15), gap: Some(0.25), ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    assert!(lines.iter().any(|l| l.contains("named      2 of 3 pad(s) named with --in-pad have their via in the pad; none in U1.B1")), "{lines:?}");
+}
