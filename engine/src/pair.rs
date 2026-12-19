@@ -299,9 +299,12 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     let lay = |pts: &[Pt], layers: &[usize]| -> Result<(Vec<Track>, Vec<Via>), String> {
         // Which side each net runs on: as its pad stands beside the start of the line. At the
         // other end it must stand on the same side, or the two would have to cross.
-        let sp = side_of(breakout[0].0, pts[0], unit(pts[1] - pts[0]));
+        // An end that fans out (its pins far apart, a ball field) takes the two lines to their
+        // pins on their own, through vias, so they may cross there: the side is the other end's,
+        // and two such ends need none (PCB-467).
         let last = pts.len() - 1;
-        if side_of(breakout[1].0, pts[last], unit(pts[last] - pts[last - 1])) != sp {
+        let sp = if split[0] && !split[1] { side_of(breakout[1].0, pts[last], unit(pts[last] - pts[last - 1])) } else { side_of(breakout[0].0, pts[0], unit(pts[1] - pts[0])) };
+        if !split[0] && !split[1] && side_of(breakout[1].0, pts[last], unit(pts[last] - pts[last - 1])) != sp {
             return Err(format!(
                 "{} runs on the {} at one end and on the other side at the other: the pair would have to cross. Turn one end over (swap the pins in the schematic, or turn the part), or lay the crossing by hand",
                 board.net_name(p),

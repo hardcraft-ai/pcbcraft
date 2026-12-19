@@ -135,9 +135,16 @@ fn a_pair_goes_into_its_own_pads_on_any_grid() {
 
 /// The jack of #24: the pair's two pins in different rows 3.8 mm apart, a pin of another net
 /// between them. The pair comes side by side to the front of the jack, and each line goes its
-/// own way to its pin from there.
+/// own way to its pin from there; also with the chip's two pins the other way round, where the
+/// lines of the fan-out cross each other on two layers instead of the pair (PCB-467).
 #[test]
 fn a_pair_fans_out_into_pins_in_two_rows() {
+    for swap in [false, true] {
+        fans_out_into_pins_in_two_rows(swap);
+    }
+}
+
+fn fans_out_into_pins_in_two_rows(swap: bool) {
     let text = r#"(kicad_pcb (version 20241229) (generator "test")
   (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
   (net 0 "") (net 1 "DP") (net 2 "DN") (net 3 "X") (net 4 "Y")
@@ -151,7 +158,8 @@ fn a_pair_fans_out_into_pins_in_two_rows() {
     (pad "4" thru_hole circle (at 1.2 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 3 "X"))
     (pad "6" thru_hole circle (at -1.34 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 1 "DP")))
 )"#;
-    let (mut b, _) = kicad::parse(text).unwrap();
+    let text = if swap { text.replace("(at -0.25 0) (size 0.25 0.88)", "(at X 0) (size 0.25 0.88)").replace("(at 0.25 0) (size 0.25 0.88)", "(at -0.25 0) (size 0.25 0.88)").replace("(at X 0)", "(at 0.25 0)") } else { text.to_string() };
+    let (mut b, _) = kicad::parse(&text).unwrap();
     b.rules.clearance = 0.15;
     b.rules.hole_clearance = 0.15;
     for c in b.classes.iter_mut() {
@@ -159,9 +167,9 @@ fn a_pair_fans_out_into_pins_in_two_rows() {
     }
     let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
     let r = pair::route(&mut b, p, n, (0.24, 0.19, 0.6, 0.3), &[], &RouteParams { grid: 0.1, ..RouteParams::default() });
-    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    assert!(r.ok, "swapped {swap}: {:?} {:?}", r.why, r.failed);
     let chk = drc::check(&b);
-    assert!(chk.clean(), "{:?} {:?}", chk.violations, chk.unconnected);
+    assert!(chk.clean(), "swapped {swap}: {:?} {:?}", chk.violations, chk.unconnected);
     // Side by side most of the way: a piece of each, longer than 10 mm, at the pair's pitch.
     let long = |net: usize| b.tracks.iter().filter(|t| t.net == net && t.a.dist(t.b) > 10.0).count();
     assert!(long(p) >= 1 && long(n) >= 1, "{:?}", b.tracks);

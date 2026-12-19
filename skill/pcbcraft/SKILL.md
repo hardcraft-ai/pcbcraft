@@ -901,7 +901,8 @@ The steps, in this order, before the rest of the board is routed:
    two balls rows apart) the fan-out goes down through a via in each ball and runs between the balls below,
    leaving every other ball that has no way out yet the room for its own via, so lay the pair before the
    lanes round it (`--in-pad` names the two balls). It is refused, with the reason, where the pair would cross (pins the other way
-   round at one end), has no room, or a line of the fan-out finds no way to its pin. Nets with more pads than two (a
+   round at one end; where an end fans out the two lines cross there instead, each on its way to its pin through
+   vias, as the strobes of a DDR lane often must), has no room, or a line of the fan-out finds no way to its pin. Nets with more pads than two (a
    terminating resistor across the pair, a probe resistor) run as a pair between the two parts with a pad of each and
    the most pins, the chips; the other pads are joined to it afterwards by plain tracks (the `ends` line names them).
    When a pair is laid again and comes out worse than before, nothing is written. Its centre line is as wide as both tracks and the gap: lay pairs before
