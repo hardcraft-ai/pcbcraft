@@ -30,6 +30,9 @@ pub struct Ask {
     pub lanes: Vec<crate::board::Track>,
     /// And the vias between them, where a bundle changes layer (`corridor::change`).
     pub vias: Vec<crate::board::Via>,
+    /// Pads of the parts the bundle passes on its way (fly-by, `corridor::taps`), (part, pad),
+    /// that have no stub yet: joined to the lanes after the bundle is laid from end to end.
+    pub taps: Vec<(usize, usize)>,
 }
 
 /// How it went. The board is as it is to be written.
@@ -227,6 +230,63 @@ fn drop_jogs(b: &mut Board, nets: &[usize]) {
 
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
 pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
+    if ask.taps.is_empty() {
+        return run_lanes(b, ask, p, say);
+    }
+    // Fly-by (PCB-437): the bundle is laid and joined from end to end first, with the pads of the
+    // parts it passes left out of its nets for that time, so that nothing of it is led round by
+    // them; then each of those pads is joined to its lane, the lanes held as they are, and the
+    // router's shortest way from a pad to the copper of its net is the stub.
+    let mut hidden: Vec<(usize, usize, usize)> = Vec::new();
+    for &(q, d) in &ask.taps {
+        let pad = &mut b.parts[q].pads[d];
+        if ask.nets.contains(&pad.net) {
+            hidden.push((q, d, pad.net));
+            pad.net = crate::board::NO_NET;
+        }
+    }
+    let mut done = run_lanes(b, ask, p, say);
+    for &(q, d, n) in &hidden {
+        b.parts[q].pads[d].net = n;
+    }
+    let had: Vec<(Pt, Pt, usize, usize)> = b.tracks.iter().map(|t| (t.a, t.b, t.layer, t.net)).collect();
+    let names: Vec<String> = ask.taps.iter().map(|&(q, d)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name)).collect();
+    say(format!("taps       {} pad(s) of the parts the bundle passes, joined to their lanes by the router: {}", names.len(), names.join(" ")));
+    let stubs = Ask { nets: ask.nets.clone(), fence: ask.fence.clone(), width: ask.width, gap: ask.gap, via: ask.via, ..Default::default() };
+    let more = run_on(b, &stubs, p, say);
+    done.backed.extend(more.backed);
+    done.reopened.extend(more.reopened);
+    done.kept.extend(more.kept);
+    done.check = drc::check(b);
+    for x in done.report.nets.iter_mut() {
+        x.2 = done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1);
+    }
+    // How long the stubs are: the new copper of each net laid to the pad of its own nearest to it.
+    let pads = b.abs_pads();
+    let mut long: Vec<(usize, f64)> = Vec::new();
+    for &(q, _) in &ask.taps {
+        if !long.iter().any(|x| x.0 == q) {
+            long.push((q, 0.0));
+        }
+    }
+    let mut per_pad: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
+    for t in b.tracks.iter().filter(|t| ask.nets.contains(&t.net) && !had.iter().any(|h| h.0 == t.a && h.1 == t.b && h.2 == t.layer && h.3 == t.net)) {
+        let mid = (t.a + t.b) * 0.5;
+        if let Some(ap) = pads.iter().filter(|ap| ap.net == t.net && ask.taps.contains(&(ap.part, ap.pad))).min_by(|x, y| x.shape.c.dist(mid).total_cmp(&y.shape.c.dist(mid))) {
+            *per_pad.entry((ap.part, ap.pad)).or_insert(0.0) += t.a.dist(t.b);
+        }
+    }
+    for ((q, _), l) in per_pad {
+        if let Some(x) = long.iter_mut().find(|x| x.0 == q) {
+            x.1 = x.1.max(l);
+        }
+    }
+    let told: Vec<String> = long.iter().map(|&(q, l)| format!("{} {:.1} mm", b.parts[q].refdes, l)).collect();
+    say(format!("  stubs      longest the router laid from a pad to its lane: {}", told.join(", ")));
+    done
+}
+
+fn run_lanes(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
     if ask.lanes.is_empty() {
         return run_on(b, ask, p, say);
     }

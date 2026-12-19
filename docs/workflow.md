@@ -347,6 +347,10 @@ layer:
 pcbcraft route board.kicad_pcb --link D0,D1,D2,D3 --corridor 9,7.75,14,7.75,14,17,32,17 --on F.Cu,B.Cu --change-at 22,17
 ```
 
+Parts the path passes between its ends (a fly-by: memory chips along an address bus) get their pads joined from
+the lanes: a via on each pad's lane across from it and a straight stub to the pad, with the bundle on a layer the
+pads are not on (`--on In1.Cu,F.Cu`). The `fly-by` lines tell the stubs.
+
 The command tells what it made of it before it routes: how wide and long the corridor is, how many of these
 tracks fit side by side, at which parts the pads are, and the order of the lanes. It refuses, with the reason,
 a path whose end is too close to the pads for the bundle to fan in, a turn too sharp for the bundle's width, a

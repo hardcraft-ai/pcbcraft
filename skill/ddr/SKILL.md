@@ -95,7 +95,16 @@ Tune the clock pair before the address group, as the window follows it.
 ## Two chips or more (fly-by)
 
 Two chips side by side on one interface share the address group as a fly-by: one line from the processor past
-each chip in turn, ending at a termination. pcbcraft does not yet lay a fly-by along a corridor: a corridor joins
-the pads at its two ends and leaves the chips between them open. Route the fly-by group with the router and the
-corridor between each two chips, one at a time, and say to the user that the order of the chips along the line
-is theirs to check.
+each chip in turn, ending at a termination. Draw the corridor from the processor's pads past the chips to the
+termination resistors, on a layer the chips' balls are not on (an inner layer under them), and name both layers:
+
+```sh
+pcbcraft route BOARD --link /DDR_A0,/DDR_A1,… --corridor X1,Y1,…,Xn,Yn --corridor-width 14 --on In1.Cu,F.Cu --name ADDR
+```
+
+The parts the path passes are taps: the bundle is laid from end to end past them, its lanes spread out by each
+chip, and each ball of the group gets a via on its own lane across from it and a stub to the ball. A `fly-by`
+line per chip tells how many got one and the longest stub; balls a straight stub cannot reach (one behind
+another in the field) are joined by the router afterwards, and a `stubs` line gives their length. Keep the stubs
+short (the hardware guide gives a limit): the path close along the chips. The chips are passed in the order the
+path comes to them.

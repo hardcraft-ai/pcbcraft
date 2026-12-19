@@ -817,6 +817,14 @@ over about a millimetre a lane). An order one change cannot reach is refused, wi
 or the far end left to the router. The change spreads wider than the bundle; a corridor too narrow for it is
 refused with the width it needs.
 
+A part of these nets that the path passes on its way, not at either end (fly-by: memory chips on an address bus,
+a row of connectors), is a tap: the bundle is laid from end to end past it, and each pad of the nets on it gets a
+via on its own lane right across from the pad and a straight stub to it on the pad's layer, the lanes spread out
+by the part where they stand too close for the vias. For that the bundle goes on a layer the pads are not on
+(`--on In1.Cu,F.Cu`, the bundle's layer first). A `fly-by` line per part tells how many pads got a stub and the
+longest; a pad a straight stub cannot reach is joined by the router after the bundle (`taps` and `stubs` lines).
+A pad left outside the corridor on purpose is not a tap.
+
 - **The path says where the bundle should go, the corridor's width how far from it it may.** Left out, the width
   is twice the bundle's with its clearances, which always holds the fans at the ends; `--corridor-width` gives
   more (a narrower one than the fans need is refused, with the figure). Inside it the path is moved where that
