@@ -2457,8 +2457,15 @@ fn render(argv: &[String]) -> Result<bool, String> {
         println!("wrote {out}: {:.1} mm around ({:.2}, {:.2}) on {}, {:.0} pixels per mm", 2.0 * radius, at.x, at.y, b.layers.get(layer).map(|s| s.as_str()).unwrap_or("?"), px);
         return Ok(true);
     }
-    write_svg(&b, Path::new(out))?;
-    println!("wrote {out}");
+    // The corridors kept with the board, over it (PCB-435).
+    let kept: Vec<(String, Vec<pcbcraft::geom::Pt>, f64)> = a.board().ok().and_then(|p| pcbcraft::corridor::saved(&p).ok()).unwrap_or_default().iter().filter_map(|c| pcbcraft::corridor::drawn(&b, c).map(|(p, w)| (c.name.clone(), p, w))).collect();
+    if kept.is_empty() {
+        write_svg(&b, Path::new(out))?;
+    } else {
+        let rep = drc::check(&b);
+        std::fs::write(out, svg::render_corridors(&b, &rep.airwires, &kept)).map_err(|e| format!("{out}: {e}"))?;
+    }
+    println!("wrote {out}{}", if kept.is_empty() { String::new() } else { format!(", with the corridor(s) {}", kept.iter().map(|k| k.0.as_str()).collect::<Vec<_>>().join(", ")) });
     Ok(true)
 }
 

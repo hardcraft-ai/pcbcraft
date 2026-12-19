@@ -20,6 +20,28 @@ pub fn render(board: &Board, airwires: &[(Pt, Pt, usize)]) -> String {
     render_in(board, airwires, None)
 }
 
+/// [`render`] with corridors over it: each path's strip, its name at the start (PCB-435).
+pub fn render_corridors(board: &Board, airwires: &[(Pt, Pt, usize)], corridors: &[(String, Vec<Pt>, f64)]) -> String {
+    let mut s = render(board, airwires);
+    if corridors.is_empty() {
+        return s;
+    }
+    let mut over = String::from(r##"<g fill="none" stroke-linejoin="round" stroke-linecap="round">"##);
+    for (name, path, width) in corridors {
+        let pts: Vec<String> = path.iter().map(|p| format!("{:.3},{:.3}", p.x, p.y)).collect();
+        let _ = write!(over, r##"<polyline points="{}" stroke="#ffb000" stroke-opacity="0.22" stroke-width="{width:.3}"/>"##, pts.join(" "));
+        let _ = write!(over, r##"<polyline points="{}" stroke="#ffb000" stroke-width="0.08" stroke-dasharray="0.6 0.4"/>"##, pts.join(" "));
+        if let Some(p) = path.first() {
+            let _ = write!(over, r##"<text x="{:.3}" y="{:.3}" font-size="1.2" fill="#ffb000" stroke="none" font-family="sans-serif">{}</text>"##, p.x, p.y - width / 2.0 - 0.3, name.replace('&', "&amp;").replace('<', "&lt;"));
+        }
+    }
+    over.push_str("</g>");
+    if let Some(i) = s.rfind("</g></svg>") {
+        s.insert_str(i + 4, &over);
+    }
+    s
+}
+
 /// The board within a window only, when one is given: what lies outside it is left out, so that
 /// a detail of a big board is a small picture.
 pub fn render_in(board: &Board, airwires: &[(Pt, Pt, usize)], window: Option<Aabb>) -> String {
