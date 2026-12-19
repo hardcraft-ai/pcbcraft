@@ -238,6 +238,9 @@ Once the circuit is in sheets, the sheet that holds their boxes is drawn as a bl
 - The wires and labels that joined the boxes before are taken away and drawn anew; what else is on the sheet
   (connectors, notes, a part or two) is moved in its groups below or beside the boxes, whichever fits the
   smaller paper, and the paper is set.
+- A free text that says a box's name (a heading from before the parts went into their sheet) goes onto that
+  sheet; one that stands by no part on this sheet is said, with the command to move it (`text --to SHEET`) or
+  take it away.
 - A net that had a label on the sheet keeps its name, even where a straight wire alone would join it: net
   classes and the board go by the names. `--rename` lets a net joined by a plain wire lose its label (KiCad
   then names it after a pin): run `update BOARD` after.
@@ -360,7 +363,9 @@ It reads where KiCad draws each text (kicad-cli), so it needs KiCad. A supply sy
 `--dry-run` lists the collisions without
 writing: use it as the check after any change to a sheet. Labels stay on their wires and power symbols with their
 names: what is left is said, and is for moving the wires or the parts (`set --at`). `\n` in the words of `text` starts a new line. A free text no longer wanted:
-`pcbcraft schematic text FILE "Words" --remove [--at X,Y]`.
+`pcbcraft schematic text FILE "Words" --remove [--at X,Y]`. One that belongs on another sheet:
+`pcbcraft schematic text FILE "Words" --to SHEET [--at X,Y]` (it keeps its place). `sheet --new` takes a heading
+along with its parts: a free text within 10 mm of the parts that go, nearer to them than to any part that stays.
 
 ## Checking that the circuit did not change
 

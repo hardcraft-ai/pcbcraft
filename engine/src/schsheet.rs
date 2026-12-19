@@ -105,7 +105,8 @@ enum Mark {
 
 impl Doc {
     /// A hierarchical label at a pin: on its wire when it has one, else at the end of a stub.
-    fn hier_at(&mut self, q: &PinAt, name: &str, shape: &str) -> Result<(), String> {
+    /// A net that has its hierarchical label already gets a plain label: one port a net.
+    fn hier_at(&mut self, q: &PinAt, name: &str, shape: &str, port: bool) -> Result<(), String> {
         let pts = self.points();
         let here = self.at_pin(q, &pts);
         let e = if here.iter().any(|s| s == "wire") {
@@ -116,8 +117,18 @@ impl Doc {
             self.push(w);
             e
         };
-        let u = self.uuid();
-        self.push(hier_label(name, shape, e, q.out, u));
+        if port {
+            let u = self.uuid();
+            self.push(hier_label(name, shape, e, q.out, u));
+        } else {
+            let u = self.uuid();
+            let mut l = hier_label(name, shape, e, q.out, u);
+            if let Sx::List(v) = &mut l {
+                v[0] = Sx::atom("label");
+                v.retain(|x| x.head() != "shape");
+            }
+            self.push(l);
+        }
         Ok(())
     }
 }
@@ -400,6 +411,21 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
             }
         }
     }
+    // A free text (a heading, a note) by the parts that go, nearer to them than to any part
+    // that stays, goes with them.
+    let gone: Vec<[f64; 4]> = placed.iter().filter(|p| picked(p)).map(|p| p.bbox).collect();
+    let kept: Vec<[f64; 4]> = placed.iter().filter(|p| !p.power && !picked(p)).map(|p| p.bbox).collect();
+    let off = |r: &[f64; 4], (x, y): (f64, f64)| ((r[0] - x).max(x - r[2]).max(0.0)).hypot((r[1] - y).max(y - r[3]).max(0.0));
+    let mut headings: Vec<String> = Vec::new();
+    for (i, it) in items.iter().enumerate().filter(|(_, it)| it.head() == "text") {
+        let (x, y, _) = at3(it);
+        let to_gone = gone.iter().map(|r| off(r, (x, y))).fold(f64::INFINITY, f64::min);
+        let to_kept = kept.iter().map(|r| off(r, (x, y))).fold(f64::INFINITY, f64::min);
+        if to_gone <= 10.16 && to_gone < to_kept {
+            moving.push(i);
+            headings.push(it.text(1).unwrap_or("").replace('\n', "\\n"));
+        }
+    }
     moving.sort();
     moving.dedup();
 
@@ -412,6 +438,8 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     let box_uuid = src.rng.uuid();
     let new_path = format!("{here_path}/{box_uuid}");
     let mut moved: Vec<Sx> = Vec::new();
+    // The names given their hierarchical label inside; a net gets one, its other labels stay plain.
+    let mut ported: HashSet<String> = HashSet::new();
     {
         let v = src.root.items_mut().ok_or("the sheet is empty")?;
         for &i in moving.iter().rev() {
@@ -419,7 +447,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
             if it.head() == "symbol" {
                 move_paths(&mut it, &here_path, &new_path);
             }
-            if to_hier.contains(&i) {
+            if to_hier.contains(&i) && ported.insert(it.text(1).unwrap_or("").to_string()) {
                 let (x, y, a) = at3(&it);
                 let d = match a as i64 {
                     0 => (1.0, 0.0),
@@ -449,10 +477,20 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     let pboxes: Vec<[f64; 4]> = placed.iter().filter(|p| picked(p)).map(|p| p.bbox).collect();
     let x0 = pboxes.iter().map(|b| b[0]).fold(f64::INFINITY, f64::min);
     let y0 = pboxes.iter().map(|b| b[1]).fold(f64::INFINITY, f64::min);
-    let (bx, by) = o.at.unwrap_or(((x0 / 2.54).floor() * 2.54, (y0 / 2.54).floor() * 2.54));
     let longest = crossing.keys().map(|n| n.len()).max().unwrap_or(0).max(name.len()) as f64;
     let bw = ((longest * 1.27 + 7.62) / 2.54).ceil() * 2.54;
     let bh = (((crossing.len() + 1) as f64 * 2.54).max(10.16) / 2.54).ceil() * 2.54;
+    // Where the parts stood, when that is clear of what stays (the box with its names, the
+    // wires and labels out of its pins); else the free place nearest to it.
+    let outs = crossing.keys().map(|n| super::label_len(n)).fold(0.0, f64::max);
+    let rel = [0.0, -2.54, bw + 5.08 + outs, bh + 2.54];
+    let mine: Vec<[f64; 4]> = root_labels.iter().map(|(nm, p, _)| [p.0 - 1.5, p.1 - 1.5, p.0 + 1.5 + super::label_len(nm), p.1 + 1.5]).collect();
+    let there = ((x0 / 2.54).floor() * 2.54, (y0 / 2.54).floor() * 2.54);
+    let (bx, by) = match o.at {
+        Some(a) => a,
+        None if src.spot_is_free(rel, there, &mine) => there,
+        None => src.free_spot_beside(rel, Some((there, None)), &mine).unwrap_or(there),
+    };
     let page = sch.sheets.iter().filter_map(|s| s.page.parse::<u32>().ok()).max().unwrap_or(1) + 1;
     let mut boxv = vec![
         Sx::atom("sheet"),
@@ -532,7 +570,7 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
 
     // Inside: each moved pin whose net crosses gets its mark.
     let full: Vec<String> = sch.sheets[this].names.iter().cloned().chain(std::iter::once(name.to_string())).collect();
-    let mut said = Vec::new();
+    let mut said: Vec<String> = headings.iter().map(|t| format!("text       \"{t}\" goes with its parts")).collect();
     let mut inner = match open(&root_file, Some(&full.join("/"))) {
         Ok(d) => d,
         Err(e) => return Err(put_back(format!("the new sheet could not be read: {e}"))),
@@ -540,7 +578,10 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     for (r, num_, mark) in &marks {
         let Some((_, q)) = inner.placed().into_iter().filter(|p| &p.reference == r).find_map(|p| p.pins.iter().find(|q| &q.number == num_).cloned().map(|q| (p, q))) else { continue };
         let res = match mark {
-            Mark::Hier(nm, shape) => inner.hier_at(&q, nm, shape),
+            Mark::Hier(nm, shape) => {
+                let port = ported.insert(nm.clone());
+                inner.hier_at(&q, nm, shape, port)
+            }
             Mark::Supply(lib, value) => {
                 let p = inner.placed().into_iter().find(|p| &p.reference == r && p.pins.iter().any(|x| x.number == q.number)).unwrap();
                 if lib.is_empty() {
@@ -568,6 +609,21 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     if !diff.same(false) {
         let lines = crate::same::lines(&diff, false).into_iter().filter(|l| !l.starts_with("name")).collect::<Vec<_>>().join("; ");
         return Err(put_back(format!("the circuit would not be the same, so the files are as they were: {lines}")));
+    }
+    // A PWR_FLAG left on this sheet with no part of its net here any more: KiCad's check reads it
+    // as joined to nothing. It belongs where the rail is made (PCB-430).
+    if let Some(here) = after.sheets.iter().find(|s| s.path == here_path) {
+        for f in here.symbols.iter().filter(|y| y.lib_id == "power:PWR_FLAG") {
+            let Some(n) = f.pins.first().map(|q| q.net) else { continue };
+            let parts_here = n != 0 && here.symbols.iter().any(|y| !y.power && y.pins.iter().any(|q| q.net == n));
+            if !parts_here {
+                let net = after.nets.get(n).filter(|_| n != 0).cloned().unwrap_or_else(|| "nothing".into());
+                said.push(format!(
+                    "warning    {} (PWR_FLAG on {net}) stays on this sheet, where no part of {net} is left: KiCad's check may call it not connected. Put it on the sheet where the rail is made (pcbcraft schematic remove here, then add power:PWR_FLAG there)",
+                    f.reference
+                ));
+            }
+        }
     }
     Ok(SheetDone { file: new_file, parts: want, pins: pins_out, said, renamed: diff.renamed })
 }

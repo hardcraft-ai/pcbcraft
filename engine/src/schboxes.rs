@@ -629,6 +629,36 @@ pub fn lay_out_boxes(file: &Path, sheet: Option<&str>, o: &BoxesOptions) -> Resu
     }
     named.sort();
     named.dedup();
+    // A free text named as a box is that sheet's heading from before it was a sheet: it goes
+    // onto its sheet. Another that stands by no part here is said (PCB-432).
+    let mut headings: Vec<(Sx, String)> = Vec::new();
+    {
+        let names: Vec<String> = boxes.iter().map(|b| b.name.clone()).collect();
+        let v = doc.root.items_mut().ok_or("the sheet is empty")?;
+        let mut i = 0;
+        while i < v.len() {
+            if v[i].head() == "text" {
+                let w = v[i].text(1).unwrap_or("").lines().next().unwrap_or("").trim().to_lowercase();
+                if let Some(b) = names.iter().find(|b| b.to_lowercase() == w) {
+                    headings.push((v.remove(i), b.clone()));
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    for (it, b) in &headings {
+        said.push(format!("text       \"{}\" {} onto its sheet {b}", it.text(1).unwrap_or("").replace('\n', "\\n"), if o.write { "moved" } else { "would go" }));
+    }
+    let parts: Vec<[f64; 4]> = doc.placed().iter().filter(|p| !p.power).map(|p| p.bbox).collect();
+    for it in doc.items().iter().filter(|it| it.head() == "text") {
+        let (x, y, _) = at3(it);
+        let by = parts.iter().any(|r| x > r[0] - 10.16 && x < r[2] + 10.16 && y > r[1] - 10.16 && y < r[3] + 10.16);
+        if !by {
+            let t = it.text(1).unwrap_or("").replace('\n', "\\n");
+            said.push(format!("text       \"{t}\" stands by no part here: pcbcraft schematic text {} \"{t}\" --to SHEET, or --remove", file.display()));
+        }
+    }
     said.append(&mut doc.said);
 
     let mut done = BoxesDone {
@@ -649,6 +679,12 @@ pub fn lay_out_boxes(file: &Path, sheet: Option<&str>, o: &BoxesOptions) -> Resu
     done.renamed = diff.renamed;
     if o.write {
         doc.save()?;
+        for (it, b) in headings {
+            let full: Vec<String> = here.names.iter().cloned().chain(std::iter::once(b)).collect();
+            let mut t = open(file, Some(&full.join("/")))?;
+            t.push_item(it);
+            t.save()?;
+        }
         // The smallest paper the drawing fits, the drawing in its middle.
         layout::layout(file, sheet, None, false, 127.0, true)?;
     }

@@ -121,3 +121,129 @@ fn a_text_of_two_lines_is_taken_away_by_its_words_with_a_new_line_typed() {
     d.save().unwrap();
     assert!(!std::fs::read_to_string(&f).unwrap().contains("Power"));
 }
+
+/// A PWR_FLAG left on a sheet where no part of its rail is left any more is told of (PCB-430).
+#[test]
+fn a_pwr_flag_left_without_its_rail_is_told_of() {
+    use pcbcraft::schedit::{self, AddOptions};
+    if schedit::search(std::path::Path::new("."), &["power".into(), "PWR_FLAG".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-flag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("top.kicad_sch");
+    schedit::create(&f, "test", "A4").unwrap();
+    let mut d1 = schedit::open(&f, None).unwrap();
+    let r1 = d1.add("Device:R", &AddOptions { at: Some((100.0, 60.0)), ..Default::default() }).unwrap();
+    let r2 = d1.add("Device:R", &AddOptions { at: Some((140.0, 60.0)), ..Default::default() }).unwrap();
+    let v1 = d1.add("power:+5V", &AddOptions { at: Some((100.0, 40.0)), ..Default::default() }).unwrap();
+    let v2 = d1.add("power:+5V", &AddOptions { at: Some((140.0, 40.0)), ..Default::default() }).unwrap();
+    let v3 = d1.add("power:+5V", &AddOptions { at: Some((180.0, 40.0)), ..Default::default() }).unwrap();
+    let flag = d1.add("power:PWR_FLAG", &AddOptions { at: Some((180.0, 60.0)), ..Default::default() }).unwrap();
+    let g1 = d1.add("power:GND", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() }).unwrap();
+    let g2 = d1.add("power:GND", &AddOptions { at: Some((140.0, 80.0)), ..Default::default() }).unwrap();
+    d1.save().unwrap();
+    let wire = |a: String, b: String| {
+        let mut d = schedit::open(&f, None).unwrap();
+        d.connect(&[a, b], None, Some("wires"), &[]).unwrap();
+        d.save().unwrap();
+    };
+    wire(format!("{r1}.1"), format!("{v1}.1"));
+    wire(format!("{r2}.1"), format!("{v2}.1"));
+    wire(format!("{flag}.1"), format!("{v3}.1"));
+    wire(format!("{r1}.2"), format!("{g1}.1"));
+    wire(format!("{r2}.2"), format!("{g2}.1"));
+    let o = |n: &str| SheetOptions { name: n.into(), file: None, at: None };
+    let first = make_sheet(&f, None, &[r1.clone()], &o("A")).unwrap();
+    assert!(!first.said.iter().any(|l| l.contains("PWR_FLAG")), "R2 is still on the sheet: {:?}", first.said);
+    let second = make_sheet(&f, None, &[r2.clone()], &o("B")).unwrap();
+    assert!(second.said.iter().any(|l| l.starts_with("warning") && l.contains(&format!("{flag} (PWR_FLAG on +5V)"))), "{:?}", second.said);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_net_that_crosses_to_many_moved_pins_gets_one_port_inside() {
+    // R1, R2 and R3 hang on VREF by their pin 1, wired to R4, which stays.
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let text = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {} {} {}
+  (wire (pts (xy 50 46.19) (xy 50 40))) (wire (pts (xy 70 46.19) (xy 70 40))) (wire (pts (xy 90 46.19) (xy 90 40))) (wire (pts (xy 110 46.19) (xy 110 40)))
+  (wire (pts (xy 50 40) (xy 70 40))) (wire (pts (xy 70 40) (xy 90 40))) (wire (pts (xy 90 40) (xy 110 40)))
+  (junction (at 70 40)) (junction (at 90 40))
+  (label "VREF" (at 110 40 0))
+  (global_label "GND" (shape passive) (at 50 53.81 0)) (global_label "GND" (shape passive) (at 70 53.81 0)) (global_label "GND" (shape passive) (at 90 53.81 0)) (global_label "GND" (shape passive) (at 110 53.81 0)))"#,
+        r("R1", "100n", 50.0, 50.0),
+        r("R2", "100n", 70.0, 50.0),
+        r("R3", "100n", 90.0, 50.0),
+        r("R4", "1k", 110.0, 50.0)
+    );
+    let f = d.join("flat.kicad_sch");
+    std::fs::write(&f, text).unwrap();
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "DECOUPLING".into(), file: None, at: Some((150.0, 100.0)) };
+    let done = make_sheet(&f, None, &["R1".to_string(), "R2".to_string(), "R3".to_string()], &o).unwrap();
+    assert_eq!(done.pins.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), vec!["VREF"]);
+    let after = load(&f, false).unwrap();
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    assert_eq!(net(&f, "R1", "1"), net(&f, "R4", "1"));
+    assert_eq!(net(&f, "R3", "1"), net(&f, "R4", "1"));
+    assert_eq!(net(&f, "R4", "1"), "/VREF", "the net keeps the name it has above");
+    let inner = std::fs::read_to_string(&done.file).unwrap();
+    assert_eq!(inner.matches("(hierarchical_label \"VREF\"").count(), 1, "{inner}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_box_goes_where_it_is_free_when_the_parts_place_is_taken() {
+    // R1 goes into the sheet; R2 stands right beside it, where the box would reach.
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let text = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {}
+  (wire (pts (xy 50 53.81) (xy 50 60))) (wire (pts (xy 50 60) (xy 60 60))) (wire (pts (xy 60 60) (xy 60 53.81)))
+  (global_label "IN" (shape input) (at 50 46.19 0)) (global_label "OUT" (shape output) (at 60 46.19 0)))"#,
+        r("R1", "10k", 50.0, 50.0),
+        r("R2", "10k", 60.0, 50.0)
+    );
+    let f = d.join("flat.kicad_sch");
+    std::fs::write(&f, text).unwrap();
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "LEFT".into(), file: None, at: None };
+    let done = make_sheet(&f, None, &["R1".to_string()], &o).unwrap();
+    assert_eq!(done.pins.len(), 1);
+    let after = load(&f, false).unwrap();
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    let b = &after.sheets[0].boxes[0];
+    let r2 = after.sheets[0].symbols.iter().find(|y| y.reference == "R2").unwrap();
+    let [x0, y0, x1, y1] = b.at;
+    let clear = r2.pins.iter().all(|q| q.x < x0 - 1.0 || q.x > x1 + 6.0 || q.y < y0 - 1.0 || q.y > y1 + 1.0);
+    assert!(clear, "the box at {x0},{y0}–{x1},{y1} reaches R2");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_heading_by_the_parts_goes_with_them_and_a_text_moves_to_another_sheet() {
+    let f = flat("heading");
+    let text = std::fs::read_to_string(&f).unwrap();
+    let text = text.trim_end().strip_suffix(')').unwrap().to_string()
+        + r#" (text "Load" (at 88 40 0) (effects (font (size 1.27 1.27))) (uuid "t1")) (text "Input" (at 48 40 0) (effects (font (size 1.27 1.27))) (uuid "t2")))"#;
+    std::fs::write(&f, text).unwrap();
+    let o = SheetOptions { name: "LOAD".into(), file: None, at: Some((150.0, 100.0)) };
+    let done = make_sheet(&f, None, &["R3".to_string()], &o).unwrap();
+    assert!(done.said.iter().any(|l| l.contains("\"Load\" goes with its parts")), "{:?}", done.said);
+    let inner = std::fs::read_to_string(&done.file).unwrap();
+    let top = std::fs::read_to_string(&f).unwrap();
+    assert!(inner.contains("(text \"Load\"") && !top.contains("(text \"Load\""));
+    assert!(top.contains("(text \"Input\"") && !inner.contains("(text \"Input\""));
+    // And by hand, from the top onto the new sheet.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft")).args(["schematic", "text", f.to_str().unwrap(), "Input", "--to", "LOAD"]).env("PCBCRAFT_NO_DAEMON", "1").output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"Input\" moved to LOAD"));
+    assert!(std::fs::read_to_string(&done.file).unwrap().contains("(text \"Input\""));
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("(text \"Input\""));
+}

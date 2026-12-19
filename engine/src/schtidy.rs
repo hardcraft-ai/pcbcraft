@@ -97,6 +97,13 @@ fn hits(b: &[f64; 4], others: &[[f64; 4]], room: f64) -> bool {
 impl Doc {
     /// Take away free texts with these words; `near` picks the one nearest a point. The number taken.
     pub fn remove_text(&mut self, words: &str, near: Option<(f64, f64)>) -> Result<usize, String> {
+        let n = self.take_text(words, near)?.len();
+        self.said.push(format!("text       \"{words}\" taken away{}", if n > 1 { format!(" ({n} of them)") } else { String::new() }));
+        Ok(n)
+    }
+
+    /// The texts with those words taken off this sheet and given back, to go onto another.
+    pub fn take_text(&mut self, words: &str, near: Option<(f64, f64)>) -> Result<Vec<Sx>, String> {
         // `\n` typed in the words is a new line, as `text` writes it and KiCad keeps it (PCB-432).
         let lines = words.replace("\\n", "\n");
         let mut hits: Vec<(usize, f64)> = self
@@ -120,11 +127,12 @@ impl Doc {
         let mut idx: Vec<usize> = hits.iter().map(|h| h.0).collect();
         idx.sort();
         let v = self.root.items_mut().ok_or("the sheet is empty")?;
+        let mut taken = Vec::new();
         for &i in idx.iter().rev() {
-            v.remove(i);
+            taken.push(v.remove(i));
         }
-        self.said.push(format!("text       \"{words}\" taken away{}", if idx.len() > 1 { format!(" ({} of them)", idx.len()) } else { String::new() }));
-        Ok(idx.len())
+        taken.reverse();
+        Ok(taken)
     }
 }
 
