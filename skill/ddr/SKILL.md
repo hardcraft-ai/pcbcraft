@@ -74,6 +74,9 @@ at the field's edge (`field` line) and the routing takes each line from there to
 balls is used as given. The clock pair runs between the SoC and the memory; its terminating resistor and a probe on it are joined
 afterwards by plain tracks. `--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor; a pair routed
 without one is not kept, so route the clock first and lock it (`pcbcraft lock`) before the rest.
+The strobes go in their byte's bundle, in the `--link` list with its data lines, not as a `--pair` of their own
+first: a strobe pair laid before its byte takes the room the byte's corridor needs at the chips' edges, and the
+bundle then finds its way blocked by it. Only the clock is laid as a pair before the lanes.
 
 Out of a ball field the lanes come between the balls; `--in-pad` puts a lane's via into its ball where the field
 is too dense for that (see the pcbcraft skill). A group wider than one layer's corridor is cut across onto the

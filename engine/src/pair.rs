@@ -171,11 +171,59 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
             out
         };
         let room = body.grow((pitch + w) / 2.0 + class.clearance);
-        let mut d = 0.0;
-        while d < 20.0 && room.contains(mid0 + out * d) {
-            d += 0.05;
+        let clear_of = |dir: Pt| {
+            let mut d = 0.0;
+            while d < 20.0 && room.contains(mid0 + dir * d) {
+                d += 0.05;
+            }
+            d
+        };
+        let mut d = clear_of(out);
+        let mut at = mid0 + out * d;
+        let mut out = out;
+        // Out of a ball field the pair starts where the board has room for its centre line: the
+        // point straight out may be taken by another pair that left the part before it (PCB-474).
+        // Then farther out, or aside along the part's side, or out of another side.
+        if split[e] {
+            let r = (pitch + w) / 2.0 + class.clearance;
+            let on = a.layers;
+            let free = |q: Pt| {
+                board.tracks.iter().all(|x| x.net == p || x.net == n || on & (1 << x.layer) == 0 || crate::geom::dist_pt_seg(q, x.a, x.b) >= r + x.width / 2.0)
+                    && board.vias.iter().all(|v| v.net == p || v.net == n || q.dist(v.pos) >= r + v.dia / 2.0)
+                    && pads.iter().all(|x| x.net == p || x.net == n || x.layers & on == 0 || x.shape.sdf(q) >= r)
+            };
+            if !free(at) {
+                let to = mids[1 - e] - mid0;
+                let mut dirs = vec![out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0];
+                dirs.sort_by(|x, y| (y.x * to.x + y.y * to.y).total_cmp(&(x.x * to.x + x.y * to.y)));
+                let mut best: Option<(f64, Pt, Pt, f64)> = None;
+                for dir in dirs {
+                    let d0 = clear_of(dir);
+                    let side = Pt::new(-dir.y, dir.x);
+                    // The farther round, the dearer: a side away from the other end costs more.
+                    let turn = 1.0 - (dir.x * to.x + dir.y * to.y) / to.len().max(1e-9);
+                    for i in 0..30 {
+                        let ahead = i as f64 * 0.1;
+                        for j in 0..21 {
+                            let aside = (j as f64 / 2.0).ceil() * 0.2 * if j % 2 == 0 { 1.0 } else { -1.0 };
+                            let q = mid0 + dir * (d0 + ahead) + side * aside;
+                            // Aside away from the other end costs twice: the pair would have to come back.
+                            let away = if (side.x * to.x + side.y * to.y) * aside < 0.0 { aside.abs() } else { 0.0 };
+                            let cost = ahead + aside.abs() + away + 3.0 * turn;
+                            if best.as_ref().is_some_and(|b| b.0 <= cost) {
+                                continue;
+                            }
+                            if !room.contains(q) && free(q) {
+                                best = Some((cost, q, dir, d0 + ahead));
+                            }
+                        }
+                    }
+                }
+                if let Some((_, q, dir, dd)) = best {
+                    (at, out, d) = (q, dir, dd);
+                }
+            }
         }
-        let at = mid0 + out * d;
         if split[e] {
             // Where the two lines part: each on the side its pin is.
             let side = Pt::new(-out.y, out.x);
@@ -505,6 +553,8 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     rep.tracks = new_tracks.len();
     rep.vias = new_vias.len();
     let before = (board.tracks.clone(), board.vias.clone());
+    let faults_of = |b: &Board| -> Vec<String> { crate::drc::check(b).violations.iter().filter(|v| crate::drc::is_fault(v.kind) && [v.nets.0, v.nets.1].iter().any(|&x| x == p || x == n)).map(|v| v.what.clone()).collect() };
+    let faults_before = faults_of(board);
     let (t0, v0) = (board.tracks.len(), board.vias.len());
     board.tracks.extend(new_tracks);
     board.vias.extend(new_vias);
@@ -570,6 +620,14 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         }
         rep.tracks = board.tracks.len() - t0;
         rep.vias = board.vias.len() - v0;
+    }
+    // Laid with a fault of its own (a lead into a pad over the other line's, a via of one too
+    // near the other) it is not laid: the board keeps what it had.
+    let new: Vec<String> = faults_of(board).into_iter().filter(|f| !faults_before.contains(f)).collect();
+    if !new.is_empty() {
+        (board.tracks, board.vias) = before;
+        rep.why = Some(format!("the pair came out with a fault of its own: {}; lay it by hand there", new.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
+        return rep;
     }
     rep.ok = true;
     rep

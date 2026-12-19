@@ -233,3 +233,46 @@ fn a_pair_with_a_terminator_and_a_probe_runs_between_the_chips() {
     let chk = drc::check(&b);
     assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
 }
+
+/// Two pairs out of one ball field, their balls on the same rows: the point straight out of the
+/// field where the second would start is on the first's copper, and the second starts where the
+/// board has room for it (PCB-474).
+#[test]
+fn a_second_pair_out_of_a_ball_field_starts_beside_the_first() {
+    let mut text = String::from("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"AP\") (net 2 \"AN\") (net 3 \"BP\") (net 4 \"BN\") (net 5 \"GND\")\n  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    text.push_str("  (footprint \"bga\" (layer \"F.Cu\") (at 8 12) (property \"Reference\" \"U1\" (at 0 -2) (layer \"F.SilkS\"))\n");
+    for c in 0..6 {
+        for r in 0..6 {
+            let (net, name) = match (c, r) {
+                (5, 2) => (1, "AP"),
+                (5, 3) => (2, "AN"),
+                (3, 2) => (3, "BP"),
+                (3, 3) => (4, "BN"),
+                _ => (5, "GND"),
+            };
+            text.push_str(&format!("    (pad \"{}{}\" smd circle (at {:.1} {:.1}) (size 0.4 0.4) (layers \"F.Cu\" \"F.Mask\") (net {net} \"{name}\"))\n", (b'A' + r as u8) as char, c + 1, 0.8 * c as f64, 0.8 * r as f64));
+        }
+    }
+    text.push_str("  )\n");
+    for (r, y, p, n) in [("J1", 12.0, (1, "AP"), (2, "AN")), ("J2", 18.0, (3, "BP"), (4, "BN"))] {
+        text.push_str(&format!("  (footprint \"conn\" (layer \"F.Cu\") (at 34 {y}) (property \"Reference\" \"{r}\" (at 0 -1.5) (layer \"F.SilkS\"))\n"));
+        text.push_str(&format!("    (pad \"1\" smd rect (at 0 1.6) (size 1.2 0.3) (layers \"F.Cu\" \"F.Mask\") (net {} \"{}\"))\n", p.0, p.1));
+        text.push_str(&format!("    (pad \"2\" smd rect (at 0 2.4) (size 1.2 0.3) (layers \"F.Cu\" \"F.Mask\") (net {} \"{}\")))\n", n.0, n.1));
+    }
+    text.push_str(")");
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    b.rules.clearance = 0.1;
+    for c in b.classes.iter_mut() {
+        c.clearance = 0.1;
+    }
+    let params = RouteParams { grid: 0.05, in_pad: vec!["U1.C6".into(), "U1.D6".into(), "U1.C4".into(), "U1.D4".into()], ..RouteParams::default() };
+    let size = (0.12, 0.2, 0.45, 0.2);
+    let (ap, an, bp, bn) = (b.net_id("AP").unwrap(), b.net_id("AN").unwrap(), b.net_id("BP").unwrap(), b.net_id("BN").unwrap());
+    let r = pair::route(&mut b, ap, an, size, &[], &params);
+    assert!(r.ok, "first: {:?} {:?}", r.why, r.failed);
+    let r = pair::route(&mut b, bp, bn, size, &[], &params);
+    assert!(r.ok, "second: {:?} {:?}", r.why, r.failed);
+    let chk = drc::check(&b);
+    let open: Vec<_> = chk.unconnected.iter().filter(|u| [ap, an, bp, bn].contains(&u.0)).collect();
+    assert!(open.is_empty() && chk.faults() == 0, "{open:?} {:?}", chk.violations);
+}

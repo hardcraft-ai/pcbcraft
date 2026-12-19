@@ -905,7 +905,8 @@ The steps, in this order, before the rest of the board is routed:
    vias, as the strobes of a DDR lane often must), has no room, or a line of the fan-out finds no way to its pin. Nets with more pads than two (a
    terminating resistor across the pair, a probe resistor) run as a pair between the two parts with a pad of each and
    the most pins, the chips; the other pads are joined to it afterwards by plain tracks (the `ends` line names them).
-   When a pair is laid again and comes out worse than before, nothing is written. Its centre line is as wide as both tracks and the gap: lay pairs before
+   When a pair is laid again and comes out worse than before, nothing is written. Its centre line is as wide as both tracks and the gap: lay pairs (but for the strobes of a DDR byte lane,
+   which go with their byte's bundle, see the ddr skill) before
    the rest of the board, like radio lines, and `route --link open` after.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via
    checked against the copper around it and standing in ground, the others left out and counted by why. A pitch of
