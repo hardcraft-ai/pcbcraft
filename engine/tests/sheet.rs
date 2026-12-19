@@ -196,3 +196,32 @@ fn a_net_that_crosses_to_many_moved_pins_gets_one_port_inside() {
     assert_eq!(inner.matches("(hierarchical_label \"VREF\"").count(), 1, "{inner}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn the_box_goes_where_it_is_free_when_the_parts_place_is_taken() {
+    // R1 goes into the sheet; R2 stands right beside it, where the box would reach.
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let text = format!(
+        r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "top") (paper "A4") {LIB} {} {}
+  (wire (pts (xy 50 53.81) (xy 50 60))) (wire (pts (xy 50 60) (xy 60 60))) (wire (pts (xy 60 60) (xy 60 53.81)))
+  (global_label "IN" (shape input) (at 50 46.19 0)) (global_label "OUT" (shape output) (at 60 46.19 0)))"#,
+        r("R1", "10k", 50.0, 50.0),
+        r("R2", "10k", 60.0, 50.0)
+    );
+    let f = d.join("flat.kicad_sch");
+    std::fs::write(&f, text).unwrap();
+    let before = of_schematic(&load(&f, false).unwrap());
+    let o = SheetOptions { name: "LEFT".into(), file: None, at: None };
+    let done = make_sheet(&f, None, &["R1".to_string()], &o).unwrap();
+    assert_eq!(done.pins.len(), 1);
+    let after = load(&f, false).unwrap();
+    assert!(compare(&before, &of_schematic(&after)).same(false));
+    let b = &after.sheets[0].boxes[0];
+    let r2 = after.sheets[0].symbols.iter().find(|y| y.reference == "R2").unwrap();
+    let [x0, y0, x1, y1] = b.at;
+    let clear = r2.pins.iter().all(|q| q.x < x0 - 1.0 || q.x > x1 + 6.0 || q.y < y0 - 1.0 || q.y > y1 + 1.0);
+    assert!(clear, "the box at {x0},{y0}–{x1},{y1} reaches R2");
+    let _ = std::fs::remove_dir_all(&d);
+}

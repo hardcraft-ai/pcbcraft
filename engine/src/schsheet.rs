@@ -462,10 +462,20 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
     let pboxes: Vec<[f64; 4]> = placed.iter().filter(|p| picked(p)).map(|p| p.bbox).collect();
     let x0 = pboxes.iter().map(|b| b[0]).fold(f64::INFINITY, f64::min);
     let y0 = pboxes.iter().map(|b| b[1]).fold(f64::INFINITY, f64::min);
-    let (bx, by) = o.at.unwrap_or(((x0 / 2.54).floor() * 2.54, (y0 / 2.54).floor() * 2.54));
     let longest = crossing.keys().map(|n| n.len()).max().unwrap_or(0).max(name.len()) as f64;
     let bw = ((longest * 1.27 + 7.62) / 2.54).ceil() * 2.54;
     let bh = (((crossing.len() + 1) as f64 * 2.54).max(10.16) / 2.54).ceil() * 2.54;
+    // Where the parts stood, when that is clear of what stays (the box with its names, the
+    // wires and labels out of its pins); else the free place nearest to it.
+    let outs = crossing.keys().map(|n| super::label_len(n)).fold(0.0, f64::max);
+    let rel = [0.0, -2.54, bw + 5.08 + outs, bh + 2.54];
+    let mine: Vec<[f64; 4]> = root_labels.iter().map(|(nm, p, _)| [p.0 - 1.5, p.1 - 1.5, p.0 + 1.5 + super::label_len(nm), p.1 + 1.5]).collect();
+    let there = ((x0 / 2.54).floor() * 2.54, (y0 / 2.54).floor() * 2.54);
+    let (bx, by) = match o.at {
+        Some(a) => a,
+        None if src.spot_is_free(rel, there, &mine) => there,
+        None => src.free_spot_beside(rel, Some((there, None)), &mine).unwrap_or(there),
+    };
     let page = sch.sheets.iter().filter_map(|s| s.page.parse::<u32>().ok()).max().unwrap_or(1) + 1;
     let mut boxv = vec![
         Sx::atom("sheet"),

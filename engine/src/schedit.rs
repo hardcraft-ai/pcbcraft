@@ -904,9 +904,22 @@ impl Doc {
     /// frame and clear of the title block: near a point when one is given, else the first free
     /// from the top left, along the way signals run.
     fn free_spot(&self, rel: [f64; 4], near: Option<Near>) -> Option<(f64, f64)> {
+        self.free_spot_beside(rel, near, &[])
+    }
+
+    /// Whether a shape at (x, y) is clear of what the sheet has and of `more`, as free_spot
+    /// would find it.
+    pub(super) fn spot_is_free(&self, rel: [f64; 4], (x, y): (f64, f64), more: &[[f64; 4]]) -> bool {
+        let room = self.style.spacing;
+        let r = [x + rel[0], y + rel[1], x + rel[2], y + rel[3]];
+        !self.taken().into_iter().chain(more.iter().copied()).any(|t| overlaps(&[t[0] - room, t[1] - room, t[2] + room, t[3] + room], &r))
+    }
+
+    /// free_spot, clear also of the boxes in `more`.
+    pub(super) fn free_spot_beside(&self, rel: [f64; 4], near: Option<Near>, more: &[[f64; 4]]) -> Option<(f64, f64)> {
         let [w, h] = self.paper();
         let room = self.style.spacing;
-        let taken: Vec<[f64; 4]> = self.taken().into_iter().map(|r| [r[0] - room, r[1] - room, r[2] + room, r[3] + room]).collect();
+        let taken: Vec<[f64; 4]> = self.taken().into_iter().chain(more.iter().copied()).map(|r| [r[0] - room, r[1] - room, r[2] + room, r[3] + room]).collect();
         let margin = 15.24;
         let title = [w - 12.7 - 115.0, h - 12.7 - 38.0, w, h];
         let step = 2.54;
