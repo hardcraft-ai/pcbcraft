@@ -159,6 +159,31 @@ impl Maker {
         Some(Limits { track: f("track")?, space: f("space")?, via_drill: f("via_drill")?, via_dia: f("via_dia")?, edge: f("edge")?, hole_to_hole: f("hole_to_hole")? })
     }
 
+    /// The fab's smallest features as KiCad's board minimums (`board.design_settings.rules` of
+    /// the project file), for a board of this many layers: what it makes at all, the smallest
+    /// via as well (at extra cost, which the fab check tells), so that KiCad's own check holds
+    /// the board to the fab and not to KiCad's defaults.
+    pub fn minimums(&self, layers: usize) -> Vec<(&'static str, f64)> {
+        let Some(l) = self.limits(layers) else { return Vec::new() };
+        let rules = self.data.get("limits").and_then(|r| {
+            let mut keys: Vec<usize> = match r {
+                Json::Obj(v) => v.iter().filter_map(|(k, _)| k.parse().ok()).collect(),
+                _ => Vec::new(),
+            };
+            keys.sort();
+            let key = keys.iter().rev().find(|&&k| k <= layers).or(keys.first())?;
+            r.get(&key.to_string()).cloned()
+        });
+        let f = |k: &str| rules.as_ref().and_then(|r| r.get(k)).and_then(|v| v.as_f64());
+        let smallest = |k: &str| self.data.get("via").and_then(|v| v.get("smallest")).and_then(|v| v.get(k)).and_then(|v| v.as_f64());
+        let mut out = vec![("min_clearance", l.space), ("min_track_width", l.track), ("min_copper_edge_clearance", l.edge), ("min_hole_to_hole", l.hole_to_hole)];
+        out.extend(f("hole_to_track").map(|v| ("min_hole_clearance", v)));
+        out.push(("min_via_diameter", smallest("dia").unwrap_or(l.via_dia)));
+        out.push(("min_through_hole_diameter", smallest("drill").unwrap_or(l.via_drill)));
+        out.extend(f("via_dia_over_drill").map(|v| ("min_via_annular_width", v / 2.0)));
+        out
+    }
+
     /// What a via of this pad and hole is at the fab on a board of this many layers: of its
     /// standard size, made at extra cost, or smaller than it makes. A via under the standard size
     /// is not always extra: JLCPCB's surcharge is for a hole of 0.15 mm or less, or of 0.25 mm or

@@ -506,3 +506,20 @@ fn a_classes_file_is_tried_on_a_copy() {
     assert_eq!(b.class_of(b.nets.iter().position(|n| n == "VCC").unwrap()).name, "Power");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The fab's smallest features as KiCad's board minimums: the hole clearance and the rest are
+/// the fab's then, not KiCad's defaults, when the board is read back (PCB-448).
+#[test]
+fn the_fabs_minimums_are_read_back_as_the_boards() {
+    let fab = pcbcraft::maker::Maker::load("jlcpcb").unwrap();
+    let mins = fab.minimums(4);
+    let of = |k: &str| mins.iter().find(|m| m.0 == k).map(|m| m.1).unwrap();
+    assert!(of("min_via_diameter") < 0.45 && of("min_through_hole_diameter") < 0.3, "the smallest via, not the standard: {mins:?}");
+    let rules = Json::obj(mins.iter().map(|&(k, v)| (k, Json::from(v))).collect());
+    let project = Json::obj(vec![("board", Json::obj(vec![("design_settings", Json::obj(vec![("rules", rules)]))]))]);
+    let mut board = Board::default();
+    let before = board.rules.clone();
+    kicad::rules_from_project(&Json::parse(&project.pretty()).unwrap(), &mut board);
+    assert_eq!((board.rules.hole_clearance, board.rules.hole_to_hole, board.rules.edge_clearance), (of("min_hole_clearance"), of("min_hole_to_hole"), of("min_copper_edge_clearance")));
+    assert!(board.rules.hole_clearance < before.hole_clearance, "KiCad's default 0.25 is not the fab's");
+}
