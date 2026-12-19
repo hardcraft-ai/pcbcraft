@@ -118,20 +118,20 @@ fn laid_anew_a_net_gives_up_the_copper_it_had() {
 #[test]
 fn laid_anew_with_no_way_a_net_keeps_the_copper_it_came_with() {
     use pcbcraft::link;
-    // B is whole; laid anew with a fence over the whole board it finds no way: its copper as it
-    // came is better to finish by hand than none (issue #28), so it comes back and is not told
-    // as failed.
+    // B is whole; laid anew a millimetre wide in a lane its own 0.25 mm track keeps to, it finds
+    // no way: its copper as it came is better to finish by hand than none (issue #28), so it
+    // comes back and is not told as failed.
     let (b, _) = kicad::parse(BOARD).unwrap();
     let nb = b.net_id("B").unwrap();
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    let fence = link::fence(&b, &words(&["-5,-5,40,30"]), None).unwrap();
+    let fence = link::fence(&b, &words(&["-5,-5,40,14.6", "-5,15.4,40,30"]), None).unwrap();
     let p = RouteParams { grid: 0.25, ..RouteParams::default() };
     for router in [pcbcraft::route::RouterKind::Grid, pcbcraft::route::RouterKind::Free] {
         let mut x = b.clone();
         let mut q = p.clone();
         q.router = router;
         let (lines, say) = told();
-        let done = link::run(&mut x, &link::Ask { nets: vec![nb], anew: true, fence: fence.clone(), ..Default::default() }, &q, &say);
+        let done = link::run(&mut x, &link::Ask { nets: vec![nb], anew: true, fence: fence.clone(), width: Some(1.0), ..Default::default() }, &q, &say);
         let lines = lines.borrow();
         assert!(done.backed.contains(&nb), "{router:?}: {lines:?}");
         assert!(drc::check(&x).unconnected.iter().all(|u| u.0 != nb), "{router:?}: B whole again: {lines:?}");
@@ -322,4 +322,24 @@ fn a_pad_outside_the_layers_of_on_is_named_not_told_walled_in() {
     assert!(named[0].contains("give --on with F.Cu"), "{lines:?}");
     // P1 is left by A's own track: not named.
     assert!(!lines.iter().any(|l| l.contains("pad P1.1 is on")), "{lines:?}");
+}
+
+/// Laid anew with --avoid over the copper it came with, a net that finds no way round is left
+/// open: that copper was asked away, and does not come back (PCB-453).
+#[test]
+fn laid_anew_round_an_avoid_a_net_does_not_get_back_the_copper_in_it() {
+    use pcbcraft::link;
+    let (b, _) = kicad::parse(BOARD).unwrap();
+    let nb = b.net_id("B").unwrap();
+    let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    // Over B's track, and the board's whole height: no way round.
+    let fence = link::fence(&b, &words(&["10,-5,20,30"]), None).unwrap();
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    let mut x = b.clone();
+    let (lines, say) = told();
+    let done = link::run(&mut x, &link::Ask { nets: vec![nb], anew: true, fence, ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    assert!(!done.backed.contains(&nb), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("  open       B:") && l.contains("--avoid or --on keeps it out")), "{lines:?}");
+    assert!(!x.tracks.iter().any(|t| t.net == nb && t.a.x.max(t.b.x) > 10.0 && t.a.x.min(t.b.x) < 20.0), "nothing of B in the avoided area");
 }
