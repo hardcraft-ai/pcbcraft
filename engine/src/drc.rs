@@ -230,10 +230,13 @@ fn find(uf: &mut [usize], mut i: usize) -> usize {
 /// How far a via keeps from a surface pad of its own net, copper to copper, mm: the paste printed
 /// on the pad must not run into the hole. A via covered by solder mask needs a web of mask between
 /// it and the pad's opening; one left open in the mask needs more, since solder wicks into it.
+/// 0.1 mm for a covered via is the web the usual dog-bone of a 0.8 mm ball field leaves (a ball of
+/// 0.4 mm, a via of 0.45 mm between four of them: 0.14 mm; boards made so keep 0.10 to 0.14 mm).
+/// A fab's own least web of mask is asked before a board goes to production.
 /// Courtyards may touch, and overlap by no more than this, mm: KiCad's own check counts any overlap
 /// of its nanometre grid.
 pub const COURTYARD_TOL: f64 = 0.00005;
-pub const VIA_PAD_GAP: f64 = 0.15;
+pub const VIA_PAD_GAP: f64 = 0.10;
 pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
 
 /// Vias with their centre in a small surface pad, such as a ball's: meant so, and made only when

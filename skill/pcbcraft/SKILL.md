@@ -618,7 +618,8 @@ worse.
 ## Vias by pads, on boards routed before 0.0.3
 
 `check` counts "via by pad": a via of a pad's own net so near the surface pad that its paste runs into the hole
-(0.15 mm, 0.25 mm with open vias). The router keeps that gap since 0.0.3 (1.12.2026); a board routed before it can
+(0.1 mm, 0.25 mm with open vias; 0.1 mm lets the usual dog-bone via stand between four balls of a 0.8 mm field,
+and the fab's least web of solder mask is asked before production). The router keeps that gap since 0.0.3 (1.12.2026); a board routed before it can
 have a hundred of them, mostly ground. Lay the nets the check names anew, the rest untouched:
 `pcbcraft route BOARD --link NET --link NET … --anew` (on PGM2023: ten nets, 8 s, 102 → 0, nothing open, no new
 errors). Show the change with `pcbcraft diff` before it is committed.
