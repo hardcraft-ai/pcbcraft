@@ -3864,7 +3864,9 @@ impl Router {
                         } else if p.dist(c) > 1e-6 {
                             // From the middle to a cell at a slant: bent once inside the pad, so that
                             // both pieces go along the axes or at 45 degrees as a hand lays them.
-                            match octilinear_knee(c, p).filter(|&k| self.knee && term.anchors.is_none() && term.shape.sdf(k) <= term.shape.sdf(p) + 1e-6) {
+                            // A neck was checked for room as the straight stub it is: a knee
+                            // off the pad would lay copper nobody looked at.
+                            match octilinear_knee(c, p).filter(|&k| self.knee && term.anchors.is_none() && term.shape.sdf(k) <= term.shape.sdf(p) + 1e-6 && (term.neck.is_none() || term.shape.sdf(k) <= 1e-6)) {
                                 Some(k) => {
                                     tracks.push(Track { a: c, b: k, width: nw, layer: l, net: ns.net, locked: false });
                                     tracks.push(Track { a: k, b: p, width: nw, layer: l, net: ns.net, locked: false });
