@@ -2985,6 +2985,10 @@ fn route_link(a: &Args) -> Result<bool, String> {
             println!("{line}");
         }
     });
+    // What --anew took up is the board's no more: a piece laid again just where one lay is this
+    // run's to pull tight and to settle (issue #29, PCB-427). The first run's, as the board came:
+    // the rounds of learning take up only what a run before them laid.
+    let before = without(&before, &done.taken_up);
     if rounds > 0 {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
@@ -7999,6 +8003,17 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
 
 /// The board a run's tidying up is measured against: what the board came with and the run did not
 /// take up. Of the nets laid again whole (`relaid`) only the locked copper stayed.
+/// `before` without the copper given: what a run took up and laid again (`link::Done::taken_up`).
+fn without(before: &Board, (tracks, vias): &(Vec<pcbcraft::board::Track>, Vec<pcbcraft::board::Via>)) -> Board {
+    let key = |a: pcbcraft::geom::Pt, b: pcbcraft::geom::Pt, l: usize, n: usize| ((a.x * 1e4).round() as i64, (a.y * 1e4).round() as i64, (b.x * 1e4).round() as i64, (b.y * 1e4).round() as i64, l, n);
+    let gone: std::collections::HashSet<_> = tracks.iter().map(|t| key(t.a, t.b, t.layer, t.net)).collect();
+    let gone_vias: std::collections::HashSet<_> = vias.iter().map(|v| key(v.pos, v.pos, 0, v.net)).collect();
+    let mut c = before.clone();
+    c.tracks.retain(|t| !gone.contains(&key(t.a, t.b, t.layer, t.net)));
+    c.vias.retain(|v| !gone_vias.contains(&key(v.pos, v.pos, 0, v.net)));
+    c
+}
+
 fn came_with(before: &Board, relaid: &[usize]) -> Board {
     let mut c = before.clone();
     c.tracks.retain(|t| t.locked || !relaid.contains(&t.net));

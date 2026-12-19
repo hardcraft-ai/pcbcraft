@@ -97,18 +97,20 @@ fn hits(b: &[f64; 4], others: &[[f64; 4]], room: f64) -> bool {
 impl Doc {
     /// Take away free texts with these words; `near` picks the one nearest a point. The number taken.
     pub fn remove_text(&mut self, words: &str, near: Option<(f64, f64)>) -> Result<usize, String> {
+        // `\n` typed in the words is a new line, as `text` writes it and KiCad keeps it (PCB-432).
+        let lines = words.replace("\\n", "\n");
         let mut hits: Vec<(usize, f64)> = self
             .items()
             .iter()
             .enumerate()
-            .filter(|(_, it)| it.head() == "text" && it.text(1) == Some(words))
+            .filter(|(_, it)| it.head() == "text" && it.text(1) == Some(lines.as_str()))
             .map(|(i, it)| {
                 let (x, y, _) = at3(it);
                 (i, near.map(|(nx, ny)| ((x - nx).powi(2) + (y - ny).powi(2)).sqrt()).unwrap_or(0.0))
             })
             .collect();
         if hits.is_empty() {
-            let all: Vec<String> = self.items().iter().filter(|it| it.head() == "text").filter_map(|it| it.text(1)).map(|t| format!("\"{t}\"")).take(12).collect();
+            let all: Vec<String> = self.items().iter().filter(|it| it.head() == "text").filter_map(|it| it.text(1)).map(|t| format!("\"{}\"", t.replace('\n', "\\n"))).take(12).collect();
             return Err(format!("no text \"{words}\" on this sheet; it has {}", if all.is_empty() { "none".to_string() } else { all.join(", ") }));
         }
         if near.is_some() {
