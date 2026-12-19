@@ -113,3 +113,19 @@ fn a_dry_run_writes_nothing_and_one_box_is_not_enough() {
     let one = flat("one", 1);
     assert!(lay_out_boxes(&one, None, &options(true)).is_err());
 }
+
+#[test]
+fn a_heading_named_as_a_box_goes_onto_its_sheet_and_a_lone_text_is_told_of() {
+    let f = flat("headings", 4);
+    let text = std::fs::read_to_string(&f).unwrap();
+    let text = text.trim_end().strip_suffix(')').unwrap().to_string()
+        + r#" (text "Right" (at 20 150 0) (effects (font (size 2.54 2.54))) (uuid "t1")) (text "Old notes" (at 20 170 0) (effects (font (size 1.27 1.27))) (uuid "t2")))"#;
+    std::fs::write(&f, text).unwrap();
+    let done = lay_out_boxes(&f, None, &options(true)).unwrap();
+    assert!(done.said.iter().any(|l| l.contains("\"Right\" moved onto its sheet RIGHT")), "{:?}", done.said);
+    assert!(done.said.iter().any(|l| l.contains("\"Old notes\" stands by no part here")), "{:?}", done.said);
+    let top = std::fs::read_to_string(&f).unwrap();
+    assert!(!top.contains("(text \"Right\"") && top.contains("(text \"Old notes\""));
+    let right = std::fs::read_to_string(f.with_file_name("RIGHT.kicad_sch")).unwrap();
+    assert!(right.contains("(text \"Right\""), "{right}");
+}
