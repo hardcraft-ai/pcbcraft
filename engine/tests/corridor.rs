@@ -342,3 +342,38 @@ fn a_corridor_kept_by_name_is_laid_by_a_whole_routing() {
     assert!(!pcbcraft::corridor::saved_file(&f).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// More nets than fit side by side in the corridor on one layer go to the next layer of --on,
+/// cut across where they stand, each part laid on its layer (PCB-436).
+#[test]
+fn a_bundle_too_wide_for_one_layer_is_cut_across_onto_two() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-layers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    let out = dir.join("laid.kicad_pcb");
+    let o = std::process::Command::new(exe)
+        .args(["route", f.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--corridor-width", "2.2", "--on", "F.Cu,B.Cu", "-o", out.to_str().unwrap()])
+        .current_dir(&dir)
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(said.contains("layers     6 nets and room for 5 side by side on a layer: the bundle is cut in 2 across the path, 3 on F.Cu, 3 on B.Cu"), "{said}");
+    assert!(said.contains("clearance 0,") && said.contains("1 missing links in 1 nets"), "only the pad left out on purpose stays open: {said}");
+    let b = kicad::load(&out).unwrap().0;
+    // Along the bottom of the path each net keeps to the one layer of its part of the bundle.
+    let mut on = [0, 0];
+    for n in 1..=NETS {
+        let net = b.net_id(&format!("D{n}")).unwrap();
+        let low: Vec<usize> = b.tracks.iter().filter(|t| t.net == net && t.a.y > 20.0 && t.b.y > 20.0).map(|t| t.layer).collect();
+        assert!(!low.is_empty() && low.iter().all(|&l| l == low[0]), "D{n}: {low:?}");
+        on[low[0].min(1)] += 1;
+    }
+    assert_eq!(on, [3, 3]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

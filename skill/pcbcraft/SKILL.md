@@ -801,7 +801,10 @@ slant gives a ragged fan. The bundle is about (track + clearance) × nets wide, 
 default rules; the `bundle` line gives it exactly (`pcbcraft pads BOARD` lists where the pads are; `render --at X,Y` shows what stands between).
 The nets are laid along it as one bundle, side by side at their classes' widths and clearance, in the order of
 their pads at the first end, corners cut, fanned out towards the pads at both ends; the router joins the ends to
-the pads. `--on` names the layer. The nets' old copper is taken up first, as with `--anew`.
+the pads. `--on` names the layer. When more nets than fit side by side in the corridor are given, and `--on` names
+more layers (`--on In1.Cu,In2.Cu`), the bundle is cut across where the pads stand at the first end, as many on each
+layer as share out evenly, each part laid on its layer (a `layers` line tells the cut); the router joins the ends
+with vias where a pad is on another layer. The nets' old copper is taken up first, as with `--anew`.
 
 - **The path says where the bundle should go, the corridor's width how far from it it may.** Left out, the width
   is twice the bundle's with its clearances, which always holds the fans at the ends; `--corridor-width` gives
