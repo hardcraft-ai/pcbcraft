@@ -569,5 +569,20 @@ pub fn make_sheet(file: &Path, sheet: Option<&str>, refs: &[String], o: &SheetOp
         let lines = crate::same::lines(&diff, false).into_iter().filter(|l| !l.starts_with("name")).collect::<Vec<_>>().join("; ");
         return Err(put_back(format!("the circuit would not be the same, so the files are as they were: {lines}")));
     }
+    // A PWR_FLAG left on this sheet with no part of its net here any more: KiCad's check reads it
+    // as joined to nothing. It belongs where the rail is made (PCB-430).
+    if let Some(here) = after.sheets.iter().find(|s| s.path == here_path) {
+        for f in here.symbols.iter().filter(|y| y.lib_id == "power:PWR_FLAG") {
+            let Some(n) = f.pins.first().map(|q| q.net) else { continue };
+            let parts_here = n != 0 && here.symbols.iter().any(|y| !y.power && y.pins.iter().any(|q| q.net == n));
+            if !parts_here {
+                let net = after.nets.get(n).filter(|_| n != 0).cloned().unwrap_or_else(|| "nothing".into());
+                said.push(format!(
+                    "warning    {} (PWR_FLAG on {net}) stays on this sheet, where no part of {net} is left: KiCad's check may call it not connected. Put it on the sheet where the rail is made (pcbcraft schematic remove here, then add power:PWR_FLAG there)",
+                    f.reference
+                ));
+            }
+        }
+    }
     Ok(SheetDone { file: new_file, parts: want, pins: pins_out, said, renamed: diff.renamed })
 }

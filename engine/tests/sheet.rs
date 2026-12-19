@@ -121,3 +121,44 @@ fn a_text_of_two_lines_is_taken_away_by_its_words_with_a_new_line_typed() {
     d.save().unwrap();
     assert!(!std::fs::read_to_string(&f).unwrap().contains("Power"));
 }
+
+/// A PWR_FLAG left on a sheet where no part of its rail is left any more is told of (PCB-430).
+#[test]
+fn a_pwr_flag_left_without_its_rail_is_told_of() {
+    use pcbcraft::schedit::{self, AddOptions};
+    if schedit::search(std::path::Path::new("."), &["power".into(), "PWR_FLAG".into()], 1).is_empty() {
+        eprintln!("no KiCad symbol libraries here: skipped");
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("pcbcraft-sheet-flag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("top.kicad_sch");
+    schedit::create(&f, "test", "A4").unwrap();
+    let mut d1 = schedit::open(&f, None).unwrap();
+    let r1 = d1.add("Device:R", &AddOptions { at: Some((100.0, 60.0)), ..Default::default() }).unwrap();
+    let r2 = d1.add("Device:R", &AddOptions { at: Some((140.0, 60.0)), ..Default::default() }).unwrap();
+    let v1 = d1.add("power:+5V", &AddOptions { at: Some((100.0, 40.0)), ..Default::default() }).unwrap();
+    let v2 = d1.add("power:+5V", &AddOptions { at: Some((140.0, 40.0)), ..Default::default() }).unwrap();
+    let v3 = d1.add("power:+5V", &AddOptions { at: Some((180.0, 40.0)), ..Default::default() }).unwrap();
+    let flag = d1.add("power:PWR_FLAG", &AddOptions { at: Some((180.0, 60.0)), ..Default::default() }).unwrap();
+    let g1 = d1.add("power:GND", &AddOptions { at: Some((100.0, 80.0)), ..Default::default() }).unwrap();
+    let g2 = d1.add("power:GND", &AddOptions { at: Some((140.0, 80.0)), ..Default::default() }).unwrap();
+    d1.save().unwrap();
+    let wire = |a: String, b: String| {
+        let mut d = schedit::open(&f, None).unwrap();
+        d.connect(&[a, b], None, Some("wires"), &[]).unwrap();
+        d.save().unwrap();
+    };
+    wire(format!("{r1}.1"), format!("{v1}.1"));
+    wire(format!("{r2}.1"), format!("{v2}.1"));
+    wire(format!("{flag}.1"), format!("{v3}.1"));
+    wire(format!("{r1}.2"), format!("{g1}.1"));
+    wire(format!("{r2}.2"), format!("{g2}.1"));
+    let o = |n: &str| SheetOptions { name: n.into(), file: None, at: None };
+    let first = make_sheet(&f, None, &[r1.clone()], &o("A")).unwrap();
+    assert!(!first.said.iter().any(|l| l.contains("PWR_FLAG")), "R2 is still on the sheet: {:?}", first.said);
+    let second = make_sheet(&f, None, &[r2.clone()], &o("B")).unwrap();
+    assert!(second.said.iter().any(|l| l.starts_with("warning") && l.contains(&format!("{flag} (PWR_FLAG on +5V)"))), "{:?}", second.said);
+    let _ = std::fs::remove_dir_all(&d);
+}
