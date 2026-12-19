@@ -65,3 +65,41 @@ fn planes_are_made_and_used() {
     assert_eq!(with_via(beside(0.2, 0.6), true), 1);
     assert_eq!(with_via(pad.shape.c, false), 0);
 }
+
+/// A second supply gets an island on the plane layer of the first: KiCad's priority gives it
+/// the copper there, the rest of the layer stays the first's, and the router uses both (PCB-426).
+#[test]
+fn an_island_of_another_supply_on_a_plane_layer_is_poured_and_used() {
+    let src = synth::board(&SynthParams { parts: 30, seed: 2, layers: 4, placed: true, ..Default::default() });
+    let (mut board, mut doc) = kicad::parse(&src).unwrap();
+    board.zones.clear();
+    doc.root.items_mut().unwrap().retain(|n| n.head() != "zone");
+    let ranked = planes::rank(&board);
+    // Ground on both inner layers; the supply gets an island on the second.
+    assert!(ranked.len() >= 2 && ranked[0].ground, "{ranked:?}");
+    let plan = planes::plan(&board, 2, &[ranked[0].net]);
+    assert_eq!(plan.len(), 2);
+    planes::apply(&board, &mut doc, &plan).unwrap();
+    let text = kicad::to_string(&board, &doc, &kicad::SaveOptions::default());
+    let (board, mut doc) = kicad::parse(&text).unwrap();
+    let layer = plan[1].layer;
+    let other = ranked[1].net;
+    let pads: Vec<Pt> = board.abs_pads().into_iter().filter(|p| p.net == other).map(|p| p.shape.c).collect();
+    // Over a corner of the board where some of its pads are.
+    let bb = board.bbox();
+    let rect = [pads[0].x - 3.0, pads[0].y - 3.0, pads[0].x + 3.0, pads[0].y + 3.0];
+    let i = planes::island(&board, &mut doc, layer, other, Some(rect), 0).unwrap();
+    assert!(i.priority >= 1 && i.pads_in >= 1, "{i:?}");
+    let text = kicad::to_string(&board, &doc, &kicad::SaveOptions::default());
+    let (mut board, _) = kicad::parse(&text).unwrap();
+    let ko = board.abs_keepouts();
+    let island_zone = board.zone_at(pads[0], layer, &ko).unwrap();
+    assert_eq!(board.zones[island_zone].net, other, "the island has the copper over its pad");
+    let far = Pt::new(if pads[0].x - bb.lo.x > bb.hi.x - pads[0].x { bb.lo.x + 1.0 } else { bb.hi.x - 1.0 }, if pads[0].y - bb.lo.y > bb.hi.y - pads[0].y { bb.lo.y + 1.0 } else { bb.hi.y - 1.0 });
+    assert_eq!(board.zones[board.zone_at(far, layer, &ko).unwrap()].net, plan[1].net, "the plane keeps the rest");
+    let router = route::route(&mut board, &RouteParams::default(), &mut |_, _| true);
+    assert!(router.plane_nets().contains(&other), "the island's net is a plane net: {:?}", router.plane_nets());
+    let check = drc::check(&board);
+    assert_eq!(check.count("clearance"), 0, "{:?}", check.violations.iter().find(|v| v.kind == "clearance"));
+    assert_eq!(check.missing_links(), 0, "open: {:?}", check.unconnected);
+}

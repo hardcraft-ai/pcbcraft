@@ -99,6 +99,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            fab's own if one takes them, else one made for them (laser
                                            prepreg in the steps), to agree with the fab, and how the
                                            board is made, step by step
+  pcbcraft planes BOARD --island LAYER:NET[:X0,Y0,X1,Y1]... [-o OUT]
+                                           islands of other supplies on a plane layer (In2.Cu:+1V35):
+                                           a zone over the rectangle, or over the net's pads, above the
+                                           plane in priority so KiCad pours it there; the rest of the
+                                           layer keeps its plane. Vias of the plane left in an island
+                                           are said: route --rest gives them new ones
   pcbcraft planes BOARD [--count N] [--net NAME]... [--list] [-o OUT]
                                            give inner layers over to planes and bind nets to them: ground
                                            first, then the supplies by how many pads hang on them. N planes
@@ -5079,6 +5085,10 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("list") {
         return Ok(true);
     }
+    let islands = a.all("island");
+    if !islands.is_empty() {
+        return planes_islands(&a, &path, b, doc, &islands);
+    }
     let inner = b.layers.len().saturating_sub(2);
     if inner == 0 {
         return Err("a two layer board has no inner layer for a plane: pcbcraft layers BOARD 4 first".into());
@@ -5105,6 +5115,62 @@ fn planes_cmd(argv: &[String]) -> Result<bool, String> {
     println!("wrote {} (tracks removed: route again; KiCad fills the planes, or pcbcraft fab does)", out.display());
     let made: Vec<String> = rep.made.iter().map(|(l, n, _)| format!("{n} on {l}")).collect();
     record(&a, &out, &b, &drc::check(&b), "planes", &format!("planes {}", made.join(", ")), Json::Null)?;
+    Ok(true)
+}
+
+/// `planes BOARD --island LAYER:NET[:X0,Y0,X1,Y1]...`: islands of supplies on a plane layer
+/// (PCB-426), each over the rectangle given or over its net's pads.
+fn planes_islands(a: &Args, path: &Path, b: Board, mut doc: kicad::Doc, islands: &[String]) -> Result<bool, String> {
+    let mut made: Vec<String> = Vec::new();
+    let mut on_layer: HashMap<usize, i64> = HashMap::new();
+    for spec in islands {
+        let bad = || format!("--island {spec}: LAYER:NET, or LAYER:NET:X0,Y0,X1,Y1 for the rectangle (In2.Cu:+1V35)");
+        let mut it = spec.splitn(3, ':');
+        let (Some(ln), Some(nn)) = (it.next(), it.next()) else { return Err(bad()) };
+        let layer = b.layers.iter().position(|l| l == ln).ok_or_else(|| format!("--island {spec}: no layer {ln} (the board has {})", b.layers.join(", ")))?;
+        let net = b.net_id(nn).ok_or_else(|| format!("--island {spec}: no net named '{nn}'"))?;
+        let rect = match it.next() {
+            None => None,
+            Some(r) => {
+                let v: Vec<f64> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if v.len() != 4 {
+                    return Err(bad());
+                }
+                Some([v[0], v[1], v[2], v[3]])
+            }
+        };
+        if b.plane_layer_mask() & (1 << layer) == 0 && !on_layer.contains_key(&layer) {
+            println!("  note     {ln} has no plane: an island is taken as its net's plane only on a plane layer; pcbcraft planes BOARD --net NET gives the layer its plane first");
+        }
+        let after = on_layer.entry(layer).or_insert(0);
+        let i = pcbcraft::planes::island(&b, &mut doc, layer, net, rect, *after)?;
+        *after += 1;
+        println!(
+            "  island   {}: {} over ({:.2}, {:.2})–({:.2}, {:.2}), {:.0} % of the board, priority {}; {} of its pads inside{}",
+            i.layer,
+            i.net,
+            i.rect[0],
+            i.rect[1],
+            i.rect[2],
+            i.rect[3],
+            i.share * 100.0,
+            i.priority,
+            i.pads_in,
+            if i.pads_out > 0 { format!(", {} outside reach it by tracks", i.pads_out) } else { String::new() }
+        );
+        if rect.is_none() && i.share > 0.5 {
+            println!("  note     the pads of {} spread over most of the board: give the island's rectangle (--island {}:{}:X0,Y0,X1,Y1)", i.net, i.layer, i.net);
+        }
+        for (n, k) in &i.cut_off {
+            println!("  cut off  {k} via(s) of {n} stand in the island and reach its plane there no more: pcbcraft route {} --rest gives them new ones", path.display());
+        }
+        made.push(format!("{} on {}", i.net, i.layer));
+    }
+    let out = a.out(path)?;
+    save_over(&b, &doc, path, &out, &kicad::SaveOptions::default())?;
+    println!("wrote {} (KiCad fills the islands, or pcbcraft fab does; route again for their vias)", out.display());
+    let (b2, _) = kicad::load(&out)?;
+    record(a, &out, &b2, &drc::check(&b2), "planes", &format!("islands {}", made.join(", ")), Json::Null)?;
     Ok(true)
 }
 
