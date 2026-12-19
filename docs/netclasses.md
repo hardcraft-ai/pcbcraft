@@ -276,6 +276,13 @@ legs three track widths apart, standing out a millimetre at most (`--amplitude`,
 where all of it keeps the clearance to everything else. Where there is no room the net stays short and the command
 says by how much: move the parts apart, allow a higher bump, or decide the difference does not matter.
 
+`--match DDR_B0` (a class's name, or a net of the match; several with commas) lengthens only those matches. A tighter
+match inside one, such as the pair DQS0_P/DQS0_N inside the byte, still holds its two nets together: they are
+lengthened as one, or left as they are where one of them has no room. A net of a match that is not joined yet is
+named `open`: its length is of the copper laid so far, so route it first. Meanders that would bring a fault are not
+written over the board; each new fault is named with its place, and with `-o OUT` the board goes to OUT anyway for a
+look (the command then ends with 1).
+
 A length is the tracks of the net and, through every via, the height between the layers its tracks meet there, the
 way KiCad counts it.
 

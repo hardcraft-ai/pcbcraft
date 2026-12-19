@@ -158,12 +158,18 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            With -o the board goes to OUT with its project file and rules
                                            beside it, and the project is left as it was (pcbcraft try
                                            classes BOARD --apply FILE shows what the file would change)
-  pcbcraft tune   BOARD [-o OUT] [--amplitude MM] [--spacing N]
+  pcbcraft tune   BOARD [-o OUT] [--match NAME,…] [--amplitude MM] [--spacing N]
                                            after routing: make the nets of every match as long as its
                                            longest, by folding straight runs into meanders. Bumps stand
                                            out at most --amplitude mm (default 1), their legs --spacing
                                            track widths apart (default 3). Only where everything keeps
-                                           its clearance; a net with no room stays short and is named
+                                           its clearance; a net with no room stays short and is named.
+                                           --match: only the matches of those classes (DDR_B0) or with
+                                           those nets; a tighter match inside one (a pair in its byte)
+                                           still holds its nets together. Meanders that would bring a
+                                           fault are named and not written over the board; with -o
+                                           they are written to OUT for a look, and the command ends
+                                           with 1
   pcbcraft calc   BOARD [options]          the numbers a net class is made of, worked out from the
                                            board's own layer build-up. Without options: the build-up
                                            and what every copper layer runs over
@@ -1503,11 +1509,31 @@ fn usage_of(cmd: &str) -> Option<String> {
     Some(format!("{out}\n{common}"))
 }
 
-/// One line for each command: its name and the start of what it does.
+/// Each command: its name, the first sentence of what it does, and the options its help names,
+/// so that a search of this list finds the command an option belongs to.
 fn usage_index() -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut out = String::from("pcbcraft: automatic placement and routing for KiCad boards\n\n");
     let lines: Vec<&str> = USAGE.lines().collect();
+    // Lines no wider than this, the text from column 14 on.
+    let wrap = |text: &str, first: &str, rest: &str| -> String {
+        let mut s = String::new();
+        let mut line = first.to_string();
+        for w in text.split_whitespace() {
+            if line.len() + 1 + w.len() > 110 && !line.trim().is_empty() && line.len() > rest.len() {
+                s.push_str(line.trim_end());
+                s.push('\n');
+                line = rest.to_string();
+            }
+            if !line.ends_with(' ') && !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(w);
+        }
+        s.push_str(line.trim_end());
+        s.push('\n');
+        s
+    };
     for (i, line) in lines.iter().enumerate() {
         let Some(rest) = line.strip_prefix("  pcbcraft ") else { continue };
         let Some(name) = rest.split_whitespace().next() else { continue };
@@ -1516,16 +1542,66 @@ fn usage_index() -> String {
         }
         seen.push(name.to_string());
         // The description starts in column 43: on this line, or on a later one when the usage
-        // runs on (lock and unlock share theirs).
+        // runs on (lock and unlock share theirs). Its first sentence, as far as the first stop.
         let col = |l: &str| (l.len() > 43 && l.is_char_boundary(43) && l[..43].ends_with("  ") && !l[43..].starts_with(' ')).then(|| l[43..].trim().to_string());
-        let what = std::iter::once(*line)
-            .chain(lines[i + 1..].iter().copied().take_while(|l| l.starts_with(' ')))
-            .find_map(col)
-            .unwrap_or_default();
-        out.push_str(&format!("  {name:<11} {what}\n"));
+        let mut what = String::new();
+        for l in std::iter::once(*line).chain(lines[i + 1..].iter().copied().take_while(|l| l.starts_with(' ') && l.strip_prefix("  pcbcraft ").is_none_or(|r| r.split_whitespace().next() == Some(name)) && !(l.trim_start().starts_with("--") && l.len() - l.trim_start().len() <= 8))) {
+            if let Some(t) = col(l) {
+                if !what.is_empty() {
+                    what.push(' ');
+                }
+                what.push_str(&t);
+            }
+        }
+        // As far as the first stop, ". " or "; " (or some 240 characters).
+        if let Some(k) = [". ", "; "].iter().filter_map(|stop| what.find(stop)).min() {
+            what.truncate(k + 1);
+        } else if what.len() > 240 {
+            let k = what[..240].rfind(' ').unwrap_or(240);
+            what.truncate(k);
+            what.push_str(" …");
+        }
+        out.push_str(&wrap(&what, &format!("  {name:<11} "), &" ".repeat(14)));
+        // The options its own help names.
+        if let Some(own) = usage_of(name) {
+            let own = own.rsplit_once("\n\n").map(|(o, _)| o).unwrap_or(&own).to_string();
+            let mut opts: Vec<String> = Vec::new();
+            for (k, _) in own.match_indices("--") {
+                let w: String = own[k + 2..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                if w.len() > 1 && !w.ends_with('-') && !opts.iter().any(|o| o[2..] == w) && !matches!(w.as_str(), "help" | "json") {
+                    opts.push(format!("--{w}"));
+                }
+            }
+            if !opts.is_empty() {
+                out.push_str(&wrap(&opts.join(" "), &format!("{}options: ", " ".repeat(14)), &" ".repeat(23)));
+            }
+        }
     }
-    out.push_str("\npcbcraft help COMMAND (or pcbcraft COMMAND --help) for one command, pcbcraft help all for everything\n");
+    out.push_str("\npcbcraft help COMMAND (or pcbcraft COMMAND --help) for one command, pcbcraft help COMMAND WORD for the parts of\nits help that name WORD (pcbcraft help route corridor), pcbcraft help all for everything\n");
     out
+}
+
+/// The parts of a command's help that name one of `words`: each use and each option with the
+/// lines that go on from it.
+fn usage_about(cmd: &str, words: &[String]) -> Option<String> {
+    let text = usage_of(cmd)?;
+    let own = text.rsplit_once("\n\n").map(|(o, _)| o).unwrap_or(&text);
+    let mut blocks: Vec<String> = Vec::new();
+    for line in own.lines() {
+        let starts = line.starts_with("  pcbcraft ") || line.trim_start().starts_with("--") && line.len() - line.trim_start().len() <= 8;
+        if starts || blocks.is_empty() {
+            blocks.push(String::new());
+        }
+        let b = blocks.last_mut().unwrap();
+        b.push_str(line);
+        b.push('\n');
+    }
+    let low: Vec<String> = words.iter().map(|w| w.trim_start_matches('-').to_lowercase()).collect();
+    let hits: Vec<&String> = blocks.iter().filter(|b| low.iter().any(|w| b.to_lowercase().contains(w.as_str()))).collect();
+    if hits.is_empty() {
+        return Some(format!("nothing in the help of {cmd} names {}: pcbcraft help {cmd} shows it all\n", words.join(" ")));
+    }
+    Some(hits.iter().map(|b| b.as_str()).collect::<Vec<_>>().join(""))
 }
 
 /// The first option among `words` that `cmd` does not know, as the complaint about it. The
@@ -1629,6 +1705,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if cmd != "help" && argv[1..].iter().any(|s| s == "--help" || s == "-h") {
+        // pcbcraft route --help corridor: the parts of the help that name it.
+        let words: Vec<String> = argv[1..].iter().skip_while(|s| *s != "--help" && *s != "-h").skip(1).cloned().collect();
+        if !words.is_empty() {
+            if let Some(u) = usage_about(cmd, &words) {
+                print!("{u}");
+                return ExitCode::SUCCESS;
+            }
+        }
         return match usage_of(cmd) {
             Some(u) => {
                 print!("{u}");
@@ -1763,6 +1847,7 @@ fn main() -> ExitCode {
                 print!("{USAGE}");
                 Ok(true)
             }
+            Some(c) if argv.len() > 2 => usage_about(c, &argv[2..]).map(|u| print!("{u}")).map(|_| true).ok_or_else(|| format!("unknown command '{c}'\n\n{}", usage_index())),
             Some(c) => usage_of(c).map(|u| print!("{u}")).map(|_| true).ok_or_else(|| format!("unknown command '{c}'\n\n{}", usage_index())),
         },
         other => Err(format!("unknown command '{other}'\n\n{}", usage_index())),
@@ -1983,7 +2068,7 @@ fn print_check(b: &Board, rep: &drc::Report) {
             })
             .map(|e| format!("{}.{} {}", b.parts[e.part].refdes, b.parts[e.part].pads[e.pad].name, e.kind.name()))
             .collect();
-        println!("entries    {} pad(s) a track comes into not along its length from its middle (a wish, not a fault): {}{}", named.len(), named.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if named.len() > 8 { " …" } else { "" });
+        println!("entries    {} pad(s) a track comes into not along its length from its middle (a wish, not a fault): {}{}", named.len(), named.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if named.len() > 8 { " … (pcbcraft entries BOARD names them all)" } else { "" });
     }
     if rep.waiting > 0 {
         println!("waiting    {} part(s) beside the board, not placed yet: {} fault(s) among them not counted", rep.waiting, rep.waiting_faults);
@@ -11551,15 +11636,33 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
     let path = a.board()?;
     let (mut b, doc) = kicad::load(&path)?;
     let dru = path.with_extension("kicad_dru");
-    let matches = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches(&t)).unwrap_or_default();
+    let named = std::fs::read_to_string(&dru).map(|t| pcbcraft::classes::read_matches_named(&t)).unwrap_or_default();
+    let matches: Vec<pcbcraft::classes::Match> = named.iter().map(|x| x.1.clone()).collect();
     if matches.is_empty() {
         println!("tune       no lengths are asked to agree: give a class \"pairs\" or a \"match\" (pcbcraft classes BOARD --apply FILE)");
         return Ok(true);
     }
+    // --match: the matches of the classes named, or with the nets named.
+    let mut only = Vec::new();
+    if let Some(list) = a.get("match") {
+        for want in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            let hit: Vec<usize> = named.iter().enumerate().filter(|(_, (class, m))| class == want || m.nets.iter().any(|n| n == want || n.trim_start_matches('/') == want.trim_start_matches('/'))).map(|(i, _)| i).collect();
+            if hit.is_empty() {
+                let mut classes: Vec<&str> = named.iter().map(|x| x.0.as_str()).collect();
+                classes.dedup();
+                return Err(format!("--match {want}: no match of that class nor with that net; the classes with matches: {}", classes.join(", ")));
+            }
+            only.extend(hit);
+        }
+        only.sort();
+        only.dedup();
+    }
     let d = TuneParams::default();
-    let p = TuneParams { amplitude: a.num("amplitude")?.unwrap_or(d.amplitude), spacing: a.num("spacing")?.unwrap_or(d.spacing).max(1.5) };
+    let p = TuneParams { amplitude: a.num("amplitude")?.unwrap_or(d.amplitude), spacing: a.num("spacing")?.unwrap_or(d.spacing).max(1.5), only };
     let stack = stack_for(&b, &doc, &a).ok().map(|s| s.0);
     let before = drc::check(&b);
+    // A net not joined yet has the length of the copper laid so far, not its own.
+    let open: std::collections::BTreeSet<usize> = before.unconnected.iter().map(|u| u.0).collect();
     let done = tune::tune(&mut b, &matches, stack.as_ref(), &p);
     let mut all = true;
     for t in &done {
@@ -11571,11 +11674,45 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
             println!("  {}  within {} mm: {} mm ({} bumps){}", if t.ok() { "match   " } else { "SHORT   " }, t.within, pairs.join(", "), t.bumps, if t.ok() { String::new() } else { format!(": {:.2} mm apart, no room for more", t.spread()) });
             all &= t.ok();
         }
+        let unjoined: Vec<&str> = t.nets.iter().filter(|n| b.nets.iter().position(|x| x == *n).is_some_and(|i| open.contains(&i))).map(|n| n.as_str()).collect();
+        if !unjoined.is_empty() {
+            println!("  open       {}: not joined yet, so the length is of the copper laid so far; route it first (pcbcraft route BOARD --link NET)", unjoined.join(", "));
+            all = false;
+        }
     }
     let after = drc::check(&b);
     let errors = |r: &drc::Report| r.violations.len() + r.missing_links();
     if errors(&after) > errors(&before) {
-        return Err(format!("the meanders would break rules ({} errors before, {} after): nothing written", errors(&before), errors(&after)));
+        // The faults the meanders bring, by what they are and where.
+        let key = |v: &drc::Violation| format!("{} {}", v.kind, v.what);
+        let mut had: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for v in &before.violations {
+            *had.entry(key(v)).or_default() += 1;
+        }
+        let mut new = Vec::new();
+        for v in &after.violations {
+            match had.get_mut(&key(v)) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => new.push(v),
+            }
+        }
+        for v in new.iter().take(12) {
+            println!("  new fault  {}: {} at ({:.2}, {:.2}){}", v.kind, v.what, v.at.x, v.at.y, if v.required > 0.0 { format!(": {:.3} mm, needs {:.3}", v.actual, v.required) } else { String::new() });
+        }
+        if new.len() > 12 {
+            println!("  new fault  … and {} more", new.len() - 12);
+        }
+        if after.missing_links() > before.missing_links() {
+            println!("  new open   {} link(s) more", after.missing_links() - before.missing_links());
+        }
+        let said = format!("the meanders would break rules ({} errors before, {} after)", errors(&before), errors(&after));
+        if let Some(o) = a.get("o").map(PathBuf::from).filter(|o| o != &path) {
+            save_over(&b, &doc, &path, &o, &kicad::SaveOptions::default())?;
+            println!("wrote {} for a look, with the faults named above; the board itself is left as it was", o.display());
+            println!("tune       {said}");
+            return Ok(false);
+        }
+        return Err(format!("{said}: nothing written (-o OUT writes them to another file for a look)"));
     }
     if done.iter().any(|t| t.bumps > 0) {
         let out = a.out(&path)?;
@@ -11583,7 +11720,14 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
         println!("wrote {}", out.display());
         record(&a, &out, &b, &after, "tune", &format!("{} matches", done.len()), Json::Null)?;
     } else {
-        println!("tune       nothing to do");
+        let why = if done.iter().all(|t| t.missing.is_empty() && t.ok()) {
+            "every match is within its tolerance already"
+        } else if done.iter().any(|t| !t.missing.is_empty()) {
+            "a net of a match has no track (named above)"
+        } else {
+            "no straight run of the short nets had room for a bump (named above)"
+        };
+        println!("tune       nothing laid: {why}");
     }
     Ok(all)
 }

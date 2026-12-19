@@ -17,11 +17,14 @@ pub struct TuneParams {
     pub amplitude: f64,
     /// Distance between the legs of the meander, centre to centre, in track widths.
     pub spacing: f64,
+    /// The matches to lengthen, by their place in the list; empty: all. The others still hold
+    /// their nets together where a match lengthened here holds them too.
+    pub only: Vec<usize>,
 }
 
 impl Default for TuneParams {
     fn default() -> TuneParams {
-        TuneParams { amplitude: 1.0, spacing: 3.0 }
+        TuneParams { amplitude: 1.0, spacing: 3.0, only: Vec::new() }
     }
 }
 
@@ -109,7 +112,10 @@ impl Around<'_> {
     /// from, `laid` what the same run has laid already.
     fn clear(&self, a: Pt, b: Pt, width: f64, layer: usize, net: usize, host: usize, tracks: &[Track], laid: &[(Pt, Pt)]) -> bool {
         let b0 = self.board;
-        let cl = |other: usize| b0.class_of(net).clearance.max(b0.class_of(other).clearance) + 1e-4;
+        let cl = |other: usize| b0.pair_clearance(net, other) + 1e-4;
+        // A drilled hole wants the board's hole clearance to its edge, as the check counts it:
+        // past the ring round it, what is left of that.
+        let by_hole = |ring: f64| (b0.rules.hole_clearance - ring).max(0.0) + 1e-4;
         let edge = b0.rules.edge_clearance.max(0.0);
         for p in [a, b] {
             if p.x < self.lo.x + edge || p.x > self.hi.x - edge || p.y < self.lo.y + edge || p.y > self.hi.y - edge {
@@ -132,7 +138,7 @@ impl Around<'_> {
         if laid.iter().any(|&(p, q)| dist_seg_seg(a, b, p, q) < 2.0 * width) {
             return false;
         }
-        if b0.vias.iter().any(|v| dist_pt_seg(v.pos, a, b) < width / 2.0 + v.dia / 2.0 + cl(v.net)) {
+        if b0.vias.iter().any(|v| dist_pt_seg(v.pos, a, b) < width / 2.0 + v.dia / 2.0 + cl(v.net).max(by_hole((v.dia - v.drill) / 2.0))) {
             return false;
         }
         for pad in &self.pads {
@@ -140,7 +146,11 @@ impl Around<'_> {
             if !hole && pad.layers & (1 << layer) == 0 {
                 continue;
             }
-            let keep = if pad.kind == PadKind::NpThru { cl(pad.net).max(b0.rules.hole_clearance) } else { cl(pad.net) };
+            let keep = match pad.kind {
+                PadKind::NpThru => cl(pad.net).max(b0.rules.hole_clearance),
+                PadKind::Thru if pad.drill > 0.0 => cl(pad.net).max(by_hole(pad.ring)),
+                _ => cl(pad.net),
+            };
             if pad.shape.dist_seg(a, b) < width / 2.0 + keep {
                 return false;
             }
@@ -286,13 +296,16 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     (gained, bumps)
 }
 
-/// Bring the nets of every match to the length of its longest. A net that an earlier, tighter
+/// Bring the nets of every match to the length of its longest. A net that another, tighter
 /// match holds (a pair inside the byte it belongs to) is lengthened with the others of that match
 /// together, and left as it is where they would come apart by more than that match allows.
 pub fn tune(board: &mut Board, matches: &[Match], stack: Option<&Stackup>, p: &TuneParams) -> Vec<Tuned> {
     let mut out = Vec::new();
     let id = |b: &Board, n: &str| b.nets.iter().position(|x| x == n).filter(|&i| b.tracks.iter().any(|t| t.net == i));
     for (k, m) in matches.iter().enumerate() {
+        if !p.only.is_empty() && !p.only.contains(&k) {
+            continue;
+        }
         let ids: Vec<Option<usize>> = m.nets.iter().map(|n| id(board, n)).collect();
         let missing: Vec<String> = m.nets.iter().zip(&ids).filter(|(_, i)| i.is_none()).map(|(n, _)| n.clone()).collect();
         let nets: Vec<usize> = ids.into_iter().flatten().collect();
@@ -300,14 +313,14 @@ pub fn tune(board: &mut Board, matches: &[Match], stack: Option<&Stackup>, p: &T
         let mut bumps = 0;
         if missing.is_empty() {
             let longest = before.iter().cloned().fold(0.0, f64::max);
-            // The nets in units: those an earlier, tighter match of nets all in this one holds
-            // go together, with that match's tolerance; the rest one by one.
+            // The nets in units: those a tighter match of nets all in this one holds go
+            // together, with that match's tolerance; the rest one by one.
             let mut units: Vec<(Vec<usize>, Option<f64>)> = Vec::new();
             for &i in &nets {
                 if units.iter().any(|u| u.0.contains(&i)) {
                     continue;
                 }
-                let held = matches[..k].iter().filter(|e| e.nets.len() >= 2 && e.within < m.within && e.nets.iter().all(|n| m.nets.contains(n))).find_map(|e| {
+                let held = matches.iter().enumerate().filter(|&(j, e)| j != k && e.nets.len() >= 2 && e.within < m.within && e.nets.iter().all(|n| m.nets.contains(n))).map(|(_, e)| e).find_map(|e| {
                     let own: Vec<usize> = e.nets.iter().filter_map(|n| id(board, n)).collect();
                     (own.len() == e.nets.len() && own.contains(&i)).then_some((own, e.within))
                 });
