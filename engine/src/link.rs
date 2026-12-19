@@ -511,6 +511,9 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         for l in failed_lines_but(b, r, &whole) {
             say(laid_again_already(l, &anew));
         }
+        for l in fenced_pads(b, r, fence, &whole) {
+            say(l);
+        }
     }
     // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
     // joins one layer only, and on until every end meets something.
@@ -696,6 +699,48 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
             out.push(format!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and ")));
         }
         out.extend(walled_ends_in(b, &chk, n));
+    }
+    out
+}
+
+/// For the nets left open: their pads the fence of `--on` leaves no way out of. A pad all of whose
+/// layers the fence keeps tracks off is reached only by a via in it; without one, the net comes
+/// out as walled in by keep-outs, which does not say why. Each such pad is named, with the layers
+/// it is on, and with why its via named with `--in-pad` did not go in, if one was named.
+pub fn fenced_pads(b: &Board, r: &Router, fence: &[Keepout], skip: &[usize]) -> Vec<String> {
+    let mut out = Vec::new();
+    if fence.is_empty() {
+        return out;
+    }
+    let names = |m: u32| b.layers.iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(" ");
+    let pads = b.abs_pads();
+    for (n, _) in r.failed() {
+        if skip.contains(&n) {
+            continue;
+        }
+        for ap in pads.iter().filter(|ap| ap.net == n && ap.layers != 0) {
+            let at = |no_vias: bool| fence.iter().filter(|k| (if no_vias { k.no_vias } else { k.no_tracks }) && crate::geom::point_in_poly(ap.shape.c, &k.poly)).fold(0u32, |m, k| m | k.layers);
+            let barred = at(false);
+            if ap.layers & !barred != 0 {
+                continue;
+            }
+            // Reached already: a track of the net leaves it, or a via of the net stands in it.
+            if b.tracks.iter().any(|t| t.net == n && ap.holds_end(t, 1e-6)) || b.vias.iter().any(|v| v.net == n && ap.shape.sdf(v.pos) <= 0.0) {
+                continue;
+            }
+            let q = &b.parts[ap.part];
+            let name = format!("{}.{}", q.refdes, q.pads[ap.pad].name);
+            let on = names(ap.layers);
+            let head = format!("    pad {name} is on {on} only, which --on keeps tracks off");
+            let missed = r.in_pad_missed.iter().find(|m| m.starts_with(&format!("{name}:")));
+            out.push(if let Some(m) = missed {
+                format!("{head}, and its via named with --in-pad did not go in ({}): it stays behind the fence; give --on with {on}", m[name.len() + 1..].trim())
+            } else if at(true) & ap.layers != 0 {
+                format!("{head}, and on one layer no vias are set: give --on with {on}")
+            } else {
+                format!("{head}: only a via in the pad reaches it (--in-pad {name}), or give --on with {on}")
+            });
+        }
     }
     out
 }
