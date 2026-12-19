@@ -263,6 +263,23 @@ fn pad_near(pads: &[crate::board::AbsPad], net: usize, at: Pt) -> Option<&crate:
     pads.iter().filter(|ap| ap.net == net && ap.kind != PadKind::NpThru).min_by(|x, y| x.shape.c.dist(at).total_cmp(&y.shape.c.dist(at)))
 }
 
+/// The nets of a bundle cut across into `layers` groups, one for each layer, where `fits` of
+/// them fit side by side on a layer: as many in each as can be shared out evenly, the nets taken
+/// in the order their pads stand across the path at its start, so that no group's lanes cross
+/// another's. All the nets in one group where they fit on one layer, or there is one layer.
+pub fn split(b: &Board, nets: &[usize], path: &[Pt], fits: usize, layers: usize) -> Vec<Vec<usize>> {
+    if layers <= 1 || nets.len() <= fits.max(1) || path.len() < 2 {
+        return vec![nets.to_vec()];
+    }
+    let pads = b.abs_pads();
+    let d = path[1] - path[0];
+    let left = Pt::new(-d.y, d.x);
+    let mut seated: Vec<(f64, usize)> = nets.iter().map(|&n| (pad_near(&pads, n, path[0]).map_or(0.0, |ap| (ap.shape.c - path[0]).dot(left)), n)).collect();
+    seated.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+    let each = nets.len().div_ceil(layers);
+    seated.chunks(each).map(|c| c.iter().map(|x| x.1).collect()).collect()
+}
+
 /// The lanes for `nets` along `path` on `layer`, `gap` mm between them (None: the largest
 /// clearance of their classes), each as wide as its class's track (or `track`). The board is to
 /// be without the nets' own copper. Refused, with the reason, where the path turns too sharply

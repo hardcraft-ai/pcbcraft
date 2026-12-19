@@ -409,7 +409,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            those layers (one layer: no vias). --corridor leads the nets
                                            as a bundle along a path you give, from their pads at one end
                                            to their pads at the other, side by side on the first layer
-                                           of --on, their old copper up first: the new copper stays in a strip
+                                           of --on (more than fit side by side cut across onto
+                                           the next layers of --on), their old copper up first: the new copper stays in a strip
                                            --corridor-width wide along the points (room for the bundle
                                            twice over when not given) and round the nets' own pads, and
                                            a leg that would run into other copper is moved aside in it; with
@@ -2974,29 +2975,50 @@ fn route_link(a: &Args) -> Result<bool, String> {
             // The bundle is laid along the path here, the nets' old copper up first; the routing
             // joins its ends to the pads. On the first layer of --on, else on the layer most of
             // the nets' pads are on.
-            let layer = match a.get("on").and_then(|on| on.split(',').map(|l| l.trim()).find(|l| !l.is_empty())) {
-                Some(l) => b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?,
-                None => {
-                    let pads = b.abs_pads();
-                    (0..b.layers.len()).max_by_key(|&l| (pads.iter().filter(|ap| ask.nets.contains(&ap.net) && ap.layers & (1 << l) != 0).count(), std::cmp::Reverse(l))).unwrap_or(0)
-                }
+            let named: Vec<usize> = match a.get("on") {
+                Some(on) => on
+                    .split(',')
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .map(|l| b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" "))))
+                    .collect::<Result<_, _>>()?,
+                None => Vec::new(),
+            };
+            let layers = if named.is_empty() {
+                let pads = b.abs_pads();
+                vec![(0..b.layers.len()).max_by_key(|&l| (pads.iter().filter(|ap| ask.nets.contains(&ap.net) && ap.layers & (1 << l) != 0).count(), std::cmp::Reverse(l))).unwrap_or(0)]
+            } else {
+                named
             };
             let mut bare = b.clone();
             bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
             bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
-            // The path is where the bundle should go, the width how far from it it may: a lane
-            // that would run into other copper moves its leg aside inside the strip.
-            let (bundle, way, aside) = corridor::fit(&bare, &ask.nets, &path, layer, ask.width, ask.gap, c.width)?;
-            if bundle.gate > c.width + 1e-9 {
-                return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
+            // More nets than fit side by side on one layer go to the next layers of --on, as
+            // many on each as fit, the bundle cut across where the nets stand side by side at
+            // the start of the path, so that each layer's part keeps its order (PCB-436).
+            let groups = corridor::split(&bare, &ask.nets, &path, c.fits, layers.len());
+            if groups.len() > 1 {
+                let names: Vec<String> = groups.iter().zip(&layers).map(|(g, &l)| format!("{} on {}", g.len(), b.layers[l])).collect();
+                println!("  layers     {} nets and room for {} side by side on a layer: the bundle is cut in {} across the path, {}", ask.nets.len(), c.fits, groups.len(), names.join(", "));
             }
-            if aside > 0.0 {
-                println!("  fitted     the legs of the path moved aside by up to {aside:.2} mm inside the corridor, to meet the middle of the pads at its ends and to clear other nets' copper: {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
+            let mut lanes = Vec::new();
+            for (nets, &layer) in groups.iter().zip(&layers) {
+                // The path is where the bundle should go, the width how far from it it may: a lane
+                // that would run into other copper moves its leg aside inside the strip.
+                let (bundle, way, aside) = corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width)?;
+                if bundle.gate > c.width + 1e-9 {
+                    return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
+                }
+                if aside > 0.0 {
+                    println!("  fitted     the legs of the path moved aside by up to {aside:.2} mm inside the corridor, to meet the middle of the pads at its ends and to clear other nets' copper: {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
+                }
+                for l in corridor::bundle_lines(&b, &bundle, layer) {
+                    println!("{l}");
+                }
+                bare.tracks.extend(bundle.tracks.iter().cloned());
+                lanes.extend(bundle.tracks);
             }
-            for l in corridor::bundle_lines(&b, &bundle, layer) {
-                println!("{l}");
-            }
-            (ask.lanes, ask.anew) = (bundle.tracks, true);
+            (ask.lanes, ask.anew) = (lanes, true);
         }
         // A pad left outside the corridor on purpose is not a link that failed.
         for name in &c.away {

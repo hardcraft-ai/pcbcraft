@@ -336,6 +336,9 @@ slanted over just before the fan), any leg aside to get clear of other nets' cop
 with their pads go on straight into them. A `fitted` line says which path the bundle took. A rough path in a wide
 corridor is so enough on a dense board.
 
+More nets than fit side by side in the corridor go onto more layers when `--on` names them: the bundle is cut
+across where the nets' pads stand at the first end, shared out evenly, and each part is laid on its layer.
+
 The command tells what it made of it before it routes: how wide and long the corridor is, how many of these
 tracks fit side by side, at which parts the pads are, and the order of the lanes. It refuses, with the reason,
 a path whose end is too close to the pads for the bundle to fan in, a turn too sharp for the bundle's width, a
