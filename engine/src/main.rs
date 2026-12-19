@@ -420,6 +420,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            into a ball too (--in-pad), over the nets' class. --anew takes the nets' copper up first
                                            and lays them again. Per net: links open before and after,
                                            pieces kept, tracks and vias added, and why one failed
+                                           --name NAME with --corridor keeps the corridor with the
+                                           project: a whole route lays it first, held while the rest is
+                                           routed round it (--no-corridors leaves the kept ones out)
+  pcbcraft corridors BOARD [--remove NAME] [--json]
+                                           the corridors kept with the board, as the runs that laid them
   pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--via DIA/DRILL] [--avoid …]… [--on LAYER,…] [-o OUT]
                                            a differential pair as a pair: two tracks --width wide (the
                                            class's track) --gap apart (the class's clearance) side by side
@@ -1819,6 +1824,7 @@ fn main() -> ExitCode {
         "point" => point_cmd(&argv[1..]),
         "snap" => snap_cmd(&argv[1..]),
         "lock" => lock_cmd(&argv[1..], true),
+        "corridors" => corridors_cmd(&argv[1..]),
         "start-over" => start_over_cmd(&argv[1..]),
         "reset" => reset_cmd(&argv[1..]),
         "unlock" => lock_cmd(&argv[1..], false),
@@ -3207,8 +3213,62 @@ fn route_rest(a: &Args) -> Result<bool, String> {
     Ok(rep.faults() == 0)
 }
 
+/// `pcbcraft corridors BOARD [--remove NAME] [--json]`: the corridors kept with the board (PCB-434).
+fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &["json"])?;
+    let board = a.board()?;
+    let mut list = pcbcraft::corridor::saved(&board)?;
+    if let Some(name) = a.get("remove") {
+        let n = list.len();
+        list.retain(|c| c.name != name);
+        if list.len() == n {
+            return Err(format!("--remove {name}: no corridor of that name ({})", if list.is_empty() { "none is kept".to_string() } else { list.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ") }));
+        }
+        pcbcraft::corridor::save(&board, &list)?;
+        println!("corridor   {name} let go: a whole routing lays its nets with the rest");
+    }
+    if a.has("json") {
+        println!("{}", Json::Arr(list.iter().map(|c| Json::obj(vec![("name", c.name.as_str().into()), ("args", Json::Arr(c.args.iter().map(|w| w.as_str().into()).collect()))])).collect()).pretty());
+        return Ok(true);
+    }
+    if list.is_empty() {
+        println!("corridors  none kept: pcbcraft route BOARD --link NETS --corridor X1,Y1,X2,Y2,… --name NAME keeps one");
+    }
+    for c in &list {
+        println!("corridor   {}: pcbcraft route BOARD {}", c.name, c.args.join(" "));
+    }
+    Ok(true)
+}
+
+/// The words of route that stand alone.
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors"];
+
+/// The words of a run to keep with a corridor: all but the board, where it is written and the
+/// corridor's own name.
+fn corridor_words(argv: &[String], a: &Args) -> Vec<String> {
+    let board = a.pos.first().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    let mut skip_board = true;
+    let mut i = 0;
+    while i < argv.len() {
+        let w = &argv[i];
+        if matches!(w.as_str(), "-o" | "--name" | "-m" | "--record") {
+            i += 2;
+            continue;
+        }
+        if skip_board && *w == board {
+            skip_board = false;
+            i += 1;
+            continue;
+        }
+        out.push(w.clone());
+        i += 1;
+    }
+    out
+}
+
 fn route_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle"])?;
+    let a = Args::parse(argv, ROUTE_FLAGS)?;
     note_rules(&a.board()?);
     if a.has("raise-open") && ["sense", "link", "pair"].into_iter().any(|o| a.has(o)) {
         return Err("--raise-open goes with a whole routing or with --rest: --link, --pair and --sense lay what they are told and leave the rest".into());
@@ -3216,19 +3276,68 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("sense") {
         return route_sense(&a);
     }
+    if a.get("name").is_some() && !a.has("corridor") {
+        return Err("--name keeps a corridor with the project: it goes with --link NETS --corridor X1,Y1,X2,Y2,…".into());
+    }
     if a.has("link") || a.has("pair") {
-        return route_link(&a);
+        let ok = route_link(&a)?;
+        // A corridor named is kept: a whole routing of the board lays it again first.
+        if let (Some(name), true) = (a.get("name"), a.has("corridor")) {
+            // With the board written: the one routed again later.
+            let board = a.out(&a.board()?)?;
+            let had = pcbcraft::corridor::keep(&board, pcbcraft::corridor::Saved { name: name.to_string(), args: corridor_words(argv, &a) })?;
+            println!(
+                "corridor   {name} {} in {}: pcbcraft route {} lays it first, before the rest (--no-corridors leaves it out; pcbcraft corridors BOARD lists them)",
+                if had { "kept anew" } else { "kept" },
+                pcbcraft::corridor::saved_file(&board).display(),
+                board.display()
+            );
+        }
+        return Ok(ok);
     }
     if a.has("rest") {
         return route_rest(&a);
     }
-    let (mut b, doc) = kicad::load(&a.board()?)?;
+    let board_path = a.board()?;
+    let out = a.out(&board_path)?;
+    // The corridors kept with the board are laid first, each as it was laid when named, and held
+    // while the rest is routed round them (PCB-434).
+    let kept = if a.has("no-corridors") { Vec::new() } else { pcbcraft::corridor::saved(&board_path)? };
+    let mut src = board_path.clone();
+    let mut corridor_names: Vec<String> = Vec::new();
+    for c in &kept {
+        println!("corridor   {}: pcbcraft route BOARD {}", c.name, c.args.join(" "));
+        let mut words = vec![src.display().to_string()];
+        words.extend(c.args.iter().cloned());
+        words.extend(["-o".to_string(), out.display().to_string()]);
+        match Args::parse(&words, ROUTE_FLAGS).and_then(|la| route_link(&la)) {
+            Ok(_) => {
+                src = out.clone();
+                corridor_names.extend(pcbcraft::corridor::link_words(&c.args));
+            }
+            Err(e) => println!("corridor   {}: not laid ({e}); the rest is routed without it", c.name),
+        }
+    }
+    let (mut b, doc) = kicad::load(&src)?;
+    let corridor_nets: Vec<usize> = if corridor_names.is_empty() { Vec::new() } else { pcbcraft::link::nets_named(&b, &corridor_names).unwrap_or_default() };
+    // Held as locked copper for the routing, let go after it.
+    let key = |a: pcbcraft::geom::Pt, z: pcbcraft::geom::Pt, n: usize| (n, (a.x * 1000.0).round() as i64, (a.y * 1000.0).round() as i64, (z.x * 1000.0).round() as i64, (z.y * 1000.0).round() as i64);
+    let mut held: std::collections::HashSet<(usize, i64, i64, i64, i64)> = std::collections::HashSet::new();
+    for t in b.tracks.iter_mut().filter(|t| corridor_nets.contains(&t.net) && !t.locked) {
+        t.locked = true;
+        held.insert(key(t.a, t.b, t.net));
+    }
+    for v in b.vias.iter_mut().filter(|v| corridor_nets.contains(&v.net) && !v.locked) {
+        v.locked = true;
+        held.insert(key(v.pos, v.pos, v.net));
+    }
+    if !kept.is_empty() {
+        println!("corridor   {} kept corridor(s) laid, their copper held while the rest is routed", corridor_names.len().min(kept.len()));
+    }
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     let raise = raise_open_of(&a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
-    let board_path = a.board()?;
-    let out = a.out(&board_path)?;
     b.drop_copper();
     // What the board keeps of the copper it came with: the locked. A board that was routed
     // before comes with that routing in it, and a piece laid again just where one lay then is
@@ -3279,7 +3388,13 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
         println!("{l}");
     }
-    save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
+    for t in b.tracks.iter_mut().filter(|t| held.contains(&key(t.a, t.b, t.net))) {
+        t.locked = false;
+    }
+    for v in b.vias.iter_mut().filter(|v| held.contains(&key(v.pos, v.pos, v.net))) {
+        v.locked = false;
+    }
+    save_over(&b, &doc, &src, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
     // What would get the links left open routed, kind by kind (GitHub #33).

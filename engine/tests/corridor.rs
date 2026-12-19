@@ -11,6 +11,14 @@ const NETS: usize = 6;
 /// A board 40 by 30 mm: six pads in a column at the left, the same six nets in a column at the
 /// right, straight across from them, and a pad of the first net far off at the bottom.
 fn board() -> Board {
+    let mut b = kicad::parse(&board_text()).unwrap().0;
+    b.rules.clearance = 0.2;
+    b.rules.track_width = 0.2;
+    b
+}
+
+/// The board of [`board`] as a file says it.
+fn board_text() -> String {
     let mut text = String::from(
         r#"(kicad_pcb (version 20241229) (generator "test")
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -29,10 +37,7 @@ fn board() -> Board {
         text.push_str("  )\n");
     }
     text.push_str("  (footprint \"pad\" (layer \"F.Cu\") (at 20 3) (property \"Reference\" \"TP1\" (at 0 -2) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net 1 \"D1\")))\n)");
-    let mut b = kicad::parse(&text).unwrap().0;
-    b.rules.clearance = 0.2;
-    b.rules.track_width = 0.2;
-    b
+    text
 }
 
 /// The way round: down from the left column, along the bottom, up to the right column.
@@ -292,4 +297,41 @@ fn a_bundle_comes_out_of_a_ball_field() {
         assert_eq!(chk.faults(), 0, "{}: {:?}", kind.name(), chk.violations);
         assert!(b.vias.is_empty(), "{}", kind.name());
     }
+}
+
+/// A corridor named is kept with the board, and a whole routing lays it first and the rest round
+/// it; --no-corridors leaves it out (PCB-434).
+#[test]
+fn a_corridor_kept_by_name_is_laid_by_a_whole_routing() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let laid = dir.join("laid.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--corridor-width", "5", "--on", "F.Cu", "--name", "BUS", "-o", laid.to_str().unwrap()]);
+    let (f, fs) = (laid.clone(), laid.to_str().unwrap());
+    assert!(said.contains("corridor   BUS kept"), "{said}");
+    assert!(run(&["corridors", fs]).contains("corridor   BUS: pcbcraft route BOARD --link D1,D2,D3,D4,D5,D6 --corridor"));
+    let low = |file: &std::path::Path| {
+        let b = kicad::load(file).unwrap().0;
+        let d3 = b.net_id("D3").unwrap();
+        (b.tracks.iter().any(|t| t.net == d3 && t.a.y > 20.0), b.tracks.iter().any(|t| t.locked) || b.vias.iter().any(|v| v.locked))
+    };
+    let whole = dir.join("whole.kicad_pcb");
+    let said = run(&["route", fs, "-o", whole.to_str().unwrap()]);
+    assert!(said.contains("corridor   BUS:"), "{said}");
+    assert_eq!(low(&whole), (true, false), "the bundle goes round by the corridor, held only while routing: {said}");
+    let plain = dir.join("plain.kicad_pcb");
+    let said = run(&["route", fs, "--no-corridors", "-o", plain.to_str().unwrap()]);
+    assert!(!said.contains("corridor   BUS:"), "{said}");
+    assert!(!low(&plain).0, "without it the nets go straight across: {said}");
+    assert!(run(&["corridors", fs, "--remove", "BUS"]).contains("let go"));
+    assert!(!pcbcraft::corridor::saved_file(&f).exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

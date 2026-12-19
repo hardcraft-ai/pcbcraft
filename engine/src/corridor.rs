@@ -1008,3 +1008,63 @@ pub fn bundle_lines(b: &Board, w: &Bundle, layer: usize) -> Vec<String> {
     }
     out
 }
+
+/// A corridor kept by name with its project (PCB-434): the words of the `route --link …
+/// --corridor …` run that laid it, so that a whole routing of the board lays it again first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// Where a board's corridors are kept: beside it.
+pub fn saved_file(board: &std::path::Path) -> std::path::PathBuf {
+    board.with_extension("corridors.json")
+}
+
+/// The corridors kept for a board, in the order they were named.
+pub fn saved(board: &std::path::Path) -> Result<Vec<Saved>, String> {
+    let f = saved_file(board);
+    let Ok(text) = std::fs::read_to_string(&f) else { return Ok(Vec::new()) };
+    let j = crate::json::Json::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+    Ok(j.get("corridors")
+        .map(|c| c.as_arr())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|c| Some(Saved { name: c.get("name")?.as_str()?.to_string(), args: c.get("args")?.as_arr().iter().filter_map(|w| w.as_str().map(String::from)).collect() }))
+        .collect())
+}
+
+/// Write the corridors kept for a board; none left: the file goes.
+pub fn save(board: &std::path::Path, list: &[Saved]) -> Result<(), String> {
+    use crate::json::Json;
+    let f = saved_file(board);
+    if list.is_empty() {
+        let _ = std::fs::remove_file(&f);
+        return Ok(());
+    }
+    let j = Json::obj(vec![("corridors", Json::Arr(list.iter().map(|c| Json::obj(vec![("name", c.name.as_str().into()), ("args", Json::Arr(c.args.iter().map(|w| w.as_str().into()).collect()))])).collect()))]);
+    std::fs::write(&f, j.pretty() + "\n").map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// Keep a corridor by name, in place of one of that name.
+pub fn keep(board: &std::path::Path, c: Saved) -> Result<bool, String> {
+    let mut list = saved(board)?;
+    let had = match list.iter_mut().find(|x| x.name == c.name) {
+        Some(x) => {
+            *x = c;
+            true
+        }
+        None => {
+            list.push(c);
+            false
+        }
+    };
+    save(board, &list)?;
+    Ok(had)
+}
+
+/// The nets a kept corridor's run named with `--link`.
+pub fn link_words(args: &[String]) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == "--link" || w[0] == "--pair").flat_map(|w| w[1].split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect()
+}
