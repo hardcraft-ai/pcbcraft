@@ -7,7 +7,7 @@
 //! where the pads lead straight out of the pin rows. The two tracks are then that track's centre
 //! line moved out to either side by half the pair's pitch, a via pair where it changes layer,
 //! and at each end a piece to the point out of the pad and on into the pad. An end whose two pins
-//! stand apart (a jack with them in two rows) is a fan-out: the pair ends at the part's front, and
+//! stand apart (a jack with them in two rows), or two balls of a ball field, is a fan-out: the pair ends at the part's front, and
 //! each line is routed from there to its pin as any net is, at the pair's width and vias; out of a
 //! ball field between the balls, the room for the other balls' vias kept. Everything else on the
 //! board stays as it is.
@@ -79,7 +79,11 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     // An end whose two pads stand far apart (a jack with its pins in two rows, another pin between
     // them) is not led into side by side: the pair comes to the front of the part, and from there
     // each line goes its own way to its pin (a fan-out), routed as any net is.
-    let split: Vec<bool> = ends.iter().map(|(a, b)| a.shape.c.dist(b.shape.c) > 3.0 * pitch).collect();
+    // Two balls of a ball field are a fan-out too, side by side or not: led straight out they
+    // would run along the rows, through the balls on their layer and under them on the others
+    // (PCB-443).
+    let ball = |x: &crate::board::AbsPad| crate::link::fine_ball(board, x.part, x.pad, params.fanout_pitch);
+    let split: Vec<bool> = ends.iter().map(|(a, b)| a.shape.c.dist(b.shape.c) > 3.0 * pitch || (ball(a) && ball(b))).collect();
     for (e, (a, b)) in ends.iter().enumerate() {
         let part = &board.parts[a.part];
         let body = part.abs_body();

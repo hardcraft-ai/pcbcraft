@@ -377,6 +377,13 @@ fn a_pair_tells_the_named_pads_by_the_vias_in_them() {
 /// walled in under the field (PCB-443).
 #[test]
 fn a_pair_out_of_a_ball_field_leaves_the_neighbours_room_for_their_vias() {
+    // Three rows apart, and side by side as a strobe's two balls are, at the width and gap of a
+    // 100 ohm pair (as one end it would be led straight out along the rows).
+    pair_out_of_a_ball_field((5, 3), (0.1, 0.125));
+    pair_out_of_a_ball_field((3, 3), (0.119, 0.2));
+}
+
+fn pair_out_of_a_ball_field(n_at: (usize, usize), (width, gap): (f64, f64)) {
     use pcbcraft::link;
     let mut text = String::from(
         r#"(kicad_pcb (version 20241229) (generator "test")
@@ -392,7 +399,7 @@ fn a_pair_out_of_a_ball_field_leaves_the_neighbours_room_for_their_vias() {
             let (x, y) = (c as f64 * 0.8 - 2.8, r as f64 * 0.8 - 2.8);
             let net = match (r, c) {
                 (2, 3) => (1, "P".to_string()),
-                (5, 3) => (2, "N".to_string()),
+                rc if rc == n_at => (2, "N".to_string()),
                 _ => {
                     text.push_str(&format!("  (net {k} \"B{r}{c}\")\n"));
                     k += 1;
@@ -410,9 +417,9 @@ fn a_pair_out_of_a_ball_field_leaves_the_neighbours_room_for_their_vias() {
     b.rules.clearance = 0.125;
     b.rules.track_width = 0.1;
     let (pn, nn) = (b.net_id("P").unwrap(), b.net_id("N").unwrap());
-    let p = RouteParams { grid: 0.05, in_pad: vec!["U1.23".into(), "U1.53".into()], ..RouteParams::default() };
+    let p = RouteParams { grid: 0.05, in_pad: vec!["U1.23".into(), format!("U1.{}{}", n_at.0, n_at.1)], ..RouteParams::default() };
     let (lines, say) = told();
-    link::run(&mut b, &link::Ask { nets: vec![pn, nn], pair: Some((pn, nn)), width: Some(0.1), gap: Some(0.125), via: Some((0.35, 0.2)), ..Default::default() }, &p, &say);
+    link::run(&mut b, &link::Ask { nets: vec![pn, nn], pair: Some((pn, nn)), width: Some(width), gap: Some(gap), via: Some((0.35, 0.2)), ..Default::default() }, &p, &say);
     let lines = lines.borrow();
     let open = drc::check(&b).unconnected.iter().filter(|u| u.0 == pn || u.0 == nn).count();
     // Each other ball keeps a disc for its own via: the via (0.35 mm) with the clearance.
@@ -426,8 +433,8 @@ fn a_pair_out_of_a_ball_field_leaves_the_neighbours_room_for_their_vias() {
         }
     }
     taken.dedup();
-    assert_eq!(open, 0, "{lines:?}");
+    assert_eq!(open, 0, "N at {n_at:?}: {lines:?}");
     let down = |net: usize| b.vias.iter().any(|v| v.net == net && pads.iter().any(|ap| ap.net == net && ap.part == 0 && ap.shape.sdf(v.pos) <= 0.0));
-    assert!(down(pn) && down(nn), "both go down through a via in their ball: {lines:?}");
-    assert!(taken.is_empty(), "the lines take the room of the vias of {taken:?}");
+    assert!(down(pn) && down(nn), "N at {n_at:?}: both go down through a via in their ball: {lines:?}");
+    assert!(taken.is_empty(), "N at {n_at:?}: the lines take the room of the vias of {taken:?}");
 }
