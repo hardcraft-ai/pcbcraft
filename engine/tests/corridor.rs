@@ -578,3 +578,47 @@ fn a_path_from_inside_a_ball_field_ends_the_bundle_at_its_edge() {
     assert!(open.is_empty(), "open {open:?}\n{}", said.borrow().join("\n"));
     assert_eq!(chk.faults(), 0, "{:?}", chk.violations);
 }
+
+/// A via of another net on the path: the refusal names the via where it stands, not where a lane
+/// touches it (PCB-473).
+#[test]
+fn a_way_not_free_names_what_stands_in_it_where_it_stands() {
+    let mut b = board();
+    let gnd = b.nets.len();
+    b.nets.push("GND".into());
+    b.net_class.resize(b.nets.len(), 0);
+    b.vias.push(pcbcraft::board::Via { pos: Pt::new(20.0, 24.0), dia: 0.6, drill: 0.3, net: gnd, span: None, locked: true });
+    let nets: Vec<usize> = (1..=NETS).collect();
+    let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(e.contains("via GND at (20.00, 24.00)"), "{e}");
+}
+
+/// A bundle laid along a corridor that the routing joins to nothing is not written: the board
+/// stays as it was (PCB-472).
+#[test]
+fn a_bundle_joined_to_nothing_is_not_written() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-nothing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The right-hand column walled in on the front by a ring of keep-out: the lanes reach it,
+    // nothing gets in.
+    let text = board_text().replacen(
+        "  (gr_rect",
+        "  (zone (net 0) (net_name \"\") (layer \"F.Cu\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n    (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))\n    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n    (polygon (pts (xy 33.5 3) (xy 36.5 3) (xy 36.5 13) (xy 33.5 13))))\n  (gr_rect",
+        1,
+    );
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, text).unwrap();
+    let out = dir.join("out.kicad_pcb");
+    let o = std::process::Command::new(exe)
+        .args(["route", f.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,32,8.5", "--corridor-width", "5", "--on", "F.Cu", "-o", out.to_str().unwrap()])
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(said.contains("not laid") && said.contains("left as it was") && !out.exists(), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

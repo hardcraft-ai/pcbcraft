@@ -3036,14 +3036,19 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if rounds > 0 {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
-    // A pair laid anew that leaves more of itself open than it came with is not written: its old
-    // copper was taken up for nothing (PCB-465).
-    if ask.pair.is_some() {
+    // Nets laid anew (a pair, a bundle along a corridor, --anew) that leave no fewer of
+    // themselves open than they came with are not written: their old copper was taken up for nothing, and
+    // pieces of a bundle joined to nothing are no start (PCB-465, PCB-472).
+    if ask.pair.is_some() || ask.anew || !ask.lanes.is_empty() {
         let open = |r: &drc::Report| r.unconnected.iter().filter(|u| ask.nets.contains(&u.0)).map(|u| u.1).sum::<usize>();
-        let (was, now) = (open(&drc::check(&start)), open(&done.check));
-        if now > was {
+        // Pads left away from a corridor on purpose are open before and after alike.
+        let told: usize = away.iter().map(|x| x.1.len()).sum();
+        let (was, now) = (open(&drc::check(&start)).saturating_sub(told), open(&done.check).saturating_sub(told));
+        // As many open as before, and some: nothing joined, only copper added.
+        if now > was || (now == was && now > 0) {
+            let what = if ask.pair.is_some() { "pair      " } else { "link      " };
             let names: Vec<&str> = ask.nets.iter().map(|&n| start.net_name(n)).collect();
-            println!("pair       {} not laid: {now} link(s) of the pair would be open, {was} before; the board is left as it was and nothing is written", names.join(" / "));
+            println!("{what} {} not laid: {now} link(s) of these nets would be open, {was} before; the board is left as it was and nothing is written", short_list(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 6));
             return Ok(false);
         }
     }
