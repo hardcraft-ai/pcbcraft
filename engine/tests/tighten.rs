@@ -285,3 +285,44 @@ fn a_routed_board_routed_again_comes_out_the_same() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Nets laid anew on a routed board, and laid anew again, come out the same: what --anew takes up
+/// is the board's no more, so a piece laid again just where one lay is the run's own, pulled
+/// tight alike. Taken for the board's own it was held, and the second run left two pieces more
+/// (issue #29 for --link, PCB-427).
+#[test]
+fn nets_laid_anew_again_come_out_the_same() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-anew-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    run(&["synth", "-o", "b.kicad_pcb", "--parts", "40", "--seed", "3", "--layers", "4"]);
+    run(&["place", "b.kicad_pcb", "--quiet", "-o", "p.kicad_pcb"]);
+    run(&["route", "p.kicad_pcb", "--router", "fluva", "--quiet", "-o", "r.kicad_pcb"]);
+    let (b, _) = pcbcraft::kicad::load(&dir.join("r.kicad_pcb")).unwrap();
+    let nets: Vec<String> = (2..8).map(|n| b.net_name(n).to_string()).collect();
+    let anew = |from: &str, to: &str| {
+        let mut words = vec!["route", from, "--router", "fluva", "--anew", "--quiet", "-o", to];
+        for n in &nets {
+            words.extend(["--link", n.as_str()]);
+        }
+        run(&words)
+    };
+    let said = anew("r.kicad_pcb", "l1.kicad_pcb");
+    let said_again = anew("l1.kicad_pcb", "l2.kicad_pcb");
+    let copper = |f: &str| {
+        let (b, _) = pcbcraft::kicad::load(&dir.join(f)).unwrap_or_else(|e| panic!("{e}\n{said}\n{said_again}"));
+        let mut v: Vec<String> = b.tracks.iter().map(|t| format!("{:.4} {:.4} {:.4} {:.4} {} {} {:.3}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.net, t.width)).collect();
+        v.extend(b.vias.iter().map(|v| format!("via {:.4} {:.4} {}", v.pos.x, v.pos.y, v.net)));
+        v.sort();
+        v
+    };
+    let (c1, c2) = (copper("l1.kicad_pcb"), copper("l2.kicad_pcb"));
+    assert!(!c1.is_empty(), "{said}");
+    assert_eq!(c1, c2, "{said}\n---\n{said_again}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

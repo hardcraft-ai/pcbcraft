@@ -41,6 +41,10 @@ pub struct Done {
     pub check: drc::Report,
     /// Vias in pads for `lay_kept`, when all else is done.
     pub kept: Vec<(String, crate::board::Via)>,
+    /// What `--anew` took up of the nets' copper and did not bring back: the board's no more, so
+    /// that a piece laid again just where one lay is this run's when the run is tidied up after
+    /// (issue #29, PCB-427).
+    pub taken_up: (Vec<crate::board::Track>, Vec<crate::board::Via>),
 }
 
 impl Done {
@@ -294,6 +298,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     }
     // As the board came, before --anew takes the nets' copper up: a net taken back goes to this.
     let came = b.clone();
+    let mut taken_up: (Vec<crate::board::Track>, Vec<crate::board::Via>) = Default::default();
     if ask.anew || pair.is_some() {
         // A net with a zone keeps its copper: its vias to the plane would go with it, and neither
         // the router nor filling brings them all back.
@@ -301,8 +306,11 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         if !planes.is_empty() {
             say(format!("  note       {} has a zone: --anew leaves its copper as it is (its vias to the plane would go); what is open of it is joined", planes.iter().map(|&n| b.net_name(n)).collect::<Vec<_>>().join(", ")));
         }
-        b.tracks.retain(|t| t.locked || !nets.contains(&t.net) || planes.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer));
-        b.vias.retain(|v| v.locked || !nets.contains(&v.net) || planes.contains(&v.net));
+        let stays = |t: &crate::board::Track| t.locked || !nets.contains(&t.net) || planes.contains(&t.net) || necks.iter().any(|k| k.a == t.a && k.b == t.b && k.layer == t.layer);
+        let via_stays = |v: &crate::board::Via| v.locked || !nets.contains(&v.net) || planes.contains(&v.net);
+        taken_up = (b.tracks.iter().filter(|t| !stays(t)).cloned().collect(), b.vias.iter().filter(|v| !via_stays(v)).cloned().collect());
+        b.tracks.retain(stays);
+        b.vias.retain(via_stays);
         if !necks.is_empty() {
             say(format!("  kept       {} neck(s) out of pads, narrower than the line: the line starts from them", necks.len()));
         }
@@ -574,7 +582,10 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // A net said joined above that the tidy left open again.
     let reopened: Vec<usize> = rep.nets.iter().filter(|x| x.2 == 0 && x.1 > 0 && check.unconnected.iter().any(|u| u.0 == x.0)).map(|x| x.0).collect();
     let kept = router.map(|r| r.in_pad_kept).unwrap_or_default();
-    Done { report: rep, backed, reopened, check, kept }
+    // A net taken back has the copper it came with again: the board's own.
+    taken_up.0.retain(|t| !backed.contains(&t.net));
+    taken_up.1.retain(|v| !backed.contains(&v.net));
+    Done { report: rep, backed, reopened, check, kept, taken_up }
 }
 
 /// What the router did for the pads of dense parts before routing: the escapes, the vias in
