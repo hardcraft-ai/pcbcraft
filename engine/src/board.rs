@@ -486,6 +486,10 @@ pub struct Mark {
     pub ink: Vec<SilkArea>,
 }
 
+/// Tracks of this many nets (besides the pour's own) on a poured inner layer make it a signal
+/// layer with a fill, not a plane (PCB-482): a plane carries none, or a short piece or two.
+pub const SIGNAL_POUR_NETS: usize = 4;
+
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     /// Which chip a capacitor serves, as its schematic says: its reference, the chip's, a pin of
@@ -734,7 +738,7 @@ impl Board {
             return None;
         }
         let (p, q) = (&self.parts[a], &self.parts[b]);
-        if p.back != q.back && !p.is_through() && !q.is_through() && self.plane_layer_mask() != 0 {
+        if p.back != q.back && !p.is_through() && !q.is_through() && self.poured_layer_mask() != 0 {
             return None;
         }
         self.part_apart.iter().filter(|w| (x.contains(&w.0) && y.contains(&w.1)) || (y.contains(&w.0) && x.contains(&w.1))).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
@@ -796,11 +800,41 @@ impl Board {
             .max_by(|&a, &b| self.zones[a].priority.cmp(&self.zones[b].priority).then(self.zones[b].area.total_cmp(&self.zones[a].area)))
     }
 
-    /// Layers given over to planes: inner layers whose zones together cover most of the board.
-    pub fn plane_layer_mask(&self) -> u32 {
+    /// Inner layers poured over: their zones together cover most of the board. A plane, or a
+    /// signal layer with a fill round its tracks; either stands between the two sides.
+    pub fn poured_layer_mask(&self) -> u32 {
         let n = self.layers.len();
         let most = self.bbox().area() * 0.7;
         (1..n.saturating_sub(1)).filter(|&l| self.zones.iter().filter(|z| z.layers & (1 << l) != 0).map(|z| z.area).sum::<f64>() >= most).fold(0, |m, l| m | (1 << l))
+    }
+
+    /// Layers given over to planes: inner layers poured over ([`Board::poured_layer_mask`]) that
+    /// carry no tracks of their own. One with tracks of several nets that have no zone on it is a
+    /// signal layer with a fill round them, as fast lines are often laid between ground pours, and
+    /// is routed as a signal layer (PCB-482).
+    pub fn plane_layer_mask(&self) -> u32 {
+        let poured = self.poured_layer_mask();
+        if poured == 0 {
+            return 0;
+        }
+        let mut signal = 0u32;
+        for l in 0..self.layers.len() {
+            if poured & (1 << l) == 0 {
+                continue;
+            }
+            let poured_nets: Vec<usize> = self.zones.iter().filter(|z| z.layers & (1 << l) != 0).map(|z| z.net).collect();
+            let mut nets: Vec<usize> = Vec::new();
+            for t in self.tracks.iter().filter(|t| t.layer == l && t.net != NO_NET && !poured_nets.contains(&t.net)) {
+                if !nets.contains(&t.net) {
+                    nets.push(t.net);
+                    if nets.len() >= SIGNAL_POUR_NETS {
+                        signal |= 1 << l;
+                        break;
+                    }
+                }
+            }
+        }
+        poured & !signal
     }
 
     /// Nets that have a zone.
