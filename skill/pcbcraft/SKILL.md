@@ -878,7 +878,10 @@ The steps, in this order, before the rest of the board is routed:
    --gap G` lays the two side by side at that gap all the way, changing layer only together through a via pair,
    and into the pads at each end. Where an end's two pins stand far apart (a jack with them in two rows, another
    pin between), the pair comes side by side to the front of the part and each line goes its own way to its pin
-   from there (a fan-out). It is refused, with the reason, where the pair would cross (pins the other way
+   from there (a fan-out), at the pair's `--width` and `--via`. Out of a ball field (the strobe of a DDR lane,
+   two balls rows apart) the fan-out goes down through a via in each ball and runs between the balls below,
+   leaving every other ball that has no way out yet the room for its own via, so lay the pair before the
+   lanes round it (`--in-pad` names the two balls). It is refused, with the reason, where the pair would cross (pins the other way
    round at one end), has no room, or a line of the fan-out finds no way to its pin. Its centre line is as wide as both tracks and the gap: lay pairs before
    the rest of the board, like radio lines, and `route --link open` after.
 6. **Ground vias beside it.** `pcbcraft fence BOARD RF_OUT --pitch 1 --gap 0.3`: a row on each side, each via

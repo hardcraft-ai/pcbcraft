@@ -371,3 +371,63 @@ fn a_pair_tells_the_named_pads_by_the_vias_in_them() {
     let lines = lines.borrow();
     assert!(lines.iter().any(|l| l.contains("named      2 of 3 pad(s) named with --in-pad have their via in the pad; none in U1.B1")), "{lines:?}");
 }
+
+/// A pair whose two balls stand rows apart in a ball field comes out between the balls: the lines
+/// leave every other ball the room for a via in it, so that the nets after the pair are not
+/// walled in under the field (PCB-443).
+#[test]
+fn a_pair_out_of_a_ball_field_leaves_the_neighbours_room_for_their_vias() {
+    use pcbcraft::link;
+    let mut text = String::from(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "P") (net 2 "N")
+"#,
+    );
+    // An 8 by 8 field at 0.8 mm, a net for each ball; P and N three rows apart in the fourth column.
+    let mut k = 3;
+    let mut balls = String::new();
+    for r in 0..8 {
+        for c in 0..8 {
+            let (x, y) = (c as f64 * 0.8 - 2.8, r as f64 * 0.8 - 2.8);
+            let net = match (r, c) {
+                (2, 3) => (1, "P".to_string()),
+                (5, 3) => (2, "N".to_string()),
+                _ => {
+                    text.push_str(&format!("  (net {k} \"B{r}{c}\")\n"));
+                    k += 1;
+                    (k - 1, format!("B{r}{c}"))
+                }
+            };
+            balls.push_str(&format!("    (pad \"{r}{c}\" smd circle (at {x:.2} {y:.2}) (size 0.5 0.5) (layers \"F.Cu\" \"F.Mask\") (net {} \"{}\"))\n", net.0, net.1));
+        }
+    }
+    text.push_str("  (gr_rect (start 0 0) (end 40 24) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n");
+    text.push_str(&format!("  (footprint \"BGA\" (layer \"F.Cu\") (at 10 12) (property \"Reference\" \"U1\" (at 0 -5) (layer \"F.SilkS\"))\n    (fp_rect (start -3.5 -3.5) (end 3.5 3.5) (stroke (width 0.05) (type solid)) (fill no) (layer \"F.CrtYd\"))\n{balls}  )\n"));
+    text.push_str("  (footprint \"J\" (layer \"F.Cu\") (at 32 12) (property \"Reference\" \"J1\" (at 0 -2) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net 1 \"P\"))\n    (pad \"2\" smd rect (at 0 0.8) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net 2 \"N\")))\n)");
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    // Too close for a track between two balls on the top: out of the field only down through a via.
+    b.rules.clearance = 0.125;
+    b.rules.track_width = 0.1;
+    let (pn, nn) = (b.net_id("P").unwrap(), b.net_id("N").unwrap());
+    let p = RouteParams { grid: 0.05, in_pad: vec!["U1.23".into(), "U1.53".into()], ..RouteParams::default() };
+    let (lines, say) = told();
+    link::run(&mut b, &link::Ask { nets: vec![pn, nn], pair: Some((pn, nn)), width: Some(0.1), gap: Some(0.125), via: Some((0.35, 0.2)), ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    let open = drc::check(&b).unconnected.iter().filter(|u| u.0 == pn || u.0 == nn).count();
+    // Each other ball keeps a disc for its own via: the via (0.35 mm) with the clearance.
+    let pads = b.abs_pads();
+    let mut taken = Vec::new();
+    for t in b.tracks.iter().filter(|t| (t.net == pn || t.net == nn) && t.layer != 0) {
+        for ap in pads.iter().filter(|ap| ap.net != pn && ap.net != nn && ap.part == 0) {
+            if pcbcraft::geom::dist_pt_seg(ap.shape.c, t.a, t.b) < 0.175 + 0.125 + t.width / 2.0 - 1e-6 {
+                taken.push(b.net_name(ap.net).to_string());
+            }
+        }
+    }
+    taken.dedup();
+    assert_eq!(open, 0, "{lines:?}");
+    let down = |net: usize| b.vias.iter().any(|v| v.net == net && pads.iter().any(|ap| ap.net == net && ap.part == 0 && ap.shape.sdf(v.pos) <= 0.0));
+    assert!(down(pn) && down(nn), "both go down through a via in their ball: {lines:?}");
+    assert!(taken.is_empty(), "the lines take the room of the vias of {taken:?}");
+}
