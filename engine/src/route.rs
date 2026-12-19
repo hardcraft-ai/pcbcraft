@@ -1431,7 +1431,10 @@ impl Router {
                 for l in (0..nl).filter(|l| ap.layers & (1 << l) != 0) {
                     let closed = |c: usize| edge_t[c] != FREE || outside[c] || keep_t[l * plane + c] != FREE;
                     let cells = || (iy0..=iy1).flat_map(|iy| (ix0..=ix1).map(move |ix| (iy * nx + ix, Pt::new(x0 + ix as f64 * g, y0 + iy as f64 * g))));
-                    let clear = cells().any(|(c, p)| !closed(c) && sh.sdf(p) <= -w / 2.0 + 1e-9);
+                    // A pad narrower than the track is left through a neck as wide as the pad:
+                    // that is the end that must find room, not the class's track.
+                    let end_w = w.min(2.0 * sh.hx.min(sh.hy));
+                    let clear = cells().any(|(c, p)| !closed(c) && sh.sdf(p) <= -end_w / 2.0 + 1e-9);
                     if !clear {
                         for (c, p) in cells() {
                             if sh.sdf(p) <= 1e-9 {
