@@ -2044,9 +2044,34 @@ impl Router {
                                         .unwrap_or_default();
                                     format!("a via of {:.3} mm ({}) stands {has:.3} mm from the pad {name} of another net, needs {need:.3}{}", sz_vd(k), span_name(span, nl), if sz_vk(k) > sz_vd(k) + 1e-9 { format!(" (its hole wants the board's hole clearance, {:.2} mm, to other copper; a fine-pitch board sets it lower in the project's rules)", sizes[k].hc) } else { String::new() })
                                 } else if !vias_clear {
-                                    format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl))
+                                    // The nearest via in the way, by how far it is short.
+                                    let short = b.vias.iter().map(|w| (w.pos, w.dia, w.drill, w.net, w.layer_mask(nl))).chain(placed_in_pad.iter().copied()).filter(|&(p, _, _, n2, m2)| m2 & mask != 0 && !(n2 == ap.net && p.dist(at) < 1e-6)).map(|(p, dia, drill, n2, _)| {
+                                        let need = (sz_vk(k) / 2.0 + dia / 2.0 + sz_cl(k)).max(sizes[k].drill / 2.0 + drill / 2.0 + rules.hole_to_hole);
+                                        (p, n2, p.dist(at), need)
+                                    }).filter(|w| w.2 < w.3 - 1e-6).min_by(|a, c| (a.2 - a.3).total_cmp(&(c.2 - c.3)));
+                                    match short {
+                                        Some((p, n2, has, need)) => format!("a via of {:.3} mm ({}) stands {has:.3} mm from the middle of a via of {} at ({:.2}, {:.2}), needs {need:.3}", sz_vd(k), span_name(span, nl), b.net_name(n2), p.x, p.y),
+                                        None => format!("a via of {:.3} mm ({}) stands too near a via already there", sz_vd(k), span_name(span, nl)),
+                                    }
                                 } else if !tracks_clear {
-                                    "a track of another net that stays (locked, or kept by this run) passes too near".to_string()
+                                    // The nearest track in the way, by how far it is short, and the
+                                    // largest via that would stand clear of it.
+                                    let short = b.tracks.iter().filter(|t| t.net != ap.net && mask & (1 << t.layer) != 0).map(|t| {
+                                        let has = crate::geom::dist_seg_seg(t.a, t.b, at, at) - t.width / 2.0 - sz_vk(k) / 2.0;
+                                        (t, has, sz_gap(k, t.net))
+                                    }).filter(|s| s.1 < s.2 - 1e-6).min_by(|a, c| (a.1 - a.2).total_cmp(&(c.1 - c.2)));
+                                    match short {
+                                        Some((t, has, need)) => {
+                                            // The room free round the middle, and the via that keeps
+                                            // to it: its copper, and its hole with the hole
+                                            // clearance beyond the clearance (as `via_keep`).
+                                            let free = has + sz_vk(k) / 2.0 - need;
+                                            let (dia, drill) = (2.0 * free, 2.0 * (free - (sizes[k].hc - sizes[k].cl).max(0.0)));
+                                            let hint = if drill >= 0.1 && dia >= 0.2 { format!(": a via of {dia:.2} mm or less, its hole {:.2} mm or less, fits there (--via DIA/DRILL, or a smaller via in the net's class)", drill.min(dia - 0.1).min(sizes[k].drill)) } else { ": no via fits there".to_string() };
+                                            format!("a via of {:.3} mm ({}) stands {has:.3} mm from a track of {} on {} that stays (locked, or kept by this run), needs {need:.3}{hint}", sz_vd(k), span_name(span, nl), b.net_name(t.net), b.layers[t.layer])
+                                        }
+                                        None => "a track of another net that stays (locked, or kept by this run) passes too near".to_string(),
+                                    }
                                 } else if !leads {
                                     format!("no layer it goes through ({}) is open to the net beside the pad's own: the via would lead nowhere (the layers of --on, or of the net's class)", span_name(span, nl))
                                 } else {

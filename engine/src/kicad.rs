@@ -1442,6 +1442,9 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     if let Some(v) = m("min_text_height") {
         r.text_height = v;
     }
+    r.min_via = min_via;
+    r.min_drill = min_drill;
+    r.min_ring = m("min_via_annular_width").unwrap_or(0.0);
     let defaults = NetClass {
         name: "Default".into(),
         clearance: r.clearance,

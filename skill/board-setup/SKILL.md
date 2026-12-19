@@ -141,6 +141,7 @@ Only the rows agreed, in this order, because each one depends on the one before:
 ```sh
 pcbcraft layers BOARD 4 --stackup JLC04161H-7628   # layer count and build-up; a new count takes the tracks up
 pcbcraft planes BOARD --net /GND --net +3V3        # inner layers to planes (layers with zones are left alone)
+pcbcraft classes BOARD --minimums                  # the fab's minimums where the project sets none (check says when)
 pcbcraft classes BOARD --apply default.json        # default rules
 pcbcraft habits BOARD --set "layer directions" '…' # directions, kept
 pcbcraft layers BOARD --vias covered               # or open

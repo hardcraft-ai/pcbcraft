@@ -146,6 +146,13 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft classes BOARD --parts [--all]   the parts with what their pins show: radio, analog, fast
                                            digital, switching, or mixed for a part with pins of more
                                            than one kind
+  pcbcraft classes BOARD --minimums [--fab NAME]
+                                           write the fab's smallest features (clearance, track, copper
+                                           to edge, hole clearance, hole to hole, the smallest via) into
+                                           the project's board minimums where it sets none, so that
+                                           KiCad's check and pcbcraft hold the board to the fab and not
+                                           to KiCad's defaults (hole clearance 0.25 mm). A minimum the
+                                           project sets is kept and told
   pcbcraft classes BOARD --apply FILE [-o OUT]
                                            write the classes in FILE (JSON, see docs/netclasses.md) into the
                                            project file, lengths that must agree and wishes to keep apart
@@ -2046,6 +2053,20 @@ fn print_check(b: &Board, rep: &drc::Report) {
     if acute.len() > 12 {
         println!("  … {} more (check --json lists every corner, the right angles too)", acute.len() - 12);
     }
+    // Vias under the project's own minimums: KiCad's check calls each one an error (PCB-463).
+    let under = drc::vias_under_minimums(b);
+    if !under.is_empty() {
+        let r = &b.rules;
+        let sizes: Vec<String> = under.iter().map(|&(d, h, n)| format!("{n} of {d}/{h}")).collect();
+        println!(
+            "vias       {} under the project's minimums (via {}, hole {}, ring {} mm): {}; KiCad's check calls them errors: the minimums lowered to the fab's smallest (KiCad's Board Setup, Constraints; pcbcraft classes BOARD --minimums shows them), or larger vias",
+            under.iter().map(|u| u.2).sum::<usize>(),
+            r.min_via,
+            r.min_drill,
+            r.min_ring,
+            sizes.join(", ")
+        );
+    }
     let necks = pcbcraft::widen::necks(b);
     if necks.stretches > 0 {
         println!(
@@ -2117,10 +2138,22 @@ fn print_maker(b: &Board, a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// A board without its project file is checked and routed by KiCad's default rules: say so.
+/// A board without its project file is checked and routed by KiCad's default rules: say so. And
+/// a project that sets no board minimums: the hole clearance, hole to hole and copper to edge are
+/// KiCad's defaults then, not the fab's.
 fn note_rules(board: &Path) {
-    if !board.with_extension("kicad_pro").exists() {
-        println!("rules      no {} beside the board: KiCad's default rules and classes are used, not the project's", board.with_extension("kicad_pro").file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let pro = board.with_extension("kicad_pro");
+    let name = pro.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    match std::fs::read_to_string(&pro) {
+        Err(_) => println!("rules      no {name} beside the board: KiCad's default rules and classes are used, not the project's"),
+        Ok(t) if Json::parse(&t).is_ok_and(|j| j.path(&["board", "design_settings", "rules"]).is_none()) => {
+            let r = pcbcraft::board::Rules::default();
+            println!(
+                "rules      {name} sets no board minimums: KiCad's defaults are used (hole clearance {}, hole to hole {}, copper to edge {} mm), not the fab's; pcbcraft classes BOARD --minimums writes the fab's",
+                r.hole_clearance, r.hole_to_hole, r.edge_clearance
+            );
+        }
+        Ok(_) => {}
     }
 }
 
@@ -2495,8 +2528,17 @@ fn apply_rules(b: &mut Board, a: &Args) -> Result<(), String> {
         let (d, h) = v.split_once('/').ok_or("--via wants DIA/DRILL, for example 0.6/0.3")?;
         b.rules.via_dia = d.parse().map_err(|_| "--via: bad diameter")?;
         b.rules.via_drill = h.parse().map_err(|_| "--via: bad drill")?;
+        note_via_minimums(b, b.rules.via_dia, b.rules.via_drill);
     }
     Ok(())
+}
+
+/// A via asked for under the project's minimums: KiCad's check calls each one an error (PCB-463).
+fn note_via_minimums(b: &Board, dia: f64, drill: f64) {
+    let r = &b.rules;
+    if dia < r.min_via - 1e-9 || drill < r.min_drill - 1e-9 || (dia - drill) / 2.0 < r.min_ring - 1e-9 {
+        println!("rules      --via {dia}/{drill} is under the project's minimums (via {}, hole {}, ring {} mm): KiCad's check calls every such via an error", r.min_via, r.min_drill, r.min_ring);
+    }
 }
 
 /// The memory a run took: the router's maps, and the most the process held.
@@ -11437,13 +11479,57 @@ fn stack_for(b: &Board, doc: &kicad::Doc, a: &Args) -> Result<(pcbcraft::maker::
     Ok((st, from))
 }
 
+/// `classes BOARD --minimums`: the fab's smallest features into the project's board minimums,
+/// where the project sets none; a minimum it sets is kept, and told where it differs.
+fn classes_minimums(a: &Args, b: &Board, pro: &Path) -> Result<bool, String> {
+    let fab = maker_of(a)?.ok_or("--fab none: no fab to take the minimums from")?;
+    let mins = fab.minimums(b.layers.len());
+    if mins.is_empty() {
+        return Err(format!("{} gives no limits for {} layers", fab.name, b.layers.len()));
+    }
+    let mut project = match std::fs::read_to_string(pro) {
+        Ok(t) => Json::parse(&t).map_err(|e| format!("{}: {e}", pro.display()))?,
+        Err(_) => Json::obj(vec![("meta", Json::obj(vec![("filename", pro.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default().into()), ("version", 3.0.into())]))]),
+    };
+    let of = |j: &Json, k: &str| j.get(k).cloned().filter(|v| matches!(v, Json::Obj(_))).unwrap_or_else(|| Json::obj(vec![]));
+    let mut board = of(&project, "board");
+    let mut settings = of(&board, "design_settings");
+    let mut rules = of(&settings, "rules");
+    let (mut set, mut kept) = (0, 0);
+    for (k, v) in mins {
+        match rules.get(k).and_then(|x| x.as_f64()) {
+            Some(have) if (have - v).abs() > 1e-9 => {
+                println!("  kept       {k} {have} mm ({}: {v})", fab.name);
+                kept += 1;
+            }
+            Some(_) => {}
+            None => {
+                println!("  set        {k} {v} mm");
+                rules.set(k, v.into());
+                set += 1;
+            }
+        }
+    }
+    settings.set("rules", rules);
+    board.set("design_settings", settings);
+    project.set("board", board);
+    if set > 0 {
+        std::fs::write(pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
+    }
+    println!("minimums   {set} of the board's minimums set to {}'s for {} layers, {kept} the project sets otherwise kept{}", fab.name, b.layers.len(), if set > 0 { format!("; wrote {}", pro.display()) } else { String::new() });
+    Ok(true)
+}
+
 fn classes_cmd(argv: &[String]) -> Result<bool, String> {
     use pcbcraft::classes;
-    let a = Args::parse(argv, &["nets", "parts", "all"])?;
+    let a = Args::parse(argv, &["nets", "parts", "all", "minimums"])?;
     let path = a.board()?;
     let (pro, dru) = (path.with_extension("kicad_pro"), path.with_extension("kicad_dru"));
     let (mut b, mut doc) = kicad::load(&path)?;
 
+    if a.has("minimums") {
+        return classes_minimums(&a, &b, &pro);
+    }
     if let Some(file) = a.get("apply") {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         let asked = Json::parse(&text).map_err(|e| format!("{file}: {e}"))?;

@@ -323,7 +323,9 @@ fn a_named_ball_left_without_a_via_says_why() {
     let p = RouteParams { in_pad: vec!["U1.A2".into(), "U1.B3".into()], ..Default::default() };
     let r = route::route(&mut b, &p, &mut |_, _| true);
     assert_eq!(r.in_pad_missed.len(), 1, "{:?}", r.in_pad_missed);
-    assert!(r.in_pad_missed[0].starts_with("U1.A2: a track of another net that stays"), "{:?}", r.in_pad_missed);
+    let why = &r.in_pad_missed[0];
+    assert!(why.starts_with("U1.A2: a via of") && why.contains("from a track of S2 on B.Cu that stays"), "{why}");
+    assert!(why.ends_with("no via fits there"), "it runs right under the ball: {why}");
     let mut c = board();
     let p = RouteParams { in_pad: vec!["U1.A2".into()], fanout_pitch: 0.3, ..Default::default() };
     let r = route::route(&mut c, &p, &mut |_, _| true);
@@ -391,7 +393,7 @@ fn named_balls_get_their_vias_when_the_rest_is_routed() {
     // The rest gives the vias the whole-board route gives, and says the same of the others (here
     // the wall on top stands too near the top row for a via through the board).
     assert_eq!(r2.in_pad_missed, rw.in_pad_missed);
-    assert!(r2.in_pad_missed.len() < names.len() && r2.in_pad_missed.iter().all(|m| m.contains("a track of another net that stays")), "{:?}", r2.in_pad_missed);
+    assert!(r2.in_pad_missed.len() < names.len() && r2.in_pad_missed.iter().all(|m| m.contains("from a track of GND on F.Cu that stays")), "{:?}", r2.in_pad_missed);
     let given = names.len() - r2.in_pad_missed.len();
     assert!(pcbcraft::link::escape_lines(&named, &r2).iter().any(|l| l.starts_with(&format!("  named      {given} of {}", names.len()))));
     let pads = b.abs_pads();
@@ -690,4 +692,30 @@ fn the_balls_of_a_class_wider_than_them_keep_their_vias_in_the_ball() {
     let wide: Vec<_> = b.tracks.iter().filter(|t| t.net == 1 && t.width > 0.2 + 1e-9 && balls.iter().any(|ap| ap.shape.c.dist(t.a) < 1e-6 || ap.shape.c.dist(t.b) < 1e-6)).map(|t| (t.a, t.b, t.width)).collect();
     assert!(wide.is_empty(), "{wide:?}");
     assert_eq!(drc::check(&b).count("clearance"), 0);
+}
+
+/// A named ball whose via stands too near a locked track of another net is told how near, and
+/// the via that fits there: with that via, the ball gets it.
+#[test]
+fn a_named_ball_too_near_a_track_is_told_the_via_that_fits() {
+    let at = pcbcraft::geom::Pt::new(11.0 + (1.0 - 2.5) * 0.4, 15.0 + (0.0 - 2.5) * 0.4);
+    let with = |dia: f64, drill: f64| {
+        let mut b = board();
+        b.rules.via_dia = dia;
+        b.rules.via_drill = drill;
+        let other = b.net_id("S2").unwrap();
+        b.tracks.push(pcbcraft::board::Track { a: pcbcraft::geom::Pt::new(at.x - 1.0, at.y - 0.3), b: pcbcraft::geom::Pt::new(at.x + 1.0, at.y - 0.3), width: 0.1, layer: 5, net: other, locked: true });
+        let p = RouteParams { in_pad: vec!["U1.A2".into()], ..Default::default() };
+        route::route(&mut b, &p, &mut |_, _| true).in_pad_missed
+    };
+    let missed = with(0.35, 0.15);
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    let why = &missed[0];
+    assert!(why.contains("from a track of S2 on B.Cu that stays") && why.contains("fits there"), "{why}");
+    // The via it names: "a via of D mm or less, its hole H mm or less, fits there".
+    let num = |after: &str| why.rsplit(after).next().and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<f64>().ok()).unwrap();
+    let (dia, drill) = (num("a via of "), num("its hole "));
+    assert!(dia < 0.35 && drill <= 0.15, "{why}");
+    let left = with(dia, drill.min(dia - 0.1));
+    assert!(left.is_empty(), "the via named fits: {left:?}");
 }

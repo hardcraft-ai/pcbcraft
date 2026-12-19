@@ -304,3 +304,22 @@ fn layers_of_on_that_a_class_keeps_its_nets_off_are_told_before_the_run() {
     // Layers the class allows: nothing to tell.
     assert!(link::on_beside_classes(&b, &[na, nb], "F.Cu").unwrap().is_empty());
 }
+
+#[test]
+fn a_pad_outside_the_layers_of_on_is_named_not_told_walled_in() {
+    use pcbcraft::link;
+    let (mut b, _) = kicad::parse(BOARD).unwrap();
+    let a = b.net_id("A").unwrap();
+    let p = RouteParams { grid: 0.25, ..RouteParams::default() };
+    // P2 is on the front only; --on B.Cu keeps tracks off the front and, on one layer, takes no vias.
+    let fence = link::fence(&b, &[], Some("B.Cu")).unwrap();
+    let (lines, say) = told();
+    let done = link::run(&mut b, &link::Ask { nets: vec![a], fence, ..Default::default() }, &p, &say);
+    let lines = lines.borrow();
+    assert!(!done.good(), "{lines:?}");
+    let named: Vec<&String> = lines.iter().filter(|l| l.contains("pad P2.1 is on F.Cu only, which --on keeps tracks off")).collect();
+    assert_eq!(named.len(), 1, "{lines:?}");
+    assert!(named[0].contains("give --on with F.Cu"), "{lines:?}");
+    // P1 is left by A's own track: not named.
+    assert!(!lines.iter().any(|l| l.contains("pad P1.1 is on")), "{lines:?}");
+}
