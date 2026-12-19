@@ -338,6 +338,14 @@ corridor is so enough on a dense board.
 
 More nets than fit side by side in the corridor go onto more layers when `--on` names them: the bundle is cut
 across where the nets' pads stand at the first end, shared out evenly, and each part is laid on its layer.
+With `--change-at X,Y` and two layers in `--on` the whole bundle goes on on the second layer at that point of
+the path instead, a via for each lane: in a row across the bundle where the pads at both ends stand in one order,
+in a line along it where the far order is another, the lanes crossing over there without a crossing on either
+layer:
+
+```sh
+pcbcraft route board.kicad_pcb --link D0,D1,D2,D3 --corridor 9,7.75,14,7.75,14,17,32,17 --on F.Cu,B.Cu --change-at 22,17
+```
 
 The command tells what it made of it before it routes: how wide and long the corridor is, how many of these
 tracks fit side by side, at which parts the pads are, and the order of the lanes. It refuses, with the reason,

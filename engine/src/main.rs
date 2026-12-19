@@ -401,7 +401,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            well, that many sweeps, where no connection gets longer
       --svg FILE           picture of the result
   pcbcraft route  BOARD --link NET|REF.PAD|open [--link …] [--avoid X1,Y1,X2,Y2]… [--on LAYER,…]
-                 [--corridor X1,Y1,X2,Y2,… [--corridor-width MM]] [--width MM] [--gap MM] [--via DIA/DRILL] [--anew]
+                 [--corridor X1,Y1,X2,Y2,… [--corridor-width MM] [--change-at X,Y]] [--width MM] [--gap MM] [--via DIA/DRILL] [--anew]
                  [-o OUT]
                                            add what joins up the nets named and touch nothing else: their
                                            own copper stays and is built on, every other net's stays where
@@ -410,7 +410,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            as a bundle along a path you give, from their pads at one end
                                            to their pads at the other, side by side on the first layer
                                            of --on (more than fit side by side cut across onto
-                                           the next layers of --on), their old copper up first: the new copper stays in a strip
+                                           the next layers of --on; with --change-at X,Y on the first
+                                           of --on up to that point of the path and on the second after
+                                           it, a via for each lane in a row across the bundle, or along
+                                           it where the far pads stand in another order and the lanes
+                                           cross over there), their old copper up first: the new copper stays in a strip
                                            --corridor-width wide along the points (room for the bundle
                                            twice over when not given) and round the nets' own pads, and
                                            a leg that would run into other copper is moved aside in it; with
@@ -2993,6 +2997,26 @@ fn route_link(a: &Args) -> Result<bool, String> {
             let mut bare = b.clone();
             bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
             bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
+            // A bundle that changes layer at one place: the first layer of --on before it, the
+            // second after (PCB-436).
+            if let Some(at) = a.get("change-at") {
+                let [first, second] = layers[..] else {
+                    return Err(format!("--change-at X,Y: --on names the layer before the change and the one after it, as --on F.Cu,B.Cu ({} named)", layers.len()));
+                };
+                let xy: Vec<f64> = at.split(',').map(|w| w.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--change-at {at}: a point X,Y on the path, mm"))?;
+                let [x, y] = xy[..] else { return Err(format!("--change-at {at}: a point X,Y on the path, mm")) };
+                if ask.nets.len() > c.fits {
+                    return Err(format!("--change-at: {} nets and room for {} side by side in the corridor: a wider corridor, or the bundle cut across onto two layers (--on without --change-at)", ask.nets.len(), c.fits));
+                }
+                let ch = corridor::change(&bare, &ask.nets, &path, pcbcraft::geom::Pt::new(x, y), (first, second), ask.width, ask.gap, ask.via, c.width)?;
+                for l in corridor::change_lines(&b, &ch, (first, second)) {
+                    println!("{l}");
+                }
+                let mut lanes = ch.before.tracks;
+                lanes.extend(ch.tracks);
+                lanes.extend(ch.after.tracks);
+                (ask.lanes, ask.vias, ask.anew) = (lanes, ch.vias, true);
+            } else {
             // More nets than fit side by side on one layer go to the next layers of --on, as
             // many on each as fit, the bundle cut across where the nets stand side by side at
             // the start of the path, so that each layer's part keeps its order (PCB-436).
@@ -3019,6 +3043,7 @@ fn route_link(a: &Args) -> Result<bool, String> {
                 lanes.extend(bundle.tracks);
             }
             (ask.lanes, ask.anew) = (lanes, true);
+            }
         }
         // A pad left outside the corridor on purpose is not a link that failed.
         for name in &c.away {

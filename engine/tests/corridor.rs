@@ -377,3 +377,57 @@ fn a_bundle_too_wide_for_one_layer_is_cut_across_onto_two() {
     assert_eq!(on, [3, 3]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The board of [`board_text`] with the right column on the back, its pads in the same order or
+/// the other way up.
+fn board_back(reversed: bool) -> String {
+    let text = board_text();
+    let (head, rest) = text.split_once("  (footprint \"row\" (layer \"F.Cu\") (at 35 6)").unwrap();
+    let (_, tail) = rest.split_once("  (footprint \"pad\"").unwrap();
+    let mut right = String::from("  (footprint \"row\" (layer \"B.Cu\") (at 35 6) (property \"Reference\" \"J2\" (at 0 -2) (layer \"B.SilkS\"))\n");
+    for n in 1..=NETS {
+        let y = if reversed { NETS - n } else { n - 1 } as f64;
+        right.push_str(&format!("    (pad \"{n}\" smd rect (at 0 {y}) (size 0.6 0.6) (layers \"B.Cu\" \"B.Mask\") (net {n} \"D{n}\"))\n"));
+    }
+    right.push_str("  )\n");
+    format!("{head}{right}  (footprint \"pad\"{tail}")
+}
+
+#[test]
+fn a_bundle_changes_layer_once_through_a_row_of_vias_or_crossing_over() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    for (reversed, how) in [(false, "in a row across the bundle"), (true, "along the bundle, where the lanes cross over")] {
+        let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-change-{}-{reversed}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("bus.kicad_pcb");
+        std::fs::write(&f, board_back(reversed)).unwrap();
+        let out = dir.join("laid.kicad_pcb");
+        let o = std::process::Command::new(exe)
+            .args(["route", f.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--on", "F.Cu,B.Cu", "--change-at", "20,24", "-o", out.to_str().unwrap()])
+            .current_dir(&dir)
+            .env("PCBCRAFT_NO_DAEMON", "1")
+            .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+            .env("PCBCRAFT_HOME", dir.join("home"))
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(said.contains("change     at (20.00, 24.00) from F.Cu to B.Cu") && said.contains(how), "{said}");
+        // TP1 is left out of the corridor on purpose.
+        assert!(said.contains("clearance 0,") && said.contains("1 missing links in 1 nets"), "{said}");
+        let b = kicad::load(&out).unwrap().0;
+        assert_eq!(b.vias.len(), NETS, "a via for each lane: {said}");
+        for n in 1..=NETS {
+            let net = b.net_id(&format!("D{n}")).unwrap();
+            let via = b.vias.iter().find(|v| v.net == net).unwrap_or_else(|| panic!("D{n} has no via"));
+            assert!((via.pos.y - 24.0).abs() < 3.0 && (via.pos.x - 20.0).abs() < 5.0, "D{n}: via at {:?}", via.pos);
+            // Along the bottom of the path the lane is on the front before its via and on the
+            // back after it.
+            let low: Vec<_> = b.tracks.iter().filter(|t| t.net == net && t.a.y > 20.0 && t.b.y > 20.0).collect();
+            assert!(low.iter().filter(|t| t.a.x.max(t.b.x) < via.pos.x - 0.01).all(|t| b.layers[t.layer] == "F.Cu"), "D{n}");
+            assert!(low.iter().filter(|t| t.a.x.min(t.b.x) > via.pos.x + 0.01).all(|t| b.layers[t.layer] == "B.Cu"), "D{n}");
+            assert!(low.iter().any(|t| t.a.x.min(t.b.x) < 14.0) && low.iter().any(|t| t.a.x.max(t.b.x) > 26.0), "D{n} runs along the bottom");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
