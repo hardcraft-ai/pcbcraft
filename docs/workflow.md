@@ -414,7 +414,8 @@ leave it, and the app will not move it. To move it, free the copper first: `pcbc
 
 Where a net class asks for it (the two tracks of a pair, a bundle clocked together), `pcbcraft tune board.kicad_pcb`
 makes the shorter tracks as long as the longest by folding straight runs into meanders, in the app *Match lengths*.
-Run it after the last routing stage: routing a net again takes its meanders away. More in
+A stub to pads of parts not fitted (DNP: a probe header, a part left off) is no part of a net's length and gets
+no meander. Run it after the last routing stage: routing a net again takes its meanders away. More in
 [netclasses.md](netclasses.md).
 
 ## 7. Routing, stage two

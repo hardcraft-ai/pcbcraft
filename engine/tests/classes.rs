@@ -561,6 +561,9 @@ fn lengths_held_against_a_clock_are_written_read_back_and_tuned_into_its_window(
     classes::expand_matches(&mut specs, &board.nets);
     let rules = format!("# pcbcraft: classes\n{}{}\n", classes::rules(&specs), "# pcbcraft: end");
     assert!(rules.contains("(constraint skew (max 5.0000mm))"), "{rules}");
+    // The clock is in a rule with them too, so that KiCad sees the group fall short of it (PCB-470).
+    let with_clock = rules.split("(rule ").find(|r| r.starts_with("\"pcbcraft beside the clock")).expect(&rules);
+    assert!(with_clock.contains(&format!("A.NetName == '{}'", board.nets[clock])) && with_clock.contains(&format!("A.NetName == '{}'", nets[0])) && with_clock.contains("(max 5.0000mm)"), "{rules}");
     let read = classes::read_against(&rules);
     assert_eq!(read.len(), 1, "{rules}");
     assert_eq!(read[0].0, "ADDR");

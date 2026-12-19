@@ -446,7 +446,12 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             let r = crate::pair::route(b, x, y, (w, gap, vd, drill), fence, p);
             say(format!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y)));
             match &r.why {
-                None => say(format!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias)),
+                None => {
+                    say(format!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias));
+                    if let Some(ends) = &r.ends {
+                        say(format!("  ends       the pair runs {ends}; the other pads joined to it by plain tracks: {}", r.joined.join(", ")));
+                    }
+                }
                 Some(why) => {
                     say(format!("  failed     {why}"));
                     for f in &r.failed {

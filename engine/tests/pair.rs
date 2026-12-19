@@ -135,9 +135,16 @@ fn a_pair_goes_into_its_own_pads_on_any_grid() {
 
 /// The jack of #24: the pair's two pins in different rows 3.8 mm apart, a pin of another net
 /// between them. The pair comes side by side to the front of the jack, and each line goes its
-/// own way to its pin from there.
+/// own way to its pin from there; also with the chip's two pins the other way round, where the
+/// lines of the fan-out cross each other on two layers instead of the pair (PCB-467).
 #[test]
 fn a_pair_fans_out_into_pins_in_two_rows() {
+    for swap in [false, true] {
+        fans_out_into_pins_in_two_rows(swap);
+    }
+}
+
+fn fans_out_into_pins_in_two_rows(swap: bool) {
     let text = r#"(kicad_pcb (version 20241229) (generator "test")
   (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
   (net 0 "") (net 1 "DP") (net 2 "DN") (net 3 "X") (net 4 "Y")
@@ -151,7 +158,8 @@ fn a_pair_fans_out_into_pins_in_two_rows() {
     (pad "4" thru_hole circle (at 1.2 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 3 "X"))
     (pad "6" thru_hole circle (at -1.34 1.54) (size 1.5 1.5) (drill 0.9) (layers "*.Cu" "*.Mask") (net 1 "DP")))
 )"#;
-    let (mut b, _) = kicad::parse(text).unwrap();
+    let text = if swap { text.replace("(at -0.25 0) (size 0.25 0.88)", "(at X 0) (size 0.25 0.88)").replace("(at 0.25 0) (size 0.25 0.88)", "(at -0.25 0) (size 0.25 0.88)").replace("(at X 0)", "(at 0.25 0)") } else { text.to_string() };
+    let (mut b, _) = kicad::parse(&text).unwrap();
     b.rules.clearance = 0.15;
     b.rules.hole_clearance = 0.15;
     for c in b.classes.iter_mut() {
@@ -159,10 +167,69 @@ fn a_pair_fans_out_into_pins_in_two_rows() {
     }
     let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
     let r = pair::route(&mut b, p, n, (0.24, 0.19, 0.6, 0.3), &[], &RouteParams { grid: 0.1, ..RouteParams::default() });
-    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    assert!(r.ok, "swapped {swap}: {:?} {:?}", r.why, r.failed);
     let chk = drc::check(&b);
-    assert!(chk.clean(), "{:?} {:?}", chk.violations, chk.unconnected);
+    assert!(chk.clean(), "swapped {swap}: {:?} {:?}", chk.violations, chk.unconnected);
     // Side by side most of the way: a piece of each, longer than 10 mm, at the pair's pitch.
     let long = |net: usize| b.tracks.iter().filter(|t| t.net == net && t.a.dist(t.b) > 10.0).count();
     assert!(long(p) >= 1 && long(n) >= 1, "{:?}", b.tracks);
+}
+
+/// A pair laid again that would leave more of itself open than it came with is not written: the
+/// board keeps its old copper, as it was (PCB-465).
+#[test]
+fn a_pair_that_cannot_be_laid_again_leaves_the_board_as_it_was() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-pair-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let f = dir.join("pair.kicad_pcb");
+    std::fs::write(&f, board(false, true)).unwrap();
+    let g = dir.join("laid.kicad_pcb");
+    let (fs, gs, hs) = (f.to_str().unwrap(), g.to_str().unwrap(), dir.join("again.kicad_pcb"));
+    let said = run(&["route", fs, "--pair", "DP,DN", "-o", gs]);
+    let laid = std::fs::read_to_string(&g).unwrap();
+    assert!(drc::check(&kicad::parse(&laid).unwrap().0).unconnected.is_empty(), "{said}");
+    // Behind the wall on the front alone there is no way: the old pair stays.
+    let said = run(&["route", gs, "--pair", "DP,DN", "--on", "F.Cu", "-o", hs.to_str().unwrap()]);
+    assert!(said.contains("not laid") && said.contains("left as it was"), "{said}");
+    assert!(!hs.exists(), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pair whose nets have more than two pads, a terminating resistor across the two near one end
+/// and a probe resistor on one: the pair runs between the connectors, the parts with the most
+/// pins, and the resistors are joined to it by plain tracks (PCB-466).
+#[test]
+fn a_pair_with_a_terminator_and_a_probe_runs_between_the_chips() {
+    let fp = |r: &str, x: f64, y: f64, pads: &[(&str, f64, f64, usize)]| {
+        let mut s = format!("  (footprint \"p\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -1.5) (layer \"F.SilkS\"))\n");
+        for (name, px, py, net) in pads {
+            let net = match net { 1 => "(net 1 \"DP\")", 2 => "(net 2 \"DN\")", _ => "" };
+            s.push_str(&format!("    (pad \"{name}\" smd rect (at {px} {py}) (size 0.6 0.3) (layers \"F.Cu\" \"F.Mask\") {net})\n"));
+        }
+        s + "  )\n"
+    };
+    let text = format!(
+        "(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"DP\") (net 2 \"DN\")\n  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n{}{}{}{})",
+        fp("J1", 3.0, 0.0, &[("1", 0.0, 9.6, 1), ("2", 0.0, 10.4, 2), ("3", 0.0, 11.6, 0)]),
+        fp("J2", 27.0, 0.0, &[("1", 0.0, 9.6, 1), ("2", 0.0, 10.4, 2), ("3", 0.0, 11.6, 0)]),
+        fp("R1", 22.0, 15.0, &[("1", -0.5, 0.0, 1), ("2", 0.5, 0.0, 2)]),
+        fp("R2", 15.0, 4.0, &[("1", -0.5, 0.0, 1), ("2", 0.5, 0.0, 0)]),
+    );
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let params = RouteParams { grid: 0.1, ..RouteParams::default() };
+    let r = pair::route(&mut b, p, n, (0.2, 0.2, 0.6, 0.3), &[], &params);
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    assert_eq!(r.ends.as_deref(), Some("J1.1 … J2.1"), "{r:?}");
+    let mut joined = r.joined.clone();
+    joined.sort();
+    assert_eq!(joined, ["R1.1", "R1.2", "R2.1"]);
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
 }

@@ -69,7 +69,10 @@ pcbcraft route BOARD --link /DDR_A0,/DDR_A1,…,/DDR_ODT --corridor … --on In2
 pcbcraft corridors BOARD            # the corridors kept with the board
 ```
 
-`--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor; a pair routed
+A path may start or end in a ball field: where the bundle cannot be led along it over the other balls, it ends
+at the field's edge (`field` line) and the routing takes each line from there to its ball; a channel without
+balls is used as given. The clock pair runs between the SoC and the memory; its terminating resistor and a probe on it are joined
+afterwards by plain tracks. `--link` takes the nets by their names, one by one (no wildcards). `--name` keeps a corridor; a pair routed
 without one is not kept, so route the clock first and lock it (`pcbcraft lock`) before the rest.
 
 Out of a ball field the lanes come between the balls; `--in-pad` puts a lane's via into its ball where the field

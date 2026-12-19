@@ -615,6 +615,21 @@ pub fn rules(specs: &[ClassSpec]) -> String {
             cond.join(" || "),
             g.to - g.from
         ));
+        // And the clock with them (PCB-470): a whole group shorter than the clock than the
+        // window allows, or the clock longer, is a skew from the longest that KiCad sees too.
+        // Within the window both ways it holds no more than that; check and tune keep the rest.
+        if !g.clock.is_empty() {
+            let cond: Vec<String> = g.nets.iter().chain(g.clock.iter()).map(|net| format!("A.NetName == '{net}'")).collect();
+            s.push_str(&format!(
+                "(rule \"pcbcraft beside the clock {} in {}: {} to {}\"\n\t(condition \"{}\")\n\t(constraint skew (max {:.4}mm)))\n",
+                g.clock.join(" "),
+                c.name,
+                g.from,
+                g.to,
+                cond.join(" || "),
+                g.from.abs().max(g.to.abs())
+            ));
+        }
     }
     // Layers and vias, as rules KiCad's own check keeps too.
     for c in specs {

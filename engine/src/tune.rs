@@ -53,10 +53,13 @@ impl Tuned {
 }
 
 /// Routed length of a net: its tracks, and through every via the height between the layers its
-/// tracks meet there. Without a build-up the vias count as nothing.
+/// tracks meet there. Without a build-up the vias count as nothing. A stub to pads of parts not
+/// fitted is left out ([`to_unfitted`]).
 pub fn length(board: &Board, net: usize, stack: Option<&Stackup>) -> f64 {
-    let tracks: Vec<&Track> = board.tracks.iter().filter(|t| t.net == net).collect();
-    let mut sum: f64 = tracks.iter().map(|t| t.a.dist(t.b)).sum();
+    let dead = to_unfitted(board, net);
+    let whole = |i: usize| dead.iter().any(|&(j, l)| j == i && l >= board.tracks[i].a.dist(board.tracks[i].b) - 1e-6);
+    let tracks: Vec<&Track> = board.tracks.iter().enumerate().filter(|&(i, t)| t.net == net && !whole(i)).map(|(_, t)| t).collect();
+    let mut sum: f64 = tracks.iter().map(|t| t.a.dist(t.b)).sum::<f64>() - dead.iter().filter(|&&(i, _)| !whole(i)).map(|&(_, l)| l).sum::<f64>();
     let Some(st) = stack else { return sum };
     let copper: Vec<usize> = (0..st.layers.len()).filter(|&i| st.layers[i].kind == "copper").collect();
     if copper.len() != board.layers.len() {
@@ -73,6 +76,102 @@ pub fn length(board: &Board, net: usize, stack: Option<&Stackup>) -> f64 {
         }
     }
     sum
+}
+
+/// The copper of a net that leads only to pads of parts not fitted (`dnp`), a header for a probe
+/// or a part left off: a stub, no part of the way a signal goes, so no part of its length to match
+/// nor a place for a meander (PCB-469). Per track of it, by index into `board.tracks`, how much of
+/// it is stub: a track the way goes into halfway, a T, is stub only beyond the T.
+pub fn to_unfitted(board: &Board, net: usize) -> Vec<(usize, f64)> {
+    if !board.parts.iter().any(|q| q.has_attr("dnp") && q.pads.iter().any(|d| d.net == net)) {
+        return Vec::new();
+    }
+    let pads: Vec<(crate::board::AbsPad, bool)> = board.abs_pads().into_iter().filter(|p| p.net == net).map(|p| { let off = board.parts[p.part].has_attr("dnp"); (p, off) }).collect();
+    let mine: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net).collect();
+    // The tracks cut where another ends on them, so that each piece runs from joint to joint.
+    let mut pieces: Vec<(usize, Track)> = Vec::new();
+    for &i in &mine {
+        let t = &board.tracks[i];
+        let len = t.a.dist(t.b);
+        let mut at: Vec<f64> = vec![0.0, len];
+        for &j in &mine {
+            let o = &board.tracks[j];
+            if j == i || o.layer != t.layer || len <= 0.0 {
+                continue;
+            }
+            for e in [o.a, o.b] {
+                let s = (e - t.a).dot(t.b - t.a) / len;
+                if s > o.width.max(t.width) && s < len - o.width.max(t.width) && dist_pt_seg(e, t.a, t.b) <= o.width.max(t.width) / 2.0 + 1e-6 {
+                    at.push(s);
+                }
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        let point = |s: f64| if len > 0.0 { t.a + (t.b - t.a) * (s / len) } else { t.a };
+        for w in at.windows(2) {
+            pieces.push((i, Track { a: point(w[0]), b: point(w[1]), ..t.clone() }));
+        }
+    }
+    // The pieces left hanging when pads of the kind given hold nothing: ends that reach no other
+    // copper and no pad that counts are taken off, again and again.
+    let hanging = |count_unfitted: bool| -> Vec<bool> {
+        let counts = |off: bool| count_unfitted || !off;
+        let mut alive: Vec<bool> = vec![true; pieces.len()];
+        loop {
+            let mut changed = false;
+            for k in 0..pieces.len() {
+                if !alive[k] {
+                    continue;
+                }
+                let t = &pieces[k].1;
+                let held = |e: Pt| -> bool {
+                    if pads.iter().any(|(p, off)| counts(*off) && p.holds_end(&Track { a: e, b: e, ..t.clone() }, t.width / 2.0)) {
+                        return true;
+                    }
+                    // A piece no longer than the joint itself, both its ends at e, joins nothing
+                    // on unless it goes into a pad: it would hold the stub's last pieces to each
+                    // other.
+                    let other = (0..pieces.len()).any(|j| {
+                        let o = &pieces[j].1;
+                        let tol = o.width.max(t.width) / 2.0 + 1e-6;
+                        let near = |q: Pt| q.dist(e) <= tol;
+                        let in_pad = || pads.iter().any(|(p, off)| counts(*off) && p.holds_end(o, o.width / 2.0));
+                        j != k && alive[j] && o.layer == t.layer && dist_pt_seg(e, o.a, o.b) <= tol && (!(near(o.a) && near(o.b)) || in_pad())
+                    });
+                    if other {
+                        return true;
+                    }
+                    // Through a via to copper on another layer, or to a pad under it.
+                    board.vias.iter().filter(|v| v.net == net && v.pos.dist(e) <= v.dia / 2.0 + 1e-6).any(|v| {
+                        (0..pieces.len()).any(|j| j != k && alive[j] && { let o = &pieces[j].1; o.layer != t.layer && (o.a.dist(v.pos) <= v.dia / 2.0 + 1e-6 || o.b.dist(v.pos) <= v.dia / 2.0 + 1e-6) })
+                            || pads.iter().any(|(p, off)| counts(*off) && p.shape.sdf(v.pos) <= 0.0)
+                    })
+                };
+                if !held(t.a) || !held(t.b) {
+                    alive[k] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        alive
+    };
+    // Only what hangs because the unfitted pads do not count: a stub that hangs anyway is not
+    // this one's to leave out.
+    let (with, without) = (hanging(true), hanging(false));
+    let mut out: Vec<(usize, f64)> = Vec::new();
+    for (k, (i, t)) in pieces.iter().enumerate() {
+        if with[k] && !without[k] {
+            match out.last_mut() {
+                Some((j, l)) if j == i => *l += t.a.dist(t.b),
+                _ => out.push((*i, t.a.dist(t.b))),
+            }
+        }
+    }
+    out
 }
 
 /// One bump on a track: the points of its outline, from the track and back to it.
@@ -173,7 +272,8 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     let mut gained = 0.0;
     let mut bumps = 0;
     // Longest runs first: a meander wants room, and one long one looks better than many short.
-    let mut order: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net && !board.tracks[i].locked).collect();
+    let dead = to_unfitted(board, net);
+    let mut order: Vec<usize> = (0..board.tracks.len()).filter(|&i| board.tracks[i].net == net && !board.tracks[i].locked && !dead.iter().any(|&(j, _)| j == i)).collect();
     order.sort_by(|&x, &y| {
         let len = |i: usize| board.tracks[i].a.dist(board.tracks[i].b);
         len(y).total_cmp(&len(x)).then(x.cmp(&y))
@@ -442,4 +542,42 @@ fn fit(board: &Board, i: usize, longest: f64, within: f64, stack: Option<&Stacku
     tried.sort_by(|x, y| x.0.total_cmp(&y.0));
     let (_, laid, best) = tried.swap_remove(0);
     (laid, best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A board of three pads of one net, U1, U2 and J1 below the middle, and the tracks given.
+    fn board(attr: &str, segs: &[((f64, f64), (f64, f64))]) -> Board {
+        let fp = |r: &str, x: f64, y: f64, attr: &str| format!("  (footprint \"pad\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -2) (layer \"F.SilkS\")) {attr}\n    (pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net 1 \"D\")))\n");
+        let segs: String = segs.iter().map(|(a, b)| format!("  (segment (start {} {}) (end {} {}) (width 0.2) (layer \"F.Cu\") (net 1))\n", a.0, a.1, b.0, b.1)).collect();
+        let text = format!(
+            "(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"D\")\n{}{}{}{segs})",
+            fp("U1", 5.0, 5.0, ""),
+            fp("U2", 25.0, 5.0, ""),
+            fp("J1", 15.0, 15.0, attr),
+        );
+        crate::kicad::parse(&text).unwrap().0
+    }
+
+    /// A line from U1 to U2 with a stub off its middle to J1: counted while J1 is fitted, left
+    /// out of the length and given no meander when it is not (PCB-469).
+    #[test]
+    fn a_stub_to_a_part_not_fitted_is_no_part_of_the_length() {
+        let segs = [((5.0, 5.0), (15.0, 5.0)), ((15.0, 5.0), (25.0, 5.0)), ((15.0, 5.0), (15.0, 15.0))];
+        let fitted = board("(attr smd)", &segs);
+        assert!((length(&fitted, 1, None) - 30.0).abs() < 1e-6);
+        assert!(to_unfitted(&fitted, 1).is_empty());
+        let off = board("(attr smd dnp)", &segs);
+        assert_eq!(to_unfitted(&off, 1), vec![(2, 10.0)]);
+        assert!((length(&off, 1, None) - 20.0).abs() < 1e-6, "{}", length(&off, 1, None));
+        // One track from J1 up past the line and on to U2's height: the line goes into it at a T,
+        // and only the part down to J1 is stub.
+        let tee = board("(attr smd dnp)", &[((5.0, 5.0), (15.0, 5.0)), ((15.0, 15.0), (15.0, 2.0)), ((15.0, 2.0), (25.0, 2.0)), ((25.0, 2.0), (25.0, 5.0))]);
+        let dead = to_unfitted(&tee, 1);
+        assert_eq!(dead.len(), 1);
+        assert!(dead[0].0 == 1 && (dead[0].1 - 10.0).abs() < 1e-6, "{dead:?}");
+        assert!((length(&tee, 1, None) - 26.0).abs() < 1e-6, "{}", length(&tee, 1, None));
+    }
 }

@@ -3036,6 +3036,17 @@ fn route_link(a: &Args) -> Result<bool, String> {
     if rounds > 0 {
         done = link_learning(&start, &mut b, &ask, &mut p, rounds, t0.elapsed().as_secs_f64(), done);
     }
+    // A pair laid anew that leaves more of itself open than it came with is not written: its old
+    // copper was taken up for nothing (PCB-465).
+    if ask.pair.is_some() {
+        let open = |r: &drc::Report| r.unconnected.iter().filter(|u| ask.nets.contains(&u.0)).map(|u| u.1).sum::<usize>();
+        let (was, now) = (open(&drc::check(&start)), open(&done.check));
+        if now > was {
+            let names: Vec<&str> = ask.nets.iter().map(|&n| start.net_name(n)).collect();
+            println!("pair       {} not laid: {now} link(s) of the pair would be open, {was} before; the board is left as it was and nothing is written", names.join(" / "));
+            return Ok(false);
+        }
+    }
     if walls.is_empty() {
         tighten_after(&mut b, &before, a, p.router == route::RouterKind::Free);
     } else {
