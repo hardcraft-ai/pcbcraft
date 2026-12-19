@@ -2980,124 +2980,31 @@ fn route_link(a: &Args) -> Result<bool, String> {
         (ask.nets, ask.pair) = (vec![x, y], Some((x, y)));
     }
     // A corridor: the new copper of these nets stays in a strip along the path given, and round
-    // their own pads (PCB-289).
+    // their own pads (PCB-289); the bundle laid along it here (pcbcraft::corridor::prepare).
     let mut walls: Vec<pcbcraft::board::Keepout> = Vec::new();
     let mut away: Vec<(usize, Vec<String>)> = Vec::new();
     if let Some(spec) = a.get("corridor") {
         use pcbcraft::corridor;
-        let path = corridor::parse(spec)?;
-        let c = corridor::walls(&b, &ask.nets, &path, a.num("corridor-width")?)?;
-        for l in corridor::lines(&c, ask.nets.len(), a.get("on").map(|on| on.split(',').filter(|w| !w.trim().is_empty()).count())) {
-            println!("{l}");
-        }
-        if ask.pair.is_none() {
-            // The bundle is laid along the path here, the nets' old copper up first; the routing
-            // joins its ends to the pads. On the first layer of --on, else on the layer most of
-            // the nets' pads are on.
-            let named: Vec<usize> = match a.get("on") {
-                Some(on) => on
-                    .split(',')
-                    .map(|l| l.trim())
-                    .filter(|l| !l.is_empty())
-                    .map(|l| b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" "))))
-                    .collect::<Result<_, _>>()?,
-                None => Vec::new(),
-            };
-            let layers = if named.is_empty() {
-                let pads = b.abs_pads();
-                vec![(0..b.layers.len()).max_by_key(|&l| (pads.iter().filter(|ap| ask.nets.contains(&ap.net) && ap.layers & (1 << l) != 0).count(), std::cmp::Reverse(l))).unwrap_or(0)]
-            } else {
-                named
-            };
-            let mut bare = b.clone();
-            bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
-            bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
-            // A bundle that changes layer at one place: the first layer of --on before it, the
-            // second after (PCB-436).
-            if let Some(at) = a.get("change-at") {
-                let [first, second] = layers[..] else {
-                    return Err(format!("--change-at X,Y: --on names the layer before the change and the one after it, as --on F.Cu,B.Cu ({} named)", layers.len()));
-                };
+        let on: Vec<usize> = match a.get("on") {
+            Some(on) => on
+                .split(',')
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" "))))
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        let change_at = match a.get("change-at") {
+            Some(at) => {
                 let xy: Vec<f64> = at.split(',').map(|w| w.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--change-at {at}: a point X,Y on the path, mm"))?;
                 let [x, y] = xy[..] else { return Err(format!("--change-at {at}: a point X,Y on the path, mm")) };
-                if ask.nets.len() > c.fits {
-                    return Err(format!("--change-at: {} nets and room for {} side by side in the corridor: a wider corridor, or the bundle cut across onto two layers (--on without --change-at)", ask.nets.len(), c.fits));
-                }
-                let ch = corridor::change(&bare, &ask.nets, &path, pcbcraft::geom::Pt::new(x, y), (first, second), ask.width, ask.gap, ask.via, c.width)?;
-                for l in corridor::change_lines(&b, &ch, (first, second)) {
-                    println!("{l}");
-                }
-                let mut lanes = ch.before.tracks;
-                lanes.extend(ch.tracks);
-                lanes.extend(ch.after.tracks);
-                (ask.lanes, ask.vias, ask.anew) = (lanes, ch.vias, true);
-            } else {
-            // More nets than fit side by side on one layer go to the next layers of --on, as
-            // many on each as fit, the bundle cut across where the nets stand side by side at
-            // the start of the path, so that each layer's part keeps its order (PCB-436).
-            let groups = corridor::split(&bare, &ask.nets, &path, c.fits, layers.len());
-            if groups.len() > 1 {
-                let names: Vec<String> = groups.iter().zip(&layers).map(|(g, &l)| format!("{} on {}", g.len(), b.layers[l])).collect();
-                println!("  layers     {} nets and room for {} side by side on a layer: the bundle is cut in {} across the path, {}", ask.nets.len(), c.fits, groups.len(), names.join(", "));
+                Some(pcbcraft::geom::Pt::new(x, y))
             }
-            let mut lanes = Vec::new();
-            for (nets, &layer) in groups.iter().zip(&layers) {
-                // The path is where the bundle should go, the width how far from it it may: a lane
-                // that would run into other copper moves its leg aside inside the strip.
-                let (bundle, way, aside) = corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width)?;
-                if bundle.gate > c.width + 1e-9 {
-                    return Err(format!("--corridor-width {}: the bundle is {:.2} mm across and {:.2} mm where it fans out to its pads at the ends; left out, the width is twice the bundle's with its clearances", c.width, bundle.width, bundle.gate));
-                }
-                if aside > 0.0 {
-                    println!("  fitted     the legs of the path moved aside by up to {aside:.2} mm inside the corridor, to meet the middle of the pads at its ends and to clear other nets' copper: {}", way.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(","));
-                }
-                for l in corridor::bundle_lines(&b, &bundle, layer) {
-                    println!("{l}");
-                }
-                bare.tracks.extend(bundle.tracks.iter().cloned());
-                lanes.extend(bundle.tracks);
-            }
-            (ask.lanes, ask.anew) = (lanes, true);
-            }
-        }
-        // A pad left outside the corridor on purpose is not a link that failed.
-        for name in &c.away {
-            let net = b.parts.iter().flat_map(|part| part.pads.iter().map(move |pad| (part, pad))).find(|(part, pad)| format!("{}.{}", part.refdes, pad.name) == *name).map(|x| x.1.net);
-            if let Some(n) = net {
-                match away.iter_mut().find(|x| x.0 == n) {
-                    Some(x) => x.1.push(name.clone()),
-                    None => away.push((n, vec![name.clone()])),
-                }
-            }
-        }
-        // Fly-by: the parts the bundle passes get their pads joined to the lanes once it is laid
-        // from end to end (PCB-437).
-        if ask.pair.is_none() {
-            let parts = corridor::taps(&b, &ask.nets, &path, &c.away);
-            let mut bare = b.clone();
-            bare.tracks.retain(|t| t.locked || !ask.nets.contains(&t.net));
-            bare.vias.retain(|v| v.locked || !ask.nets.contains(&v.net));
-            for q in parts {
-                // On the layer most of the lanes by the part are on.
-                let Some(layer) = (0..b.layers.len()).max_by_key(|&l| ask.lanes.iter().filter(|t| t.layer == l).count()) else { continue };
-                let t = corridor::tap(&bare, &mut ask.lanes, &ask.nets, q, layer, ask.width, ask.gap, ask.via);
-                let pads = b.parts[q].pads.iter().filter(|p| ask.nets.contains(&p.net)).count();
-                println!(
-                    "  fly-by     {} on the way: {} of its {} pad(s) a via on the lane across and a stub, {:.1} mm at most{}{}",
-                    b.parts[q].refdes,
-                    t.stubs.len(),
-                    pads,
-                    t.longest,
-                    if t.spread { "; the lanes spread out by it to make room for the vias" } else { "" },
-                    if t.left.is_empty() { String::new() } else { format!("; {} left to the router after the bundle", t.left.len()) }
-                );
-                ask.lanes.extend(t.stubs);
-                ask.vias.extend(t.vias);
-                ask.taps.extend(t.left);
-            }
-        }
-        walls = c.fence.clone();
-        ask.fence.extend(c.fence);
+            None => None,
+        };
+        let spec = corridor::Spec { path: corridor::parse(spec)?, width: a.num("corridor-width")?, on, change_at };
+        let laid = corridor::prepare(&b, &mut ask, &spec, &mut |l| println!("{l}"))?;
+        (walls, away) = (laid.walls, laid.away);
     } else if a.has("corridor-width") {
         return Err("--corridor-width goes with --corridor X1,Y1,X2,Y2,…".into());
     }

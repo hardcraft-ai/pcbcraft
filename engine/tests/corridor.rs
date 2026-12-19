@@ -494,3 +494,39 @@ fn a_bundle_passing_parts_on_its_way_gives_each_pad_a_stub_from_its_lane() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A corridor drawn in the app: seen first as lanes with the board unchanged, then laid and
+/// routed as one step that can be undone, and kept by name with the project (PCB-435).
+#[test]
+fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
+    use pcbcraft::json::Json;
+    use pcbcraft::session;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bus")).unwrap();
+    // The board stands in the workspace, where the app changes it.
+    let dir = dir.canonicalize().unwrap();
+    std::env::set_var("PCBCRAFT_HOME", &dir);
+    let f = dir.join("bus").join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    let app = session::App::default();
+    session::open_board(f.to_str().unwrap().into(), &app).unwrap();
+    let ask = r#"{"nets":["D1","D2","D3","D4","D5","D6"],"path":[[5,8.5],[12,8.5],[12,24],[28,24],[28,8.5],[35,8.5]],"width":5,"on":["F.Cu"],"name":"BUS"}"#;
+    let seen = Json::parse(&session::corridor_preview(ask.into(), &app).unwrap()).unwrap();
+    assert!(seen.get("error").is_none(), "{}", seen.write());
+    assert!(seen.get("lanes").map(|l| l.as_arr().len()).unwrap_or(0) >= NETS, "{}", seen.write());
+    assert!(seen.get("route").and_then(|r| r.as_str()).unwrap().starts_with("--link D1,D2,D3,D4,D5,D6 --corridor 5,8.5,12,8.5"));
+    let bad = Json::parse(&session::corridor_preview(r#"{"nets":["D1"],"path":[[15,20],[25,20]],"width":0.1}"#.into(), &app).unwrap()).unwrap();
+    assert!(bad.get("error").is_some(), "{}", bad.write());
+    let done = Json::parse(&session::corridor_route(ask.into(), &app).unwrap()).unwrap();
+    assert_eq!(done.get("corridor_open").and_then(|v| v.as_f64()), Some(0.0), "{}", done.write());
+    assert!(pcbcraft::corridor::saved_file(&f).exists());
+    // The lanes went round by the bottom, as the corridor leads them, into the board file once saved.
+    session::save_edits("corridor".into(), &app).unwrap();
+    let b = kicad::load(&f).unwrap().0;
+    let d3 = b.net_id("D3").unwrap();
+    assert!(b.tracks.iter().any(|t| t.net == d3 && t.a.y > 20.0) && !b.tracks.iter().any(|t| t.locked));
+    let said = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft")).args(["corridors", f.to_str().unwrap()]).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_HOME", &dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&said.stdout).contains("corridor   BUS:"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

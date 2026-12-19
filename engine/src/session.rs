@@ -1625,6 +1625,129 @@ fn hits_json(s: &Session) -> Json {
     }
 }
 
+/// A corridor as the page asks for it (PCB-435): `{"nets": ["D0", "U1.12", …] (as --link names
+/// them), "path": [[x, y], …], "width": mm, "on": ["F.Cu", …], "change_at": [x, y], "track": mm,
+/// "gap": mm, "name": "…"}`, all but the nets and the path optional. The linking asked, the
+/// corridor, its name, and the words of the route command that lays it, kept with the name.
+type CorridorAsk = (crate::link::Ask, crate::corridor::Spec, Option<String>, Vec<String>);
+
+fn corridor_of(board: &Board, j: &Json) -> Result<CorridorAsk, String> {
+    use crate::{corridor, link};
+    let strs = |k: &str| -> Vec<String> { j.get(k).map(|v| v.as_arr()).unwrap_or(&[]).iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|x| !x.is_empty()).collect() };
+    let pt = |p: &Json| -> Option<crate::geom::Pt> { Some(crate::geom::Pt::new(p.as_arr().first()?.as_f64()?, p.as_arr().get(1)?.as_f64()?)) };
+    let names = strs("nets");
+    if names.is_empty() {
+        return Err("the corridor names no nets".into());
+    }
+    let path: Vec<crate::geom::Pt> = j.get("path").map(|v| v.as_arr()).unwrap_or(&[]).iter().filter_map(pt).collect();
+    if path.len() < 2 {
+        return Err("a corridor is a path of two points or more".into());
+    }
+    let on_names = strs("on");
+    let on: Vec<usize> = on_names.iter().map(|l| board.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("layer {l}: the board's copper layers are {}", board.layers.join(" ")))).collect::<Result<_, _>>()?;
+    let (width, track, gap) = (num(j, "width").filter(|w| *w > 0.0), num(j, "track").filter(|w| *w > 0.0), num(j, "gap").filter(|w| *w > 0.0));
+    let change_at = j.get("change_at").and_then(pt);
+    let on_text = on_names.join(",");
+    let ask = link::Ask { nets: link::nets_named(board, &names)?, fence: link::fence(board, &[], (!on_text.is_empty()).then_some(on_text.as_str()))?, width: track, gap, ..Default::default() };
+    let spec = corridor::Spec { path: path.clone(), width, on, change_at };
+    let name = j.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // The words `route BOARD …` takes for it, as a corridor kept by name keeps them.
+    let mm = |v: f64| format!("{}", (v * 1e4).round() / 1e4);
+    let mut words = vec!["--link".to_string(), names.join(","), "--corridor".into(), path.iter().map(|p| format!("{},{}", mm(p.x), mm(p.y))).collect::<Vec<_>>().join(",")];
+    for (k, v) in [("--corridor-width", width), ("--width", track), ("--gap", gap)] {
+        if let Some(v) = v {
+            words.extend([k.to_string(), mm(v)]);
+        }
+    }
+    if !on_text.is_empty() {
+        words.extend(["--on".to_string(), on_text]);
+    }
+    if let Some(c) = change_at {
+        words.extend(["--change-at".to_string(), format!("{},{}", mm(c.x), mm(c.y))]);
+    }
+    Ok((ask, spec, name, words))
+}
+
+/// A corridor being drawn, seen before anything is routed (PCB-435): the lanes and vias the
+/// bundle would be laid as, the corridor's width, and what the route command would say of it;
+/// where it cannot be laid, why (`error`), with what was said up to then. The board is not
+/// changed.
+pub fn corridor_preview(params: String, state: &App) -> Result<String, String> {
+    let j = Json::parse(&params).map_err(|e| format!("the corridor: {e}"))?;
+    with(state, |s| {
+        let (mut ask, spec, _, words) = corridor_of(&s.board, &j)?;
+        let mut lines: Vec<Json> = Vec::new();
+        let laid = crate::corridor::prepare(&s.board, &mut ask, &spec, &mut |l| lines.push(l.into()));
+        let mut out = Json::obj(vec![("lines", Json::Arr(lines)), ("route", words.join(" ").into())]);
+        match laid {
+            Ok(p) => {
+                let (t, v) = scene::copper(&ask.lanes, &ask.vias);
+                out.set("lanes", t);
+                out.set("vias", v);
+                out.set("width", p.width.into());
+            }
+            Err(e) => out.set("error", e.into()),
+        }
+        Ok(out.write())
+    })
+}
+
+/// A corridor drawn in the app, laid and routed (PCB-435): the bundle along it as
+/// `route --link … --corridor …` lays it, its ends and the parts on the way joined by the router,
+/// tidied up inside the corridor with the lanes held, and kept as a restore point; with a name
+/// the corridor is kept with the project too, so that a whole routing lays it again first.
+pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("a run is in progress".into());
+    }
+    let j = Json::parse(&params).map_err(|e| format!("the corridor: {e}"))?;
+    with(state, |s| {
+        let (mut ask, spec, name, words) = corridor_of(&s.board, &j)?;
+        let lines = std::cell::RefCell::new(Vec::<String>::new());
+        let laid = crate::corridor::prepare(&s.board, &mut ask, &spec, &mut |l| lines.borrow_mut().push(l))?;
+        let p = route_params(&s.board, &j);
+        let before = s.board.clone();
+        let mut b = s.board.clone();
+        let done = crate::link::run(&mut b, &ask, &p, &|l| lines.borrow_mut().push(l));
+        // Pulled tight inside the corridor, the lanes and what the board had held as they are.
+        let key = |t: &crate::board::Track| format!("{:.4},{:.4},{:.4},{:.4},{},{}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.net);
+        let held: std::collections::HashSet<String> = ask.lanes.iter().chain(before.tracks.iter()).map(key).collect();
+        let mut tight = b.clone();
+        let mut locked: Vec<String> = Vec::new();
+        for t in tight.tracks.iter_mut().filter(|t| !t.locked && held.contains(&key(t))) {
+            t.locked = true;
+            locked.push(key(t));
+        }
+        let own = tight.keepouts.len();
+        tight.keepouts.extend(laid.walls.iter().cloned());
+        let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &ask.nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
+        tight.keepouts.truncate(own);
+        for t in tight.tracks.iter_mut().filter(|t| t.locked && locked.contains(&key(t))) {
+            t.locked = false;
+        }
+        if !kept.all && rep.nets > 0 {
+            b = tight;
+        }
+        drc::drop_idle_vias(&mut b, &before);
+        for l in crate::link::lay_kept(&mut b, &done.kept, &p) {
+            lines.borrow_mut().push(l);
+        }
+        let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !laid.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
+        s.board = b;
+        s.router = None;
+        let names: Vec<&str> = ask.nets.iter().map(|&n| s.board.net_name(n)).collect();
+        let note = format!("corridor{} {}", name.as_ref().map(|n| format!(" {n}")).unwrap_or_default(), names.join(" "));
+        commit(s, "route", &note, Json::obj(vec![("corridor", words.join(" ").into())]), Vec::new())?;
+        if let Some(n) = &name {
+            crate::corridor::keep(&s.path, crate::corridor::Saved { name: n.clone(), args: words.clone() })?;
+        }
+        let mut v = view(s);
+        v.set("said", Json::Arr(lines.into_inner().into_iter().map(Json::from).collect()));
+        v.set("corridor_open", open.into());
+        Ok(v.write())
+    })
+}
+
 /// Copper drawn or taken up by hand: `edit` is `{"drop": ["t12", "v3"], "tracks": [[layer,
 /// width, net, [[x, y], …]]], "vias": [[x, y, net]], "note": "…"}`. A change that brings a fault
 /// is refused; taking copper up may leave links open, drawing may close them. Every change is a

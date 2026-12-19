@@ -236,6 +236,16 @@ fn run_route(params: String, app: AppHandle, state: State<App>) -> Result<(), St
 }
 
 #[tauri::command]
+fn corridor_preview(params: String, state: State<App>) -> Result<String, String> {
+    session::corridor_preview(params, &state)
+}
+
+#[tauri::command]
+fn corridor_route(params: String, state: State<App>) -> Result<String, String> {
+    session::corridor_route(params, &state)
+}
+
+#[tauri::command]
 fn run_optimize(params: String, app: AppHandle, state: State<App>) -> Result<(), String> {
     session::run_optimize(params, events(&app), &state)
 }
@@ -398,6 +408,8 @@ pub fn run() {
             run_place,
             run_gplace,
             run_route,
+            corridor_preview,
+            corridor_route,
             run_optimize,
             stop_run,
             edit_part,
