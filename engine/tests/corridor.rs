@@ -619,6 +619,28 @@ fn a_bundle_joined_to_nothing_is_not_written() {
         .unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(said.contains("not laid") && said.contains("left as it was") && !out.exists(), "{said}");
+    // Named, it is not kept either: it would hold its strip and be tried by every whole routing.
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let words = ["--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,32,8.5", "--corridor-width", "5", "--on", "F.Cu"];
+    let mut named = vec!["route", f.to_str().unwrap()];
+    named.extend(words);
+    named.extend(["--name", "BUS", "-o", out.to_str().unwrap()]);
+    let said = run(&named);
+    assert!(said.contains("corridor   BUS not kept: it was not laid"), "{said}");
+    assert!(!out.exists() && !corridor::saved_file(&out).exists() && !corridor::saved_file(&f).exists(), "{said}");
+    // One kept all the same (by an older build, by hand) does not stop a whole routing: the
+    // rest is routed from the board as it is, and nothing is said to be laid or held.
+    corridor::keep(&f, corridor::Saved { name: "BUS".into(), args: words.iter().map(|w| w.to_string()).collect() }).unwrap();
+    let whole = dir.join("whole.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "-o", whole.to_str().unwrap()]);
+    assert!(said.contains("corridor   BUS: not laid; its nets are routed with the rest"), "{said}");
+    assert!(!said.contains("kept corridor(s) laid"), "{said}");
+    assert!(whole.exists(), "the whole routing is written: {said}");
+    let b = kicad::load(&whole).unwrap().0;
+    assert!(!b.tracks.is_empty() && b.tracks.iter().all(|t| !t.locked), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
