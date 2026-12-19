@@ -1796,6 +1796,13 @@ impl Router {
                             stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (sk, net as u16, l, sw), (p, q));
                             stubs.push((net, sk, l, p, q, sw));
                         }
+                        // A neck's far end is where a track at the class's width starts: it holds
+                        // room for that track, so that no other net comes as close as the neck
+                        // alone would let it (PCB-462).
+                        if i == 1 && sw < sizes[k].w - 1e-6 {
+                            stamp_track(&grid, &mut hard_t, &mut hard_v, &sizes, plane, (k, net as u16, l, sizes[k].w), (e, e));
+                            stubs.push((net, k, l, e, e, sizes[k].w));
+                        }
                         found.push((l * plane + c) as u32);
                         if let Some(k) = elbow {
                             elbows.insert((l * plane + c) as u32, k);
