@@ -166,3 +166,29 @@ fn a_pair_fans_out_into_pins_in_two_rows() {
     let long = |net: usize| b.tracks.iter().filter(|t| t.net == net && t.a.dist(t.b) > 10.0).count();
     assert!(long(p) >= 1 && long(n) >= 1, "{:?}", b.tracks);
 }
+
+/// A pair laid again that would leave more of itself open than it came with is not written: the
+/// board keeps its old copper, as it was (PCB-465).
+#[test]
+fn a_pair_that_cannot_be_laid_again_leaves_the_board_as_it_was() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-pair-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let f = dir.join("pair.kicad_pcb");
+    std::fs::write(&f, board(false, true)).unwrap();
+    let g = dir.join("laid.kicad_pcb");
+    let (fs, gs, hs) = (f.to_str().unwrap(), g.to_str().unwrap(), dir.join("again.kicad_pcb"));
+    let said = run(&["route", fs, "--pair", "DP,DN", "-o", gs]);
+    let laid = std::fs::read_to_string(&g).unwrap();
+    assert!(drc::check(&kicad::parse(&laid).unwrap().0).unconnected.is_empty(), "{said}");
+    // Behind the wall on the front alone there is no way: the old pair stays.
+    let said = run(&["route", gs, "--pair", "DP,DN", "--on", "F.Cu", "-o", hs.to_str().unwrap()]);
+    assert!(said.contains("not laid") && said.contains("left as it was"), "{said}");
+    assert!(!hs.exists(), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
