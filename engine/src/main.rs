@@ -432,7 +432,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            and lays them again. Per net: links open before and after,
                                            pieces kept, tracks and vias added, and why one failed
                                            --name NAME with --corridor keeps the corridor with the
-                                           project: a whole route lays it first, held while the rest is
+                                           project (one that was not laid is not kept): a whole route lays it first, held while the rest is
                                            routed round it (--no-corridors leaves the kept ones out);
                                            a later --link or --pair of other nets goes round its strip
   pcbcraft corridors BOARD [--remove NAME] [--json]

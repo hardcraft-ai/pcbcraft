@@ -1,0 +1,8 @@
+# recorded on macos-aarch64: pcbcraft route bus.kicad_pcb --link D6 --on F.Cu
+track D6 F.Cu 0.2000 35.3000 10.8000 35.6160 10.4840
+track D6 F.Cu 0.2000 35.4761 5.3761 35.6160 5.5160
+track D6 F.Cu 0.2000 35.6160 5.5160 35.6160 10.4840
+track D6 F.Cu 0.2000 4.3970 10.4970 4.7000 10.8000
+track D6 F.Cu 0.2000 4.3970 5.5030 4.3970 10.4970
+track D6 F.Cu 0.2000 4.3970 5.5030 4.5239 5.3761
+track D6 F.Cu 0.2000 4.5239 5.3761 35.4761 5.3761

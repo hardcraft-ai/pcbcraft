@@ -691,3 +691,36 @@ fn a_kept_corridor_holds_its_strip_before_it_is_laid() {
     assert!(!said.contains("is kept: its strip"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Lanes on the layer the parts on the way stand on get no via across: their pads are left out
+/// of the nets while the bundle is laid end to end, and the router joins each to its lane after
+/// (PCB-437).
+#[test]
+fn pads_passed_on_the_lanes_own_layer_are_joined_by_the_router_after_the_bundle() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-taps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_fly_by()).unwrap();
+    let out = dir.join("laid.kicad_pcb");
+    let o = std::process::Command::new(exe)
+        .args(["route", f.to_str().unwrap(), "--link", "A1,A2,A3,A4,A5,A6", "--corridor", "5,14.5,44,14.5", "--corridor-width", "14", "--on", "F.Cu,B.Cu", "-o", out.to_str().unwrap()])
+        .current_dir(&dir)
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    for m in ["M1", "M2"] {
+        assert!(said.contains(&format!("fly-by     {m} on the way: 0 of its 6 pad(s)")) && said.contains("6 left to the router after the bundle"), "{said}");
+    }
+    assert!(said.contains("taps       12 pad(s) of the parts the bundle passes, joined to their lanes by the router") && said.contains("  stubs      longest the router laid"), "{said}");
+    let b = kicad::load(&out).unwrap().0;
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.faults() == 0, "{:?} {:?}\n{said}", chk.unconnected, chk.violations);
+    // Every pad of the parts passed is its net's again.
+    assert!(b.abs_pads().iter().filter(|ap| ["M1", "M2"].contains(&b.parts[ap.part].refdes.as_str())).all(|ap| ap.net != pcbcraft::board::NO_NET));
+    let _ = std::fs::remove_dir_all(&dir);
+}
