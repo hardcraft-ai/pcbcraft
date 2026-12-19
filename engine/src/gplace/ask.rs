@@ -79,6 +79,10 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     if let Some(a) = super::problem::least_of(how.angle) {
         pr.aleast = a;
     }
+    let (add, fill) = super::problem::halo_trial();
+    if add != 0.0 || fill != super::problem::FILL {
+        say(format!("  halo     a trial: {add:+.3} mm round every part, its room drawn in where the parts would take more than {:.0} % of the board", 100.0 * fill));
+    }
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();
     let mut q = ask(&pr, &held, cands, gens, seed, how.warm);

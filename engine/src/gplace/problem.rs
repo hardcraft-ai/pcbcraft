@@ -20,6 +20,30 @@ pub const GROUP_WEIGHT: f32 = 0.5;
 /// would leave parts on one another (GitHub #30).
 pub const FILL: f64 = 0.8;
 
+/// The trial `PCBCRAFT_GPLACE_HALO=ADD[,FILL]` (`place --gpu --halo`, PCB-421): ADD mm more round
+/// every part (less where below nought, a halo not below nought), and FILL in place of [`FILL`].
+pub fn halo_trial() -> (f64, f64) {
+    halo_of(&std::env::var("PCBCRAFT_GPLACE_HALO").unwrap_or_default()).unwrap_or((0.0, FILL))
+}
+
+/// What a text ADD[,FILL] says, None where it is no such thing: ADD any number of mm, FILL above
+/// nought and at most 1.
+pub fn halo_of(v: &str) -> Option<(f64, f64)> {
+    if v.trim().is_empty() {
+        return None;
+    }
+    let mut f = v.split(',');
+    let add: f64 = f.next()?.trim().parse().ok().filter(|x: &f64| x.is_finite())?;
+    let fill = match f.next() {
+        Some(x) => x.trim().parse().ok().filter(|x: &f64| *x > 0.0 && *x <= 1.0)?,
+        None => FILL,
+    };
+    if f.next().is_some() {
+        return None;
+    }
+    Some((add, fill))
+}
+
 pub struct Problem {
     /// Parts (all of them, fixed ones too).
     pub np: usize,
@@ -186,7 +210,8 @@ impl Problem {
         // obstacle as a whole, for parts may stand in it: its pads are.
         let open = |part: &crate::board::Part, movable: bool| !movable && (part.abs_body().area() > 0.4 * board_area || part.hollow.is_some());
         let moves = |part: &crate::board::Part| !part.locked && part.pads.iter().any(|d| d.net != NO_NET);
-        let full_halo = |part: &crate::board::Part| SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt();
+        let (add, most) = halo_trial();
+        let full_halo = |part: &crate::board::Part| (SPACING / 2.0 + room * PIN_SPACE * (part.pads.len() as f64).sqrt() + add).max(0.0);
         // How near the edge a part may come at the least.
         let near = (board.rules.edge_clearance + 0.05).min(EDGE_MARGIN);
         let margin = |ease: f64| near + (EDGE_MARGIN - near) * ease;
@@ -202,13 +227,13 @@ impl Problem {
             let inner = outline.grow(-margin(ease));
             side[0].max(side[1]) / if inner.is_empty() { 1e-9 } else { inner.area().max(1e-9) }
         };
-        let ease = if board.edges.is_empty() || fill(1.0) <= FILL {
+        let ease = if board.edges.is_empty() || fill(1.0) <= most {
             1.0
         } else {
             let (mut lo, mut hi) = (0.0, 1.0);
             for _ in 0..20 {
                 let m = (lo + hi) / 2.0;
-                if fill(m) <= FILL { lo = m } else { hi = m }
+                if fill(m) <= most { lo = m } else { hi = m }
             }
             lo
         };
@@ -773,4 +798,19 @@ fn outside_of(m: &Mask, inner: &Aabb) -> Vec<Aabb> {
         }
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{halo_of, FILL};
+
+    #[test]
+    fn the_halo_trial_is_read_as_add_and_fill() {
+        assert_eq!(halo_of("-0.125"), Some((-0.125, FILL)));
+        assert_eq!(halo_of("0.2,0.7"), Some((0.2, 0.7)));
+        assert_eq!(halo_of(" 0 , 1 "), Some((0.0, 1.0)));
+        for bad in ["", "x", "0.1,0", "0.1,1.5", "0.1,0.5,3", "inf"] {
+            assert_eq!(halo_of(bad), None, "{bad}");
+        }
+    }
 }
