@@ -520,6 +520,12 @@ pub fn update(path: &Path, schematic: &Path, apply: bool) -> Result<(Board, Doc,
     Ok((now, ndoc, p, done))
 }
 
+/// A net class pattern under the sheet a net went into, when the net only moved under a sheet:
+/// /EC_* for /EC_FORCE → /EC/EC_FORCE is /EC/EC_*.
+fn under_sheet(pat: &str, from: &str, to: &str) -> Option<String> {
+    from.strip_prefix('/').and_then(|rest| to.strip_suffix(rest)).filter(|p| p.ends_with('/')).map(|p| format!("{p}{}", pat.trim_start_matches('/')))
+}
+
 /// The project's own files after nets were renamed: the net class patterns in the .kicad_pro
 /// (a pattern of the old name alone is written for the new one; a wider pattern that no longer
 /// takes the net gets the new name beside it), the classes assigned outright, and every JSON file
@@ -556,8 +562,7 @@ pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> R
                 } else {
                     // The same pattern under the sheet the net went into, when it takes the new
                     // name: /EC_* becomes /EC/EC_* once for all the nets it took; else the name.
-                    let under = from.strip_prefix('/').and_then(|rest| to.strip_suffix(rest)).filter(|p| p.ends_with('/')).map(|p| format!("{p}{}", pat.trim_start_matches('/')));
-                    let new = match under {
+                    let new = match under_sheet(&pat, from, to) {
                         Some(u) if class_match(&u, to) => u,
                         _ => crate::classes::exact(to),
                     };
@@ -608,8 +613,63 @@ pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> R
                 n += k;
             }
         }
-        if n > 0 {
-            out.push(format!("names      {}: {n} net name(s)", f.file_name().unwrap_or_default().to_string_lossy()));
+        // A pattern in a list (classes.json's "/SW_*") that took nets now gone under a sheet gets
+        // the same pattern under that sheet beside it, once (PCB-431). Only where every time the
+        // pattern is written it stands in a list, so that the file stays as it was written.
+        let mut widened = 0;
+        if let Ok(j) = Json::parse(&now) {
+            let mut in_lists: Vec<String> = Vec::new();
+            fn lists(j: &Json, out: &mut Vec<String>) {
+                match j {
+                    Json::Arr(v) => {
+                        for x in v {
+                            match x {
+                                Json::Str(s) if s.contains('*') || s.contains('?') => out.push(s.clone()),
+                                other => lists(other, out),
+                            }
+                        }
+                    }
+                    Json::Obj(v) => v.iter().for_each(|(_, x)| lists(x, out)),
+                    _ => {}
+                }
+            }
+            lists(&j, &mut in_lists);
+            in_lists.sort();
+            in_lists.dedup();
+            for pat in in_lists {
+                let lit = Json::from(pat.as_str()).write();
+                let mut under: Vec<String> = Vec::new();
+                for (from, to) in renames {
+                    if class_match(&pat, from) && !class_match(&pat, to) {
+                        if let Some(u) = under_sheet(&pat, from, to).filter(|u| class_match(u, to)) {
+                            if !under.contains(&u) && !now.contains(&Json::from(u.as_str()).write()) {
+                                under.push(u);
+                            }
+                        }
+                    }
+                }
+                let mut count = 0;
+                fn count_in_lists(j: &Json, pat: &str, n: &mut usize) {
+                    match j {
+                        Json::Arr(v) => v.iter().for_each(|x| if matches!(x, Json::Str(s) if s == pat) { *n += 1 } else { count_in_lists(x, pat, n) }),
+                        Json::Obj(v) => v.iter().for_each(|(_, x)| count_in_lists(x, pat, n)),
+                        _ => {}
+                    }
+                }
+                count_in_lists(&j, &pat, &mut count);
+                if under.is_empty() || now.matches(&lit).count() != count {
+                    continue;
+                }
+                let more: Vec<String> = under.iter().map(|u| Json::from(u.as_str()).write()).collect();
+                now = now.replace(&lit, &format!("{lit}, {}", more.join(", ")));
+                out.push(format!("names      {}: {} added beside {pat}, for the nets now in that sheet", f.file_name().unwrap_or_default().to_string_lossy(), under.join(", ")));
+                widened += under.len();
+            }
+        }
+        if n > 0 || widened > 0 {
+            if n > 0 {
+                out.push(format!("names      {}: {n} net name(s)", f.file_name().unwrap_or_default().to_string_lossy()));
+            }
             if write {
                 std::fs::write(&f, now).map_err(|e| format!("{}: {e}", f.display()))?;
             }

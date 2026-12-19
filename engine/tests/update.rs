@@ -247,3 +247,27 @@ fn renamed_nets_take_their_classes_and_names_in_the_project_files_along() {
     let pts = std::fs::read_to_string(d.join("points.json")).unwrap();
     assert_eq!(pts, r#"{"nets": ["/TDT/+3V3T", "/EC/EC_FORCE", "/OTHER"]}"#);
 }
+
+/// A pattern in classes.json that took nets now under a sheet gets the same pattern under that
+/// sheet beside it, once; the file stays as it was written (PCB-431).
+#[test]
+fn a_pattern_in_classes_json_follows_the_nets_into_their_sheet() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-carry-pat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let board = d.join("b.kicad_pcb");
+    let text = r#"{"classes": [{"name": "Switch", "track_width": 0.5, "nets": ["/SW_*", "/OTHER"]}], "pattern": "/SW_*"}"#;
+    std::fs::write(d.join("classes.json"), text.replace(r#", "pattern": "/SW_*""#, "")).unwrap();
+    let renames = vec![("/SW_1".to_string(), "/power/SW_1".to_string()), ("/SW_2".to_string(), "/power/SW_2".to_string())];
+    let said = pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    assert!(said.iter().any(|l| l.contains("/power/SW_* added beside /SW_*")), "{said:?}");
+    let now = std::fs::read_to_string(d.join("classes.json")).unwrap();
+    assert_eq!(now, r#"{"classes": [{"name": "Switch", "track_width": 0.5, "nets": ["/SW_*", "/power/SW_*", "/OTHER"]}]}"#);
+    // Again: nothing more.
+    assert!(pcbcraft::update::carry_names(&board, &renames, true).unwrap().iter().all(|l| !l.contains("added beside")));
+    // Written outside a list too, the pattern is left as it is, and so is the file.
+    std::fs::write(d.join("classes.json"), text).unwrap();
+    pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("classes.json")).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&d);
+}
