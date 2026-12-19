@@ -437,4 +437,12 @@ fn pair_out_of_a_ball_field(n_at: (usize, usize), (width, gap): (f64, f64)) {
     let down = |net: usize| b.vias.iter().any(|v| v.net == net && pads.iter().any(|ap| ap.net == net && ap.part == 0 && ap.shape.sdf(v.pos) <= 0.0));
     assert!(down(pn) && down(nn), "N at {n_at:?}: both go down through a via in their ball: {lines:?}");
     assert!(taken.is_empty(), "N at {n_at:?}: the lines take the room of the vias of {taken:?}");
+    // And they are a pair still: side by side at the pair's pitch somewhere between the parts.
+    let side_by_side = b.tracks.iter().filter(|t| t.net == pn && t.a.dist(t.b) >= 2.0).any(|t| {
+        b.tracks.iter().filter(|u| u.net == nn && u.layer == t.layer).any(|u| {
+            let (d, e) = (t.b - t.a, u.b - u.a);
+            (d.x * e.y - d.y * e.x).abs() < 1e-6 * d.len() * e.len() && (pcbcraft::geom::dist_pt_seg(u.a, t.a, t.b) - (width + gap)).abs() < 0.02 && u.a.dist(u.b) >= 2.0
+        })
+    });
+    assert!(side_by_side, "N at {n_at:?}: the two run apart, not as a pair");
 }

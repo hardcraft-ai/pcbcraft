@@ -434,7 +434,26 @@ pub fn route(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         if board.no_vias(p) {
             board.class_no_vias.push(format!("pair {}", class.name));
         }
-        let _ = crate::rework::link(board, &[p, n], &fence, params, &mut |_, _| true);
+        // One end at a time, the pad of each line at the other end standing in meanwhile as a
+        // speck at the pair's end on this side: each line goes from its pin to the pair, not past
+        // it to the pin at the far end, which would leave the pair side by side leading nowhere.
+        let laid: Vec<Track> = board.tracks[t0..].to_vec();
+        for e in (0..2).filter(|&e| split[e]) {
+            let far = [ends[1 - e].0, ends[1 - e].1];
+            let was: Vec<crate::board::Pad> = far.iter().map(|x| board.parts[x.part].pads[x.pad].clone()).collect();
+            for (x, net) in far.into_iter().zip([p, n]) {
+                // The end of this line's copper nearest to where the pair ends on this side.
+                let Some((tip, layer)) = laid.iter().filter(|t| t.net == net).flat_map(|t| [(t.a, t.layer), (t.b, t.layer)]).min_by(|u, v| u.0.dist(breakout[e].2).total_cmp(&v.0.dist(breakout[e].2))) else { continue };
+                let part = &mut board.parts[x.part];
+                let at = crate::geom::rot(tip - part.pos, -part.rot);
+                let pad = &mut part.pads[x.pad];
+                (pad.pos, pad.hx, pad.hy, pad.r, pad.kind, pad.layers) = (at, w / 4.0, w / 4.0, 0.0, crate::board::PadKind::Smd, 1 << layer);
+            }
+            let _ = crate::rework::link(board, &[p, n], &fence, params, &mut |_, _| true);
+            for (x, pad) in far.into_iter().zip(was) {
+                board.parts[x.part].pads[x.pad] = pad;
+            }
+        }
         (board.classes, board.net_class, board.class_layers, board.class_no_vias) = classes_before;
         held.iter().for_each(|&i| board.tracks[i].locked = false);
         held_v.iter().for_each(|&i| board.vias[i].locked = false);

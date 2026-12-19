@@ -415,7 +415,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             say(format!(
                 "  named      {given} of {} pad(s) named with --in-pad have their via in the pad{}",
                 p.in_pad.len(),
-                if none.is_empty() { String::new() } else { format!("; none in {} (no router ran in this run to set them)", none.join(" ")) }
+                if none.is_empty() { String::new() } else { format!("; none in {} (the pair found its way without them)", none.join(" ")) }
             ))
         }
         None => {}
