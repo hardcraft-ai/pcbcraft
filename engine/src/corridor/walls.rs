@@ -71,32 +71,16 @@ pub fn walls(b: &Board, nets: &[usize], path: &[Pt], width: Option<f64>) -> Resu
         return Err(format!("--corridor-width {width}: narrower than a track of these nets ({widest} mm)"));
     }
     let h = width / 2.0;
-    // The strip: a box along each leg and a round joint at each point.
-    let mut pieces: Vec<Vec<Pt>> = Vec::new();
-    for w in path.windows(2) {
-        let d = w[1] - w[0];
-        let n = Pt::new(-d.y, d.x) * (h / d.len());
-        pieces.push(turned(vec![w[0] + n, w[1] + n, w[1] - n, w[0] - n]));
-    }
-    let r = h / (std::f64::consts::PI / JOINT as f64).cos();
-    for &p in path {
-        pieces.push(turned((0..JOINT).map(|k| p + crate::geom::rot(Pt::new(r, 0.0), 360.0 * k as f64 / JOINT as f64)).collect()));
-    }
+    let mut pieces = strip(path, h, true);
     let strip = pieces.len();
     // Round the nets' own pads on each part: a box about them, with room to leave them in.
     let room = h.max(1.0);
     let pads = b.abs_pads();
     let mut rooms: Vec<(usize, usize, Vec<String>)> = Vec::new();
     for (pi, part) in b.parts.iter().enumerate() {
-        let mine: Vec<&crate::board::AbsPad> = pads.iter().filter(|ap| ap.part == pi && ap.net != NO_NET && ap.kind != PadKind::NpThru && nets.contains(&ap.net)).collect();
+        let (bb, mine) = pads_box(&pads, pi, nets);
         if mine.is_empty() {
             continue;
-        }
-        let mut bb = Aabb::empty();
-        for ap in &mine {
-            let s = ap.shape.aabb();
-            bb.add(s.lo);
-            bb.add(s.hi);
         }
         let bb = bb.grow(room);
         rooms.push((pieces.len(), mine.len(), mine.iter().map(|ap| format!("{}.{}", part.refdes, part.pads[ap.pad].name)).collect()));
@@ -161,20 +145,52 @@ pub fn walls(b: &Board, nets: &[usize], path: &[Pt], width: Option<f64>) -> Resu
 /// box about the pads of `nets` on one of their parts? For whoever checks a result.
 pub fn holds(b: &Board, nets: &[usize], path: &[Pt], width: f64, p: Pt) -> bool {
     let h = width / 2.0;
-    if path.windows(2).any(|w| crate::geom::dist_pt_seg(p, w[0], w[1]) <= h / (std::f64::consts::PI / JOINT as f64).cos() + 1e-6) {
+    if path.windows(2).any(|w| crate::geom::dist_pt_seg(p, w[0], w[1]) <= joint_radius(h) + 1e-6) {
         return true;
     }
     let room = h.max(1.0);
     let pads = b.abs_pads();
     (0..b.parts.len()).any(|pi| {
-        let mut bb = Aabb::empty();
-        for ap in pads.iter().filter(|ap| ap.part == pi && ap.net != NO_NET && ap.kind != PadKind::NpThru && nets.contains(&ap.net)) {
-            let s = ap.shape.aabb();
-            bb.add(s.lo);
-            bb.add(s.hi);
-        }
+        let (bb, _) = pads_box(&pads, pi, nets);
         !bb.is_empty() && bb.grow(room + 1e-6).contains(p)
     })
+}
+
+/// The strip `h` either side of `path`, as convex pieces turned one way: a box along each leg
+/// and a round joint at each point between two legs, and at the two ends as well with `ends`.
+pub(super) fn strip(path: &[Pt], h: f64, ends: bool) -> Vec<Vec<Pt>> {
+    let mut pieces = Vec::new();
+    for w in path.windows(2) {
+        let d = w[1] - w[0];
+        if d.len() < 1e-9 {
+            continue;
+        }
+        let n = Pt::new(-d.y, d.x) * (h / d.len());
+        pieces.push(turned(vec![w[0] + n, w[1] + n, w[1] - n, w[0] - n]));
+    }
+    let r = joint_radius(h);
+    let joints = if ends || path.len() < 2 { path } else { &path[1..path.len() - 1] };
+    for &p in joints {
+        pieces.push(turned((0..JOINT).map(|k| p + crate::geom::rot(Pt::new(r, 0.0), 360.0 * k as f64 / JOINT as f64)).collect()));
+    }
+    pieces
+}
+
+/// How far the corners of a round joint stand from its point, so that its sides stand `h` off.
+pub(super) fn joint_radius(h: f64) -> f64 {
+    h / (std::f64::consts::PI / JOINT as f64).cos()
+}
+
+/// The box about the pads of `nets` on one part, and those pads.
+pub(super) fn pads_box<'a>(pads: &'a [crate::board::AbsPad], part: usize, nets: &[usize]) -> (Aabb, Vec<&'a crate::board::AbsPad>) {
+    let mine: Vec<&crate::board::AbsPad> = pads.iter().filter(|ap| ap.part == part && ap.net != NO_NET && ap.kind != PadKind::NpThru && nets.contains(&ap.net)).collect();
+    let mut bb = Aabb::empty();
+    for ap in &mine {
+        let s = ap.shape.aabb();
+        bb.add(s.lo);
+        bb.add(s.hi);
+    }
+    (bb, mine)
 }
 
 /// What a corridor made ready says of itself, a line each.

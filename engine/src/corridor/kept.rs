@@ -104,21 +104,8 @@ pub fn reserved(b: &Board, kept: &[Saved], nets: &[usize]) -> Vec<(String, Vec<c
         if path.len() < 2 {
             continue;
         }
-        let fence = |poly: Vec<Pt>| crate::board::Keepout { poly, layers, no_tracks: true, no_vias: true, no_pour: false, no_parts: false };
-        let mut f: Vec<crate::board::Keepout> = Vec::new();
-        for w in path.windows(2) {
-            let d = w[1] - w[0];
-            if d.len() < 1e-9 {
-                continue;
-            }
-            let n = Pt::new(-d.y, d.x) * (h / d.len());
-            f.push(fence(turned(vec![w[0] + n, w[1] + n, w[1] - n, w[0] - n])));
-        }
-        // The bends: a round joint where two legs meet (the ends are left to the pads).
-        let r = h / (std::f64::consts::PI / JOINT as f64).cos();
-        for &p in &path[1..path.len() - 1] {
-            f.push(fence(turned((0..JOINT).map(|k| p + crate::geom::rot(Pt::new(r, 0.0), 360.0 * k as f64 / JOINT as f64)).collect())));
-        }
+        // The legs, and a round joint where two meet (the ends are left to the pads).
+        let f = strip(&path, h, false).into_iter().map(|poly| crate::board::Keepout { poly, layers, no_tracks: true, no_vias: true, no_pour: false, no_parts: false }).collect();
         out.push((c.name.clone(), f));
     }
     out
