@@ -381,8 +381,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     b.vias.extend(ask.vias.iter().cloned());
     // A width, a gap and a via for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
-    let classes_before = (b.classes.clone(), b.net_class.clone());
-    let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
+    let classes_before = b.keep_classes();
     if (ask.width.is_some() || ask.gap.is_some() || ask.via.is_some()) && pair.is_none() {
         let mut noted: Vec<String> = Vec::new();
         for &n in nets {
@@ -391,36 +390,16 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
                 say(format!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name));
                 noted.push(base.name.clone());
             }
-            // The class's wishes to keep apart go with it into the one for this routing.
-            let name = format!("link {}", b.net_name(n));
-            let wishes: Vec<(String, String, f64)> = b
-                .apart
-                .iter()
-                .filter_map(|(x, y, d)| match (x == &base.name, y == &base.name) {
-                    (true, _) => Some((name.clone(), y.clone(), *d)),
-                    (_, true) => Some((x.clone(), name.clone(), *d)),
-                    _ => None,
-                })
-                .collect();
-            b.apart.extend(wishes);
-            // So do its rules of layers and vias.
-            if let Some(l) = b.class_layers.iter().find(|(c, _)| *c == base.name).map(|x| x.1.clone()) {
-                b.class_layers.push((name.clone(), l));
-            }
-            if b.class_no_vias.contains(&base.name) {
-                b.class_no_vias.push(name.clone());
-            }
-            b.classes.push(crate::board::NetClass {
+            // The class's wishes to keep apart, and its rules of layers and vias, go with it
+            // into the one for this routing.
+            let class = crate::board::NetClass {
                 name: format!("link {}", b.net_name(n)),
                 clearance: ask.gap.unwrap_or(base.clearance),
                 track_width: ask.width.unwrap_or(base.track_width),
                 via_dia: ask.via.map_or(base.via_dia, |v| v.0),
                 via_drill: ask.via.map_or(base.via_drill, |v| v.1),
-            });
-            if b.net_class.len() <= n {
-                b.net_class.resize(n + 1, 0);
-            }
-            b.net_class[n] = b.classes.len();
+            };
+            b.add_run_class(class, &base.name, &[n], true);
         }
     }
     // Pads too narrow for the width asked: the track cannot leave them at full width.
@@ -499,7 +478,9 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
         None => {}
     }
-    (b.apart, b.class_layers, b.class_no_vias) = apart_before;
+    // The wishes to keep apart and the rules of layers are the project's again before the ends
+    // are tidied; the widths of this run hold until after.
+    (b.apart, b.class_layers, b.class_no_vias) = (classes_before.apart.clone(), classes_before.class_layers.clone(), classes_before.class_no_vias.clone());
     // The passes that tidy the ends lay only the new copper again: what the nets had before stays
     // as it was, held for the time of them.
     let old = crate::board::Held::loose(&start, |_| true, |_| false);
@@ -517,7 +498,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     }
     // What the nets had before is theirs again to change.
     b.release(&old);
-    (b.classes, b.net_class) = classes_before;
+    classes_before.restore(b);
     // A fault the new copper brought, by the project's own rules: the net it came with is taken
     // back to what it was, as copper refuses a new fault, and stays open with the fault named.
     let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| crate::drc::is_fault(v.kind)).collect() };

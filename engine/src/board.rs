@@ -299,6 +299,24 @@ pub struct ViaKey {
     net: usize,
 }
 
+/// A board's net classes and their rules as they stand, to be put back after a run that gave
+/// nets classes of its own ([`Board::add_run_class`]).
+#[derive(Clone, Debug)]
+pub struct ClassesKept {
+    pub classes: Vec<NetClass>,
+    pub net_class: Vec<usize>,
+    pub apart: Vec<(String, String, f64)>,
+    pub class_layers: Vec<(String, Vec<String>)>,
+    pub class_no_vias: Vec<String>,
+}
+
+impl ClassesKept {
+    /// Puts the board's classes and their rules back as they were.
+    pub fn restore(self, b: &mut Board) {
+        (b.classes, b.net_class, b.apart, b.class_layers, b.class_no_vias) = (self.classes, self.net_class, self.apart, self.class_layers, self.class_no_vias);
+    }
+}
+
 /// Copper held where it lies for a while, as locked copper that routing and tidying leave be:
 /// [`Board::hold`] locks it, [`Board::release`] lets it go again.
 #[derive(Clone, Debug, Default)]
@@ -624,6 +642,47 @@ impl Board {
             done.vias.insert(v.key());
         }
         done
+    }
+
+    /// The classes and their rules as they stand, for [`ClassesKept::restore`].
+    pub fn keep_classes(&self) -> ClassesKept {
+        ClassesKept { classes: self.classes.clone(), net_class: self.net_class.clone(), apart: self.apart.clone(), class_layers: self.class_layers.clone(), class_no_vias: self.class_no_vias.clone() }
+    }
+
+    /// A class of its own for `nets` for one run: `class`, under the rules of layers and vias
+    /// of the class `like`, and with `apart` its wishes to keep apart from other classes too.
+    /// Gives the class's number as `net_class` holds it.
+    pub fn add_run_class(&mut self, class: NetClass, like: &str, nets: &[usize], apart: bool) -> usize {
+        let name = class.name.clone();
+        if apart {
+            let wishes: Vec<(String, String, f64)> = self
+                .apart
+                .iter()
+                .filter_map(|(x, y, d)| match (x == like, y == like) {
+                    (true, _) => Some((name.clone(), y.clone(), *d)),
+                    (_, true) => Some((x.clone(), name.clone(), *d)),
+                    _ => None,
+                })
+                .collect();
+            self.apart.extend(wishes);
+        }
+        if let Some(l) = self.class_layers.iter().find(|(c, _)| c == like).map(|x| x.1.clone()) {
+            self.class_layers.push((name.clone(), l));
+        }
+        if self.class_no_vias.iter().any(|c| c == like) {
+            self.class_no_vias.push(name);
+        }
+        self.classes.push(class);
+        let own = self.classes.len();
+        if let Some(&top) = nets.iter().max() {
+            if self.net_class.len() <= top {
+                self.net_class.resize(top + 1, 0);
+            }
+        }
+        for &n in nets {
+            self.net_class[n] = own;
+        }
+        own
     }
 
     /// Lets go of the tracks and vias that `held` names: they are loose again.

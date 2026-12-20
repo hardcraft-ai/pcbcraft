@@ -582,3 +582,29 @@ fn lengths_held_against_a_clock_are_written_read_back_and_tuned_into_its_window(
     let after = drc::check(&board);
     assert_eq!((after.violations.len(), after.missing_links()), (before.violations.len(), before.missing_links()));
 }
+
+#[test]
+fn a_class_for_one_run_takes_the_rules_of_its_class_and_is_gone_after() {
+    use pcbcraft::board::{Board, NetClass};
+    let class = |name: &str| NetClass { name: name.into(), clearance: 0.2, track_width: 0.2, via_dia: 0.6, via_drill: 0.3 };
+    let mut b = Board::default();
+    b.nets = vec!["".into(), "D0".into(), "D1".into()];
+    b.classes = vec![class("Default"), class("DDR")];
+    b.net_class = vec![0, 2, 0];
+    b.apart = vec![("DDR".into(), "Power".into(), 0.5)];
+    b.class_layers = vec![("DDR".into(), vec!["F.Cu".into()])];
+    b.class_no_vias = vec!["DDR".into()];
+    let kept = b.keep_classes();
+    let own = b.add_run_class(class("link D0"), "DDR", &[1], true);
+    assert_eq!(b.class_of(1).name, "link D0");
+    assert_eq!(b.net_class[1], own);
+    assert!(b.apart.contains(&("link D0".into(), "Power".into(), 0.5)));
+    assert!(b.class_layers.iter().any(|(c, l)| c == "link D0" && l == &vec!["F.Cu".to_string()]));
+    assert!(b.no_vias(1));
+    // Without its wishes to keep apart.
+    b.add_run_class(class("pair DDR"), "DDR", &[2], false);
+    assert_eq!(b.apart.len(), 2);
+    kept.restore(&mut b);
+    assert_eq!(b.class_of(1).name, "DDR");
+    assert_eq!((b.classes.len(), b.apart.len(), b.class_layers.len(), b.class_no_vias.len()), (2, 1, 1, 1));
+}

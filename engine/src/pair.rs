@@ -120,16 +120,8 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     t.vias.retain(|x| x.net != p && x.net != n);
     let k = t.nets.len();
     t.nets.push("pcbcraft pair".into());
-    t.classes.push(NetClass { name: format!("pair {}", class.name), clearance: class.clearance, track_width: pitch + w, via_dia: via_pitch + vd, via_drill: drill });
-    t.net_class.resize(t.nets.len(), 0);
-    t.net_class[k] = t.classes.len();
     // The class's rules of layers and vias hold for the centre line too.
-    if let Some(l) = board.class_layers.iter().find(|(c, _)| *c == class.name).map(|x| x.1.clone()) {
-        t.class_layers.push((format!("pair {}", class.name), l));
-    }
-    if board.no_vias(p) {
-        t.class_no_vias.push(format!("pair {}", class.name));
-    }
+    t.add_run_class(NetClass { name: format!("pair {}", class.name), clearance: class.clearance, track_width: pitch + w, via_dia: via_pitch + vd, via_drill: drill }, &class.name, &[k], false);
     // Each end starts outside its part: the pads lead straight out of the part, along their
     // length, to where the pair's centre line has room beside the part's other pins. There one
     // small pad of the pair net stands in for the two; the two real pads leave the routing board.
@@ -575,19 +567,8 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         let mut fence = fence.to_vec();
         fence.extend(via_sites(board, &ends.iter().enumerate().filter(|(e, _)| split[*e]).flat_map(|(_, (a, b))| [a.part, b.part]).collect::<Vec<_>>(), &[p, n], vd, class.clearance, params.fanout_pitch));
         // The lines of the fan-out are the pair's: its width and its vias, not the class's.
-        let classes_before = (board.classes.clone(), board.net_class.clone(), board.class_layers.clone(), board.class_no_vias.clone());
-        board.classes.push(NetClass { name: format!("pair {}", class.name), clearance: class.clearance, track_width: w, via_dia: vd, via_drill: drill });
-        let own = board.classes.len();
-        if board.net_class.len() <= p.max(n) {
-            board.net_class.resize(p.max(n) + 1, 0);
-        }
-        (board.net_class[p], board.net_class[n]) = (own, own);
-        if let Some(l) = board.class_layers.iter().find(|(c, _)| *c == class.name).map(|x| x.1.clone()) {
-            board.class_layers.push((format!("pair {}", class.name), l));
-        }
-        if board.no_vias(p) {
-            board.class_no_vias.push(format!("pair {}", class.name));
-        }
+        let classes_before = board.keep_classes();
+        board.add_run_class(NetClass { name: format!("pair {}", class.name), clearance: class.clearance, track_width: w, via_dia: vd, via_drill: drill }, &class.name, &[p, n], false);
         // One end at a time, the pad of each line at the other end standing in meanwhile as a
         // speck at the pair's end on this side: each line goes from its pin to the pair, not past
         // it to the pin at the far end, which would leave the pair side by side leading nowhere.
@@ -608,7 +589,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
                 board.parts[x.part].pads[x.pad] = pad;
             }
         }
-        (board.classes, board.net_class, board.class_layers, board.class_no_vias) = classes_before;
+        classes_before.restore(board);
         // Where a line of the fan-out met the pair's end part-way, the bit beyond leads nowhere.
         crate::drc::drop_dangling(board, &[p, n]);
         let open: Vec<String> = crate::drc::check(board).unconnected.iter().filter(|u| u.0 == p || u.0 == n).map(|u| board.net_name(u.0).to_string()).collect();
