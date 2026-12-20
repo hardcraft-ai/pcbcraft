@@ -3002,15 +3002,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     let mut away: Vec<(usize, Vec<String>)> = Vec::new();
     if let Some(spec) = a.get("corridor") {
         use pcbcraft::corridor;
-        let on: Vec<usize> = match a.get("on") {
-            Some(on) => on
-                .split(',')
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .map(|l| b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" "))))
-                .collect::<Result<_, _>>()?,
-            None => Vec::new(),
-        };
+        let on: Vec<String> = a.get("on").map(|on| on.split(',').map(str::to_string).collect()).unwrap_or_default();
         let change_at = match a.get("change-at") {
             Some(at) => {
                 let xy: Vec<f64> = at.split(',').map(|w| w.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--change-at {at}: a point X,Y on the path, mm"))?;
@@ -3019,7 +3011,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
             }
             None => None,
         };
-        let spec = corridor::Spec { path: corridor::parse(spec)?, width: a.num("corridor-width")?, on, change_at };
+        let spec = corridor::Spec::from_parts(&b, corridor::parse(spec)?, a.num("corridor-width")?, &on, change_at)?;
         let laid = corridor::prepare(&b, &mut ask, &spec, &mut |l| println!("{l}"))?;
         (walls, away) = (laid.walls, laid.away);
     } else if a.has("corridor-width") {

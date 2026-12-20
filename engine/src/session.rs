@@ -1644,12 +1644,11 @@ fn corridor_of(board: &Board, j: &Json) -> Result<CorridorAsk, String> {
         return Err("a corridor is a path of two points or more".into());
     }
     let on_names = strs("on");
-    let on: Vec<usize> = on_names.iter().map(|l| board.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("layer {l}: the board's copper layers are {}", board.layers.join(" ")))).collect::<Result<_, _>>()?;
     let (width, track, gap) = (num(j, "width").filter(|w| *w > 0.0), num(j, "track").filter(|w| *w > 0.0), num(j, "gap").filter(|w| *w > 0.0));
     let change_at = j.get("change_at").and_then(pt);
     let on_text = on_names.join(",");
     let ask = link::Ask { nets: link::nets_named(board, &names)?, fence: link::fence(board, &[], (!on_text.is_empty()).then_some(on_text.as_str()))?, width: track, gap, ..Default::default() };
-    let spec = corridor::Spec { path: path.clone(), width, on, change_at };
+    let spec = corridor::Spec::from_parts(board, path.clone(), width, &on_names, change_at)?;
     let name = j.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     // The words `route BOARD …` takes for it, as a corridor kept by name keeps them.
     let mm = |v: f64| format!("{}", (v * 1e4).round() / 1e4);

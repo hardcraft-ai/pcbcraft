@@ -55,6 +55,23 @@ fn the_path_is_read_and_a_bad_one_refused() {
 }
 
 #[test]
+fn a_corridor_given_by_parts_is_read_as_the_command_line_reads_it() {
+    let b = board();
+    // The app gives the path as points: one that repeats the one before is taken out, as
+    // `parse` takes it out of the words.
+    let mut p = path();
+    p.insert(2, p[1]);
+    let on = vec!["B".to_string(), "F.Cu".to_string()];
+    let s = corridor::Spec::from_parts(&b, p, Some(2.0), &on, None).unwrap();
+    assert_eq!(s.path, path());
+    let at = |n: &str| b.layers.iter().position(|l| l == n).unwrap();
+    assert_eq!(s.on, vec![at("B.Cu"), at("F.Cu")], "the layers in the order named");
+    let e = corridor::Spec::from_parts(&b, path(), None, &["In7.Cu".to_string()], None).unwrap_err();
+    assert!(e.contains("--on In7.Cu") && e.contains("copper layers are"), "{e}");
+    assert!(corridor::Spec::from_parts(&b, vec![Pt::new(1.0, 1.0), Pt::new(1.0, 1.0)], None, &[], None).is_err());
+}
+
+#[test]
 fn the_walls_close_round_the_strip_and_the_pads() {
     let b = board();
     let nets: Vec<usize> = (1..=NETS).collect();

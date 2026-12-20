@@ -97,6 +97,28 @@ pub struct Spec {
     pub change_at: Option<Pt>,
 }
 
+impl Spec {
+    /// A corridor from its parts as given, on the command line or by the app: the layers of
+    /// `--on` by name, in the order named, and the path with points that repeat the one before
+    /// taken out.
+    pub fn from_parts(b: &Board, mut path: Vec<Pt>, width: Option<f64>, on: &[String], change_at: Option<Pt>) -> Result<Spec, String> {
+        path.dedup_by(|a, c| a.dist(*c) < 1e-6);
+        if path.len() < 2 {
+            return Err("--corridor: a path of two points or more".into());
+        }
+        Ok(Spec { path, width, on: layer_list(b, on)?, change_at })
+    }
+}
+
+/// The copper layers named (as F.Cu, or F), in the order named.
+pub fn layer_list(b: &Board, on: &[String]) -> Result<Vec<usize>, String> {
+    on.iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" "))))
+        .collect()
+}
+
 /// What [`prepare`] leaves for after the routing.
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {

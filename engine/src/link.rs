@@ -102,12 +102,8 @@ pub fn pair_named(b: &Board, v: &str) -> Result<(usize, usize), String> {
 
 /// The layers named by --on F.Cu,In2.Cu as a mask.
 pub fn on_layers(b: &Board, on: &str) -> Result<u32, String> {
-    let mut allowed = 0u32;
-    for l in on.split(',').map(|l| l.trim()).filter(|l| !l.is_empty()) {
-        let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
-        allowed |= 1 << i;
-    }
-    Ok(allowed)
+    let names: Vec<String> = on.split(',').map(str::to_string).collect();
+    Ok(crate::corridor::layer_list(b, &names)?.into_iter().fold(0u32, |m, i| m | 1 << i))
 }
 
 /// Where --on names layers that the class of a net keeps it off: the route of such a net is looked
