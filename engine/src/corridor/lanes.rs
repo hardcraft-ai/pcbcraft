@@ -210,14 +210,14 @@ pub fn lanes(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option
 }
 
 pub(super) fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, open: [bool; 2]) -> Result<Bundle, Refused> {
-    let faults = |x: &Board| -> Vec<String> { crate::drc::check(x).violations.iter().filter(|v| crate::drc::is_fault(v.kind)).map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect() };
-    let was = faults(b);
+    let was = crate::drc::faults(b);
+    let new_of = |x: &Board| crate::drc::new_faults(crate::drc::faults(x), nets, &[&was]);
     // Into the pads where the lanes stand in line with them and that is clear; with a fan at each
     // end where there is room for it, else without (a gate inside a ball field).
     let free = |x: &Bundle| {
         let mut laid = b.clone();
         laid.tracks.extend(x.tracks.iter().cloned());
-        faults(&laid).iter().all(|f| was.contains(f))
+        new_of(&laid).is_empty()
     };
     for fans in [[true, true], [false, true], [true, false], [false, false]] {
         for into in [true, false] {
@@ -251,7 +251,7 @@ pub(super) fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, t
     let out = lay(b, nets, path, layer, track, gap, open)?;
     let mut laid = b.clone();
     laid.tracks.extend(out.tracks.iter().cloned());
-    let new: Vec<String> = faults(&laid).into_iter().filter(|f| !was.contains(f)).collect();
+    let new: Vec<String> = new_of(&laid).into_iter().map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect();
     if !new.is_empty() {
         // What stands in the way, where it stands; the faults themselves where nothing of
         // another net is to be named (the edge, a class's layers).
