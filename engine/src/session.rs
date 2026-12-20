@@ -1709,21 +1709,13 @@ pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
         let mut b = s.board.clone();
         let done = crate::link::run(&mut b, &ask, &p, &|l| lines.borrow_mut().push(l));
         // Pulled tight inside the corridor, the lanes and what the board had held as they are.
-        let key = |t: &crate::board::Track| format!("{:.4},{:.4},{:.4},{:.4},{},{}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.net);
-        let held: std::collections::HashSet<String> = ask.lanes.iter().chain(before.tracks.iter()).map(key).collect();
         let mut tight = b.clone();
-        let mut locked: Vec<String> = Vec::new();
-        for t in tight.tracks.iter_mut().filter(|t| !t.locked && held.contains(&key(t))) {
-            t.locked = true;
-            locked.push(key(t));
-        }
+        let locked = tight.hold(&crate::board::Held::tracks(ask.lanes.iter().chain(before.tracks.iter())));
         let own = tight.keepouts.len();
         tight.keepouts.extend(laid.walls.iter().cloned());
         let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &ask.nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
         tight.keepouts.truncate(own);
-        for t in tight.tracks.iter_mut().filter(|t| t.locked && locked.contains(&key(t))) {
-            t.locked = false;
-        }
+        tight.release(&locked);
         if !kept.all && rep.nets > 0 {
             b = tight;
         }

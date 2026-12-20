@@ -3076,7 +3076,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
         // Tidied up inside the corridor still, the lanes held as they were laid: pulled tight
         // without its walls the bundle would be drawn straight across the board.
         let mut held = came_with(&before, &ask.nets);
-        held.tracks.extend(ask.lanes.iter().filter(|l| b.tracks.iter().any(|t| t.net == l.net && t.layer == l.layer && t.a == l.a && t.b == l.b)).cloned());
+        held.tracks.extend(ask.lanes.iter().filter(|l| b.tracks.iter().any(|t| t.key() == l.key())).cloned());
         let own = b.keepouts.len();
         b.keepouts.extend(walls);
         tighten_after(&mut b, &held, a, p.router == route::RouterKind::Free);
@@ -3367,16 +3367,8 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let (mut b, doc) = kicad::load(&src)?;
     let corridor_nets: Vec<usize> = if corridor_names.is_empty() { Vec::new() } else { pcbcraft::link::nets_named(&b, &corridor_names).unwrap_or_default() };
     // Held as locked copper for the routing, let go after it.
-    let key = |a: pcbcraft::geom::Pt, z: pcbcraft::geom::Pt, n: usize| (n, (a.x * 1000.0).round() as i64, (a.y * 1000.0).round() as i64, (z.x * 1000.0).round() as i64, (z.y * 1000.0).round() as i64);
-    let mut held: std::collections::HashSet<(usize, i64, i64, i64, i64)> = std::collections::HashSet::new();
-    for t in b.tracks.iter_mut().filter(|t| corridor_nets.contains(&t.net) && !t.locked) {
-        t.locked = true;
-        held.insert(key(t.a, t.b, t.net));
-    }
-    for v in b.vias.iter_mut().filter(|v| corridor_nets.contains(&v.net) && !v.locked) {
-        v.locked = true;
-        held.insert(key(v.pos, v.pos, v.net));
-    }
+    let held = pcbcraft::board::Held::loose(&b, |t| corridor_nets.contains(&t.net), |v| corridor_nets.contains(&v.net));
+    b.hold(&held);
     if laid > 0 {
         println!("corridor   {laid} kept corridor(s) laid, their copper held while the rest is routed");
     }
@@ -3434,12 +3426,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
         println!("{l}");
     }
-    for t in b.tracks.iter_mut().filter(|t| held.contains(&key(t.a, t.b, t.net))) {
-        t.locked = false;
-    }
-    for v in b.vias.iter_mut().filter(|v| held.contains(&key(v.pos, v.pos, v.net))) {
-        v.locked = false;
-    }
+    b.release(&held);
     save_over(&b, &doc, &src, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -8262,12 +8249,11 @@ fn tighten_line(rep: &pcbcraft::tighten::Report) -> String {
 /// take up. Of the nets laid again whole (`relaid`) only the locked copper stayed.
 /// `before` without the copper given: what a run took up and laid again (`link::Done::taken_up`).
 fn without(before: &Board, (tracks, vias): &(Vec<pcbcraft::board::Track>, Vec<pcbcraft::board::Via>)) -> Board {
-    let key = |a: pcbcraft::geom::Pt, b: pcbcraft::geom::Pt, l: usize, n: usize| ((a.x * 1e4).round() as i64, (a.y * 1e4).round() as i64, (b.x * 1e4).round() as i64, (b.y * 1e4).round() as i64, l, n);
-    let gone: std::collections::HashSet<_> = tracks.iter().map(|t| key(t.a, t.b, t.layer, t.net)).collect();
-    let gone_vias: std::collections::HashSet<_> = vias.iter().map(|v| key(v.pos, v.pos, 0, v.net)).collect();
+    let gone: std::collections::HashSet<_> = tracks.iter().map(pcbcraft::board::Track::key).collect();
+    let gone_vias: std::collections::HashSet<_> = vias.iter().map(pcbcraft::board::Via::key).collect();
     let mut c = before.clone();
-    c.tracks.retain(|t| !gone.contains(&key(t.a, t.b, t.layer, t.net)));
-    c.vias.retain(|v| !gone_vias.contains(&key(v.pos, v.pos, 0, v.net)));
+    c.tracks.retain(|t| !gone.contains(&t.key()));
+    c.vias.retain(|v| !gone_vias.contains(&v.key()));
     c
 }
 
@@ -8355,13 +8341,12 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
 
 /// `drop_kicad_stubs` for the one net whose copper alone is on `b` (`drc::only_net`).
 fn drop_net_stubs(b: &mut Board, before: &Board) -> usize {
-    let key = |t: &pcbcraft::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
-    let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
+    let old: std::collections::HashSet<_> = before.tracks.iter().map(pcbcraft::board::Track::key).collect();
     let mut dropped = 0;
     for _ in 0..8 {
         let open = drc::check(b).airwires.len();
         let hanging = drc::kicad_dangling(b).len();
-        let mut tried: Vec<usize> = drc::kicad_dangling(b).into_iter().map(|x| x.0).filter(|&i| !b.tracks[i].locked && !old.contains(&key(&b.tracks[i]))).collect();
+        let mut tried: Vec<usize> = drc::kicad_dangling(b).into_iter().map(|x| x.0).filter(|&i| !b.tracks[i].locked && !old.contains(&b.tracks[i].key())).collect();
         tried.sort_unstable();
         tried.dedup();
         let mut gone = false;
@@ -8431,8 +8416,7 @@ fn cut_back(b: &mut Board, i: usize) -> bool {
 /// pads under them, a zone of the net round them): KiCad calls them dangling. Such a via is left
 /// when a piece it joined was taken away (`drop_kicad_stubs`); it goes, where no link opens.
 fn drop_lone_vias(b: &mut Board, before: &Board) -> usize {
-    let key = |v: &pcbcraft::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
-    let old: std::collections::HashSet<_> = before.vias.iter().map(key).collect();
+    let old: std::collections::HashSet<_> = before.vias.iter().map(pcbcraft::board::Via::key).collect();
     let nl = b.layers.len();
     let pads = b.abs_pads();
     let keepouts = b.abs_keepouts();
@@ -8450,7 +8434,7 @@ fn drop_lone_vias(b: &mut Board, before: &Board) -> usize {
     // later run (GitHub #28).
     let open_nets: std::collections::HashSet<usize> = drc::check(b).airwires.iter().map(|w| w.2).collect();
     let kept_in_pad = |v: &pcbcraft::board::Via| open_nets.contains(&v.net) && pads.iter().any(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6);
-    let lone: Vec<usize> = (0..b.vias.len()).filter(|&i| !b.vias[i].locked && !old.contains(&key(&b.vias[i])) && layers_met(b, &b.vias[i]) < 2 && !kept_in_pad(&b.vias[i])).collect();
+    let lone: Vec<usize> = (0..b.vias.len()).filter(|&i| !b.vias[i].locked && !old.contains(&b.vias[i].key()) && layers_met(b, &b.vias[i]) < 2 && !kept_in_pad(&b.vias[i])).collect();
     let mut dropped = 0;
     for &i in lone.iter().rev() {
         // Only the via's own net can come apart by it.
@@ -8495,19 +8479,10 @@ fn pull_tight(b: &mut Board, before: &Board, a: &Args, corners: bool) {
         return;
     }
     // What the board had before this run stays as it was: locked while it is pulled tight.
-    let old: std::collections::HashSet<String> = before.tracks.iter().map(|t| format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)).collect();
     let mut tight = b.clone();
-    let held: Vec<usize> = (0..tight.tracks.len()).filter(|&i| !tight.tracks[i].locked && old.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", tight.tracks[i].a.x, tight.tracks[i].a.y, tight.tracks[i].b.x, tight.tracks[i].b.y, tight.tracks[i].layer, tight.tracks[i].width))).collect();
-    let keys: std::collections::HashSet<String> = held.iter().map(|&i| { let t = &tight.tracks[i]; format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width) }).collect();
-    for &i in &held {
-        tight.tracks[i].locked = true;
-    }
+    let held = tight.hold(&pcbcraft::board::Held::tracks(&before.tracks));
     let (rep, kept, _) = pcbcraft::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
-    for t in tight.tracks.iter_mut().filter(|t| t.locked) {
-        if keys.contains(&format!("{:.4},{:.4},{:.4},{:.4},{},{:.4}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.width)) {
-            t.locked = false;
-        }
-    }
+    tight.release(&held);
     if kept.all {
         println!("tighten    nothing kept: pulled tight, the board checked worse whichever nets were given back their copper (pcbcraft tighten BOARD NET... tries nets by name)");
         return;

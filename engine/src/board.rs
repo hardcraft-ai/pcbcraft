@@ -266,9 +266,56 @@ pub struct Track {
 }
 
 impl Track {
+    /// What knows this piece again on a copy of the board, or after the tracks were laid anew.
+    pub fn key(&self) -> TrackKey {
+        TrackKey { a: key_of(self.a), b: key_of(self.b), layer: self.layer, net: self.net }
+    }
+
     /// The box round its centre line, without its width.
     pub fn bbox(&self) -> Aabb {
         Aabb { lo: Pt::new(self.a.x.min(self.b.x), self.a.y.min(self.b.y)), hi: Pt::new(self.a.x.max(self.b.x), self.a.y.max(self.b.y)) }
+    }
+}
+
+/// A point to 0.1 µm, as a key.
+fn key_of(p: Pt) -> (i64, i64) {
+    ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64)
+}
+
+/// A track known by its ends (to 0.1 µm, in their order), layer and net: the same piece of
+/// copper on a copy of the board, or after the tracks were laid anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TrackKey {
+    a: (i64, i64),
+    b: (i64, i64),
+    layer: usize,
+    net: usize,
+}
+
+/// A via known by its place (to 0.1 µm) and net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViaKey {
+    at: (i64, i64),
+    net: usize,
+}
+
+/// Copper held where it lies for a while, as locked copper that routing and tidying leave be:
+/// [`Board::hold`] locks it, [`Board::release`] lets it go again.
+#[derive(Clone, Debug, Default)]
+pub struct Held {
+    pub tracks: std::collections::HashSet<TrackKey>,
+    pub vias: std::collections::HashSet<ViaKey>,
+}
+
+impl Held {
+    /// The loose (not locked) tracks and vias of `b` that `track` and `via` choose.
+    pub fn loose(b: &Board, track: impl Fn(&Track) -> bool, via: impl Fn(&Via) -> bool) -> Held {
+        Held { tracks: b.tracks.iter().filter(|t| !t.locked && track(t)).map(Track::key).collect(), vias: b.vias.iter().filter(|v| !v.locked && via(v)).map(Via::key).collect() }
+    }
+
+    /// These tracks, and no vias.
+    pub fn tracks<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Held {
+        Held { tracks: tracks.into_iter().map(Track::key).collect(), ..Default::default() }
     }
 }
 
@@ -286,6 +333,11 @@ pub struct Via {
 }
 
 impl Via {
+    /// What knows this via again on a copy of the board.
+    pub fn key(&self) -> ViaKey {
+        ViaKey { at: key_of(self.pos), net: self.net }
+    }
+
     /// The layers it has copper on.
     pub fn layer_mask(&self, nl: usize) -> u32 {
         let (a, b) = self.span.unwrap_or((0, nl.max(1) - 1));
@@ -559,6 +611,31 @@ pub struct Board {
 }
 
 impl Board {
+    /// Locks the loose tracks and vias that `what` names; gives what it locked, for
+    /// [`Board::release`]. What was locked already stays as it is.
+    pub fn hold(&mut self, what: &Held) -> Held {
+        let mut done = Held::default();
+        for t in self.tracks.iter_mut().filter(|t| !t.locked && what.tracks.contains(&t.key())) {
+            t.locked = true;
+            done.tracks.insert(t.key());
+        }
+        for v in self.vias.iter_mut().filter(|v| !v.locked && what.vias.contains(&v.key())) {
+            v.locked = true;
+            done.vias.insert(v.key());
+        }
+        done
+    }
+
+    /// Lets go of the tracks and vias that `held` names: they are loose again.
+    pub fn release(&mut self, held: &Held) {
+        for t in self.tracks.iter_mut().filter(|t| t.locked && held.tracks.contains(&t.key())) {
+            t.locked = false;
+        }
+        for v in self.vias.iter_mut().filter(|v| v.locked && held.vias.contains(&v.key())) {
+            v.locked = false;
+        }
+    }
+
     /// Take up the copper that may be taken up: all but what is locked.
     /// The zones' fills go with it when anything was taken up: they were poured round copper that
     /// is gone (the clearance holes of another net's vias), and a via laid later where such a hole

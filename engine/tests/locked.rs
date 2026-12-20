@@ -127,3 +127,23 @@ fn a_part_through_the_board_keeps_off_a_locked_inner_line() {
     let tp3 = b.parts.iter().find(|p| p.refdes == "TP3").unwrap();
     assert!((tp3.pos.y - 10.0).abs() > 1.0 + 0.2 + 0.15 - 1e-6, "TP3 at {:?} on the inner line", tp3.pos);
 }
+
+#[test]
+fn copper_held_for_a_while_is_let_go_and_copper_locked_by_hand_stays() {
+    use pcbcraft::board::{Board, Held, Track, Via};
+    use pcbcraft::geom::Pt;
+    let t = |x: f64, locked: bool| Track { a: Pt::new(x, 0.0), b: Pt::new(x, 5.0), width: 0.2, layer: 0, net: 1, locked };
+    let mut b = Board::default();
+    b.tracks = vec![t(0.0, false), t(1.0, true), t(2.0, false)];
+    b.vias = vec![Via { pos: Pt::new(3.0, 3.0), dia: 0.6, drill: 0.3, net: 1, span: None, locked: false }];
+    // Known again on a copy whose tracks lie in another order.
+    let mut c = b.clone();
+    c.tracks.reverse();
+    let held = c.hold(&Held::loose(&b, |t| t.a.x < 1.5, |_| true));
+    assert_eq!(c.tracks.iter().filter(|t| t.locked).count(), 2);
+    assert!(c.vias[0].locked);
+    assert_eq!((held.tracks.len(), held.vias.len()), (1, 1), "only what was loose is held");
+    c.release(&held);
+    assert_eq!(c.tracks.iter().map(|t| t.locked).collect::<Vec<_>>(), vec![false, true, false], "the one locked by hand stays");
+    assert!(!c.vias[0].locked);
+}

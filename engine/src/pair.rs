@@ -80,14 +80,9 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
     if !rep.ok {
         return rep;
     }
-    let held: Vec<usize> = (0..board.tracks.len()).filter(|&i| (board.tracks[i].net == p || board.tracks[i].net == n) && !board.tracks[i].locked).collect();
-    let held_v: Vec<usize> = (0..board.vias.len()).filter(|&i| (board.vias[i].net == p || board.vias[i].net == n) && !board.vias[i].locked).collect();
-    held.iter().for_each(|&i| board.tracks[i].locked = true);
-    held_v.iter().for_each(|&i| board.vias[i].locked = true);
+    // rework::link holds the pair's own copper while it joins the rest.
     let (t0, v0) = (board.tracks.len(), board.vias.len());
     let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
-    held.iter().for_each(|&i| board.tracks[i].locked = false);
-    held_v.iter().for_each(|&i| board.vias[i].locked = false);
     rep.tracks += board.tracks.len().saturating_sub(t0);
     rep.vias += board.vias.len().saturating_sub(v0);
     let name = |q: usize, d: usize| format!("{}.{}", board.parts[q].refdes, board.parts[q].pads[d].name);
@@ -571,11 +566,8 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     board.tracks.extend(new_tracks);
     board.vias.extend(new_vias);
     if split.iter().any(|x| *x) {
-        // The fan-out: from where the pair ends, each line to its pin, the pair itself held.
-        let held: Vec<usize> = (t0..board.tracks.len()).filter(|&i| !board.tracks[i].locked).collect();
-        let held_v: Vec<usize> = (v0..board.vias.len()).filter(|&i| !board.vias[i].locked).collect();
-        held.iter().for_each(|&i| board.tracks[i].locked = true);
-        held_v.iter().for_each(|&i| board.vias[i].locked = true);
+        // The fan-out: from where the pair ends, each line to its pin, the pair itself held (by
+        // rework::link, as the nets' own copper).
         // Out of a ball field the lines go between the balls, not under them: every other ball
         // there that has no way out yet keeps the room for a via in it on the layers below
         // (PCB-443). A line led straight under the rows would take that room from the
@@ -617,8 +609,6 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
             }
         }
         (board.classes, board.net_class, board.class_layers, board.class_no_vias) = classes_before;
-        held.iter().for_each(|&i| board.tracks[i].locked = false);
-        held_v.iter().for_each(|&i| board.vias[i].locked = false);
         // Where a line of the fan-out met the pair's end part-way, the bit beyond leads nowhere.
         crate::drc::drop_dangling(board, &[p, n]);
         let open: Vec<String> = crate::drc::check(board).unconnected.iter().filter(|u| u.0 == p || u.0 == n).map(|u| board.net_name(u.0).to_string()).collect();

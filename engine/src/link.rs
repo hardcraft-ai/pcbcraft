@@ -502,13 +502,8 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     (b.apart, b.class_layers, b.class_no_vias) = apart_before;
     // The passes that tidy the ends lay only the new copper again: what the nets had before stays
     // as it was, held for the time of them.
-    let key = |t: &crate::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
-    let old: std::collections::HashSet<_> = start.tracks.iter().filter(|t| !t.locked).map(key).collect();
-    for t in b.tracks.iter_mut() {
-        if !t.locked && old.contains(&key(t)) {
-            t.locked = true;
-        }
-    }
+    let old = crate::board::Held::loose(&start, |_| true, |_| false);
+    b.hold(&old);
     // Off-grid pads: the jog onto the grid is taken out where the run beside can move over. The
     // free router lays no such jog: it has no grid to step onto.
     let straight = if pair.is_some() || p.router == RouterKind::Free { 0 } else { crate::rework::straighten_ends(b, nets, p.grid) };
@@ -521,11 +516,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     // What the nets had before is theirs again to change.
-    for t in b.tracks.iter_mut() {
-        if t.locked && old.contains(&key(t)) {
-            t.locked = false;
-        }
-    }
+    b.release(&old);
     (b.classes, b.net_class) = classes_before;
     // A fault the new copper brought, by the project's own rules: the net it came with is taken
     // back to what it was, as copper refuses a new fault, and stays open with the fault named.
@@ -555,8 +546,8 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         let mut state = "so it stays as it was";
         if ask.anew {
             let mut with = b.clone();
-            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
-            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(crate::board::Track::key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             with.vias.extend(came.vias.iter().filter(|v| v.net == n && !b.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned());
             let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05) && !faults_came.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05));
             if clash {
@@ -595,8 +586,8 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             let mut with = b.clone();
             with.tracks.retain(|t| t.net != n || t.locked);
             with.vias.retain(|v| v.net != n || v.locked);
-            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
-            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(crate::board::Track::key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             let back: Vec<crate::board::Via> = came.vias.iter().filter(|v| v.net == n && !with.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned().collect();
             with.vias.extend(back);
             let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05) && !faults_came.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05));
@@ -643,8 +634,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
     // joins one layer only, and on until every end meets something.
     // The vias the nets had before stay, set by hand or by `copper --via` for the router to use.
-    let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
-    let old_vias: std::collections::HashSet<_> = start.vias.iter().filter(|v| !v.locked).map(vkey).collect();
+    let old_vias = crate::board::Held::loose(&start, |_| false, |_| true);
     // But not one in a pad of its net that the routing left joining one layer: its tracks and the
     // pad all on the pad's layer, the hole carries nothing (an earlier run's via in the pad that
     // this one went round by the pad's own layer).
@@ -658,16 +648,12 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     };
     let idle: Vec<bool> = b.vias.iter().map(|v| nets.contains(&v.net) && idle_in_pad(b, v)).collect();
     for (v, idle) in b.vias.iter_mut().zip(idle) {
-        v.locked |= old_vias.contains(&vkey(v)) && !idle;
+        v.locked |= old_vias.vias.contains(&v.key()) && !idle;
     }
     // A net taken back is as it was, loose ends and all: the tidy is for what this routing laid.
     let tidied: Vec<usize> = nets.iter().copied().filter(|n| !backed.contains(n)).collect();
     let (tidy, tidy_vias) = drc::tidy(b, &tidied, 2);
-    for v in b.vias.iter_mut() {
-        if old_vias.contains(&vkey(v)) {
-            v.locked = false;
-        }
-    }
+    b.release(&old_vias);
     if tidy + tidy_vias > 0 {
         say(format!("  tidy       {tidy} track(s) and {tidy_vias} via(s) of these nets that led nowhere taken up or cut short"));
     }
