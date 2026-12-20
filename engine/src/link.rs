@@ -501,18 +501,17 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     classes_before.restore(b);
     // A fault the new copper brought, by the project's own rules: the net it came with is taken
     // back to what it was, as copper refuses a new fault, and stays open with the fault named.
-    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| crate::drc::is_fault(v.kind)).collect() };
     let mut start_ruled = start.clone();
     (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
-    let old = faults(&start_ruled);
+    let old = drc::faults(&start_ruled);
     let faults_came = if ask.anew {
         let mut c = came.clone();
         (c.classes, c.net_class) = (b.classes.clone(), b.net_class.clone());
-        faults(&c)
+        drc::faults(&c)
     } else {
         Vec::new()
     };
-    let new: Vec<drc::Violation> = faults(b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
+    let new = drc::new_faults(drc::faults(b), nets, &[&old]);
     let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
     backed.dedup();
     for &n in &backed {
@@ -530,7 +529,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(crate::board::Track::key).collect();
             with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             with.vias.extend(came.vias.iter().filter(|v| v.net == n && !b.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned());
-            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05) && !faults_came.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05));
+            let clash = !drc::new_faults(drc::faults(&with), &[n], &[&old, &faults_came]).is_empty();
             if clash {
                 state = "and the copper it came with no longer fits beside the new of the others: it is left without, open";
             } else {
@@ -571,12 +570,12 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             let back: Vec<crate::board::Via> = came.vias.iter().filter(|v| v.net == n && !with.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned().collect();
             with.vias.extend(back);
-            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05) && !faults_came.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05));
+            let clash = !drc::new_faults(drc::faults(&with), &[n], &[&old, &faults_came]).is_empty();
             if clash || open_of(&with).get(&n).copied().unwrap_or(0) > w {
                 say(format!("  open       {}: laid again it has {o} link(s) open where it came with {w}, and the copper it came with no longer fits beside the new of the others: it is left open", b.net_name(n)));
                 continue;
             }
-            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+            let carried: Vec<String> = drc::faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
             *b = with;
             backed.push(n);
             if carried.is_empty() {
