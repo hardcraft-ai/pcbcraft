@@ -6,7 +6,7 @@ use super::*;
 /// clearance of their classes), each as wide as its class's track (or `track`). The board is to
 /// be without the nets' own copper. Refused, with the reason, where the path turns too sharply
 /// for the bundle or something stands in its way.
-pub(super) fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, open: [bool; 2]) -> Result<Bundle, String> {
+pub(super) fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, open: [bool; 2]) -> Result<Bundle, Refused> {
     lay_to(b, nets, path, layer, track, gap, false, [true, true], open)
 }
 
@@ -14,7 +14,7 @@ pub(super) fn lay(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: O
 /// An end that is `open` has no pads: the lanes stop there side by side, where the bundle goes
 /// on on another layer ([`change`]), and their order is taken from the other end.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, into: bool, fans: [bool; 2], open: [bool; 2]) -> Result<Bundle, String> {
+pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, into: bool, fans: [bool; 2], open: [bool; 2]) -> Result<Bundle, Refused> {
     let fans = [fans[0] && !open[0], fans[1] && !open[1]];
     if nets.is_empty() || path.len() < 2 {
         return Err("--corridor: nets and a path of two points or more".into());
@@ -60,7 +60,7 @@ pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track
     let (s0, s1) = (span(spread0, fans[0]), span(spread1, fans[1]));
     let mut ends = Vec::new();
     for &n in nets {
-        let (Some(a), Some(z)) = (pad_near(&pads, n, start), pad_near(&pads, n, end)) else { return Err(format!("--corridor: {} has no pad", b.net_name(n))) };
+        let (Some(a), Some(z)) = (pad_near(&pads, n, start), pad_near(&pads, n, end)) else { return Err(Refused::Shape(format!("--corridor: {} has no pad", b.net_name(n)))) };
         ends.push((n, a, z));
     }
     let firsts: Vec<(usize, &crate::board::AbsPad)> = ends.iter().map(|&(n, a, _)| (n, a)).collect();
@@ -127,14 +127,14 @@ pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track
             continue;
         }
         if a.dot(c) < -0.5 {
-            return Err(format!("--corridor: the path turns back on itself at ({:.2}, {:.2}): a bundle takes turns of up to 120 degrees, lead it round in two", path[i].x, path[i].y));
+            return Err(Refused::Shape(format!("--corridor: the path turns back on itself at ({:.2}, {:.2}): a bundle takes turns of up to 120 degrees, lead it round in two", path[i].x, path[i].y)));
         }
         // Less than half of each leg, so that a piece of it is left between two turns.
         let room_in = (path[i].dist(path[i - 1]) - if i == 1 { in0 + fan0 } else { 0.0 }) * 0.45;
         let room_out = (path[i].dist(path[i + 1]) - if i == n - 2 { in1 + fan1 } else { 0.0 }) * 0.45;
         let cut = width.max(1.0).min(room_in).min(room_out);
         if cut < 0.05 {
-            return Err(format!("--corridor: no room to turn at ({:.2}, {:.2}): the legs of the path there are too short", path[i].x, path[i].y));
+            return Err(Refused::Shape(format!("--corridor: no room to turn at ({:.2}, {:.2}): the legs of the path there are too short", path[i].x, path[i].y)));
         }
         line.push(path[i] - a * cut);
         line.push(path[i] + c * cut);
@@ -142,11 +142,11 @@ pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track
     line.push(end - d1 * in1);
     let short = if line.len() == 2 { (line[1] - line[0]).dot(d0) < fan0 + fan1 + 0.05 } else { (line[1] - line[0]).dot(d0) < fan0 + 0.05 || (line[line.len() - 1] - line[line.len() - 2]).dot(d1) < fan1 + 0.05 };
     if short {
-        return Err(format!(
+        return Err(Refused::Shape(format!(
             "--corridor: the first or the last leg of the path is too short for a bundle {width:.2} mm wide: {:.1} mm at the one end and {:.1} mm at the other go to coming clear of the pads and fanning in. Start it farther from the pads or make those legs longer",
             in0 + fan0,
             in1 + fan1
-        ));
+        )));
     }
     let dirs: Vec<Pt> = line.windows(2).map(|w| unit(w[1] - w[0])).collect();
     let gate = f0.max(f1) * at[order.len() - 1] + nets.iter().map(|&n| width_of(n)).fold(0.0, f64::max);
@@ -175,7 +175,7 @@ pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track
         pts[last] = g1 - dirs[last - 1] * (stub1 + (f1 - 1.0) * o.abs());
         for (i, w) in pts.windows(2).enumerate() {
             if (w[1] - w[0]).dot(dirs[i]) < 0.05 {
-                return Err(format!("--corridor: the path turns too sharply near ({:.2}, {:.2}) for a bundle {width:.2} mm wide: longer legs there, or a gentler turn", line[i].x, line[i].y));
+                return Err(Refused::Shape(format!("--corridor: the path turns too sharply near ({:.2}, {:.2}) for a bundle {width:.2} mm wide: longer legs there, or a gentler turn", line[i].x, line[i].y)));
             }
         }
         // From the gate: straight in, then across to the lane; and the same out at the far end.
@@ -205,11 +205,11 @@ pub(super) fn lay_to(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track
 
 /// The lanes of a bundle along `path` ([`lay`]), checked on the board: what they would run into
 /// is named, and nothing is laid.
-pub fn lanes(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>) -> Result<Bundle, String> {
+pub fn lanes(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>) -> Result<Bundle, Refused> {
     remembering(|| lanes_here(b, nets, path, layer, track, gap, [false, false]))
 }
 
-pub(super) fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, open: [bool; 2]) -> Result<Bundle, String> {
+pub(super) fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, open: [bool; 2]) -> Result<Bundle, Refused> {
     let faults = |x: &Board| -> Vec<String> { crate::drc::check(x).violations.iter().filter(|v| crate::drc::is_fault(v.kind)).map(|v| format!("{} at ({:.2}, {:.2})", v.what, v.at.x, v.at.y)).collect() };
     let was = faults(b);
     // Into the pads where the lanes stand in line with them and that is clear; with a fan at each
@@ -257,13 +257,7 @@ pub(super) fn lanes_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, t
         // another net is to be named (the edge, a class's layers).
         let things = in_the_way(b, &out.tracks);
         let new = if things.is_empty() { new } else { things };
-        return Err(format!(
-            "--corridor: the way is not free for a bundle {:.2} mm wide on {}: {}{}. Lead the path round what stands there, or move it",
-            out.width,
-            b.layers[layer],
-            new.iter().take(4).cloned().collect::<Vec<_>>().join("; "),
-            if new.len() > 4 { format!(" and {} more", new.len() - 4) } else { String::new() }
-        ));
+        return Err(Refused::Blocked { width: out.width, layer: b.layers[layer].clone(), things: new });
     }
     Ok(out)
 }
@@ -345,13 +339,13 @@ pub(super) fn moved(path: &[Pt], by: &[f64]) -> Vec<Pt> {
 /// copper, each leg is moved aside, the least that frees the way, a leg at a time. The path the
 /// bundle took comes back with it, and how far it was moved at most (0 when the path was taken
 /// as given).
-pub fn fit(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64) -> Result<(Bundle, Vec<Pt>, f64), String> {
+pub fn fit(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64) -> Result<(Bundle, Vec<Pt>, f64), Refused> {
     remembering(|| fit_here(b, nets, path, layer, track, gap, width, [false, false]))
 }
 
 /// [`fit`] with ends that meet no pads (`open`): the bundle stops there and the routing goes on.
 #[allow(clippy::too_many_arguments)]
-pub fn fit_open(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64, open: [bool; 2]) -> Result<(Bundle, Vec<Pt>, f64), String> {
+pub fn fit_open(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64, open: [bool; 2]) -> Result<(Bundle, Vec<Pt>, f64), Refused> {
     remembering(|| fit_here(b, nets, path, layer, track, gap, width, open))
 }
 
@@ -427,7 +421,7 @@ pub fn out_of_fields(b: &Board, path: &[Pt], fanout_pitch: f64, half: f64) -> (V
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn fit_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64, open: [bool; 2]) -> Result<(Bundle, Vec<Pt>, f64), String> {
+pub(super) fn fit_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, track: Option<f64>, gap: Option<f64>, width: f64, open: [bool; 2]) -> Result<(Bundle, Vec<Pt>, f64), Refused> {
     // The room a leg has to either side: the corridor less the bundle, which at the two ends is
     // as wide as its fan.
     let as_given = lay(b, nets, path, layer, track, gap, open)?;
@@ -487,7 +481,7 @@ pub(super) fn fit_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, tra
     }
     starts.push((path.to_vec(), vec![0.0; legs], 0.0));
     let cost = |way: &[Pt], by: &[f64]| lay(b, nets, &moved(way, by), layer, track, gap, open).map_or(usize::MAX, |bundle| blocked(b, &pads, &bundle.tracks));
-    let mut first = String::new();
+    let mut first = Refused::Shape(String::new());
     for (way, by, aside) in &starts {
         let taken = moved(way, by);
         match lanes_here(b, nets, &taken, layer, track, gap, open) {
@@ -498,7 +492,7 @@ pub(super) fn fit_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, tra
     }
     let Some((way, base, aside)) = starts.iter().min_by_key(|(way, by, _)| cost(way, by)).cloned() else { return Err(first) };
     let legs = way.len() - 1;
-    if !first.contains("the way is not free") || (0..legs).map(|l| room(l, legs)).fold(0.0, f64::max) < 0.05 {
+    if !first.is_blocked() || (0..legs).map(|l| room(l, legs)).fold(0.0, f64::max) < 0.05 {
         return Err(first);
     }
     let mut by = base.clone();
@@ -529,7 +523,7 @@ pub(super) fn fit_here(b: &Board, nets: &[usize], path: &[Pt], layer: usize, tra
     let taken = moved(&way, &by);
     match lanes_here(b, nets, &taken, layer, track, gap, open) {
         Ok(bundle) => Ok((bundle, taken, most(&by).max(aside))),
-        Err(_) => Err(format!("{}. Moving its legs aside inside the corridor, {width:.2} mm wide, frees none of it: a wider corridor (--corridor-width) gives more room to look in", first.trim_end_matches(". Lead the path round what stands there, or move it"))),
+        Err(_) => Err(Refused::BlockedAside { blocked: Box::new(first), corridor: width }),
     }
 }
 

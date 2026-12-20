@@ -87,6 +87,66 @@ fn pad_near(pads: &[crate::board::AbsPad], net: usize, at: Pt) -> Option<&crate:
     pads.iter().filter(|ap| ap.net == net && ap.kind != PadKind::NpThru).min_by(|x, y| x.shape.c.dist(at).total_cmp(&y.shape.c.dist(at)))
 }
 
+/// Why a bundle is not laid along a path.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    /// The path or the corridor will not do as given (its shape, its width); the words say why.
+    Shape(String),
+    /// Copper of other nets, the board's edge or a class's layers stand in the bundle's way:
+    /// `things` names them (or the faults where nothing of another net is to be named).
+    Blocked { width: f64, layer: String, things: Vec<String> },
+    /// Still blocked after its legs were moved aside inside a corridor `corridor` mm wide.
+    BlockedAside { blocked: Box<Refused>, corridor: f64 },
+}
+
+impl Refused {
+    /// Something stands in the bundle's way (moved aside or not), as against a path or a
+    /// corridor that will not do.
+    pub fn is_blocked(&self) -> bool {
+        !matches!(self, Refused::Shape(_))
+    }
+
+    /// What blocks the way, without the advice that ends the message.
+    fn blocked_head(&self) -> String {
+        match self {
+            Refused::Blocked { width, layer, things } => format!(
+                "--corridor: the way is not free for a bundle {width:.2} mm wide on {layer}: {}{}",
+                things.iter().take(4).cloned().collect::<Vec<_>>().join("; "),
+                if things.len() > 4 { format!(" and {} more", things.len() - 4) } else { String::new() }
+            ),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Refused::Shape(s) => f.write_str(s),
+            Refused::Blocked { .. } => write!(f, "{}. Lead the path round what stands there, or move it", self.blocked_head()),
+            Refused::BlockedAside { blocked, corridor } => write!(f, "{}. Moving its legs aside inside the corridor, {corridor:.2} mm wide, frees none of it: a wider corridor (--corridor-width) gives more room to look in", blocked.blocked_head()),
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(s: String) -> Refused {
+        Refused::Shape(s)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(s: &str) -> Refused {
+        Refused::Shape(s.to_string())
+    }
+}
+
+impl From<Refused> for String {
+    fn from(r: Refused) -> String {
+        r.to_string()
+    }
+}
+
 /// A corridor asked for: the path, its width (None: twice the bundle's), the layers of `--on`
 /// (empty: the layer most of the nets' pads are on), and where the bundle changes layer.
 #[derive(Clone, Debug, Default)]
@@ -193,7 +253,7 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
             // The path is where the bundle should go, the width how far from it it may: a lane
             // that would run into other copper moves its leg aside inside the strip.
             let (bundle, way, aside) = match corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width) {
-                Err(e) if e.contains("the way is not free") && !fields.is_empty() => {
+                Err(e) if e.is_blocked() && !fields.is_empty() => {
                     if !told {
                         for (part, at) in &fields {
                             say(format!("  field      the path ends in {part}'s ball field, where the bundle finds no free way to the balls: it ends at the field's edge, at {:.2},{:.2}, and the routing takes each line from there to its ball", at.x, at.y));

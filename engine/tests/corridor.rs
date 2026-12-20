@@ -136,9 +136,13 @@ fn the_lanes_lie_side_by_side_in_the_order_of_the_pads() {
     let mut blocked = b.clone();
     blocked.tracks.push(pcbcraft::board::Track { a: Pt::new(18.0, 20.0), b: Pt::new(18.0, 28.0), width: 0.2, layer: 0, net: 1, locked: true });
     let e = corridor::lanes(&blocked, &(2..=NETS).collect::<Vec<_>>(), &path(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Blocked { .. }), "{e}");
+    let e = e.to_string();
     assert!(e.contains("the way is not free"), "{e}");
     // A turn too sharp for the bundle is refused.
     let e = corridor::lanes(&b, &nets, &corridor::parse("5,8.5,12,8.5,12,10,5,10.5").unwrap(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Shape(_)), "{e}");
+    let e = e.to_string();
     assert!(e.contains("--corridor"), "{e}");
 }
 
@@ -229,9 +233,13 @@ fn a_leg_is_moved_aside_where_the_path_is_not_free() {
     b.tracks.push(pcbcraft::board::Track { a: Pt::new(20.0, 23.9), b: Pt::new(20.0, 24.1), width: 0.2, layer: 0, net: 1, locked: true });
     let nets: Vec<usize> = (2..=NETS).collect();
     let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Blocked { .. }), "{e}");
+    let e = e.to_string();
     assert!(e.contains("the way is not free"), "{e}");
     // In a corridor no wider than the bundle there is nowhere to go.
     let narrow = corridor::fit(&b, &nets, &path(), 0, None, None, 2.0).unwrap_err();
+    assert!(matches!(narrow, corridor::Refused::BlockedAside { .. }), "{narrow}");
+    let narrow = narrow.to_string();
     assert!(narrow.contains("the way is not free"), "{narrow}");
     let (bundle, way, aside) = corridor::fit(&b, &nets, &path(), 0, None, None, 5.0).unwrap();
     assert!(aside > 1.0 && aside < 1.61, "{aside}");
@@ -606,6 +614,8 @@ fn a_way_not_free_names_what_stands_in_it_where_it_stands() {
     b.vias.push(pcbcraft::board::Via { pos: Pt::new(20.0, 24.0), dia: 0.6, drill: 0.3, net: gnd, span: None, locked: true });
     let nets: Vec<usize> = (1..=NETS).collect();
     let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(matches!(&e, corridor::Refused::Blocked { things, .. } if things.iter().any(|t| t.contains("via GND"))), "{e}");
+    let e = e.to_string();
     assert!(e.contains("via GND at (20.00, 24.00)"), "{e}");
 }
 
