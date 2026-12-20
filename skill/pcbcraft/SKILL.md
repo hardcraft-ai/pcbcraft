@@ -130,6 +130,10 @@ conversation. The checklist, in this order, with figures for each:
    meets a pad that stands off the grid through a short piece aside, and where many pads stand off it the board
    comes out with more corners. A part stays when locked copper ends on its pads or the move would bring its
    courtyard onto another's; other copper stays where it lay, still joined, and the line says so.
+   The grid itself is set on the balls of the board's largest ball field (a part square to the board, at
+   `--fanout-pitch` or finer; an inch pitch such as 0.8001 counts as 0.8): wherever that part lies, its balls
+   are grid points, and so are the middles of four balls where a dog-bone via stands (0.8 mm on 0.1). A
+   second ball field, or one turned at an angle, may still need `--grid 0.05` or `snap`.
 
 Then the details:
 
