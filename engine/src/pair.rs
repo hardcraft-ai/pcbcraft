@@ -552,8 +552,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     rep.tracks = new_tracks.len();
     rep.vias = new_vias.len();
     let before = (board.tracks.clone(), board.vias.clone());
-    let faults_of = |b: &Board| -> Vec<String> { crate::drc::check(b).violations.iter().filter(|v| crate::drc::is_fault(v.kind) && [v.nets.0, v.nets.1].iter().any(|&x| x == p || x == n)).map(|v| v.what.clone()).collect() };
-    let faults_before = faults_of(board);
+    let faults_before = crate::drc::faults(board);
     let (t0, v0) = (board.tracks.len(), board.vias.len());
     board.tracks.extend(new_tracks);
     board.vias.extend(new_vias);
@@ -606,7 +605,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     }
     // Laid with a fault of its own (a lead into a pad over the other line's, a via of one too
     // near the other) it is not laid: the board keeps what it had.
-    let new: Vec<String> = faults_of(board).into_iter().filter(|f| !faults_before.contains(f)).collect();
+    let new: Vec<String> = crate::drc::new_faults(crate::drc::faults(board), &[p, n], &[&faults_before]).into_iter().map(|v| v.what).collect();
     if !new.is_empty() {
         (board.tracks, board.vias) = before;
         rep.why = Some(format!("the pair came out with a fault of its own: {}; lay it by hand there", new.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
