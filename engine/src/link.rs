@@ -901,6 +901,12 @@ pub fn walled_pads(b: &Board, chk: &drc::Report, net: usize) -> Vec<(usize, usiz
     out
 }
 
+/// Whether parts at `pitch` are fanned out under `--fanout-pitch`: a pitch drawn in inches and
+/// rounded (31.5 mil is 0.8001 mm) counts as the round one it stands for.
+pub fn fans_out(pitch: f64, fanout_pitch: f64) -> bool {
+    fanout_pitch > 0.0 && pitch <= fanout_pitch + 0.01
+}
+
 /// Whether a pad is a ball of a fine-pitch part, as the router fans them out: one of eight or more
 /// surface pads with nets, at a pitch of `fanout_pitch` or less, and smaller than the pitch.
 pub fn fine_ball(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool {
@@ -916,7 +922,7 @@ pub fn fine_ball(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool 
         }
     }
     let d = &q.pads[pad];
-    pitch <= fanout_pitch && 2.0 * d.hx.max(d.hy) < pitch
+    fans_out(pitch, fanout_pitch) && 2.0 * d.hx.max(d.hy) < pitch
 }
 
 /// A pad in a row of a fine-pitch leadless part (a DFN or QFN, 0.2 x 0.6 mm at 0.4): narrower
@@ -935,7 +941,7 @@ pub fn fine_edge(b: &Board, part: usize, pad: usize, fanout_pitch: f64) -> bool 
         }
     }
     let d = &q.pads[pad];
-    d.kind == crate::board::PadKind::Smd && pitch <= fanout_pitch && 2.0 * d.hx.min(d.hy) < pitch && 2.0 * d.hx.max(d.hy) >= pitch
+    d.kind == crate::board::PadKind::Smd && fans_out(pitch, fanout_pitch) && 2.0 * d.hx.min(d.hy) < pitch && 2.0 * d.hx.max(d.hy) >= pitch
 }
 
 /// A pad that may have a via in it: a ball of a fine-pitch part, or a pad in a row of one.

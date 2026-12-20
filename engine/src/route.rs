@@ -387,6 +387,40 @@ struct Size {
 
 /// How wide a via of `dia` with a hole of `drill` is to the copper of other nets kept `cl` from
 /// it, when the hole wants `hc` to any copper of another net.
+/// Where the routing grid is set off from the board's origin, (x, y) each in [0, g): so that
+/// the balls of the largest ball field on the board (eight pads or more, no farther apart than
+/// `fanout_pitch`, the part square to the board) are grid points. (0, 0) when there is none.
+fn ball_grid(b: &Board, pads: &[AbsPad], g: f64, fanout_pitch: f64) -> (f64, f64) {
+    let mut best: Option<(usize, Pt)> = None;
+    for (pi, part) in b.parts.iter().enumerate() {
+        let turn = part.rot.rem_euclid(90.0);
+        if turn > 1e-6 && turn < 90.0 - 1e-6 {
+            continue;
+        }
+        let mine: Vec<&AbsPad> = pads.iter().filter(|p| p.part == pi && p.kind == PadKind::Smd && p.net != NO_NET).collect();
+        if mine.len() < 8 || best.is_some_and(|(n, _)| n >= mine.len()) {
+            continue;
+        }
+        let mut pitch = f64::INFINITY;
+        for (a, p) in mine.iter().enumerate() {
+            for q in &mine[a + 1..] {
+                pitch = pitch.min(p.shape.c.dist(q.shape.c));
+            }
+        }
+        // Balls: round or square pads smaller than the pitch, in rows and columns.
+        let ball = |p: &AbsPad| 2.0 * p.shape.hx.max(p.shape.hy) < pitch && (p.shape.hx - p.shape.hy).abs() < 1e-6;
+        if !crate::link::fans_out(pitch, fanout_pitch) || mine.iter().filter(|p| ball(p)).count() < 8 {
+            continue;
+        }
+        let first = mine.iter().find(|p| ball(p)).unwrap().shape.c;
+        best = Some((mine.len(), first));
+    }
+    match best {
+        Some((_, c)) => (c.x - (c.x / g).floor() * g, c.y - (c.y / g).floor() * g),
+        None => (0.0, 0.0),
+    }
+}
+
 fn via_keep(dia: f64, drill: f64, hc: f64, cl: f64) -> f64 {
     dia.max(drill + 2.0 * (hc - cl).max(0.0))
 }
@@ -1240,8 +1274,13 @@ impl Router {
         }
         let bw = (rmax / g).ceil() as usize + 2;
         let bb = b.bbox();
-        let x0 = (bb.lo.x / g).floor() * g - bw as f64 * g;
-        let y0 = (bb.lo.y / g).floor() * g - bw as f64 * g;
+        let pads = b.abs_pads();
+        // The grid stands on the balls of the board's largest ball field: then the middle of
+        // four balls, where a hand sets the via of a dog-bone, is a grid point too (at a pitch
+        // of an even number of grid steps), wherever the part lies on the board.
+        let (ox, oy) = ball_grid(b, &pads, g, params.fanout_pitch);
+        let x0 = ((bb.lo.x - ox) / g).floor() * g + ox - bw as f64 * g;
+        let y0 = ((bb.lo.y - oy) / g).floor() * g + oy - bw as f64 * g;
         let nx = ((bb.hi.x - x0) / g).ceil() as usize + 1 + bw;
         let ny = ((bb.hi.y - y0) / g).ceil() as usize + 1 + bw;
         let nl = b.layers.len();
@@ -1251,7 +1290,6 @@ impl Router {
 
         let roles = roles_for(b, params);
 
-        let pads = b.abs_pads();
         let mut inpad = vec![FREE; plane * nl];
         for ap in &pads {
             if ap.net != NO_NET && ap.kind != PadKind::NpThru {
@@ -1887,7 +1925,7 @@ impl Router {
                         pitch = pitch.min(pads[i].shape.c.dist(pads[j].shape.c));
                     }
                 }
-                if pitch > params.fanout_pitch {
+                if !crate::link::fans_out(pitch, params.fanout_pitch) {
                     continue;
                 }
                 let pad_name = |i: usize| format!("{}.{}", part.refdes, part.pads[pads[i].pad].name);
