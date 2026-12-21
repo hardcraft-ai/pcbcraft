@@ -353,9 +353,42 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
             if near.is_empty() {
                 break;
             }
+            // The pieces of the other nets the pairs' copper comes too near: a fault's point
+            // may lie farther from them than their own width (a via's edge to a track's side).
+            let around = Around::new(board);
+            let (mut gone_t, mut gone_v) = (HashSet::new(), HashSet::new());
+            let pieces: Vec<(Piece, usize)> = board
+                .tracks
+                .iter()
+                .filter(|x| laid_pairs.contains(&x.net))
+                .map(|x| (Piece::Seg { a: x.a, b: x.b, width: x.width, layer: x.layer }, x.net))
+                .chain(board.vias.iter().filter(|x| laid_pairs.contains(&x.net)).map(|x| (Piece::Via { at: x.pos, dia: x.dia, drill: x.drill }, x.net)))
+                .collect();
+            for (piece, net) in pieces {
+                for h in around.hits(board, piece, net) {
+                    match h {
+                        crate::around::Hit::Track(i) if others.contains(&board.tracks[i].net) && !board.tracks[i].locked => {
+                            gone_t.insert(i);
+                        }
+                        crate::around::Hit::Via(i) if others.contains(&board.vias[i].net) && !board.vias[i].locked => {
+                            gone_v.insert(i);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // And what lies near the faults' points, as before.
             let r = 0.5;
-            board.tracks.retain(|x| x.locked || !near.iter().any(|&(net, at)| x.net == net && crate::geom::dist_pt_seg(at, x.a, x.b) < r));
-            board.vias.retain(|x| x.locked || !near.iter().any(|&(net, at)| x.net == net && x.pos.dist(at) < r + x.dia / 2.0));
+            let mut i = 0;
+            board.tracks.retain(|x| {
+                i += 1;
+                x.locked || !(gone_t.contains(&(i - 1)) || near.iter().any(|&(net, at)| x.net == net && crate::geom::dist_pt_seg(at, x.a, x.b) < r))
+            });
+            let mut i = 0;
+            board.vias.retain(|x| {
+                i += 1;
+                x.locked || !(gone_v.contains(&(i - 1)) || near.iter().any(|&(net, at)| x.net == net && x.pos.dist(at) < r + x.dia / 2.0))
+            });
         }
     }
     let (_, router) = crate::rework::link(board, &rest, fence, params, &mut |_, _| true);
