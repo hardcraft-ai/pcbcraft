@@ -236,6 +236,36 @@ fn drop_jogs(b: &mut Board, nets: &[usize]) {
     }
 }
 
+/// Whether what a run laid anew is worth writing: nets laid anew (a pair, a bundle along a
+/// corridor, `--anew`) that leave no fewer of themselves open than they came with took their old
+/// copper up for nothing, and pieces of a bundle joined to nothing are no start (PCB-465,
+/// PCB-472). None when it is worth it (or nothing was laid anew); else the line that says why
+/// not, and the board is to be left as it was. `start`: the board as it came.
+pub fn not_worth_keeping(start: &Board, done: &Done, ask: &Ask) -> Option<String> {
+    if ask.pair.is_none() && !ask.anew && ask.lanes.is_empty() {
+        return None;
+    }
+    let open = |r: &drc::Report| r.unconnected.iter().filter(|u| ask.nets.contains(&u.0)).map(|u| u.1).sum::<usize>();
+    // Pads left away from a corridor on purpose are open before and after alike.
+    let told: usize = ask.away.iter().map(|x| x.1.len()).sum();
+    let (was, now) = (open(&drc::check(start)).saturating_sub(told), open(&done.check).saturating_sub(told));
+    // As many open as before, and some: nothing joined, only copper added.
+    if !(done.unlaid || now > was || (now == was && now > 0)) {
+        return None;
+    }
+    let what = if ask.pair.is_some() { "pair      " } else { "link      " };
+    let names: Vec<&str> = ask.nets.iter().map(|&n| start.net_name(n)).collect();
+    let mut list = names.iter().take(6).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > 6 {
+        list.push_str(&format!(" and {} more", names.len() - 6));
+    }
+    Some(if done.unlaid {
+        format!("{what} {list} not laid: no way was found for the pair; the board is left as it was and nothing is written")
+    } else {
+        format!("{what} {list} not laid: {now} link(s) of these nets would be open, {was} before; the board is left as it was and nothing is written")
+    })
+}
+
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
 pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
     if ask.taps.is_empty() {
