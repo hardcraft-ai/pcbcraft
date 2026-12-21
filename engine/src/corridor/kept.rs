@@ -178,14 +178,25 @@ pub fn drawn(b: &Board, c: &Saved) -> Option<(Vec<Pt>, f64)> {
 /// The strips the corridors kept for a board hold for their bundles, as fences for a run of other
 /// nets: tracks and vias of those nets stay out of each strip, a bundle wide along its path, on
 /// the layers the corridor was given (PCB-477). A corridor that shares a net with `nets` holds
-/// nothing for this run. Each with the corridor's name.
-pub fn reserved(b: &Board, kept: &[Saved], nets: &[usize]) -> Vec<(String, Vec<crate::board::Keepout>)> {
-    let mut out = Vec::new();
+/// nothing for this run. One whose bundle runs between the two parts every net of `nets` joins
+/// is told apart (PCB-485): those nets go the bundle's way, as a clock pair goes with the address
+/// lines of a memory and one byte lane beside another, and may find no way round its strip.
+/// Each with the corridor's name.
+pub fn reserved(b: &Board, kept: &[Saved], nets: &[usize]) -> Reserved {
+    let mut out = Reserved::default();
+    let pads = b.abs_pads();
     for c in kept {
         let Ok(r) = &c.run else { continue };
         let Ok(own) = crate::link::nets_named(b, &c.net_words()) else { continue };
         if own.is_empty() || own.iter().any(|n| nets.contains(n)) {
             continue;
+        }
+        let mut along = None;
+        if let Some((x, y)) = bundle_ends(&pads, &own) {
+            let joins = |n: usize, part: usize| pads.iter().any(|q| q.net == n && q.part == part);
+            if !nets.is_empty() && nets.iter().all(|&n| joins(n, x) && joins(n, y)) {
+                along = Some([b.parts[x].refdes.clone(), b.parts[y].refdes.clone()]);
+            }
         }
         let path = r.path.clone();
         let layers = if r.on.is_empty() {
@@ -205,9 +216,38 @@ pub fn reserved(b: &Board, kept: &[Saved], nets: &[usize]) -> Vec<(String, Vec<c
         }
         // The legs, and a round joint where two meet (the ends are left to the pads).
         let f = strip(&path, h, false).into_iter().map(|poly| crate::board::Keepout { poly, layers, no_tracks: true, no_vias: true, no_pour: false, no_parts: false }).collect();
-        out.push((c.name.clone(), f));
+        match along {
+            Some(ends) => out.along.push((c.name.clone(), ends, f)),
+            None => out.held.push((c.name.clone(), f)),
+        }
     }
     out
+}
+
+/// What the kept corridors hold for a run ([`reserved`]).
+#[derive(Default)]
+pub struct Reserved {
+    /// The corridors whose strips the run goes round, each with its fences.
+    pub held: Vec<(String, Vec<crate::board::Keepout>)>,
+    /// The corridors whose bundles run between the same two parts as every net of the run, each
+    /// with those parts and its fences: the run goes round them while it can, and through them
+    /// when it finds no way round.
+    pub along: Vec<(String, [String; 2], Vec<crate::board::Keepout>)>,
+}
+
+/// The two parts a bundle runs between: the two with the most of its pads, each with two or
+/// more of them; none when the bundle has no such two.
+fn bundle_ends(pads: &[crate::board::AbsPad], own: &[usize]) -> Option<(usize, usize)> {
+    let mut count: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for q in pads.iter().filter(|q| own.contains(&q.net)) {
+        *count.entry(q.part).or_default() += 1;
+    }
+    let mut most: Vec<(usize, usize)> = count.into_iter().filter(|&(_, k)| k >= 2).collect();
+    most.sort_by_key(|&(part, k)| (std::cmp::Reverse(k), part));
+    match most[..] {
+        [(x, _), (y, _), ..] => Some((x, y)),
+        _ => None,
+    }
 }
 
 /// The corridors kept for a board laid first, in memory, each as its run laid it when it was
