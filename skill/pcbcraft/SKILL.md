@@ -855,8 +855,9 @@ A pad left outside the corridor on purpose is not a tap.
   the command ends with 1, as whenever a link of the nets named is open (other nets' links do not count): `route widget --link NET` joins it afterwards and keeps
   the bundle (with `--on LAYER` where it should stay on the bundle's layer).
 - A corridor that came out well is kept with the project by `--name NAME` on its run: the board's whole routing
-  (`route widget`) lays the kept corridors first, as they were laid, and routes the rest round them;
-  `pcbcraft corridors widget` lists them, `--remove NAME` lets one go, `route widget --no-corridors` leaves them
+  (`route widget`, and Route in the app) lays the kept corridors first, as they were laid but with the whole
+  routing's own settings (`--grid`, `--router`, `--clearance`), and routes the rest round them, as one run with one
+  restore point; `pcbcraft corridors widget` lists them, `--remove NAME` lets one go, `route widget --no-corridors` leaves them
   out once. Keep the corridors of a bus before trying whole routings, so that each try keeps the bus's way.
 - Judge the result by the picture (`render --at X,Y` at each end) and by the `copper` line: a bundle that came
   out well has no acute and few or no right-angle corners. Many right angles at one end mean the lanes step

@@ -592,6 +592,52 @@ fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A routing of the whole board in the app lays the corridors kept with it first, as the command
+/// line does, in memory: the bundle goes round by the bottom as the corridor leads it, the rest
+/// is routed round it, and the board ends whole with nothing left locked (PCB-480 step 11).
+#[test]
+fn the_app_lays_a_kept_corridor_first_when_it_routes_the_whole_board() {
+    use pcbcraft::json::Json;
+    use pcbcraft::session;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-app-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bus")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    std::env::set_var("PCBCRAFT_HOME", &dir);
+    let f = dir.join("bus").join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    let words = ["--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--corridor-width", "5", "--on", "F.Cu"];
+    corridor::keep(&f, corridor::Saved::new("BUS".into(), words.iter().map(|w| w.to_string()).collect())).unwrap();
+    let app = session::App::default();
+    session::open_board(f.to_str().unwrap().into(), &app).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let events = session::Events::new(move |name, payload| {
+        if name == "done" || name == "said" {
+            let _ = tx.send((name.to_string(), payload));
+        }
+    });
+    session::call(&app, &events, "run_route", &Json::obj(vec![("params", "{}".into())])).unwrap();
+    let mut said = String::new();
+    let done = loop {
+        let (name, payload) = rx.recv_timeout(Duration::from_secs(120)).expect("the run ends");
+        if name == "done" {
+            break Json::parse(&payload).unwrap();
+        }
+        said.push_str(&payload);
+    };
+    assert!(done.get("error").is_none(), "{}", done.write());
+    assert!(said.contains("1 kept corridor(s) laid"), "{said}");
+    session::save_edits("route".into(), &app).unwrap();
+    let b = kicad::load(&f).unwrap().0;
+    let d3 = b.net_id("D3").unwrap();
+    assert!(b.tracks.iter().any(|t| t.net == d3 && t.a.y > 20.0), "the bundle goes round by the bottom");
+    assert!(!b.tracks.iter().any(|t| t.locked) && !b.vias.iter().any(|v| v.locked), "the corridor's copper is let go");
+    assert_eq!(drc::check(&b).missing_links(), 0, "TP1.1 too is joined by the routing of the rest");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A path that starts inside a ball field: the bundle cannot be led over the other balls to its
 /// own, so it ends at the field's edge and the routing takes each line to its ball (PCB-468).
 #[test]
@@ -696,7 +742,7 @@ fn a_bundle_joined_to_nothing_is_not_written() {
     assert!(!out.exists() && !corridor::saved_file(&out).exists() && !corridor::saved_file(&f).exists(), "{said}");
     // One kept all the same (by an older build, by hand) does not stop a whole routing: the
     // rest is routed from the board as it is, and nothing is said to be laid or held.
-    corridor::keep(&f, corridor::Saved { name: "BUS".into(), args: words.iter().map(|w| w.to_string()).collect() }).unwrap();
+    corridor::keep(&f, corridor::Saved::new("BUS".into(), words.iter().map(|w| w.to_string()).collect())).unwrap();
     let whole = dir.join("whole.kicad_pcb");
     let said = run(&["route", f.to_str().unwrap(), "-o", whole.to_str().unwrap()]);
     assert!(said.contains("corridor   BUS: not laid; its nets are routed with the rest"), "{said}");
@@ -718,7 +764,7 @@ fn a_kept_corridor_holds_its_strip_before_it_is_laid() {
     let f = dir.join("bus.kicad_pcb");
     std::fs::write(&f, board_text()).unwrap();
     let words: Vec<String> = ["--link", "D1,D2,D3", "--corridor", "5,7,12,7,12,24,28,24,28,7,35,7", "--on", "F.Cu"].iter().map(|s| s.to_string()).collect();
-    corridor::keep(&f, corridor::Saved { name: "BUS".into(), args: words }).unwrap();
+    corridor::keep(&f, corridor::Saved::new("BUS".into(), words)).unwrap();
     let run = |words: &[&str]| {
         let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
         format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))

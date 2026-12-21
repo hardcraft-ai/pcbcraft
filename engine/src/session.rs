@@ -1085,7 +1085,17 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
             board.vias.retain(|v| v.locked || !whole.contains(&v.net));
             p.keep = true;
             p.only_nets = open;
-        } else {
+        }
+        // The corridors kept with the board are laid first, as on the command line (PCB-434),
+        // their copper held while the rest is routed; not for the rest, which keeps the board's
+        // copper as it is.
+        let kept = if rest || j.get("no_corridors").and_then(|v| v.as_bool()).unwrap_or(false) { Vec::new() } else { crate::corridor::saved(&path_of(session)?).unwrap_or_default() };
+        let said = std::cell::RefCell::new(Vec::<String>::new());
+        let held = crate::corridor::lay_kept_first(&mut board, &kept, &p, &crate::finish::matched_nets(&path_of(session)?), &|l| said.borrow_mut().push(l));
+        if !kept.is_empty() {
+            app.emit("said", Json::Arr(said.into_inner().into_iter().map(Json::from).collect()).write());
+        }
+        if !rest {
             crate::route::clear_for(&mut board, &mut p);
         }
         // What stays: the rest of the board, or the locked copper.
@@ -1133,6 +1143,7 @@ pub fn run_route(params: String, app: Events, state: &App) -> Result<(), String>
             r.centred = crate::route::centred(&mut board, &p, kept);
             r
         };
+        board.release(&held);
         let rounds = r.stats.iter().filter(|s| s.stage == "negotiate").count();
         let escapes = r.fans_used;
         let warnings = Json::Arr(r.warnings.iter().map(|w| w.as_str().into()).collect());
@@ -1723,7 +1734,7 @@ pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
         let note = format!("corridor{} {}", name.as_ref().map(|n| format!(" {n}")).unwrap_or_default(), names.join(" "));
         commit(s, "route", &note, Json::obj(vec![("corridor", words.join(" ").into())]), Vec::new())?;
         if let Some(n) = &name {
-            crate::corridor::keep(&s.path, crate::corridor::Saved { name: n.clone(), args: words.clone() })?;
+            crate::corridor::keep(&s.path, crate::corridor::Saved::new(n.clone(), words.clone()))?;
         }
         let mut v = view(s);
         v.set("said", Json::Arr(lines.into_inner().into_iter().map(Json::from).collect()));

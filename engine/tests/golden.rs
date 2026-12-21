@@ -82,7 +82,7 @@ fn run(case: &Case, turn: usize) -> Vec<String> {
     let board = dir.join("board.kicad_pcb");
     std::fs::copy(golden().join(format!("{}.kicad_pcb", case.board)), &board).unwrap();
     for (name, words) in case.kept {
-        corridor::keep(&board, corridor::Saved { name: name.to_string(), args: words.iter().map(|w| w.to_string()).collect() }).unwrap();
+        corridor::keep(&board, corridor::Saved::new(name.to_string(), words.iter().map(|w| w.to_string()).collect())).unwrap();
     }
     let out = dir.join("out.kicad_pcb");
     let o = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft"))
