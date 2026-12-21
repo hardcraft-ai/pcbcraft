@@ -686,13 +686,27 @@ fn apart(pair: &Pair, ends: &[End; 2], tracks: &[Track]) -> bool {
 /// pair itself held (by rework::link, as the nets' own copper); or why not, the board's copper
 /// then to be put back by the caller.
 fn fan_out(board: &mut Board, pair: &Pair, ends: &[End; 2], t0: usize) -> Result<(), String> {
-    let (p, n, w, vd) = (pair.p, pair.n, pair.w, pair.vd);
+    let (p, n, vd) = (pair.p, pair.n, pair.vd);
     // Out of a ball field the lines go between the balls, not under them: every other ball
     // there that has no way out yet keeps the room for a via in it on the layers below
     // (PCB-443). A line led straight under the rows would take that room from the
     // neighbours, and their nets would find themselves walled in.
     let mut fence = pair.fence.to_vec();
     fence.extend(via_sites(board, &ends.iter().filter(|end| end.split).flat_map(|end| [end.pads.0.part, end.pads.1.part]).collect::<Vec<_>>(), &[p, n], vd, pair.class.clearance, pair.params.fanout_pitch));
+    // When the lines find no way out with that room kept, they take it (PCB-485): a pair left
+    // unlaid serves the neighbours no better.
+    let before = board.clone();
+    let first = fan_out_within(board, pair, ends, t0, &fence);
+    if first.is_err() && fence.len() > pair.fence.len() {
+        *board = before;
+        return fan_out_within(board, pair, ends, t0, pair.fence);
+    }
+    first
+}
+
+/// The fan-out of [`fan_out`], its new copper kept out of `fence`.
+fn fan_out_within(board: &mut Board, pair: &Pair, ends: &[End; 2], t0: usize, fence: &[Keepout]) -> Result<(), String> {
+    let (p, n, w, vd) = (pair.p, pair.n, pair.w, pair.vd);
     // The lines of the fan-out are the pair's: its width and its vias, not the class's.
     let classes_before = board.keep_classes();
     board.add_run_class(NetClass { name: format!("pair {}", pair.class.name), clearance: pair.class.clearance, track_width: w, via_dia: vd, via_drill: pair.drill }, &pair.class.name, &[p, n], false);
@@ -711,7 +725,7 @@ fn fan_out(board: &mut Board, pair: &Pair, ends: &[End; 2], t0: usize) -> Result
             let pad = &mut part.pads[x.pad];
             (pad.pos, pad.hx, pad.hy, pad.r, pad.kind, pad.layers) = (at, w / 4.0, w / 4.0, 0.0, crate::board::PadKind::Smd, 1 << layer);
         }
-        let _ = crate::rework::link(board, &[p, n], &fence, pair.params, &mut |_, _| true);
+        let _ = crate::rework::link(board, &[p, n], fence, pair.params, &mut |_, _| true);
         for (x, pad) in far.into_iter().zip(was) {
             board.parts[x.part].pads[x.pad] = pad;
         }
