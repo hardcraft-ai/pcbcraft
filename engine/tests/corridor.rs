@@ -72,6 +72,22 @@ fn a_corridor_given_by_parts_is_read_as_the_command_line_reads_it() {
 }
 
 #[test]
+fn a_pad_away_from_the_corridor_is_told_as_left_not_as_failed() {
+    let mut b = board();
+    let nets: Vec<usize> = (1..=NETS).collect();
+    let mut ask = link::Ask { nets, ..Default::default() };
+    let spec = corridor::Spec::from_parts(&b, path(), Some(6.0), &[], None).unwrap();
+    corridor::prepare(&b, &mut ask, &spec, &mut |_| {}).unwrap();
+    assert_eq!(ask.away.len(), 1, "{:?}", ask.away);
+    let said = std::cell::RefCell::new(Vec::<String>::new());
+    link::run(&mut b, &ask, &RouteParams::default(), &|l| said.borrow_mut().push(l));
+    let said = said.into_inner();
+    let tp = b.net_name(ask.away[0].0).to_string();
+    assert!(said.iter().any(|l| l.starts_with("  left ") && l.contains("TP1.1")), "{said:#?}");
+    assert!(!said.iter().any(|l| l.starts_with("  failed ") && l.contains(&tp)), "{said:#?}");
+}
+
+#[test]
 fn the_walls_close_round_the_strip_and_the_pads() {
     let b = board();
     let nets: Vec<usize> = (1..=NETS).collect();

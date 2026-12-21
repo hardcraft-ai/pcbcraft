@@ -33,6 +33,9 @@ pub struct Ask {
     /// Pads of the parts the bundle passes on its way (fly-by, `corridor::taps`), (part, pad),
     /// that have no stub yet: joined to the lanes after the bundle is laid from end to end.
     pub taps: Vec<(usize, usize)>,
+    /// Pads left open on purpose, by net (those away from a corridor, `corridor::prepare`): told
+    /// as left, not as links no way was found for, and not counted against the run.
+    pub away: Vec<(usize, Vec<String>)>,
 }
 
 /// How it went. The board is as it is to be written.
@@ -611,7 +614,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         let anew: Vec<&str> = if ask.anew { nets.iter().map(|&n| b.net_name(n)).collect() } else { Vec::new() };
         // A net taken back and whole again is not told as failed.
         let whole: Vec<usize> = backed.iter().copied().filter(|n| open_now.get(n).copied().unwrap_or(0) == 0).collect();
-        for l in failed_lines_but(b, r, &whole) {
+        for l in failed_lines_but(b, r, &whole, &ask.away) {
             say(laid_again_already(l, &anew));
         }
         for l in fenced_pads(b, r, fence, &whole) {
@@ -756,11 +759,12 @@ pub fn laid_again_already(line: String, anew: &[&str]) -> String {
 /// What the router warns of, the plane nets, and every net that did not get through with the
 /// reason why.
 pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
-    failed_lines_but(b, r, &[])
+    failed_lines_but(b, r, &[], &[])
 }
 
-/// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28).
-pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
+/// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28). A net
+/// whose links open are just its pads in `away` (left open on purpose) is told as left.
+pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, Vec<String>)]) -> Vec<String> {
     let mut out = Vec::new();
     for w in &r.warnings {
         out.push(format!("  warning: {w}"));
@@ -783,6 +787,10 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
             (None, w) if w >= k => "fixed copper is in the way: no route even with every other net yielding",
             _ => "partly fixed copper, partly other nets in the way",
         };
+        if let Some((_, pads)) = away.iter().find(|x| x.0 == n && x.1.len() == k) {
+            out.push(format!("  left       {}: {} away from the corridor, as told (pcbcraft route BOARD --link {} joins it afterwards)", b.net_name(n), pads.join(", "), b.net_name(n)));
+            continue;
+        }
         out.push(format!("  failed     {} ({} link(s)): {why}", b.net_name(n), k));
         // A supply with many links open and no zone: tracks are the wrong tool for it.
         if k >= 8 && crate::names::supply(b.net_name(n)) && b.zone_layers(n) == 0 {

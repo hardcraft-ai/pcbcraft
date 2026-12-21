@@ -2999,7 +2999,6 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     // A corridor: the new copper of these nets stays in a strip along the path given, and round
     // their own pads (PCB-289); the bundle laid along it here (pcbcraft::corridor::prepare).
     let mut walls: Vec<pcbcraft::board::Keepout> = Vec::new();
-    let mut away: Vec<(usize, Vec<String>)> = Vec::new();
     if let Some(spec) = a.get("corridor") {
         use pcbcraft::corridor;
         let on: Vec<String> = a.get("on").map(|on| on.split(',').map(str::to_string).collect()).unwrap_or_default();
@@ -3013,7 +3012,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
         };
         let spec = corridor::Spec::from_parts(&b, corridor::parse(spec)?, a.num("corridor-width")?, &on, change_at)?;
         let laid = corridor::prepare(&b, &mut ask, &spec, &mut |l| println!("{l}"))?;
-        (walls, away) = (laid.walls, laid.away);
+        walls = laid.walls;
     } else if a.has("corridor-width") {
         return Err("--corridor-width goes with --corridor X1,Y1,X2,Y2,…".into());
     }
@@ -3025,19 +3024,8 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let start = b.clone();
     let t0 = std::time::Instant::now();
-    // The links to pads away from a corridor stay open as told before the run: they are named so
-    // again, not as links no way was found for.
-    let left_out: Vec<(String, String)> = away.iter().map(|(n, pads)| (format!("  failed     {} ({} link(s)):", b.net_name(*n), pads.len()), format!("  left       {}: {} away from the corridor, as told (pcbcraft route BOARD --link {} joins it afterwards)", b.net_name(*n), pads.join(", "), b.net_name(*n)))).collect();
-    let under = std::cell::Cell::new(false);
-    let mut done = link::run(&mut b, &ask, &p, &|line| {
-        if let Some((_, instead)) = left_out.iter().find(|(was, _)| line.starts_with(was.as_str())) {
-            under.set(true);
-            println!("{instead}");
-        } else if !(under.get() && line.starts_with("    ")) {
-            under.set(false);
-            println!("{line}");
-        }
-    });
+    // The links to pads away from a corridor (ask.away) are told as left by the run itself.
+    let mut done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
     // What --anew took up is the board's no more: a piece laid again just where one lay is this
     // run's to pull tight and to settle (issue #29, PCB-427). The first run's, as the board came:
     // the rounds of learning take up only what a run before them laid.
@@ -3051,7 +3039,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     if ask.pair.is_some() || ask.anew || !ask.lanes.is_empty() {
         let open = |r: &drc::Report| r.unconnected.iter().filter(|u| ask.nets.contains(&u.0)).map(|u| u.1).sum::<usize>();
         // Pads left away from a corridor on purpose are open before and after alike.
-        let told: usize = away.iter().map(|x| x.1.len()).sum();
+        let told: usize = ask.away.iter().map(|x| x.1.len()).sum();
         let (was, now) = (open(&drc::check(&start)).saturating_sub(told), open(&done.check).saturating_sub(told));
         // As many open as before, and some: nothing joined, only copper added.
         if done.unlaid || now > was || (now == was && now > 0) {

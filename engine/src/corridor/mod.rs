@@ -316,6 +316,7 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
     }
     let walls = c.fence.clone();
     ask.fence.extend(c.fence);
+    ask.away = away.clone();
     Ok(Prepared { walls, away, width: c.width })
 }
 
