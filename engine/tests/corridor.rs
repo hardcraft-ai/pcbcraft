@@ -322,7 +322,7 @@ fn a_bundle_comes_out_of_a_ball_field() {
     let nets: Vec<usize> = (1..=N).collect();
     let way = corridor::parse("6.2,15,34,15").unwrap();
     let bundle = corridor::lanes(&b, &nets, &way, 0, None, None).unwrap();
-    assert!(!bundle.fans[0], "no room for a fan in the channel");
+    assert_ne!(bundle.kinds[0], corridor::End::Fan, "no room for a fan in the channel");
     for kind in [RouterKind::Grid, RouterKind::Free] {
         let mut b = b.clone();
         let w = corridor::walls(&b, &nets, &way, None).unwrap();

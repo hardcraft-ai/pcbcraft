@@ -78,8 +78,34 @@ pub struct Bundle {
     pub ends: [f64; 2],
     /// Nets whose pads at the far end stand in another order than the lanes arrive in.
     pub crossed: Vec<usize>,
-    /// Whether the lanes fan out at the start and at the end of the path.
-    pub fans: [bool; 2],
+    /// How the lanes meet their pads at the start and at the end of the path.
+    pub kinds: [End; 2],
+}
+
+/// How a bundle meets the pads at one end of its path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum End {
+    /// The lanes stand as far apart as their pads, up to twice the bundle's own pitch, and come
+    /// together over a fan.
+    #[default]
+    Fan,
+    /// The lanes meet their pads at the bundle's own pitch: in a ball field, between rows no wider
+    /// than the bundle.
+    Straight,
+    /// No pads: the lanes stop side by side, where the bundle goes on on another layer or the
+    /// routing takes each line on to its pad.
+    Open,
+}
+
+impl End {
+    /// An end that meets pads, given as `Fan` or `Straight`; `Open` where `open`.
+    pub fn open_or(open: bool, kind: End) -> End {
+        if open {
+            End::Open
+        } else {
+            kind
+        }
+    }
 }
 
 /// The pad of `net` nearest to `at`, of those a track on `layer` or a via can reach.
@@ -260,7 +286,7 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
                         }
                         told = true;
                     }
-                    corridor::fit_open(&bare, nets, &cut, layer, ask.width, ask.gap, c.width, open)?
+                    corridor::fit_open(&bare, nets, &cut, layer, ask.width, ask.gap, c.width, open.map(|o| End::open_or(o, End::Fan)))?
                 }
                 other => other?,
             };
