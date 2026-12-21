@@ -205,11 +205,11 @@ pub(super) fn plan(near: &[f64], far: &[f64], width: &[f64], gap: f64, via: f64)
 /// bundle; where the far order is another, along it, and the lanes cross over to it there.
 #[allow(clippy::too_many_arguments)]
 pub fn change(b: &Board, nets: &[usize], path: &[Pt], at: Pt, layers: (usize, usize), track: Option<f64>, gap: Option<f64>, via: Option<(f64, f64)>, width: f64) -> Result<Change, String> {
-    remembering(|| change_here(b, nets, path, at, layers, track, gap, via, width))
+    change_here(&Escapes::default(), b, nets, path, at, layers, track, gap, via, width)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn change_here(b: &Board, nets: &[usize], path: &[Pt], at: Pt, layers: (usize, usize), track: Option<f64>, gap: Option<f64>, via: Option<(f64, f64)>, width: f64) -> Result<Change, String> {
+pub(super) fn change_here(memo: &Escapes, b: &Board, nets: &[usize], path: &[Pt], at: Pt, layers: (usize, usize), track: Option<f64>, gap: Option<f64>, via: Option<(f64, f64)>, width: f64) -> Result<Change, String> {
     if layers.0 == layers.1 {
         return Err("--change-at: the bundle changes from the first layer of --on to the second, and they are one".into());
     }
@@ -247,8 +247,8 @@ pub(super) fn change_here(b: &Board, nets: &[usize], path: &[Pt], at: Pt, layers
         p1.push(c0);
         let mut p2 = vec![c1];
         p2.extend_from_slice(&path[leg + 1..]);
-        let (before, _, _) = fit_here(b, nets, &p1, layers.0, track, gap, width, [false, true]).map_err(|e| format!("{e} (before the change of layer)"))?;
-        let (after, _, _) = fit_here(b, nets, &p2, layers.1, track, gap, width, [true, false]).map_err(|e| format!("{e} (after the change of layer)"))?;
+        let (before, _, _) = fit_here(memo, b, nets, &p1, layers.0, track, gap, width, [End::Fan, End::Open]).map_err(|e| format!("{e} (before the change of layer)"))?;
+        let (after, _, _) = fit_here(memo, b, nets, &p2, layers.1, track, gap, width, [End::Open, End::Fan]).map_err(|e| format!("{e} (after the change of layer)"))?;
         let mut va = Vec::new();
         let mut vb = Vec::new();
         for &n in nets {

@@ -5,11 +5,11 @@ use super::*;
 /// The nets, the gate, its width and way out, and the layer of a set of [`escapes`].
 pub(super) type EscapeKey = (Vec<usize>, i64, i64, i64, i64, usize);
 
-thread_local! {
-    /// Ways out already found while one bundle is fitted: (net, gate, way out, layer) to where
-    /// across the gate the net came, so that a path tried many times over is not searched again.
-    static ESCAPES: std::cell::RefCell<Option<std::collections::HashMap<EscapeKey, Vec<Option<Way>>>>> = const { std::cell::RefCell::new(None) };
-}
+/// Ways out already found while one bundle is fitted: (net, gate, way out, layer) to where across
+/// the gate the net came, so that a path tried many times over is not searched again. Made by the
+/// call that fits a bundle and handed down to every try.
+#[derive(Default)]
+pub(super) struct Escapes(std::cell::RefCell<std::collections::HashMap<EscapeKey, Vec<Option<Way>>>>);
 
 /// A way out of a pad to a gate: where across the gate it comes (to the left of the way out),
 /// and the points it goes by, from the pad to the gate.
@@ -42,31 +42,15 @@ pub(super) fn lefter(a: &Way, b: &Way, left: Pt) -> Option<std::cmp::Ordering> {
     Some(if same { sa.total_cmp(&sb) } else { sb.total_cmp(&sa) })
 }
 
-/// Runs `f` with the ways out remembered for the time of it (the outermost call keeps them).
-pub(super) fn remembering<T>(f: impl FnOnce() -> T) -> T {
-    let outer = ESCAPES.with(|e| {
-        let mut e = e.borrow_mut();
-        let outer = e.is_none();
-        if outer {
-            *e = Some(Default::default());
-        }
-        outer
-    });
-    let out = f();
-    if outer {
-        ESCAPES.with(|e| *e.borrow_mut() = None);
-    }
-    out
-}
-
 /// Where across the gate a track of `net`, `w` mm wide, comes by the shortest way from its pad
 /// `from` on `layer`, past every other pad and other nets' copper at their clearances: the
 /// distance to the left of the middle of the gate, a line `span` mm to either side of `gate`
 /// across the way `out` (left as one looks along `out`). A search on a fine raster round the pad and the gate. None when there is no way.
-pub(super) fn escapes(b: &Board, pads: &[crate::board::AbsPad], ends: &[(usize, &crate::board::AbsPad)], layer: usize, width_of: &dyn Fn(usize) -> f64, (gate, span): (Pt, f64), out: Pt) -> Vec<Option<Way>> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn escapes(memo: &Escapes, b: &Board, pads: &[crate::board::AbsPad], ends: &[(usize, &crate::board::AbsPad)], layer: usize, width_of: &dyn Fn(usize) -> f64, (gate, span): (Pt, f64), out: Pt) -> Vec<Option<Way>> {
     let nets: Vec<usize> = ends.iter().map(|e| e.0).collect();
     let key = (nets, (gate.x * 4.0).round() as i64, (gate.y * 4.0).round() as i64, (out.x * 100.0).round() as i64 * 1000 + (span * 10.0).round() as i64, (out.y * 100.0).round() as i64, layer);
-    if let Some(known) = ESCAPES.with(|e| e.borrow().as_ref().and_then(|m| m.get(&key).cloned())) {
+    if let Some(known) = memo.0.borrow().get(&key).cloned() {
         return known;
     }
     // The pads nearest the gate find their way first; each way after them keeps clear of those
@@ -85,11 +69,7 @@ pub(super) fn escapes(b: &Board, pads: &[crate::board::AbsPad], ends: &[(usize, 
             taken.push((net, w, way.points.clone()));
         }
     }
-    ESCAPES.with(|e| {
-        if let Some(m) = e.borrow_mut().as_mut() {
-            m.insert(key, found.clone());
-        }
-    });
+    memo.0.borrow_mut().insert(key, found.clone());
     found
 }
 
