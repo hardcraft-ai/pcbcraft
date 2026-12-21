@@ -383,9 +383,9 @@ pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], 
 /// where the next piece takes up the difference and everything keeps its clearance; the jog is
 /// then gone. Only the copper of `nets` that is not locked; returns how many jogs went.
 pub fn straighten_ends(board: &mut Board, nets: &[usize], grid: f64) -> usize {
-    use crate::geom::{dist_pt_seg, dist_seg_seg};
-    let nl = board.layers.len();
+    use crate::around::{Around, Piece};
     let pads = board.abs_pads();
+    let around = Around::new(board);
     let near = |a: Pt, b: Pt| a.dist(b) < 1e-4;
     let mut done = 0;
     // Where lines start off the grid: the middles of pads, and the free ends of necks laid out
@@ -452,12 +452,9 @@ pub fn straighten_ends(board: &mut Board, nets: &[usize], grid: f64) -> usize {
             }
             _ => continue,
         };
-        // Clearance of the moved pieces to all other copper on their layer.
-        let clear = |a: Pt, b: Pt, width: f64| {
-            pads.iter().all(|p| p.net == ap.net || p.layers & (1 << jog.layer) == 0 || p.shape.dist_seg(a, b) - width / 2.0 >= board.pair_clearance(ap.net, p.net) - 1e-6)
-                && board.tracks.iter().all(|t| t.net == ap.net || t.layer != jog.layer || dist_seg_seg(a, b, t.a, t.b) - (width + t.width) / 2.0 >= board.pair_clearance(ap.net, t.net) - 1e-6)
-                && board.vias.iter().all(|v| v.net == ap.net || v.layer_mask(nl) & (1 << jog.layer) == 0 || dist_pt_seg(v.pos, a, b) - (width + v.dia) / 2.0 >= board.via_gap(ap.net, v) - 1e-6)
-        };
+        // Clearance of the moved pieces to all other copper on their layer, holes, the edge and
+        // the keep-outs.
+        let clear = |a: Pt, b: Pt, width: f64| around.free(board, Piece::Seg { a, b, width, layer: jog.layer }, ap.net);
         if !clear(c1, d1, run.width) || then.is_some_and(|(_, e, wd)| !clear(d1, e, wd)) {
             continue;
         }
