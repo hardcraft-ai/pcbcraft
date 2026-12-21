@@ -2990,10 +2990,20 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     }
     // The corridors kept with the board hold their strips against a run of other nets, laid
     // or not (PCB-477): a pair or a link laid before them goes round where their bundles go.
+    // Those whose bundles join the same two parts as these nets are held too, but let go when
+    // the run finds no way round them (PCB-485): `along`, after the fence they leave.
+    let mut along: (usize, Vec<String>) = (0, Vec::new());
     if !a.has("corridor") && !a.has("no-corridors") {
-        for (name, f) in pcbcraft::corridor::reserved(&b, &pcbcraft::corridor::saved(&path)?, &ask.nets) {
+        let r = pcbcraft::corridor::reserved(&b, &pcbcraft::corridor::saved(&path)?, &ask.nets);
+        for (name, f) in r.held {
             println!("corridor   {name} is kept: its strip is held for its bundle, and these nets go round it (--no-corridors lets them through)");
             ask.fence.extend(f);
+        }
+        along.0 = ask.fence.len();
+        for (name, [x, y], f) in r.along {
+            println!("corridor   {name} is kept: its strip is held for its bundle; these nets join {x} and {y} as it does, and go through it if they find no way round");
+            ask.fence.extend(f);
+            along.1.push(name);
         }
     }
     // A corridor: the new copper of these nets stays in a strip along the path given, and round
@@ -3026,6 +3036,12 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     let t0 = std::time::Instant::now();
     // The links to pads away from a corridor (ask.away) are told as left by the run itself.
     let mut done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    if !along.1.is_empty() && (done.unlaid || done.report.nets.iter().any(|x| x.2 > 0)) {
+        println!("corridor   no way round {}: these nets are laid again, through their strips", along.1.join(", "));
+        b = start.clone();
+        ask.fence.truncate(along.0);
+        done = link::run(&mut b, &ask, &p, &|line| println!("{line}"));
+    }
     // What --anew took up is the board's no more: a piece laid again just where one lay is this
     // run's to pull tight and to settle (issue #29, PCB-427). The first run's, as the board came:
     // the rounds of learning take up only what a run before them laid.

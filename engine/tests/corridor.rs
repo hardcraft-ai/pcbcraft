@@ -806,6 +806,34 @@ fn a_kept_corridor_holds_its_strip_before_it_is_laid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A net that joins the same two parts as a kept corridor's bundle goes round its strip while it
+/// can, and through it when there is no way round, as a clock pair goes with the address lines
+/// of a memory (PCB-485).
+#[test]
+fn a_net_of_the_same_two_parts_goes_through_a_kept_strip_with_no_way_round() {
+    let exe = env!("CARGO_BIN_EXE_pcbcraft");
+    let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-along-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("bus.kicad_pcb");
+    std::fs::write(&f, board_text()).unwrap();
+    // A strip across the whole board on F.Cu, from edge to edge.
+    let words: Vec<String> = ["--link", "D1,D2,D3", "--corridor", "20,-2,20,32", "--on", "F.Cu"].iter().map(|s| s.to_string()).collect();
+    corridor::keep(&f, corridor::Saved::new("BUS".into(), words)).unwrap();
+    let run = |words: &[&str]| {
+        let o = std::process::Command::new(exe).args(words).current_dir(&dir).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_NO_KICAD_CHECK", "1").env("PCBCRAFT_HOME", dir.join("home")).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let out = dir.join("through.kicad_pcb");
+    let said = run(&["route", f.to_str().unwrap(), "--link", "D6", "--on", "F.Cu", "-o", out.to_str().unwrap()]);
+    assert!(said.contains("these nets join J1 and J2 as it does") || said.contains("these nets join J2 and J1 as it does"), "{said}");
+    assert!(said.contains("corridor   no way round BUS: these nets are laid again, through their strips"), "{said}");
+    let b = kicad::load(&out).unwrap().0;
+    let d6 = b.net_id("D6").unwrap();
+    assert!(drc::check(&b).unconnected.iter().all(|u| u.0 != d6 || u.1 == 0), "D6 joined: {said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Lanes on the layer the parts on the way stand on get no via across: their pads are left out
 /// of the nets while the bundle is laid end to end, and the router joins each to its lane after
 /// (PCB-437).
