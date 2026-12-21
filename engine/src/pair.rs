@@ -12,6 +12,7 @@
 //! ball field between the balls, the room for the other balls' vias kept. Everything else on the
 //! board stays as it is.
 
+use crate::around::{Around, Piece};
 use crate::board::{AbsPad, Board, Keepout, NetClass, Track, Via};
 use crate::geom::Pt;
 use crate::route::RouteParams;
@@ -290,18 +291,10 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
     // point straight out may be taken by another pair that left the part before it (PCB-474).
     // Then farther out, or aside along the part's side, or out of another side.
     if split {
-        let r = (pitch + w) / 2.0 + clearance;
-        let on = a.layers;
-        let free = |q: Pt| {
-            board.tracks.iter().all(|x| x.net == p || x.net == n || on & (1 << x.layer) == 0 || crate::geom::dist_pt_seg(q, x.a, x.b) >= r + x.width / 2.0)
-                && board.vias.iter().all(|v| v.net == p || v.net == n || q.dist(v.pos) >= r + v.dia / 2.0)
-                && pair.pads.iter().all(|x| x.net == p || x.net == n || x.layers & on == 0 || x.shape.sdf(q) >= r)
-                // Nor in a fence of the run: an --avoid box, a strip held for a corridor.
-                && pair.fence.iter().filter(|k| k.no_tracks && k.layers & on != 0).all(|k| {
-                    let m = k.poly.len();
-                    !crate::geom::point_in_poly(q, &k.poly) && (0..m).all(|i| crate::geom::dist_pt_seg(q, k.poly[i], k.poly[(i + 1) % m]) >= r)
-                })
-        };
+        // Clear of other nets' copper and holes, the board's edge and keep-outs, and the run's
+        // fence.
+        let around = Around::new(board).fence(pair.fence).ignoring(&[p, n]);
+        let free = |q: Pt| around.free(board, Piece::Disc { at: q, r: (pitch + w) / 2.0, layers: a.layers }, p);
         if !free(at) {
             let to = mids[1 - e] - mid0;
             let mut dirs = vec![out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0];
@@ -470,9 +463,10 @@ fn walk(t: &Board, k: usize, ends: &[End; 2]) -> Result<Line, String> {
 /// The two tracks along the centre line, the best of a few ways to end it: the first whose two
 /// tracks keep their gap; or the line as it came, or why not.
 fn best_offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Result<(Vec<Track>, Vec<Via>), String> {
+    let around = Around::new(board).fence(pair.fence).ignoring(&[pair.p, pair.n]);
     let mut laid = Err(String::new());
     if let Some(squared) = squared(line, ends, pair.pitch) {
-        if let Ok(x) = offset(board, pair, ends, &squared) {
+        if let Ok(x) = offset(board, &around, pair, ends, &squared) {
             if apart(pair, ends, &x.0) {
                 laid = Ok(x);
             }
@@ -484,7 +478,7 @@ fn best_offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Resu
             if (front || back) && q.pts.len() == line.pts.len() {
                 continue;
             }
-            match offset(board, pair, ends, &q) {
+            match offset(board, &around, pair, ends, &q) {
                 Ok(x) if apart(pair, ends, &x.0) => {
                     laid = Ok(x);
                     break;
@@ -560,7 +554,7 @@ fn square(q: &mut Line, mid: Pt, out: Pt, pitch: f64) -> bool {
 }
 
 /// The two tracks along a centre line, with the vias and the leads into the pads; or why not.
-fn offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Result<(Vec<Track>, Vec<Via>), String> {
+fn offset(board: &Board, around: &Around, pair: &Pair, ends: &[End; 2], line: &Line) -> Result<(Vec<Track>, Vec<Via>), String> {
     let (p, n, w, vd, drill, clearance) = (pair.p, pair.n, pair.w, pair.vd, pair.drill, pair.class.clearance);
     let (pts, layers) = (&line.pts, &line.layers);
     // A micrometre more than the gap: the corners and the file's rounding must not bring the two
@@ -604,13 +598,9 @@ fn offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Result<(V
         pts[j] + m * (sign * s * f)
     };
     let reach = vd / 2.0 + w / 2.0 + clearance;
-    // Nor too near the copper of other nets: a via goes through every layer.
-    let clear_of_others = |v: Pt| {
-        let r = vd / 2.0 + clearance;
-        board.tracks.iter().all(|x| x.net == p || x.net == n || crate::geom::dist_pt_seg(v, x.a, x.b) >= r + x.width / 2.0 - 1e-6)
-            && board.vias.iter().all(|x| x.net == p || x.net == n || v.dist(x.pos) >= r + x.dia / 2.0 - 1e-6)
-            && pair.pads.iter().all(|x| x.net == p || x.net == n || x.shape.sdf(v) >= r - 1e-6)
-    };
+    // Nor too near the copper and holes of other nets, the edge or a keep-out: a via goes through
+    // every layer.
+    let clear_of_others = |v: Pt| around.free(board, Piece::Via { at: v, dia: vd, drill }, p);
     let mut vias_at: HashMap<usize, (Pt, f64)> = HashMap::new();
     for c in 1..last {
         if layers[c] == layers[c - 1] {

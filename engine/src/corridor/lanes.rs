@@ -351,55 +351,41 @@ pub(super) fn lanes_here(memo: &Escapes, b: &Board, nets: &[usize], path: &[Pt],
 }
 
 /// The things of other nets the lanes come too near, each named once where it itself stands: a
-/// via or a pad by its middle, a track by its ends (PCB-473). Not where the lanes touch them.
+/// via or a pad by its middle, a track by its ends (PCB-473). Not where the lanes touch them,
+/// nor the edge or a keep-out, which have no net to name.
 pub(super) fn in_the_way(b: &Board, lanes: &[Track]) -> Vec<String> {
-    use crate::geom::{dist_pt_seg, dist_seg_seg};
-    let pads = b.abs_pads();
+    use crate::around::{Around, Hit, Piece};
+    let around = Around::new(b);
     let mut out: Vec<String> = Vec::new();
-    let mut add = |s: String| {
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    };
     for t in lanes {
-        let half = t.width / 2.0;
-        for o in b.tracks.iter().filter(|o| o.net != t.net && o.layer == t.layer) {
-            if dist_seg_seg(t.a, t.b, o.a, o.b) < half + o.width / 2.0 + b.pair_clearance(t.net, o.net) - 1e-6 {
-                add(format!("track {} from ({:.2}, {:.2}) to ({:.2}, {:.2})", b.net_name(o.net), o.a.x, o.a.y, o.b.x, o.b.y));
-            }
-        }
-        for v in b.vias.iter().filter(|v| v.net != t.net && v.layer_mask(b.layers.len()) & (1 << t.layer) != 0) {
-            if dist_pt_seg(v.pos, t.a, t.b) < half + v.dia / 2.0 + b.via_gap(t.net, v) - 1e-6 {
-                add(format!("via {} at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y));
-            }
-        }
-        for ap in pads.iter().filter(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0) {
-            if ap.shape.dist_seg(t.a, t.b) < half + b.pair_clearance(t.net, ap.net) - 1e-6 {
-                add(format!("pad {}.{} at ({:.2}, {:.2})", b.parts[ap.part].refdes, b.parts[ap.part].pads[ap.pad].name, ap.shape.c.x, ap.shape.c.y));
+        for hit in around.hits(b, Piece::Seg { a: t.a, b: t.b, width: t.width, layer: t.layer }, t.net) {
+            let s = match hit {
+                Hit::Track(i) => {
+                    let o = &b.tracks[i];
+                    format!("track {} from ({:.2}, {:.2}) to ({:.2}, {:.2})", b.net_name(o.net), o.a.x, o.a.y, o.b.x, o.b.y)
+                }
+                Hit::Via(i) => {
+                    let v = &b.vias[i];
+                    format!("via {} at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y)
+                }
+                Hit::Pad(i) => {
+                    let ap = &around.pads()[i];
+                    format!("pad {}.{} at ({:.2}, {:.2})", b.parts[ap.part].refdes, b.parts[ap.part].pads[ap.pad].name, ap.shape.c.x, ap.shape.c.y)
+                }
+                Hit::Edge | Hit::Keepout => continue,
+            };
+            if !out.contains(&s) {
+                out.push(s);
             }
         }
     }
     out
 }
 
-/// How many things of other nets the lanes come too near: tracks, vias and pads on their layer,
-/// and the board's edge. A quick count for trying many paths; [`lanes`] is the judge.
-pub(super) fn blocked(b: &Board, pads: &[crate::board::AbsPad], lanes: &[Track]) -> usize {
-    use crate::geom::{dist_pt_seg, dist_seg_seg};
-    let mut n = 0;
-    for t in lanes {
-        let half = t.width / 2.0;
-        let mut bb = Aabb::empty();
-        bb.add(t.a);
-        bb.add(t.b);
-        let bb = bb.grow(half + 1.5);
-        let near = |p: Pt| p.x >= bb.lo.x && p.x <= bb.hi.x && p.y >= bb.lo.y && p.y <= bb.hi.y;
-        n += b.tracks.iter().filter(|o| o.net != t.net && o.layer == t.layer && (near(o.a) || near(o.b) || o.a.dist(o.b) > 1.0)).filter(|o| dist_seg_seg(t.a, t.b, o.a, o.b) < half + o.width / 2.0 + b.pair_clearance(t.net, o.net) - 1e-6).count();
-        n += b.vias.iter().filter(|v| v.net != t.net && near(v.pos) && v.layer_mask(b.layers.len()) & (1 << t.layer) != 0).filter(|v| dist_pt_seg(v.pos, t.a, t.b) < half + v.dia / 2.0 + b.via_gap(t.net, v) - 1e-6).count();
-        n += pads.iter().filter(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && near(ap.shape.c)).filter(|ap| ap.shape.dist_seg(t.a, t.b) < half + b.pair_clearance(t.net, ap.net) - 1e-6).count();
-        n += b.edges.iter().filter(|&&(m, e)| dist_seg_seg(t.a, t.b, m, e) < half + b.rules.edge_clearance - 1e-6).count();
-    }
-    n
+/// How many things the lanes come too near: tracks, vias and pads of other nets, the board's
+/// edge and its keep-outs. A quick count for trying many paths; [`lanes`] is the judge.
+pub(super) fn blocked(b: &Board, around: &crate::around::Around, lanes: &[Track]) -> usize {
+    lanes.iter().map(|t| around.hits(b, crate::around::Piece::Seg { a: t.a, b: t.b, width: t.width, layer: t.layer }, t.net).len()).sum()
 }
 
 /// The path with each of its legs moved aside by so much, to the left of the way it goes: the
@@ -568,7 +554,8 @@ pub(super) fn fit_here(memo: &Escapes, b: &Board, nets: &[usize], path: &[Pt], l
         }
     }
     starts.push((path.to_vec(), vec![0.0; legs], 0.0));
-    let cost = |way: &[Pt], by: &[f64]| lay(memo, b, nets, &moved(way, by), layer, track, gap, ends).map_or(usize::MAX, |bundle| blocked(b, &pads, &bundle.tracks));
+    let around = crate::around::Around::new(b);
+    let cost = |way: &[Pt], by: &[f64]| lay(memo, b, nets, &moved(way, by), layer, track, gap, ends).map_or(usize::MAX, |bundle| blocked(b, &around, &bundle.tracks));
     let mut first = Refused::Shape(String::new());
     for (way, by, aside) in &starts {
         let taken = moved(way, by);
