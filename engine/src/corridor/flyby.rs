@@ -111,7 +111,6 @@ pub fn tap(board: &Board, lanes: &mut Vec<Track>, nets: &[usize], q: usize, laye
     let s = steps(&from, &to, pitch);
     let jog = (0..m).map(|k| s[k] + (to[k] - from[k]).abs()).fold(0.0, f64::max);
     let (ua, ub) = (umin - r - jog, umax + r + jog);
-    let faults = |x: &Board| -> usize { crate::drc::check(x).violations.iter().filter(|v| crate::drc::is_fault(v.kind)).count() };
     let mut spread = lanes.clone();
     if tight {
         // Each lane piece must run past the whole stretch, the jogs at its ends included.
@@ -142,10 +141,10 @@ pub fn tap(board: &Board, lanes: &mut Vec<Track>, nets: &[usize], q: usize, laye
     }
     let mut test = board.clone();
     test.tracks.extend(lanes.iter().cloned());
-    let was = faults(&test);
+    let was = crate::drc::faults(&test);
     let mut test = board.clone();
     test.tracks.extend(spread.iter().cloned());
-    if faults(&test) > was {
+    if !crate::drc::new_faults(crate::drc::faults(&test), nets, &[&was]).is_empty() {
         return out;
     }
     let mut now = was;
@@ -159,8 +158,8 @@ pub fn tap(board: &Board, lanes: &mut Vec<Track>, nets: &[usize], q: usize, laye
         let v = Via { pos, dia, drill, net: ap.net, span: None, locked: false };
         test.tracks.push(stub.clone());
         test.vias.push(v.clone());
-        let f = faults(&test);
-        if f > now {
+        let f = crate::drc::faults(&test);
+        if !crate::drc::new_faults(f.clone(), nets, &[&now]).is_empty() {
             test.tracks.pop();
             test.vias.pop();
             continue;

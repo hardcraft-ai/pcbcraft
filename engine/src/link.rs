@@ -177,8 +177,9 @@ fn via_in_fence(fence: &[Keepout], v: &crate::board::Via, nl: usize) -> bool {
 /// corner it makes are gone; and a stub as short that ends on nothing is taken up. Kept only
 /// where that brings nothing too near anything else.
 fn drop_jogs(b: &mut Board, nets: &[usize]) {
-    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| drc::is_fault(v.kind)).count();
-    let was = faults(b);
+    let before = drc::check(b);
+    let open = before.missing_links();
+    let was: Vec<drc::Violation> = before.violations.into_iter().filter(|v| drc::is_fault(v.kind)).collect();
     let saved = b.tracks.clone();
     let pads = b.abs_pads();
     let mut dropped = 0;
@@ -222,8 +223,13 @@ fn drop_jogs(b: &mut Board, nets: &[usize]) {
         }
         break;
     }
-    if dropped > 0 && faults(b) > was {
-        b.tracks = saved;
+    if dropped > 0 {
+        // Nothing new too near anything, and no link opened.
+        let after = drc::check(b);
+        let open_now = after.missing_links();
+        if open_now > open || !drc::new_faults(after.violations.into_iter().filter(|v| drc::is_fault(v.kind)).collect(), nets, &[&was]).is_empty() {
+            b.tracks = saved;
+        }
     }
 }
 
@@ -333,9 +339,10 @@ fn run_lanes(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) ->
     b.parts.truncate(parts);
     drop_jogs(b, &seen);
     done.check = drc::check(b);
-    // The links told were counted with the lanes' pads; what is open now is counted without.
+    // The links told were counted with the lanes' pads; what is open now is counted without
+    // (drop_jogs opens none).
     for x in done.report.nets.iter_mut() {
-        x.2 = x.2.min(done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1));
+        x.2 = done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1);
     }
     done
 }
@@ -686,7 +693,6 @@ pub fn lay_kept(b: &mut Board, kept: &[(String, crate::board::Via)], p: &RoutePa
     if kept.is_empty() {
         return Vec::new();
     }
-    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| v.kind != "dangling").count();
     let chk = drc::check(b);
     let open: std::collections::HashSet<usize> = chk.airwires.iter().map(|w| w.2).collect();
     let pads = b.abs_pads();
@@ -697,17 +703,19 @@ pub fn lay_kept(b: &mut Board, kept: &[(String, crate::board::Via)], p: &RoutePa
             pads.iter().find(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6).is_some_and(|q| !b.vias.iter().any(|w| w.net == v.net && q.shape.sdf(w.pos) <= 1e-6) && !b.tracks.iter().any(|t| t.net == v.net && q.holds_end(t, 1e-6)))
         })
         .collect();
-    let was = chk.violations.iter().filter(|v| v.kind != "dangling").count();
+    let was: Vec<drc::Violation> = chk.violations.iter().filter(|v| drc::is_fault(v.kind)).cloned().collect();
+    let nets: Vec<usize> = todo.iter().map(|k| k.1.net).collect();
+    let brings = |b: &Board| !drc::new_faults(drc::faults(b), &nets, &[&was]).is_empty();
     let n0 = b.vias.len();
     b.vias.extend(todo.iter().map(|k| k.1.clone()));
     let mut laid: Vec<&str> = todo.iter().map(|k| k.0.as_str()).collect();
-    if faults(b) > was {
+    if brings(b) {
         // Copper laid since stands where one would go: one by one.
         b.vias.truncate(n0);
         laid.clear();
         for (name, v) in todo {
             b.vias.push(v.clone());
-            if faults(b) > was {
+            if brings(b) {
                 b.vias.pop();
             } else {
                 laid.push(name);
