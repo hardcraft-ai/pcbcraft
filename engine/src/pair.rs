@@ -511,9 +511,19 @@ fn escape(board: &Board, pair: &Pair, end: &End, fence: &[Keepout], params: &Rou
             }
             for &layer in &layers {
                 let mut k = 0;
+                let mut why = String::from("no room for the pair's start");
                 let found = loop {
                     let e = [via[0] + u * (k as f64 * g), via[1] + u * (k as f64 * g)];
                     if k > 0 && !(0..2).all(|j| free(Piece::Seg { a: via[j], b: e[j], width: w, layer })) {
+                        if debug {
+                            let h: Vec<String> = (0..2).flat_map(|j| around.hits(board, Piece::Seg { a: via[j], b: e[j], width: w, layer }, p)).take(2).map(|h| match h {
+                                crate::around::Hit::Track(i) => format!("{} L{}", board.net_name(board.tracks[i].net), board.tracks[i].layer),
+                                crate::around::Hit::Via(i) => format!("via {} at {:.2},{:.2}", board.net_name(board.vias[i].net), board.vias[i].pos.x, board.vias[i].pos.y),
+                                crate::around::Hit::Pad(i) => format!("pad {}", board.net_name(around.pads()[i].net)),
+                                other => format!("{other:?}"),
+                            }).collect();
+                            why = format!("blocked {k} pitch(es) out by {}", h.join(", "));
+                        }
                         break None;
                     }
                     if open(e[0]) && open(e[1]) {
@@ -530,7 +540,7 @@ fn escape(board: &Board, pair: &Pair, end: &End, fence: &[Keepout], params: &Rou
                 };
                 let Some(e) = found else {
                     if debug {
-                        eprintln!("  escape u {:.2},{:.2} sigma {sigma} layer {layer}: no way out", u.x, u.y);
+                        eprintln!("  escape u {:.2},{:.2} sigma {sigma} layer {layer}: no way out: {why}", u.x, u.y);
                     }
                     continue;
                 };
