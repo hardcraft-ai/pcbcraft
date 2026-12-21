@@ -40,6 +40,7 @@ pub mod hdi;
 pub mod habits;
 pub mod import;
 pub mod jig;
+pub mod finish;
 pub mod json;
 pub mod kicad;
 pub mod lend;

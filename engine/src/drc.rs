@@ -917,6 +917,27 @@ pub fn is_fault(kind: &str) -> bool {
     matches!(kind, "clearance" | "edge" | "keepout" | "via_pad" | "hole_to_hole")
 }
 
+/// The faults of a board ([`is_fault`]), by its own rules.
+pub fn faults(b: &Board) -> Vec<Violation> {
+    check(b).violations.into_iter().filter(|v| is_fault(v.kind)).collect()
+}
+
+/// Whether `v` is one of `old`: of the same kind between the same nets, and within 0.05 mm.
+pub fn among(v: &Violation, old: &[Violation]) -> bool {
+    old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)
+}
+
+/// Whether a fault touches any of `nets`.
+pub fn touches(v: &Violation, nets: &[usize]) -> bool {
+    nets.contains(&v.nets.0) || nets.contains(&v.nets.1)
+}
+
+/// The faults of `after` that touch `nets` and none of `before` (each a list of faults, as
+/// [`faults`] gives them) was.
+pub fn new_faults(after: Vec<Violation>, nets: &[usize], before: &[&[Violation]]) -> Vec<Violation> {
+    after.into_iter().filter(|v| touches(v, nets) && !before.iter().any(|old| among(v, old))).collect()
+}
+
 /// Holes nearer each other than the board's hole-to-hole distance, as KiCad counts them: every
 /// via and drilled pad against every other, of any nets (two vias of one net in one place too,
 /// KiCad's holes_co_located), with the check's tolerance of 1 µm. Pads of one part are left out

@@ -55,6 +55,39 @@ fn the_path_is_read_and_a_bad_one_refused() {
 }
 
 #[test]
+fn a_corridor_given_by_parts_is_read_as_the_command_line_reads_it() {
+    let b = board();
+    // The app gives the path as points: one that repeats the one before is taken out, as
+    // `parse` takes it out of the words.
+    let mut p = path();
+    p.insert(2, p[1]);
+    let on = vec!["B".to_string(), "F.Cu".to_string()];
+    let s = corridor::Spec::from_parts(&b, p, Some(2.0), &on, None).unwrap();
+    assert_eq!(s.path, path());
+    let at = |n: &str| b.layers.iter().position(|l| l == n).unwrap();
+    assert_eq!(s.on, vec![at("B.Cu"), at("F.Cu")], "the layers in the order named");
+    let e = corridor::Spec::from_parts(&b, path(), None, &["In7.Cu".to_string()], None).unwrap_err();
+    assert!(e.contains("--on In7.Cu") && e.contains("copper layers are"), "{e}");
+    assert!(corridor::Spec::from_parts(&b, vec![Pt::new(1.0, 1.0), Pt::new(1.0, 1.0)], None, &[], None).is_err());
+}
+
+#[test]
+fn a_pad_away_from_the_corridor_is_told_as_left_not_as_failed() {
+    let mut b = board();
+    let nets: Vec<usize> = (1..=NETS).collect();
+    let mut ask = link::Ask { nets, ..Default::default() };
+    let spec = corridor::Spec::from_parts(&b, path(), Some(6.0), &[], None).unwrap();
+    corridor::prepare(&b, &mut ask, &spec, &mut |_| {}).unwrap();
+    assert_eq!(ask.away.len(), 1, "{:?}", ask.away);
+    let said = std::cell::RefCell::new(Vec::<String>::new());
+    link::run(&mut b, &ask, &RouteParams::default(), &|l| said.borrow_mut().push(l));
+    let said = said.into_inner();
+    let tp = b.net_name(ask.away[0].0).to_string();
+    assert!(said.iter().any(|l| l.starts_with("  left ") && l.contains("TP1.1")), "{said:#?}");
+    assert!(!said.iter().any(|l| l.starts_with("  failed ") && l.contains(&tp)), "{said:#?}");
+}
+
+#[test]
 fn the_walls_close_round_the_strip_and_the_pads() {
     let b = board();
     let nets: Vec<usize> = (1..=NETS).collect();
@@ -119,9 +152,13 @@ fn the_lanes_lie_side_by_side_in_the_order_of_the_pads() {
     let mut blocked = b.clone();
     blocked.tracks.push(pcbcraft::board::Track { a: Pt::new(18.0, 20.0), b: Pt::new(18.0, 28.0), width: 0.2, layer: 0, net: 1, locked: true });
     let e = corridor::lanes(&blocked, &(2..=NETS).collect::<Vec<_>>(), &path(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Blocked { .. }), "{e}");
+    let e = e.to_string();
     assert!(e.contains("the way is not free"), "{e}");
     // A turn too sharp for the bundle is refused.
     let e = corridor::lanes(&b, &nets, &corridor::parse("5,8.5,12,8.5,12,10,5,10.5").unwrap(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Shape(_)), "{e}");
+    let e = e.to_string();
     assert!(e.contains("--corridor"), "{e}");
 }
 
@@ -212,9 +249,13 @@ fn a_leg_is_moved_aside_where_the_path_is_not_free() {
     b.tracks.push(pcbcraft::board::Track { a: Pt::new(20.0, 23.9), b: Pt::new(20.0, 24.1), width: 0.2, layer: 0, net: 1, locked: true });
     let nets: Vec<usize> = (2..=NETS).collect();
     let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(matches!(e, corridor::Refused::Blocked { .. }), "{e}");
+    let e = e.to_string();
     assert!(e.contains("the way is not free"), "{e}");
     // In a corridor no wider than the bundle there is nowhere to go.
     let narrow = corridor::fit(&b, &nets, &path(), 0, None, None, 2.0).unwrap_err();
+    assert!(matches!(narrow, corridor::Refused::BlockedAside { .. }), "{narrow}");
+    let narrow = narrow.to_string();
     assert!(narrow.contains("the way is not free"), "{narrow}");
     let (bundle, way, aside) = corridor::fit(&b, &nets, &path(), 0, None, None, 5.0).unwrap();
     assert!(aside > 1.0 && aside < 1.61, "{aside}");
@@ -528,6 +569,26 @@ fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
     assert!(b.tracks.iter().any(|t| t.net == d3 && t.a.y > 20.0) && !b.tracks.iter().any(|t| t.locked));
     let said = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft")).args(["corridors", f.to_str().unwrap()]).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_HOME", &dir).output().unwrap();
     assert!(String::from_utf8_lossy(&said.stdout).contains("corridor   BUS:"));
+    // The command line lays the same corridor as the same copper: the app takes the same way.
+    let cli_in = dir.join("cli.kicad_pcb");
+    let cli_out = dir.join("cli-out.kicad_pcb");
+    std::fs::write(&cli_in, board_text()).unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft"))
+        .args(["route", cli_in.to_str().unwrap(), "-o", cli_out.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--corridor-width", "5", "--on", "F.Cu"])
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", &dir)
+        .output()
+        .unwrap();
+    // TP1.1 is left open as told, so the run does not end whole: what matters is that it wrote.
+    assert!(String::from_utf8_lossy(&run.stdout).contains("wrote "), "{}", String::from_utf8_lossy(&run.stdout));
+    let cli = kicad::load(&cli_out).unwrap().0;
+    let copper = |b: &Board| {
+        let mut v: Vec<String> = b.tracks.iter().map(|t| format!("{} {} {:.3},{:.3} {:.3},{:.3}", b.net_name(t.net), t.layer, t.a.x, t.a.y, t.b.x, t.b.y)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(copper(&b), copper(&cli), "the app and the command line lay the corridor alike");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -589,6 +650,8 @@ fn a_way_not_free_names_what_stands_in_it_where_it_stands() {
     b.vias.push(pcbcraft::board::Via { pos: Pt::new(20.0, 24.0), dia: 0.6, drill: 0.3, net: gnd, span: None, locked: true });
     let nets: Vec<usize> = (1..=NETS).collect();
     let e = corridor::lanes(&b, &nets, &path(), 0, None, None).unwrap_err();
+    assert!(matches!(&e, corridor::Refused::Blocked { things, .. } if things.iter().any(|t| t.contains("via GND"))), "{e}");
+    let e = e.to_string();
     assert!(e.contains("via GND at (20.00, 24.00)"), "{e}");
 }
 

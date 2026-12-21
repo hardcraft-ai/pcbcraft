@@ -1644,12 +1644,11 @@ fn corridor_of(board: &Board, j: &Json) -> Result<CorridorAsk, String> {
         return Err("a corridor is a path of two points or more".into());
     }
     let on_names = strs("on");
-    let on: Vec<usize> = on_names.iter().map(|l| board.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("layer {l}: the board's copper layers are {}", board.layers.join(" ")))).collect::<Result<_, _>>()?;
     let (width, track, gap) = (num(j, "width").filter(|w| *w > 0.0), num(j, "track").filter(|w| *w > 0.0), num(j, "gap").filter(|w| *w > 0.0));
     let change_at = j.get("change_at").and_then(pt);
     let on_text = on_names.join(",");
     let ask = link::Ask { nets: link::nets_named(board, &names)?, fence: link::fence(board, &[], (!on_text.is_empty()).then_some(on_text.as_str()))?, width: track, gap, ..Default::default() };
-    let spec = corridor::Spec { path: path.clone(), width, on, change_at };
+    let spec = corridor::Spec::from_parts(board, path.clone(), width, &on_names, change_at)?;
     let name = j.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     // The words `route BOARD …` takes for it, as a corridor kept by name keeps them.
     let mm = |v: f64| format!("{}", (v * 1e4).round() / 1e4);
@@ -1706,33 +1705,18 @@ pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
         let lines = std::cell::RefCell::new(Vec::<String>::new());
         let laid = crate::corridor::prepare(&s.board, &mut ask, &spec, &mut |l| lines.borrow_mut().push(l))?;
         let p = route_params(&s.board, &j);
-        let before = s.board.clone();
+        let start = s.board.clone();
         let mut b = s.board.clone();
         let done = crate::link::run(&mut b, &ask, &p, &|l| lines.borrow_mut().push(l));
-        // Pulled tight inside the corridor, the lanes and what the board had held as they are.
-        let key = |t: &crate::board::Track| format!("{:.4},{:.4},{:.4},{:.4},{},{}", t.a.x, t.a.y, t.b.x, t.b.y, t.layer, t.net);
-        let held: std::collections::HashSet<String> = ask.lanes.iter().chain(before.tracks.iter()).map(key).collect();
-        let mut tight = b.clone();
-        let mut locked: Vec<String> = Vec::new();
-        for t in tight.tracks.iter_mut().filter(|t| !t.locked && held.contains(&key(t))) {
-            t.locked = true;
-            locked.push(key(t));
+        // As route --link: a bundle that joins nothing more is not kept, and what is kept is
+        // tidied up the same way (crate::finish::finish_run).
+        if let Some(why) = crate::link::not_worth_keeping(&start, &done, &ask) {
+            return Err(why.trim_start_matches("link       ").to_string());
         }
-        let own = tight.keepouts.len();
-        tight.keepouts.extend(laid.walls.iter().cloned());
-        let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &ask.nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
-        tight.keepouts.truncate(own);
-        for t in tight.tracks.iter_mut().filter(|t| t.locked && locked.contains(&key(t))) {
-            t.locked = false;
-        }
-        if !kept.all && rep.nets > 0 {
-            b = tight;
-        }
-        drc::drop_idle_vias(&mut b, &before);
-        for l in crate::link::lay_kept(&mut b, &done.kept, &p) {
-            lines.borrow_mut().push(l);
-        }
-        let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !laid.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
+        let before = crate::finish::without(&start, &done.taken_up);
+        let f = crate::finish::Finish { own_size: ask.width.is_some() || ask.gap.is_some(), matched: crate::finish::matched_nets(&s.path), ..Default::default() };
+        crate::finish::finish_run(&mut b, &before, &done, &ask, &laid.walls, &p, &f, &|l| lines.borrow_mut().push(l));
+        let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !ask.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
         s.board = b;
         s.router = None;
         let names: Vec<&str> = ask.nets.iter().map(|&n| s.board.net_name(n)).collect();

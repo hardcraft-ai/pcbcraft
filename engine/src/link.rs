@@ -33,6 +33,9 @@ pub struct Ask {
     /// Pads of the parts the bundle passes on its way (fly-by, `corridor::taps`), (part, pad),
     /// that have no stub yet: joined to the lanes after the bundle is laid from end to end.
     pub taps: Vec<(usize, usize)>,
+    /// Pads left open on purpose, by net (those away from a corridor, `corridor::prepare`): told
+    /// as left, not as links no way was found for, and not counted against the run.
+    pub away: Vec<(usize, Vec<String>)>,
 }
 
 /// How it went. The board is as it is to be written.
@@ -102,12 +105,8 @@ pub fn pair_named(b: &Board, v: &str) -> Result<(usize, usize), String> {
 
 /// The layers named by --on F.Cu,In2.Cu as a mask.
 pub fn on_layers(b: &Board, on: &str) -> Result<u32, String> {
-    let mut allowed = 0u32;
-    for l in on.split(',').map(|l| l.trim()).filter(|l| !l.is_empty()) {
-        let i = b.layers.iter().position(|x| x == l || x.trim_end_matches(".Cu") == l).ok_or_else(|| format!("--on {l}: the board's copper layers are {}", b.layers.join(" ")))?;
-        allowed |= 1 << i;
-    }
-    Ok(allowed)
+    let names: Vec<String> = on.split(',').map(str::to_string).collect();
+    Ok(crate::corridor::layer_list(b, &names)?.into_iter().fold(0u32, |m, i| m | 1 << i))
 }
 
 /// Where --on names layers that the class of a net keeps it off: the route of such a net is looked
@@ -181,8 +180,9 @@ fn via_in_fence(fence: &[Keepout], v: &crate::board::Via, nl: usize) -> bool {
 /// corner it makes are gone; and a stub as short that ends on nothing is taken up. Kept only
 /// where that brings nothing too near anything else.
 fn drop_jogs(b: &mut Board, nets: &[usize]) {
-    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| drc::is_fault(v.kind)).count();
-    let was = faults(b);
+    let before = drc::check(b);
+    let open = before.missing_links();
+    let was: Vec<drc::Violation> = before.violations.into_iter().filter(|v| drc::is_fault(v.kind)).collect();
     let saved = b.tracks.clone();
     let pads = b.abs_pads();
     let mut dropped = 0;
@@ -226,9 +226,44 @@ fn drop_jogs(b: &mut Board, nets: &[usize]) {
         }
         break;
     }
-    if dropped > 0 && faults(b) > was {
-        b.tracks = saved;
+    if dropped > 0 {
+        // Nothing new too near anything, and no link opened.
+        let after = drc::check(b);
+        let open_now = after.missing_links();
+        if open_now > open || !drc::new_faults(after.violations.into_iter().filter(|v| drc::is_fault(v.kind)).collect(), nets, &[&was]).is_empty() {
+            b.tracks = saved;
+        }
     }
+}
+
+/// Whether what a run laid anew is worth writing: nets laid anew (a pair, a bundle along a
+/// corridor, `--anew`) that leave no fewer of themselves open than they came with took their old
+/// copper up for nothing, and pieces of a bundle joined to nothing are no start (PCB-465,
+/// PCB-472). None when it is worth it (or nothing was laid anew); else the line that says why
+/// not, and the board is to be left as it was. `start`: the board as it came.
+pub fn not_worth_keeping(start: &Board, done: &Done, ask: &Ask) -> Option<String> {
+    if ask.pair.is_none() && !ask.anew && ask.lanes.is_empty() {
+        return None;
+    }
+    let open = |r: &drc::Report| r.unconnected.iter().filter(|u| ask.nets.contains(&u.0)).map(|u| u.1).sum::<usize>();
+    // Pads left away from a corridor on purpose are open before and after alike.
+    let told: usize = ask.away.iter().map(|x| x.1.len()).sum();
+    let (was, now) = (open(&drc::check(start)).saturating_sub(told), open(&done.check).saturating_sub(told));
+    // As many open as before, and some: nothing joined, only copper added.
+    if !(done.unlaid || now > was || (now == was && now > 0)) {
+        return None;
+    }
+    let what = if ask.pair.is_some() { "pair      " } else { "link      " };
+    let names: Vec<&str> = ask.nets.iter().map(|&n| start.net_name(n)).collect();
+    let mut list = names.iter().take(6).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > 6 {
+        list.push_str(&format!(" and {} more", names.len() - 6));
+    }
+    Some(if done.unlaid {
+        format!("{what} {list} not laid: no way was found for the pair; the board is left as it was and nothing is written")
+    } else {
+        format!("{what} {list} not laid: {now} link(s) of these nets would be open, {was} before; the board is left as it was and nothing is written")
+    })
 }
 
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
@@ -337,9 +372,10 @@ fn run_lanes(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) ->
     b.parts.truncate(parts);
     drop_jogs(b, &seen);
     done.check = drc::check(b);
-    // The links told were counted with the lanes' pads; what is open now is counted without.
+    // The links told were counted with the lanes' pads; what is open now is counted without
+    // (drop_jogs opens none).
     for x in done.report.nets.iter_mut() {
-        x.2 = x.2.min(done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1));
+        x.2 = done.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1);
     }
     done
 }
@@ -385,8 +421,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     b.vias.extend(ask.vias.iter().cloned());
     // A width, a gap and a via for this routing only: the nets go into a class of their own for it, and
     // the project's classes are left as they are.
-    let classes_before = (b.classes.clone(), b.net_class.clone());
-    let apart_before = (b.apart.clone(), b.class_layers.clone(), b.class_no_vias.clone());
+    let classes_before = b.keep_classes();
     if (ask.width.is_some() || ask.gap.is_some() || ask.via.is_some()) && pair.is_none() {
         let mut noted: Vec<String> = Vec::new();
         for &n in nets {
@@ -395,36 +430,16 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
                 say(format!("  note       --gap {g} is less than the {} mm of class {}: copper nearer than that is a fault by the project's rules, KiCad's check too, and is taken back", base.clearance, base.name));
                 noted.push(base.name.clone());
             }
-            // The class's wishes to keep apart go with it into the one for this routing.
-            let name = format!("link {}", b.net_name(n));
-            let wishes: Vec<(String, String, f64)> = b
-                .apart
-                .iter()
-                .filter_map(|(x, y, d)| match (x == &base.name, y == &base.name) {
-                    (true, _) => Some((name.clone(), y.clone(), *d)),
-                    (_, true) => Some((x.clone(), name.clone(), *d)),
-                    _ => None,
-                })
-                .collect();
-            b.apart.extend(wishes);
-            // So do its rules of layers and vias.
-            if let Some(l) = b.class_layers.iter().find(|(c, _)| *c == base.name).map(|x| x.1.clone()) {
-                b.class_layers.push((name.clone(), l));
-            }
-            if b.class_no_vias.contains(&base.name) {
-                b.class_no_vias.push(name.clone());
-            }
-            b.classes.push(crate::board::NetClass {
+            // The class's wishes to keep apart, and its rules of layers and vias, go with it
+            // into the one for this routing.
+            let class = crate::board::NetClass {
                 name: format!("link {}", b.net_name(n)),
                 clearance: ask.gap.unwrap_or(base.clearance),
                 track_width: ask.width.unwrap_or(base.track_width),
                 via_dia: ask.via.map_or(base.via_dia, |v| v.0),
                 via_drill: ask.via.map_or(base.via_drill, |v| v.1),
-            });
-            if b.net_class.len() <= n {
-                b.net_class.resize(n + 1, 0);
-            }
-            b.net_class[n] = b.classes.len();
+            };
+            b.add_run_class(class, &base.name, &[n], true);
         }
     }
     // Pads too narrow for the width asked: the track cannot leave them at full width.
@@ -503,16 +518,13 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
         None => {}
     }
-    (b.apart, b.class_layers, b.class_no_vias) = apart_before;
+    // The wishes to keep apart and the rules of layers are the project's again before the ends
+    // are tidied; the widths of this run hold until after.
+    (b.apart, b.class_layers, b.class_no_vias) = (classes_before.apart.clone(), classes_before.class_layers.clone(), classes_before.class_no_vias.clone());
     // The passes that tidy the ends lay only the new copper again: what the nets had before stays
     // as it was, held for the time of them.
-    let key = |t: &crate::board::Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
-    let old: std::collections::HashSet<_> = start.tracks.iter().filter(|t| !t.locked).map(key).collect();
-    for t in b.tracks.iter_mut() {
-        if !t.locked && old.contains(&key(t)) {
-            t.locked = true;
-        }
-    }
+    let old = crate::board::Held::loose(&start, |_| true, |_| false);
+    b.hold(&old);
     // Off-grid pads: the jog onto the grid is taken out where the run beside can move over. The
     // free router lays no such jog: it has no grid to step onto.
     let straight = if pair.is_some() || p.router == RouterKind::Free { 0 } else { crate::rework::straighten_ends(b, nets, p.grid) };
@@ -525,26 +537,21 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     // What the nets had before is theirs again to change.
-    for t in b.tracks.iter_mut() {
-        if t.locked && old.contains(&key(t)) {
-            t.locked = false;
-        }
-    }
-    (b.classes, b.net_class) = classes_before;
+    b.release(&old);
+    classes_before.restore(b);
     // A fault the new copper brought, by the project's own rules: the net it came with is taken
     // back to what it was, as copper refuses a new fault, and stays open with the fault named.
-    let faults = |x: &Board| -> Vec<drc::Violation> { drc::check(x).violations.into_iter().filter(|v| crate::drc::is_fault(v.kind)).collect() };
     let mut start_ruled = start.clone();
     (start_ruled.classes, start_ruled.net_class) = (b.classes.clone(), b.net_class.clone());
-    let old = faults(&start_ruled);
+    let old = drc::faults(&start_ruled);
     let faults_came = if ask.anew {
         let mut c = came.clone();
         (c.classes, c.net_class) = (b.classes.clone(), b.net_class.clone());
-        faults(&c)
+        drc::faults(&c)
     } else {
         Vec::new()
     };
-    let new: Vec<drc::Violation> = faults(b).into_iter().filter(|v| (nets.contains(&v.nets.0) || nets.contains(&v.nets.1)) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05)).collect();
+    let new = drc::new_faults(drc::faults(b), nets, &[&old]);
     let mut backed: Vec<usize> = nets.iter().copied().filter(|n| new.iter().any(|v| v.nets.0 == *n || v.nets.1 == *n)).collect();
     backed.dedup();
     for &n in &backed {
@@ -559,10 +566,10 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         let mut state = "so it stays as it was";
         if ask.anew {
             let mut with = b.clone();
-            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
-            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(crate::board::Track::key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             with.vias.extend(came.vias.iter().filter(|v| v.net == n && !b.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned());
-            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05) && !faults_came.iter().any(|o| o.kind == v.kind && o.nets == v.nets && o.at.dist(v.at) < 0.05));
+            let clash = !drc::new_faults(drc::faults(&with), &[n], &[&old, &faults_came]).is_empty();
             if clash {
                 state = "and the copper it came with no longer fits beside the new of the others: it is left without, open";
             } else {
@@ -599,16 +606,16 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             let mut with = b.clone();
             with.tracks.retain(|t| t.net != n || t.locked);
             with.vias.retain(|v| v.net != n || v.locked);
-            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(key).collect();
-            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&key(t))).cloned());
+            let have: std::collections::HashSet<_> = with.tracks.iter().filter(|t| t.net == n).map(crate::board::Track::key).collect();
+            with.tracks.extend(came.tracks.iter().filter(|t| t.net == n && !have.contains(&t.key())).cloned());
             let back: Vec<crate::board::Via> = came.vias.iter().filter(|v| v.net == n && !with.vias.iter().any(|x| x.net == n && x.pos.dist(v.pos) < 1e-4)).cloned().collect();
             with.vias.extend(back);
-            let clash = faults(&with).into_iter().any(|v| (v.nets.0 == n || v.nets.1 == n) && !old.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05) && !faults_came.iter().any(|f| f.kind == v.kind && f.nets == v.nets && f.at.dist(v.at) < 0.05));
+            let clash = !drc::new_faults(drc::faults(&with), &[n], &[&old, &faults_came]).is_empty();
             if clash || open_of(&with).get(&n).copied().unwrap_or(0) > w {
                 say(format!("  open       {}: laid again it has {o} link(s) open where it came with {w}, and the copper it came with no longer fits beside the new of the others: it is left open", b.net_name(n)));
                 continue;
             }
-            let carried: Vec<String> = faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
+            let carried: Vec<String> = drc::faults(&with).iter().filter(|v| v.nets.0 == n || v.nets.1 == n).take(3).map(|v| format!("{} at ({:.2}, {:.2}) {:.3} mm, needs {:.3}", v.what, v.at.x, v.at.y, v.actual.max(0.0), v.required)).collect();
             *b = with;
             backed.push(n);
             if carried.is_empty() {
@@ -637,7 +644,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         let anew: Vec<&str> = if ask.anew { nets.iter().map(|&n| b.net_name(n)).collect() } else { Vec::new() };
         // A net taken back and whole again is not told as failed.
         let whole: Vec<usize> = backed.iter().copied().filter(|n| open_now.get(n).copied().unwrap_or(0) == 0).collect();
-        for l in failed_lines_but(b, r, &whole) {
+        for l in failed_lines_but(b, r, &whole, &ask.away) {
             say(laid_again_already(l, &anew));
         }
         for l in fenced_pads(b, r, fence, &whole) {
@@ -647,8 +654,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // What leads nowhere is taken up: a track cut where another meets it part-way, a via that
     // joins one layer only, and on until every end meets something.
     // The vias the nets had before stay, set by hand or by `copper --via` for the router to use.
-    let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
-    let old_vias: std::collections::HashSet<_> = start.vias.iter().filter(|v| !v.locked).map(vkey).collect();
+    let old_vias = crate::board::Held::loose(&start, |_| false, |_| true);
     // But not one in a pad of its net that the routing left joining one layer: its tracks and the
     // pad all on the pad's layer, the hole carries nothing (an earlier run's via in the pad that
     // this one went round by the pad's own layer).
@@ -662,16 +668,12 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     };
     let idle: Vec<bool> = b.vias.iter().map(|v| nets.contains(&v.net) && idle_in_pad(b, v)).collect();
     for (v, idle) in b.vias.iter_mut().zip(idle) {
-        v.locked |= old_vias.contains(&vkey(v)) && !idle;
+        v.locked |= old_vias.vias.contains(&v.key()) && !idle;
     }
     // A net taken back is as it was, loose ends and all: the tidy is for what this routing laid.
     let tidied: Vec<usize> = nets.iter().copied().filter(|n| !backed.contains(n)).collect();
     let (tidy, tidy_vias) = drc::tidy(b, &tidied, 2);
-    for v in b.vias.iter_mut() {
-        if old_vias.contains(&vkey(v)) {
-            v.locked = false;
-        }
-    }
+    b.release(&old_vias);
     if tidy + tidy_vias > 0 {
         say(format!("  tidy       {tidy} track(s) and {tidy_vias} via(s) of these nets that led nowhere taken up or cut short"));
     }
@@ -724,7 +726,6 @@ pub fn lay_kept(b: &mut Board, kept: &[(String, crate::board::Via)], p: &RoutePa
     if kept.is_empty() {
         return Vec::new();
     }
-    let faults = |x: &Board| drc::check(x).violations.iter().filter(|v| v.kind != "dangling").count();
     let chk = drc::check(b);
     let open: std::collections::HashSet<usize> = chk.airwires.iter().map(|w| w.2).collect();
     let pads = b.abs_pads();
@@ -735,17 +736,19 @@ pub fn lay_kept(b: &mut Board, kept: &[(String, crate::board::Via)], p: &RoutePa
             pads.iter().find(|q| q.net == v.net && q.shape.sdf(v.pos) <= 1e-6).is_some_and(|q| !b.vias.iter().any(|w| w.net == v.net && q.shape.sdf(w.pos) <= 1e-6) && !b.tracks.iter().any(|t| t.net == v.net && q.holds_end(t, 1e-6)))
         })
         .collect();
-    let was = chk.violations.iter().filter(|v| v.kind != "dangling").count();
+    let was: Vec<drc::Violation> = chk.violations.iter().filter(|v| drc::is_fault(v.kind)).cloned().collect();
+    let nets: Vec<usize> = todo.iter().map(|k| k.1.net).collect();
+    let brings = |b: &Board| !drc::new_faults(drc::faults(b), &nets, &[&was]).is_empty();
     let n0 = b.vias.len();
     b.vias.extend(todo.iter().map(|k| k.1.clone()));
     let mut laid: Vec<&str> = todo.iter().map(|k| k.0.as_str()).collect();
-    if faults(b) > was {
+    if brings(b) {
         // Copper laid since stands where one would go: one by one.
         b.vias.truncate(n0);
         laid.clear();
         for (name, v) in todo {
             b.vias.push(v.clone());
-            if faults(b) > was {
+            if brings(b) {
                 b.vias.pop();
             } else {
                 laid.push(name);
@@ -786,11 +789,12 @@ pub fn laid_again_already(line: String, anew: &[&str]) -> String {
 /// What the router warns of, the plane nets, and every net that did not get through with the
 /// reason why.
 pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
-    failed_lines_but(b, r, &[])
+    failed_lines_but(b, r, &[], &[])
 }
 
-/// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28).
-pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
+/// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28). A net
+/// whose links open are just its pads in `away` (left open on purpose) is told as left.
+pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, Vec<String>)]) -> Vec<String> {
     let mut out = Vec::new();
     for w in &r.warnings {
         out.push(format!("  warning: {w}"));
@@ -813,6 +817,10 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize]) -> Vec<String> {
             (None, w) if w >= k => "fixed copper is in the way: no route even with every other net yielding",
             _ => "partly fixed copper, partly other nets in the way",
         };
+        if let Some((_, pads)) = away.iter().find(|x| x.0 == n && x.1.len() == k) {
+            out.push(format!("  left       {}: {} away from the corridor, as told (pcbcraft route BOARD --link {} joins it afterwards)", b.net_name(n), pads.join(", "), b.net_name(n)));
+            continue;
+        }
         out.push(format!("  failed     {} ({} link(s)): {why}", b.net_name(n), k));
         // A supply with many links open and no zone: tracks are the wrong tool for it.
         if k >= 8 && crate::names::supply(b.net_name(n)) && b.zone_layers(n) == 0 {

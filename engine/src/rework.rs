@@ -357,22 +357,8 @@ pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], 
     if !todo.is_empty() {
         // Their own copper is held for the time of the routing: the router builds on it and
         // takes none of it up.
-        let held: HashSet<(i64, i64, i64, i64, usize)> = board
-            .tracks
-            .iter()
-            .filter(|t| !t.locked && todo.contains(&t.net))
-            .map(|t| {
-                let (a, b) = (key(t.a), key(t.b));
-                (a.0, a.1, b.0, b.1, t.net)
-            })
-            .collect();
-        let held_vias: HashSet<((i64, i64), usize)> = board.vias.iter().filter(|v| !v.locked && todo.contains(&v.net)).map(|v| (key(v.pos), v.net)).collect();
-        for t in board.tracks.iter_mut().filter(|t| todo.contains(&t.net)) {
-            t.locked = true;
-        }
-        for v in board.vias.iter_mut().filter(|v| todo.contains(&v.net)) {
-            v.locked = true;
-        }
+        let held = crate::board::Held::loose(board, |t| todo.contains(&t.net), |v| todo.contains(&v.net));
+        board.hold(&held);
         let fences = board.keepouts.len();
         board.keepouts.extend(fence.iter().cloned());
         let mut p = params.clone();
@@ -380,17 +366,7 @@ pub fn link(board: &mut Board, nets: &[usize], fence: &[crate::board::Keepout], 
         p.only_nets = todo.clone();
         router = Some(route::route(board, &p, cb));
         board.keepouts.truncate(fences);
-        for t in board.tracks.iter_mut() {
-            let (a, b) = (key(t.a), key(t.b));
-            if t.locked && held.contains(&(a.0, a.1, b.0, b.1, t.net)) {
-                t.locked = false;
-            }
-        }
-        for v in board.vias.iter_mut() {
-            if v.locked && held_vias.contains(&(key(v.pos), v.net)) {
-                v.locked = false;
-            }
-        }
+        board.release(&held);
     }
     let after = open_of(board);
     for &n in nets {
