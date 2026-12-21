@@ -370,7 +370,8 @@ The app does the same from two calls a page can make while a corridor is drawn o
 `corridor_preview` lays the lanes and vias the bundle would get and shows them, with what the command above would
 say, without changing the board, so the path can be moved until it fits; `corridor_route` lays and routes it as
 one step that can be undone, a restore point like any routing, and with a name keeps the corridor with the
-project as `--name` does. Both take the nets, the path, and as wished the width, the layers, the point of the
+project as `--name` does. It takes the same way as the command: a bundle that joins nothing more is refused
+and the board stays as it was, and what is laid is tidied up the same way. Both take the nets, the path, and as wished the width, the layers, the point of the
 layer change, the track width and gap and the name; the answer names the route command that would do the same.
 
 ### Moving a part after routing

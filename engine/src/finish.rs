@@ -6,6 +6,41 @@
 use crate::board::Board;
 use crate::drc;
 
+/// The nets the project holds to a length (its .kicad_dru beside the board): the tidying leaves
+/// them as they are.
+pub fn matched_nets(board: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(board.with_extension("kicad_dru")).map(|t| crate::classes::read_matches(&t).into_iter().flat_map(|m| m.nets).collect()).unwrap_or_default()
+}
+
+/// The tidying after a linking run (`route --link`, `--pair`, a corridor from the command line
+/// or the app): the run's fences held while its copper is pulled tight, inside the corridor's
+/// `walls` with the lanes held as laid where there are walls, then the vias in pads that FLUVA
+/// planned and no path came to. `before`: the board as it came, without what the run took up
+/// (`without`).
+pub fn finish_run(b: &mut Board, before: &Board, done: &crate::link::Done, ask: &crate::link::Ask, walls: &[crate::board::Keepout], p: &crate::route::RouteParams, f: &Finish, say: &dyn Fn(String)) {
+    let corners = p.router == crate::route::RouterKind::Free;
+    // The fences of this run hold for the tidy too: pulled tight past them the new copper would
+    // be drawn back through a strip held for a corridor or a box --avoid kept it out of.
+    let fenced = b.keepouts.len();
+    b.keepouts.extend(ask.fence.iter().filter(|k| k.no_tracks || k.no_vias).cloned());
+    if walls.is_empty() {
+        tighten_after(b, before, f, corners, say);
+    } else {
+        // Tidied up inside the corridor still, the lanes held as they were laid: pulled tight
+        // without its walls the bundle would be drawn straight across the board.
+        let mut held = came_with(before, &ask.nets);
+        held.tracks.extend(ask.lanes.iter().filter(|l| b.tracks.iter().any(|t| t.key() == l.key())).cloned());
+        let own = b.keepouts.len();
+        b.keepouts.extend(walls.iter().cloned());
+        tighten_after(b, &held, f, corners, say);
+        b.keepouts.truncate(own);
+    }
+    b.keepouts.truncate(fenced);
+    for l in crate::link::lay_kept(b, &done.kept, p) {
+        say(l);
+    }
+}
+
 /// What a run asked that bears on the tidying after it.
 #[derive(Clone, Debug, Default)]
 pub struct Finish {

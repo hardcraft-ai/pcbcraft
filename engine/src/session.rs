@@ -1705,25 +1705,18 @@ pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
         let lines = std::cell::RefCell::new(Vec::<String>::new());
         let laid = crate::corridor::prepare(&s.board, &mut ask, &spec, &mut |l| lines.borrow_mut().push(l))?;
         let p = route_params(&s.board, &j);
-        let before = s.board.clone();
+        let start = s.board.clone();
         let mut b = s.board.clone();
         let done = crate::link::run(&mut b, &ask, &p, &|l| lines.borrow_mut().push(l));
-        // Pulled tight inside the corridor, the lanes and what the board had held as they are.
-        let mut tight = b.clone();
-        let locked = tight.hold(&crate::board::Held::tracks(ask.lanes.iter().chain(before.tracks.iter())));
-        let own = tight.keepouts.len();
-        tight.keepouts.extend(laid.walls.iter().cloned());
-        let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &ask.nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
-        tight.keepouts.truncate(own);
-        tight.release(&locked);
-        if !kept.all && rep.nets > 0 {
-            b = tight;
+        // As route --link: a bundle that joins nothing more is not kept, and what is kept is
+        // tidied up the same way (crate::finish::finish_run).
+        if let Some(why) = crate::link::not_worth_keeping(&start, &done, &ask) {
+            return Err(why.trim_start_matches("link       ").to_string());
         }
-        drc::drop_idle_vias(&mut b, &before);
-        for l in crate::link::lay_kept(&mut b, &done.kept, &p) {
-            lines.borrow_mut().push(l);
-        }
-        let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !laid.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
+        let before = crate::finish::without(&start, &done.taken_up);
+        let f = crate::finish::Finish { own_size: ask.width.is_some() || ask.gap.is_some(), matched: crate::finish::matched_nets(&s.path), ..Default::default() };
+        crate::finish::finish_run(&mut b, &before, &done, &ask, &laid.walls, &p, &f, &|l| lines.borrow_mut().push(l));
+        let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !ask.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
         s.board = b;
         s.router = None;
         let names: Vec<&str> = ask.nets.iter().map(|&n| s.board.net_name(n)).collect();

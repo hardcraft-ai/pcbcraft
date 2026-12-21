@@ -3038,26 +3038,7 @@ fn route_link(a: &Args) -> Result<Linked, String> {
         println!("{why}");
         return Ok(Linked { written: false, good: false });
     }
-    // The fences of this run hold for the tidy too: pulled tight past them the new copper would
-    // be drawn back through a strip held for a corridor or a box --avoid kept it out of.
-    let fenced = b.keepouts.len();
-    b.keepouts.extend(ask.fence.iter().filter(|k| k.no_tracks || k.no_vias).cloned());
-    if walls.is_empty() {
-        pcbcraft::finish::tighten_after(&mut b, &before, &finish_of(a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-    } else {
-        // Tidied up inside the corridor still, the lanes held as they were laid: pulled tight
-        // without its walls the bundle would be drawn straight across the board.
-        let mut held = pcbcraft::finish::came_with(&before, &ask.nets);
-        held.tracks.extend(ask.lanes.iter().filter(|l| b.tracks.iter().any(|t| t.key() == l.key())).cloned());
-        let own = b.keepouts.len();
-        b.keepouts.extend(walls);
-        pcbcraft::finish::tighten_after(&mut b, &held, &finish_of(a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-        b.keepouts.truncate(own);
-    }
-    b.keepouts.truncate(fenced);
-    for l in link::lay_kept(&mut b, &done.kept, &p) {
-        println!("{l}");
-    }
+    pcbcraft::finish::finish_run(&mut b, &before, &done, &ask, &walls, &p, &finish_of(a), &|l| println!("{l}"));
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -3583,7 +3564,7 @@ fn finish_of(a: &Args) -> pcbcraft::finish::Finish {
         no_tighten: a.has("no-tighten"),
         own_size: a.has("width") || a.has("gap"),
         pair: a.has("pair"),
-        matched: a.board().ok().and_then(|p| std::fs::read_to_string(p.with_extension("kicad_dru")).ok()).map(|t| pcbcraft::classes::read_matches(&t).into_iter().flat_map(|m| m.nets).collect()).unwrap_or_default(),
+        matched: a.board().map(|p| pcbcraft::finish::matched_nets(&p)).unwrap_or_default(),
     }
 }
 

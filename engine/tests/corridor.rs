@@ -569,6 +569,26 @@ fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
     assert!(b.tracks.iter().any(|t| t.net == d3 && t.a.y > 20.0) && !b.tracks.iter().any(|t| t.locked));
     let said = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft")).args(["corridors", f.to_str().unwrap()]).env("PCBCRAFT_NO_DAEMON", "1").env("PCBCRAFT_HOME", &dir).output().unwrap();
     assert!(String::from_utf8_lossy(&said.stdout).contains("corridor   BUS:"));
+    // The command line lays the same corridor as the same copper: the app takes the same way.
+    let cli_in = dir.join("cli.kicad_pcb");
+    let cli_out = dir.join("cli-out.kicad_pcb");
+    std::fs::write(&cli_in, board_text()).unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_pcbcraft"))
+        .args(["route", cli_in.to_str().unwrap(), "-o", cli_out.to_str().unwrap(), "--link", "D1,D2,D3,D4,D5,D6", "--corridor", "5,8.5,12,8.5,12,24,28,24,28,8.5,35,8.5", "--corridor-width", "5", "--on", "F.Cu"])
+        .env("PCBCRAFT_NO_DAEMON", "1")
+        .env("PCBCRAFT_NO_KICAD_CHECK", "1")
+        .env("PCBCRAFT_HOME", &dir)
+        .output()
+        .unwrap();
+    // TP1.1 is left open as told, so the run does not end whole: what matters is that it wrote.
+    assert!(String::from_utf8_lossy(&run.stdout).contains("wrote "), "{}", String::from_utf8_lossy(&run.stdout));
+    let cli = kicad::load(&cli_out).unwrap().0;
+    let copper = |b: &Board| {
+        let mut v: Vec<String> = b.tracks.iter().map(|t| format!("{} {} {:.3},{:.3} {:.3},{:.3}", b.net_name(t.net), t.layer, t.a.x, t.a.y, t.b.x, t.b.y)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(copper(&b), copper(&cli), "the app and the command line lay the corridor alike");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
