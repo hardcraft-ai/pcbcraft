@@ -59,8 +59,10 @@ mod sys {
         field("VmRSS:")
     }
 
+    /// The kernel brings its high-water mark up to the resident set only now and then: never
+    /// less than that.
     pub fn peak() -> Option<u64> {
-        field("VmHWM:")
+        Some(field("VmHWM:")?.max(field("VmRSS:")?))
     }
 }
 
