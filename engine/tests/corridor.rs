@@ -536,10 +536,14 @@ fn a_bundle_passing_parts_on_its_way_gives_each_pad_a_stub_from_its_lane() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The app's tests set PCBCRAFT_HOME for the whole process: one at a time.
+static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A corridor drawn in the app: seen first as lanes with the board unchanged, then laid and
 /// routed as one step that can be undone, and kept by name with the project (PCB-435).
 #[test]
 fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
     use pcbcraft::json::Json;
     use pcbcraft::session;
     let dir = std::env::temp_dir().join(format!("pcbcraft-corridor-app-{}", std::process::id()));
@@ -597,6 +601,7 @@ fn a_corridor_drawn_in_the_app_is_seen_then_routed_and_kept() {
 /// is routed round it, and the board ends whole with nothing left locked (PCB-480 step 11).
 #[test]
 fn the_app_lays_a_kept_corridor_first_when_it_routes_the_whole_board() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
     use pcbcraft::json::Json;
     use pcbcraft::session;
     use std::sync::mpsc;
