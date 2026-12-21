@@ -4,6 +4,16 @@ The extension is released with the `pcbcraft` program and carries its version: w
 release is in [the releases](https://github.com/hardcraft-ai/pcbcraft/releases). Here is what changed in the
 extension itself.
 
+## 0.1.12
+
+Nothing new in the extension itself: it carries the program's 0.1.12. Buses are laid in corridors: `route --corridor`
+leads a bundle of nets side by side along a path, changes layer at one place or across the layers of `--on` when it
+is too wide for one, passes the parts on the way (fly-by), stops at the edge of a ball field and leads each line on to
+its ball; corridors are kept by name, held against later runs and laid first by a whole routing, in the desktop app
+too. `route --pair` lays pairs of more than two pads, fans out of ball fields between the balls and finds room for a
+second pair. Lengths can be held against a clock's, `planes --island` makes supplies' islands on a plane layer, `tune`
+keeps hole clearances, and `check` counts holes too near each other. Inside, the routing code was put in order.
+
 ## 0.1.11
 
 Nothing new in the extension itself: it carries the program's 0.1.11. In the schematic a name goes with the wire it
