@@ -3280,7 +3280,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         } else if let (Some(name), true) = (a.get("name"), a.has("corridor")) {
             // With the board written: the one routed again later.
             let board = a.out(&a.board()?)?;
-            let had = pcbcraft::corridor::keep(&board, pcbcraft::corridor::Saved { name: name.to_string(), args: corridor_words(argv, &a) })?;
+            let had = pcbcraft::corridor::keep(&board, pcbcraft::corridor::Saved::new(name.to_string(), corridor_words(argv, &a)))?;
             println!(
                 "corridor   {name} {} in {}: pcbcraft route {} lays it first, before the rest (--no-corridors leaves it out; pcbcraft corridors BOARD lists them)",
                 if had { "kept anew" } else { "kept" },
@@ -3295,40 +3295,15 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     let board_path = a.board()?;
     let out = a.out(&board_path)?;
-    // The corridors kept with the board are laid first, each as it was laid when named, and held
-    // while the rest is routed round them (PCB-434).
+    // The corridors kept with the board are laid first, in memory, each as it was laid when named,
+    // with this routing's settings, and held while the rest is routed round them (PCB-434).
     let kept = if a.has("no-corridors") { Vec::new() } else { pcbcraft::corridor::saved(&board_path)? };
-    let mut src = board_path.clone();
-    let mut corridor_names: Vec<String> = Vec::new();
-    let mut laid = 0;
-    for c in &kept {
-        println!("corridor   {}: pcbcraft route BOARD {}", c.name, c.args.join(" "));
-        let mut words = vec![src.display().to_string()];
-        words.extend(c.args.iter().cloned());
-        words.extend(["-o".to_string(), out.display().to_string()]);
-        match Args::parse(&words, ROUTE_FLAGS).and_then(|la| route_link(&la)) {
-            // Written: the rest is routed on from it, with the corridor's copper held.
-            Ok(l) if l.written => {
-                src = out.clone();
-                laid += 1;
-                corridor_names.extend(pcbcraft::corridor::link_words(&c.args));
-            }
-            Ok(_) => println!("corridor   {}: not laid; its nets are routed with the rest", c.name),
-            Err(e) => println!("corridor   {}: not laid ({e}); the rest is routed without it", c.name),
-        }
-    }
-    let (mut b, doc) = kicad::load(&src)?;
-    let corridor_nets: Vec<usize> = if corridor_names.is_empty() { Vec::new() } else { pcbcraft::link::nets_named(&b, &corridor_names).unwrap_or_default() };
-    // Held as locked copper for the routing, let go after it.
-    let held = pcbcraft::board::Held::loose(&b, |t| corridor_nets.contains(&t.net), |v| corridor_nets.contains(&v.net));
-    b.hold(&held);
-    if laid > 0 {
-        println!("corridor   {laid} kept corridor(s) laid, their copper held while the rest is routed");
-    }
+    let (mut b, doc) = kicad::load(&board_path)?;
     apply_rules(&mut b, &a)?;
     let mut p = route_params(&b, &a)?;
     let raise = raise_open_of(&a)?;
     pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
+    let held = pcbcraft::corridor::lay_kept_first(&mut b, &kept, &p, &pcbcraft::finish::matched_nets(&board_path), &|l| println!("{l}"));
     b.drop_copper();
     // What the board keeps of the copper it came with: the locked. A board that was routed
     // before comes with that routing in it, and a piece laid again just where one lay then is
@@ -3380,7 +3355,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("{l}");
     }
     b.release(&held);
-    save_over(&b, &doc, &src, &out, &kicad::SaveOptions::default())?;
+    save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
     // What would get the links left open routed, kind by kind (GitHub #33).
