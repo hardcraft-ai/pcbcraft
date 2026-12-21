@@ -6,9 +6,9 @@
 //! apart. A bump is laid only where all of it keeps the clearance to everything else, so the
 //! board is as legal after as before. Where there is no room the net stays short, and says so.
 
-use crate::board::{Board, PadKind, Track};
+use crate::board::{Board, Track};
 use crate::classes::Match;
-use crate::geom::{dist_pt_seg, dist_seg_seg, point_in_poly, Pt};
+use crate::geom::{dist_pt_seg, dist_seg_seg, Pt};
 use crate::maker::Stackup;
 
 #[derive(Clone, Debug)]
@@ -187,83 +187,9 @@ fn added(a: f64, c: f64) -> f64 {
     2.0 * a - c * (8.0 - 4.0 * std::f64::consts::SQRT_2)
 }
 
-/// Everything a new piece of track must keep clear of.
-struct Around<'a> {
-    board: &'a Board,
-    pads: Vec<crate::board::AbsPad>,
-    /// Keep-out outlines for tracks, on the board, with their layers.
-    keepouts: Vec<(Vec<Pt>, u32)>,
-    lo: Pt,
-    hi: Pt,
-}
-
-impl Around<'_> {
-    fn new(board: &Board) -> Around<'_> {
-        let mut keepouts: Vec<(Vec<Pt>, u32)> = board.keepouts.iter().filter(|k| k.no_tracks).map(|k| (k.poly.clone(), k.layers)).collect();
-        for part in &board.parts {
-            keepouts.extend(part.keepouts.iter().filter(|k| k.no_tracks).map(|k| (k.poly.iter().map(|&p| part.to_abs(p)).collect(), k.layers)));
-        }
-        let bb = board.bbox();
-        Around { board, pads: board.abs_pads(), keepouts, lo: bb.lo, hi: bb.hi }
-    }
-
-    /// May a piece of track of this net lie from `a` to `b`? `host` is the track it is cut
-    /// from, `laid` what the same run has laid already.
-    fn clear(&self, a: Pt, b: Pt, width: f64, layer: usize, net: usize, host: usize, tracks: &[Track], laid: &[(Pt, Pt)]) -> bool {
-        let b0 = self.board;
-        let cl = |other: usize| b0.pair_clearance(net, other) + 1e-4;
-        // A drilled hole wants the board's hole clearance to its edge, as the check counts it:
-        // past the ring round it, what is left of that.
-        let by_hole = |ring: f64| (b0.rules.hole_clearance - ring).max(0.0) + 1e-4;
-        let edge = b0.rules.edge_clearance.max(0.0);
-        for p in [a, b] {
-            if p.x < self.lo.x + edge || p.x > self.hi.x - edge || p.y < self.lo.y + edge || p.y > self.hi.y - edge {
-                return false;
-            }
-        }
-        if b0.edges.iter().any(|e| dist_seg_seg(a, b, e.0, e.1) < width / 2.0 + edge) {
-            return false;
-        }
-        for (i, t) in tracks.iter().enumerate() {
-            if i == host || t.layer != layer {
-                continue;
-            }
-            // Its own net's other tracks too: touching one would be a second way round.
-            if dist_seg_seg(a, b, t.a, t.b) < width / 2.0 + t.width / 2.0 + cl(t.net) {
-                return false;
-            }
-        }
-        // Bumps laid before this one, further along the same net.
-        if laid.iter().any(|&(p, q)| dist_seg_seg(a, b, p, q) < 2.0 * width) {
-            return false;
-        }
-        if b0.vias.iter().any(|v| dist_pt_seg(v.pos, a, b) < width / 2.0 + v.dia / 2.0 + cl(v.net).max(by_hole((v.dia - v.drill) / 2.0))) {
-            return false;
-        }
-        for pad in &self.pads {
-            let hole = pad.kind != PadKind::Smd;
-            if !hole && pad.layers & (1 << layer) == 0 {
-                continue;
-            }
-            let keep = match pad.kind {
-                PadKind::NpThru => cl(pad.net).max(b0.rules.hole_clearance),
-                PadKind::Thru if pad.drill > 0.0 => cl(pad.net).max(by_hole(pad.ring)),
-                _ => cl(pad.net),
-            };
-            if pad.shape.dist_seg(a, b) < width / 2.0 + keep {
-                return false;
-            }
-        }
-        for (poly, layers) in &self.keepouts {
-            if layers & (1 << layer) != 0 && poly.len() >= 3 {
-                let cuts = (0..poly.len()).any(|i| dist_seg_seg(a, b, poly[i], poly[(i + 1) % poly.len()]) < width / 2.0);
-                if cuts || point_in_poly(a, poly) || point_in_poly(b, poly) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
+/// Clear of the bumps laid before this one, further along the same net.
+fn clear_of_laid(a: Pt, b: Pt, width: f64, laid: &[(Pt, Pt)]) -> bool {
+    !laid.iter().any(|&(p, q)| dist_seg_seg(a, b, p, q) < 2.0 * width)
 }
 
 /// Make `net` longer by `want` mm with bumps on its straight runs. Returns what was added and
@@ -280,7 +206,8 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
     });
     let mut cut: Vec<(usize, Vec<Pt>)> = Vec::new(); // (track, the points it now runs through)
     let mut laid: Vec<(Pt, Pt)> = Vec::new();
-    let around = Around::new(board);
+    // Its own net's other tracks are in the way too: touching one would be a second way round.
+    let around = crate::around::Around::new(board).margin(1e-4).own_counts();
     for &ti in &order {
         let left = want - gained;
         if left < 0.05 {
@@ -341,7 +268,7 @@ fn lengthen(board: &mut Board, net: usize, want: f64, p: &TuneParams, both: bool
                 'sides: for k in order {
                     for &(a, c) in &tries {
                         let b = bump(t.a + along * s, along, normal * sides[k], w, c, a);
-                        if b.windows(2).all(|q| around.clear(q[0], q[1], t.width, t.layer, net, ti, &board.tracks, &laid)) {
+                        if b.windows(2).all(|q| clear_of_laid(q[0], q[1], t.width, &laid) && around.free_beside(board, crate::around::Piece::Seg { a: q[0], b: q[1], width: t.width, layer: t.layer }, net, ti)) {
                             fits = Some((k, a, c, b));
                             break 'sides;
                         }
