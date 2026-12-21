@@ -28,6 +28,8 @@ pub struct Ask {
     /// Copper of the nets laid beforehand, to be built on: the lanes of a bundle led along a
     /// corridor (`corridor::lanes`). It goes onto the board once the nets' old copper is up.
     pub lanes: Vec<crate::board::Track>,
+    /// Pairs among the nets, laid as pairs in the one routing of them all (`--pairs`, PCB-486).
+    pub pairs: Vec<(usize, usize)>,
     /// And the vias between them, where a bundle changes layer (`corridor::change`).
     pub vias: Vec<crate::board::Via>,
     /// Pads of the parts the bundle passes on its way (fly-by, `corridor::taps`), (part, pad),
@@ -93,6 +95,24 @@ pub fn nets_named(b: &Board, words: &[String]) -> Result<Vec<usize>, String> {
         }
     }
     Ok(nets)
+}
+
+/// The pairs of `--pairs`: `P,N;P,N…`, or `named` for every two of `nets` named as the two
+/// halves of a pair (`_P`/`_N`, `+`/`-`, …).
+pub fn pairs_named(b: &Board, v: &str, nets: &[usize]) -> Result<Vec<(usize, usize)>, String> {
+    if v.trim() == "named" {
+        let names: Vec<String> = nets.iter().map(|&n| b.net_name(n).to_string()).collect();
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let Some(other) = crate::classes::partner(name, &names) else { continue };
+            let j = names.iter().position(|x| x == other).unwrap_or(i);
+            if i < j {
+                out.push((nets[i], nets[j]));
+            }
+        }
+        return Ok(out);
+    }
+    v.split(';').filter(|w| !w.trim().is_empty()).map(|w| pair_named(b, w.trim()).map_err(|e| e.replace("--pair", "--pairs"))).collect()
 }
 
 /// The two nets of --pair NET,NET.
@@ -496,6 +516,36 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             }
             (lr, None)
         }
+        None if !ask.pairs.is_empty() => {
+            let t0 = crate::clock::Instant::now();
+            let before = drc::check(b);
+            let sized: Vec<(usize, usize, (f64, f64, f64, f64))> = ask
+                .pairs
+                .iter()
+                .map(|&(x, y)| {
+                    let c = b.class_of(x);
+                    let (vd, drill) = ask.via.unwrap_or((c.via_dia, c.via_drill));
+                    (x, y, (ask.width.unwrap_or(c.track_width), ask.gap.unwrap_or(c.clearance), vd, drill))
+                })
+                .collect();
+            let (reps, router) = crate::pair::route_among(b, &sized, nets, fence, p);
+            for (&(x, y, (w, gap, _, _)), r) in sized.iter().zip(&reps) {
+                say(format!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y)));
+                match &r.why {
+                    None => say(format!("  laid       side by side: {} track(s), {} via(s){}", r.tracks, r.vias, if r.joined.is_empty() { String::new() } else { format!("; joined to it by plain tracks: {}", r.joined.join(", ")) })),
+                    Some(why) => say(format!("  failed     {why}; laid as two nets")),
+                }
+            }
+            let after = drc::check(b);
+            let open = |n: usize, r: &drc::Report| r.unconnected.iter().find(|u| u.0 == n).map_or(0, |u| u.1);
+            let mut lr = crate::rework::LinkReport { ms: t0.elapsed().as_millis(), ..Default::default() };
+            for &n in nets {
+                let had = (start.tracks.iter().filter(|t| t.net == n).count(), start.vias.iter().filter(|v| v.net == n).count());
+                let has = (b.tracks.iter().filter(|t| t.net == n).count(), b.vias.iter().filter(|v| v.net == n).count());
+                lr.nets.push((n, open(n, &before), open(n, &after), 0, has.0.saturating_sub(had.0), has.1.saturating_sub(had.1)));
+            }
+            (lr, router)
+        }
         None => crate::rework::link(b, nets, fence, p, &mut |_, _| true),
     };
     match &router {
@@ -525,6 +575,10 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
     // as it was, held for the time of them.
     let old = crate::board::Held::loose(&start, |_| true, |_| false);
     b.hold(&old);
+    // The lines of the pairs stay as they were laid, side by side.
+    let in_pairs: Vec<usize> = ask.pairs.iter().flat_map(|x| [x.0, x.1]).collect();
+    let pairs_held = crate::board::Held::loose(b, |t| in_pairs.contains(&t.net), |v| in_pairs.contains(&v.net));
+    b.hold(&pairs_held);
     // Off-grid pads: the jog onto the grid is taken out where the run beside can move over. The
     // free router lays no such jog: it has no grid to step onto.
     let straight = if pair.is_some() || p.router == RouterKind::Free { 0 } else { crate::rework::straighten_ends(b, nets, p.grid) };
@@ -537,6 +591,7 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
         }
     }
     // What the nets had before is theirs again to change.
+    b.release(&pairs_held);
     b.release(&old);
     classes_before.restore(b);
     // A fault the new copper brought, by the project's own rules: the net it came with is taken

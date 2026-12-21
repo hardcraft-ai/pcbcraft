@@ -437,6 +437,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            a later --link or --pair of other nets goes round its strip
   pcbcraft corridors BOARD [--remove NAME] [--json]
                                            the corridors kept with the board, as the runs that laid them
+  pcbcraft route  BOARD --link NETS --pairs P,N[;P,N…]|named [--grid MM] [-o OUT]
+                                           the nets joined as --link does, the pairs among them laid as
+                                           pairs (as --pair does) in the same routing: each pair a track as
+                                           wide as both lines and their gap while the router gives way
+                                           between it and the others, then its two lines side by side;
+                                           named: every two nets named as halves of a pair (_P/_N, +/-).
+                                           A pair that does not come out side by side is laid as two nets
   pcbcraft route  BOARD --pair NET,NET [--width MM] [--gap MM] [--via DIA/DRILL] [--avoid …]… [--on LAYER,…] [-o OUT]
                                            a differential pair as a pair: two tracks --width wide (the
                                            class's track) --gap apart (the class's clearance) side by side
@@ -2981,6 +2988,23 @@ fn route_link(a: &Args) -> Result<Linked, String> {
             ask.nets.retain(|n| !unpoured.contains(n));
             let names: Vec<String> = unpoured.iter().map(|&n| b.net_name(n).to_string()).collect();
             println!("link       {} left alone: a zone of theirs is not poured and may join them (pcbcraft fill first, or name them to have them routed)", short_list(&names, 6));
+        }
+    }
+    // Pairs among the nets: laid as pairs in the one routing of them all (PCB-486).
+    if let Some(v) = a.get("pairs") {
+        if a.has("pair") || a.has("corridor") {
+            return Err("--pairs goes with --link, without --pair or --corridor".into());
+        }
+        ask.pairs = link::pairs_named(&b, v, &ask.nets)?;
+        for &(x, y) in &ask.pairs {
+            for n in [x, y] {
+                if !ask.nets.contains(&n) {
+                    ask.nets.push(n);
+                }
+            }
+        }
+        if ask.pairs.is_empty() {
+            println!("link       --pairs {v}: no pair among the nets named; they are routed as nets");
         }
     }
     // A pair: its two nets, laid together anew.

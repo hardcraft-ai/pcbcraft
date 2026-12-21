@@ -92,6 +92,115 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
     rep
 }
 
+/// Lay `pairs` as pairs and the other `nets` as any net, routed together (PCB-486): each pair
+/// as one track as wide as both its lines and the gap, the router giving way between it and the
+/// rest as between any nets, and then the two lines out of its centre line. A pair that is not
+/// laid so is routed after as two nets of their own, and the report says why. The copper of the
+/// pairs is taken up first, but for what is locked. The router's report, of the other nets and
+/// of the pairs' centre lines, comes with the pairs'.
+pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f64))], nets: &[usize], fence: &[Keepout], params: &RouteParams) -> (Vec<PairReport>, Option<crate::route::Router>) {
+    let mine: Vec<usize> = pairs.iter().flat_map(|x| [x.0, x.1]).collect();
+    board.tracks.retain(|t| t.locked || !mine.contains(&t.net));
+    board.vias.retain(|v| v.locked || !mine.contains(&v.net));
+    let mut reps: Vec<PairReport> = vec![PairReport::default(); pairs.len()];
+    // The pads of a pair's nets beyond its two ends (a terminating resistor) are out of its nets
+    // while it is laid, as in [`route`]: joined to it after by plain tracks.
+    let mut beyond: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); pairs.len()];
+    let all = board.abs_pads();
+    for (i, &(p, n, _)) in pairs.iter().enumerate() {
+        let (pp, np): (Vec<_>, Vec<_>) = (all.iter().filter(|a| a.net == p).collect(), all.iter().filter(|a| a.net == n).collect());
+        if pp.len() <= 2 && np.len() <= 2 {
+            continue;
+        }
+        let mut couples: Vec<(usize, usize, usize)> = Vec::new();
+        for a in &pp {
+            if let Some(b) = np.iter().filter(|b| b.part == a.part).min_by(|x, y| x.shape.c.dist(a.shape.c).total_cmp(&y.shape.c.dist(a.shape.c))) {
+                if !couples.iter().any(|c| c.0 == a.part) {
+                    couples.push((a.part, a.pad, b.pad));
+                }
+            }
+        }
+        couples.sort_by_key(|c| std::cmp::Reverse(board.parts[c.0].pads.len()));
+        if couples.len() < 2 {
+            continue;
+        }
+        let ends = [couples[0], couples[1]];
+        let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (e.1 == d || e.2 == d));
+        beyond[i] = pp.iter().chain(np.iter()).filter(|a| !is_end(a.part, a.pad)).map(|a| (a.part, a.pad, a.net)).collect();
+    }
+    for &(q, d, _) in beyond.iter().flatten() {
+        board.parts[q].pads[d].net = 0;
+    }
+    let pads = board.abs_pads();
+    let mut ready: Vec<(usize, Pair, [End; 2])> = Vec::new();
+    for (i, &(p, n, size)) in pairs.iter().enumerate() {
+        // Each starts out of a ball field clear of where the pairs before it start.
+        let taken: Vec<(Pt, f64)> = ready.iter().flat_map(|(_, q, ends)| ends.iter().map(move |e| (e.breakout.2, (q.pitch + q.w) / 2.0 + q.class.clearance))).collect();
+        match begin(board, &pads, p, n, size, fence, params, taken) {
+            Ok((pair, ends)) => ready.push((i, pair, ends)),
+            Err(why) => reps[i].why = Some(why),
+        }
+    }
+    // One routing of everything: the pairs each a net of its own.
+    let mut t = board.clone();
+    // The pairs' own pads stay where they are for the other nets, copper to keep clear of: the
+    // stand-ins take their places only for the pairs' centre lines.
+    for (_, _, ends) in &ready {
+        for end in ends {
+            for x in [end.pads.0, end.pads.1] {
+                let pad = board.parts[x.part].pads[x.pad].clone();
+                t.parts[x.part].pads.push(pad);
+            }
+        }
+    }
+    let stand: Vec<usize> = ready.iter().map(|(_, pair, ends)| stand_in(&mut t, pair, ends)).collect();
+    let laid_loose: Vec<usize> = pairs.iter().enumerate().filter(|(i, _)| !ready.iter().any(|r| r.0 == *i)).flat_map(|(_, x)| [x.0, x.1]).collect();
+    let mut asked: Vec<usize> = nets.iter().copied().filter(|n| !mine.contains(n) || laid_loose.contains(n)).collect();
+    asked.extend(&stand);
+    // The routing of them all is the plan: where each pair goes, beside where the others go.
+    let _ = crate::rework::link(&mut t, &asked, fence, params, &mut |_, _| true);
+    let open: Vec<usize> = crate::drc::check(&t).unconnected.iter().filter(|u| u.1 > 0).map(|u| u.0).collect();
+    // The pairs are laid first along their planned centre lines, with nothing new beside them
+    // yet: the two lines, their vias and fan-outs come out as a pair laid alone does.
+    for ((i, pair, ends), &k) in ready.iter().zip(&stand) {
+        let rep = &mut reps[*i];
+        if open.contains(&k) {
+            rep.why = Some("no room for the pair's centre line, as wide as both tracks and the gap".into());
+            continue;
+        }
+        match walk(&t, k, ends) {
+            Ok(line) => lay(board, pair, ends, &line, rep),
+            Err(why) => rep.why = Some(why),
+        }
+    }
+    drop(ready);
+    for &(q, d, net) in beyond.iter().flatten() {
+        board.parts[q].pads[d].net = net;
+    }
+    // The pads beyond the ends: joined to the pairs by plain tracks.
+    for (i, &(p, n, _)) in pairs.iter().enumerate() {
+        if reps[i].ok && !beyond[i].is_empty() {
+            let (t0, v0) = (board.tracks.len(), board.vias.len());
+            let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
+            if reps[i].ok {
+                reps[i].tracks += board.tracks.len().saturating_sub(t0);
+                reps[i].vias += board.vias.len().saturating_sub(v0);
+                let name = |q: usize, d: usize| format!("{}.{}", board.parts[q].refdes, board.parts[q].pads[d].name);
+                reps[i].joined = beyond[i].iter().map(|&(q, d, _)| name(q, d)).collect();
+            }
+        }
+    }
+    // Then the other nets round them, and what was not laid as a pair as two nets of their own.
+    let mut rest: Vec<usize> = nets.iter().copied().filter(|n| !mine.contains(n)).collect();
+    for (i, &(p, n, _)) in pairs.iter().enumerate() {
+        if !reps[i].ok {
+            rest.extend([p, n]);
+        }
+    }
+    let (_, router) = crate::rework::link(board, &rest, fence, params, &mut |_, _| true);
+    (reps, router)
+}
+
 /// The pair being laid, and what the steps of laying it share.
 struct Pair<'a> {
     /// The board's pads, as they stood when the pair was begun.
@@ -111,6 +220,9 @@ struct Pair<'a> {
     /// The vias of the pair stand as far apart as their copper and the clearance need, and no
     /// less than the tracks.
     via_pitch: f64,
+    /// Where other pairs laid in the same routing start out of a ball field: the middle of each
+    /// and the half width of its centre line, kept clear like copper.
+    taken: Vec<(Pt, f64)>,
 }
 
 /// One end of the pair.
@@ -162,24 +274,16 @@ impl Line {
 }
 
 /// [`route`] for two nets of two pads each.
-fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
+fn route_two(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
     let mut rep = PairReport::default();
     let pads = board.abs_pads();
-    let class = board.class_of(p);
-    let pitch = w + gap;
-    let pair = Pair { pads: &pads, fence, params, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch };
-    let couples = match pair_ends(board, &pair) {
+    let (pair, ends) = match begin(board, &pads, p, n, size, fence, params, Vec::new()) {
         Ok(x) => x,
         Err(why) => {
             rep.why = Some(why);
             return rep;
         }
     };
-    let split = couples.map(|(a, b)| fans_out(board, &pair, a, b));
-    let ends: [End; 2] = std::array::from_fn(|e| {
-        let (out, breakout) = breakout(board, &pair, &couples, split[e], e);
-        End { pads: couples[e], split: split[e], out, breakout }
-    });
     let line = match centre_line(board, &pair, &ends) {
         Ok(x) => x,
         Err((why, failed)) => {
@@ -188,11 +292,35 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
             return rep;
         }
     };
-    let (new_tracks, new_vias) = match best_offset(board, &pair, &ends, &line) {
+    lay(board, &pair, &ends, &line, &mut rep);
+    rep
+}
+
+/// The pair and its two ends, found on the board: where each end's pads lead out, and whether
+/// it is a fan-out.
+fn begin<'a>(board: &Board, pads: &'a [AbsPad], p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &'a [Keepout], params: &'a RouteParams, taken: Vec<(Pt, f64)>) -> Result<(Pair<'a>, [End<'a>; 2]), String> {
+    let class = board.class_of(p);
+    let pitch = w + gap;
+    let pair = Pair { pads, fence, params, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch, taken };
+    let couples = pair_ends(board, &pair)?;
+    let split = couples.map(|(a, b)| fans_out(board, &pair, a, b));
+    let ends: [End; 2] = std::array::from_fn(|e| {
+        let (out, breakout) = breakout(board, &pair, &couples, split[e], e);
+        End { pads: couples[e], split: split[e], out, breakout }
+    });
+    Ok((pair, ends))
+}
+
+/// The two lines laid on the board out of the pair's centre line, and the fan-out at an end
+/// that has one: `rep.ok` when they are, with what was added; else `rep.why`, and the board as
+/// it was.
+fn lay(board: &mut Board, pair: &Pair, ends: &[End; 2], line: &Line, rep: &mut PairReport) {
+    let (p, n) = (pair.p, pair.n);
+    let (new_tracks, new_vias) = match best_offset(board, pair, ends, line) {
         Ok(x) => x,
         Err(why) => {
             rep.why = Some(why);
-            return rep;
+            return;
         }
     };
     rep.tracks = new_tracks.len();
@@ -202,11 +330,11 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     let (t0, v0) = (board.tracks.len(), board.vias.len());
     board.tracks.extend(new_tracks);
     board.vias.extend(new_vias);
-    if split.iter().any(|x| *x) {
-        if let Err(why) = fan_out(board, &pair, &ends, t0) {
+    if ends.iter().any(|e| e.split) {
+        if let Err(why) = fan_out(board, pair, ends, t0) {
             (board.tracks, board.vias) = before;
             rep.why = Some(why);
-            return rep;
+            return;
         }
         rep.tracks = board.tracks.len() - t0;
         rep.vias = board.vias.len() - v0;
@@ -217,10 +345,9 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     if !new.is_empty() {
         (board.tracks, board.vias) = before;
         rep.why = Some(format!("the pair came out with a fault of its own: {}; lay it by hand there", new.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
-        return rep;
+        return;
     }
     rep.ok = true;
-    rep
 }
 
 /// The two ends of the pair: each pad of the one net with the nearer pad of the other.
@@ -294,7 +421,7 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         // Clear of other nets' copper and holes, the board's edge and keep-outs, and the run's
         // fence.
         let around = Around::new(board).fence(pair.fence).ignoring(&[p, n]);
-        let free = |q: Pt| around.free(board, Piece::Disc { at: q, r: (pitch + w) / 2.0, layers: a.layers }, p);
+        let free = |q: Pt| around.free(board, Piece::Disc { at: q, r: (pitch + w) / 2.0, layers: a.layers }, p) && pair.taken.iter().all(|&(c, r)| c.dist(q) >= r + (pitch + w) / 2.0);
         if !free(at) {
             let to = mids[1 - e] - mid0;
             let mut dirs = vec![out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0];
@@ -341,11 +468,31 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
 /// The pair's centre line, routed on a copy of the board as one track as wide as both with the
 /// gap between them, in a net of its own; or why not, with the router's notes.
 fn centre_line(board: &Board, pair: &Pair, ends: &[End; 2]) -> Result<Line, (String, Vec<String>)> {
-    let (p, n, pitch, w) = (pair.p, pair.n, pair.pitch, pair.w);
+    let (p, n) = (pair.p, pair.n);
     // The board for the routing: the pair in a net of its own.
     let mut t = board.clone();
     t.tracks.retain(|x| x.net != p && x.net != n);
     t.vias.retain(|x| x.net != p && x.net != n);
+    let k = stand_in(&mut t, pair, ends);
+    let (_, router) = crate::rework::link(&mut t, &[k], pair.fence, pair.params, &mut |_, _| true);
+    if crate::drc::check(&t).unconnected.iter().any(|u| u.0 == k) {
+        let mut failed = Vec::new();
+        if let Some(r) = &router {
+            failed.extend(r.warnings.iter().cloned());
+            for (_, links) in r.failed() {
+                let walled = r.walled.iter().find(|x| x.0 == k).map_or(0, |x| x.1);
+                failed.push(if walled >= links { "fixed copper is in the way".into() } else { "other nets are in the way".into() });
+            }
+        }
+        return Err(("no room for the pair's centre line, as wide as both tracks and the gap".into(), failed));
+    }
+    walk(&t, k, ends).map_err(|why| (why, Vec::new()))
+}
+
+/// The pair as one net on `t`, a track as wide as both lines and the gap, from the breakout
+/// point of one end to the other's: the net's number. The pair's own copper must be off `t`.
+fn stand_in(t: &mut Board, pair: &Pair, ends: &[End; 2]) -> usize {
+    let (pitch, w) = (pair.pitch, pair.w);
     let k = t.nets.len();
     t.nets.push("pcbcraft pair".into());
     // The class's rules of layers and vias hold for the centre line too.
@@ -372,19 +519,7 @@ fn centre_line(board: &Board, pair: &Pair, ends: &[End; 2]) -> Result<Line, (Str
         gone.hx = 0.0005;
         gone.hy = 0.0005;
     }
-    let (_, router) = crate::rework::link(&mut t, &[k], pair.fence, pair.params, &mut |_, _| true);
-    if crate::drc::check(&t).unconnected.iter().any(|u| u.0 == k) {
-        let mut failed = Vec::new();
-        if let Some(r) = &router {
-            failed.extend(r.warnings.iter().cloned());
-            for (_, links) in r.failed() {
-                let walled = r.walled.iter().find(|x| x.0 == k).map_or(0, |x| x.1);
-                failed.push(if walled >= links { "fixed copper is in the way".into() } else { "other nets are in the way".into() });
-            }
-        }
-        return Err(("no room for the pair's centre line, as wide as both tracks and the gap".into(), failed));
-    }
-    walk(&t, k, ends).map_err(|why| (why, Vec::new()))
+    k
 }
 
 /// The centre line out of the copper of net `k` on `t`, from end 0 to end 1, with its pieces in
