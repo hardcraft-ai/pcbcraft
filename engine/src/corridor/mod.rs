@@ -24,12 +24,14 @@ mod lanes;
 mod escape;
 mod change;
 mod kept;
+mod vias;
 pub use walls::*;
 pub use flyby::*;
 pub use lanes::*;
 use escape::*;
 pub use change::*;
 pub use kept::*;
+pub use vias::*;
 
 use crate::board::{Board, Keepout, PadKind, Track, Via, NO_NET};
 use crate::geom::{Aabb, Pt};
@@ -275,10 +277,12 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
             say(format!("  layers     {} nets and room for {} side by side on a layer: the bundle is cut in {} across the path, {}", ask.nets.len(), c.fits, groups.len(), names.join(", ")));
         }
         let mut lanes = Vec::new();
+        let mut end_vias: Vec<Via> = Vec::new();
         for (nets, &layer) in groups.iter().zip(&layers) {
             // The path is where the bundle should go, the width how far from it it may: a lane
             // that would run into other copper moves its leg aside inside the strip.
-            let (bundle, way, aside) = match corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width) {
+            let mut cut_here = [false, false];
+            let (mut bundle, way, aside) = match corridor::fit(&bare, nets, &path, layer, ask.width, ask.gap, c.width) {
                 Err(e) if e.is_blocked() && !fields.is_empty() => {
                     if !told {
                         for (part, at) in &fields {
@@ -286,6 +290,7 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
                         }
                         told = true;
                     }
+                    cut_here = open;
                     corridor::fit_open(&bare, nets, &cut, layer, ask.width, ask.gap, c.width, open.map(|o| End::open_or(o, End::Fan)))?
                 }
                 other => other?,
@@ -299,10 +304,27 @@ pub fn prepare(b: &Board, ask: &mut crate::link::Ask, spec: &Spec, say: &mut dyn
             for l in corridor::bundle_lines(b, &bundle, layer) {
                 say(l);
             }
+            // An end at a ball field: each lane ends in a via of its own before it, so that the
+            // lines in the middle are not shut in by their neighbours' (PCB-475).
+            for e in 0..2 {
+                if std::env::var("PCBCRAFT_END_VIAS").is_err() || !corridor::ends_at_balls(&bare, nets, &bundle, &way, e, cut_here[e], 0.8) {
+                    continue;
+                }
+                let at = if e == 0 { way[0] } else { way[way.len() - 1] };
+                match corridor::end_in_vias(&bare, nets, &bundle, &way, e, ask.gap, ask.via) {
+                    Ok((tracks, vias)) => {
+                        say(format!("  end vias   at the ball field by {:.2},{:.2}: each of the {} lanes ends in a via of its own, staggered, and goes on from it to its ball on any layer", at.x, at.y, nets.len()));
+                        bundle.tracks = tracks;
+                        bare.vias.extend(vias.iter().cloned());
+                        end_vias.extend(vias);
+                    }
+                    Err(why) => say(format!("  end vias   none at the ball field by {:.2},{:.2}: {why}; the lanes end side by side", at.x, at.y)),
+                }
+            }
             bare.tracks.extend(bundle.tracks.iter().cloned());
             lanes.extend(bundle.tracks);
         }
-        (ask.lanes, ask.anew) = (lanes, true);
+        (ask.lanes, ask.vias, ask.anew) = (lanes, end_vias, true);
         }
     }
     // A pad left outside the corridor on purpose is not a link that failed.

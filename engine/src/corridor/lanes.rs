@@ -321,10 +321,14 @@ pub(super) fn lanes_here(memo: &Escapes, b: &Board, nets: &[usize], path: &[Pt],
                         End::Fan => !(k == 1 && !x.crossed.is_empty()),
                         End::Straight => false,
                     };
-                    if skip {
+                    // A fan into a ball field: the lanes that find a way between the balls are
+                    // led on to them, the others left to the router (PCB-475).
+                    let some = kinds[k] == End::Fan && std::env::var("PCBCRAFT_LEAD_FAN").is_ok() && ends_at_balls(b, nets, &x, path, k, false, 0.8);
+                    if skip && !some {
                         continue;
                     }
-                    if let Some(more) = lead(b, &pads, &lanes, &x.tracks, layer, at, k == 1) {
+                    let more = if some { lead_some(b, &pads, &lanes, &x.tracks, layer, at, k == 1) } else { lead(b, &pads, &lanes, &x.tracks, layer, at, k == 1) };
+                    if let Some(more) = more {
                         let mut y = x.clone();
                         y.tracks.extend(more);
                         if free(&y) {

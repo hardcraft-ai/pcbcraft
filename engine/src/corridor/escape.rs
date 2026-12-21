@@ -117,6 +117,36 @@ pub(super) fn lead(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, laid: &
     best.map(|(_, t)| t)
 }
 
+/// [`lead`] where not every lane finds a way: as many lanes as can be led one after another in
+/// one of its orders, the others left to the router; the set that leads the most, the shortest
+/// of those. None when it leads none.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lead_some(b: &Board, pads: &[crate::board::AbsPad], x: &Bundle, laid: &[Track], layer: usize, at: Pt, last: bool) -> Option<Vec<Track>> {
+    let lanes: Vec<(usize, f64, Vec<Pt>)> = laid.iter().map(|t| (t.net, t.width, vec![t.a, t.b])).collect();
+    let mut best: Option<(usize, f64, Vec<Track>)> = None;
+    let mut backward = x.order.clone();
+    backward.reverse();
+    for seq in [x.order.clone(), backward] {
+        let mut taken = lanes.clone();
+        let (mut out, mut length, mut led) = (Vec::new(), 0.0, 0);
+        for &n in &seq {
+            if let Ok((l, t)) = lead_in(b, pads, x, layer, at, last, &[n], &taken) {
+                if t.is_empty() {
+                    continue;
+                }
+                led += 1;
+                length += l;
+                taken.extend(t.iter().map(|t| (t.net, t.width, vec![t.a, t.b])));
+                out.extend(t);
+            }
+        }
+        if led > 0 && best.as_ref().is_none_or(|(k, l, _)| led > *k || (led == *k && length < *l)) {
+            best = Some((led, length, out));
+        }
+    }
+    best.map(|(_, _, t)| t)
+}
+
 /// The lanes of [`lead`] led on in the order `seq`: their length and tracks, or the first net
 /// that finds no way.
 #[allow(clippy::too_many_arguments)]
