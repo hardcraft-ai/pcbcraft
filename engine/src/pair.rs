@@ -68,7 +68,7 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
         };
     }
     let ends = [couples[0], couples[1]];
-    let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (e.1 == d || e.2 == d));
+    let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (same_pin(board, q, d, e.1) || same_pin(board, q, d, e.2)));
     // The other pads out of the two nets while the pair is laid: copper of no net to keep clear of.
     let others: Vec<(usize, usize, usize)> = pp.iter().chain(np.iter()).filter(|a| !is_end(a.part, a.pad)).map(|a| (a.part, a.pad, a.net)).collect();
     for &(q, d, _) in &others {
@@ -133,6 +133,14 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
     (reps, router)
 }
 
+/// Whether pad `d` of part `q` is pad `e` or more copper of the same pin: a footprint that draws
+/// a ball's dogbone and its via has pads of the same name, or nameless ones of the same net beside
+/// it. That copper is the pin's own, no end of the pair beyond it.
+fn same_pin(board: &Board, q: usize, d: usize, e: usize) -> bool {
+    let (x, y) = (&board.parts[q].pads[d], &board.parts[q].pads[e]);
+    d == e || x.net == y.net && (!x.name.is_empty() && x.name == y.name || x.name.is_empty() && x.pos.dist(y.pos) < 1.0)
+}
+
 fn route_among_with(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f64))], nets: &[usize], fence: &[Keepout], params: &RouteParams, dense: bool) -> (Vec<PairReport>, Option<crate::route::Router>) {
     let mine: Vec<usize> = pairs.iter().flat_map(|x| [x.0, x.1]).collect();
     board.tracks.retain(|t| t.locked || !mine.contains(&t.net));
@@ -160,7 +168,7 @@ fn route_among_with(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f
             continue;
         }
         let ends = [couples[0], couples[1]];
-        let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (e.1 == d || e.2 == d));
+        let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (same_pin(board, q, d, e.1) || same_pin(board, q, d, e.2)));
         beyond[i] = pp.iter().chain(np.iter()).filter(|a| !is_end(a.part, a.pad)).map(|a| (a.part, a.pad, a.net)).collect();
     }
     for &(q, d, _) in beyond.iter().flatten() {
@@ -262,14 +270,12 @@ fn route_among_with(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f
                 }
                 t.parts[x.part].pads.push(pad);
                 // A footprint with more pads of the same pin (a dogbone and its via drawn in
-                // it) would wall the line in with copper of the pair's own net: away for the
-                // plan, the line leaves from the ball.
+                // it): copper of the line's own net in the plan too, there on every layer for
+                // the others to go round, and a way out for the line from any of them.
                 if split {
-                    let (name, home) = (board.parts[x.part].pads[x.pad].name.clone(), board.parts[x.part].pads[x.pad].pos);
-                    for (d, q) in t.parts[x.part].pads.iter_mut().enumerate() {
-                        if d != x.pad && d < board.parts[x.part].pads.len() && (q.name == name || q.name.is_empty() && q.pos.dist(home) < 1.0) && q.net == x.net {
-                            q.net = crate::board::NO_NET;
-                            (q.hx, q.hy, q.r) = (0.0005, 0.0005, 0.0);
+                    for d in 0..board.parts[x.part].pads.len() {
+                        if d != x.pad && same_pin(board, x.part, d, x.pad) {
+                            t.parts[x.part].pads[d].net = nets2[j];
                         }
                     }
                 }
@@ -892,7 +898,17 @@ fn lay(board: &mut Board, pair: &Pair, ends: &[End; 2], line: &Line, planned: Op
 /// The two ends of the pair: each pad of the one net with the nearer pad of the other.
 fn pair_ends<'a>(board: &Board, pair: &Pair<'a>) -> Result<[(&'a AbsPad, &'a AbsPad); 2], String> {
     let (p, n) = (pair.p, pair.n);
-    let (pp, np): (Vec<&AbsPad>, Vec<&AbsPad>) = (pair.pads.iter().filter(|a| a.net == p).collect(), pair.pads.iter().filter(|a| a.net == n).collect());
+    // One pad a pin: a dogbone and its via drawn in the footprint are more copper of the ball's.
+    let pins = |net: usize| -> Vec<&'a AbsPad> {
+        let mut v: Vec<&'a AbsPad> = Vec::new();
+        for a in pair.pads.iter().filter(|a| a.net == net) {
+            if !v.iter().any(|b| b.part == a.part && same_pin(board, a.part, a.pad, b.pad)) {
+                v.push(a);
+            }
+        }
+        v
+    };
+    let (pp, np) = (pins(p), pins(n));
     if pp.len() != 2 || np.len() != 2 {
         return Err(format!("a pair runs from one end to the other: {} has {} pad(s) and {} {}, two each are needed", board.net_name(p), pp.len(), board.net_name(n), np.len()));
     }
