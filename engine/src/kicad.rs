@@ -1104,6 +1104,31 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
                 let mut segs = Vec::new();
                 outline(g, &mut segs);
                 let half = num(g, "width", 0.0).max(g.child("stroke").map(|st| num(st, "width", 0.0)).unwrap_or(0.0)) / 2.0;
+                // A line drawn onto the pad (a BGA footprint's dogbone from ball to via) is
+                // copper along that line, not the box round it: a box round a slant would
+                // reach the neighbouring balls.
+                if g.head() == "gr_line" && layers != 0 {
+                    for (a, b) in segs {
+                        let v = b - a;
+                        drawn.push(Pad {
+                            name: String::new(),
+                            net: num(p, "net", 0.0) as usize,
+                            pos: ppos + crate::geom::rot((a + b) * 0.5, pad_rot),
+                            rot: norm_angle(pad_rot + (-v.y).atan2(v.x).to_degrees()),
+                            hx: (v.len() / 2.0 + half).max(0.01),
+                            hy: half.max(0.01),
+                            r: half.max(0.01),
+                            kind: PadKind::Smd,
+                            layers,
+                            drill: 0.0,
+                            ring: 0.0,
+                            power: false,
+                            func: String::new(),
+                            pin_type: String::new(),
+                        });
+                    }
+                    continue;
+                }
                 for (a, b) in segs {
                     for q in [a, b] {
                         bx.add(Pt::new(q.x - half, q.y - half));

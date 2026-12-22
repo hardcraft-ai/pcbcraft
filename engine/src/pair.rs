@@ -99,6 +99,41 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
 /// pairs is taken up first, but for what is locked. The router's report, of the other nets and
 /// of the pairs' centre lines, comes with the pairs'.
 pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f64))], nets: &[usize], fence: &[Keepout], params: &RouteParams) -> (Vec<PairReport>, Option<crate::route::Router>) {
+    // Two ways of planning (PCB-486): the pairs start at their parts' fronts and their
+    // fan-outs take their turn among the other nets; or, on a dense board, the pairs start
+    // in an empty stretch of a ball field where there is one and the fan-outs go first. The
+    // second is tried only when the first leaves something open, and the better kept: fewer
+    // nets open, then more pairs laid as pairs.
+    let forced = std::env::var("PCBCRAFT_PAIRS_PLAN").ok();
+    if let Some(f) = &forced {
+        return route_among_with(board, pairs, nets, fence, params, f == "dense");
+    }
+    let start = board.clone();
+    let (reps, router) = route_among_with(board, pairs, nets, fence, params, false);
+    let score = |b: &Board, reps: &[PairReport]| {
+        let open = crate::drc::check(b).unconnected.iter().filter(|u| u.1 > 0 && nets.contains(&u.0)).count();
+        (open, pairs.len() - reps.iter().filter(|r| r.why.is_none()).count())
+    };
+    let first = score(board, &reps);
+    // Only a pair without room for its centre line or its fan-out is helped by the second.
+    let crowded = reps.iter().filter_map(|r| r.why.as_deref()).any(|w| w.starts_with("no room for the pair's centre line") || w.contains("found no way from there to its pin"));
+    if !crowded {
+        return (reps, router);
+    }
+    let mut other = start;
+    let (reps2, router2) = route_among_with(&mut other, pairs, nets, fence, params, true);
+    let second = score(&other, &reps2);
+    if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
+        eprintln!("pairs plan: open/not paired {first:?} at the fronts, {second:?} dense");
+    }
+    if second < first {
+        *board = other;
+        return (reps2, router2);
+    }
+    (reps, router)
+}
+
+fn route_among_with(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f64))], nets: &[usize], fence: &[Keepout], params: &RouteParams, dense: bool) -> (Vec<PairReport>, Option<crate::route::Router>) {
     let mine: Vec<usize> = pairs.iter().flat_map(|x| [x.0, x.1]).collect();
     board.tracks.retain(|t| t.locked || !mine.contains(&t.net));
     board.vias.retain(|v| v.locked || !mine.contains(&v.net));
@@ -136,8 +171,16 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
     for (i, &(p, n, size)) in pairs.iter().enumerate() {
         // Each starts out of a ball field clear of where the pairs before it start.
         let taken: Vec<(Pt, f64)> = ready.iter().flat_map(|(_, q, ends)| ends.iter().map(move |e| (e.breakout.2, (q.pitch + q.w) / 2.0 + q.class.clearance))).collect();
-        match begin(board, &pads, p, n, size, fence, params, taken) {
-            Ok((pair, ends)) => ready.push((i, pair, ends)),
+        match begin(board, &pads, p, n, size, fence, params, taken, dense) {
+            Ok((pair, ends)) => {
+                if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
+                    for (e, end) in ends.iter().enumerate() {
+                        let m = end.breakout.2;
+                        eprintln!("pair {}: end {e} at {} starts at {:.2},{:.2} out {:.0},{:.0} split {}", board.net_name(p), board.parts[end.pads.0.part].refdes, m.x, m.y, end.out.x, end.out.y, end.split);
+                    }
+                }
+                ready.push((i, pair, ends))
+            }
             Err(why) => reps[i].why = Some(why),
         }
     }
@@ -148,7 +191,7 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
         for (_, pair, ends) in ready.iter_mut() {
             for end in ends.iter_mut().filter(|end| end.split) {
                 let balls = (end.pads.0.shape.c + end.pads.1.shape.c) * 0.5;
-                if let Some(esc) = escape(&taken_ways, pair, end, fence, params).filter(|esc| ((esc.end[0] + esc.end[1]) * 0.5).dist(balls) < end.breakout.2.dist(balls)) {
+                if let Some(esc) = escape(&taken_ways, pair, end, fence, params).filter(|esc| ((esc.end[0] + esc.end[1]) * 0.5).dist(balls) < end.breakout.2.dist(balls).max(end.front)) {
                     let mid = (esc.end[0] + esc.end[1]) * 0.5;
                     if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
                         eprintln!("pair {}: out of the ball field at {:.2},{:.2} on layer {} as a pair, {:.2} mm from the balls", board.net_name(pair.p), mid.x, mid.y, esc.layer, mid.dist((esc.ball[0] + esc.ball[1]) * 0.5));
@@ -218,6 +261,18 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
                     specks[j] = speck_at;
                 }
                 t.parts[x.part].pads.push(pad);
+                // A footprint with more pads of the same pin (a dogbone and its via drawn in
+                // it) would wall the line in with copper of the pair's own net: away for the
+                // plan, the line leaves from the ball.
+                if split {
+                    let (name, home) = (board.parts[x.part].pads[x.pad].name.clone(), board.parts[x.part].pads[x.pad].pos);
+                    for (d, q) in t.parts[x.part].pads.iter_mut().enumerate() {
+                        if d != x.pad && d < board.parts[x.part].pads.len() && (q.name == name || q.name.is_empty() && q.pos.dist(home) < 1.0) && q.net == x.net {
+                            q.net = crate::board::NO_NET;
+                            (q.hx, q.hy, q.r) = (0.0005, 0.0005, 0.0);
+                        }
+                    }
+                }
             }
             if split {
                 mine[e] = Some((nets2, specks));
@@ -229,10 +284,62 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
     let laid_loose: Vec<usize> = pairs.iter().enumerate().filter(|(i, _)| !ready.iter().any(|r| r.0 == *i)).flat_map(|(_, x)| [x.0, x.1]).collect();
     let mut asked: Vec<usize> = nets.iter().copied().filter(|n| !mine.contains(n) || laid_loose.contains(n)).collect();
     asked.extend(&stand);
-    asked.extend(&fan_nets);
+    // The fan-outs go first, alone: short ways from the balls to the pairs' starts that the
+    // others would wall in (PCB-486). What joined stays as fixed copper for the plan.
+    if !fan_nets.is_empty() && dense {
+        let _ = crate::rework::link(&mut t, &fan_nets, fence, params, &mut |_, _| true);
+        let open_of = |t: &Board| -> Vec<usize> { crate::drc::check(t).unconnected.iter().filter(|u| u.1 > 0).map(|u| u.0).filter(|x| fan_nets.contains(x)).collect() };
+        let mut open_fans = open_of(&t);
+        // An end whose two lines did not both get through tries them the other way round:
+        // one line's way to its start may run where the other's must come.
+        for f in fans.iter_mut().flat_map(|f| f.iter_mut()) {
+            let Some((ks, specks)) = *f else { continue };
+            if !ks.iter().any(|x| open_fans.contains(x)) || !ks.iter().all(|x| fan_nets.contains(x)) {
+                continue;
+            }
+            let mut u = t.clone();
+            for part in u.parts.iter_mut() {
+                let at: Vec<usize> = (0..part.pads.len()).filter(|&d| ks.contains(&part.pads[d].net) && part.pads[d].name.ends_with("~fan")).collect();
+                if at.len() == 2 {
+                    let (a, b) = (part.pads[at[0]].pos, part.pads[at[1]].pos);
+                    part.pads[at[0]].pos = b;
+                    part.pads[at[1]].pos = a;
+                }
+            }
+            u.tracks.retain(|x| !ks.contains(&x.net));
+            u.vias.retain(|x| !ks.contains(&x.net));
+            let _ = crate::rework::link(&mut u, &ks, fence, params, &mut |_, _| true);
+            let now = open_of(&u);
+            if ks.iter().filter(|x| now.contains(x)).count() < ks.iter().filter(|x| open_fans.contains(x)).count() {
+                t = u;
+                open_fans = now;
+                *f = Some((ks, [specks[1], specks[0]]));
+            }
+        }
+        if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
+            eprintln!("pairs fans first: {} of {} joined", fan_nets.len() - open_fans.len(), fan_nets.len());
+        }
+        asked.extend(&open_fans);
+    } else {
+        asked.extend(&fan_nets);
+    }
     // The routing of them all is the plan: where each pair goes, beside where the others go.
-    let _ = crate::rework::link(&mut t, &asked, fence, params, &mut |_, _| true);
+    let (_, plan_router) = crate::rework::link(&mut t, &asked, fence, params, &mut |_, _| true);
     let open: Vec<usize> = crate::drc::check(&t).unconnected.iter().filter(|u| u.1 > 0).map(|u| u.0).collect();
+    if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
+        if let Some(r) = &plan_router {
+            let lines = crate::link::failed_lines(&t, r);
+            let mut on = false;
+            for l in lines {
+                if l.starts_with("  failed") {
+                    on = l.contains("pcbcraft pair") || l.contains("pcbcraft fan");
+                }
+                if on {
+                    eprintln!("pairs plan:{l}");
+                }
+            }
+        }
+    }
     if let Some(dir) = std::env::var_os("PCBCRAFT_PAIRS_DUMP") {
         let mut out = String::new();
         for x in &t.tracks {
@@ -240,6 +347,12 @@ pub fn route_among(board: &mut Board, pairs: &[(usize, usize, (f64, f64, f64, f6
         }
         for v in &t.vias {
             out += &format!("V {} {:.4} {:.4} {:.4}\n", t.net_name(v.net).replace(' ', "_"), v.pos.x, v.pos.y, v.dia);
+        }
+        for a in t.abs_pads() {
+            let name = t.net_name(a.net);
+            if name.starts_with("pcbcraft") || a.net == crate::board::NO_NET {
+                out += &format!("P {} {} {:.4} {:.4} {:.4} {:.4}\n", name.replace(' ', "_"), t.parts[a.part].pads[a.pad].name, a.shape.c.x, a.shape.c.y, t.parts[a.part].pads[a.pad].hx, t.parts[a.part].pads[a.pad].hy);
+            }
         }
         let _ = std::fs::write(std::path::Path::new(&dir).join("plan.txt"), out);
     }
@@ -417,6 +530,8 @@ struct Pair<'a> {
     /// Where other pairs laid in the same routing start out of a ball field: the middle of each
     /// and the half width of its centre line, kept clear like copper.
     taken: Vec<(Pt, f64)>,
+    /// A ball field's empty stretch may be where the pair starts (PCB-486).
+    inner: bool,
 }
 
 /// One end of the pair.
@@ -427,6 +542,9 @@ struct End<'a> {
     split: bool,
     /// The way out of the pads.
     out: Pt,
+    /// How far from the pads the part's front is, along the way out (PCB-486): a start
+    /// inside the ball field is nearer.
+    front: f64,
     /// The two points out of the pads, and the middle between them.
     breakout: (Pt, Pt, Pt),
     /// Out of a ball field, the two lines' way out laid as a pair before anything else
@@ -604,7 +722,7 @@ impl Line {
 fn route_two(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
     let mut rep = PairReport::default();
     let pads = board.abs_pads();
-    let (pair, ends) = match begin(board, &pads, p, n, size, fence, params, Vec::new()) {
+    let (pair, ends) = match begin(board, &pads, p, n, size, fence, params, Vec::new(), false) {
         Ok(x) => x,
         Err(why) => {
             rep.why = Some(why);
@@ -625,15 +743,15 @@ fn route_two(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
 
 /// The pair and its two ends, found on the board: where each end's pads lead out, and whether
 /// it is a fan-out.
-fn begin<'a>(board: &Board, pads: &'a [AbsPad], p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &'a [Keepout], params: &'a RouteParams, taken: Vec<(Pt, f64)>) -> Result<(Pair<'a>, [End<'a>; 2]), String> {
+fn begin<'a>(board: &Board, pads: &'a [AbsPad], p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &'a [Keepout], params: &'a RouteParams, taken: Vec<(Pt, f64)>, inner: bool) -> Result<(Pair<'a>, [End<'a>; 2]), String> {
     let class = board.class_of(p);
     let pitch = w + gap;
-    let pair = Pair { pads, fence, params, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch, taken };
+    let pair = Pair { pads, fence, params, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch, taken, inner };
     let couples = pair_ends(board, &pair)?;
     let split = couples.map(|(a, b)| fans_out(board, &pair, a, b));
     let ends: [End; 2] = std::array::from_fn(|e| {
-        let (out, breakout) = breakout(board, &pair, &couples, split[e], e);
-        End { pads: couples[e], split: split[e], out, breakout, escape: None }
+        let (out, breakout, front) = breakout(board, &pair, &couples, split[e], e);
+        End { pads: couples[e], split: split[e], out, front, breakout, escape: None }
     });
     Ok((pair, ends))
 }
@@ -648,7 +766,7 @@ fn plan_ends<'a>(pair: &Pair, ends: &[End<'a>; 2], fans: &[Option<([usize; 2], [
         let end = &ends[e];
         let back = if fans[e].is_some() { (pair.pitch + pair.w) / 2.0 + pair.class.clearance + pair.w / 2.0 } else { 0.0 };
         let (b0, b1, b2) = end.breakout;
-        End { pads: end.pads, split: end.split, out: end.out, breakout: (b0 + end.out * back, b1 + end.out * back, b2 + end.out * back), escape: end.escape.clone() }
+        End { pads: end.pads, split: end.split, out: end.out, front: end.front, breakout: (b0 + end.out * back, b1 + end.out * back, b2 + end.out * back), escape: end.escape.clone() }
     })
 }
 
@@ -800,7 +918,7 @@ fn fans_out(board: &Board, pair: &Pair, a: &AbsPad, b: &AbsPad) -> bool {
 /// Where end `e` starts outside its part: the way out of the pads, and the two points out of
 /// the pads with the middle between them. The pads lead straight out of the part, along their
 /// length, to where the pair's centre line has room beside the part's other pins.
-fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: bool, e: usize) -> (Pt, (Pt, Pt, Pt)) {
+fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: bool, e: usize) -> (Pt, (Pt, Pt, Pt), f64) {
     let (p, n, pitch, w, clearance) = (pair.p, pair.n, pair.pitch, pair.w, pair.class.clearance);
     let mids = [(ends[0].0.shape.c + ends[0].1.shape.c) * 0.5, (ends[1].0.shape.c + ends[1].1.shape.c) * 0.5];
     let (a, b) = ends[e];
@@ -833,6 +951,7 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         d
     };
     let mut d = clear_of(out);
+    let front = d;
     let mut at = mid0 + out * d;
     let mut out = out;
     // Out of a ball field the pair starts where the board has room for its centre line: the
@@ -843,7 +962,50 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         // fence.
         let around = Around::new(board).fence(pair.fence).ignoring(&[p, n]);
         let free = |q: Pt| around.free(board, Piece::Disc { at: q, r: (pitch + w) / 2.0, layers: a.layers }, p) && pair.taken.iter().all(|&(c, r)| c.dist(q) >= r + (pitch + w) / 2.0);
-        if !free(at) {
+        // An empty stretch of the ball field itself, as the channel down the middle of a
+        // DDR3 chip's balls, is nearer than its edge (PCB-486): the pair starts there, at
+        // least a ball's pitch from every other ball, never in the squares between four
+        // balls where the other nets' dogbones stand.
+        // The pins of other nets; a footprint may draw more pads for one pin (its dogbone).
+        let others: Vec<Pt> = pair.pads.iter().filter(|x| x.part == a.part && x.net != p && x.net != n && x.net != crate::board::NO_NET).map(|x| x.shape.c).collect();
+        let own: Vec<Pt> = pair.pads.iter().filter(|x| x.part == a.part && (x.net == p || x.net == n)).map(|x| x.shape.c).collect();
+        let g = others.iter().map(|q| q.dist(a.shape.c)).fold(f64::INFINITY, f64::min);
+        let to = mids[1 - e] - mid0;
+        let mut inner: Option<(f64, Pt, Pt, f64)> = None;
+        if pair.inner && g.is_finite() {
+            for dir in [out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0] {
+                let turn = 1.0 - (dir.x * to.x + dir.y * to.y) / to.len().max(1e-9);
+                let (mut dd, edge, side) = (0.3, clear_of(dir), Pt::new(-dir.y, dir.x));
+                'ahead: while dd < edge {
+                    for j in 0..9 {
+                        let aside = (j as f64 / 2.0).ceil() * 0.2 * if j % 2 == 0 { 1.0 } else { -1.0 };
+                        let q = mid0 + dir * dd + side * aside;
+                        let cost = dd + aside.abs() + 3.0 * turn;
+                        if inner.as_ref().is_some_and(|b| b.0 <= cost) {
+                            continue;
+                        }
+                        if others.iter().all(|o| o.dist(q) >= g - 1e-6) && own.iter().all(|o| o.dist(q) >= 0.75 * g) && free(q) {
+                            inner = Some((cost, q, dir, dd));
+                            break 'ahead;
+                        }
+                    }
+                    dd += 0.05;
+                }
+            }
+        }
+        // Straight out to the edge past other balls, the two lines would have to thread
+        // between them: then the empty stretch inside is taken however far round it is.
+        let past_balls = others.iter().any(|o| {
+            let (v, u) = (*o - mid0, out);
+            let along = v.x * u.x + v.y * u.y;
+            along > 0.0 && along < d && (v.x * u.y - v.y * u.x).abs() < g * 0.75
+        });
+        if std::env::var_os("PCBCRAFT_PAIRS_DEBUG").is_some() {
+            eprintln!("pair {}: end {e} pads {:.2},{:.2} {:.2},{:.2} g {g:.2} body {:.2},{:.2}-{:.2},{:.2} edge {:.2} out, inner {:?}, past balls {past_balls}, free {}", board.net_name(p), a.shape.c.x, a.shape.c.y, b.shape.c.x, b.shape.c.y, body.lo.x, body.lo.y, body.hi.x, body.hi.y, d, inner.map(|x| (x.1.x, x.1.y, x.0)), free(at));
+        }
+        if let Some((_, q, dir, dd)) = inner.filter(|x| x.0 < d || past_balls) {
+            (at, out, d) = (q, dir, dd);
+        } else if !free(at) {
             let to = mids[1 - e] - mid0;
             let mut dirs = vec![out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0];
             dirs.sort_by(|x, y| (y.x * to.x + y.y * to.y).total_cmp(&(x.x * to.x + x.y * to.y)));
@@ -883,7 +1045,7 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
     } else {
         (a.shape.c + out * d, b.shape.c + out * d, at)
     };
-    (out, points)
+    (out, points, front)
 }
 
 /// The pair's centre line, routed on a copy of the board as one track as wide as both with the
