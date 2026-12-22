@@ -45,6 +45,8 @@ pub struct Around {
     margin: f64,
     /// Nets whose copper is not in the way, besides the net of the new copper.
     ignored: Vec<usize>,
+    /// Nets whose tracks and vias give way (routed again after), their pads not: a pad stays.
+    yielding: Vec<usize>,
     /// The new copper's own net is in the way too: touching it would make a second way round.
     own_counts: bool,
 }
@@ -60,7 +62,7 @@ impl Around {
             no_vias.extend(part.keepouts.iter().filter(|k| k.no_vias).map(abs));
         }
         let bb = board.bbox();
-        Around { pads: board.abs_pads(), no_tracks, no_vias, lo: bb.lo, hi: bb.hi, margin: -1e-6, ignored: Vec::new(), own_counts: false }
+        Around { pads: board.abs_pads(), no_tracks, no_vias, lo: bb.lo, hi: bb.hi, margin: -1e-6, ignored: Vec::new(), yielding: Vec::new(), own_counts: false }
     }
 
     /// And the keep-outs of the run: an --avoid box, a strip held for a corridor.
@@ -78,6 +80,12 @@ impl Around {
     /// The copper of these nets is not in the way either: the other line of a pair.
     pub fn ignoring(mut self, nets: &[usize]) -> Around {
         self.ignored.extend_from_slice(nets);
+        self
+    }
+
+    /// The tracks and vias of these nets give way; their pads are still in the way.
+    pub fn yielding(mut self, nets: &[usize]) -> Around {
+        self.yielding.extend_from_slice(nets);
         self
     }
 
@@ -123,6 +131,7 @@ impl Around {
         };
         let m = self.margin;
         let counts = |other: usize| if other == net { self.own_counts } else { !self.ignored.contains(&other) };
+        let laid_counts = |other: usize| counts(other) && !self.yielding.contains(&other);
         let cl = |other: usize| b.pair_clearance(net, other) + m;
         // A drilled hole wants the board's hole clearance to its edge, as the check counts it:
         // past the ring round it, what is left of that.
@@ -132,7 +141,7 @@ impl Around {
         // Wholly farther than `r` from the piece's box along either axis.
         let far = |p: Pt, q: Pt, r: f64| p.x.max(q.x) < lo.x - r || p.x.min(q.x) > hi.x + r || p.y.max(q.y) < lo.y - r || p.y.min(q.y) > hi.y + r;
         for (i, t) in b.tracks.iter().enumerate() {
-            if host == Some(i) || layers & (1 << t.layer) == 0 || !counts(t.net) {
+            if host == Some(i) || layers & (1 << t.layer) == 0 || !laid_counts(t.net) {
                 continue;
             }
             let reach = half + t.width / 2.0 + cl(t.net).max(own_hole);
@@ -141,7 +150,7 @@ impl Around {
             }
         }
         for (i, v) in b.vias.iter().enumerate() {
-            if v.layer_mask(nl) & layers == 0 || !counts(v.net) {
+            if v.layer_mask(nl) & layers == 0 || !laid_counts(v.net) {
                 continue;
             }
             let reach = half + v.dia / 2.0 + cl(v.net).max(by_hole((v.dia - v.drill) / 2.0)).max(own_hole);

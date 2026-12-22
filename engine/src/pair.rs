@@ -988,7 +988,12 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         let g = others.iter().map(|q| q.dist(a.shape.c)).fold(f64::INFINITY, f64::min);
         let to = mids[1 - e] - mid0;
         let mut inner: Option<(f64, Pt, Pt, f64)> = None;
-        if pair.inner && g.is_finite() {
+        // A pitch from the pair's own copper too where the field has room for it (its own
+        // dogbones and vias stand there, and the fans need the room), closer only where not.
+        for own_room in [1.5, 1.0, 0.75] {
+            if inner.is_some() || !pair.inner || !g.is_finite() {
+                break;
+            }
             for dir in [out, Pt::new(-out.y, out.x), Pt::new(out.y, -out.x), out * -1.0] {
                 let turn = 1.0 - (dir.x * to.x + dir.y * to.y) / to.len().max(1e-9);
                 let (mut dd, edge, side) = (0.3, clear_of(dir), Pt::new(-dir.y, dir.x));
@@ -1000,7 +1005,7 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
                         if inner.as_ref().is_some_and(|b| b.0 <= cost) {
                             continue;
                         }
-                        if others.iter().all(|o| o.dist(q) >= g - 1e-6) && own.iter().all(|o| o.dist(q) >= 0.75 * g) && free(q) {
+                        if others.iter().all(|o| o.dist(q) >= g - 1e-6) && own.iter().all(|o| o.dist(q) >= own_room * g - 1e-6) && free(q) {
                             inner = Some((cost, q, dir, dd));
                             break 'ahead;
                         }
@@ -1203,9 +1208,8 @@ fn walk(t: &Board, k: usize, ends: &[End; 2]) -> Result<Line, String> {
 /// The two tracks along the centre line, the best of a few ways to end it: the first whose two
 /// tracks keep their gap; or the line as it came, or why not.
 fn best_offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line, yielding: &[usize]) -> Result<(Vec<Track>, Vec<Via>), String> {
-    let mut skip = vec![pair.p, pair.n];
-    skip.extend(yielding);
-    let around = Around::new(board).fence(pair.fence).ignoring(&skip);
+    // Other nets' tracks and vias give way, their pads do not.
+    let around = Around::new(board).fence(pair.fence).ignoring(&[pair.p, pair.n]).yielding(yielding);
     let mut laid = Err(String::new());
     if let Some(squared) = squared(line, ends, pair.pitch) {
         if let Ok(x) = offset(board, &around, pair, ends, &squared) {
