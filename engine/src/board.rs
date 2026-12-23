@@ -455,7 +455,23 @@ pub struct AbsPad {
     pub ring: f64,
 }
 
+/// How far other nets' copper keeps from a pad, mm: the clearance `gap` between the two nets, or
+/// more where the pad has a hole that wants it - the board's hole clearance `hc` (KiCad's
+/// `hole_clearance`, copper to the hole's edge) less the ring round the hole; a hole without copper
+/// wants the whole of it.
+pub fn pad_keep(kind: PadKind, drill: f64, ring: f64, hc: f64, gap: f64) -> f64 {
+    match kind {
+        PadKind::NpThru => hc,
+        PadKind::Thru if drill > 0.0 => gap.max(hc - ring),
+        _ => gap,
+    }
+}
+
 impl AbsPad {
+    /// As [`pad_keep`].
+    pub fn keep(&self, hc: f64, gap: f64) -> f64 {
+        pad_keep(self.kind, self.drill, self.ring, hc, gap)
+    }
     /// Does the track end in this pad, on a layer the pad has? `within` mm past the pad's edge
     /// counts too (half the track's width: its round end reaches in). The net is not looked at.
     pub fn holds_end(&self, t: &Track, within: f64) -> bool {
