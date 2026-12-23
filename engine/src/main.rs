@@ -3367,6 +3367,16 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     }
     print_failed(&b, &r);
     pcbcraft::finish::tighten_after(&mut b, &before, &finish_of(&a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+    // What the tightening freed: the nets left open, tried once more one by one.
+    {
+        let t1 = std::time::Instant::now();
+        let late = pcbcraft::link::late(&mut b, &p, 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1));
+        if !late.is_empty() {
+            let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
+            println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
+            pcbcraft::finish::tighten_after(&mut b, &before, &finish_of(&a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+        }
+    }
     for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
         println!("{l}");
     }

@@ -319,6 +319,9 @@ struct Term {
     anchors: Option<HashMap<u32, Pt>>,
     /// The pad's copper: a track from its middle to a cell bends inside it.
     shape: RBox,
+    /// Copper of the net that stays (locked, or kept) and touches none of its pads: the net is
+    /// joined to it as to a pad. `pad` is then a pad of the net, for its name only.
+    island: bool,
 }
 
 /// The escape of a pad on a dense part: a short stub straight out of the pad and a via, set
@@ -727,6 +730,18 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
         let t = (((p.x - a.x) * d.x + (p.y - a.y) * d.y) / l2).clamp(0.0, 1.0);
         a + d * t
     };
+    // Is a piece of copper the grid knows nothing of, from p to q on a layer, `half` its width
+    // over two, clear of the pads, the copper of other nets and the board edge? `far`: how far
+    // past the piece to look.
+    let clear_piece = |p: Pt, q: Pt, layer: usize, half: f64, far: f64| {
+        let near = |o: Pt, r: f64| dist_pt_seg(o, p, q) < r + far + 1.0;
+        pads.iter().filter(|d| d.net != net && d.layers & (1 << layer) != 0 && near(d.shape.c, d.shape.hx.max(d.shape.hy))).all(|d| {
+            let need = b.pair_clearance(net, d.net) + half;
+            (0..=4).all(|i| d.shape.sdf(p + (q - p) * (i as f64 / 4.0)) >= need - 1e-6)
+        }) && b.tracks.iter().filter(|o| o.net != net && o.layer == layer && (near(o.a, 0.0) || near(o.b, 0.0) || o.a.dist(o.b) > 1.0)).all(|o| dist_seg_seg(p, q, o.a, o.b) >= b.pair_clearance(net, o.net) + half + o.width / 2.0 - 1e-6)
+            && b.vias.iter().filter(|v| v.net != net && near(v.pos, v.dia)).all(|v| dist_pt_seg(v.pos, p, q) >= b.via_gap(net, v) + half + v.dia / 2.0 - 1e-6)
+            && b.edges.iter().all(|&(m, n)| dist_seg_seg(p, q, m, n) >= b.rules.edge_clearance + half - 1e-6)
+    };
     for (j, tr) in tracks.iter().enumerate() {
         let r = root(&mut uf, nt + j);
         if groups.contains_key(&r) {
@@ -777,16 +792,7 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
                         // The bend is copper the grid knows nothing of: it is laid only where it
                         // keeps its distance from the pads and the kept copper of other nets and
                         // from the board edge. Elsewhere the grid point is met straight from the end.
-                        let clear = |p: Pt, q: Pt| {
-                            let half = tr.width / 2.0;
-                            let near = |o: Pt, r: f64| dist_pt_seg(o, p, q) < r + far + 1.0;
-                            pads.iter().filter(|d| d.net != net && d.layers & (1 << tr.layer) != 0 && near(d.shape.c, d.shape.hx.max(d.shape.hy))).all(|d| {
-                                let need = b.pair_clearance(net, d.net) + half;
-                                (0..=4).all(|i| d.shape.sdf(p + (q - p) * (i as f64 / 4.0)) >= need - 1e-6)
-                            }) && b.tracks.iter().filter(|o| o.net != net && o.layer == tr.layer && (near(o.a, 0.0) || near(o.b, 0.0) || o.a.dist(o.b) > 1.0)).all(|o| dist_seg_seg(p, q, o.a, o.b) >= b.pair_clearance(net, o.net) + half + o.width / 2.0 - 1e-6)
-                                && b.vias.iter().filter(|v| v.net != net && near(v.pos, v.dia)).all(|v| dist_pt_seg(v.pos, p, q) >= b.via_gap(net, v) + half + v.dia / 2.0 - 1e-6)
-                                && b.edges.iter().all(|&(m, n)| dist_seg_seg(p, q, m, n) >= b.rules.edge_clearance + half - 1e-6)
-                        };
+                        let clear = |p: Pt, q: Pt| clear_piece(p, q, tr.layer, tr.width / 2.0, far);
                         for &(c, _) in &ahead {
                             let (a, s) = lead(c);
                             if s.abs() > 1e-6 && a - s.abs() > 1e-6 {
@@ -810,6 +816,48 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             bb.add(v.pos);
             let reach = (v.dia / 2.0).max(g * 0.75);
             on_copper(bb.grow(reach), v.layer_mask(nl), &|p| (p.dist(v.pos) <= reach + 1e-9).then_some(v.pos), extra.entry(r).or_default());
+        }
+    }
+    // Copper that touches none of the net's pads (a locked piece in the middle of a route, its
+    // pads' ends ripped): the net must reach it too, or it is left as an end that leads nowhere.
+    let mut islands: Vec<(usize, Vec<(u32, Pt)>, Pt)> = Vec::new();
+    if let Some(any_pad) = terms.first().map(|t| t.pad) {
+        let mut seen: HashMap<usize, usize> = HashMap::new();
+        for (j, tr) in tracks.iter().enumerate() {
+            let r = root(&mut uf, nt + j);
+            if groups.contains_key(&r) {
+                continue;
+            }
+            let at = *seen.entry(r).or_insert_with(|| {
+                islands.push((any_pad, Vec::new(), tr.a));
+                islands.len() - 1
+            });
+            // It is met at its free ends, where the copper ripped from it went on: met in the
+            // middle, both ends would be left leading nowhere.
+            let joined_at = |p: Pt| tracks.iter().enumerate().any(|(k, o)| k != j && o.layer == tr.layer && (o.a.dist(p) < 1e-4 || o.b.dist(p) < 1e-4)) || vias.iter().any(|v| v.pos.dist(p) < 1e-4);
+            let reach = (tr.width / 2.0).max(g * 0.75);
+            for e in [tr.a, tr.b].into_iter().filter(|&e| !joined_at(e)) {
+                let mut bb = Aabb::empty();
+                bb.add(e);
+                let mut found = Vec::new();
+                on_copper(bb.grow(reach), 1 << tr.layer, &|p| (p.dist(e) <= reach + 1e-9).then_some(e), &mut found);
+                let half = tr.width.max(b.class_of(net).track_width) / 2.0;
+                islands[at].1.extend(found.into_iter().filter(|&(c, _)| clear_piece(cell_at(c), e, tr.layer, half, reach)));
+            }
+        }
+        for (j, v) in vias.iter().enumerate() {
+            let r = root(&mut uf, nt + ntr + j);
+            if groups.contains_key(&r) {
+                continue;
+            }
+            let at = *seen.entry(r).or_insert_with(|| {
+                islands.push((any_pad, Vec::new(), v.pos));
+                islands.len() - 1
+            });
+            let mut bb = Aabb::empty();
+            bb.add(v.pos);
+            let reach = (v.dia / 2.0).max(g * 0.75);
+            on_copper(bb.grow(reach), v.layer_mask(nl), &|p| (p.dist(v.pos) <= reach + 1e-9).then_some(v.pos), &mut islands[at].1);
         }
     }
     let mut slots: Vec<Option<Term>> = terms.into_iter().map(Some).collect();
@@ -842,7 +890,13 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             }
             first.cells.extend(t.cells);
         }
+        // The piece from a cell onto the copper is laid at the net's width, which may be more than
+        // the copper's own: a cell it would take too near another net is not used.
+        let half = b.class_of(net).track_width / 2.0;
         for (c, to) in extra.remove(&r).unwrap_or_default() {
+            if cell_at(c).dist(to) > 1e-6 && !clear_piece(cell_at(c), to, c as usize / plane, half, g) {
+                continue;
+            }
             if let std::collections::hash_map::Entry::Vacant(e) = anchors.entry(c) {
                 e.insert(to);
                 first.cells.push(c);
@@ -859,6 +913,19 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
         first.pad_cells = first.cells.len();
         first.fan = None;
         out.push(first);
+    }
+    for (pad, found, at) in islands {
+        let mut anchors: HashMap<u32, Pt> = HashMap::new();
+        for (c, to) in found {
+            anchors.entry(c).or_insert(to);
+        }
+        if anchors.is_empty() {
+            continue;
+        }
+        let mut cells: Vec<u32> = anchors.keys().copied().collect();
+        cells.sort_unstable();
+        let shape = RBox { c: at, hx: 0.0, hy: 0.0, r: 0.0, rot: 0.0 };
+        out.push(Term { center: at, pad_cells: cells.len(), cells, pad, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: false, anchors: Some(anchors), shape, island: true });
     }
     out
 }
@@ -1411,7 +1478,7 @@ impl Router {
             for ap in &pads {
                 let hole = ap.kind == PadKind::NpThru;
                 let owner = if ap.net == NO_NET || hole || ap.net >= ALL as usize { ALL } else { ap.net as u16 };
-                let cl = if hole { rules.hole_clearance } else { sz.gap(&size_of(ap.net)) };
+                let cl = ap.keep(rules.hole_clearance, sz.gap(&size_of(ap.net)));
                 let sh = ap.shape;
                 let bbx = sh.aabb();
                 for l in 0..nl {
@@ -1672,7 +1739,7 @@ impl Router {
                 let ap = &pads[pi];
                 let kept = is_plane && kept_ends.get(&net).is_some_and(|ends| ends.iter().any(|&(p, layers)| layers & ap.layers != 0 && ap.shape.sdf(p) <= 1e-6));
                 let stands = kept || (is_plane && (ap.kind == PadKind::Thru || ap.layers & plane_mask != 0) && on_plane(net, ap.shape.c));
-                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: stands, anchors: None, shape: ap.shape });
+                terms.push(Term { center: ap.shape.c, pad_cells: cells.len(), cells, pad: pi, fan: None, entry: false, neck: None, elbows: HashMap::new(), on_plane: stands, anchors: None, shape: ap.shape, island: false });
             }
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
@@ -1792,7 +1859,7 @@ impl Router {
                             let len = p.dist(q);
                             // A shape far from one end of the stub is far from all of it.
                             let clear_of_pads = pads.iter().filter(|o| o.net != net && o.layers & (1 << l) != 0).all(|o| {
-                                let cl = if o.kind == PadKind::NpThru { rules.hole_clearance } else { sz.gap(&size_of(o.net)) };
+                                let cl = o.keep(rules.hole_clearance, sz.gap(&size_of(o.net)));
                                 o.shape.sdf(p) > len + half + cl || o.shape.dist_seg(p, q) - half >= cl - 1e-9
                             });
                             let clear_of_keepouts = keepouts.iter().filter(|ko| ko.no_tracks && ko.layers & (1 << l) != 0).all(|ko| {
@@ -1909,7 +1976,7 @@ impl Router {
         if params.fanout_pitch > 0.0 && roles.iter().filter(|r| **r != LayerRole::Plane).count() > 1 {
             let mut term_of: HashMap<usize, (usize, usize)> = HashMap::new();
             for (ni, ns) in nets.iter().enumerate() {
-                for (ti, t) in ns.terms.iter().enumerate() {
+                for (ti, t) in ns.terms.iter().enumerate().filter(|(_, t)| !t.island) {
                     term_of.insert(t.pad, (ni, ti));
                 }
             }

@@ -132,7 +132,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
             let shape = RBox { c: cand.to_abs(pad.pos), hx: pad.hx, hy: pad.hy, r: pad.r, rot: cand.rot + pad.rot };
             let layers = if pad.kind == PadKind::Smd { pad.layers } else { all };
             let other = |net: usize| pad.net == NO_NET || net == NO_NET || net != pad.net;
-            let need = |net: usize| if pad.kind == PadKind::NpThru { rules.hole_clearance } else { board.pair_clearance(pad.net, net) };
+            let need = |net: usize| crate::board::pad_keep(pad.kind, pad.drill, pad.ring, rules.hole_clearance, board.pair_clearance(pad.net, net));
             let me = format!("pad {} ({})", pad.name, names(pad.net));
             let edge = board.edges.iter().map(|e| shape.dist_seg(e.0, e.1)).fold(f64::INFINITY, f64::min);
             if edge < rules.edge_clearance - 1e-6 {
@@ -281,7 +281,7 @@ pub fn exits(board: &Board, part: usize, pad: usize, width: f64, reach: f64) -> 
                 };
                 for o in pads.iter().filter(|o| !(o.part == part && o.pad == pad) && o.layers & (1 << l) != 0 && other(o.net)) {
                     let gap = o.shape.dist_seg(a, e) - width / 2.0;
-                    let need = if o.kind == PadKind::NpThru { board.rules.hole_clearance } else { board.pair_clearance(net, o.net) };
+                    let need = o.keep(board.rules.hole_clearance, board.pair_clearance(net, o.net));
                     let p = &board.parts[o.part];
                     note(&|| format!("pad {}.{} ({})", p.refdes, p.pads[o.pad].name, names(o.net)), gap, need);
                 }

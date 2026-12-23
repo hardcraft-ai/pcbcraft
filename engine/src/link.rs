@@ -266,6 +266,33 @@ pub fn not_worth_keeping(start: &Board, done: &Done, ask: &Ask) -> Option<String
     })
 }
 
+/// The links a whole routing left open, tried once more net by net when its copper has been pulled
+/// tight: a detour cut short can leave the room a net found none of while every net wanted its
+/// way (the corpus of human boards: such a net joined at once by `route BOARD --link NET`). Each
+/// net is laid with the copper of the others kept; it stays where it is joined and the board has
+/// no fault more, dangling ends counted. At most `seconds` in all. The nets joined.
+pub fn late(b: &mut Board, p: &RouteParams, seconds: f64) -> Vec<usize> {
+    let t0 = std::time::Instant::now();
+    let bad = |r: &drc::Report| r.faults() + r.count("dangling");
+    let mut now = drc::check(b);
+    let open: Vec<usize> = now.unconnected.iter().map(|u| u.0).collect();
+    let mut joined = Vec::new();
+    for net in open {
+        if t0.elapsed().as_secs_f64() > seconds {
+            break;
+        }
+        let mut nb = b.clone();
+        let done = run(&mut nb, &Ask { nets: vec![net], ..Default::default() }, p, &|_| {});
+        if done.unlaid || done.check.unconnected.iter().any(|u| u.0 == net) || done.check.missing_links() >= now.missing_links() || bad(&done.check) > bad(&now) {
+            continue;
+        }
+        *b = nb;
+        now = done.check;
+        joined.push(net);
+    }
+    joined
+}
+
 /// Join the nets up as asked. `say` is given each line of what was done, as it is done.
 pub fn run(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Done {
     if ask.taps.is_empty() {
