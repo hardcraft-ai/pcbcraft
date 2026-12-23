@@ -1806,16 +1806,26 @@ impl Router {
             let twin = narrow_of[k];
             let pad_w = 2.0 * sh.hx.min(sh.hy);
             let thin = pad_w < sizes[k].w - 1e-6;
+            // Where a stub at the pad's width finds no room either (a fine pitch: a pad of 0.22 mm
+            // at 0.4 mm under a track of 0.2 and a clearance of 0.2 leaves 0.19 to the next pad),
+            // narrower necks, down to MIN_NECK: as a hand thins the track at the pin.
             let mut neck = None;
-            for (i, (sk, reach)) in [(k, reach), (twin, reach + 2.0 * sizes[k].w)].into_iter().enumerate() {
-                if !found.is_empty() || (i == 0 && thin) || (i == 1 && twin == k && !thin) {
+            let first = if twin != k { pad_w.clamp(sizes[twin].w, sizes[k].w) } else { pad_w.min(sizes[k].w).max(MIN_NECK) };
+            let mut tries: Vec<(usize, usize, f64, f64)> = Vec::new(); // (0: the class's width, 1: a neck; class, reach, width)
+            if !thin {
+                tries.push((0, k, reach, sizes[k].w));
+            }
+            for f in [1.0, 0.8, 0.6, 0.5] {
+                let sw = (first * f).max(MIN_NECK);
+                let narrower = sw < sizes[k].w - 1e-6 || (thin && f == 1.0);
+                if narrower && !tries.iter().any(|t| (t.3 - sw).abs() < 1e-6) {
+                    tries.push((1, if twin != k { twin } else { k }, reach + 2.0 * sizes[k].w, sw));
+                }
+            }
+            for (i, sk, reach, sw) in tries {
+                if !found.is_empty() {
                     continue;
                 }
-                let sw = match i {
-                    0 => sizes[k].w,
-                    _ if twin != k => pad_w.clamp(sizes[twin].w, sizes[k].w),
-                    _ => pad_w.min(sizes[k].w).max(MIN_NECK),
-                };
                 if i == 1 {
                     neck = Some(sw);
                 }
