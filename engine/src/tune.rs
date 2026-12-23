@@ -392,7 +392,10 @@ pub fn tune(board: &mut Board, matches: &[Match], stack: Option<&Stackup>, p: &T
         let nets: Vec<usize> = ids.into_iter().flatten().collect();
         let before: Vec<f64> = nets.iter().map(|&i| length(board, i, stack)).collect();
         let mut bumps = 0;
-        if missing.is_empty() {
+        // A match already within its tolerance is left as it is: a bump there only lengthens
+        // (PCB-505).
+        let spread = before.iter().cloned().fold(f64::MIN, f64::max) - before.iter().cloned().fold(f64::MAX, f64::min);
+        if missing.is_empty() && spread > m.within + 1e-6 {
             let longest = before.iter().cloned().fold(0.0, f64::max);
             // The nets in units: those a tighter match of nets all in this one holds go
             // together, with that match's tolerance; the rest one by one.
