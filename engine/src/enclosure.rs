@@ -182,6 +182,17 @@ pub type Span = ([f64; 3], [f64; 3]);
 /// read here.
 fn vrml_box(text: &str) -> Option<Span> {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    each_vrml_point(text, &mut |v| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    })?;
+    lo[0].is_finite().then_some((lo, hi))
+}
+
+/// Every point of a VRML model, in the file's own units; None when a number cannot be read.
+fn each_vrml_point(text: &str, each: &mut dyn FnMut([f64; 3])) -> Option<()> {
     let mut rest = text;
     while let Some(i) = rest.find("point") {
         rest = &rest[i + 5..];
@@ -191,24 +202,42 @@ fn vrml_box(text: &str) -> Option<Span> {
         }
         let Some(close) = rest[open..].find(']') else { break };
         let nums = rest[open + 1..open + close].split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(|s| s.parse::<f64>());
+        let mut at = [0.0; 3];
         for (k, v) in nums.enumerate() {
-            let Ok(v) = v else { return None };
-            lo[k % 3] = lo[k % 3].min(v);
-            hi[k % 3] = hi[k % 3].max(v);
+            at[k % 3] = v.ok()?;
+            if k % 3 == 2 {
+                each(at);
+            }
         }
         rest = &rest[open + close..];
     }
-    (lo[0] <= hi[0] && lo[2] <= hi[2]).then_some((lo, hi))
+    Some(())
 }
 
 /// Turn about one axis by `deg`, counter-clockwise seen from the axis' tip.
-fn turn(v: [f64; 3], axis: usize, deg: f64) -> [f64; 3] {
+pub(crate) fn turn(v: [f64; 3], axis: usize, deg: f64) -> [f64; 3] {
     let (s, c) = deg.to_radians().sin_cos();
     let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
     let mut r = v;
     r[a] = v[a] * c - v[b] * s;
     r[b] = v[a] * s + v[b] * c;
     r
+}
+
+/// Every point of a part's 3D model in mm, scaled and turned as the footprint says but not moved,
+/// in the model's axes (y away from the viewer, z up).
+pub fn model_points(part: &Part, project: &Path) -> Option<Vec<[f64; 3]>> {
+    let m = part.model.as_ref()?;
+    let text = std::fs::read_to_string(crate::models::drawable(&m.path, project)?).ok()?;
+    let mut out = Vec::new();
+    each_vrml_point(&text, &mut |p| {
+        let mut v = [0, 1, 2].map(|i| p[i] * 2.54 * m.scale[i]);
+        for axis in 0..3 {
+            v = turn(v, axis, -m.rotate[axis]);
+        }
+        out.push(v);
+    })?;
+    (!out.is_empty()).then_some(out)
 }
 
 /// The box a part's 3D model takes in the part's own frame (KiCad's, y towards the viewer), and

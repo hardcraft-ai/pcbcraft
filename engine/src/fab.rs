@@ -129,7 +129,29 @@ pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     }
 }
 
+/// A value in letters every reader of a CSV file knows: a fab's order form reads the file in the
+/// code page of its own country, where the two bytes of `µ` are another letter (2.2µF came out as
+/// 2.2碌F at JLCPCB's, PCB-506).
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'µ' | 'μ' => out.push('u'),
+            '\u{3a9}' | '\u{2126}' => out.push_str("ohm"),
+            '±' => out.push_str("+/-"),
+            '°' => out.push_str("deg"),
+            '×' => out.push('x'),
+            '–' | '—' | '−' => out.push('-'),
+            '\u{a0}' | '\u{202f}' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// One field of a CSV file: in plain letters ([`plain`]), quoted where it must be.
 pub fn csv(s: &str) -> String {
+    let s = &plain(s);
     if s.contains([',', '"', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {

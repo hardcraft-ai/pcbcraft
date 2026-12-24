@@ -1093,8 +1093,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            model file (a library one as listed, or a file anywhere,
                                            copied into the 3dmodels folder beside the board written);
                                            --offset in mm as KiCad: x right, y up the board (towards
-                                           smaller board y), z up; --seat lowers or raises the model
-                                           onto the board's face; --fetch takes the model of the part's
+                                           smaller board y), z up; --seat puts a part with pins by its
+                                           pins into the holes, moved and turned, any other down or up
+                                           onto the board's face (not a connector that holds the
+                                           board's edge); --fetch takes the model of the part's
                                            LCSC number (or the one given) from LCSC's library into
                                            3dmodels, seated; --make draws a plain box of the
                                            courtyard, HEIGHT mm high, into 3dmodels
@@ -7935,6 +7937,20 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
         let m = p.model.clone().ok_or(format!("--seat {r}: the part has no model"))?;
         let _ = models::prepare(&now, &project);
         let (_, z0, _) = pcbcraft::enclosure::model_box(p, &project, &mut HashMap::new()).ok_or(format!("--seat {r}: its model cannot be read"))?;
+        // A part with pins by its pins: the tips into the holes, the body's bottom on the board. An
+        // edge connector holds the board between its legs and reaches below the face on purpose.
+        let points = if p.is_through() { pcbcraft::enclosure::model_points(p, &project) } else { None };
+        if let Some(f) = points.and_then(|v| pcbcraft::pinfit::fit(p, &v)) {
+            models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &m.path, f.offset, f.rotate);
+            let n = |v: [f64; 3]| v.map(pcbcraft::sexpr::fmt_num).join(",");
+            let also = if f.also.is_empty() { String::new() } else { format!("; its pins fit as well turned by {} degrees: look where pin 1 is", f.also.iter().map(|t| pcbcraft::sexpr::fmt_num(*t)).collect::<Vec<_>>().join(", ")) };
+            wrote.push(format!("{r} seated by its pins, {} of {} holes: --offset {} --rotate {}{also}", f.filled, f.holes, n(f.offset), n(f.rotate)));
+            continue;
+        }
+        if pcbcraft::pinfit::edge_mounted(p) {
+            wrote.push(format!("{r} left at its height: it holds the board's edge between its pads and reaches below the face; set it with --set and --offset X,Y,Z if it stands wrong"));
+            continue;
+        }
         let offset = [m.offset[0], m.offset[1], m.offset[2] - z0];
         models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &m.path, offset, m.rotate);
         wrote.push(format!("{r} seated: --offset {},{},{}", pcbcraft::sexpr::fmt_num(offset[0]), pcbcraft::sexpr::fmt_num(offset[1]), pcbcraft::sexpr::fmt_num(offset[2])));

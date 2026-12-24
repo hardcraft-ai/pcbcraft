@@ -233,10 +233,25 @@ pub struct Row {
 }
 
 /// Whether a model sits on its footprint: over the pads, the right way round, on the board's face.
-fn fit(part: &Part, body: crate::geom::Aabb, z0: f64) -> Option<String> {
+fn fit(part: &Part, body: crate::geom::Aabb, z0: f64, project: &Path) -> Option<String> {
     if part.pads.is_empty() {
         return None;
     }
+    let n = crate::sexpr::fmt_num;
+    // A part with pins is told by its pins: a connector's body stands off its pads' middle, across
+    // them and over the edge as its maker drew it (PCB-504).
+    if part.is_through() {
+        if let Some(points) = crate::enclosure::model_points(part, project) {
+            if let Some(z) = crate::pinfit::stands(part, &points) {
+                return (z > 0.5).then(|| format!("it floats {z:.1} mm over the board: --seat {}", part.refdes));
+            }
+            if let Some(f) = crate::pinfit::fit(part, &points) {
+                let (o, r) = (f.offset, f.rotate);
+                return Some(format!("its pins are not in the holes: --seat {} puts {} of {} in (--offset {},{},{} --rotate {},{},{})", part.refdes, f.filled, f.holes, n(o[0]), n(o[1]), n(o[2]), n(r[0]), n(r[1]), n(r[2])));
+            }
+        }
+    }
+    let edge = crate::pinfit::edge_mounted(part);
     let mut pads = crate::geom::Aabb::empty();
     for d in &part.pads {
         pads.add(d.pos);
@@ -249,7 +264,6 @@ fn fit(part: &Part, body: crate::geom::Aabb, z0: f64) -> Option<String> {
     // What would put it right, in the terms of --offset: x as the board's, y up (the board's y the
     // other way on the front), z up.
     let o = part.model.as_ref().map(|m| m.offset).unwrap_or([0.0; 3]);
-    let n = crate::sexpr::fmt_num;
     let r = |v: f64| (v * 100.0).round() / 100.0;
     let ny = if part.back { o[1] + (c.y - m.y) } else { o[1] - (c.y - m.y) };
     if off > 0.5 && off > 0.25 * bw.max(bh) {
@@ -269,7 +283,7 @@ fn fit(part: &Part, body: crate::geom::Aabb, z0: f64) -> Option<String> {
     if pw > 1.0 && ph > 1.0 && (bw - bh).abs() > 0.5 && (pw - ph).abs() > 0.5 && (bw > bh) != (pw > ph) {
         v.push("it lies across the pads: turned 90 degrees".into());
     }
-    if z0 < -0.3 && !part.is_through() {
+    if z0 < -0.3 && !part.is_through() && !edge {
         v.push(format!("it goes {:.1} mm into the board: --seat {}", -z0, part.refdes));
     }
     if z0 > 0.5 {
@@ -309,7 +323,7 @@ pub fn survey(board: &Board, project: &Path) -> Vec<Row> {
         let like = if matches!(state, "none" | "missing" | "unresolved") && wanted(p) { alike(p, &index) } else { vec![] };
         let placed = if drawn { crate::enclosure::model_box(p, project, &mut seen) } else { None };
         let height = placed.map(|(_, _, z1)| z1);
-        let fit = placed.and_then(|(body, z0, _)| fit(p, body, z0));
+        let fit = placed.and_then(|(body, z0, _)| fit(p, body, z0, project));
         rows.push(Row { part: i, state, file, drawn, like, height, fit });
     }
     rows

@@ -57,6 +57,7 @@ pub mod optimise;
 pub mod package;
 pub mod parts;
 pub mod pair;
+pub mod pinfit;
 pub mod place;
 pub mod gplace;
 pub mod planes;
