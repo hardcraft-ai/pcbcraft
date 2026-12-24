@@ -858,7 +858,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR] [--variant NAME|all]
                                            manufacturing files for JLCPCB: Gerbers and drills in a zip,
-                                           bill of materials, placement list, assembly drawings (a
+                                           bill of materials, placement list (angles and places as
+                                           JLCPCB's library counts them, told from its footprints;
+                                           names the parts to look at in its preview; a part's field
+                                           JLCPCB Rotation Offset, degrees, or JLCPCB Position
+                                           Offset, x,y in mm, wins), assembly drawings (a
                                            page a face with parts, not fitted crossed out), the
                                            fabrication drawing (size, holes, build-up, notes;
                                            default DIR: fab), and
@@ -6537,11 +6541,45 @@ fn mark_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(rep.no_room.is_empty())
 }
 
+/// Which parts the placement list turns to JLCPCB's zero, and which to look at in its preview.
+fn print_zeros(z: &pcbcraft::zero::Zeros) {
+    let n = pcbcraft::sexpr::fmt_num;
+    let mut turns: Vec<(f64, Vec<&str>)> = Vec::new();
+    for (r, f) in z.fixed.iter().filter(|f| f.1.turn != 0.0) {
+        match turns.iter_mut().find(|t| t.0 == f.turn) {
+            Some(t) => t.1.push(r),
+            None => turns.push((f.turn, vec![r])),
+        }
+    }
+    turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (t, v) in &turns {
+        println!("  turned {:<4} to JLCPCB's zero angle ({}): {}", n(*t), v.len(), v.join(" "));
+    }
+    let moved: Vec<String> = z.fixed.iter().filter(|f| f.1.x != 0.0 || f.1.y != 0.0).map(|(r, f)| format!("{r} by {},{}", n(f.x), n(f.y))).collect();
+    if !moved.is_empty() {
+        println!("  moved       to JLCPCB's origin ({}): {}", moved.len(), moved.join("; "));
+    }
+    let mut why: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (r, w) in &z.look {
+        match why.iter_mut().find(|x| x.0 == w) {
+            Some(x) => x.1.push(r),
+            None => why.push((w, vec![r])),
+        }
+    }
+    if !why.is_empty() {
+        println!("  look at     these {} in JLCPCB's placement preview before the order:", z.look.len());
+        for (w, v) in &why {
+            println!("    {}: {w}", v.join(" "));
+        }
+    }
+}
+
 fn print_fab(rep: &pcbcraft::fab::FabReport) {
     println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
     if !rep.no_part_number.is_empty() {
         println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
     }
+    print_zeros(&rep.zeros);
     for w in &rep.warnings {
         println!("  warning: {w}");
     }
@@ -10756,6 +10794,7 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         for (r, what) in pcbcraft::variant::differences(&b, v) {
             println!("  {r:<8} {what}");
         }
+        print_zeros(&rep.zeros);
         for w in &rep.warnings {
             println!("  warning  {w}");
         }

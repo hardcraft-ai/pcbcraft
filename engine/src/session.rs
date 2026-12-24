@@ -614,6 +614,7 @@ pub fn make_fab(state: &App) -> Result<String, String> {
             ("bom_lines", rep.bom_lines.into()),
             ("placed", rep.placed.into()),
             ("no_part_number", Json::Arr(rep.no_part_number.iter().map(|r| r.as_str().into()).collect())),
+            ("look_at", Json::Arr(rep.zeros.look.iter().map(|(r, w)| format!("{r}: {w}").as_str().into()).collect())),
             ("warnings", Json::Arr(rep.warnings.iter().map(|w| w.as_str().into()).collect())),
         ])
         .write())

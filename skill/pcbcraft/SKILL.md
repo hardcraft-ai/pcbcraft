@@ -1091,7 +1091,13 @@ scripts print as `?`.
 ordered, kept under the git tag). In it, all named after the board and its revision:
 
 - `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the fab takes them;
-- `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
+- `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form. The list's angles
+  and places are JLCPCB's, not KiCad's: its library draws an SO-8 a quarter turn and a SOT-23 half a turn from
+  KiCad's, and `fab` tells the difference by laying the library's footprint over the board's (asked once for each
+  LCSC number, slowly, and kept). Upload it as it is, with no correction of your own on top. `look at` names the
+  parts it could not tell or that it moved: go through those, and every part with a pin 1 or a cathode, in
+  JLCPCB's placement preview before the order. One that lies wrong there gets the field `JLCPCB Rotation Offset`
+  (degrees counter-clockwise) or `JLCPCB Position Offset` (`x,y` in mm) in the schematic, which wins;
 - `…-assembly-top.pdf` (and `…-assembly-bottom.pdf`, seen from below, when parts go on the back): the assembly
   drawing, drawn by KiCad from the fabrication layers - each part's body, pads and reference, pin 1 marked, a part
   not fitted crossed out; the title block names the variant, lists the parts left out and the values it changes,

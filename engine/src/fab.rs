@@ -16,6 +16,8 @@ pub struct FabReport {
     /// Parts in the bill of materials without a supplier part number.
     pub no_part_number: Vec<String>,
     pub warnings: Vec<String>,
+    /// Parts turned or moved to the zero of JLCPCB's library, and those to look at in its preview.
+    pub zeros: crate::zero::Zeros,
     /// What the report of the board could not tell, since nobody had written it down: what is
     /// missing, and the kind of note that would say it.
     pub untold: Vec<(String, String)>,
@@ -249,20 +251,28 @@ pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
     (s, groups.len(), none)
 }
 
-/// Placement list. Y runs upwards, as in KiCad's own position files.
-pub fn placement(board: &Board) -> (String, usize) {
+/// The parts the placement list holds.
+pub fn placed(board: &Board) -> impl Iterator<Item = &Part> {
+    board.parts.iter().filter(|p| in_bom(p) && !p.has_attr("exclude_from_pos_files"))
+}
+
+/// Placement list: angles and places as JLCPCB's library counts them (`fixed`, from
+/// [`crate::zero`]). Y runs upwards, as in KiCad's own position files.
+pub fn placement(board: &Board, fixed: &[(String, crate::zero::Zero)]) -> (String, usize) {
     let mut s = String::from("Designator,Val,Package,Mid X,Mid Y,Rotation,Layer\n");
     let mut n = 0;
-    for p in board.parts.iter().filter(|p| in_bom(p) && !p.has_attr("exclude_from_pos_files")) {
+    for p in placed(board) {
+        let z = fixed.iter().find(|f| f.0 == p.refdes).map(|f| f.1).unwrap_or_default();
+        let (sin, cos) = p.rot.to_radians().sin_cos();
         let fp = p.footprint.rsplit(':').next().unwrap_or("");
         s.push_str(&format!(
             "{},{},{},{:.4},{:.4},{:.2},{}\n",
             csv(&p.refdes),
             csv(&p.value),
             csv(fp),
-            p.pos.x,
-            -p.pos.y,
-            p.rot.rem_euclid(360.0),
+            p.pos.x + z.x * cos - z.y * sin,
+            -p.pos.y + z.x * sin + z.y * cos,
+            (p.rot + z.turn).rem_euclid(360.0),
             if p.back { "Bottom" } else { "Top" }
         ));
         n += 1;
@@ -327,7 +337,8 @@ pub fn fab_with(board_file: &Path, out_dir: &Path, variant: &str, base: Option<&
     let (bom_csv, lines, none) = bom(&board);
     let bom_file = out_dir.join(format!("{name}-bom.csv"));
     std::fs::write(&bom_file, bom_csv).map_err(|e| e.to_string())?;
-    let (cpl_csv, placed) = placement(&board);
+    rep.zeros = crate::zero::of_board(&board);
+    let (cpl_csv, placed) = placement(&board, &rep.zeros.fixed);
     let cpl_file = out_dir.join(format!("{name}-cpl.csv"));
     std::fs::write(&cpl_file, cpl_csv).map_err(|e| e.to_string())?;
     rep.files.push(bom_file);

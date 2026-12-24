@@ -475,10 +475,7 @@ pub fn set_model(node: &mut Sx, path: &str, offset: [f64; 3], rotate: [f64; 3]) 
 /// What LCSC's library has for a part number: the model's name and the STEP file, fetched into
 /// `dir`. The part's page on LCSC offers the same file; it is the user's, kept in their project.
 pub fn fetch_lcsc(code: &str, dir: &Path, stem: &str) -> Result<(PathBuf, String), String> {
-    let code = code.trim().to_uppercase();
-    if !(code.starts_with('C') && code.len() > 1 && code[1..].chars().all(|c| c.is_ascii_digit())) {
-        return Err(format!("{code}: not an LCSC part number (C and digits)"));
-    }
+    let code = crate::zero::part_code(code)?;
     let agent = concat!("pcbcraft/", env!("CARGO_PKG_VERSION"), " (3D model of a part, one request a part)");
     let get = |url: &str, out: Option<&Path>| -> Result<Vec<u8>, String> {
         let mut c = std::process::Command::new("curl");
@@ -492,18 +489,8 @@ pub fn fetch_lcsc(code: &str, dir: &Path, stem: &str) -> Result<(PathBuf, String
         }
         Ok(r.stdout)
     };
-    let body = get(&format!("https://easyeda.com/api/products/{code}/components?version=6.4.19.5"), None)?;
-    let j = crate::json::Json::parse(&String::from_utf8_lossy(&body)).map_err(|_| format!("{code}: LCSC's library did not answer as expected"))?;
-    let detail = j.path(&["result", "packageDetail", "dataStr"]).ok_or(format!("{code}: LCSC's library has no footprint and no 3D model for it"))?;
-    // The data is an object, or the same as text.
-    let parsed;
-    let data = match detail.as_str() {
-        Some(t) => {
-            parsed = crate::json::Json::parse(t).map_err(|_| format!("{code}: LCSC's footprint data could not be read"))?;
-            &parsed
-        }
-        None => detail,
-    };
+    let j = crate::zero::component(&code)?;
+    let data = crate::zero::drawing(&j, &["result", "packageDetail", "dataStr"]).ok_or(format!("{code}: LCSC's library has no footprint and no 3D model for it"))?;
     let node = data
         .get("shape")
         .map(|s| s.as_arr())
