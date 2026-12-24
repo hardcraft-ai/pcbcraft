@@ -6,7 +6,7 @@ Automatic placement and routing for printed circuit boards. You draw the schemat
 parts, proposes a board size, routes the tracks and writes the result back as a KiCad board, with every step saved so
 you can go back, compare and try again with other settings.
 
-Part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
+[PCBCraft](https://hardcraft.ai/pcbcraft/) is part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
 
 **Try it in your browser:** [pcbcraft.hardcraft.ai](https://pcbcraft.hardcraft.ai) places and routes made-up boards with the same
 engine, compiled to WebAssembly; nothing is uploaded (`sandbox/`).
