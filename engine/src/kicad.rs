@@ -144,24 +144,27 @@ fn zone_node_box(n: &Sx) -> Aabb {
 /// Take the fills off the board's zones that the file is written without, as `save` writes it:
 /// those near copper or parts that changed since the file was read. The nets of those zones.
 pub fn drop_stale_fills(board: &mut Board, doc: &Doc) -> Vec<usize> {
-    let changed = changed_boxes(board, doc);
     let mut nets = Vec::new();
-    if changed.is_empty() {
-        return nets;
-    }
-    for z in board.zones.iter_mut().filter(|z| !z.fills.is_empty()) {
-        let mut b = Aabb::empty();
-        for p in z.polys.iter().flatten() {
-            b.add(*p);
-        }
-        if !fill_holds(&changed, &b) {
-            z.fills.clear();
-            if !nets.contains(&z.net) {
-                nets.push(z.net);
-            }
+    for i in stale_fills(board, doc) {
+        let z = &mut board.zones[i];
+        z.fills.clear();
+        if !nets.contains(&z.net) {
+            nets.push(z.net);
         }
     }
     nets
+}
+
+/// The filled zones, by number, whose fill is no longer true: near copper or parts that changed
+/// since the file was read.
+pub fn stale_fills(board: &Board, doc: &Doc) -> Vec<usize> {
+    let changed = changed_boxes(board, doc);
+    let holds = |z: &Zone| {
+        let mut b = Aabb::empty();
+        z.polys.iter().flatten().for_each(|p| b.add(*p));
+        fill_holds(&changed, &b)
+    };
+    (0..board.zones.len()).filter(|&i| !board.zones[i].fills.is_empty() && !holds(&board.zones[i])).collect()
 }
 
 impl Doc {

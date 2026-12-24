@@ -2,7 +2,7 @@
 //! The board as plain JSON for viewers: shapes in millimetres, no CAD concepts needed to draw it.
 
 use crate::board::*;
-use crate::geom::Pt;
+use crate::geom::{point_in_poly, Aabb, Pt};
 use crate::json::Json;
 use crate::place::PlaceStat;
 use crate::route::{IterStat, Router};
@@ -70,6 +70,57 @@ fn silk_line(l: &crate::board::SilkLine) -> Json {
 
 fn silk_text(t: &crate::board::SilkText) -> Json {
     Json::Arr(vec![n(t.pos.x), n(t.pos.y), n(t.rot), n(t.height), n(t.width), n(t.thickness), t.back.into(), t.hidden.into(), t.text.as_str().into(), (t.align as f64).into()])
+}
+
+/// Where copper of the zone's net that goes through layer `l` meets the zone's pour there, as
+/// `[x, y, radius]`: its vias, and its pads with a pin, joined all over or by spokes.
+fn joins(board: &Board, pads: &[AbsPad], z: &Zone, l: usize) -> Vec<Json> {
+    let fills: Vec<(Aabb, &Vec<Pt>)> = z.fills.iter().filter(|f| f.0 == l).map(|(_, p)| (p.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }), p)).collect();
+    let poured = |p: Pt| fills.iter().any(|(b, poly)| b.lo.x <= p.x && p.x <= b.hi.x && b.lo.y <= p.y && p.y <= b.hi.y && point_in_poly(p, poly));
+    // The pour may stop at the hole and reach a pad by narrow spokes only: looked at round it.
+    let round = |c: Pt, r: f64, n: usize| (0..n).any(|k| { let a = std::f64::consts::TAU * k as f64 / n as f64; poured(c + Pt::new(a.cos(), a.sin()) * r) });
+    let n = board.layers.len();
+    let vias = board.vias.iter().filter(|v| v.net == z.net && v.layer_mask(n) & (1 << l) != 0).filter(|v| poured(v.pos) || round(v.pos, 0.45 * v.dia, 8)).map(|v| arr(&[v.pos.x, v.pos.y, v.dia / 2.0]));
+    let pins = pads
+        .iter()
+        .filter(|a| a.net == z.net && board.parts[a.part].pads[a.pad].kind == PadKind::Thru)
+        .map(|a| (a.shape.aabb().center(), &board.parts[a.part].pads[a.pad]))
+        .map(|(c, d)| (c, d.hx.min(d.hy)))
+        .filter(|(c, r)| poured(*c) || round(*c, 0.95 * r, 48))
+        .map(|(c, r)| arr(&[c.x, c.y, r]));
+    vias.chain(pins).collect()
+}
+
+/// The zones: where copper is poured, for which net, on which layers. `polys` are the outlines
+/// drawn; `fills` the copper the file holds, `[layer, [x, y, x, y …]]` for each piece, its holes
+/// cut in from the rim; `joins` where vias and pins meet it, `[layer, [[x, y, radius] …]]`.
+/// Of the zones in `stale` (by number) the copper is no longer true, and is left out.
+pub fn pours(board: &Board, stale: &[usize]) -> Json {
+    let n3 = |v: f64| Json::Num((v * 1e3).round() / 1e3);
+    let pads = board.abs_pads();
+    Json::Arr(
+        board
+            .zones
+            .iter()
+            .enumerate()
+            .map(|(i, z)| {
+                let old = stale.contains(&i);
+                let on: Vec<usize> = (0..board.layers.len()).filter(|l| z.layers & (1 << l) != 0).collect();
+                let fills = if old { &[][..] } else { &z.fills[..] };
+                let met = |l: &usize| (!old && z.fills.iter().any(|f| f.0 == *l)).then(|| Json::Arr(vec![(*l).into(), Json::Arr(joins(board, &pads, z, *l))]));
+                Json::obj(vec![
+                    ("net", z.net.into()),
+                    ("name", board.net_name(z.net).into()),
+                    ("layers", Json::Arr(on.iter().map(|l| (*l).into()).collect())),
+                    ("priority", (z.priority as f64).into()),
+                    ("polys", Json::Arr(z.polys.iter().map(|poly| Json::Arr(poly.iter().map(|p| arr(&[p.x, p.y])).collect())).collect())),
+                    ("fills", Json::Arr(fills.iter().map(|(l, poly)| Json::Arr(vec![(*l).into(), Json::Arr(poly.iter().flat_map(|p| [n3(p.x), n3(p.y)]).collect())])).collect())),
+                    ("joins", Json::Arr(on.iter().filter_map(met).collect())),
+                    ("stale", (old && !z.fills.is_empty()).into()),
+                ])
+            })
+            .collect(),
+    )
 }
 
 pub fn scene(board: &Board) -> Json {
@@ -245,25 +296,7 @@ pub fn scene(board: &Board) -> Json {
                     .collect(),
             ),
         ),
-        (
-            // Zones as drawn: where copper is poured, for which net, on which layers.
-            "pours",
-            Json::Arr(
-                board
-                    .zones
-                    .iter()
-                    .map(|z| {
-                        Json::obj(vec![
-                            ("net", z.net.into()),
-                            ("name", board.net_name(z.net).into()),
-                            ("layers", Json::Arr((0..board.layers.len()).filter(|l| z.layers & (1 << l) != 0).map(|l| l.into()).collect())),
-                            ("priority", (z.priority as f64).into()),
-                            ("polys", Json::Arr(z.polys.iter().map(|poly| Json::Arr(poly.iter().map(|p| arr(&[p.x, p.y])).collect())).collect())),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
+        ("pours", pours(board, &[])),
     ])
 }
 

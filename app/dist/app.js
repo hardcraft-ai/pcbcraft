@@ -5,6 +5,7 @@ import { BoardView, layerColor } from './view.js';
 import { LayerPanels } from './panels.js';
 import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
+import { unfilled } from './pours.js';
 import { Finder } from './find.js';
 import { partTip, placeTip } from './tip.js';
 import { groupsOf, groupCss } from './groups.js';
@@ -226,7 +227,7 @@ function show(data, keepCamera = false) {
     ['size', `${fmt(data.bbox[2] - data.bbox[0], 1)} × ${fmt(data.bbox[3] - data.bbox[1], 1)} mm${data.outline ? '' : ' (no outline yet)'}`],
     ['layers', data.layers.join(' ')],
     ['parts', `${data.parts.length} (${data.parts.filter((p) => p.locked).length} locked), ${pads} pads`],
-    ['nets', `${m.nets ?? '–'}${data.zones.length ? `, planes/pours: ${data.zones.join(' ')}` : ''}`],
+    ['nets', `${m.nets ?? '–'}${data.zones.length ? `, planes/pours: ${data.zones.join(' ')}${unfilled(data) ? ` <b title="The file holds no copper for these zones, so only their outlines are drawn. pcbcraft fill pours them, or KiCad (B).">(${unfilled(data)})</b>` : ''}` : ''}`],
     ['rules', `track ${r.track_width}, clearance ${r.clearance}, via ${r.via_dia}/${r.via_drill}`],
     ...data.classes.map((c) => [c.name, `track ${c.track_width}, clearance ${c.clearance}`]),
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
@@ -1714,6 +1715,11 @@ $('t_labels').addEventListener('click', (e) => {
 });
 $('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
 $('t_nets').addEventListener('click', (e) => view.set('showNets', e.target.classList.toggle('on')));
+$('t_pours').addEventListener('click', (e) => {
+  flat.showPours = e.target.classList.toggle('on');
+  view.set('showPours', flat.showPours);
+  flat.draw();
+});
 
 // The classes of the board as a row of chips in their colours. Pointing at one shows that class
 // alone, in 3D and in the panels.

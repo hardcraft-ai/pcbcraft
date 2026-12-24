@@ -87,9 +87,12 @@ Layers that have zones already are left alone. The router then treats the layer 
 net a via each, straight to the plane wherever there is room for the via; only a pad that finds none goes to copper
 of its net instead. KiCad fills the copper (`pcbcraft fab` does it too).
 
-The app's 2D view names the nets poured on each layer in the panel's title and sketches the fill: each zone's
-outline within the board, less a clearance around everything of another net. It is a picture for the eye; the fill
-that is manufactured is KiCad's.
+The app shows the poured copper as the board file holds it, layer by layer, in the 3D view and in 2D (*Pours* turns
+it off): a ring in the layer's colour marks each via and pin that is joined to the pour, one that only passes through
+stands in its hole, and picking a net lights its pour too. A zone that is not filled, or whose fill is no longer true
+because copper near it has changed, is a dashed outline, and the panel's title and the board's figures say so; the 2D
+view then sketches the fill to come: the outline within the board, less a clearance around everything of another net.
+`pcbcraft fill` fills the zones; the fill that is manufactured is KiCad's.
 
 ## 4. Placement and board size
 

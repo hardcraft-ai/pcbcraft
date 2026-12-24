@@ -182,6 +182,11 @@ fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
 /// Everything the page needs to draw the board and judge it.
 fn view(s: &Session) -> Json {
     let mut j = scene::view(&s.board, &s.path, s.dirty);
+    // Copper poured round what has moved since is no longer true.
+    let stale = if s.dirty { kicad::stale_fills(&s.board, &s.doc) } else { Vec::new() };
+    if !stale.is_empty() {
+        j.set("pours", scene::pours(&s.board, &stale));
+    }
     j.set("can_optimize", s.router.is_some().into());
     // Routed in full: Optimise has copper to pull tight even without a routing of this session.
     j.set("can_tighten", (!s.board.tracks.is_empty() && j.get("metrics").and_then(|m| m.get("unconnected_links")).and_then(|v| v.as_f64()) == Some(0.0)).into());
