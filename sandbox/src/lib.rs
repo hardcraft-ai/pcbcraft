@@ -6,6 +6,8 @@
 //!   {"op":"synth","parts":40,"seed":1,"layers":2,"placed":false,"plcc":0,"leds":4,"width":0,"height":0,"fill":0.4}
 //!   {"op":"place","board":TEXT,"seed":1,"effort":1,"width":0,"height":0}   a side of 0 or none is chosen
 //!   {"op":"route","board":TEXT,"router":"vinka"|"fluva","max_iter":40,"passes":3,"via_cost":2,"any_angle":false,...}
+//!      with "project":TEXT and "rules":TEXT, the .kicad_pro and .kicad_dru beside the board, its net classes and
+//!      widths hold; "print":false leaves the silkscreen as the board has it
 //!   {"op":"view","board":TEXT}
 //!   {"op":"gplace","board":TEXT,"cands":512,"seed":1,"width":0,"height":0,"angle":"5,1"}  the board for the GPU (web/gplace.js)
 //!   {"op":"gplace_evo","score":[...]}                       the next generation's plan
@@ -343,13 +345,16 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         let at = pack::pack(&kicad::parse(text)?.0).ok_or("this placement does not go into a link")?;
         return Ok(Json::obj(vec![("at", at.into())]));
     }
-    let (mut b, mut doc) = kicad::parse(text)?;
+    // The project file and the design rules beside the board, when the page has them: its widths, clearances and net
+    // classes. A made-up board has none and gets the engine's own.
+    let beside = |k: &str| r.get(k).and_then(|v| v.as_str());
+    let (mut b, mut doc) = kicad::from_texts(text, beside("project"), beside("rules"))?;
     // A new placement takes the tracks and vias of the old one away, as `pcbcraft place` does.
     if matches!(op, "place" | "gplace_apply" | "unpack") {
         b.drop_copper();
     }
     // The print is of the board as it was: a routed board gets its own at the end.
-    if op != "view" {
+    if op != "view" && r.get("print").and_then(|v| v.as_bool()).unwrap_or(true) {
         unprint(&mut doc);
     }
     let size = if matches!(op, "place" | "gplace_apply") { size_of(r) } else { None };
@@ -473,7 +478,9 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
     }
     let mut text = kicad::to_string(&b, &doc, &save);
     if op == "route" {
-        text = printed(&text)?;
+        if r.get("print").and_then(|v| v.as_bool()).unwrap_or(true) {
+            text = printed(&text)?;
+        }
     }
     let mut j = shown(&text, Some(stats))?;
     j.set("op", op.into());
