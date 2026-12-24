@@ -197,7 +197,7 @@ pub fn in_the_way(b: &Board, at: Pt, clear: f64, back: bool, skip: Option<usize>
                 return Some(format!("pad {}.{}", q.refdes, d.name));
             }
         }
-        if q.back != back && !q.is_through() {
+        if q.back != back {
             continue;
         }
         let body = q.abs_body();

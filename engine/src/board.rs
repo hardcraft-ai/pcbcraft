@@ -5,6 +5,9 @@ use crate::geom::*;
 
 pub const NO_NET: usize = 0;
 
+/// A plated hole narrower than this, mm, holds no pin: a thermal via in a chip's pad.
+const PIN_HOLE: f64 = 0.45;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PadKind {
     Smd,
@@ -172,8 +175,36 @@ impl Part {
         }
     }
 
+    /// The holes of the part as it takes room on the other side of the board, in its own frame: a
+    /// pin with its solder (true), which no part may stand on, or a hole nothing sticks out of,
+    /// a locating peg's or a thermal via in a pad (false), which only a pad may not lie on.
+    pub fn holes(&self) -> impl Iterator<Item = (Aabb, bool)> + '_ {
+        self.pads.iter().filter(|d| d.kind != PadKind::Smd).map(|d| {
+            let (s, c) = d.rot.to_radians().sin_cos();
+            let (hx, hy) = (d.hx * c.abs() + d.hy * s.abs(), d.hx * s.abs() + d.hy * c.abs());
+            let r = Pt::new(hx.max(d.drill / 2.0), hy.max(d.drill / 2.0));
+            (Aabb { lo: d.pos - r, hi: d.pos + r }, d.kind == PadKind::Thru && d.drill >= PIN_HOLE)
+        })
+    }
+
+    /// Does the part have pins soldered through the board?
+    pub fn has_pins(&self) -> bool {
+        self.holes().any(|h| h.1)
+    }
+
+    /// The area two parts of a board are in each other's way: on one side what their courtyards
+    /// share ([`Part::meets`]); on opposite sides only the pins of one under the body of the
+    /// other (a battery holder on the back is no bar to the parts in front of it, PCB-500).
+    pub fn clashes(&self, o: &Part, tol: f64, shared: bool) -> f64 {
+        if self.back == o.back {
+            return self.meets(o, tol, shared);
+        }
+        let under = |a: &Part, b: &Part| a.holes().filter(|h| h.1).map(|h| a.box_shares(h.0, b, b.body, tol)).sum::<f64>();
+        under(self, o) + under(o, self)
+    }
+
     /// A box of the part's own frame on the board, as an axis aligned box.
-    fn abs_box(&self, b: Aabb) -> Aabb {
+    pub fn abs_box(&self, b: Aabb) -> Aabb {
         let mut out = Aabb::empty();
         for p in [b.lo, b.hi, Pt::new(b.lo.x, b.hi.y), Pt::new(b.hi.x, b.lo.y)] {
             out.add(self.to_abs(p));
@@ -890,7 +921,7 @@ impl Board {
             return None;
         }
         let (p, q) = (&self.parts[a], &self.parts[b]);
-        if p.back != q.back && !p.is_through() && !q.is_through() && self.poured_layer_mask() != 0 {
+        if p.back != q.back && !p.has_pins() && !q.has_pins() && self.poured_layer_mask() != 0 {
             return None;
         }
         self.part_apart.iter().filter(|w| (x.contains(&w.0) && y.contains(&w.1)) || (y.contains(&w.0) && x.contains(&w.1))).map(|w| w.2).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))

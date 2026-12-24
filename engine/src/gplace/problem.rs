@@ -3,7 +3,7 @@
 //! four turns, pins as offsets from that middle, nets as lists of pins.
 
 use crate::board::{Board, PadKind, NO_NET};
-use crate::place::{locked_copper, propose_size, Mask, PlaceParams, INNER};
+use crate::place::{locked_copper, propose_size, Mask, PlaceParams, HOLE_ROOM, INNER};
 use crate::geom::{rot, Aabb, Pt};
 use crate::json::Json;
 
@@ -162,6 +162,22 @@ fn pad_sides(d: &crate::board::Pad, nl: usize) -> u32 {
     }
 }
 
+/// The sides the body of part i takes: its own. A part with pins that may move takes both on a
+/// board with parts on both sides, since what its pins do there is not weighed one by one; on a
+/// board with parts on one side the other is empty, and any part with holes keeps off the copper
+/// locked there.
+pub(crate) fn sides_of(board: &Board, i: usize) -> u32 {
+    let part = &board.parts[i];
+    let alone = board.parts.iter().all(|q| q.back == part.back);
+    if part.is_through() && (alone || !part.locked && part.has_pins()) {
+        3
+    } else if part.back {
+        2
+    } else {
+        1
+    }
+}
+
 /// The shape of a macro in its anchor's own frame: boxes with each its halo (mm), and the halo
 /// the whole keeps from the board's edge.
 #[derive(Clone, Debug, Default)]
@@ -221,8 +237,9 @@ impl Problem {
             for part in board.parts.iter().filter(|q| !open(q, moves(q))) {
                 let h = 2.0 * ease * full_halo(part);
                 let a = (part.body.w() + h) * (part.body.h() + h);
-                side[0] += if part.is_through() || !part.back { a } else { 0.0 };
-                side[1] += if part.is_through() || part.back { a } else { 0.0 };
+                let far = if part.is_through() { part.holes().map(|(b, _)| b.grow(HOLE_ROOM).area()).sum::<f64>().min(a) } else { 0.0 };
+                side[0] += if part.back { far } else { a };
+                side[1] += if part.back { a } else { far };
             }
             let inner = outline.grow(-margin(ease));
             side[0].max(side[1]) / if inner.is_empty() { 1e-9 } else { inner.area().max(1e-9) }
@@ -316,7 +333,12 @@ impl Problem {
                 walls.extend(p.pads[4 * i].iter().map(|(b, s)| ([b[0] + x, b[1] + y, b[2] + x, b[3] + y], *s)));
             }
             p.movable.push(movable);
-            p.side.push(if big { 0 } else if part.is_through() { 3 } else if part.back { 2 } else { 1 });
+            let side = if big { 0 } else { sides_of(board, i) };
+            // The holes of a part that stands still, on the side its body is not on.
+            if !movable && (side == 1 || side == 2) {
+                walls.extend(part.holes().map(|(b, _)| (words(&part.abs_box(b).grow(HOLE_ROOM)), 3 - side)));
+            }
+            p.side.push(side);
             p.halo.push(halo as f32);
             p.base_rot.push(part.rot);
             p.refdes.push(part.refdes.clone());

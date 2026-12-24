@@ -79,11 +79,16 @@ pub fn add(board: &Board, doc: &mut Doc, p: &TestPointParams) -> TestPointReport
     let region = board.bbox().grow(-(board.rules.edge_clearance + p.size / 2.0 + 0.3));
     let keepouts = board.abs_keepouts();
     let half = p.size / 2.0 + p.spacing;
-    // Courtyards in the way on the chosen side, through-hole parts on both.
+    // Courtyards in the way on the chosen side, and the holes of the parts on the other.
     // A part the size of the board (an outline footprint) is in the way only where its pads are.
     let board_area = board.bbox().area();
     let mut taken: Vec<Aabb> = Vec::new();
-    for q in board.parts.iter().filter(|q| q.back == p.back || q.is_through()) {
+    for q in &board.parts {
+        // Of a part on the other side, its holes alone.
+        if q.back != p.back {
+            taken.extend(q.holes().map(|h| q.abs_box(h.0).grow(0.3)));
+            continue;
+        }
         let body = q.abs_body();
         if body.area() < 0.4 * board_area {
             taken.push(body);

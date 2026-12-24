@@ -122,17 +122,6 @@ impl Obb {
     }
 }
 
-fn side_of(board: &Board, i: usize) -> u32 {
-    let p = &board.parts[i];
-    if p.is_through() {
-        3
-    } else if p.back {
-        2
-    } else {
-        1
-    }
-}
-
 /// The body of part i at angle `a` round its middle `c`, grown by `grow`, its corners rounded by
 /// at most `radius`.
 fn body(board: &Board, i: usize, c: Pt, a: f64, grow: f64, radius: f64) -> Obb {
@@ -159,7 +148,7 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
     let (q, pow, reach) = (run.charge as f64, run.cpow as f64, run.creach as f64);
     let kern = |r: f64| if r >= reach { 0.0 } else { (1.0 + r / CHARGE_R0 as f64).powf(-pow) - cut };
     let grow = crate::place::PlaceParams::default().spacing / 2.0 * pr.ease;
-    let sides: Vec<u32> = (0..np).map(|i| side_of(board, i)).collect();
+    let sides: Vec<u32> = (0..np).map(|i| super::problem::sides_of(board, i)).collect();
     let mut mid: Vec<Pt> = board.parts.iter().map(|p| p.center()).collect();
     let mut ang: Vec<f64> = board.parts.iter().map(|p| p.rot).collect();
     let mut bodies: Vec<Obb> = (0..np).map(|i| body(board, i, mid[i], ang[i], grow, radius)).collect();

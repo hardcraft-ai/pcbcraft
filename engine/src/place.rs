@@ -164,6 +164,9 @@ pub fn home_of(board: &Board, part: usize) -> Option<usize> {
     })
 }
 
+/// The room round a hole on the other side of the board, mm.
+pub(crate) const HOLE_ROOM: f64 = 0.25;
+
 /// What a millimetre between a part and the edge its class wishes for costs, in mm of wiring.
 const EDGE_PULL: f64 = 50.0;
 
@@ -171,8 +174,15 @@ struct Item {
     movable: bool,
     pos: Pt,
     rot: f64,
-    /// 1 front, 2 back, 3 both (through-hole).
+    /// The side the body stands on: 1 front, 2 back (3 a single pad with a hole, on both).
     side: u8,
+    /// The holes, which are on the other side too, in the part's own frame and on the board: a pin
+    /// with its solder keeps the bodies there off, any other hole their pads ([`Part::holes`]).
+    holes: Vec<(Aabb, bool)>,
+    hole_abs: Vec<(Aabb, bool)>,
+    /// Its pads, as the holes: only kept on a board with parts on both sides.
+    pads: Vec<Aabb>,
+    pad_abs: Vec<Aabb>,
     body: Aabb,
     halo: f64,
     bb: Aabb,
@@ -221,6 +231,36 @@ impl Item {
         for (k, (p, _)) in self.pins.iter().enumerate() {
             self.pin_abs[k] = self.pos + rot(*p, self.rot);
         }
+        for k in 0..self.holes.len() {
+            self.hole_abs[k].0 = self.on_board(self.holes[k].0);
+        }
+        for k in 0..self.pads.len() {
+            self.pad_abs[k] = self.on_board(self.pads[k]);
+        }
+    }
+
+    fn on_board(&self, b: Aabb) -> Aabb {
+        let mut out = Aabb::empty();
+        for c in [b.lo, b.hi, Pt::new(b.lo.x, b.hi.y), Pt::new(b.hi.x, b.lo.y)] {
+            out.add(self.pos + rot(c, self.rot));
+        }
+        out
+    }
+
+    /// How much two parts are in each other's way, mm²: their bodies on one side, and on opposite
+    /// sides the holes of either with what stands over them.
+    fn over(&self, o: &Item) -> f64 {
+        if self.side & o.side != 0 {
+            return self.bb.overlap(&o.bb);
+        }
+        if self.side == 0 || o.side == 0 || (self.holes.is_empty() && o.holes.is_empty()) || self.bb.overlap(&o.bb) <= 0.0 {
+            return 0.0;
+        }
+        let through = |a: &Item, b: &Item| {
+            let body = b.bb.grow(-b.halo);
+            a.hole_abs.iter().map(|(h, pin)| if *pin { h.overlap(&body) } else { b.pad_abs.iter().map(|p| h.overlap(p)).sum::<f64>() }).sum::<f64>()
+        };
+        through(self, o) + through(o, self)
     }
 }
 
@@ -355,8 +395,8 @@ impl State {
         let a = &self.items[i];
         let (mut hard, mut soft) = (0.0, 0.0);
         for (j, b) in self.items.iter().enumerate() {
-            if j != i && a.side & b.side != 0 {
-                let o = a.bb.overlap(&b.bb);
+            if j != i {
+                let o = a.over(b);
                 if o > 0.0 && b.movable && b.area < a.area {
                     soft += o;
                 } else {
@@ -371,8 +411,8 @@ impl State {
         let a = &self.items[i];
         let mut p = 0.0;
         for (j, b) in self.items.iter().enumerate() {
-            if j != i && a.side & b.side != 0 {
-                p += a.bb.overlap(&b.bb);
+            if j != i {
+                p += a.over(b);
             }
         }
         p + self.overhang(a)
@@ -385,6 +425,10 @@ impl State {
         // A part that may be moved keeps out of the areas closed to parts; what is locked there stays.
         if a.movable {
             p += self.keep_off.iter().filter(|k| k.1 & a.side != 0).map(|k| &k.0).chain(a.shut.iter()).map(|k| body.overlap(k)).sum::<f64>();
+            // Copper locked on the inner layers and on the other side keeps off the holes alone.
+            if !a.holes.is_empty() {
+                p += self.keep_off.iter().filter(|k| k.1 & a.side == 0 && k.0.overlap(&body) > 0.0).map(|k| a.hole_abs.iter().map(|h| h.0.overlap(&k.0)).sum::<f64>()).sum::<f64>();
+            }
             if let Some(h) = &a.home {
                 p += (body.area() - body.overlap(h)).max(0.0);
             }
@@ -463,8 +507,8 @@ impl State {
         for i in 0..self.items.len() {
             let a = &self.items[i];
             for b in &self.items[i + 1..] {
-                if a.side & b.side != 0 && (a.movable || b.movable) {
-                    p += a.bb.overlap(&b.bb);
+                if a.movable || b.movable {
+                    p += a.over(b);
                 }
             }
             if a.movable {
@@ -695,10 +739,13 @@ pub(crate) fn locked_copper(board: &Board) -> Vec<(Aabb, u8)> {
 pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &PlaceStat) -> bool) -> PlaceReport {
     let t0 = Instant::now();
     let mut rng = Rng::new(p.seed ^ 0x504C_4143);
+    let both = board.parts.iter().any(|q| q.back) && board.parts.iter().any(|q| !q.back);
     let mut items: Vec<Item> = board
         .parts
         .iter()
         .map(|part| {
+            let holes: Vec<(Aabb, bool)> = part.holes().map(|(b, pin)| (b.grow(HOLE_ROOM), pin)).collect();
+            let pads: Vec<Aabb> = part.pads.iter().filter(|_| both).map(|d| Aabb { lo: d.pos, hi: d.pos }.grow(d.hx.max(d.hy))).collect();
             let pins: Vec<(Pt, usize)> = part.pads.iter().filter(|d| d.net != NO_NET).map(|d| (d.pos, d.net)).collect();
             let mut nets: Vec<usize> = pins.iter().map(|x| x.1).collect();
             nets.sort();
@@ -708,7 +755,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 movable,
                 pos: part.pos,
                 rot: part.rot,
-                side: if part.is_through() { 3 | INNER } else if part.back { 2 } else { 1 },
+                side: if part.back { 2 } else { 1 },
+                hole_abs: holes.clone(),
+                holes,
+                pad_abs: pads.clone(),
+                pads,
                 body: part.body,
                 halo: p.spacing / 2.0 + p.pin_space * (part.pads.len() as f64).sqrt(),
                 bb: Aabb::empty(),
@@ -749,6 +800,10 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 pos: c,
                 rot: 0.0,
                 side: if pad.kind == PadKind::Smd { if part.back { 2 } else { 1 } } else { 3 | INNER },
+                holes: Vec::new(),
+                hole_abs: Vec::new(),
+                pads: Vec::new(),
+                pad_abs: Vec::new(),
                 body: Aabb { lo: Pt::new(-e, -e), hi: Pt::new(e, e) },
                 halo: 0.0,
                 bb: Aabb { lo: Pt::new(c.x - e, c.y - e), hi: Pt::new(c.x + e, c.y + e) },
@@ -1000,7 +1055,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
                 if kind < 0.2 && movable.len() > 1 {
                     j = movable[rng.below(movable.len())];
                     // A part held in its area does not trade places out of it.
-                    if j == i || st.items[i].side != st.items[j].side || st.items[i].home.is_some() || st.items[j].home.is_some() {
+                    if j == i || st.items[i].side != st.items[j].side || st.items[i].holes.is_empty() != st.items[j].holes.is_empty() || st.items[i].home.is_some() || st.items[j].home.is_some() {
                         continue;
                     }
                     old_j = (st.items[j].pos, st.items[j].rot);

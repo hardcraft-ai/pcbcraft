@@ -497,6 +497,12 @@ room inside and how many parts stand there; `room`, `place` and the courtyard ch
 as clear of the frame (its pads keep their clearance as ever). A shield whose footprint draws one whole courtyard
 is taken at its word, as KiCad's own check takes it: draw the courtyard as a ring if parts belong inside.
 
+Parts on both sides: a body takes room on its own side only. On the other side `place` (with `--gpu` too), `room` and
+the courtyard check count what comes through the board: a soldered pin, which no part may stand on, and a locating
+peg's hole or a thermal via, which only a pad may not lie on. So parts may stand in front of a battery holder or a
+module on the back. KiCad's own check does not name a pin that comes out under a part of the other side; pcbcraft
+does (`courtyard`): ask whether the pin is cut flush or the part has room under it before moving anything.
+
 A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pad, not its middle:
 `room board.kicad_pcb C12 --near U1.E5 --pad 1` puts pad 1 of C12 as near the centre of U1.E5 as it fits.
 `--clear U1:0.3` keeps the courtyard that far from U1's, to leave the ways out of the pins at its rim free
