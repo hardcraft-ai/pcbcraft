@@ -1129,7 +1129,8 @@ ordered, kept under the git tag). In it, all named after the board and its revis
 - `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form. The list's angles
   and places are JLCPCB's, not KiCad's: its library draws an SO-8 a quarter turn and a SOT-23 half a turn from
   KiCad's, and `fab` tells the difference by laying the library's footprint over the board's (asked once for each
-  LCSC number, slowly, and kept). Upload it as it is, with no correction of your own on top. `look at` names the
+  LCSC number, slowly, and kept). A right-angle connector whose pins the library numbers from the other end is
+  turned by the side its body is on. Upload it as it is, with no correction of your own on top. `look at` names the
   parts it could not tell or that it moved: go through those, and every part with a pin 1 or a cathode, in
   JLCPCB's placement preview before the order. One that lies wrong there gets the field `JLCPCB Rotation Offset`
   (degrees counter-clockwise) or `JLCPCB Position Offset` (`x,y` in mm) in the schematic, which wins;

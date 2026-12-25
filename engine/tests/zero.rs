@@ -3,7 +3,7 @@
 
 use pcbcraft::board::Board;
 use pcbcraft::json::Json;
-use pcbcraft::zero::{lay, library_pads, zeros, Zero};
+use pcbcraft::zero::{lay, library_body, library_pads, zeros, Zero};
 use pcbcraft::{fab, kicad};
 
 fn board(parts: &str) -> Board {
@@ -38,19 +38,19 @@ fn a_part_drawn_another_way_up_is_turned() {
     let b = board(&part("U1", "10 10", "", &so8()));
     // The library has pin 1 at the bottom left, and the pads a little further out.
     let lib: Vec<_> = so8().iter().map(|p| (p.0, p.2, -p.1 * 1.05, "")).collect();
-    let (z, doubt) = lay(&b.parts[0], &library_pads(&library(&lib))).unwrap();
+    let (z, doubt) = lay(&b.parts[0], &library_pads(&library(&lib)), None).unwrap();
     assert_eq!((z, doubt), (Zero { turn: 270.0, x: 0.0, y: 0.0 }, None));
     // As KiCad draws it: nothing to do.
-    assert_eq!(lay(&b.parts[0], &library_pads(&library(&so8()))).unwrap().0, Zero::default());
+    assert_eq!(lay(&b.parts[0], &library_pads(&library(&so8())), None).unwrap().0, Zero::default());
     // Another part altogether is not made to fit.
     let other = [("1", 0.0, 0.0, ""), ("2", 9.0, 0.0, ""), ("3", 0.0, 9.0, ""), ("4", 9.0, 14.0, "")];
-    assert!(lay(&b.parts[0], &library_pads(&library(&other))).is_err());
+    assert!(lay(&b.parts[0], &library_pads(&library(&other)), None).is_err());
 }
 
 #[test]
 fn a_diode_lies_by_its_cathode_not_by_its_numbers() {
     let b = board(&part("D1", "10 10", "", &[("1", -1.0, 0.0, "K"), ("2", 1.0, 0.0, "A")]));
-    let by = |pads: &[(&str, f64, f64, &str)]| lay(&b.parts[0], &library_pads(&library(pads))).unwrap();
+    let by = |pads: &[(&str, f64, f64, &str)]| lay(&b.parts[0], &library_pads(&library(pads)), None).unwrap();
     // Numbered from the anode, the cathode still on the left.
     assert_eq!(by(&[("1", 1.0, 0.0, "A"), ("2", -1.0, 0.0, "K")]), (Zero::default(), None));
     // The cathode on the right: half a turn, whatever the numbers say.
@@ -66,7 +66,7 @@ fn a_part_with_its_origin_elsewhere_is_moved_with_its_turn() {
     let pads = [("1", -2.5, -2.75, ""), ("2", 0.0, -2.75, ""), ("3", 2.5, -2.75, "")];
     let b = board(&part("SW1", "10 20 90", "", &pads));
     let lib = [("1", -2.5, 0.0, ""), ("2", 0.0, 0.0, ""), ("3", 2.5, 0.0, "")];
-    let (z, doubt) = lay(&b.parts[0], &library_pads(&library(&lib))).unwrap();
+    let (z, doubt) = lay(&b.parts[0], &library_pads(&library(&lib)), None).unwrap();
     assert_eq!(z, Zero { turn: 0.0, x: 0.0, y: 2.75 });
     assert!(doubt.is_some());
     // Turned a quarter counter-clockwise, up in the part is left on the board.
@@ -91,4 +91,37 @@ fn the_list_is_turned_by_what_was_seen_and_what_the_part_says() {
     assert_eq!(z.look.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Q3"]);
     let (csv, _) = fab::placement(&b, &z.fixed);
     assert!(csv.contains("Q1,,X,10.0000,-10.0000,90.00,Top"), "{csv}");
+}
+
+/// The library's answer with a body drawn on the silkscreen, a box (x0, y0, x1, y1) in mm.
+fn drawn(pads: &[(&str, f64, f64, &str)], b: [f64; 4]) -> Json {
+    let at = |x: f64, y: f64| format!("{} {}", 4000.0 + x / 0.254, 3000.0 + y / 0.254);
+    let line = format!("\"TRACK~1~3~~{} {}~id~0\",\"PAD~", at(b[0], b[1]), at(b[2], b[3]));
+    Json::parse(&library(pads).write().replacen("\"PAD~", &line, 1)).unwrap()
+}
+
+#[test]
+fn a_connector_on_its_side_lies_by_its_body_not_by_its_numbers() {
+    // KiCad's right-angle header: the pins down from the first, the body to the right of them.
+    let pins = [("1", 0.0, 0.0, ""), ("2", 0.0, 2.54, ""), ("3", 0.0, 5.08, ""), ("4", 0.0, 7.62, "")];
+    let fab = "(fp_rect (start 1.5 -1.27) (end 10 8.89) (stroke (width 0.1) (type solid)) (fill no) (layer \"F.Fab\"))";
+    let b = board(&part("J1", "10 10", fab, &pins));
+    let laid = |j: Json| lay(&b.parts[0], &library_pads(&j), library_body(&j)).unwrap();
+    let row = |n: [&'static str; 4]| [(n[0], -3.81, 0.0, ""), (n[1], -1.27, 0.0, ""), (n[2], 1.27, 0.0, ""), (n[3], 3.81, 0.0, "")];
+    let below = [-5.0, 1.6, 5.0, 10.2];
+    // The library's body is below its row, its first pin at the left: by the numbers the body would
+    // lie to the left.
+    let (z, doubt) = laid(drawn(&row(["1", "2", "3", "4"]), below));
+    assert_eq!(z, Zero { turn: 90.0, x: 0.0, y: -3.81 });
+    assert!(doubt.is_some_and(|d| d.contains("other end")));
+    // Numbered as KiCad does: the same turn, and nothing said of the numbers.
+    let (z, doubt) = laid(drawn(&row(["4", "3", "2", "1"]), below));
+    assert_eq!(z, Zero { turn: 90.0, x: 0.0, y: -3.81 });
+    assert!(doubt.is_some_and(|d| d.contains("origin")));
+    // A body over its pins says nothing: by the numbers.
+    assert_eq!(laid(drawn(&row(["1", "2", "3", "4"]), [-5.0, -1.2, 5.0, 1.2])).0.turn, 270.0);
+    // Pins that do not lie so the other way round: by the numbers, and said.
+    let odd = [("1", -3.81, 0.0, ""), ("2", -1.27, 0.0, ""), ("3", 1.27, 0.0, "")];
+    let (z, doubt) = laid(drawn(&odd, below));
+    assert!(z.turn == 270.0 && doubt.is_some_and(|d| d.contains("other side")));
 }
