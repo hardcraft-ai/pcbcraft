@@ -616,6 +616,17 @@ mod layer_change_tests {
     }
 
     #[test]
+    fn a_board_can_be_checked_against_another_fab() {
+        let m = Maker::load("pcbway").unwrap();
+        assert_eq!((m.name.as_str(), m.stackup(4).map(|s| (s.nominal, s.inner_oz, s.default))), ("PCBWay", Some((1.6, 1.0, true))));
+        assert!(m.layer_counts().contains(&18));
+        assert_eq!(m.via_cost(2, 0.5, 0.2), ViaCost::Standard);
+        assert_eq!(m.via_cost(2, 0.45, 0.15), ViaCost::Extra);
+        assert_eq!(m.via_cost(2, 0.3, 0.1), ViaCost::NotMade { dia: 0.35, drill: 0.15 });
+        assert!(m.minimums(6).contains(&("min_track_width", 0.1)));
+    }
+
+    #[test]
     fn a_via_under_the_standard_size_costs_extra_only_by_the_fab_s_rule() {
         let m = Maker::load("jlcpcb").unwrap();
         assert_eq!(m.via_cost(6, 0.45, 0.3), ViaCost::Standard);

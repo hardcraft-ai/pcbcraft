@@ -781,8 +781,8 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "sourcecraft"
-version = "0.0.30"
-source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=2911887fdf0974045026693ce4271cc8e854707f#2911887fdf0974045026693ce4271cc8e854707f"
+version = "0.0.34"
+source = "git+https://github.com/hardcraft-ai/sourcecraft?rev=360509416fdb1d03b1bb4318061707cd2684c51c#360509416fdb1d03b1bb4318061707cd2684c51c"
 
 [[package]]
 name = "spirv"
