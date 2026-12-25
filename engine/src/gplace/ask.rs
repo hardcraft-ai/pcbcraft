@@ -17,6 +17,12 @@ use std::process::{Command, Stdio};
 /// The pcbcraft-gpu program, when it is not beside this pcbcraft nor on the path.
 pub const GPU_EXE_ENV: &str = "PCBCRAFT_GPU";
 
+/// `PCBCRAFT_GPLACE_PICK=wire`: the candidate with the shortest wires, as before PCB-511, for a
+/// comparison.
+pub const PICK_ENV: &str = "PCBCRAFT_GPLACE_PICK";
+/// The candidates besides the best that the GPU is asked for.
+const OTHERS: usize = 31;
+
 /// How a placement on the GPU went.
 pub struct Placed {
     pub gpu: String,
@@ -24,6 +30,8 @@ pub struct Placed {
     pub gens: usize,
     /// The winner's figures on the GPU: wire, overlap, overhang, total.
     pub score: Vec<f64>,
+    /// How many candidates were made free of overlap and measured, the least crowded taken.
+    pub looked: usize,
     pub seconds: f64,
     pub legal: Legal,
     pub words: String,
@@ -69,9 +77,14 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     // The nets' charge factors, when the environment names their file (a trial, GitHub #34): they
     // go to pcbcraft-gpu with the problem.
     let net_q = super::netq::from_env()?.map(|t| super::netq::of_board(board, &t));
-    let mut pr = Problem::from_board_charged(board, 1.0, &Default::default(), net_q.as_deref());
+    let mut b = board.clone();
+    let rows = super::rows::hold(&mut b);
+    let mut pr = Problem::from_board_charged(&b, 1.0, &Default::default(), net_q.as_deref());
     if pr.n_movable() == 0 {
-        return Err("nothing on the board moves".into());
+        return Err(super::rows::none_moves(rows));
+    }
+    if let Some(n) = super::rows::note(rows) {
+        say(format!("  note     {n}"));
     }
     if let Some(a) = super::problem::around_of(how.angle) {
         pr.around = a;
@@ -90,6 +103,10 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
         if !v.trim().is_empty() {
             q.set(k, v.trim().into());
         }
+    }
+    let by_wire = std::env::var(PICK_ENV).is_ok_and(|v| v == "wire");
+    if !by_wire {
+        q.set("others", OTHERS.into());
     }
     let mut gpu = String::new();
     let mut answer = None;
@@ -137,15 +154,31 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
         return Err(format!("pcbcraft-gpu: {e}"));
     }
     let j = answer.ok_or_else(|| format!("pcbcraft-gpu ended without an answer ({ended})"))?;
-    let nums = |k: &str| -> Vec<f64> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
-    let mut pos: Vec<[f32; 2]> = nums("pos").as_chunks::<2>().0.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
-    let turn: Vec<u32> = nums("turn").iter().map(|t| *t as u32 & 0xFFF).collect();
-    let (legal, outline) = apply_candidate(&pr, board, &mut pos, &turn, fit)?;
+    let nums = |j: &Json, k: &str| -> Vec<f64> { j.get(k).map(|a| a.as_arr().iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
+    // Every candidate made free of overlap and measured on the board: the one where the wires
+    // want through the thick of the pins the least, of those with the fewest parts badly placed.
+    // The GPU ranks by the wires' length alone, which does not tell what will route (PCB-511).
+    let mut best: Option<((usize, f64), Board, Legal, Option<Aabb>)> = None;
+    let others: Vec<&Json> = j.get("others").map(|a| a.as_arr().iter().collect()).unwrap_or_default();
+    let looked = 1 + others.len();
+    for c in std::iter::once(&j).chain(others) {
+        let mut pos: Vec<[f32; 2]> = nums(c, "pos").as_chunks::<2>().0.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
+        let turn: Vec<u32> = nums(c, "turn").iter().map(|t| *t as u32 & 0xFFF).collect();
+        let mut b = board.clone();
+        let (legal, outline) = apply_candidate(&pr, &mut b, &mut pos, &turn, fit)?;
+        let rank = (legal.stuck.len() + legal.close + legal.back.len(), if looked > 1 { crate::crowd::crowd(&b) } else { 0.0 });
+        if best.as_ref().is_none_or(|x| rank.0 < x.0.0 || rank.0 == x.0.0 && rank.1 < x.0.1) {
+            best = Some((rank, b, legal, outline));
+        }
+    }
+    let (_, placed, legal, outline) = best.ok_or("no candidate")?;
+    *board = placed;
     Ok(Placed {
         gpu,
         cands: num(&j, "cands").unwrap_or(0.0) as usize,
         gens: num(&j, "gens").unwrap_or(0.0) as usize,
-        score: nums("score"),
+        score: nums(&j, "score"),
+        looked,
         seconds: t0.elapsed().as_secs_f64(),
         words: legal.words(&pr),
         legal,

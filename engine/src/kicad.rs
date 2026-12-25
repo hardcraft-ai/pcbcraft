@@ -799,6 +799,33 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
         "arc" => {
             if let (Some(s), Some(m), Some(e)) = (xy(node, "start"), xy(node, "mid"), xy(node, "end")) {
                 poly(&arc_points(s, m, e), false);
+            } else if let (Some(c), Some(from), Some(deg)) = (xy(node, "start"), xy(node, "end"), node.child("angle").and_then(|a| a.f64(1))) {
+                // KiCad 5 and before: "start" is the middle of the circle, "end" where the arc
+                // starts, and the angle runs clockwise as the board is seen.
+                let n = ((deg.abs() / 10.0).ceil() as usize).max(2);
+                let r = from - c;
+                let pts: Vec<Pt> = (0..=n)
+                    .map(|i| {
+                        let (s, k) = (deg * i as f64 / n as f64).to_radians().sin_cos();
+                        Pt::new(c.x + r.x * k - r.y * s, c.y + r.x * s + r.y * k)
+                    })
+                    .collect();
+                poly(&pts, false);
+            }
+        }
+        // A cubic curve through its first and last point, the two between pull it.
+        "curve" => {
+            let p = node.child("pts").map(poly_points).unwrap_or_default();
+            if let [a, b, c, d] = p[..] {
+                let pts: Vec<Pt> = (0..=16)
+                    .map(|i| {
+                        let t = i as f64 / 16.0;
+                        let u = 1.0 - t;
+                        let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        Pt::new(w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y)
+                    })
+                    .collect();
+                poly(&pts, false);
             }
         }
         "circle" => {

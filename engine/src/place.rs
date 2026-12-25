@@ -307,6 +307,7 @@ impl Mask {
             }
         }
         // Everything reached from a corner without crossing the outline is outside.
+        let open = near.clone();
         let mut blocked = near;
         let mut seen = vec![false; nx * ny];
         let mut stack = vec![0usize];
@@ -331,6 +332,44 @@ impl Mask {
             }
             if iy + 1 < ny {
                 go(c + nx);
+            }
+        }
+        // What was not reached lies inside: the board, and cut-outs in it, which are no room for
+        // parts either. An outline with a gap lets the flood in and leaves nothing inside: then
+        // only the lines themselves are kept clear of.
+        let mut pieces: Vec<Vec<usize>> = Vec::new();
+        for c0 in 0..nx * ny {
+            if seen[c0] || wall[c0] {
+                continue;
+            }
+            seen[c0] = true;
+            let (mut piece, mut k) = (vec![c0], 0);
+            while k < piece.len() {
+                let c = piece[k];
+                k += 1;
+                let (ix, iy) = (c % nx, c / nx);
+                for (ok, n) in [(ix > 0, c.wrapping_sub(1)), (ix + 1 < nx, c + 1), (iy > 0, c.wrapping_sub(nx)), (iy + 1 < ny, c + nx)] {
+                    if ok && !seen[n] && !wall[n] {
+                        seen[n] = true;
+                        piece.push(n);
+                    }
+                }
+            }
+            pieces.push(piece);
+        }
+        pieces.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        if (pieces.first().map_or(0, Vec::len) as f64) * step * step < 0.1 * bb.area() {
+            return Mask { x0, y0, step, nx, ny, blocked: open };
+        }
+        for piece in pieces.iter().skip(1) {
+            // Inside an even number of lines: in a cut-out.
+            let c = piece[piece.len() / 2];
+            let q = Pt::new(x0 + (c % nx) as f64 * step + 1.3e-5, y0 + (c / nx) as f64 * step + 1.7e-5);
+            let over = edges.iter().filter(|(a, b)| (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x)).count();
+            if over % 2 == 0 {
+                for c in piece {
+                    blocked[*c] = true;
+                }
             }
         }
         Mask { x0, y0, step, nx, ny, blocked }

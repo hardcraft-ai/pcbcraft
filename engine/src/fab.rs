@@ -34,7 +34,16 @@ pub(crate) fn kicad_python() -> Option<PathBuf> {
     tries.into_iter().find(|p| Command::new(p).args(["-c", "import pcbnew"]).output().map(|o| o.status.success()).unwrap_or(false))
 }
 
-const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[2], b)\n";
+const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[2], b, sys.argv[3] == 'keep')\n";
+
+/// Whether KiCad is to leave the project beside `out` alone when it saves the board there. It
+/// writes the project anew otherwise: with its own default for every rule the project does not
+/// say, and on a board of KiCad 5 or before with the classes of the board file in place of the
+/// project's, so that a board routed by one set of rules was checked by another (PCB-511).
+/// Without a project there it writes one, which carries an old board's classes on.
+fn project_word(out: &Path) -> &'static Path {
+    Path::new(if out.with_extension("kicad_pro").exists() { "keep" } else { "write" })
+}
 
 /// Fill the zones of a board file into a copy. Routing leaves zones unfilled, because only KiCad
 /// knows how to pour them.
@@ -42,12 +51,12 @@ pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: fill the zones in KiCad (press B) and save")?;
     // KiCad's library now and then falls over in wxApp while it starts, and the same call then
     // passes (GitHub #11, #21): three tries before the fault is the user's.
-    let mut o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    let mut o = run_python(&py, FILL, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
     for _ in 0..2 {
         if o.ok && out.exists() || !o.err.contains("wxApp") {
             break;
         }
-        o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+        o = run_python(&py, FILL, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
     }
     if !o.ok || !out.exists() {
         return Err(format!("zone fill failed: {}", if o.err.is_empty() { "KiCad's Python stopped without saying why: does KiCad open the board?" } else { o.err.as_str() }));
@@ -114,7 +123,7 @@ for f in b.GetFootprints():
         except Exception:
             f.Flip(f.GetPosition(), True)
         n += 1
-pcbnew.SaveBoard(sys.argv[2], b)
+pcbnew.SaveBoard(sys.argv[2], b, sys.argv[3] == 'keep')
 print('flipped', n)
 ";
 
@@ -123,7 +132,7 @@ print('flipped', n)
 /// the board (test points, logos) stay where they are. Returns how many parts were turned.
 pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: flip the parts in KiCad")?;
-    let o = run_python(&py, TO_FRONT, &[board_file, out], python_limit()).map_err(|e| format!("turning the parts to the front failed: {e}"))?;
+    let o = run_python(&py, TO_FRONT, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("turning the parts to the front failed: {e}"))?;
     let n = o.out.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
     match n {
         Some(n) if out.exists() => Ok(n),

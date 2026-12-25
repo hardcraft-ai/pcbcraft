@@ -23,6 +23,7 @@ pub mod job;
 pub mod legal;
 pub mod netq;
 pub mod problem;
+pub mod rows;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu;

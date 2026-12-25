@@ -399,6 +399,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
+      --loose-rows         with --gpu: move also the parts that stand in regular rows or grids
+                           on the board already (keys, lamps); they stay where they are without it
       --halo ADD[,FILL]    with --gpu, a trial: ADD mm more room round every part than the
                            engine's own (below nought less: -0.125), and FILL the most of the
                            board the parts with their room may take before it is drawn in
@@ -2777,6 +2779,10 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
             return Err(format!("--halo: '{v}' is not ADD[,FILL]: mm more round each part (below nought less), and the most of the board they may fill, above 0 and at most 1 ({} unless given)", pcbcraft::gplace::problem::FILL));
         }
         std::env::set_var("PCBCRAFT_GPLACE_HALO", v);
+    }
+    if a.has("loose-rows") {
+        goes("loose-rows", true)?;
+        std::env::set_var(pcbcraft::gplace::rows::ENV, "loose");
     }
     for (opt, env, most, form, placing) in all {
         let Some(v) = a.get(opt) else { continue };
@@ -5930,9 +5936,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
@@ -6111,6 +6117,7 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
     let cands = a.num("cands")?.unwrap_or(1024.0).max(8.0) as usize;
     let gens = a.num("gens")?.unwrap_or(10.0).max(0.0) as usize;
     let before = b.airwire_length();
+    let crowd = pcbcraft::crowd::crowd(&b);
     let fit = p.fit || !had_outline;
     // --net-charge: a name in the file that is no net of this board changes nothing, and is told.
     if let Some(table) = pcbcraft::gplace::netq::from_env()? {
@@ -6134,6 +6141,9 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         b.airwire_length(),
         done.seconds
     );
+    if done.looked > 1 {
+        println!("picked     the least crowded of {} unlike placements", done.looked);
+    }
     println!("legal      {}", done.words);
     if p.snap > 0.0 {
         let (free, was) = (b.clone(), drc::check(&b).count("clearance"));
@@ -6144,6 +6154,11 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         if back > 0 {
             println!("  off grid   {back} part(s) stay where they were found: on the grid their pads came too near another's");
         }
+    }
+    if done.outline.is_none() {
+        let now = pcbcraft::crowd::crowd(&b);
+        let hint = if crowd > 0.0 && now > 1.05 * crowd { ": more crowded than it was, the tracks may find it harder" } else { "" };
+        println!("crowd      {crowd:.1} -> {now:.1}, wires wanted where the pins stand thick (less is better){hint}");
     }
     if let Some(r) = &done.outline {
         println!("outline    drawn round the parts: {:.1} x {:.1} mm", r.w(), r.h());

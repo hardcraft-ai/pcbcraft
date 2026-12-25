@@ -160,14 +160,16 @@ impl Job {
     pub fn start(board: &Board, r: &Json) -> Result<(Job, Json), String> {
         let mut b = board.clone();
         b.drop_copper();
+        let rows = super::rows::hold(&mut b);
         // The nets' charge factors, when the environment names their file (a trial, GitHub #34).
         let net_q = super::netq::from_env()?.map(|t| super::netq::of_board(&b, &t));
         let pr = Problem::from_board_charged(&b, 1.0, &Default::default(), net_q.as_deref());
         if pr.n_movable() == 0 {
-            return Err("nothing on the board moves".into());
+            return Err(super::rows::none_moves(rows));
         }
         let (held, _) = pr.read(&b);
-        let job = Job::of(pr, &held, r)?;
+        let mut job = Job::of(pr, &held, r)?;
+        job.notes.extend(super::rows::note(rows));
         let (pr, run, anneal) = (&job.pr, &job.run, job.run.asteps > 0);
         let flat: Vec<f32> = job.pos0.iter().flatten().copied().collect::<Vec<f32>>();
         let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();
@@ -252,8 +254,12 @@ pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn
     // A turn too small to count stays the quarter turn; the parts are made free of overlap as
     // they then stand.
     let turn: Vec<u32> = turn.iter().map(|t| if super::problem::turn_deg(*t).abs() < pr.aleast as f64 { t & 3 } else { *t }).collect();
+    let legal = legalize(pr, pos, &turn);
+    let mut turn = turn;
+    for &i in &legal.back {
+        turn[i] = 0;
+    }
     let turn = &turn[..];
-    let legal = legalize(pr, pos, turn);
     pr.apply(board, pos, turn);
     // A trial (PCB-395): the parts then turned to any angle (PCBCRAFT_GPLACE_ANYTURN=step[,rounds],
     // or the request's "settle").

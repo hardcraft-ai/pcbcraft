@@ -24,6 +24,7 @@ pub mod corridor;
 pub mod code2d;
 pub mod datasheet;
 pub mod diff;
+pub mod crowd;
 pub mod drc;
 pub mod eagle;
 pub mod enclosure;
