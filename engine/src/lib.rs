@@ -55,6 +55,7 @@ pub mod link;
 pub mod marks;
 pub mod names;
 pub mod optimise;
+pub mod outline;
 pub mod package;
 pub mod parts;
 pub mod pair;

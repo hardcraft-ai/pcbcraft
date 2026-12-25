@@ -9,8 +9,8 @@ use super::job::{apply_candidate, ask};
 use super::legal::Legal;
 use super::Problem;
 use crate::board::Board;
-use crate::geom::Aabb;
 use crate::json::Json;
+use crate::outline::Outline;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
@@ -37,7 +37,7 @@ pub struct Placed {
     pub words: String,
     pub moved_parts: usize,
     /// The outline drawn round the parts, with `fit`.
-    pub outline: Option<Aabb>,
+    pub outline: Option<Outline>,
 }
 
 /// Place the unlocked parts of the board with `cands` candidates and `gens` generations; `say` is
@@ -158,7 +158,7 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     // Every candidate made free of overlap and measured on the board: the one where the wires
     // want through the thick of the pins the least, of those with the fewest parts badly placed.
     // The GPU ranks by the wires' length alone, which does not tell what will route (PCB-511).
-    let mut best: Option<((usize, f64), Board, Legal, Option<Aabb>)> = None;
+    let mut best: Option<((usize, f64), Board, Legal, Option<Outline>)> = None;
     let others: Vec<&Json> = j.get("others").map(|a| a.as_arr().iter().collect()).unwrap_or_default();
     let looked = 1 + others.len();
     for c in std::iter::once(&j).chain(others) {

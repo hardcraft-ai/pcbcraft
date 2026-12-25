@@ -111,7 +111,8 @@ pub fn figures(board: &Board, thickness: f64) -> Figures {
         height,
         layers: board.layers.len(),
         thickness,
-        shaped: outer > 0.0 && (outer - width * height).abs() > 0.01 * width * height,
+        // Rounded corners are no shape of their own: no fab asks more for them.
+        shaped: outer > 0.0 && (outer - width * height).abs() > 0.01 * width * height && crate::outline::corner_of(&board.edges).is_none(),
         cutouts: rings.len().saturating_sub(1),
         milled,
         track: if track.is_finite() { track } else { 0.0 },

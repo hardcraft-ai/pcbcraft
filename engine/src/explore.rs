@@ -151,6 +151,7 @@ pub fn place_to_json(p: &PlaceParams) -> Json {
         ("rotate", p.rotate.into()),
         ("fit", p.fit.into()),
         ("size", p.size.map_or(Json::Null, |(w, h)| Json::Arr(vec![w.into(), h.into()]))),
+        ("corner", p.corner.map_or(Json::Null, |r| r.into())),
         ("utilization", p.utilization.into()),
         ("aspect", p.aspect.into()),
         ("edge_margin", p.edge_margin.into()),
@@ -192,6 +193,7 @@ pub fn place_from_json(j: &Json) -> PlaceParams {
     if let Some(v) = j.get("fit").and_then(|v| v.as_bool()) {
         p.fit = v;
     }
+    p.corner = j.get("corner").and_then(|v| v.as_f64()).filter(|r| *r >= 0.0).or(p.corner);
     if let Some([w, h]) = j.get("size").map(|s| s.as_arr()).and_then(|a| <&[Json; 2]>::try_from(a).ok()) {
         if let (Some(w), Some(h)) = (w.as_f64(), h.as_f64()) {
             p.size = Some((w, h));
@@ -365,11 +367,10 @@ pub fn run(board_src: &str, project_src: Option<&str>, job: &Job, stop: &AtomicB
         board.drop_copper();
     }
     if let Some(pp) = &job.place {
-        let had_outline = !board.edges.is_empty();
         let mut pp = pp.clone();
         pp.weak_nets = board.zone_nets();
         let rep = place::place(&mut board, &pp, &mut |_, _| !stop.load(Ordering::Relaxed));
-        let opts = kicad::SaveOptions { outline: if pp.fit || pp.size.is_some() || !had_outline { Some(rep.region) } else { None } };
+        let opts = kicad::SaveOptions { outline: rep.outline };
         // Through the file, as the separate commands do: the outline may have changed.
         let placed = kicad::to_string(&board, &doc, &opts);
         (board, doc) = load(&placed)?;

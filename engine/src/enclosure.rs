@@ -403,7 +403,7 @@ fn tidy(ring: &mut Vec<Pt>) {
 }
 
 /// Is the ring a rectangle along the axes with all four corners rounded alike? The radius if so.
-fn rounded(ring: &[Pt], w: f64, h: f64) -> Option<f64> {
+pub(crate) fn rounded(ring: &[Pt], w: f64, h: f64) -> Option<f64> {
     // Drawings are not exact: a line and the arc that continues it may miss by some micrometres.
     const TOL: f64 = 0.02;
     if w * h - area(ring).abs() < 1e-6 {

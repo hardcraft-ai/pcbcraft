@@ -18,6 +18,7 @@ use super::{annealing_off, evo_words, m_words, most_cands, params_words, shader_
 use crate::board::Board;
 use crate::geom::{Aabb, Pt};
 use crate::json::Json;
+use crate::outline::Outline;
 
 pub struct Job {
     pub pr: Problem,
@@ -225,20 +226,20 @@ impl Job {
 
     /// The winner on the board: made free of overlap, the parts put where it has them. Gives what
     /// the legalizer did, and with "fit" (the default) the outline drawn round them.
-    pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(Legal, Option<Aabb>), String> {
+    pub fn apply(&self, board: &mut Board, r: &Json) -> Result<(Legal, Option<Outline>), String> {
         let mut pos: Vec<[f32; 2]> = f32s(r, "pos").as_chunks::<2>().0.to_vec();
         let turn: Vec<u32> = f32s(r, "turn").iter().map(|t| *t as u32 & 0xFFF).collect();
         self.apply_candidate(board, &mut pos, &turn, r.get("fit").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
-    pub fn apply_candidate(&self, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
+    pub fn apply_candidate(&self, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Outline>), String> {
         apply_settled(&self.pr, board, pos, turn, fit, self.settle)
     }
 }
 
 /// A candidate put on the board: free of overlap first, then the parts where it has them, and with
 /// `fit` the outline drawn round them.
-pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Aabb>), String> {
+pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool) -> Result<(Legal, Option<Outline>), String> {
     #[cfg(not(target_arch = "wasm32"))]
     let settle = super::anyturn::from_env();
     #[cfg(target_arch = "wasm32")]
@@ -247,7 +248,7 @@ pub fn apply_candidate(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], tu
 }
 
 /// The same with the step that turns the parts where they stand named (`Job::settle`), or none.
-pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool, settle: Option<(f64, usize, f64, usize)>) -> Result<(Legal, Option<Aabb>), String> {
+pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn: &[u32], fit: bool, settle: Option<(f64, usize, f64, usize)>) -> Result<(Legal, Option<Outline>), String> {
     if pos.len() != pr.np || turn.len() != pr.np || board.parts.len() != pr.np {
         return Err(format!("a candidate of this board has {} parts", pr.np));
     }
@@ -282,8 +283,8 @@ pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn
             let g = bb.grow(crate::place::PlaceParams::default().edge_margin);
             let (dn, up) = (|v: f64| (v * 2.0).floor() / 2.0, |v: f64| (v * 2.0).ceil() / 2.0);
             let r = Aabb { lo: Pt::new(dn(g.lo.x), dn(g.lo.y)), hi: Pt::new(up(g.hi.x), up(g.hi.y)) };
-            board.edges = vec![(r.lo, Pt::new(r.hi.x, r.lo.y)), (Pt::new(r.hi.x, r.lo.y), r.hi), (r.hi, Pt::new(r.lo.x, r.hi.y)), (Pt::new(r.lo.x, r.hi.y), r.lo)];
-            outline = Some(r);
+            let was = crate::outline::corner_of(&board.edges);
+            outline = Some(crate::outline::draw(board, r, None, was));
         }
     }
     Ok((legal, outline))
@@ -378,7 +379,7 @@ mod tests {
         let mut pos = job.pos0[..np].to_vec();
         let turn = job.turn0[..np].to_vec();
         let (_, outline) = job.apply_candidate(&mut b, &mut pos, &turn, true).unwrap();
-        assert!(outline.is_some() && b.edges.len() == 4);
+        assert!(outline.is_some_and(|o| o.corner > 0.0) && crate::outline::corner_of(&b.edges).is_some());
         // Free of overlap: no two bodies on one side meet.
         for i in 0..np {
             for k in i + 1..np {

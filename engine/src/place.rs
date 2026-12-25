@@ -35,6 +35,9 @@ pub struct PlaceParams {
     /// Board size given by the user (width, height in mm): used as it is, not shrunk. A side of
     /// zero is chosen, as without a size, and drawn tight round the result.
     pub size: Option<(f64, f64)>,
+    /// Corner radius of an outline drawn, mm (0 = sharp). None: as the board had it, or
+    /// [`crate::outline::CORNER`].
+    pub corner: Option<f64>,
     /// Share of the board area covered by parts when the size is chosen.
     pub utilization: f64,
     /// Width to height ratio of a chosen board.
@@ -98,6 +101,7 @@ impl Default for PlaceParams {
             rotate: true,
             fit: false,
             size: None,
+            corner: None,
             utilization: 0.3,
             aspect: 1.4,
             edge_margin: 1.5,
@@ -133,6 +137,8 @@ pub struct PlaceReport {
     pub wire_after: f64,
     pub overlap: f64,
     pub region: Aabb,
+    /// The outline when it was drawn here: a size was chosen or given, or the board had none.
+    pub outline: Option<crate::outline::Outline>,
     pub moves: u64,
     pub ms: u128,
     /// Small two-pad parts, and how many of them stand in line with a neighbour.
@@ -950,6 +956,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
 
     // Placement area: the outline, or a rectangle sized for the parts.
     let fit = p.fit || p.size.is_some() || board.edges.is_empty();
+    let was = crate::outline::corner_of(&board.edges);
     let region = if fit {
         let total: f64 = items.iter().map(|i| i.area).sum();
         let area = total / p.utilization.clamp(0.05, 0.9);
@@ -1253,15 +1260,11 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             let (ly, hy) = if kh { (region.lo.y, region.hi.y) } else { (down(b.lo.y), up(b.hi.y)) };
             region = Aabb { lo: Pt::new(lx, ly), hi: Pt::new(hx, hy) };
         }
-        board.edges = vec![
-            (region.lo, Pt::new(region.hi.x, region.lo.y)),
-            (Pt::new(region.hi.x, region.lo.y), region.hi),
-            (region.hi, Pt::new(region.lo.x, region.hi.y)),
-            (Pt::new(region.lo.x, region.hi.y), region.lo),
-        ];
+        board.edges = crate::outline::Outline::from(region).edges();
     }
     write_back(&st, board);
     let snapped = if p.snap > 0.0 { snap_to_grid(board, p.snap, None) } else { Snapped::default() };
+    let outline = fit.then(|| crate::outline::draw(board, region, p.corner, was));
     let (small, in_line) = st.lined_up();
     let close = (0..st.items.len()).map(|i| st.foes[i].iter().filter(|f| f.0 > i && State::short(&st.items[i], &st.items[f.0], f.1) > 1e-9).count()).sum();
     let homes: Vec<(usize, usize)> = (0..board.parts.len()).filter(|&i| st.items[i].movable).filter_map(|i| home_of(board, i).map(|h| (i, h))).collect();
@@ -1284,6 +1287,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
         wire_after: st.wire(),
         overlap: st.total_penalty(),
         region,
+        outline,
         moves,
         ms: t0.elapsed().as_millis(),
     }

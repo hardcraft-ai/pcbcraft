@@ -336,6 +336,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
       --size WxH           board size in mm, when you have decided it
+      --corner R           corner radius of the outline drawn, mm; 0 leaves the corners sharp.
+                           Default: as the board had them, or 3 (a tenth of the shorter side on
+                           a small board). Less where a pad or a part stands in the corner
       --utilization X      share of a chosen board covered by parts, default 0.3
       --aspect X           width to height ratio of a chosen board, default 1.4
       --spacing MM         free space between courtyards, default 0.5
@@ -5937,6 +5940,12 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
         let (w, h) = v.split_once('x').ok_or("--size wants WxH in mm, for example 80x50")?;
         p.size = Some((w.parse().map_err(|_| "--size: bad width")?, h.parse().map_err(|_| "--size: bad height")?));
     }
+    if let Some(v) = a.num("corner")? {
+        if v < 0.0 {
+            return Err("--corner wants a radius in mm, 0 for sharp corners".into());
+        }
+        p.corner = Some(v);
+    }
     p.rotate = !a.has("no-rotate");
     p.fit = a.has("fit");
     p.weak_nets = b.zone_nets();
@@ -6084,8 +6093,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     for l in place::snap_lines(&rep.snapped, p.snap) {
         println!("{l}");
     }
-    let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
-    if let Some(r) = &opts.outline {
+    let opts = kicad::SaveOptions { outline: rep.outline };
+    if let Some(o) = &opts.outline {
+        let r = o.bb;
         if had_outline {
             println!(
                 "outline    replaced: was {:.1} x {:.1} mm, now {:.1} x {:.1} mm ({}); leave out --fit and --size to keep it",
@@ -6098,6 +6108,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         } else {
             println!("outline    drawn: {:.1} x {:.1} mm (the board had none)", r.w(), r.h());
         }
+        println!("{}", corner_line(o, p.corner));
     }
     save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
@@ -6127,6 +6138,7 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
     let before = b.airwire_length();
     let crowd = pcbcraft::crowd::crowd(&b);
     let fit = p.fit || !had_outline;
+    let was = pcbcraft::outline::corner_of(&b.edges);
     // --net-charge: a name in the file that is no net of this board changes nothing, and is told.
     if let Some(table) = pcbcraft::gplace::netq::from_env()? {
         let odd = pcbcraft::gplace::netq::strangers(&b, &table);
@@ -6134,7 +6146,7 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
             println!("  note     net-charge: {} of the file's {} name(s) are no nets of this board and change nothing: {}{}", odd.len(), table.len(), odd.iter().take(5).copied().collect::<Vec<_>>().join(", "), if odd.len() > 5 { ", …" } else { "" });
         }
     }
-    let done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
+    let mut done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
         if !quiet || l.starts_with("  note") {
             println!("{l}");
         }
@@ -6168,8 +6180,11 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         let hint = if crowd > 0.0 && now > 1.05 * crowd { ": more crowded than it was, the tracks may find it harder" } else { "" };
         println!("crowd      {crowd:.1} -> {now:.1}, wires wanted where the pins stand thick (less is better){hint}");
     }
-    if let Some(r) = &done.outline {
-        println!("outline    drawn round the parts: {:.1} x {:.1} mm", r.w(), r.h());
+    if let Some(o) = &mut done.outline {
+        // Again after the grid: a part snapped may stand nearer a corner, and --corner has its say.
+        *o = pcbcraft::outline::draw(&mut b, o.bb, p.corner, was);
+        println!("outline    drawn round the parts: {:.1} x {:.1} mm", o.bb.w(), o.bb.h());
+        println!("{}", corner_line(o, p.corner));
     }
     save_over(&b, doc, path, out, &kicad::SaveOptions { outline: done.outline })?;
     let chk = drc::check(&b);
@@ -6258,6 +6273,19 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
 /// (`RouterKind::name`: vinka or fluva).
 fn route_params_json(p: &RouteParams) -> Json {
     explore::route_to_json(p)
+}
+
+/// How the corners of an outline drawn came out.
+fn corner_line(o: &pcbcraft::outline::Outline, want: Option<f64>) -> String {
+    let less = match want {
+        Some(w) if o.corner < w - 0.1 => format!(", not the {w} mm asked: a pad or a part stands in a corner, or a side is too short"),
+        _ => String::new(),
+    };
+    if o.corner > 0.0 {
+        format!("corners    rounded to {:.1} mm{less}; --corner R for another radius, 0 for sharp", o.corner)
+    } else {
+        format!("corners    sharp{less}")
+    }
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {
@@ -11219,7 +11247,7 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
                     println!("  note       {n}");
                 }
             }
-            kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline) })
+            kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline.into()) })
         }
         None => jig::board_text(&b, &plan, &p, &name),
     };

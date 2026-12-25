@@ -52,6 +52,8 @@ Ask, in one message:
 - what is fixed: connectors at an edge, mounting holes, buttons and lights where a lid has its holes, an antenna's
   free corner, a sensor's place;
 - cut-outs, slots, islands and tongues the outline must have, and why;
+- the corner radius, when a box gives one (`place --corner R`); otherwise say that the corners are rounded by 3 mm, less
+  on a small board, and that `--corner 0` leaves them sharp;
 - how the board is fastened: screws and their size (M3 when nothing is said), or something else.
 
 When the user gives no size, choose one yourself, roomy: the parts' area at a fifth to a quarter of the board

@@ -1641,10 +1641,13 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+/// The last file version whose arcs are written by their middle and angle.
+const LAST_OLD_ARC: f64 = 20210925.0;
+
 #[derive(Clone, Debug, Default)]
 pub struct SaveOptions {
-    /// Replace the outline with this rectangle (used when PCBCraft chose the board size).
-    pub outline: Option<Aabb>,
+    /// Replace the outline with this one (used when PCBCraft chose the board size).
+    pub outline: Option<crate::outline::Outline>,
 }
 
 /// Write the board back: part positions, tracks and vias from the model, everything else from the
@@ -1764,7 +1767,11 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
         }
     }
-    if let Some(b) = opts.outline {
+    if let Some(o) = opts.outline {
+        let b = o.bb;
+        // KiCad 5 and before give an arc by its middle, its start and its angle, and KiCad reads a
+        // file by the version it names: the other way it does not open at all.
+        let old_arcs = items.iter().find(|n| n.head() == "version").and_then(|n| n.f64(1)).is_some_and(|v| v <= LAST_OLD_ARC);
         // Planes drawn over the whole board follow it to its new size.
         for z in items.iter_mut().filter(|n| n.head() == "zone" && n.child("name").and_then(|x| x.text(1)).is_some_and(|x| x.starts_with(crate::planes::PLANE_NAME))) {
             let xy = |x: f64, y: f64| Sx::list("xy", vec![Sx::num(x), Sx::num(y)]);
@@ -1775,16 +1782,29 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             }
         }
         items.retain(|n| !(n.head().starts_with("gr_") && layer_name(n) == Some("Edge.Cuts")));
-        items.push(Sx::list(
-            "gr_rect",
-            vec![
-                Sx::list("start", vec![Sx::num(b.lo.x), Sx::num(b.lo.y)]),
-                Sx::list("end", vec![Sx::num(b.hi.x), Sx::num(b.hi.y)]),
-                Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.05)]), Sx::list("type", vec![Sx::atom("solid")])]),
-                Sx::list("fill", vec![Sx::atom("no")]),
-                Sx::list("layer", vec![Sx::str("Edge.Cuts")]),
-            ],
-        ));
+        let at = |k: &str, p: Pt| Sx::list(k, vec![Sx::num(p.x), Sx::num(p.y)]);
+        let mut push = |head: &str, mut what: Vec<Sx>| {
+            what.push(Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.05)]), Sx::list("type", vec![Sx::atom("solid")])]));
+            if head == "gr_rect" {
+                what.push(Sx::list("fill", vec![Sx::atom("no")]));
+            }
+            what.push(Sx::list("layer", vec![Sx::str("Edge.Cuts")]));
+            items.push(Sx::list(head, what));
+        };
+        if o.corner > 0.0 {
+            for (s, e) in o.sides().into_iter().filter(|(s, e)| s.dist(*e) > 1e-6) {
+                push("gr_line", vec![at("start", s), at("end", e)]);
+            }
+            for (i, (s, m, e)) in o.arcs().into_iter().enumerate() {
+                if old_arcs {
+                    push("gr_arc", vec![at("start", o.centres()[i]), at("end", s), Sx::list("angle", vec![Sx::num(90.0)])]);
+                } else {
+                    push("gr_arc", vec![at("start", s), at("mid", m), at("end", e)]);
+                }
+            }
+        } else {
+            push("gr_rect", vec![at("start", b.lo), at("end", b.hi)]);
+        }
     }
 
     let mut rng = Rng::new(0x5043_4243 ^ (board.tracks.len() as u64) << 20 ^ board.vias.len() as u64);

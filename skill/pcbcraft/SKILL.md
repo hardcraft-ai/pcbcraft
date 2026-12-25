@@ -88,7 +88,12 @@ pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber z
 
 With a GPU in the machine (any Mac with Apple silicon), `pcbcraft place board.kicad_pcb --gpu -o TRY.kicad_pcb` is
 worth trying beside the plain `place`: a thousand placements at once from random starts, in about ten seconds for 230
-parts, locked parts staying. It places from nothing, so not on a placement the user wants kept. Read its `overlaps` and
+parts, locked parts staying. It places from nothing, so not on a placement the user wants kept; only parts that
+stand in regular rows or grids on the board already (keys, lamps, their diodes) stay, and a `note` tells how many
+(`--loose-rows` moves them too). Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
+figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Higher
+than before on a board somebody placed with care: say so, and keep the old placement unless routing both shows
+otherwise. Parts it names as back where they stood had no other room. Read its `overlaps` and
 `clearance` lines as for `place`, and compare the two with `points --rank` or by routing both. On a full board it
 leaves fewer overlaps; `pcbcraft-gpu info` says which GPU there is.
 
@@ -1183,11 +1188,15 @@ decide the open questions this way, and say in the report what you decided:
 - Schematic errors: do not pass `--accept-erc` unless the task says the schematic is accepted; report the errors.
 - Effort: run `probe`, then the level whose time fits the time the task gives; `normal` when it gives none.
 - Board size: keep the outline (`place` without `--fit` and `--size`) unless the task asks for a size or a smaller board.
+- Corners: an outline drawn by `place` is rounded, 3 mm or a tenth of the shorter side; `--corner R` only when the task or the enclosure gives a radius.
 - Nothing for good: no `release`, no push, no repository at a service.
 - A board outside the workspace: `adopt` it, or work with `-o` in a folder of your own.
 
 ## When the result is not good
 
+- **"the routing's time of N min was over"**: routing, rescue and tidying together stop after two hours. A run that long
+  mostly means a board far too crowded, the overlaps growing round by round: look at the placement and the layers first
+  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`.
 - **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
   (as long as the routing before it, ten minutes at the least). On a large board give it more with
   `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. The rescue tries the open nets
