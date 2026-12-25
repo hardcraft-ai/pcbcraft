@@ -213,6 +213,9 @@ pub struct RouteParams {
     /// How long the rescue of the nets left open may take, seconds; 0: as long as the routing
     /// before it took, ten minutes at the least; below 0: no limit.
     pub rescue_seconds: f64,
+    /// How long the grid router's stages may take together, minutes; 0: two hours, below 0: no
+    /// limit. Each stage then ends early, and what is laid is free of overlap all the same.
+    pub max_minutes: f64,
     /// Threads the rescue tries nets in, side by side; 0: the cores and memory decide, 1: one
     /// after another (what each branch of an explore does, the branches being side by side).
     pub rescue_jobs: usize,
@@ -267,6 +270,7 @@ impl Default for RouteParams {
             vias_spec: String::new(),
             in_pad: Vec::new(),
             rescue_seconds: 0.0,
+            max_minutes: 0.0,
             rescue_jobs: 0,
             stub_ends: Vec::new(),
             any_angle: false,
@@ -274,6 +278,18 @@ impl Default for RouteParams {
             replace_charge: String::new(),
             replace_angle: String::new(),
         }
+    }
+}
+
+/// How the warning of a run cut short begins.
+const LATE: &str = "the routing's time";
+
+/// `max_minutes` in seconds.
+fn time_limit(minutes: f64) -> f64 {
+    match minutes {
+        m if m > 0.0 => m * 60.0,
+        m if m < 0.0 => f64::INFINITY,
+        _ => 7200.0,
     }
 }
 
@@ -540,6 +556,11 @@ pub struct Router {
     /// Pads of dense parts that got an escape via before routing.
     pub fans: usize,
     /// When the router was made, for the rescue's budget.
+    /// The time the stages may take together (s), what the stages before took, and since when
+    /// the one at work runs (`Router::late`).
+    limit: f64,
+    spent: f64,
+    since: Instant,
     born: Instant,
     rescue_seconds: f64,
     rescue_jobs: usize,
@@ -2504,6 +2525,9 @@ impl Router {
             stats: Vec::new(),
             warnings,
             fans,
+            limit: time_limit(params.max_minutes),
+            spent: 0.0,
+            since: Instant::now(),
             born: Instant::now(),
             rescue_seconds: params.rescue_seconds,
             rescue_jobs: params.rescue_jobs,
@@ -3292,6 +3316,18 @@ impl Router {
         self.stat("sample", 1, order.len(), nets, cells, t0)
     }
 
+    /// Whether that share of the time the stages may take is over.
+    fn late(&self, share: f64) -> bool {
+        self.spent + self.since.elapsed().as_secs_f64() > share * self.limit
+    }
+
+    /// Say that the time was over, once.
+    fn tell_late(&mut self, what: &str) {
+        if !self.warnings.iter().any(|w| w.starts_with(LATE)) {
+            self.warnings.push(format!("{LATE} of {:.0} min was over {what}: the stages after it were cut short, and nets may be open for want of time alone; --max-minutes M gives more (none = no limit), route --rest goes on from here", self.limit / 60.0));
+        }
+    }
+
     /// Stage one: negotiate until no two nets overlap, then settle what is left by force.
     /// The callback sees every round and may stop the run by returning false.
     pub fn negotiate(&mut self, cb: &mut dyn FnMut(&Router, &IterStat) -> bool) {
@@ -3299,6 +3335,7 @@ impl Router {
         if self.carried.is_some() {
             return;
         }
+        self.since = Instant::now();
         self.set_costs(self.p.dir_penalty, self.p.via_cost);
         self.hist_w = 1.0;
         let mut order: Vec<usize> = (0..self.nets.len()).collect();
@@ -3337,10 +3374,17 @@ impl Router {
             if !cb(self, &st) || cells == 0 || iter - best.1 >= self.p.patience {
                 break;
             }
+            // Another round like this one must leave half the time to the stages after.
+            if self.late(0.5 - t0.elapsed().as_secs_f64() / self.limit) {
+                self.tell_late(&format!("while the nets were negotiated, after round {}", iter + 1));
+                break;
+            }
         }
         self.legalize(cb);
         self.release_fans(cb);
         self.rescue(cb);
+        self.spent += self.since.elapsed().as_secs_f64();
+        self.since = Instant::now();
     }
 
     /// How many threads the rescue may try nets in: the cores less one, as many copies of the
@@ -3488,6 +3532,8 @@ impl Router {
             s if s < 0.0 => f64::INFINITY,
             _ => self.born.elapsed().as_secs_f64().max(600.0),
         };
+        // Never past the time of all the stages.
+        let budget = budget.min((self.limit - self.spent - self.since.elapsed().as_secs_f64()).max(0.0));
         let mut told = Instant::now();
         let mut left_out = 0;
         let over = |t0: &Instant| t0.elapsed().as_secs_f64() > budget;
@@ -3638,6 +3684,10 @@ impl Router {
         self.hist_w = 0.0;
         let mut won = 0;
         for &ni in &failed {
+            if self.late(0.85) {
+                self.tell_late("while the open nets were tried on the room of unused escapes");
+                break;
+            }
             let old_paths = self.nets[ni].paths.clone();
             let old_missing = self.nets[ni].missing;
             self.ripup(ni);
@@ -3679,7 +3729,15 @@ impl Router {
         }
         ripped.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
         self.hist_w = 0.0;
-        for &ni in &ripped {
+        for (done, &ni) in ripped.iter().enumerate() {
+            if self.late(0.75) {
+                // Without a try: open as a whole, nothing laid.
+                for &left in &ripped[done..] {
+                    self.nets[left].missing = self.nets[left].terms.len().saturating_sub(1).max(1);
+                }
+                self.tell_late(&format!("while the nets taken out were put back, {} of them not tried", ripped.len() - done));
+                break;
+            }
             self.route_net(ni, true);
             self.stamp(ni);
         }
@@ -3696,6 +3754,7 @@ impl Router {
         if self.carried.is_some() {
             return;
         }
+        self.since = Instant::now();
         self.set_costs(self.p.opt_dir_penalty, self.p.opt_via_cost);
         self.hist_w = 0.0;
         self.shy_now = self.p.shy as f32;
@@ -3706,6 +3765,10 @@ impl Router {
             let t0 = Instant::now();
             let mut improved = 0;
             for &ni in &order {
+                if self.late(0.95) {
+                    self.tell_late(&format!("in pass {} of tidying the tracks", pass + 1));
+                    break;
+                }
                 let old_paths = self.nets[ni].paths.clone();
                 let old_missing = self.nets[ni].missing;
                 let (ol, ov) = self.path_metric(&old_paths);
@@ -3727,12 +3790,13 @@ impl Router {
             }
             let st = self.stat("optimize", pass + 1, improved, 0, 0, t0);
             self.stats.push(st.clone());
-            if !cb(self, &st) || improved == 0 {
+            if !cb(self, &st) || improved == 0 || self.late(0.95) {
                 break;
             }
         }
         self.shy_now = 0.0;
         self.rescue(cb);
+        self.spent += self.since.elapsed().as_secs_f64();
     }
 
     /// What a net's way costs in wishes not kept: for every cell of it, the nets near by that
@@ -4211,6 +4275,9 @@ impl Router {
             stats: out.stats,
             warnings: out.warnings,
             fans: 0,
+            limit: time_limit(params.max_minutes),
+            spent: 0.0,
+            since: Instant::now(),
             born: Instant::now(),
             rescue_seconds: params.rescue_seconds,
             rescue_jobs: params.rescue_jobs,

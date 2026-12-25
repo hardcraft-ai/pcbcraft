@@ -538,6 +538,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
+      --max-minutes M      how long routing, rescue and tidying may take together (default 120;
+                           none = no limit): a board far too crowded otherwise goes on for hours.
+                           What is laid by then is kept, free of overlap, and it is told
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
                            the memory holds copies of the router; 1 = one after another). FLUVA:
@@ -2882,6 +2885,11 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
+    }
+    match a.get("max-minutes") {
+        Some("none" | "off") => p.max_minutes = -1.0,
+        Some(_) => p.max_minutes = a.num("max-minutes")?.filter(|m| *m > 0.0).ok_or("--max-minutes: a number of minutes above 0, or none")?,
+        None => {}
     }
     // --rescue-seconds none: no limit (stored as a negative number).
     match a.get("rescue-seconds") {
