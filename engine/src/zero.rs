@@ -5,6 +5,7 @@
 //! difference is told by laying the library's footprint over the board's, pad number on pad number.
 
 use crate::board::{Board, Part};
+use crate::geom::{Aabb, Pt};
 use crate::json::Json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ use std::time::Duration;
 const SEEN: &str = include_str!("../data/jlcpcb-angles.json");
 /// Pads of one number this close, mm, are the same pad.
 const NEAR: f64 = 0.6;
+/// A body whose middle is this far from its pads' middle, mm, stands to one side of them.
+const ASIDE: f64 = 1.5;
 /// A place that differs less than this, mm, is the two libraries' drawing, not another origin.
 const MOVED: f64 = 0.3;
 /// Between two questions to the library, s.
@@ -130,6 +133,36 @@ pub fn library_pads(j: &Json) -> Vec<LibPad> {
         .collect()
 }
 
+/// A footprint of the library: its pads and the box round the body it draws.
+type Drawn = (Vec<LibPad>, Option<Aabb>);
+
+/// The box round the body the library's footprint draws on the silkscreen, about its origin (mm, y
+/// down). None when it draws none.
+pub fn library_body(j: &Json) -> Option<Aabb> {
+    let d = drawing(j, &["result", "packageDetail", "dataStr"])?;
+    let num = |v: Option<&Json>| v.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let (x0, y0) = (num(d.path(&["head", "x"]))?, num(d.path(&["head", "y"]))?);
+    let mut bb = Aabb::empty();
+    for s in shapes(&d).filter(|s| s.starts_with("TRACK~")) {
+        let q: Vec<&str> = s.split('~').collect();
+        // Layer 3 is the silkscreen of the front.
+        if q.get(2) != Some(&"3") {
+            continue;
+        }
+        let v: Vec<f64> = q.get(4).unwrap_or(&"").split([' ', ',']).filter_map(|t| t.parse().ok()).collect();
+        v.as_chunks::<2>().0.iter().for_each(|p| bb.add(Pt::new((p[0] - x0) * 0.254, (p[1] - y0) * 0.254)));
+    }
+    (!bb.is_empty()).then_some(bb)
+}
+
+/// How far the middle of a body is from the middle of its pads, when it stands to one side of them.
+fn aside(body: Aabb, pads: &[(String, f64, f64)]) -> Option<Pt> {
+    let mut bb = Aabb::empty();
+    pads.iter().for_each(|p| bb.add(Pt::new(p.1, p.2)));
+    let d = body.center() - bb.center();
+    (!body.is_empty() && !bb.is_empty() && d.x.hypot(d.y) >= ASIDE).then_some(d)
+}
+
 /// Which end of a two-ended part a pin is: '+' the anode or the plus, '-' the cathode.
 fn end(name: &str) -> Option<char> {
     match name.trim().to_uppercase().as_str() {
@@ -159,36 +192,18 @@ fn plain(part: &Part) -> bool {
     matches!(kind.as_str(), "R" | "C" | "L" | "FB" | "F") && ends(part).is_some_and(|e| e.iter().all(|x| x.1.is_none()))
 }
 
-/// How the library's footprint has to be turned and moved to lie on the board's, and whether that
-/// is sure. Err says why it cannot be told.
-pub fn lay(part: &Part, lib: &[LibPad]) -> Result<(Zero, Option<String>), String> {
-    let two = ends(part);
-    // A diode's pads are numbered from the cathode in one library and from the anode in another:
-    // the pins' names tell, when both have them.
-    let polar = two.as_ref().is_some_and(|e| e.iter().all(|x| x.1.is_some()));
-    let named = polar && lib.len() == 2 && lib.iter().all(|p| end(&p.name).is_some()) && end(&lib[0].name) != end(&lib[1].name);
-    let either = two.as_ref().is_some_and(|e| e.iter().all(|x| x.1.is_none()));
-    let mine: Vec<(String, f64, f64)> = part
-        .pads
-        .iter()
-        .filter(|d| !d.name.is_empty())
-        .map(|d| {
-            let e = two.as_ref().filter(|_| named).and_then(|e| e.iter().find(|x| x.0 == d.name)).and_then(|x| x.1);
-            (e.map(String::from).unwrap_or_else(|| d.name.clone()), d.pos.x, d.pos.y)
-        })
-        .collect();
-    let theirs: Vec<(String, f64, f64)> = lib.iter().filter(|p| !p.number.is_empty()).map(|p| (if named { end(&p.name).map(String::from).unwrap_or_default() } else { p.number.clone() }, p.x, p.y)).collect();
-    let same = |a: &str, b: &str| a == b || either;
-    let common = theirs.iter().filter(|p| mine.iter().any(|m| same(&m.0, &p.0))).count();
-    if common < 2 {
-        return Err("its pads are numbered another way in JLCPCB's library".into());
-    }
+/// The best the library's pads lie on the board's at a quarter turn: how many meet, how well (the
+/// worst, mm), the turn, and the shift.
+type Fit = (usize, f64, f64, f64, f64);
+
+/// The library's footprint laid on the board's by the pads that are the `same`, at each quarter turn.
+fn fits(mine: &[(String, f64, f64)], theirs: &[(String, f64, f64)], same: impl Fn(&str, &str) -> bool) -> Vec<Fit> {
     // For each quarter turn: the most pads that fall on a pad of their number, how well, and where.
-    let mut best: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
+    let mut best: Vec<Fit> = Vec::new();
     for turn in [0.0f64, 90.0, 180.0, 270.0] {
         let (s, c) = turn.to_radians().sin_cos();
         let turned: Vec<(&str, f64, f64)> = theirs.iter().map(|p| (p.0.as_str(), p.1 * c + p.2 * s, -p.1 * s + p.2 * c)).collect();
-        let mut here: Option<(usize, f64, f64, f64, f64)> = None;
+        let mut here: Option<Fit> = None;
         for t in &turned {
             for m in mine.iter().filter(|m| same(&m.0, t.0)) {
                 let (dx, dy) = (m.1 - t.1, m.2 - t.2);
@@ -214,15 +229,66 @@ pub fn lay(part: &Part, lib: &[LibPad]) -> Result<(Zero, Option<String>), String
         }
         best.extend(here);
     }
+    best
+}
+
+/// How the library's footprint has to be turned and moved to lie on the board's, and whether that
+/// is sure. `body` is what the library draws of the part ([`library_body`]). Err says why it cannot
+/// be told.
+pub fn lay(part: &Part, lib: &[LibPad], body: Option<Aabb>) -> Result<(Zero, Option<String>), String> {
+    let two = ends(part);
+    // A diode's pads are numbered from the cathode in one library and from the anode in another:
+    // the pins' names tell, when both have them.
+    let polar = two.as_ref().is_some_and(|e| e.iter().all(|x| x.1.is_some()));
+    let named = polar && lib.len() == 2 && lib.iter().all(|p| end(&p.name).is_some()) && end(&lib[0].name) != end(&lib[1].name);
+    let either = two.as_ref().is_some_and(|e| e.iter().all(|x| x.1.is_none()));
+    let mine: Vec<(String, f64, f64)> = part
+        .pads
+        .iter()
+        .filter(|d| !d.name.is_empty())
+        .map(|d| {
+            let e = two.as_ref().filter(|_| named).and_then(|e| e.iter().find(|x| x.0 == d.name)).and_then(|x| x.1);
+            (e.map(String::from).unwrap_or_else(|| d.name.clone()), d.pos.x, d.pos.y)
+        })
+        .collect();
+    let theirs: Vec<(String, f64, f64)> = lib.iter().filter(|p| !p.number.is_empty()).map(|p| (if named { end(&p.name).map(String::from).unwrap_or_default() } else { p.number.clone() }, p.x, p.y)).collect();
+    let same = |a: &str, b: &str| a == b || either;
+    let common = theirs.iter().filter(|p| mine.iter().any(|m| same(&m.0, &p.0))).count();
+    if common < 2 {
+        return Err("its pads are numbered another way in JLCPCB's library".into());
+    }
+    let best = fits(&mine, &theirs, same);
     let most = best.iter().map(|b| b.0).max().unwrap_or(0);
     if most < 2 || 3 * most < 2 * common {
         return Err(format!("its pads do not lie as in JLCPCB's library ({most} of {common} meet)"));
     }
     // The least turn of those that fit as well: only a part that may go either way has two.
-    let b = best.iter().find(|b| b.0 == most).ok_or("no fit")?;
+    let mut b = *best.iter().find(|b| b.0 == most).ok_or("no fit")?;
+    // A connector on its side may be numbered from the other end in the library: laid by its numbers
+    // the pins meet and the body lies inwards over the board. The holes and the side the body is on
+    // say how it goes, the numbers are only names.
+    let mut other_end = None;
+    if let (Some(u), Some(v)) = (aside(part.core, &mine), body.and_then(|b| aside(b, &theirs))) {
+        let along = |turn: f64| {
+            let (s, c) = turn.to_radians().sin_cos();
+            (u.x * (v.x * c + v.y * s) + u.y * (-v.x * s + v.y * c)) / (u.x.hypot(u.y) * v.x.hypot(v.y))
+        };
+        if along(b.2) < -0.7 {
+            let all = mine.len().max(theirs.len());
+            other_end = Some(match fits(&mine, &theirs, |_, _| true).into_iter().find(|f| f.0 == all && along(f.2) > 0.7) {
+                Some(f) => {
+                    b = f;
+                    "JLCPCB's library numbers its pins from the other end: turned by the side its body is on"
+                }
+                None => "its body is on the other side of its pads in JLCPCB's library: turned by the pad numbers",
+            });
+        }
+    }
     let r = |v: f64| if v.abs() < MOVED { 0.0 } else { (v * 100.0).round() / 100.0 };
     let zero = Zero { turn: b.2, x: r(b.3), y: r(-b.4) + 0.0 };
-    let doubt = if polar && !named {
+    let doubt = if let Some(why) = other_end {
+        Some(why.to_string())
+    } else if polar && !named {
         Some("JLCPCB's library does not say which end is the cathode: turned by the pad numbers".to_string())
     } else if zero.x != 0.0 || zero.y != 0.0 {
         Some(format!("moved {},{} mm: its origin is elsewhere in JLCPCB's library", crate::sexpr::fmt_num(zero.x), crate::sexpr::fmt_num(zero.y)))
@@ -252,7 +318,7 @@ fn told(part: &Part) -> Option<Zero> {
 /// number it was never asked for, slowly, and not again in this run once it does not answer.
 pub fn zeros(parts: &[&Part]) -> Zeros {
     let mut out = Zeros::default();
-    let mut by_code: HashMap<String, Result<Vec<LibPad>, String>> = HashMap::new();
+    let mut by_code: HashMap<String, Result<Drawn, String>> = HashMap::new();
     let mut silent: Option<String> = None;
     let mut asked = false;
     for p in parts {
@@ -280,7 +346,7 @@ pub fn zeros(parts: &[&Part]) -> Zeros {
             continue;
         }
         if let Some(z) = seen(&code) {
-            let other = kept(&code).and_then(|j| lay(p, &library_pads(&j)).ok()).filter(|l| (l.0.x - z.x).hypot(l.0.y - z.y) > MOVED);
+            let other = kept(&code).and_then(|j| lay(p, &library_pads(&j), library_body(&j)).ok()).filter(|l| (l.0.x - z.x).hypot(l.0.y - z.y) > MOVED);
             give(z, other.map(|l| format!("JLCPCB's library has its origin {},{} mm off, though it looked right in the preview", crate::sexpr::fmt_num(l.0.x), crate::sexpr::fmt_num(l.0.y))));
             continue;
         }
@@ -295,7 +361,7 @@ pub fn zeros(parts: &[&Part]) -> Zeros {
                 asked = true;
             }
             match component(&code) {
-                Ok(j) => Ok(library_pads(&j)),
+                Ok(j) => Ok((library_pads(&j), library_body(&j))),
                 Err(_) => {
                     let e = "LCSC's library did not answer: make the files again later".to_string();
                     silent = Some(e.clone());
@@ -304,8 +370,8 @@ pub fn zeros(parts: &[&Part]) -> Zeros {
             }
         });
         match pads {
-            Ok(v) if v.is_empty() => give(Zero::default(), Some("JLCPCB's library shows no footprint for it".into())),
-            Ok(v) => match lay(p, v) {
+            Ok((v, _)) if v.is_empty() => give(Zero::default(), Some("JLCPCB's library shows no footprint for it".into())),
+            Ok((v, body)) => match lay(p, v, *body) {
                 Ok((z, doubt)) => give(z, doubt),
                 Err(e) => give(Zero::default(), Some(e)),
             },
