@@ -148,7 +148,7 @@ const katselimelle = (m) => katselinValmis && ikkuna().postMessage(m, '*');
 // `perassa`: once the tracks still on their way to the screen are drawn.
 function nayta(perassa = false) { if (levy) katselimelle({ type: 'board', scene: levy.scene, say: $('tila').innerHTML, after: perassa }); }
 window.addEventListener('message', (e) => {
-  if (e.source !== ikkuna() || e.data?.from !== 'board') return;
+  if (e.origin !== location.origin || e.data?.from !== 'board') return; // not by e.source: iOS 27 gives another object there
   if (e.data.type === 'ready') { katselinValmis = true; palikat(); nayta(); }
 });
 // The parts as toy bricks, or as they are. Works while a board is being routed too.

@@ -93,7 +93,8 @@
 
   let words = '';
   window.addEventListener('message', (e) => {
-    if (e.source !== window.parent) return;
+    // By the address: on iOS 27 a message's source is not the page around, though it comes from there.
+    if (e.origin !== location.origin) return;
     const m = e.data || {};
     if (m.type === 'board') {
       words = m.say || '';
