@@ -364,14 +364,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                            made free of overlap. Keeps off locked copper and areas closed to parts.
                            Goes with --seed, --snap and --fit; takes seconds, so try several seeds
       --charge S[,POWER[,REACH[,EDGE]]]
-                           with --gpu, a trial: every pin is a charge, and pins of different nets
+                           with --gpu: every pin is a charge, and pins of different nets
                            push each other apart, so that the nets get room between them. S is
                            the strength (3 is a start), POWER how fast it falls with distance
                            (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
                            EDGE the board's edge as that many charges pushing the pins inward (0).
                            The pins of a net a plane carries (a ground or a supply with a layer
                            of its own) carry no charge: a via joins them where they stand.
-                           --charge 3,1,30 left fewer links open on boards of four layers
+                           3,1,30 unless told on boards of up to 170 parts, where the routing
+                           left fewer nets open after it; none leaves the charges out
       --net-charge FILE    with --gpu --charge, a trial: each net's charge times a factor of its
                            own, so that the nets named get more room round their pins (or less).
                            FILE has a net on a line: NET FACTOR, the net's name, blanks, a number
@@ -402,6 +403,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
+      --loose-zones        with --gpu: let parts leave the zone of their ground or supply where it
+                           covers a part of the board only; they stand on it otherwise
       --loose-rows         with --gpu: move also the parts that stand in regular rows or grids
                            on the board already (keys, lamps); they stay where they are without it
       --halo ADD[,FILL]    with --gpu, a trial: ADD mm more room round every part than the
@@ -541,7 +544,7 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
-      --max-minutes M      how long routing, rescue and tidying may take together (default 120;
+      --max-minutes M      how long the routing and the rescue may take together (default 120;
                            none = no limit): a board far too crowded otherwise goes on for hours.
                            What is laid by then is kept, free of overlap, and it is told
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
@@ -2790,9 +2793,17 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
         goes("loose-rows", true)?;
         std::env::set_var(pcbcraft::gplace::rows::ENV, "loose");
     }
+    if a.has("loose-zones") {
+        goes("loose-zones", true)?;
+        std::env::set_var(pcbcraft::gplace::homes::ENV, "loose");
+    }
     for (opt, env, most, form, placing) in all {
         let Some(v) = a.get(opt) else { continue };
         goes(opt, placing)?;
+        if opt == "charge" && v == "none" {
+            std::env::set_var(env, "0");
+            continue;
+        }
         if opt == "any-angle" {
             std::env::set_var(env, "any");
             continue;
@@ -3436,6 +3447,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
 /// One whole routing of a board with its copper taken up: straight pieces out of the pads first,
 /// the router, the tidying after it. What it does is told as it goes.
 fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) -> route::Router {
+    let t0 = std::time::Instant::now();
     // Every surface pad gets its straight piece out first, where it fits, and the router meets it
     // there. Nets that stay open lose their pieces and are routed again freely.
     let axial_first = p.axial;
@@ -3517,6 +3529,8 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             t.locked = false;
         }
         if !open.is_empty() {
+            // Within the time of the whole routing, not with as much again.
+            let p = &RouteParams { max_minutes: route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()), ..p.clone() };
             let (again, _) = pcbcraft::rework::link(b, &open, &[], p, &mut |_, _| true);
             println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
             // What was routed to a piece now taken up leads nowhere (GitHub #15).
@@ -5953,9 +5967,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows", "loose-zones"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows", "loose-zones"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {

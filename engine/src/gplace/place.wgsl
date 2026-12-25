@@ -123,6 +123,9 @@ fn pnl(t: u32) -> vec4<u32> { return u4(S[9] + 4u * t); }
 
 // What else is closed to the bodies: a box, and the sides it is closed to (P.nblock of them).
 fn block(k: u32) -> vec4<f32> { return f4(S[10] + 5u * k); }
+// The bits of a part's or a box's sides that say a side of the board; those above them say which
+// zones' ground a part belongs on, and only the boxes that close the rest of the board carry them.
+const SIDES: u32 = 7u;
 fn block_side(k: u32) -> u32 { return S[S[10] + 5u * k + 4u]; }
 // The factor of a net's charge (a trial). NETQ: some net of the board was given a factor other
 // than 1. Without it the factors are not read at all, so that the sums are the plain ones to the bit.
@@ -242,7 +245,7 @@ fn step(@builtin(global_invocation_id) g: vec3<u32>) {
     let alo = pc + ea.xy;
     let ahi = pc + ea.zw;
     for (var j = 0u; j < P.np; j++) {
-        if (j == i || (info.x & part(j).x) == 0u) { continue; }
+        if (j == i || (info.x & part(j).x & SIDES) == 0u) { continue; }
         let jd = c * P.np + j;
         gr -= s.y * pair_push(i, pc, r, j, cur[jd], M[OT() + jd]);
         if (P.charge > 0.0) {
@@ -573,7 +576,7 @@ fn part_charge(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     var e = 0.0;
     if (P.charge <= 0.0) { return e; }
     for (var j = 0u; j < P.np; j++) {
-        if (j == i || (side & part(j).x) == 0u) { continue; }
+        if (j == i || (side & part(j).x & SIDES) == 0u) { continue; }
         let jd = c * P.np + j;
         e += pair_charge(i, p, r, j, cur[jd], M[OT() + jd] & TURN_BITS);
     }
@@ -585,7 +588,7 @@ fn part_overlap(c: u32, i: u32, p: vec2<f32>, r: u32) -> f32 {
     let side = part(i).x;
     var ov = 0.0;
     for (var j = 0u; j < P.np; j++) {
-        if (j == i || (side & part(j).x) == 0u) { continue; }
+        if (j == i || (side & part(j).x & SIDES) == 0u) { continue; }
         let jd = c * P.np + j;
         ov += pair_ov(i, p, r, j, cur[jd], M[OT() + jd] & TURN_BITS);
     }
@@ -658,7 +661,7 @@ fn score_all(@builtin(global_invocation_id) g: vec3<u32>) {
         let alo = cur[id] + ea.xy;
         let ahi = cur[id] + ea.zw;
         for (var j = i + 1u; j < P.np; j++) {
-            if ((part(i).x & part(j).x) == 0u || (part(i).y == 0u && part(j).y == 0u)) { continue; }
+            if ((part(i).x & part(j).x & SIDES) == 0u || (part(i).y == 0u && part(j).y == 0u)) { continue; }
             let jd = c * P.np + j;
             ov += pair_ov(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]);
             if (P.charge > 0.0) { ch += pair_charge(i, cur[id], M[OT() + id], j, cur[jd], M[OT() + jd]); }
@@ -802,7 +805,7 @@ fn anneal(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         // parallel.
         var acc = vec4<f32>(0.0);
         for (var j = l; j < P.np; j += WG) {
-            if (j == i || (info.x & part(j).x) == 0u) { continue; }
+            if (j == i || (info.x & part(j).x & SIDES) == 0u) { continue; }
             let q = s_pos[j];
             acc.x += pair_ov(i, old, oldr, j, q, s_turn[j]);
             acc.y += pair_ov(i, p, nr, j, q, s_turn[j]);

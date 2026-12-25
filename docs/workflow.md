@@ -108,7 +108,8 @@ Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped`
 from random starts, then `--gens` generations (10) in which the best are annealed again, and the best of all on the
 board. It starts from nothing: where the parts that are not locked stand now does not matter, and locked parts stay.
 Parts that stand in regular rows or grids on the board already, six and more of one footprint with the same step
-between them (the keys of a keyboard, lamps), stay as well, unless `--loose-rows` is given. A part too large for any
+between them (the keys of a keyboard, lamps), stay as well, unless `--loose-rows` is given. Parts with pins on a zone that covers a part
+of the board only, a separate ground for instance, stand on that zone, unless `--loose-zones` is given. A part too large for any
 other spot goes back to where it stood.
 
 The GPU ranks its candidates by the length of their wires, which does not tell what will route. Up to 32 of them,

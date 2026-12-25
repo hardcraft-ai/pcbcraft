@@ -90,7 +90,9 @@ With a GPU in the machine (any Mac with Apple silicon), `pcbcraft place board.ki
 worth trying beside the plain `place`: a thousand placements at once from random starts, in about ten seconds for 230
 parts, locked parts staying. It places from nothing, so not on a placement the user wants kept; only parts that
 stand in regular rows or grids on the board already (keys, lamps, their diodes) stay, and a `note` tells how many
-(`--loose-rows` moves them too). Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
+(`--loose-rows` moves them too). Where the zone of a ground or a supply covers a part of the board only (a
+galvanically separate side, a high-voltage end), the parts with pins on it stand on it; the `note` line names those nets,
+and `--loose-zones` lets the parts leave. Draw such zones before placing, for they say where the parts belong. Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
 figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Higher
 than before on a board somebody placed with care: say so, and keep the old placement unless routing both shows
 otherwise. Parts it names as back where they stood had no other room. Read its `overlaps` and
@@ -427,6 +429,9 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pc
   on single boards it went either way, so try two or three `--seed`s. A short reach (`3`, which is `3,2,4`) did less.
   The charges make the airwires and the tracks longer (a fifth on a small board): that is the room they buy. Where the
   plain run closes every link already, the plain run is the better board.
+  It is what `place --gpu` does by itself on boards of up to 170 parts (on 32 boards drawn by people 229 nets left
+  open with it, 248 without); `--charge none` leaves it out, and a larger board takes it when asked, slowly.
+  Harder than that (`10,1,30`, `30,1,30`) or farther (`10,1,60`) did no better.
   `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
   The pins of a net a plane carries (a ground or a supply with a layer of its own) carry no charge: a via joins
   them where they stand, so they need no room among the tracks. The figures above were measured while they did.
@@ -1196,7 +1201,9 @@ decide the open questions this way, and say in the report what you decided:
 
 - **"the routing's time of N min was over"**: routing, rescue and tidying together stop after two hours. A run that long
   mostly means a board far too crowded, the overlaps growing round by round: look at the placement and the layers first
-  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`.
+  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`. The limit is the
+  routing's and the rescue's: pulling the tracks tight and the checks after it come on top, minutes on a board of
+  thousands of parts.
 - **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
   (as long as the routing before it, ten minutes at the least). On a large board give it more with
   `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. The rescue tries the open nets

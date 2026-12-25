@@ -9,6 +9,7 @@
 //! bodies meet but no pad comes nearer another's than the clearance. Closed areas, locked copper and
 //! the board's edge (`Problem::blocks`) hold for all three.
 
+use super::homes::SIDES;
 use super::problem::Problem;
 use std::cell::Cell;
 
@@ -27,6 +28,8 @@ pub struct Legal {
     pub tight: usize,
     pub close: usize,
     pub back: Vec<usize>,
+    /// Parts put off the zone they belong on, for want of room there.
+    pub away: usize,
     pub stuck: Vec<usize>,
 }
 
@@ -39,6 +42,9 @@ impl Legal {
         }
         if self.close > 0 {
             v.push(format!("{} with their courtyard on another's, the pads clear", self.close));
+        }
+        if self.away > 0 {
+            v.push(format!("{} off the zone of their ground or supply, there was no room on it", self.away));
         }
         if !self.back.is_empty() {
             v.push(format!("{} back where they stood, there is no other room for them", self.back.len()));
@@ -116,6 +122,8 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
     for i in order {
         let (lo, hi) = range(i);
         let sides = pr.sides(i);
+        // Its homes hold while there is room in them.
+        let home = Cell::new(true);
         let free = |p: [f32; 2], placed: &[Stands], need: Need| {
             // A part bound to an edge looks along it only.
             if pr.edge[i] != 0 && pr.hold(i, p, turn[i].get()) != p {
@@ -125,12 +133,12 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
                 return false;
             }
             let me = stands(i, p);
-            if pr.blocks.iter().any(|(b, s)| s & sides != 0 && boxes_meet(&me.body, b)) {
+            if pr.blocks.iter().any(|(b, s)| s & (if home.get() { sides } else { sides & SIDES }) != 0 && boxes_meet(&me.body, b)) {
                 return false;
             }
             !placed.iter().any(|o| {
                 let j = o.i;
-                if sides & pr.sides(j) == 0 {
+                if sides & pr.sides(j) & SIDES == 0 {
                     return false;
                 }
                 match need {
@@ -177,7 +185,10 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         let whole = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(0.0);
         let far = (REACH / FAR_STEP) as i32;
         let mut found = None;
-        for (need, near) in [(Need::Room, true), (Need::Body, true), (Need::Room, false), (Need::Body, false), (Need::Pads, true), (Need::Pads, false)] {
+        let steps = [(Need::Room, true), (Need::Body, true), (Need::Room, false), (Need::Body, false), (Need::Pads, true), (Need::Pads, false)];
+        let at_home = sides & !SIDES != 0;
+        for (k, (need, near)) in steps[..if at_home { 4 } else { 0 }].iter().chain(&steps).copied().enumerate() {
+            home.set(at_home && k < 4);
             let spot = if near { look(need, STEP, 0, REACH, &placed) } else { look(need, FAR_STEP, far, whole, &placed) };
             if let Some(p) = spot {
                 found = Some((p, need));
@@ -190,7 +201,7 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         if !matches!(found, Some((_, Need::Room | Need::Body))) && s[0] > pr.inner[0] && s[0] < pr.inner[2] && s[1] > pr.inner[1] && s[1] < pr.inner[3] {
             let was = turn[i].replace(0);
             let me = stands(i, s);
-            if !placed.iter().any(|o| sides & pr.sides(o.i) != 0 && boxes_meet(&me.body, &o.body)) {
+            if !placed.iter().any(|o| sides & pr.sides(o.i) & SIDES != 0 && boxes_meet(&me.body, &o.body)) {
                 out.back.push(i);
                 pos[i] = s;
                 placed.push(me);
@@ -200,6 +211,7 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         }
         match found {
             Some((p, need)) => {
+                out.away += (at_home && !home.get()) as usize;
                 out.moved += ((p[0] - pos[i][0]).abs().max((p[1] - pos[i][1]).abs()) > 1e-3) as usize;
                 out.tight += (need == Need::Body) as usize;
                 out.close += (need == Need::Pads) as usize;

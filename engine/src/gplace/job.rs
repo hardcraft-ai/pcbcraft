@@ -171,6 +171,7 @@ impl Job {
         let (held, _) = pr.read(&b);
         let mut job = Job::of(pr, &held, r)?;
         job.notes.extend(super::rows::note(rows));
+        job.notes.extend(super::homes::homes(&b, &|i| job.pr.movable[i]).note(&b));
         let (pr, run, anneal) = (&job.pr, &job.run, job.run.asteps > 0);
         let flat: Vec<f32> = job.pos0.iter().flatten().copied().collect::<Vec<f32>>();
         let ext: Vec<f32> = pr.ext.iter().flatten().copied().collect();

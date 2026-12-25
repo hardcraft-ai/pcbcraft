@@ -72,6 +72,13 @@ pub fn set_driver(d: Driver) {
     let _ = DRIVER.set(d);
 }
 
+/// The pins of different nets pushing each other apart, when nobody says how hard: on 32 boards of
+/// people the routing left 229 nets open with it and the crowding's choice, 248 without it and 285
+/// before both (PCB-511). Harder (10 or 30, or out to 60 mm) did no better.
+const CHARGE: &str = "3,1,30";
+/// It weighs every pin against every pin near it and was measured up to so many parts.
+const CHARGE_PARTS: usize = 170;
+
 /// [`place_from`] with the trials named.
 pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: bool, how: &How, say: &mut dyn FnMut(String)) -> Result<Placed, String> {
     // The nets' charge factors, when the environment names their file (a trial, GitHub #34): they
@@ -84,6 +91,9 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
         return Err(super::rows::none_moves(rows));
     }
     if let Some(n) = super::rows::note(rows) {
+        say(format!("  note     {n}"));
+    }
+    if let Some(n) = super::homes::homes(&b, &|i| pr.movable[i]).note(&b) {
         say(format!("  note     {n}"));
     }
     if let Some(a) = super::problem::around_of(how.angle) {
@@ -99,7 +109,9 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     let (held, _) = pr.read(board);
     let t0 = std::time::Instant::now();
     let mut q = ask(&pr, &held, cands, gens, seed, how.warm);
-    for (k, v) in [("charge", how.charge), ("angle", how.angle)] {
+    let own = how.warm == 0.0 && pr.np <= CHARGE_PARTS && std::env::var_os("PCBCRAFT_GPLACE_CHARGE").is_none();
+    let charge = if how.charge.trim().is_empty() && own { CHARGE } else { how.charge };
+    for (k, v) in [("charge", charge), ("angle", how.angle)] {
         if !v.trim().is_empty() {
             q.set(k, v.trim().into());
         }
@@ -166,7 +178,7 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
         let turn: Vec<u32> = nums(c, "turn").iter().map(|t| *t as u32 & 0xFFF).collect();
         let mut b = board.clone();
         let (legal, outline) = apply_candidate(&pr, &mut b, &mut pos, &turn, fit)?;
-        let rank = (legal.stuck.len() + legal.close + legal.back.len(), if looked > 1 { crate::crowd::crowd(&b) } else { 0.0 });
+        let rank = (legal.stuck.len() + legal.close + legal.back.len() + legal.away, if looked > 1 { crate::crowd::crowd(&b) } else { 0.0 });
         if best.as_ref().is_none_or(|x| rank.0 < x.0.0 || rank.0 == x.0.0 && rank.1 < x.0.1) {
             best = Some((rank, b, legal, outline));
         }

@@ -825,6 +825,9 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
     failed_lines_but(b, r, &[], &[])
 }
 
+/// So many open nets are told of with what walls their pads in.
+const TOLD: usize = 40;
+
 /// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28). A net
 /// whose links open are just its pads in `away` (left open on purpose) is told as left.
 pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, Vec<String>)]) -> Vec<String> {
@@ -837,6 +840,7 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, V
         out.push(format!("  planes     {} (pads get a via to the plane)", planes.join(" ")));
     }
     let failed = r.failed();
+    let mut told = 0;
     let chk = if failed.is_empty() { drc::Report::default() } else { drc::check(b) };
     for (n, k) in failed {
         if skip.contains(&n) {
@@ -871,7 +875,15 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, V
         if !kept.is_empty() {
             out.push(format!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and ")));
         }
-        out.extend(walled_ends_in(b, &chk, n));
+        // What walls a net in is looked at pad by pad: on a board with hundreds of nets open that
+        // took a quarter of an hour for a list nobody reads (PCB-512).
+        told += 1;
+        if told <= TOLD {
+            out.extend(walled_ends_in(b, &chk, n));
+        }
+    }
+    if told > TOLD {
+        out.push(format!("    what walls the pads in is told of the first {TOLD} of these {told} nets: a board with so many open wants more room, layers or time first"));
     }
     out
 }

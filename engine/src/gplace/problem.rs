@@ -92,6 +92,8 @@ pub struct Problem {
     /// may stand in, the room outside an outline that is no plain rectangle, the pads of fixed
     /// frames and board-sized parts, locked copper with its clearance. The largest first.
     pub blocks: Vec<([f32; 4], u32)>,
+    /// Per part, the bits of the zones it stands on (`homes`), as in `blocks`.
+    pub homes: Vec<u32>,
     /// Per part and turn (4 per part), its pads as boxes round its middle, grown by half the
     /// clearance, with their sides as in `blocks`: what must not meet where bodies have to.
     pub pads: Vec<Vec<([f32; 4], u32)>>,
@@ -280,6 +282,7 @@ impl Problem {
             edge: vec![0; np],
             fix_turn: vec![-1; np],
             blocks: Vec::new(),
+            homes: Vec::new(),
             pads: Vec::new(),
             ease,
             n_real: 0,
@@ -494,6 +497,9 @@ impl Problem {
         if board.edges.len() > 4 {
             walls.extend(outside_of(&Mask::build(&board.edges, outline, margin(ease)), &inner).iter().map(|b| (words(b), 3 | INNER as u32)));
         }
+        let homes = super::homes::homes(board, &|i| p.movable[i]);
+        walls.extend(homes.walls.iter().map(|(b, s)| (words(b), *s)));
+        p.homes = homes.of;
         let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
         walls.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
         let mut copper: Vec<([f32; 4], u32)> = locked_copper(board).iter().map(|(b, s)| (words(b), *s as u32)).collect();
@@ -546,9 +552,9 @@ impl Problem {
         [p[0] + e[0] + h, p[1] + e[1] + h, p[0] + e[2] - h, p[1] + e[3] - h]
     }
 
-    /// The sides part i stands on, as in `blocks`.
+    /// The sides part i stands on, and its homes, as in `blocks`.
     pub fn sides(&self, i: usize) -> u32 {
-        if self.side[i] == 3 { 3 | INNER as u32 } else { self.side[i] }
+        (if self.side[i] == 3 { 3 | INNER as u32 } else { self.side[i] }) | self.homes.get(i).copied().unwrap_or(0)
     }
 
     /// Overlap (mm²) of part i's body at p turned r with the first `n` blocks.
@@ -625,6 +631,7 @@ impl Problem {
             ("aleast", (self.aleast as f64).into()),
             ("movable", u(&mut self.movable.iter().map(|m| *m as u32))),
             ("side", u(&mut self.side.iter().copied())),
+            ("homes", u(&mut self.homes.iter().copied())),
             ("halo", f(&mut self.halo.iter().copied())),
             ("ext", f(&mut self.ext.iter().flatten().copied())),
             ("pin_part", u(&mut self.pin_part.iter().copied())),
@@ -678,6 +685,7 @@ impl Problem {
             edge: u("edge"),
             fix_turn: u("fix_turn").iter().map(|t| *t as i32 - 1).collect(),
             blocks: f("blocks").as_chunks::<4>().0.iter().copied().zip(u("block_sides")).collect(),
+            homes: u("homes"),
             pads: Vec::new(),
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
