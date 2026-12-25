@@ -89,7 +89,8 @@ the parts as fitted in it and gives its files. One review of the default is ofte
 changes what the board does (another sensor, no radio) is worth its own.
 
 Without `-o` the review goes into the project's fab folder (`fab/review`). It makes the manufacturing files the
-same way as `pcbcraft fab`, so a review shows exactly what would be ordered. Look at it before it goes out:
+same way as `pcbcraft fab`, so a review shows exactly what would be ordered, and the emc skill comes before it as
+before `fab` (the pcbcraft skill: EMC before the fab files). Look at it before it goes out:
 `python3 -m http.server -d DIR 8000`, then http://localhost:8000/.
 
 Publish by copying the folder under a name nobody can guess (`--json` prints `id`, 26 random letters and digits,

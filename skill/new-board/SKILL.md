@@ -110,3 +110,6 @@ the usual sequence of the pcbcraft skill: `place` (with the style and size agree
 none outside the outline), `route`, `check`. Show the result with its figures: `check`'s first line says how many
 links are missing ("open" in `route`'s words) and how many faults of each kind. When links stay open, come back to
 the checklist before trying routing parameters.
+
+Before the manufacturing files (`pcbcraft fab`, `pcbcraft release`) the routed board goes through the emc skill,
+every time (the pcbcraft skill: EMC before the fab files).

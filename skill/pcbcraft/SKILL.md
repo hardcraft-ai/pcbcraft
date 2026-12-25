@@ -83,6 +83,7 @@ pcbcraft route board.kicad_pcb        # both routing stages
 pcbcraft check board.kicad_pcb        # exit code 0 = no rule errors and nothing open
 pcbcraft silk board.kicad_pcb --place # every part's name on the silkscreen
 pcbcraft mark board.kicad_pcb         # the board's name and revision printed on it, in letters and as a code
+                                      # before fab: the emc skill (below, EMC before the fab files)
 pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber zip, BOM, placement list (a trial run)
 ```
 
@@ -995,6 +996,24 @@ show the person where things went while the layout is still changing. It prints 
 with a line, how many in tables, and which parts got none (`no room`). Tell the user that list: on a dense board it
 is the price of the density, and the cure is a sparser placement or accepting it, not a text below 0.8 mm. Ask before
 changing `--height` or `--min-height`; the fab's smallest legible text decides, not the wish to fit everything.
+
+## EMC before the fab files
+
+Before `pcbcraft fab` or `pcbcraft release`, go through the board with the `emc` skill, on the copper that is about to be made: its
+checks (step 4) after the last route and fill, its table shown to the user, its findings in the notes. This holds
+for every board, a prototype or one with no radio too: a missing ground via or filter costs nothing now and a new
+board later. Close it with a note that names the board as it was looked at:
+
+```sh
+pcbcraft points BOARD                    # the restore point the board is at
+pcbcraft notes BOARD --add "EMC gone through at restore point #12: 14 held, 2 not (N8, N9)" --kind measure --by claude
+```
+
+- Look for that note first (`pcbcraft notes BOARD`). Nothing in copper, parts or layers changed since it: it
+  stands. Something changed: check again what the change touches, and write a new note.
+- A condition not held does not stop the files. It is the user's to decide: say it, propose, and keep the answer
+  as a note. Only the user leaves the whole step out; write that down too, with their reason.
+- No command asks for this: `fab` and `release` run without it. It is yours to remember.
 
 ## What the board says about itself, and releases
 
