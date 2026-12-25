@@ -1,6 +1,6 @@
 ---
 name: emc
-description: Go through a KiCad board with the user for the design conditions that make it likely to pass its EMC tests (emissions and immunity) - ask what the product is and where it is sold, list where the board's noise comes from and where it gets out, then check the conditions one by one with figures and reasons - every signal layer next to an unbroken plane in the fab's real build-up, return current, board edges, clocks and fast nets, switching regulators, protection and filtering at every connector, reset lines, a radio on the board, decoupling, footprints placed now for tuning later, room to measure - each held against what the pcbcraft command shows, and written down as project notes. Use before a board is placed and again after routing, when the user asks about EMC, EMI, emissions, immunity, ESD, CE marking or FCC, a test lab, "will this pass", noise on a cable, a radio that hears the board's own noise, or which protection and filter parts a connector needs.
+description: Go through a KiCad board with the user for the design conditions that make it likely to pass its EMC tests (emissions and immunity) - ask what the product is and where it is sold, list where the board's noise comes from and where it gets out, then check the conditions one by one with figures and reasons - every signal layer next to an unbroken plane in the fab's real build-up, return current, board edges, clocks and fast nets, switching regulators, protection and filtering at every connector, reset lines, a radio on the board, decoupling, footprints placed now for tuning later, room to measure - each held against what pcbcraft shows, and noted. Use before a board is placed, again after routing, always before pcbcraft fab or release, and when the user asks about EMC, EMI, emissions, immunity, ESD, CE marking or FCC, a test lab, "will this pass", noise on a cable, a radio that hears the board's own noise, or which protection and filter parts a connector needs.
 ---
 
 # A board that can pass its EMC tests
@@ -16,6 +16,10 @@ their own bench compares one state of the board with another; it is not the lab'
 Work in this order. Each step ends with something you show the user. Steps 1 to 3 come before placing, beside the
 skills new-board, board-setup, netclasses and placement-groups: layers, classes and what stands by which connector
 are decided there, and this skill says what EMC asks of them. Step 4 comes after placing and again after routing.
+
+It is also run before every `pcbcraft fab` and `pcbcraft release`, on the board as it will be made. Where the notes
+hold the answers of steps 1 to 3, take them from there and ask only whether they still hold: what is left is step
+4, the table, and the note that the pcbcraft skill asks for (EMC before the fab files there).
 
 ## What must be there first
 
