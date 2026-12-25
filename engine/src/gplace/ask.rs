@@ -62,6 +62,10 @@ pub struct How<'a> {
     pub angle: &'a str,
 }
 
+/// A candidate made legal: its rank (parts badly placed, then the crowding), the board, what was done to
+/// make it legal, and the outline drawn for it.
+type Candidate = ((usize, f64), Board, Legal, Option<Outline>);
+
 /// Who answers a question in this process: given the question and a taker of the answer's lines.
 pub type Driver = Box<dyn Fn(Json, &mut dyn FnMut(Json)) -> Result<(), String> + Send + Sync>;
 static DRIVER: std::sync::OnceLock<Driver> = std::sync::OnceLock::new();
@@ -170,7 +174,7 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     // Every candidate made free of overlap and measured on the board: the one where the wires
     // want through the thick of the pins the least, of those with the fewest parts badly placed.
     // The GPU ranks by the wires' length alone, which does not tell what will route (PCB-511).
-    let mut best: Option<((usize, f64), Board, Legal, Option<Outline>)> = None;
+    let mut best: Option<Candidate> = None;
     let others: Vec<&Json> = j.get("others").map(|a| a.as_arr().iter().collect()).unwrap_or_default();
     let looked = 1 + others.len();
     for c in std::iter::once(&j).chain(others) {

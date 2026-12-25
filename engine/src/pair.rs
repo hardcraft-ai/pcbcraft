@@ -622,12 +622,14 @@ fn best_offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Resu
     laid
 }
 
-/// Two tracks and their vias as laid along a line, or why not.
-type Laid = Result<(Vec<Track>, Vec<Via>), String>;
+/// Two tracks and their vias as laid along a line.
+type Laying = (Vec<Track>, Vec<Via>);
+/// The same, or why not.
+type Laid = Result<Laying, String>;
 
 /// [`best_offset`] on one line: the tracks that keep their gap, if any way of ending it gives
 /// them, and the line as it came (or why not).
-fn offsets(board: &Board, around: &Around, pair: &Pair, ends: &[End; 2], line: &Line) -> (Option<(Vec<Track>, Vec<Via>)>, Laid) {
+fn offsets(board: &Board, around: &Around, pair: &Pair, ends: &[End; 2], line: &Line) -> (Option<Laying>, Laid) {
     if let Some(squared) = squared(line, ends, pair.pitch) {
         if let Ok(x) = offset(board, around, pair, ends, &squared) {
             if apart(pair, ends, &x.0) {
