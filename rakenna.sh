@@ -85,6 +85,19 @@ install() {
     fi
     cp -p "$f" "$b/.$n.new" && mv -f "$b/.$n.new" "$b/$n"
   done
+  skills
+}
+# The skills go with the command they describe: a copy of skill/ in ~/.local/share/pcbcraft/skill, linked
+# into ~/.claude/skills as install.sh links a release's. A skill folder there that is not a link is left as it
+# is and named: a copy made by hand fell behind the command it was written for.
+skills() {
+  s="$HOME/.local/share/pcbcraft/skill"; c="$HOME/.claude/skills"
+  mkdir -p "$s" "$c" && rsync -a --delete ../skill/ "$s/" || return 0
+  for d in "$s"/*/; do
+    n="$(basename "$d")"
+    if [ -e "$c/$n" ] && [ ! -L "$c/$n" ]; then echo "skill $n not linked: $c/$n is not a link"; continue; fi
+    ln -sfn "${d%/}" "$c/$n"
+  done
 }
 # pcbcraft-store, the program that speaks to a PostgreSQL database (pcbcraft db, the daemon's runs):
 # a crate of its own, so that the engine keeps no dependencies. Built into the engine's target folder,

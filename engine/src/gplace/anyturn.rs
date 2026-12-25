@@ -122,17 +122,6 @@ impl Obb {
     }
 }
 
-fn side_of(board: &Board, i: usize) -> u32 {
-    let p = &board.parts[i];
-    if p.is_through() {
-        3
-    } else if p.back {
-        2
-    } else {
-        1
-    }
-}
-
 /// The body of part i at angle `a` round its middle `c`, grown by `grow`, its corners rounded by
 /// at most `radius`.
 fn body(board: &Board, i: usize, c: Pt, a: f64, grow: f64, radius: f64) -> Obb {
@@ -159,7 +148,7 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
     let (q, pow, reach) = (run.charge as f64, run.cpow as f64, run.creach as f64);
     let kern = |r: f64| if r >= reach { 0.0 } else { (1.0 + r / CHARGE_R0 as f64).powf(-pow) - cut };
     let grow = crate::place::PlaceParams::default().spacing / 2.0 * pr.ease;
-    let sides: Vec<u32> = (0..np).map(|i| side_of(board, i)).collect();
+    let sides: Vec<u32> = (0..np).map(|i| super::problem::sides_of(board, i)).collect();
     let mut mid: Vec<Pt> = board.parts.iter().map(|p| p.center()).collect();
     let mut ang: Vec<f64> = board.parts.iter().map(|p| p.rot).collect();
     let mut bodies: Vec<Obb> = (0..np).map(|i| body(board, i, mid[i], ang[i], grow, radius)).collect();
@@ -225,13 +214,13 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
             }
             // What it meets as it stands it may go on meeting (a part inside a frame).
             let met: Vec<bool> = (0..np).map(|j| j != i && sides[i] & sides[j] != 0 && bodies[i].meets(&bodies[j])).collect();
-            let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i]));
+            let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i] | pr.homes.get(i).copied().unwrap_or(0)));
             let now = cost(i, &pins[i], &pins);
             let mut best = (now.0 + now.1, ang[i], None::<(Obb, Vec<Pin>)>);
             for k in 1..n {
                 let a = norm_angle(ang[i] + k as f64 * step);
                 let b = body(board, i, mid[i], a, grow, radius);
-                if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i])) {
+                if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i] | pr.homes.get(i).copied().unwrap_or(0))) {
                     continue;
                 }
                 if (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && !met[j] && b.meets(&bodies[j])) {
@@ -276,8 +265,8 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
                 let c = Pt::new(((mid[i].x + dx) * 100.0).round() / 100.0, ((mid[i].y + dy) * 100.0).round() / 100.0);
                 let a = norm_angle(((ang[i] + da) * 10.0).round() / 10.0);
                 let b = body(board, i, c, a, grow, radius);
-                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i]));
-                if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i])) {
+                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i] | pr.homes.get(i).copied().unwrap_or(0)));
+                if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i] | pr.homes.get(i).copied().unwrap_or(0))) {
                     continue;
                 }
                 if (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && b.meets(&bodies[j]) && !bodies[i].meets(&bodies[j])) {
@@ -308,13 +297,13 @@ pub fn settle(pr: &Problem, board: &mut Board, step: f64, rounds: usize, radius:
                     continue;
                 }
                 let met: Vec<bool> = (0..np).map(|j| j != i && sides[i] & sides[j] != 0 && bodies[i].meets(&bodies[j])).collect();
-                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i]));
+                let (in0, shut0) = (within(&bodies[i]), closed(&bodies[i], sides[i] | pr.homes.get(i).copied().unwrap_or(0)));
                 let now = cost(i, &pins[i], &pins);
                 let mut best = (now.0 + now.1 - 0.01, ang[i], None::<(Obb, Vec<Pin>)>);
                 for sgn in [-1.0, 1.0] {
                     let a = norm_angle(ang[i] + sgn * d);
                     let b = body(board, i, mid[i], a, grow, radius);
-                    if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i])) || (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && !met[j] && b.meets(&bodies[j])) {
+                    if (in0 && !within(&b)) || (!shut0 && closed(&b, sides[i] | pr.homes.get(i).copied().unwrap_or(0))) || (0..np).any(|j| j != i && sides[i] & sides[j] != 0 && !met[j] && b.meets(&bodies[j])) {
                         continue;
                     }
                     let ps = pins_of(board, i, mid[i], a);

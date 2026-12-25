@@ -494,9 +494,15 @@ fn run_on(b: &mut Board, ask: &Ask, p: &RouteParams, say: &dyn Fn(String)) -> Do
             say(format!("pair       {} and {}: {w} mm, {gap} mm apart", b.net_name(x), b.net_name(y)));
             match &r.why {
                 None => {
-                    say(format!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias));
+                    match &r.note {
+                        Some(note) => say(format!("  laid       {note}: {} track(s), {} via(s)", r.tracks, r.vias)),
+                        None => say(format!("  laid       side by side: {} track(s), {} via(s)", r.tracks, r.vias)),
+                    }
                     if let Some(ends) = &r.ends {
                         say(format!("  ends       the pair runs {ends}; the other pads joined to it by plain tracks: {}", r.joined.join(", ")));
+                        if !r.branches.is_empty() {
+                            say(format!("  branches   {} hang off the pair on branches, more than 3 mm from its ends: a fast pair (USB, LVDS) runs through such pads in turn; lay that by hand", r.branches.join(", ")));
+                        }
                     }
                 }
                 Some(why) => {
@@ -819,6 +825,9 @@ pub fn failed_lines(b: &Board, r: &Router) -> Vec<String> {
     failed_lines_but(b, r, &[], &[])
 }
 
+/// So many open nets are told of with what walls their pads in.
+const TOLD: usize = 40;
+
 /// As [`failed_lines`], without the nets in `skip` (those taken back whole, issue #28). A net
 /// whose links open are just its pads in `away` (left open on purpose) is told as left.
 pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, Vec<String>)]) -> Vec<String> {
@@ -831,6 +840,7 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, V
         out.push(format!("  planes     {} (pads get a via to the plane)", planes.join(" ")));
     }
     let failed = r.failed();
+    let mut told = 0;
     let chk = if failed.is_empty() { drc::Report::default() } else { drc::check(b) };
     for (n, k) in failed {
         if skip.contains(&n) {
@@ -865,7 +875,15 @@ pub fn failed_lines_but(b: &Board, r: &Router, skip: &[usize], away: &[(usize, V
         if !kept.is_empty() {
             out.push(format!("    its class {class} keeps it {}: the route was looked for only there", kept.join(" and ")));
         }
-        out.extend(walled_ends_in(b, &chk, n));
+        // What walls a net in is looked at pad by pad: on a board with hundreds of nets open that
+        // took a quarter of an hour for a list nobody reads (PCB-512).
+        told += 1;
+        if told <= TOLD {
+            out.extend(walled_ends_in(b, &chk, n));
+        }
+    }
+    if told > TOLD {
+        out.push(format!("    what walls the pads in is told of the first {TOLD} of these {told} nets: a board with so many open wants more room, layers or time first"));
     }
     out
 }

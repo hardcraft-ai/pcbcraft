@@ -1,6 +1,6 @@
 ---
 name: new-board
-description: Start a new circuit board with the user as a conversation before anything is placed or routed - ask the first measures (size, shape, what is fixed at the edges, how high, what box) and choose a roomy size when none is given, then go through the checklist of what makes a board routable one point at a time (the area used, packages and their pitch, layers, track widths, signal layers and their directions, the routing grid, narrow passages of the outline, room round fine-pitch parts), check that the whole makes sense, and write the decisions down before the first place and route. Use when the user starts a board from a schematic, says "new board", "let's lay this out", "make a board of this", asks what size a board should be, or when a board is about to be placed for the first time.
+description: Start a new circuit board with the user as a conversation before anything is placed or routed - ask the first measures (size, shape, what is fixed at the edges, how high, what box) and choose a roomy size when none is given, then go through the checklist of what makes a board routable one point at a time (the area used, packages and their pitch, layers, track widths, signal layers and their directions, the routing grid, narrow passages of the outline, room round fine-pitch parts, holes for the fixing screws), check that the whole makes sense, and write the decisions down before the first place and route. Use when the user starts a board from a schematic, says "new board", "let's lay this out", "make a board of this", asks what size a board should be, or when a board is about to be placed for the first time.
 ---
 
 # A new board
@@ -13,6 +13,14 @@ user has agreed. Talk in the user's language; keep each step short: what you fou
 The board must be in the workspace for commands to write it and for notes to be kept: take the project in first
 (`pcbcraft adopt PROJECT`, or `pcbcraft new` there). A board outside it is only read, and written with `-o`. Every
 command that writes saves a restore point, so nothing agreed here is final (`pcbcraft points`, `pcbcraft restore`).
+
+## 0. The skills this work leans on
+
+Read them before the first command and work the way they say, not from memory: `pcbcraft` (the commands),
+`schematic`, `part-lookup` (every part with a function of its own is asked of SourceCraft first: a debug connector,
+a regulator, a crystal), `netclasses`, `board-setup`, `placement-groups`, `logic-header` (headers and test points
+to measure at), `jig`, `part-models`, `emc`, and `ddr` for a board with DDR memory. The skills folder shows which
+are installed. When a step of this skill is covered by another skill, load that skill at that step.
 
 ## 1. Read what there is
 
@@ -43,7 +51,10 @@ Ask, in one message:
 - the size and shape, if they are fixed (a box, a slot, a panel to fit), and how high the parts may stand;
 - what is fixed: connectors at an edge, mounting holes, buttons and lights where a lid has its holes, an antenna's
   free corner, a sensor's place;
-- cut-outs, slots, islands and tongues the outline must have, and why.
+- cut-outs, slots, islands and tongues the outline must have, and why;
+- the corner radius, when a box gives one (`place --corner R`); otherwise say that the corners are rounded by 3 mm, less
+  on a small board, and that `--corner 0` leaves them sharp;
+- how the board is fastened: screws and their size (M3 when nothing is said), or something else.
 
 When the user gives no size, choose one yourself, roomy: the parts' area at a fifth to a quarter of the board
 (`place --fit --utilization 0.2 --style grid`), the edges' length from the connectors that must stand on them.
@@ -79,13 +90,21 @@ One point at a time, each with the figures you found and a proposal; the user sa
    in the outline when they do not fit; outlines drawn by guess are the usual cause.
 8. **Is there room round the fine-pitch parts?** About the class's track and clearance for every pin on a side,
    and a ring beyond for the vias; move the neighbours out if they stand closer (`pcbcraft room BOARD REF`).
+9. **Are there holes for the fixing screws?** A hole near each corner, about 4 mm from both edges
+   (`MountingHole:MountingHole_3.2mm_M3` for M3), unless the user has said that the board is held another way.
+   Put them in the schematic before placing (`pcbcraft schematic add FILE Mechanical:MountingHole --ref H1
+   --footprint MountingHole:MountingHole_3.2mm_M3`), move them to their corners first and lock them
+   (`pcbcraft lock BOARD H*`), so that parts and tracks keep clear of them. Where a connector takes a corner, the
+   hole goes to the nearest free place at the edge: say where it went. Test loops and other small parts give way
+   to the holes, not the other way round.
 
 ## 4. Does the whole make sense?
 
 Before placing, look for what does not add up, and say it plainly:
 
 - the parts' area is more than half the board, or the board is far larger than anything asks (the box?);
-- a part is outside the outline, a connector away from every edge, a mounting hole under a part;
+- a part is outside the outline, a connector away from every edge, a mounting hole under a part, a board with no
+  hole for a screw and nothing said of how it is held;
 - a class wider than the pads of many of its pins, or a supply class too narrow for its current;
 - more layers than the nets need, or too few for the pins per square centimetre of the densest part;
 - an inner layer with nothing on it, a four-layer board without a ground plane;

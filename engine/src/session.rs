@@ -38,7 +38,7 @@ struct Session {
     board: Board,
     doc: kicad::Doc,
     /// Board outline chosen by the placer, not yet in the file.
-    outline: Option<crate::geom::Aabb>,
+    outline: Option<crate::outline::Outline>,
     /// Router kept after stage one, so that stage two can carry on from it.
     router: Option<Router>,
     /// The board in memory is not what the file holds: stages have run or parts were moved by
@@ -182,6 +182,11 @@ fn write_file(s: &mut Session, stage: &str, note: &str) -> Result<(), String> {
 /// Everything the page needs to draw the board and judge it.
 fn view(s: &Session) -> Json {
     let mut j = scene::view(&s.board, &s.path, s.dirty);
+    // Copper poured round what has moved since is no longer true.
+    let stale = if s.dirty { kicad::stale_fills(&s.board, &s.doc) } else { Vec::new() };
+    if !stale.is_empty() {
+        j.set("pours", scene::pours(&s.board, &stale));
+    }
     j.set("can_optimize", s.router.is_some().into());
     // Routed in full: Optimise has copper to pull tight even without a routing of this session.
     j.set("can_tighten", (!s.board.tracks.is_empty() && j.get("metrics").and_then(|m| m.get("unconnected_links")).and_then(|v| v.as_f64()) == Some(0.0)).into());
@@ -614,6 +619,7 @@ pub fn make_fab(state: &App) -> Result<String, String> {
             ("bom_lines", rep.bom_lines.into()),
             ("placed", rep.placed.into()),
             ("no_part_number", Json::Arr(rep.no_part_number.iter().map(|r| r.as_str().into()).collect())),
+            ("look_at", Json::Arr(rep.zeros.look.iter().map(|(r, w)| format!("{r}: {w}").as_str().into()).collect())),
             ("warnings", Json::Arr(rep.warnings.iter().map(|w| w.as_str().into()).collect())),
         ])
         .write())
@@ -786,6 +792,7 @@ fn place_params(board: &Board, j: &Json) -> PlaceParams {
         p.size = Some((w, h));
     }
     p.fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(false);
+    p.corner = num(j, "corner").filter(|r| *r >= 0.0);
     p.weak_nets = board.zone_nets();
     p
 }
@@ -824,6 +831,9 @@ fn route_params(board: &Board, j: &Json) -> RouteParams {
     }
     if let Some(v) = num(j, "rescue_seconds") {
         p.rescue_seconds = v;
+    }
+    if let Some(v) = num(j, "max_minutes") {
+        p.max_minutes = v;
     }
     if let Some(v) = num(j, "passes") {
         p.optimize_passes = v as usize;
@@ -926,7 +936,6 @@ pub fn run_place(params: String, app: Events, state: &App) -> Result<(), String>
         let mut p = place_params(&board, &j);
         habits::apply_place(&mut p, &habits::options(&path_of(session)?, "place"))?;
         board.drop_copper();
-        let had_outline = !board.edges.is_empty();
         let rep = place::place(&mut board, &p, &mut |b, st| {
             if st.step % 2 == 0 || st.step == st.steps {
                 app.emit("progress", scene::place_event(b, st).write());
@@ -937,7 +946,7 @@ pub fn run_place(params: String, app: Events, state: &App) -> Result<(), String>
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;
         s.router = None;
-        s.outline = if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None };
+        s.outline = rep.outline;
         commit(s, "place", j.get("note").and_then(|n| n.as_str()).unwrap_or(""), j.clone(), vec![("seconds", (rep.ms as f64 / 1000.0).into())])
     })
 }
@@ -965,6 +974,12 @@ pub fn gplace_plan(params: String, state: &App) -> Result<String, String> {
     g.as_mut().ok_or("no placement on the GPU: gplace_start first")?.plan(&j).map(|a| a.write())
 }
 
+/// The outline a run drew, with the corner radius the page asked for when it did.
+fn cornered(board: &mut Board, outline: Option<crate::outline::Outline>, j: &Json) -> Option<crate::outline::Outline> {
+    let want = num(j, "corner").filter(|r| *r >= 0.0);
+    outline.map(|o| if want.is_some() { crate::outline::draw(board, o.bb, want, None) } else { o })
+}
+
 /// The winner on the board ({"pos", "turn", "fit", "run", "note", "seconds"}), kept as a restore
 /// point of the stage place; answers the board's view.
 pub fn gplace_apply(params: String, state: &App) -> Result<String, String> {
@@ -978,6 +993,7 @@ pub fn gplace_apply(params: String, state: &App) -> Result<String, String> {
         let mut board = s.board.clone();
         board.drop_copper();
         let (legal, outline) = job.apply(&mut board, &j)?;
+        let outline = cornered(&mut board, outline, &j);
         s.board = board;
         s.router = None;
         s.outline = outline;
@@ -1015,6 +1031,7 @@ pub fn run_gplace(params: String, app: Events, state: &App, driver: GpuDriver) -
         board.drop_copper();
         let fit = j.get("fit").and_then(|v| v.as_bool()).unwrap_or(true);
         let (legal, outline) = job.apply_candidate(&mut board, &mut pos, &turn, fit)?;
+        let outline = cornered(&mut board, outline, &j);
         let mut g = session.lock().map_err(|e| e.to_string())?;
         let s = g.as_mut().ok_or("open a board first")?;
         s.board = board;

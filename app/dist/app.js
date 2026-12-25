@@ -5,6 +5,7 @@ import { BoardView, layerColor } from './view.js';
 import { LayerPanels } from './panels.js';
 import { Tracer } from './trace.js';
 import { classColours, cssOf } from './classes.js';
+import { unfilled } from './pours.js';
 import { Finder } from './find.js';
 import { partTip, placeTip } from './tip.js';
 import { groupsOf, groupCss } from './groups.js';
@@ -226,7 +227,7 @@ function show(data, keepCamera = false) {
     ['size', `${fmt(data.bbox[2] - data.bbox[0], 1)} × ${fmt(data.bbox[3] - data.bbox[1], 1)} mm${data.outline ? '' : ' (no outline yet)'}`],
     ['layers', data.layers.join(' ')],
     ['parts', `${data.parts.length} (${data.parts.filter((p) => p.locked).length} locked), ${pads} pads`],
-    ['nets', `${m.nets ?? '–'}${data.zones.length ? `, planes/pours: ${data.zones.join(' ')}` : ''}`],
+    ['nets', `${m.nets ?? '–'}${data.zones.length ? `, planes/pours: ${data.zones.join(' ')}${unfilled(data) ? ` <b title="The file holds no copper for these zones, so only their outlines are drawn. pcbcraft fill pours them, or KiCad (B).">(${unfilled(data)})</b>` : ''}` : ''}`],
     ['rules', `track ${r.track_width}, clearance ${r.clearance}, via ${r.via_dia}/${r.via_drill}`],
     ...data.classes.map((c) => [c.name, `track ${c.track_width}, clearance ${c.clearance}`]),
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
@@ -593,6 +594,8 @@ function placeParams() {
     sides: $('p_sides').value,
     fit: mode === 'fit',
     ...(mode === 'size' ? { width: +$('p_w').value, height: +$('p_h').value } : {}),
+    // Empty: the corners as the board had them, or the usual rounding.
+    ...($('p_corner').value !== '' ? { corner: +$('p_corner').value } : {}),
   };
 }
 
@@ -1307,7 +1310,7 @@ async function gpuPlace(opts = {}) {
   const p = placeParams();
   // The trials (a charge, parts at any angle) are the app's: its own driver of the GPU runs them.
   const trials = gpuTrials();
-  const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, note: opts.note || '', ...trials };
+  const req = { cands: +$('p_cands').value || 1024, gens: +$('p_gens').value, seed: p.seed, fit: p.fit || !board.edges?.length, corner: p.corner, note: opts.note || '', ...trials };
   // The app drives the GPU itself, whether its view has WebGPU or not: the session's commands
   // the page's own driver asks (gplace_start …) are the editor's and the browser's.
   const app = inApp();
@@ -1347,6 +1350,7 @@ async function gpuPlace(opts = {}) {
         pos: Array.from(res.pos.subarray(2 * b * np, 2 * (b + 1) * np)),
         turn: Array.from(res.turn.subarray(b * np, (b + 1) * np)),
         fit: req.fit,
+        corner: req.corner,
         note: req.note,
         seconds: (performance.now() - runStart) / 1000,
         run: { placer: 'gpu', cands: gprob.c, gens: gprob.gens, seed: req.seed, gpu_ms: Math.round(res.ms) },
@@ -1714,6 +1718,11 @@ $('t_labels').addEventListener('click', (e) => {
 });
 $('t_air').addEventListener('click', (e) => view.set('showAir', e.target.classList.toggle('on')));
 $('t_nets').addEventListener('click', (e) => view.set('showNets', e.target.classList.toggle('on')));
+$('t_pours').addEventListener('click', (e) => {
+  flat.showPours = e.target.classList.toggle('on');
+  view.set('showPours', flat.showPours);
+  flat.draw();
+});
 
 // The classes of the board as a row of chips in their colours. Pointing at one shows that class
 // alone, in 3D and in the panels.

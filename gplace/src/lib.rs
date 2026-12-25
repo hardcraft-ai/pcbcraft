@@ -13,10 +13,12 @@ use pcbcraft::json::Json;
 
 /// Answer a question to place (`job::ask`) on this machine's GPU: `out` is given the answer's
 /// lines, {"gpu"}, {"note"}, {"stage", "done", "wire"} about once a second while the GPU works,
-/// and at the end {"pos", "turn", "score", "cands", "gens", "ms"}; it stops the run by answering
+/// and at the end {"pos", "turn", "score", "cands", "gens", "ms"}, with "others" in the question
+/// so many more candidates unlike the best and each other as [{"pos", "turn"}]; it stops the run by answering
 /// false. What pcbcraft-gpu does for `pcbcraft place --gpu`, and the app in its own process.
 pub fn answer(q: Json, out: &mut dyn FnMut(Json) -> bool) -> Result<(), String> {
     let g = Gpu::new()?;
+    let more = q.get("others").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 64.0) as usize;
     out(Json::obj(vec![("gpu", g.name.as_str().into())]));
     let job = job::asked(q, &g.limits)?;
     for n in &job.notes {
@@ -33,15 +35,42 @@ pub fn answer(q: Json, out: &mut dyn FnMut(Json) -> bool) -> Result<(), String> 
         // Nobody reads any more: the asker was stopped.
         out(Json::obj(vec![("stage", s.stage.into()), ("done", (s.done as f64).into()), ("wire", (b[0] as f64).into()), ("overlap", (b[1] as f64).into())]))
     });
-    let b = res.best();
     let num = |v: f32| Json::Num(v as f64);
+    let pos = |c: usize| ("pos", Json::Arr(res.pos[c * np..(c + 1) * np].iter().flatten().map(|v| num(*v)).collect()));
+    let turn = |c: usize| ("turn", Json::Arr(res.turn[c * np..(c + 1) * np].iter().map(|t| Json::Num(*t as f64)).collect()));
+    let picked = unlike(&job.pr, &res, more + 1);
+    let b = picked[0];
     out(Json::obj(vec![
-        ("pos", Json::Arr(res.pos[b * np..(b + 1) * np].iter().flatten().map(|v| num(*v)).collect())),
-        ("turn", Json::Arr(res.turn[b * np..(b + 1) * np].iter().map(|t| Json::Num(*t as f64)).collect())),
+        pos(b),
+        turn(b),
         ("score", Json::Arr(res.score[b].iter().map(|v| num(*v)).collect())),
+        ("others", Json::Arr(picked[1..].iter().map(|&c| Json::obj(vec![pos(c), turn(c)])).collect())),
         ("cands", job.run.cands.into()),
         ("gens", job.run.gens.into()),
         ("ms", res.ms.into()),
     ]));
     Ok(())
+}
+
+/// Parts stand elsewhere when they are on average further apart than this (mm).
+const UNLIKE: f32 = 1.5;
+
+/// The best candidate and after it, best first, up to `n` in all of which none is nearly another
+/// of them: the evolution leaves many copies of few placements.
+fn unlike(pr: &Problem, res: &Out, n: usize) -> Vec<usize> {
+    let np = pr.np;
+    let mut order: Vec<usize> = (0..res.score.len()).collect();
+    order.sort_by(|&a, &b| res.score[a][3].total_cmp(&res.score[b][3]).then(a.cmp(&b)));
+    let mut out = vec![res.best()];
+    let moving = pr.n_movable().max(1) as f32;
+    for c in order {
+        if out.len() >= n {
+            break;
+        }
+        let far = |o: usize| (0..np).filter(|&i| pr.movable[i]).map(|i| (res.pos[c * np + i][0] - res.pos[o * np + i][0]).hypot(res.pos[c * np + i][1] - res.pos[o * np + i][1])).sum::<f32>() / moving;
+        if out.iter().all(|&o| far(o) > UNLIKE) {
+            out.push(c);
+        }
+    }
+    out
 }

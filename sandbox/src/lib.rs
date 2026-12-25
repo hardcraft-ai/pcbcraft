@@ -28,7 +28,7 @@ mod pack;
 use pcbcraft::board::Board;
 use pcbcraft::json::Json;
 use pcbcraft::geom::{Aabb, Pt};
-use pcbcraft::{kicad, marks, place, route, scene, silk, svgin, synth};
+use pcbcraft::{kicad, marks, outline, place, route, scene, silk, svgin, synth};
 use pcbcraft::gplace::job::Job;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -373,8 +373,7 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
         "view" => {}
         "unpack" => {
             let o = pack::unpack(&mut b, r.get("at").and_then(|v| v.as_str()).ok_or("no placement given")?)?;
-            b.edges = edges_of(o);
-            save.outline = Some(o);
+            save.outline = Some(outline::draw(&mut b, o, None, None));
         }
         "place" => {
             let mut p = place::PlaceParams::default();
@@ -392,13 +391,10 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
                 true
             });
             stats = Json::obj(vec![("wire_before", rep.wire_before.into()), ("wire_after", rep.wire_after.into()), ("ms", (rep.ms as f64).into())]);
-            if p.fit {
-                save.outline = Some(rep.region);
-            }
+            save.outline = rep.outline;
             if let (Some(s), Some(o)) = (size, room) {
                 let o = kept(&b, s, o, false);
-                b.edges = edges_of(o);
-                save.outline = Some(o);
+                save.outline = Some(outline::draw(&mut b, o, None, None));
             }
         }
         "route" => {
@@ -470,8 +466,7 @@ fn answer(r: &Json, progress: &mut dyn FnMut(&Json)) -> Result<Json, String> {
             save.outline = outline;
             if let (Some(s), Some(o)) = (size, room) {
                 let o = kept(&b, s, o, true);
-                b.edges = edges_of(o);
-                save.outline = Some(o);
+                save.outline = Some(outline::draw(&mut b, o, None, None));
             }
         }
         _ => return Err(format!("no op {op}: synth, place, route, view, gplace, gplace_evo, gplace_apply, pack or unpack")),
@@ -731,7 +726,10 @@ mod tests {
             assert!(ok(&p), "{}", p.write());
             let (b, _) = kicad::parse(p.get("board").and_then(|v| v.as_str()).unwrap()).unwrap();
             let o = b.bbox();
-            assert!((w == 0.0 || o.w() == w) && o.h() == h, "{} x {}", o.w(), o.h());
+            // Read back from round corners: the size to the arcs' rounding.
+            let is = |have: f64, want: f64| (have - want).abs() < 1e-6;
+            assert!((w == 0.0 || is(o.w(), w)) && is(o.h(), h), "{} x {}", o.w(), o.h());
+            assert!(outline::corner_of(&b.edges).is_some(), "sharp corners on {w} x {h}");
             for q in &b.parts {
                 assert!(within(q.abs_body(), o), "{} hangs over a board of {w} x {h}", q.refdes);
             }

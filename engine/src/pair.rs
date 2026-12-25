@@ -32,6 +32,13 @@ pub struct PairReport {
     /// joined to it afterwards by plain tracks (PCB-466).
     pub ends: Option<String>,
     pub joined: Vec<String>,
+    /// Of [`Self::joined`], those more than [`TERMINATOR`] from both ends: they hang off the
+    /// pair on branches.
+    pub branches: Vec<String>,
+    /// Refused because the two would have to cross: no other way of laying it is tried.
+    pub cross: bool,
+    /// How it was laid, when not side by side all the way (a pair too short for its centre line).
+    pub note: Option<String>,
 }
 
 /// Lay `p` and `n` as a pair of tracks `w` wide, `gap` apart, with vias of `vd` and `drill`.
@@ -41,7 +48,7 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
     let pads = board.abs_pads();
     let (pp, np): (Vec<_>, Vec<_>) = (pads.iter().filter(|a| a.net == p).collect(), pads.iter().filter(|a| a.net == n).collect());
     if pp.len() <= 2 && np.len() <= 2 {
-        return route_two(board, p, n, size, fence, params);
+        return route_two(board, p, n, size, fence, params, &[], &[]);
     }
     // More pads than two (PCB-466): a terminating resistor, a probe. The pair runs between the
     // two parts that have a pad of each and the most pins, the chips; the other pads are joined
@@ -68,27 +75,59 @@ pub fn route(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), 
         };
     }
     let ends = [couples[0], couples[1]];
+    // A terminating resistor across the pair just in front of one chip's two pins: the pair
+    // leaves the chip's pins the other way, in under the chip between its rows, as one would
+    // lay it by hand, and the resistor is joined to the pins after, straight out of them
+    // (PCB-505). Come into the resistor from beyond, the pair would have turned round and
+    // its two lines would stand the wrong way at the far end.
+    let mut away: Vec<(usize, Pt)> = Vec::new();
+    let at = |q: usize, d: usize| pads.iter().find(|a| a.part == q && a.pad == d).map(|a| a.shape.c).unwrap_or_default();
+    for e in 0..2 {
+        let chip = ends[e];
+        let (cp, cn) = (at(chip.0, chip.1), at(chip.0, chip.2));
+        let near = |c: &&(usize, usize, usize)| at(c.0, c.1).dist(cp) <= TERMINATOR && at(c.0, c.2).dist(cn) <= TERMINATOR && board.parts[c.0].pads.len() == 2;
+        if let Some(t) = couples[2..].iter().filter(near).min_by(|x, y| (at(x.0, x.1).dist(cp) + at(x.0, x.2).dist(cn)).total_cmp(&(at(y.0, y.1).dist(cp) + at(y.0, y.2).dist(cn)))) {
+            away.push((chip.0, (at(t.0, t.1) + at(t.0, t.2)) * 0.5));
+        }
+    }
     let is_end = |q: usize, d: usize| ends.iter().any(|e| e.0 == q && (e.1 == d || e.2 == d));
     // The other pads out of the two nets while the pair is laid: copper of no net to keep clear of.
     let others: Vec<(usize, usize, usize)> = pp.iter().chain(np.iter()).filter(|a| !is_end(a.part, a.pad)).map(|a| (a.part, a.pad, a.net)).collect();
-    for &(q, d, _) in &others {
-        board.parts[q].pads[d].net = 0;
-    }
-    let mut rep = route_two(board, p, n, size, fence, params);
-    for &(q, d, net) in &others {
-        board.parts[q].pads[d].net = net;
-    }
+    // A pad away from both ends (an ESD array on the way, a probe across the board) hangs off
+    // the pair on a branch: named, for a fast pair is to run through it in turn (PCB-505).
+    let end_pads: Vec<Pt> = ends.iter().flat_map(|e| [at(e.0, e.1), at(e.0, e.2)]).collect();
+    let branches: Vec<String> = others.iter().filter(|&&(q, d, _)| end_pads.iter().all(|c| c.dist(at(q, d)) > TERMINATOR)).map(|&(q, d, _)| format!("{}.{}", board.parts[q].refdes, board.parts[q].pads[d].name)).collect();
+    let mut rep = route_two(board, p, n, size, fence, params, &others, &away);
     if !rep.ok {
         return rep;
     }
-    // rework::link holds the pair's own copper while it joins the rest.
     let (t0, v0) = (board.tracks.len(), board.vias.len());
+    // A pad of the two nets near a pin the pair ends at, on a layer of both (a terminating
+    // resistor in front of the pins), is joined to it straight where the way is clear: the
+    // router's grid would go round to come into the pin (PCB-505).
+    let now = board.abs_pads();
+    let class = board.class_of(p);
+    for &(q, d, net) in &others {
+        let Some(o) = now.iter().find(|x| x.part == q && x.pad == d) else { continue };
+        let Some(pin) = now.iter().filter(|x| x.net == net && is_end(x.part, x.pad) && x.layers & o.layers != 0).min_by(|x, y| x.shape.c.dist(o.shape.c).total_cmp(&y.shape.c.dist(o.shape.c))) else { continue };
+        if pin.shape.c.dist(o.shape.c) > TERMINATOR {
+            continue;
+        }
+        let layer = (0..board.layers.len()).find(|l| pin.layers & o.layers & (1 << l) != 0).unwrap_or(0);
+        let width = class.track_width.min(2.0 * pin.shape.hx.min(pin.shape.hy)).min(2.0 * o.shape.hx.min(o.shape.hy));
+        let around = Around::new(board).fence(fence);
+        if around.free(board, Piece::Seg { a: o.shape.c, b: pin.shape.c, width, layer }, net) {
+            board.tracks.push(Track { a: o.shape.c, b: pin.shape.c, width, layer, net, locked: false });
+        }
+    }
+    // rework::link holds the pair's own copper while it joins the rest.
     let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
     rep.tracks += board.tracks.len().saturating_sub(t0);
     rep.vias += board.vias.len().saturating_sub(v0);
     let name = |q: usize, d: usize| format!("{}.{}", board.parts[q].refdes, board.parts[q].pads[d].name);
     rep.ends = Some([name(ends[0].0, ends[0].1), name(ends[1].0, ends[1].1)].join(" … "));
     rep.joined = others.iter().map(|&(q, d, _)| name(q, d)).collect();
+    rep.branches = branches;
     rep
 }
 
@@ -98,6 +137,9 @@ struct Pair<'a> {
     pads: &'a [AbsPad],
     fence: &'a [Keepout],
     params: &'a RouteParams,
+    /// Chips with a terminating resistor in front of the pair's pins: the part, and the middle
+    /// of the resistor's pads, which the pair leaves the pins away from.
+    away: &'a [(usize, Pt)],
     p: usize,
     n: usize,
     /// Each track's width, the gap between them, and the vias.
@@ -161,23 +203,105 @@ impl Line {
     }
 }
 
-/// [`route`] for two nets of two pads each.
-fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> PairReport {
+/// Take the pads `others` out of their nets on `board` (`out`), or give them back.
+fn set_others(board: &mut Board, others: &[(usize, usize, usize)], out: bool) {
+    for &(q, d, net) in others {
+        board.parts[q].pads[d].net = if out { 0 } else { net };
+    }
+}
+
+/// [`route`] for two nets of two pads each, the pads `others` of the two nets left out while the
+/// pair's line is found. An end led into side by side that has no room for it (a pin between its
+/// two, a part standing just in front) is tried again as a fan-out from the front of its part;
+/// a pair too short for a centre line is laid as two tracks at the pair's width (PCB-505).
+#[allow(clippy::too_many_arguments)]
+fn route_two(board: &mut Board, p: usize, n: usize, size: (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams, others: &[(usize, usize, usize)], away: &[(usize, Pt)]) -> PairReport {
+    let (first, split) = lay(board, p, n, size, fence, params, others, away, [false, false]);
+    if first.ok || first.cross {
+        return first;
+    }
+    for force in [[true, false], [false, true], [true, true]] {
+        if (0..2).any(|e| force[e] && split[e]) || (0..2).all(|e| force[e] == split[e]) {
+            continue;
+        }
+        let (rep, _) = lay(board, p, n, size, fence, params, others, away, [force[0] || split[0], force[1] || split[1]]);
+        if rep.ok {
+            return rep;
+        }
+    }
+    if let Some(rep) = short(board, p, n, size, fence, params) {
+        return rep;
+    }
+    first
+}
+
+/// A pair whose two ends stand nearer than [`SHORT`]: the two nets linked as plain tracks at the
+/// pair's width, kept when both are whole and the board has no new fault. None when not short or
+/// not laid that way, the board as it was.
+fn short(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams) -> Option<PairReport> {
+    let pads = board.abs_pads();
+    let (pp, np): (Vec<&AbsPad>, Vec<&AbsPad>) = (pads.iter().filter(|a| a.net == p).collect(), pads.iter().filter(|a| a.net == n).collect());
+    let far = |v: &[&AbsPad]| v.iter().flat_map(|a| v.iter().map(move |b| a.shape.c.dist(b.shape.c))).fold(0.0, f64::max);
+    if pp.len() != 2 || np.len() != 2 || far(&pp).max(far(&np)) > SHORT {
+        return None;
+    }
+    let before = (board.tracks.clone(), board.vias.clone());
+    let faults_before = crate::drc::faults(board);
+    let class = board.class_of(p);
+    let classes_before = board.keep_classes();
+    board.add_run_class(NetClass { name: format!("pair {}", class.name), clearance: class.clearance.max(gap), track_width: w, via_dia: vd, via_drill: drill }, &class.name, &[p, n], false);
+    let (t0, v0) = (board.tracks.len(), board.vias.len());
+    let _ = crate::rework::link(board, &[p, n], fence, params, &mut |_, _| true);
+    classes_before.restore(board);
+    let open = crate::drc::check(board).unconnected.iter().any(|u| u.0 == p || u.0 == n);
+    if open || !crate::drc::new_faults(crate::drc::faults(board), &[p, n], &[&faults_before]).is_empty() {
+        (board.tracks, board.vias) = before;
+        return None;
+    }
+    Some(PairReport {
+        ok: true,
+        note: Some(format!("too short for a pair's centre line (under {SHORT} mm): laid as two tracks {w} mm wide")),
+        tracks: board.tracks.len() - t0,
+        vias: board.vias.len() - v0,
+        ..Default::default()
+    })
+}
+
+/// How near (mm) a terminating resistor's pads stand to a chip's two pins to be the pair's end.
+const TERMINATOR: f64 = 3.0;
+
+/// Below this length (mm) a pair has no room for its centre line between the two ends'
+/// breakouts.
+const SHORT: f64 = 3.0;
+
+/// One try of [`route_two`]: the ends in `force` fan out whatever their pins; and which ends did.
+#[allow(clippy::too_many_arguments)]
+fn lay(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams, others: &[(usize, usize, usize)], away: &[(usize, Pt)], force: [bool; 2]) -> (PairReport, [bool; 2]) {
+    set_others(board, others, true);
+    let (rep, split) = lay_within(board, p, n, (w, gap, vd, drill), fence, params, away, force);
+    set_others(board, others, false);
+    (rep, split)
+}
+
+/// [`lay`] with `others` out of their nets.
+#[allow(clippy::too_many_arguments)]
+fn lay_within(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f64, f64, f64), fence: &[Keepout], params: &RouteParams, away: &[(usize, Pt)], force: [bool; 2]) -> (PairReport, [bool; 2]) {
     let mut rep = PairReport::default();
     let pads = board.abs_pads();
     let class = board.class_of(p);
     let pitch = w + gap;
-    let pair = Pair { pads: &pads, fence, params, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch };
+    let pair = Pair { pads: &pads, fence, params, away, p, n, w, gap, vd, drill, via_pitch: pitch.max(vd + class.clearance), class, pitch };
     let couples = match pair_ends(board, &pair) {
         Ok(x) => x,
         Err(why) => {
             rep.why = Some(why);
-            return rep;
+            return (rep, [false; 2]);
         }
     };
-    let split = couples.map(|(a, b)| fans_out(board, &pair, a, b));
+    let natural = couples.map(|(a, b)| fans_out(board, &pair, a, b));
+    let split = [natural[0] || force[0], natural[1] || force[1]];
     let ends: [End; 2] = std::array::from_fn(|e| {
-        let (out, breakout) = breakout(board, &pair, &couples, split[e], e);
+        let (out, breakout) = breakout(board, &pair, &couples, split[e], !natural[e], e);
         End { pads: couples[e], split: split[e], out, breakout }
     });
     let line = match centre_line(board, &pair, &ends) {
@@ -185,14 +309,15 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         Err((why, failed)) => {
             rep.why = Some(why);
             rep.failed = failed;
-            return rep;
+            return (rep, split);
         }
     };
     let (new_tracks, new_vias) = match best_offset(board, &pair, &ends, &line) {
         Ok(x) => x,
         Err(why) => {
+            rep.cross = why.contains("would have to cross");
             rep.why = Some(why);
-            return rep;
+            return (rep, split);
         }
     };
     rep.tracks = new_tracks.len();
@@ -206,7 +331,7 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
         if let Err(why) = fan_out(board, &pair, &ends, t0) {
             (board.tracks, board.vias) = before;
             rep.why = Some(why);
-            return rep;
+            return (rep, split);
         }
         rep.tracks = board.tracks.len() - t0;
         rep.vias = board.vias.len() - v0;
@@ -217,10 +342,10 @@ fn route_two(board: &mut Board, p: usize, n: usize, (w, gap, vd, drill): (f64, f
     if !new.is_empty() {
         (board.tracks, board.vias) = before;
         rep.why = Some(format!("the pair came out with a fault of its own: {}; lay it by hand there", new.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
-        return rep;
+        return (rep, split);
     }
     rep.ok = true;
-    rep
+    (rep, split)
 }
 
 /// The two ends of the pair: each pad of the one net with the nearer pad of the other.
@@ -252,14 +377,16 @@ fn fans_out(board: &Board, pair: &Pair, a: &AbsPad, b: &AbsPad) -> bool {
 /// Where end `e` starts outside its part: the way out of the pads, and the two points out of
 /// the pads with the middle between them. The pads lead straight out of the part, along their
 /// length, to where the pair's centre line has room beside the part's other pins.
-fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: bool, e: usize) -> (Pt, (Pt, Pt, Pt)) {
+/// `row`: an end that fans out though its pins stand in a row (a try after side by side found no
+/// room) leaves its part the way its pads point, as an end led into side by side does.
+fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: bool, row: bool, e: usize) -> (Pt, (Pt, Pt, Pt)) {
     let (p, n, pitch, w, clearance) = (pair.p, pair.n, pair.pitch, pair.w, pair.class.clearance);
     let mids = [(ends[0].0.shape.c + ends[0].1.shape.c) * 0.5, (ends[1].0.shape.c + ends[1].1.shape.c) * 0.5];
     let (a, b) = ends[e];
     let part = &board.parts[a.part];
     let body = part.abs_body();
     let mid0 = mids[e];
-    let out = if split {
+    let out = if split && !row {
         // Out of the part on the side the pair comes from, square to the board's axes.
         let to = mids[1 - e] - mid0;
         if to.x.abs() >= to.y.abs() { Pt::new(to.x.signum(), 0.0) } else { Pt::new(0.0, to.y.signum()) }
@@ -271,12 +398,28 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         let mut out = Pt::new(-across.y, across.x) * (1.0 / across.x.hypot(across.y).max(1e-12));
         let from_body = (mid0 - body.center()).x * out.x + (mid0 - body.center()).y * out.y;
         let to_far = (mids[1 - e] - mid0).x * out.x + (mids[1 - e] - mid0).y * out.y;
-        if if from_body.abs() > 0.05 { from_body < 0.0 } else { to_far < 0.0 } {
+        let from_chip = pair.away.iter().find(|x| x.0 == a.part).map(|x| (mid0 - x.1).x * out.x + (mid0 - x.1).y * out.y);
+        if match from_chip {
+            Some(f) => f < 0.0,
+            None if from_body.abs() > 0.05 => from_body < 0.0,
+            None => to_far < 0.0,
+        } {
             out = out * -1.0;
         }
         out
     };
     let room = body.grow((pitch + w) / 2.0 + clearance);
+    // In under the chip: to where the centre line clears the inner ends of its pads.
+    let inward = !split && pair.away.iter().any(|x| x.0 == a.part);
+    let own: Vec<&AbsPad> = pair.pads.iter().filter(|x| x.part == a.part).collect();
+    let clear_inside = |dir: Pt| {
+        let r = (pitch + w) / 2.0 + clearance;
+        let mut d = 0.0;
+        while d < 20.0 && own.iter().any(|x| x.shape.sdf(mid0 + dir * d) < r) {
+            d += 0.05;
+        }
+        d
+    };
     let clear_of = |dir: Pt| {
         let mut d = 0.0;
         while d < 20.0 && room.contains(mid0 + dir * d) {
@@ -284,7 +427,7 @@ fn breakout(board: &Board, pair: &Pair, ends: &[(&AbsPad, &AbsPad); 2], split: b
         }
         d
     };
-    let mut d = clear_of(out);
+    let mut d = if inward { clear_inside(out) } else { clear_of(out) };
     let mut at = mid0 + out * d;
     let mut out = out;
     // Out of a ball field the pair starts where the board has room for its centre line: the
@@ -349,7 +492,9 @@ fn centre_line(board: &Board, pair: &Pair, ends: &[End; 2]) -> Result<Line, (Str
     let k = t.nets.len();
     t.nets.push("pcbcraft pair".into());
     // The class's rules of layers and vias hold for the centre line too.
-    t.add_run_class(NetClass { name: format!("pair {}", pair.class.name), clearance: pair.class.clearance, track_width: pitch + w, via_dia: pair.via_pitch + pair.vd, via_drill: pair.drill }, &pair.class.name, &[k], false);
+    // A hundredth of a millimetre over the clearance: the grid lets the line pass a pad at the
+    // clearance less a few micrometres, and the tracks moved out from it would keep less (PCB-505).
+    t.add_run_class(NetClass { name: format!("pair {}", pair.class.name), clearance: pair.class.clearance + 0.01, track_width: pitch + w, via_dia: pair.via_pitch + pair.vd, via_drill: pair.drill }, &pair.class.name, &[k], false);
     // Each end starts outside its part, at its breakout point. There one small pad of the pair
     // net stands in for the two; the two real pads leave the routing board.
     let local = |part: &crate::board::Part, q: Pt| crate::geom::rot(q - part.pos, -part.rot);
@@ -461,35 +606,89 @@ fn walk(t: &Board, k: usize, ends: &[End; 2]) -> Result<Line, String> {
 }
 
 /// The two tracks along the centre line, the best of a few ways to end it: the first whose two
-/// tracks keep their gap; or the line as it came, or why not.
+/// tracks keep their gap; or the line as it came, or why not. When none keeps it, the same again
+/// on the line with its pieces shorter than the pitch between two turns taken out (PCB-505).
 fn best_offset(board: &Board, pair: &Pair, ends: &[End; 2], line: &Line) -> Result<(Vec<Track>, Vec<Via>), String> {
     let around = Around::new(board).fence(pair.fence).ignoring(&[pair.p, pair.n]);
-    let mut laid = Err(String::new());
-    if let Some(squared) = squared(line, ends, pair.pitch) {
-        if let Ok(x) = offset(board, &around, pair, ends, &squared) {
-            if apart(pair, ends, &x.0) {
-                laid = Ok(x);
-            }
-        }
+    let (kept, laid) = offsets(board, &around, pair, ends, line);
+    if let Some(x) = kept {
+        return Ok(x);
     }
-    if laid.is_err() {
-        for (front, back) in [(true, true), (true, false), (false, true), (false, false)] {
-            let q = trim(line, front, back, pair.pitch);
-            if (front || back) && q.pts.len() == line.pts.len() {
-                continue;
-            }
-            match offset(board, &around, pair, ends, &q) {
-                Ok(x) if apart(pair, ends, &x.0) => {
-                    laid = Ok(x);
-                    break;
-                }
-                Ok(x) if !front && !back && laid.is_err() => laid = Ok(x),
-                Err(why) if !front && !back && laid.is_err() => laid = Err(why),
-                _ => {}
-            }
+    if let Some(u) = unjog(line, pair.pitch) {
+        if let (Some(x), _) = offsets(board, &around, pair, ends, &u) {
+            return Ok(x);
         }
     }
     laid
+}
+
+/// Two tracks and their vias as laid along a line.
+type Laying = (Vec<Track>, Vec<Via>);
+/// The same, or why not.
+type Laid = Result<Laying, String>;
+
+/// [`best_offset`] on one line: the tracks that keep their gap, if any way of ending it gives
+/// them, and the line as it came (or why not).
+fn offsets(board: &Board, around: &Around, pair: &Pair, ends: &[End; 2], line: &Line) -> (Option<Laying>, Laid) {
+    if let Some(squared) = squared(line, ends, pair.pitch) {
+        if let Ok(x) = offset(board, around, pair, ends, &squared) {
+            if apart(pair, ends, &x.0) {
+                return (Some(x.clone()), Ok(x));
+            }
+        }
+    }
+    let mut laid = Err(String::new());
+    for (front, back) in [(true, true), (true, false), (false, true), (false, false)] {
+        let q = trim(line, front, back, pair.pitch);
+        if (front || back) && q.pts.len() == line.pts.len() {
+            continue;
+        }
+        match offset(board, around, pair, ends, &q) {
+            Ok(x) if apart(pair, ends, &x.0) => return (Some(x.clone()), Ok(x)),
+            Ok(x) if !front && !back && laid.is_err() => laid = Ok(x),
+            Err(why) if !front && !back && laid.is_err() => laid = Err(why),
+            _ => {}
+        }
+    }
+    (None, laid)
+}
+
+/// The line with each piece between two turns that is shorter than `pitch` taken out, the
+/// pieces either side of it carried on to where they meet: moved out to the sides by half the
+/// pitch, such a piece turns back on itself on the inside of the turns. Only where the piece
+/// lies on the layer of one of its neighbours (no via more nor less) and the meeting point is
+/// near. None when there is none.
+fn unjog(line: &Line, pitch: f64) -> Option<Line> {
+    let mut q = line.clone();
+    let mut changed = false;
+    let mut i = 1;
+    while i + 2 < q.pts.len() {
+        let (a, b, c, d) = (q.pts[i - 1], q.pts[i], q.pts[i + 1], q.pts[i + 2]);
+        let (u, v) = (b - a, d - c);
+        let cross = u.x * v.y - u.y * v.x;
+        let same = q.layers[i] == q.layers[i - 1] || q.layers[i] == q.layers[i + 1];
+        if b.dist(c) >= pitch || !same || cross.abs() < 1e-9 {
+            i += 1;
+            continue;
+        }
+        // Where the line through a, b meets the line through c, d.
+        let t = ((c - a).x * v.y - (c - a).y * v.x) / cross;
+        let x = a + u * t;
+        if x.dist(b) > pitch || x.dist(c) > pitch || t <= 0.0 {
+            i += 1;
+            continue;
+        }
+        let changes = q.layers[i - 1] != q.layers[i + 1];
+        q.vias.remove(&key(b));
+        q.vias.remove(&key(c));
+        if changes {
+            q.vias.insert(key(x));
+        }
+        q.pts.splice(i..i + 2, [x]);
+        q.layers.remove(i);
+        changed = true;
+    }
+    changed.then_some(q)
 }
 
 /// The line without a jog of the grid at its front and its back, shorter than half the pitch:
@@ -566,9 +765,13 @@ fn offset(board: &Board, around: &Around, pair: &Pair, ends: &[End; 2], line: &L
     // An end that fans out (its pins far apart, a ball field) takes the two lines to their
     // pins on their own, through vias, so they may cross there: the side is the other end's,
     // and two such ends need none (PCB-467).
+    // Whether they would cross is told by the way the pair leaves the one end and comes into the
+    // other, not by the first and last pieces of the router's line, which may be a jog of the
+    // grid at right angles to them (PCB-505).
     let last = pts.len() - 1;
-    let sp = if ends[0].split && !ends[1].split { side_of(ends[1].breakout.0, pts[last], unit(pts[last] - pts[last - 1])) } else { side_of(ends[0].breakout.0, pts[0], unit(pts[1] - pts[0])) };
-    if !ends[0].split && !ends[1].split && side_of(ends[1].breakout.0, pts[last], unit(pts[last] - pts[last - 1])) != sp {
+    let side_at = |e: usize| side_of(ends[e].breakout.0, ends[e].breakout.2, if e == 0 { ends[0].out } else { ends[1].out * -1.0 });
+    let sp = if ends[0].split && !ends[1].split { side_at(1) } else { side_at(0) };
+    if !ends[0].split && !ends[1].split && side_at(0) != side_at(1) {
         return Err(format!(
             "{} runs on the {} at one end and on the other side at the other: the pair would have to cross. Turn one end over (swap the pins in the schematic, or turn the part), or lay the crossing by hand",
             board.net_name(p),

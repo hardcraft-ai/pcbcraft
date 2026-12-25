@@ -250,6 +250,65 @@ fn a_pair_with_a_terminator_and_a_probe_runs_between_the_chips() {
     assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
 }
 
+/// A chip whose pair stands on pins 2 and 4 of a row at 0.5 mm, an unconnected pin between,
+/// and a terminating resistor just in front of them: the pair leaves the pins inwards, under the
+/// chip, and the resistor is joined straight to them (PCB-505).
+#[test]
+fn a_pair_by_a_terminator_leaves_the_chip_inwards() {
+    let fp = |r: &str, x: f64, y: f64, pads: &[(&str, f64, f64, f64, f64, usize)]| {
+        let mut s = format!("  (footprint \"p\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -1.5) (layer \"F.SilkS\"))\n");
+        for (name, px, py, sx, sy, net) in pads {
+            let net = match net { 1 => "(net 1 \"DP\")", 2 => "(net 2 \"DN\")", _ => "" };
+            s.push_str(&format!("    (pad \"{name}\" smd rect (at {px} {py}) (size {sx} {sy}) (layers \"F.Cu\" \"F.Mask\") {net})\n"));
+        }
+        s + "  )\n"
+    };
+    let pcb = |parts: String| format!("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\") (2 \"B.Cu\") (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"DP\") (net 2 \"DN\")\n  (gr_rect (start 0 0) (end 40 24) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n{parts})");
+    // U1: two rows of five pins, 6 mm apart; the pair on the left row's pins 2 and 4.
+    let mut rows: Vec<(String, f64, f64, f64, f64, usize)> = Vec::new();
+    for i in 0..5 {
+        let y = -1.0 + 0.5 * i as f64;
+        rows.push(((i + 1).to_string(), 0.0, y, 1.4, 0.3, [0, 1, 0, 2, 0][i]));
+        rows.push(((i + 6).to_string(), 6.0, y, 1.4, 0.3, 0));
+    }
+    let rows: Vec<(&str, f64, f64, f64, f64, usize)> = rows.iter().map(|r| (r.0.as_str(), r.1, r.2, r.3, r.4, r.5)).collect();
+    let text = pcb(fp("U1", 10.0, 12.0, &rows) + &fp("R1", 7.8, 12.0, &[("1", 0.0, -0.5, 0.5, 0.6, 1), ("2", 0.0, 0.5, 0.5, 0.6, 2)]) + &fp("J1", 34.0, 12.0, &[("1", 0.0, -0.4, 1.2, 0.4, 1), ("2", 0.0, 0.4, 1.2, 0.4, 2), ("3", 0.0, 1.6, 1.2, 0.4, 0)]));
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let params = RouteParams { grid: 0.1, ..RouteParams::default() };
+    let r = pair::route(&mut b, p, n, (0.2, 0.2, 0.6, 0.3), &[], &params);
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    assert_eq!(r.ends.as_deref(), Some("U1.2 … J1.1"), "{r:?}");
+    assert!(r.branches.is_empty(), "{:?}", r.branches);
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
+    // Nothing of the pair goes out to the left of the resistor: it left the pins inwards.
+    assert!(b.tracks.iter().all(|t| t.a.x >= 7.8 - 1e-6 && t.b.x >= 7.8 - 1e-6), "{:?}", b.tracks);
+}
+
+/// A pair between two parts 1.5 mm apart has no room for its centre line between the two ends:
+/// it is laid as two tracks at the pair's width, and says so (PCB-505).
+#[test]
+fn a_very_short_pair_is_laid_as_two_tracks() {
+    let fp = |r: &str, x: f64, y: f64, pads: &[(&str, f64, f64, f64, f64, usize)]| {
+        let mut s = format!("  (footprint \"p\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -1.5) (layer \"F.SilkS\"))\n");
+        for (name, px, py, sx, sy, net) in pads {
+            let net = match net { 1 => "(net 1 \"DP\")", 2 => "(net 2 \"DN\")", _ => "" };
+            s.push_str(&format!("    (pad \"{name}\" smd rect (at {px} {py}) (size {sx} {sy}) (layers \"F.Cu\" \"F.Mask\") {net})\n"));
+        }
+        s + "  )\n"
+    };
+    let pcb = |parts: String| format!("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\") (2 \"B.Cu\") (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"DP\") (net 2 \"DN\")\n  (gr_rect (start 0 0) (end 40 24) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\"))\n{parts})");
+    let text = pcb(fp("U1", 10.0, 12.0, &[("1", 0.0, -0.25, 0.8, 0.25, 1), ("2", 0.0, 0.25, 0.8, 0.25, 2), ("3", 0.0, 0.75, 0.8, 0.25, 0)]) + &fp("U2", 11.5, 12.0, &[("1", 0.0, -0.9, 0.35, 1.0, 1), ("2", 0.0, 0.9, 0.35, 1.0, 2), ("3", 1.0, 0.0, 0.35, 1.0, 0)]));
+    let (mut b, _) = kicad::parse(&text).unwrap();
+    let (p, n) = (b.net_id("DP").unwrap(), b.net_id("DN").unwrap());
+    let params = RouteParams { grid: 0.1, ..RouteParams::default() };
+    let r = pair::route(&mut b, p, n, (0.2, 0.2, 0.6, 0.3), &[], &params);
+    assert!(r.ok, "{:?} {:?}", r.why, r.failed);
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?} {:?}", chk.unconnected, chk.violations);
+}
+
 /// Two pairs out of one ball field, their balls on the same rows: the point straight out of the
 /// field where the second would start is on the first's copper, and the second starts where the
 /// board has room for it (PCB-474).

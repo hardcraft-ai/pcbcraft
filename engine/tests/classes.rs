@@ -116,6 +116,21 @@ fn a_short_track_is_folded() {
     assert_eq!(tight.tracks.len(), 4);
 }
 
+/// Two tracks already within their match's tolerance: no bump is laid, though they differ
+/// (PCB-505).
+#[test]
+fn tracks_within_their_tolerance_are_left_as_they_are() {
+    let mut b = Board { layers: vec!["F.Cu".into(), "B.Cu".into()], nets: vec!["".into(), "/A".into(), "/B".into()], net_class: vec![0; 3], ..Board::default() };
+    let corners = [Pt::new(0.0, 0.0), Pt::new(40.0, 0.0), Pt::new(40.0, 30.0), Pt::new(0.0, 30.0)];
+    b.edges = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
+    let track = |a: Pt, c: Pt, net: usize| Track { a, b: c, width: 0.2, layer: 0, net, locked: false };
+    b.tracks = vec![track(Pt::new(5.0, 10.0), Pt::new(31.0, 10.0), 1), track(Pt::new(5.0, 20.0), Pt::new(30.79, 20.0), 2)];
+    let m = [Match { nets: vec!["/A".into(), "/B".into()], within: 0.5 }];
+    let done = tune::tune(&mut b, &m, None, &TuneParams::default());
+    assert!(done[0].ok() && done[0].bumps == 0, "{:?}", done[0]);
+    assert_eq!(b.tracks.len(), 2);
+}
+
 /// A pair inside a larger match (a strobe in its byte): the larger match lengthens the pair's two
 /// together, and where one of them has no room the pair stays as it was, matched, rather than
 /// coming apart.

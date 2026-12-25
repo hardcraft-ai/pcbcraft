@@ -71,8 +71,11 @@ One line of counts, then only the parts that need something, with what you propo
    pcbcraft models BOARD --fetch U8 --fetch SW1 --fetch J9:C46393   # a number given where the field has none
    ```
 
-   Read the `sits wrong` lines after it: LCSC's model and the KiCad footprint may still differ in x, y or turn
-   (a connector's footprint often has its origin at pin 1). A model far smaller than its pads means the part
+   A part with pins is seated by them: moved and turned until the pins are in the footprint's holes, the
+   body's bottom on the board (`J6 seated by its pins, 16 of 16 holes`). When it says that the pins fit as well
+   turned by 180 degrees, look at the 3D view for where pin 1 is. A surface-mounted part is only put on the
+   board's face: read the `sits wrong` lines after it, as LCSC's model and the KiCad footprint may still differ
+   in x, y or turn. A model far smaller than its pads means the part
    number is wrong: tell the user, it is a fault of the bill of materials too. A part with no model there
    often has a sister of the same series and body that has one (another inductance of the same inductor):
    `--fetch L1:C1329579`, and a note saying so.
@@ -99,7 +102,12 @@ One line of counts, then only the parts that need something, with what you propo
    pcbcraft models BOARD --set SW1:3dmodels/PTS647SK38SMTR2LFS.step --rotate 0,0,90 --seat SW1
    ```
 
+   `--seat` puts a part with pins by its pins, x, y and turn included. `its pins are not in the holes` names
+   the place it would give; trust it over your eye when all or nearly all the holes have a pin.
+
    A connector meant to overhang the board's edge stands off its pads' middle on purpose: leave its x and y.
+   One that holds the board's edge between its pads (an edge-mounted SMA) also reaches below the face on
+   purpose, and `--seat` leaves its height alone.
    When a part has no model of its own, one of the same series and body often has (another value of the same
    inductor): say so in a note.
 

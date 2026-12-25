@@ -8,6 +8,7 @@ import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { VRMLLoader } from './vendor/loaders/VRMLLoader.js';
 import { classColours, rimOf, shown } from './classes.js';
+import { came, filled, joined } from './pours.js';
 import { groupLayout, groupCss, outlineBox, edgeArrowOf, partCorners, partMiddle, EDGE_CSS, EDGE_MISS_CSS } from './groups.js';
 import { fly } from './fly.js';
 import { glassFibre } from './fr4.js';
@@ -29,6 +30,7 @@ export const MASKS = {
 };
 
 const rad = (d) => (d * Math.PI) / 180;
+const cuts = new WeakMap(); // the triangles of a piece of poured copper
 
 // Whether a via has copper on layer l: a blind or buried one names its first and last layer.
 export function viaOn(v, l) {
@@ -558,6 +560,7 @@ export class BoardView {
     this.showModels = true;
     this.showLabels = true;
     this.showNets = true;
+    this.showPours = true;
     // Net classes and component classes in their colours; `classOnly` names the one class to show.
     this.showClasses = true;
     this.classOnly = null;
@@ -607,6 +610,7 @@ export class BoardView {
       this.controls.update();
       if (this.conflicts) this.conflicts.material.opacity = 0.55 + 0.4 * Math.sin(performance.now() / 140);
       this.twinkle();
+      this.depthRange();
       this.renderer.render(this.scene, this.camera);
       requestAnimationFrame(tick);
     };
@@ -620,6 +624,32 @@ export class BoardView {
     this.camera.aspect = r.width / Math.max(r.height, 1);
     this.camera.updateProjectionMatrix();
     if (first && this.data) this.frame();
+  }
+
+  // The nearest and the farthest the camera draws, close about what there is to see. Copper, mask,
+  // ink and the colours of the classes lie thousandths of a millimetre apart: with the range far
+  // wider than the board, the depths of two of them come out the same and they flicker.
+  depthRange() {
+    if (!this.data) return;
+    if (!this.extent) {
+      const [x0, y0, x1, y1] = this.data.bbox;
+      const n = this.data.layers.length;
+      this.extent = new THREE.Box3().setFromObject(this.partGroup);
+      for (const y of [this.layerY(0), this.layerY(n - 1), 0, T]) {
+        this.extent.expandByPoint(new THREE.Vector3(x0, y, y0));
+        this.extent.expandByPoint(new THREE.Vector3(x1, y, y1));
+      }
+      this.extent.expandByScalar(2);
+    }
+    const eye = this.camera.position;
+    const { min, max } = this.extent;
+    const far = Math.hypot(...['x', 'y', 'z'].map((k) => Math.max(Math.abs(eye[k] - min[k]), Math.abs(eye[k] - max[k]))));
+    const near = Math.max(0.8 * this.extent.distanceToPoint(eye), 0.02 * eye.distanceTo(this.controls.target), 0.05);
+    // Only when it has changed by something: the rest of the picture does not depend on it.
+    if (Math.abs(near - this.camera.near) < 0.02 * near && Math.abs(1.3 * far - this.camera.far) < 0.1 * far) return;
+    this.camera.near = near;
+    this.camera.far = 1.3 * far;
+    this.camera.updateProjectionMatrix();
   }
 
   // Height of a copper layer: the real stack-up, or pulled apart in the layers view.
@@ -638,19 +668,20 @@ export class BoardView {
   }
 
   // Where a pad or a via's ring stands on a layer: the slab its tracks lie in, and a hair more on
-  // the open side, so that a track running into it ends at its edge instead of lying on top.
+  // both sides, so that a track running into it ends at its edge instead of lying on top.
   padSlab(l) {
     const n = this.data.layers.length;
     const thick = this.copperThick();
     const over = 0.003;
     const y = this.layerY(l);
-    if (l === 0) return { top: y + 0.002 + thick + over, height: thick + over };
-    if (l === n - 1) return { top: y - 0.002, height: thick + over };
+    if (l === 0) return { top: y + 0.002 + thick + over, height: thick + 2 * over };
+    if (l === n - 1) return { top: y - 0.002 + over, height: thick + 2 * over };
     return { top: y + thick / 2 + over, height: thick + 2 * over };
   }
 
   setScene(data, keepCamera = false) {
     this.data = data;
+    came(data);
     T = data.thickness || 1.6;
     const n = data.layers.length;
     if (this.layerOn.length !== n) this.layerOn = new Array(n).fill(true);
@@ -660,6 +691,94 @@ export class BoardView {
     this.spread = Math.max(this.size * 0.06, 3);
     this.build();
     if (!keepCamera) this.frame();
+  }
+
+  // The poured copper: a thin sheet on every layer that has some, seen through where the layers
+  // are pulled apart, with a bright ring where a via or a pin of its net is joined to it (one that
+  // only passes through stands in a hole). A zone not filled is its outline, dashed.
+  setPours() {
+    const old = this.pours;
+    if (old) {
+      old.traverse((o) => {
+        o.geometry?.dispose();
+        o.material?.dispose();
+      });
+      this.root.remove(old);
+    }
+    this.pours = null;
+    if (!this.showPours || !(this.data.pours || []).length) return;
+    const group = new THREE.Group();
+    const data = this.data;
+    const n = data.layers.length;
+    const real = this.mode === 'real';
+    const M = new THREE.Matrix4();
+    for (let l = 0; l < n; l++) {
+      if (!this.layerOn[l] || this.trackMat[l].userData.hidden) continue;
+      const zones = data.pours.filter((z) => z.layers.includes(l));
+      const y = this.layerY(l) + (l === 0 ? 1 : l === n - 1 ? -1 : 0) * 0.005;
+      const pieces = zones.flatMap((z) => filled(data, z, l));
+      if (pieces.length) {
+        const mat = this.trackMat[l].clone();
+        Object.assign(mat, { side: THREE.DoubleSide, transparent: !real, opacity: real ? 1 : 0.3, depthWrite: real });
+        const mesh = new THREE.Mesh(this.sheet(pieces), mat);
+        mesh.position.y = y;
+        mesh.receiveShadow = real;
+        group.add(mesh);
+      }
+      // Outside the rim its class gives the via.
+      const wide = (z, r) => r + (this.showClasses && this.classed(z.net) ? rimOf(2 * r) : 0);
+      const rings = real ? [] : zones.flatMap((z) => joined(data, z, l).map(([x, y, r]) => [x, y, wide(z, r)]));
+      if (rings.length) {
+        const mesh = new THREE.InstancedMesh(new THREE.RingGeometry(1, 1.6, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: layerColor(l, n), side: THREE.DoubleSide, toneMapped: false }), rings.length);
+        rings.forEach(([x, z, r], i) => mesh.setMatrixAt(i, M.makeScale(r, 1, r).setPosition(x, y + 0.01, z)));
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      }
+      const pts = [];
+      for (const z of zones) {
+        if (filled(data, z, l).length) continue;
+        for (const poly of z.polys) {
+          poly.forEach((a, i) => {
+            const b = poly[(i + 1) % poly.length];
+            pts.push(a[0], y + 0.05 * (l === n - 1 ? -1 : 1), a[1], b[0], y + 0.05 * (l === n - 1 ? -1 : 1), b[1]);
+          });
+        }
+      }
+      if (pts.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+        const lines = new THREE.LineSegments(geo, new THREE.LineDashedMaterial({ color: layerColor(l, n), dashSize: 1, gapSize: 0.6, toneMapped: false }));
+        lines.computeLineDistances();
+        group.add(lines);
+      }
+    }
+    this.pours = group;
+    this.root.add(group);
+  }
+
+  // Pieces of a pour as one flat sheet. A piece's holes are cut in from its rim, so its outline
+  // alone tells all of it. Kept until another board comes: cutting it up takes a moment.
+  sheet(pieces) {
+    const pos = [];
+    const index = [];
+    for (const p of pieces) {
+      let cut = cuts.get(p);
+      if (!cut) {
+        const pts = [];
+        for (let i = 0; i + 1 < p.length; i += 2) pts.push(new THREE.Vector2(p[i], p[i + 1]));
+        // Turned so that the sheet faces up.
+        cut = THREE.ShapeUtils.triangulateShape(pts, []).flatMap(([a, b, c]) => (pts[b].clone().sub(pts[a]).cross(pts[c].clone().sub(pts[a])) > 0 ? [a, c, b] : [a, b, c]));
+        cuts.set(p, cut);
+      }
+      const from = pos.length / 3;
+      for (let i = 0; i + 1 < p.length; i += 2) pos.push(p[i], 0, p[i + 1]);
+      for (const i of cut) index.push(from + i);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    geo.setIndex(index);
+    return geo;
   }
 
   // Look at another area, for example the one the placer is working in.
@@ -694,6 +813,7 @@ export class BoardView {
   }
 
   build() {
+    this.extent = null;
     this.root.clear();
     const data = this.data;
     const look = MASKS[this.maskName];
@@ -863,7 +983,9 @@ export class BoardView {
               padGeo.set(kr, pg);
             }
             const ring = new THREE.Mesh(padGeo.get(kr), tintOf(this.cls.net[p[8]]));
-            ring.position.set(px, slab.top - slab.height * 0.25, py);
+            // A hair apart by class, and from the rims of the tracks: rims of close pads meet.
+            const lift = (this.classLift(p[8]) + 0.0005) * (l === n - 1 ? -1 : 1);
+            ring.position.set(px, slab.top - slab.height * 0.25 + lift, py);
             ring.scale.y = slab.height * 0.5;
             ring.rotation.y = rad(prot);
             g.add(ring);
@@ -914,6 +1036,8 @@ export class BoardView {
           new THREE.PlaneGeometry(tw, d + 2 * grow),
           new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: real ? 0.5 : 0.3, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
         );
+        // Tiles that overlap are always painted in the same order.
+        face.renderOrder = -1 - index / data.parts.length;
         face.rotation.x = -Math.PI / 2;
         face.position.set((tx0 + tx1) / 2, ty, (by0 + by1) / 2);
         const rimLine = new THREE.LineLoop(
@@ -1186,6 +1310,7 @@ export class BoardView {
     seat.visible = this.showParts;
     item.group.add(seat);
     item.model = seat;
+    this.extent = null;
     if (item.label) {
       // The label lies on top of the model, whatever its height.
       item.group.updateWorldMatrix(true, true);
@@ -1286,7 +1411,7 @@ export class BoardView {
       classed.forEach((v, i) => {
         const wide = v[2] + 2 * rimOf(v[2]);
         const [vt, vb] = ends(v);
-        M.compose(new THREE.Vector3(v[0], (vt + vb) / 2, v[1]), Q, new THREE.Vector3(wide, vt - vb - thick, wide));
+        M.compose(new THREE.Vector3(v[0], (vt + vb) / 2, v[1]), Q, new THREE.Vector3(wide, vt - vb - thick + 2 * this.classLift(v[4]), wide));
         this.viaRim.setMatrixAt(i, M);
         this.viaRim.setColorAt(i, C.setHex(this.cls.net[v[4]]));
       });
@@ -1295,6 +1420,7 @@ export class BoardView {
       this.viaRim.instanceMatrix.needsUpdate = true;
       if (this.viaRim.instanceColor) this.viaRim.instanceColor.needsUpdate = true;
     }
+    this.setPours();
     if (this.net || this.foundNets.size) this.glowNet();
     if (this.airLines) this.markOpen();
   }
@@ -1313,9 +1439,13 @@ export class BoardView {
     const thick = this.copperThick();
     const rim = (t) => rimOf(t[4]) * (lined ? 1.6 : 1);
     // Rims of two classes may meet between two tracks: each class lies a hair apart in height.
-    const lift = (t) => ((this.cls.index[t[6]] % 7) - 3) * 0.0012;
+    const lift = (t) => this.classLift(t[6]);
     this.band(this.rimMesh, this.rimCap, l, mine, (t) => t[4] + 2 * rim(t), (t) => this.cls.net[t[6]], (t) => y + lift(t), thick * 0.5);
     this.band(this.gapMesh, this.gapCap, l, lined ? mine : [], (t) => t[4] + rim(t), () => 0x0b0e14, () => y, thick * 0.75);
+  }
+
+  classLift(net) {
+    return ((this.cls.index[net] % 7) - 3) * 0.0012;
   }
 
   // One band per track of a list, in its own width, colour and height.
@@ -1477,6 +1607,7 @@ export class BoardView {
   }
 
   setPositions(pos) {
+    this.extent = null;
     pos.forEach((p, i) => {
       const it = this.parts[i];
       if (!it) return;
@@ -1764,6 +1895,7 @@ export class BoardView {
   // The view as a PNG data URL.
   snapshot() {
     this.controls.update();
+    this.depthRange();
     this.renderer.render(this.scene, this.camera);
     return this.canvas.toDataURL('image/png');
   }
@@ -1782,7 +1914,7 @@ export class BoardView {
       this.air.visible = value;
       this.markOpen();
     }
-    else if (option === 'layerOn' || option === 'showNets') this.setCopper(this.data.tracks, this.data.vias);
+    else if (option === 'layerOn' || option === 'showNets' || option === 'showPours') this.setCopper(this.data.tracks, this.data.vias);
     else if (option === 'showClasses' || option === 'classOnly') {
       this.markClasses();
       if (this.groupMarks) this.groupMarks.visible = this.showClasses;
@@ -2302,7 +2434,14 @@ export class BoardView {
     this.parts.forEach((it) => {
       for (const p of it.part.pads) if (nets.has(p[8]) && p[7] !== 2) pads.push([it, p]);
     });
-    if (!tracks.length && !vias.length && !pads.length) {
+    // And its poured copper, as a veil under the rest.
+    const veils = [];
+    for (let l = 0; l < n && this.showPours; l++) {
+      if (!this.layerOn[l]) continue;
+      const pieces = (this.data.pours || []).filter((z) => nets.has(z.net) && z.layers.includes(l)).flatMap((z) => filled(this.data, z, l));
+      if (pieces.length) veils.push([l, pieces]);
+    }
+    if (!tracks.length && !vias.length && !pads.length && !veils.length) {
       this.net = null;
       return;
     }
@@ -2315,6 +2454,13 @@ export class BoardView {
     const up = new THREE.Vector3(0, 1, 0);
     const thick = this.copperThick() * 1.2;
     const face = (l) => this.layerY(l) + (l === 0 ? 1 : l === n - 1 ? -1 : 0) * (thick / 2 + 0.004);
+    this.veilMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: this.mode === 'real' ? 0.2 : 0.35, depthTest: this.mode !== 'real', depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    for (const [l, pieces] of veils) {
+      const m = new THREE.Mesh(this.sheet(pieces), this.veilMat);
+      m.position.y = face(l);
+      if (this.mode === 'real') m.renderOrder = 5;
+      group.add(m);
+    }
     if (tracks.length) {
       const bars = new THREE.InstancedMesh(this.barGeo, mat, tracks.length);
       const caps = new THREE.InstancedMesh(this.capGeo, mat, tracks.length * 2);
@@ -2391,6 +2537,7 @@ export class BoardView {
     if (!this.glow) return;
     const k = 0.5 + 0.5 * Math.sin((performance.now() / 1000) * 5);
     this.glowMat.color.setRGB(1, 0.62 + 0.34 * k, 0.22 + 0.6 * k);
+    this.veilMat.color.copy(this.glowMat.color);
   }
 
   rotateSelected(step = 90) {

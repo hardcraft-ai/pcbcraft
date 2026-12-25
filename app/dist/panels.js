@@ -3,6 +3,7 @@
 // still unrouted, then one panel per copper layer.
 
 import { classColours, cssOf, rimOf, shown } from './classes.js';
+import { came, filled, joined } from './pours.js';
 import { layerColor, viaOn } from './view.js';
 import { pullOf, pullLines, pullHeat, guidesOf, snapTo } from './pull.js';
 import { fly } from './fly.js';
@@ -131,6 +132,7 @@ export class LayerPanels {
     if (box !== this.boxKey) this.cam = null;
     this.boxKey = box;
     this.data = data;
+    came(data);
     this.cls = classColours(data);
     this.open = null;
     this.board = outlinePath(data.edges || []);
@@ -885,7 +887,7 @@ export class LayerPanels {
     const bit = 1 << l;
     // A rim is never thinner than can be seen: the dark line and the colour a pixel each.
     this.rimLeast = 1.25 / s;
-    this.pours(g, l);
+    if (this.showPours !== false) this.pours(g, l);
     // Part outlines on the outer layers, pads wherever they have copper.
     for (let i = 0; i < data.parts.length; i++) {
       const part = data.parts[i];
@@ -967,8 +969,27 @@ export class LayerPanels {
       g.arc(v[0], v[1], v[3] / 2, 0, Math.PI * 2);
       g.fill();
     }
+    // Where a via or a pin is joined to the pour of its net: a ring in the layer's colour.
+    const pours = this.showPours === false ? [] : (data.pours || []).filter((z) => z.layers.includes(l));
+    g.strokeStyle = color;
+    for (const z of pours) {
+      for (const [x, y, r] of joined(data, z, l)) {
+        g.lineWidth = 0.4 * r;
+        g.beginPath();
+        g.arc(x, y, 1.2 * r, 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
     const lit = this.net ? new Set([this.net.net]) : this.foundNets;
     if (lit.size) {
+      g.fillStyle = 'rgba(255, 215, 106, 0.4)';
+      for (const z of pours) {
+        if (!lit.has(z.net)) continue;
+        for (const p of filled(data, z, l)) {
+          this.piece(g, p);
+          g.fill();
+        }
+      }
       // The picked net (or the nets a search found), bright, with a glow about it.
       g.save();
       g.strokeStyle = '#fff3c4';
@@ -994,14 +1015,21 @@ export class LayerPanels {
     }
     const role = (this.roles || data.roles || [])[l];
     // Which nets have copper poured on this layer: on a plane layer, what the plane is bound to.
-    const poured = [...new Set((data.pours || []).filter((z) => z.layers.includes(l)).map((z) => z.name))];
+    const poured = [...new Set((data.pours || []).filter((z) => z.layers.includes(l)).map((z) => z.name + (filled(data, z, l).length ? '' : z.stale || (z.fills || []).length ? ' (to be filled again)' : ' (not filled)')))];
     const bound = poured.length ? ` · <b>${poured.slice(0, 4).join(', ')}</b>${poured.length > 4 ? ' …' : ''}` : '';
     p.label.innerHTML = `<b style="color:${color}">${p.name}</b>${role ? ` · ${role}` : ''}${bound} · ${length.toFixed(0)} mm`;
   }
 
-  // The poured copper of a layer, as it will be once the zones are filled: each zone's outline,
-  // less a clearance around everything of another net. A sketch for the eye; the fill that is
-  // manufactured is KiCad's.
+  // The copper of a piece of a pour, as a path.
+  piece(g, p) {
+    g.beginPath();
+    for (let i = 0; i + 1 < p.length; i += 2) i ? g.lineTo(p[i], p[i + 1]) : g.moveTo(p[0], p[1]);
+    g.closePath();
+  }
+
+  // The poured copper of a layer: as the board file holds it, or for a zone not filled a sketch of
+  // what it will be, its outline less a clearance around everything of another net, the outline
+  // dashed. A sketch for the eye; the fill that is manufactured is KiCad's.
   pours(g, l) {
     const data = this.data;
     const zones = (data.pours || []).filter((z) => z.layers.includes(l)).sort((a, b) => a.priority - b.priority);
@@ -1023,6 +1051,27 @@ export class LayerPanels {
       o.closePath();
     };
     zones.forEach((z, zi) => {
+      const copper = filled(data, z, l);
+      if (copper.length) {
+        g.save();
+        g.globalAlpha = 0.3;
+        g.fillStyle = hex(layerColor(l, data.layers.length));
+        for (const p of copper) {
+          this.piece(g, p);
+          g.fill();
+        }
+        g.restore();
+        return;
+      }
+      g.save();
+      g.strokeStyle = hex(layerColor(l, data.layers.length));
+      g.lineWidth = Math.max(0.1, this.rimLeast);
+      g.setLineDash([1, 0.6]);
+      for (const poly of z.polys) {
+        this.piece(g, poly.flat());
+        g.stroke();
+      }
+      g.restore();
       o.setTransform(1, 0, 0, 1, 0, 0);
       o.clearRect(0, 0, w, h);
       o.setTransform(g.getTransform());

@@ -104,7 +104,15 @@ pub struct Line {
     pub refs: Vec<String>,
     pub value: String,
     pub package: String,
+    /// The room the part's pads take on the board, long side first, mm: what a body must suit
+    /// when the footprint names no chip size.
+    pub land: (f64, f64),
+    /// The maker's series the footprint is named after (`FNR4030S`), when it is.
+    pub series: String,
     pub kind: Kind,
+    /// Set for a crystal or an oscillator: the frequency it is to have in MHz, when the board
+    /// says it.
+    pub timing: Option<Option<f64>>,
     /// Manufacturer's part number from the schematic fields, when the part carries one.
     pub mpn: String,
     /// DigiKey's part number from the schematic fields, when the part carries one.
@@ -264,6 +272,65 @@ pub fn other_chip_size(package: &str, size: &str) -> bool {
     }
     // Another size by its code; nothing said is no misfit.
     codes.iter().any(|c| SIZES.iter().any(|s| s.0 == *c))
+}
+
+/// The body a seller's package name tells, long side first, mm: a chip code (`0805`), or the
+/// sizes written out (`SMD,4x4mm`). None when it tells none.
+pub fn body_size(package: &str) -> Option<(f64, f64)> {
+    const CODES: [(&str, f64, f64); 12] = [("0201", 0.6, 0.3), ("0402", 1.0, 0.5), ("0603", 1.6, 0.8), ("0805", 2.0, 1.25), ("0806", 2.0, 1.6), ("1008", 2.5, 2.0), ("1206", 3.2, 1.6), ("1210", 3.2, 2.5), ("1812", 4.5, 3.2), ("2010", 5.0, 2.5), ("2512", 6.3, 3.2), ("2520", 6.3, 5.0)];
+    let lower = package.to_lowercase().replace(['*', '×'], "x");
+    let ok = |c: &char| c.is_ascii_digit() || *c == '.';
+    for (i, _) in lower.match_indices('x') {
+        let a: String = lower[..i].trim_end_matches("mm").chars().rev().take_while(ok).collect::<Vec<_>>().into_iter().rev().collect();
+        let b: String = lower[i + 1..].chars().take_while(ok).collect();
+        if let (Ok(a), Ok(b)) = (a.parse::<f64>(), b.parse::<f64>()) {
+            return Some((a.max(b), a.min(b)));
+        }
+    }
+    let code = lower.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 4)?;
+    CODES.iter().find(|c| c.0 == code).map(|c| (c.1, c.2))
+}
+
+/// Would a body of `body` stand on pads that take `land`? The pads reach a little past the body
+/// or end a little inside it.
+fn suits(body: (f64, f64), land: (f64, f64)) -> bool {
+    body.0 >= 0.75 * land.0 && body.0 <= 1.15 * land.0 + 0.2 && body.1 >= 0.75 * land.1
+}
+
+/// The maker's series a footprint is named after: the word of its name with letters first and a
+/// size in digits behind them, `L_Changjiang_FNR4030S` gives `FNR4030S`.
+fn series_of(footprint: &str) -> String {
+    let name = footprint.rsplit(':').next().unwrap_or(footprint);
+    let word = |w: &&str| w.len() >= 5 && w.chars().take_while(|c| c.is_ascii_uppercase()).count() >= 2 && w.chars().filter(|c| c.is_ascii_digit()).count() >= 3 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    name.split('_').skip(1).find(word).unwrap_or("").to_string()
+}
+
+/// The frequency a part is to have, MHz, as its value or a field of its own says it (`26MHz`,
+/// `32.768 kHz`). The description tells the series' range and is not asked.
+fn frequency(part: &Part) -> Option<f64> {
+    let fields = part.fields.iter().filter(|f| !matches!(f.0.to_lowercase().as_str(), "description" | "datasheet" | "footprint") && !f.0.starts_with("ki_")).map(|f| f.1.as_str());
+    std::iter::once(part.value.as_str()).chain(fields).find_map(megahertz)
+}
+
+fn megahertz(text: &str) -> Option<f64> {
+    let t = text.replace(' ', "");
+    // A range is no one frequency.
+    let one = |v: f64, unit: &str| t.find(unit).filter(|&i| !t[..i].trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').ends_with(['-', '~', '–'])).map(|_| v);
+    if let Some((v, _)) = number_before(&t, "MHz", "") {
+        return one(v, "MHz");
+    }
+    number_before(&t, "kHz", "").and_then(|(v, _)| one(v / 1000.0, "kHz"))
+}
+
+/// Does a part's number or its description tell this frequency? Makers write 26 MHz as `26.000`,
+/// `260` or `26M` between the number's other groups.
+fn has_frequency(c: &Candidate, mhz: f64) -> bool {
+    if let Some(f) = megahertz(&c.description) {
+        return (f - mhz).abs() <= mhz * 1e-4;
+    }
+    let bare = |s: &str| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>().trim_matches('0').to_string();
+    let want = bare(&format!("{mhz:.6}"));
+    c.mpn.split(['-', '_', '/', ' ']).skip(1).any(|g| g.chars().next().is_some_and(|c| c.is_ascii_digit()) && bare(g) == want)
 }
 
 /// The names a schematic gives the maker's part number, as letters and digits.
@@ -527,6 +594,19 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
         }
         let kind = kind_of(part);
         let mut package = chip_size(&part.footprint).unwrap_or_default();
+        let mut copper = crate::geom::Aabb::empty();
+        for ap in &part.pads {
+            // A pad turned a quarter turn has its sides the other way round.
+            let (hx, hy) = if (ap.rot.rem_euclid(180.0) - 90.0).abs() < 45.0 { (ap.hy, ap.hx) } else { (ap.hx, ap.hy) };
+            copper.add(crate::geom::Pt::new(ap.pos.x - hx, ap.pos.y - hy));
+            copper.add(crate::geom::Pt::new(ap.pos.x + hx, ap.pos.y + hy));
+        }
+        let tenth = |v: f64| (v * 10.0).round() / 10.0;
+        let land = (tenth(copper.w().max(copper.h())), tenth(copper.w().min(copper.h())));
+        let series = if kind != Kind::Other && package.is_empty() { series_of(&part.footprint) } else { String::new() };
+        // A crystal or an oscillator is not told by its series alone.
+        let timing = kind == Kind::Other && (matches!(crate::names::prefix(&part.refdes).as_str(), "Y" | "X" | "XTAL" | "OSC") || part.footprint.starts_with("Oscillator") || part.footprint.starts_with("Crystal"));
+        let mhz = if timing { Some(frequency(part)) } else { None };
         let value = if kind == Kind::Other { None } else { parse_value(&part.value, kind) };
         let mut note = String::new();
         if let (Some(size), false) = (&p.passive_size, package.is_empty() || kind == Kind::Other) {
@@ -552,7 +632,7 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
         // unless the part is being moved to another package, where it no longer applies.
         let resized = note.starts_with("package ");
         let mpn = if resized { String::new() } else { manufacturer_number(part).unwrap_or("").to_string() };
-        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have && l.mpn == mpn) {
+        match out.iter_mut().find(|l| l.query == query && l.package == package && l.have == have && l.mpn == mpn && l.land == land && l.series == series && l.timing == mhz) {
             Some(l) => {
                 l.refs.push(part.refdes.clone());
                 if let Some(v) = need_volts {
@@ -561,7 +641,7 @@ pub fn lines(board: &Board, p: &PartsParams) -> Vec<Line> {
             }
             None => {
                 let dk_pn = if resized { String::new() } else { digikey::number(part).unwrap_or("").to_string() };
-                out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, kind, mpn, dk_pn, query, have, need_volts, found: Vec::new(), sure: false, note })
+                out.push(Line { refs: vec![part.refdes.clone()], value: part.value.clone(), package, land, series, timing: mhz, kind, mpn, dk_pn, query, have, need_volts, found: Vec::new(), sure: false, note })
             }
         }
     }
@@ -628,8 +708,14 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
             return Ok(false);
         }
     }
-    let (mut j, mut asked) = search(&line.query, p)?;
     let empty = |j: &Json| j.path(&["data", "componentPageInfo", "list"]).map(|l| l.as_arr().is_empty()).unwrap_or(true);
+    // By the series the footprint is named after first: the value alone gives any body there is.
+    let (mut j, mut asked) = if line.series.is_empty() { search(&line.query, p)? } else { search(&format!("{} {}", line.query, line.series), p)? };
+    if empty(&j) && !line.series.is_empty() {
+        let (j2, asked2) = search(&line.query, p)?;
+        j = j2;
+        asked |= asked2;
+    }
     // KiCad symbol names end in a lower-case x where the part number has a variable letter.
     let trimmed = line.query.trim_end_matches('x');
     if empty(&j) && line.kind == Kind::Other && trimmed.len() >= 5 && trimmed != line.query {
@@ -647,7 +733,9 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
             (Some(_), None) => false,
             (None, _) => true,
         };
-        let package_ok = line.package.is_empty() || c.package.contains(&line.package);
+        // Without a chip size in the footprint, a body that does not suit the pads is no
+        // candidate (an 0805 on the pads of a 4 x 4 mm inductor, PCB-506).
+        let package_ok = if line.package.is_empty() { line.kind == Kind::Other || body_size(&c.package).is_none_or(|b| suits(b, line.land)) } else { c.package.contains(&line.package) };
         value_ok && package_ok
     });
     // A capacitor rated below its net's voltage is no candidate.
@@ -670,6 +758,24 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
         if p.policy == Policy::Stocked {
             found.retain(|c| c.stock > 0.0);
         }
+        // The series is the value and the frequency stands in the rest of the number: only those
+        // of the frequency asked for, and none preferred while the board does not say it.
+        if let (Some(mhz), false) = (line.timing, found.first().is_some_and(exact)) {
+            match mhz {
+                Some(f) => {
+                    found.retain(|c| has_frequency(c, f));
+                    if found.is_empty() {
+                        line.note = format!("none of the series at {f} MHz: choose by hand");
+                    }
+                }
+                None if found.len() > 1 => {
+                    line.note = "the frequency is not said: these are of different frequencies; give the part's full number (MPN) or a field Frequency (26MHz)".into();
+                    line.found = found;
+                    return Ok(asked || asked_before);
+                }
+                None => {}
+            }
+        }
         match found.first() {
             Some(c) if exact(c) && c.stock >= 1.0 => line.sure = true,
             Some(c) if exact(c) => line.note = "out of stock at JLCPCB".into(),
@@ -678,7 +784,17 @@ fn find_at_maker(line: &mut Line, p: &PartsParams) -> Result<bool, String> {
         }
     } else {
         rank(&mut found, line.kind, p);
-        line.sure = found.first().is_some_and(|c| c.stock >= 100.0);
+        if line.package.is_empty() {
+            // The footprint's own series first, then those that tell a body that suits.
+            let own = |c: &Candidate| !line.series.is_empty() && c.mpn.to_uppercase().contains(&line.series.to_uppercase());
+            found.sort_by_key(|c| (!own(c), body_size(&c.package).is_none()));
+            if found.first().is_some_and(|c| !own(c)) && line.note.is_empty() {
+                line.note = "the footprint names no chip size: check that the body suits it".into();
+            }
+            line.sure = found.first().is_some_and(|c| own(c) && c.stock >= 100.0);
+        } else {
+            line.sure = found.first().is_some_and(|c| c.stock >= 100.0);
+        }
         if found.first().is_some_and(|c| c.stock < 100.0) && line.note.is_empty() {
             line.note = "hardly any in stock: consider another value or package".into();
         }
@@ -984,10 +1100,28 @@ mod tests {
         let v = |n: &str| net_volts(n);
         assert_eq!((v("/+3V3"), v("+3V3IO"), v("/VUSB"), v("VBUS"), v("+5V"), v("+1V8"), v("+12V"), v("3.3V")), (Some(3.3), Some(3.3), Some(5.0), Some(5.0), Some(5.0), Some(1.8), Some(12.0), Some(3.3)));
         assert_eq!((v("GND"), v("/VADJ"), v("VCC"), v("Net-(L1-Pad1)"), v("/SDA")), (None, None, None, None, None));
-        let line = Line { refs: vec![], value: "100u".into(), package: "0603".into(), kind: Kind::Capacitor, mpn: String::new(), dk_pn: String::new(), query: String::new(), have: String::new(), need_volts: Some(3.3), found: vec![], sure: false, note: String::new() };
+        let line = Line { refs: vec![], value: "100u".into(), package: "0603".into(), land: (2.4, 0.95), series: String::new(), timing: None, kind: Kind::Capacitor, mpn: String::new(), dk_pn: String::new(), query: String::new(), have: String::new(), need_volts: Some(3.3), found: vec![], sure: false, note: String::new() };
         let cap = |volts: Option<f64>| Candidate { supplier: "JLCPCB".into(), code: "C1".into(), mpn: String::new(), brand: String::new(), package: "0603".into(), description: String::new(), stock: 1e4, basic: false, price: 0.1, datasheet: String::new(), tolerance: None, tempco_ppm: None, dielectric: String::new(), volts, value: Some(1e-4) };
         assert!(too_low(&line, &cap(Some(2.5))).is_some(), "2.5 V on a 3.3 V net");
         assert!(too_low(&line, &cap(Some(6.3))).is_none() && too_low(&line, &cap(None)).is_none());
+    }
+
+    #[test]
+    fn bodies_series_and_frequencies() {
+        assert_eq!(body_size("SMD,5.8x5.2mm"), Some((5.8, 5.2)));
+        assert_eq!((body_size("0805"), body_size("SMD"), body_size("SMD2016-4P")), (Some((2.0, 1.25)), None, None));
+        // The pads of L_Changjiang_FNR4030S.
+        let land = (4.1, 3.7);
+        for (p, ok) in [("SMD,4x4mm", true), ("0805", false), ("1206", false), ("SMD,2.5x2mm", false), ("SMD,5x5mm", false), ("SMD,8x8mm", false)] {
+            assert_eq!(suits(body_size(p).unwrap(), land), ok, "{p}");
+        }
+        let s = |f: &str| series_of(f);
+        assert_eq!(s("Inductor_SMD:L_Changjiang_FNR4030S"), "FNR4030S");
+        assert_eq!((s("Inductor_SMD:L_4.0x4.0mm_H3"), s("Capacitor_SMD:CP_Elec_6.3x7.7"), s("L_0805_2012Metric")), (String::new(), String::new(), String::new()));
+        assert_eq!((megahertz("26MHz"), megahertz("32.768 kHz"), megahertz("10-52 MHz"), megahertz("ECS-TXO")), (Some(26.0), Some(0.032768), None, None));
+        let c = |mpn: &str| Candidate { supplier: "JLCPCB".into(), code: "C1".into(), mpn: mpn.into(), brand: String::new(), package: String::new(), description: "SMD2016-4P Temperature Compensated Crystal Oscillators (TCXO) ROHS".into(), stock: 1.0, basic: false, price: 0.1, datasheet: String::new(), tolerance: None, tempco_ppm: None, dielectric: String::new(), volts: None, value: None };
+        assert!(has_frequency(&c("ECS-TXO-20CSMV4-260-AN-TR"), 26.0));
+        assert!(!has_frequency(&c("ECS-TXO-20CSMV4-520-AN-TR"), 26.0) && has_frequency(&c("ECS-TXO-20CSMV4-384-AY-TR"), 38.4));
     }
 
     #[test]

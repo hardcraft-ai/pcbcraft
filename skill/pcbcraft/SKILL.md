@@ -88,7 +88,14 @@ pcbcraft fab board.kicad_pcb          # fab/ at the top of the project: gerber z
 
 With a GPU in the machine (any Mac with Apple silicon), `pcbcraft place board.kicad_pcb --gpu -o TRY.kicad_pcb` is
 worth trying beside the plain `place`: a thousand placements at once from random starts, in about ten seconds for 230
-parts, locked parts staying. It places from nothing, so not on a placement the user wants kept. Read its `overlaps` and
+parts, locked parts staying. It places from nothing, so not on a placement the user wants kept; only parts that
+stand in regular rows or grids on the board already (keys, lamps, their diodes) stay, and a `note` tells how many
+(`--loose-rows` moves them too). Where the zone of a ground or a supply covers a part of the board only (a
+galvanically separate side, a high-voltage end), the parts with pins on it stand on it; the `note` line names those nets,
+and `--loose-zones` lets the parts leave. Draw such zones before placing, for they say where the parts belong. Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
+figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Higher
+than before on a board somebody placed with care: say so, and keep the old placement unless routing both shows
+otherwise. Parts it names as back where they stood had no other room. Read its `overlaps` and
 `clearance` lines as for `place`, and compare the two with `points --rank` or by routing both. On a full board it
 leaves fewer overlaps; `pcbcraft-gpu info` says which GPU there is.
 
@@ -422,6 +429,9 @@ pcbcraft route CHARGED.kicad_pcb --router fluva --balance 1 -o BALANCED.kicad_pc
   on single boards it went either way, so try two or three `--seed`s. A short reach (`3`, which is `3,2,4`) did less.
   The charges make the airwires and the tracks longer (a fifth on a small board): that is the room they buy. Where the
   plain run closes every link already, the plain run is the better board.
+  It is what `place --gpu` does by itself on boards of up to 170 parts (on 32 boards drawn by people 229 nets left
+  open with it, 248 without); `--charge none` leaves it out, and a larger board takes it when asked, slowly.
+  Harder than that (`10,1,30`, `30,1,30`) or farther (`10,1,60`) did no better.
   `EDGE` (the fourth number) pushes pins in from the board's edge; it did not help in sum.
   The pins of a net a plane carries (a ground or a supply with a layer of its own) carry no charge: a via joins
   them where they stand, so they need no room among the tracks. The figures above were measured while they did.
@@ -496,6 +506,12 @@ at all and its pads, all of one net, stand round an empty middle. `check` names 
 room inside and how many parts stand there; `room`, `place` and the courtyard check then count a part wholly inside
 as clear of the frame (its pads keep their clearance as ever). A shield whose footprint draws one whole courtyard
 is taken at its word, as KiCad's own check takes it: draw the courtyard as a ring if parts belong inside.
+
+Parts on both sides: a body takes room on its own side only. On the other side `place` (with `--gpu` too), `room` and
+the courtyard check count what comes through the board: a soldered pin, which no part may stand on, and a locating
+peg's hole or a thermal via, which only a pad may not lie on. So parts may stand in front of a battery holder or a
+module on the back. KiCad's own check does not name a pin that comes out under a part of the other side; pcbcraft
+does (`courtyard`): ask whether the pin is cut flush or the part has room under it before moving anything.
 
 A part that serves a pin (a decoupling capacitor, a pull-up) is ranked by its pad, not its middle:
 `room board.kicad_pcb C12 --near U1.E5 --pad 1` puts pad 1 of C12 as near the centre of U1.E5 as it fits.
@@ -1091,7 +1107,13 @@ scripts print as `?`.
 ordered, kept under the git tag). In it, all named after the board and its revision:
 
 - `…-gerbers.zip`: the Gerbers and drill files as KiCad plots them, zones filled, as the fab takes them;
-- `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form;
+- `…-bom.csv` and `…-cpl.csv`: the bill of materials and the placement list in JLCPCB's form. The list's angles
+  and places are JLCPCB's, not KiCad's: its library draws an SO-8 a quarter turn and a SOT-23 half a turn from
+  KiCad's, and `fab` tells the difference by laying the library's footprint over the board's (asked once for each
+  LCSC number, slowly, and kept). Upload it as it is, with no correction of your own on top. `look at` names the
+  parts it could not tell or that it moved: go through those, and every part with a pin 1 or a cathode, in
+  JLCPCB's placement preview before the order. One that lies wrong there gets the field `JLCPCB Rotation Offset`
+  (degrees counter-clockwise) or `JLCPCB Position Offset` (`x,y` in mm) in the schematic, which wins;
 - `…-assembly-top.pdf` (and `…-assembly-bottom.pdf`, seen from below, when parts go on the back): the assembly
   drawing, drawn by KiCad from the fabrication layers - each part's body, pads and reference, pin 1 marked, a part
   not fitted crossed out; the title block names the variant, lists the parts left out and the values it changes,
@@ -1171,11 +1193,17 @@ decide the open questions this way, and say in the report what you decided:
 - Schematic errors: do not pass `--accept-erc` unless the task says the schematic is accepted; report the errors.
 - Effort: run `probe`, then the level whose time fits the time the task gives; `normal` when it gives none.
 - Board size: keep the outline (`place` without `--fit` and `--size`) unless the task asks for a size or a smaller board.
+- Corners: an outline drawn by `place` is rounded, 3 mm or a tenth of the shorter side; `--corner R` only when the task or the enclosure gives a radius.
 - Nothing for good: no `release`, no push, no repository at a service.
 - A board outside the workspace: `adopt` it, or work with `-o` in a folder of your own.
 
 ## When the result is not good
 
+- **"the routing's time of N min was over"**: routing, rescue and tidying together stop after two hours. A run that long
+  mostly means a board far too crowded, the overlaps growing round by round: look at the placement and the layers first
+  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`. The limit is the
+  routing's and the rescue's: pulling the tracks tight and the checks after it come on top, minutes on a board of
+  thousands of parts.
 - **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
   (as long as the routing before it, ten minutes at the least). On a large board give it more with
   `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. The rescue tries the open nets

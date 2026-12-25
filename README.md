@@ -165,6 +165,9 @@ table beside the board: start one from what is on the screen, click another to o
 Every track long enough carries the name of its net, along the track and as high as the track is wide, the way
 KiCad shows them (*Net names* turns them off).
 
+Ground planes and other poured copper show on their layers as the board file holds them (*Pours* turns them off), with
+a ring where a via or a pin is joined to them. A zone that is not filled yet is a dashed outline.
+
 Net classes and component classes show in colour (*Classes* turns it off): a rim around the tracks, vias and pads of
 a net that has a class, the same colour on its links still to be made, a tile under a part that has one. A class of
 one name wears one colour on nets and parts alike, so a part standing away from its kind, or an analog track beside

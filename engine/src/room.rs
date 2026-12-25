@@ -77,7 +77,6 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
 
     // Only what stands near the search area is looked at.
     let others: Vec<&Part> = board.parts.iter().enumerate().filter(|(i, q)| Some(*i) != skip && near(&q.abs_body())).map(|(_, q)| q).collect();
-    let bodies: Vec<(&Part, bool, bool)> = others.iter().map(|q| (*q, q.back, q.is_through())).collect();
     let body_refs: Vec<&str> = others.iter().map(|q| q.refdes.as_str()).collect();
     let clear: Vec<(Aabb, &str, f64)> = p.clear.iter().map(|&(i, d)| (board.parts[i].abs_body(), board.parts[i].refdes.as_str(), d)).collect();
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|a| Some(a.part) != skip && near(&a.shape.aabb())).collect();
@@ -111,7 +110,7 @@ pub fn find(board: &Board, part: &Part, skip: Option<usize>, p: &Params) -> Foun
     // Why the part does not fit as `cand` stands: what kind, and what is in the way.
     let refuse = |cand: &Part| -> Option<(&'static str, String)> {
         let body = cand.abs_body();
-        if let Some(i) = bodies.iter().position(|(q, back, thru)| (*back == cand.back || *thru || cand.is_through()) && cand.meets(q, COURTYARD_TOL, board.rules.shared_yards) > 0.0) {
+        if let Some(i) = others.iter().position(|q| cand.clashes(q, COURTYARD_TOL, board.rules.shared_yards) > 0.0) {
             return Some(("courtyard", format!("the courtyard of {}", body_refs[i])));
         }
         if let Some((_, net, what)) = exits.iter().find(|(lane, net, _)| body.overlap(lane) > 1e-6 && !cand.pads.iter().any(|d| d.net == *net)) {
@@ -584,14 +583,11 @@ pub fn standing_in_the_way(b: &Board) -> Vec<usize> {
     for i in 0..b.parts.len() {
         for j in i + 1..b.parts.len() {
             let (p, q) = (&b.parts[i], &b.parts[j]);
-            if p.back != q.back && !p.is_through() && !q.is_through() {
-                continue;
-            }
             // Two locked parts stay as they are whatever is done here: not in each other's way.
             if p.locked && q.locked {
                 continue;
             }
-            if p.meets(q, tol, b.rules.shared_yards) > 0.0 {
+            if p.clashes(q, tol, b.rules.shared_yards) > 0.0 {
                 out.extend([i, j]);
             }
         }

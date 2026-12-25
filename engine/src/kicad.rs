@@ -144,24 +144,27 @@ fn zone_node_box(n: &Sx) -> Aabb {
 /// Take the fills off the board's zones that the file is written without, as `save` writes it:
 /// those near copper or parts that changed since the file was read. The nets of those zones.
 pub fn drop_stale_fills(board: &mut Board, doc: &Doc) -> Vec<usize> {
-    let changed = changed_boxes(board, doc);
     let mut nets = Vec::new();
-    if changed.is_empty() {
-        return nets;
-    }
-    for z in board.zones.iter_mut().filter(|z| !z.fills.is_empty()) {
-        let mut b = Aabb::empty();
-        for p in z.polys.iter().flatten() {
-            b.add(*p);
-        }
-        if !fill_holds(&changed, &b) {
-            z.fills.clear();
-            if !nets.contains(&z.net) {
-                nets.push(z.net);
-            }
+    for i in stale_fills(board, doc) {
+        let z = &mut board.zones[i];
+        z.fills.clear();
+        if !nets.contains(&z.net) {
+            nets.push(z.net);
         }
     }
     nets
+}
+
+/// The filled zones, by number, whose fill is no longer true: near copper or parts that changed
+/// since the file was read.
+pub fn stale_fills(board: &Board, doc: &Doc) -> Vec<usize> {
+    let changed = changed_boxes(board, doc);
+    let holds = |z: &Zone| {
+        let mut b = Aabb::empty();
+        z.polys.iter().flatten().for_each(|p| b.add(*p));
+        fill_holds(&changed, &b)
+    };
+    (0..board.zones.len()).filter(|&i| !board.zones[i].fills.is_empty() && !holds(&board.zones[i])).collect()
 }
 
 impl Doc {
@@ -796,6 +799,33 @@ fn outline(node: &Sx, out: &mut Vec<(Pt, Pt)>) {
         "arc" => {
             if let (Some(s), Some(m), Some(e)) = (xy(node, "start"), xy(node, "mid"), xy(node, "end")) {
                 poly(&arc_points(s, m, e), false);
+            } else if let (Some(c), Some(from), Some(deg)) = (xy(node, "start"), xy(node, "end"), node.child("angle").and_then(|a| a.f64(1))) {
+                // KiCad 5 and before: "start" is the middle of the circle, "end" where the arc
+                // starts, and the angle runs clockwise as the board is seen.
+                let n = ((deg.abs() / 10.0).ceil() as usize).max(2);
+                let r = from - c;
+                let pts: Vec<Pt> = (0..=n)
+                    .map(|i| {
+                        let (s, k) = (deg * i as f64 / n as f64).to_radians().sin_cos();
+                        Pt::new(c.x + r.x * k - r.y * s, c.y + r.x * s + r.y * k)
+                    })
+                    .collect();
+                poly(&pts, false);
+            }
+        }
+        // A cubic curve through its first and last point, the two between pull it.
+        "curve" => {
+            let p = node.child("pts").map(poly_points).unwrap_or_default();
+            if let [a, b, c, d] = p[..] {
+                let pts: Vec<Pt> = (0..=16)
+                    .map(|i| {
+                        let t = i as f64 / 16.0;
+                        let u = 1.0 - t;
+                        let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        Pt::new(w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y)
+                    })
+                    .collect();
+                poly(&pts, false);
             }
         }
         "circle" => {
@@ -1611,10 +1641,13 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+/// The last file version whose arcs are written by their middle and angle.
+const LAST_OLD_ARC: f64 = 20210925.0;
+
 #[derive(Clone, Debug, Default)]
 pub struct SaveOptions {
-    /// Replace the outline with this rectangle (used when PCBCraft chose the board size).
-    pub outline: Option<Aabb>,
+    /// Replace the outline with this one (used when PCBCraft chose the board size).
+    pub outline: Option<crate::outline::Outline>,
 }
 
 /// Write the board back: part positions, tracks and vias from the model, everything else from the
@@ -1734,7 +1767,11 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             n.items_mut().unwrap().retain(|c| !matches!(c.head(), "filled_polygon" | "fill_segments"));
         }
     }
-    if let Some(b) = opts.outline {
+    if let Some(o) = opts.outline {
+        let b = o.bb;
+        // KiCad 5 and before give an arc by its middle, its start and its angle, and KiCad reads a
+        // file by the version it names: the other way it does not open at all.
+        let old_arcs = items.iter().find(|n| n.head() == "version").and_then(|n| n.f64(1)).is_some_and(|v| v <= LAST_OLD_ARC);
         // Planes drawn over the whole board follow it to its new size.
         for z in items.iter_mut().filter(|n| n.head() == "zone" && n.child("name").and_then(|x| x.text(1)).is_some_and(|x| x.starts_with(crate::planes::PLANE_NAME))) {
             let xy = |x: f64, y: f64| Sx::list("xy", vec![Sx::num(x), Sx::num(y)]);
@@ -1745,16 +1782,29 @@ pub fn to_string(board: &Board, doc: &Doc, opts: &SaveOptions) -> String {
             }
         }
         items.retain(|n| !(n.head().starts_with("gr_") && layer_name(n) == Some("Edge.Cuts")));
-        items.push(Sx::list(
-            "gr_rect",
-            vec![
-                Sx::list("start", vec![Sx::num(b.lo.x), Sx::num(b.lo.y)]),
-                Sx::list("end", vec![Sx::num(b.hi.x), Sx::num(b.hi.y)]),
-                Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.05)]), Sx::list("type", vec![Sx::atom("solid")])]),
-                Sx::list("fill", vec![Sx::atom("no")]),
-                Sx::list("layer", vec![Sx::str("Edge.Cuts")]),
-            ],
-        ));
+        let at = |k: &str, p: Pt| Sx::list(k, vec![Sx::num(p.x), Sx::num(p.y)]);
+        let mut push = |head: &str, mut what: Vec<Sx>| {
+            what.push(Sx::list("stroke", vec![Sx::list("width", vec![Sx::num(0.05)]), Sx::list("type", vec![Sx::atom("solid")])]));
+            if head == "gr_rect" {
+                what.push(Sx::list("fill", vec![Sx::atom("no")]));
+            }
+            what.push(Sx::list("layer", vec![Sx::str("Edge.Cuts")]));
+            items.push(Sx::list(head, what));
+        };
+        if o.corner > 0.0 {
+            for (s, e) in o.sides().into_iter().filter(|(s, e)| s.dist(*e) > 1e-6) {
+                push("gr_line", vec![at("start", s), at("end", e)]);
+            }
+            for (i, (s, m, e)) in o.arcs().into_iter().enumerate() {
+                if old_arcs {
+                    push("gr_arc", vec![at("start", o.centres()[i]), at("end", s), Sx::list("angle", vec![Sx::num(90.0)])]);
+                } else {
+                    push("gr_arc", vec![at("start", s), at("mid", m), at("end", e)]);
+                }
+            }
+        } else {
+            push("gr_rect", vec![at("start", b.lo), at("end", b.hi)]);
+        }
     }
 
     let mut rng = Rng::new(0x5043_4243 ^ (board.tracks.len() as u64) << 20 ^ board.vias.len() as u64);

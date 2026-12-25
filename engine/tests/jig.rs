@@ -160,7 +160,7 @@ fn a_tester_is_seated_on_the_fixture() {
     };
     let (mut t, mut doc) = heap(&plan);
     assert_eq!(jig::seat(&mut t, &mut doc, &b, &plan, &p, "made-up").unwrap(), plan.points.len());
-    let (seated, _) = kicad::parse(&kicad::to_string(&t, &doc, &kicad::SaveOptions { outline: Some(plan.outline) })).unwrap();
+    let (seated, _) = kicad::parse(&kicad::to_string(&t, &doc, &kicad::SaveOptions { outline: Some(plan.outline.into()) })).unwrap();
     for point in &plan.points {
         let probe = seated.parts.iter().find(|q| q.refdes == point.refdes).unwrap();
         assert!(probe.pos.dist(point.on) < 1e-6 && probe.locked, "{} at {:?}", point.refdes, probe.pos);

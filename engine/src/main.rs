@@ -336,6 +336,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --fit                choose the board size: a rectangle drawn around the result
                            (always when the board has no outline)
       --size WxH           board size in mm, when you have decided it
+      --corner R           corner radius of the outline drawn, mm; 0 leaves the corners sharp.
+                           Default: as the board had them, or 3 (a tenth of the shorter side on
+                           a small board). Less where a pad or a part stands in the corner
       --utilization X      share of a chosen board covered by parts, default 0.3
       --aspect X           width to height ratio of a chosen board, default 1.4
       --spacing MM         free space between courtyards, default 0.5
@@ -361,14 +364,15 @@ pcbcraft: automatic placement and routing for KiCad boards
                            made free of overlap. Keeps off locked copper and areas closed to parts.
                            Goes with --seed, --snap and --fit; takes seconds, so try several seeds
       --charge S[,POWER[,REACH[,EDGE]]]
-                           with --gpu, a trial: every pin is a charge, and pins of different nets
+                           with --gpu: every pin is a charge, and pins of different nets
                            push each other apart, so that the nets get room between them. S is
                            the strength (3 is a start), POWER how fast it falls with distance
                            (2; 1 reaches far), REACH where it ends, mm (4; 30 goes with power 1),
                            EDGE the board's edge as that many charges pushing the pins inward (0).
                            The pins of a net a plane carries (a ground or a supply with a layer
                            of its own) carry no charge: a via joins them where they stand.
-                           --charge 3,1,30 left fewer links open on boards of four layers
+                           3,1,30 unless told on boards of up to 170 parts, where the routing
+                           left fewer nets open after it; none leaves the charges out
       --net-charge FILE    with --gpu --charge, a trial: each net's charge times a factor of its
                            own, so that the nets named get more room round their pins (or less).
                            FILE has a net on a line: NET FACTOR, the net's name, blanks, a number
@@ -399,6 +403,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
+      --loose-zones        with --gpu: let parts leave the zone of their ground or supply where it
+                           covers a part of the board only; they stand on it otherwise
+      --loose-rows         with --gpu: move also the parts that stand in regular rows or grids
+                           on the board already (keys, lamps); they stay where they are without it
       --halo ADD[,FILL]    with --gpu, a trial: ADD mm more room round every part than the
                            engine's own (below nought less: -0.125), and FILL the most of the
                            board the parts with their room may take before it is drawn in
@@ -536,6 +544,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
+      --max-minutes M      how long the routing and the rescue may take together (default 120;
+                           none = no limit): a board far too crowded otherwise goes on for hours.
+                           What is laid by then is kept, free of overlap, and it is told
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
                            the memory holds copies of the router; 1 = one after another). FLUVA:
@@ -858,7 +869,11 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            when tracks, vias or parts change, since it no longer fits
   pcbcraft fab    BOARD [-o DIR] [--variant NAME|all]
                                            manufacturing files for JLCPCB: Gerbers and drills in a zip,
-                                           bill of materials, placement list, assembly drawings (a
+                                           bill of materials, placement list (angles and places as
+                                           JLCPCB's library counts them, told from its footprints;
+                                           names the parts to look at in its preview; a part's field
+                                           JLCPCB Rotation Offset, degrees, or JLCPCB Position
+                                           Offset, x,y in mm, wins), assembly drawings (a
                                            page a face with parts, not fitted crossed out), the
                                            fabrication drawing (size, holes, build-up, notes;
                                            default DIR: fab), and
@@ -1093,8 +1108,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            model file (a library one as listed, or a file anywhere,
                                            copied into the 3dmodels folder beside the board written);
                                            --offset in mm as KiCad: x right, y up the board (towards
-                                           smaller board y), z up; --seat lowers or raises the model
-                                           onto the board's face; --fetch takes the model of the part's
+                                           smaller board y), z up; --seat puts a part with pins by its
+                                           pins into the holes, moved and turned, any other down or up
+                                           onto the board's face (not a connector that holds the
+                                           board's edge); --fetch takes the model of the part's
                                            LCSC number (or the one given) from LCSC's library into
                                            3dmodels, seated; --make draws a plain box of the
                                            courtyard, HEIGHT mm high, into 3dmodels
@@ -2772,9 +2789,21 @@ fn trials(a: &Args, place: bool) -> Result<(), String> {
         }
         std::env::set_var("PCBCRAFT_GPLACE_HALO", v);
     }
+    if a.has("loose-rows") {
+        goes("loose-rows", true)?;
+        std::env::set_var(pcbcraft::gplace::rows::ENV, "loose");
+    }
+    if a.has("loose-zones") {
+        goes("loose-zones", true)?;
+        std::env::set_var(pcbcraft::gplace::homes::ENV, "loose");
+    }
     for (opt, env, most, form, placing) in all {
         let Some(v) = a.get(opt) else { continue };
         goes(opt, placing)?;
+        if opt == "charge" && v == "none" {
+            std::env::set_var(env, "0");
+            continue;
+        }
         if opt == "any-angle" {
             std::env::set_var(env, "any");
             continue;
@@ -2870,6 +2899,11 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     if let Some(v) = a.num("fanout-pitch")? {
         p.fanout_pitch = v;
+    }
+    match a.get("max-minutes") {
+        Some("none" | "off") => p.max_minutes = -1.0,
+        Some(_) => p.max_minutes = a.num("max-minutes")?.filter(|m| *m > 0.0).ok_or("--max-minutes: a number of minutes above 0, or none")?,
+        None => {}
     }
     // --rescue-seconds none: no limit (stored as a negative number).
     match a.get("rescue-seconds") {
@@ -3413,6 +3447,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
 /// One whole routing of a board with its copper taken up: straight pieces out of the pads first,
 /// the router, the tidying after it. What it does is told as it goes.
 fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) -> route::Router {
+    let t0 = std::time::Instant::now();
     // Every surface pad gets its straight piece out first, where it fits, and the router meets it
     // there. Nets that stay open lose their pieces and are routed again freely.
     let axial_first = p.axial;
@@ -3494,6 +3529,8 @@ fn route_whole(b: &mut Board, p: &RouteParams, rec: &mut Recorder, quiet: bool) 
             t.locked = false;
         }
         if !open.is_empty() {
+            // Within the time of the whole routing, not with as much again.
+            let p = &RouteParams { max_minutes: route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()), ..p.clone() };
             let (again, _) = pcbcraft::rework::link(b, &open, &[], p, &mut |_, _| true);
             println!("  stubs      {} net(s) open with their pieces: {dropped} piece(s) taken up and the nets routed again, {} still open", open.len(), again.nets.iter().filter(|x| x.2 > 0).count());
             // What was routed to a piece now taken up leads nowhere (GitHub #15).
@@ -5917,6 +5954,12 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
         let (w, h) = v.split_once('x').ok_or("--size wants WxH in mm, for example 80x50")?;
         p.size = Some((w.parse().map_err(|_| "--size: bad width")?, h.parse().map_err(|_| "--size: bad height")?));
     }
+    if let Some(v) = a.num("corner")? {
+        if v < 0.0 {
+            return Err("--corner wants a radius in mm, 0 for sharp corners".into());
+        }
+        p.corner = Some(v);
+    }
     p.rotate = !a.has("no-rotate");
     p.fit = a.has("fit");
     p.weak_nets = b.zone_nets();
@@ -5924,9 +5967,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows", "loose-zones"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows", "loose-zones"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
@@ -6064,8 +6107,9 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
     for l in place::snap_lines(&rep.snapped, p.snap) {
         println!("{l}");
     }
-    let opts = kicad::SaveOptions { outline: if p.fit || p.size.is_some() || !had_outline { Some(rep.region) } else { None } };
-    if let Some(r) = &opts.outline {
+    let opts = kicad::SaveOptions { outline: rep.outline };
+    if let Some(o) = &opts.outline {
+        let r = o.bb;
         if had_outline {
             println!(
                 "outline    replaced: was {:.1} x {:.1} mm, now {:.1} x {:.1} mm ({}); leave out --fit and --size to keep it",
@@ -6078,6 +6122,7 @@ fn place_cmd(argv: &[String]) -> Result<bool, String> {
         } else {
             println!("outline    drawn: {:.1} x {:.1} mm (the board had none)", r.w(), r.h());
         }
+        println!("{}", corner_line(o, p.corner));
     }
     save_over(&b, &doc, &board_path, &out, &opts)?;
     let chk = drc::check(&b);
@@ -6105,7 +6150,9 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
     let cands = a.num("cands")?.unwrap_or(1024.0).max(8.0) as usize;
     let gens = a.num("gens")?.unwrap_or(10.0).max(0.0) as usize;
     let before = b.airwire_length();
+    let crowd = pcbcraft::crowd::crowd(&b);
     let fit = p.fit || !had_outline;
+    let was = pcbcraft::outline::corner_of(&b.edges);
     // --net-charge: a name in the file that is no net of this board changes nothing, and is told.
     if let Some(table) = pcbcraft::gplace::netq::from_env()? {
         let odd = pcbcraft::gplace::netq::strangers(&b, &table);
@@ -6113,7 +6160,7 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
             println!("  note     net-charge: {} of the file's {} name(s) are no nets of this board and change nothing: {}{}", odd.len(), table.len(), odd.iter().take(5).copied().collect::<Vec<_>>().join(", "), if odd.len() > 5 { ", …" } else { "" });
         }
     }
-    let done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
+    let mut done = pcbcraft::gplace::ask::place(&mut b, cands, gens, p.seed, fit, &mut |l| {
         if !quiet || l.starts_with("  note") {
             println!("{l}");
         }
@@ -6128,6 +6175,9 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         b.airwire_length(),
         done.seconds
     );
+    if done.looked > 1 {
+        println!("picked     the least crowded of {} unlike placements", done.looked);
+    }
     println!("legal      {}", done.words);
     if p.snap > 0.0 {
         let (free, was) = (b.clone(), drc::check(&b).count("clearance"));
@@ -6139,8 +6189,16 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
             println!("  off grid   {back} part(s) stay where they were found: on the grid their pads came too near another's");
         }
     }
-    if let Some(r) = &done.outline {
-        println!("outline    drawn round the parts: {:.1} x {:.1} mm", r.w(), r.h());
+    if done.outline.is_none() {
+        let now = pcbcraft::crowd::crowd(&b);
+        let hint = if crowd > 0.0 && now > 1.05 * crowd { ": more crowded than it was, the tracks may find it harder" } else { "" };
+        println!("crowd      {crowd:.1} -> {now:.1}, wires wanted where the pins stand thick (less is better){hint}");
+    }
+    if let Some(o) = &mut done.outline {
+        // Again after the grid: a part snapped may stand nearer a corner, and --corner has its say.
+        *o = pcbcraft::outline::draw(&mut b, o.bb, p.corner, was);
+        println!("outline    drawn round the parts: {:.1} x {:.1} mm", o.bb.w(), o.bb.h());
+        println!("{}", corner_line(o, p.corner));
     }
     save_over(&b, doc, path, out, &kicad::SaveOptions { outline: done.outline })?;
     let chk = drc::check(&b);
@@ -6229,6 +6287,19 @@ fn make_up_notes(b: &Board, path: &std::path::Path) -> Vec<String> {
 /// (`RouterKind::name`: vinka or fluva).
 fn route_params_json(p: &RouteParams) -> Json {
     explore::route_to_json(p)
+}
+
+/// How the corners of an outline drawn came out.
+fn corner_line(o: &pcbcraft::outline::Outline, want: Option<f64>) -> String {
+    let less = match want {
+        Some(w) if o.corner < w - 0.1 => format!(", not the {w} mm asked: a pad or a part stands in a corner, or a side is too short"),
+        _ => String::new(),
+    };
+    if o.corner > 0.0 {
+        format!("corners    rounded to {:.1} mm{less}; --corner R for another radius, 0 for sharp", o.corner)
+    } else {
+        format!("corners    sharp{less}")
+    }
 }
 
 fn place_params_json(p: &PlaceParams) -> Json {
@@ -6535,11 +6606,45 @@ fn mark_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(rep.no_room.is_empty())
 }
 
+/// Which parts the placement list turns to JLCPCB's zero, and which to look at in its preview.
+fn print_zeros(z: &pcbcraft::zero::Zeros) {
+    let n = pcbcraft::sexpr::fmt_num;
+    let mut turns: Vec<(f64, Vec<&str>)> = Vec::new();
+    for (r, f) in z.fixed.iter().filter(|f| f.1.turn != 0.0) {
+        match turns.iter_mut().find(|t| t.0 == f.turn) {
+            Some(t) => t.1.push(r),
+            None => turns.push((f.turn, vec![r])),
+        }
+    }
+    turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (t, v) in &turns {
+        println!("  turned {:<4} to JLCPCB's zero angle ({}): {}", n(*t), v.len(), v.join(" "));
+    }
+    let moved: Vec<String> = z.fixed.iter().filter(|f| f.1.x != 0.0 || f.1.y != 0.0).map(|(r, f)| format!("{r} by {},{}", n(f.x), n(f.y))).collect();
+    if !moved.is_empty() {
+        println!("  moved       to JLCPCB's origin ({}): {}", moved.len(), moved.join("; "));
+    }
+    let mut why: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (r, w) in &z.look {
+        match why.iter_mut().find(|x| x.0 == w) {
+            Some(x) => x.1.push(r),
+            None => why.push((w, vec![r])),
+        }
+    }
+    if !why.is_empty() {
+        println!("  look at     these {} in JLCPCB's placement preview before the order:", z.look.len());
+        for (w, v) in &why {
+            println!("    {}: {w}", v.join(" "));
+        }
+    }
+}
+
 fn print_fab(rep: &pcbcraft::fab::FabReport) {
     println!("fab        {} lines in the bill of materials, {} parts in the placement list", rep.bom_lines, rep.placed);
     if !rep.no_part_number.is_empty() {
         println!("  no part number ({}): {}", rep.no_part_number.len(), rep.no_part_number.join(" "));
     }
+    print_zeros(&rep.zeros);
     for w in &rep.warnings {
         println!("  warning: {w}");
     }
@@ -7935,6 +8040,20 @@ fn models_cmd(argv: &[String]) -> Result<bool, String> {
         let m = p.model.clone().ok_or(format!("--seat {r}: the part has no model"))?;
         let _ = models::prepare(&now, &project);
         let (_, z0, _) = pcbcraft::enclosure::model_box(p, &project, &mut HashMap::new()).ok_or(format!("--seat {r}: its model cannot be read"))?;
+        // A part with pins by its pins: the tips into the holes, the body's bottom on the board. An
+        // edge connector holds the board between its legs and reaches below the face on purpose.
+        let points = if p.is_through() { pcbcraft::enclosure::model_points(p, &project) } else { None };
+        if let Some(f) = points.and_then(|v| pcbcraft::pinfit::fit(p, &v)) {
+            models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &m.path, f.offset, f.rotate);
+            let n = |v: [f64; 3]| v.map(pcbcraft::sexpr::fmt_num).join(",");
+            let also = if f.also.is_empty() { String::new() } else { format!("; its pins fit as well turned by {} degrees: look where pin 1 is", f.also.iter().map(|t| pcbcraft::sexpr::fmt_num(*t)).collect::<Vec<_>>().join(", ")) };
+            wrote.push(format!("{r} seated by its pins, {} of {} holes: --offset {} --rotate {}{also}", f.filled, f.holes, n(f.offset), n(f.rotate)));
+            continue;
+        }
+        if pcbcraft::pinfit::edge_mounted(p) {
+            wrote.push(format!("{r} left at its height: it holds the board's edge between its pads and reaches below the face; set it with --set and --offset X,Y,Z if it stands wrong"));
+            continue;
+        }
         let offset = [m.offset[0], m.offset[1], m.offset[2] - z0];
         models::set_model(doc.part_node_mut(i).ok_or("the part's footprint was not found in the file")?, &m.path, offset, m.rotate);
         wrote.push(format!("{r} seated: --offset {},{},{}", pcbcraft::sexpr::fmt_num(offset[0]), pcbcraft::sexpr::fmt_num(offset[1]), pcbcraft::sexpr::fmt_num(offset[2])));
@@ -10740,6 +10859,7 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         for (r, what) in pcbcraft::variant::differences(&b, v) {
             println!("  {r:<8} {what}");
         }
+        print_zeros(&rep.zeros);
         for w in &rep.warnings {
             println!("  warning  {w}");
         }
@@ -11141,7 +11261,7 @@ fn jig_cmd(argv: &[String]) -> Result<bool, String> {
                     println!("  note       {n}");
                 }
             }
-            kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline) })
+            kicad::to_string(&tb, &tdoc, &kicad::SaveOptions { outline: Some(plan.outline.into()) })
         }
         None => jig::board_text(&b, &plan, &p, &name),
     };

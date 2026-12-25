@@ -16,6 +16,8 @@ pub struct FabReport {
     /// Parts in the bill of materials without a supplier part number.
     pub no_part_number: Vec<String>,
     pub warnings: Vec<String>,
+    /// Parts turned or moved to the zero of JLCPCB's library, and those to look at in its preview.
+    pub zeros: crate::zero::Zeros,
     /// What the report of the board could not tell, since nobody had written it down: what is
     /// missing, and the kind of note that would say it.
     pub untold: Vec<(String, String)>,
@@ -32,7 +34,16 @@ pub(crate) fn kicad_python() -> Option<PathBuf> {
     tries.into_iter().find(|p| Command::new(p).args(["-c", "import pcbnew"]).output().map(|o| o.status.success()).unwrap_or(false))
 }
 
-const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[2], b)\n";
+const FILL: &str = "import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1])\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[2], b, sys.argv[3] == 'keep')\n";
+
+/// Whether KiCad is to leave the project beside `out` alone when it saves the board there. It
+/// writes the project anew otherwise: with its own default for every rule the project does not
+/// say, and on a board of KiCad 5 or before with the classes of the board file in place of the
+/// project's, so that a board routed by one set of rules was checked by another (PCB-511).
+/// Without a project there it writes one, which carries an old board's classes on.
+fn project_word(out: &Path) -> &'static Path {
+    Path::new(if out.with_extension("kicad_pro").exists() { "keep" } else { "write" })
+}
 
 /// Fill the zones of a board file into a copy. Routing leaves zones unfilled, because only KiCad
 /// knows how to pour them.
@@ -40,12 +51,12 @@ pub fn fill_zones(board_file: &Path, out: &Path) -> Result<(), String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: fill the zones in KiCad (press B) and save")?;
     // KiCad's library now and then falls over in wxApp while it starts, and the same call then
     // passes (GitHub #11, #21): three tries before the fault is the user's.
-    let mut o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+    let mut o = run_python(&py, FILL, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
     for _ in 0..2 {
         if o.ok && out.exists() || !o.err.contains("wxApp") {
             break;
         }
-        o = run_python(&py, FILL, &[board_file, out], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
+        o = run_python(&py, FILL, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("zone fill failed: {e}"))?;
     }
     if !o.ok || !out.exists() {
         return Err(format!("zone fill failed: {}", if o.err.is_empty() { "KiCad's Python stopped without saying why: does KiCad open the board?" } else { o.err.as_str() }));
@@ -112,7 +123,7 @@ for f in b.GetFootprints():
         except Exception:
             f.Flip(f.GetPosition(), True)
         n += 1
-pcbnew.SaveBoard(sys.argv[2], b)
+pcbnew.SaveBoard(sys.argv[2], b, sys.argv[3] == 'keep')
 print('flipped', n)
 ";
 
@@ -121,7 +132,7 @@ print('flipped', n)
 /// the board (test points, logos) stay where they are. Returns how many parts were turned.
 pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     let py = kicad_python().ok_or("KiCad's Python was not found: flip the parts in KiCad")?;
-    let o = run_python(&py, TO_FRONT, &[board_file, out], python_limit()).map_err(|e| format!("turning the parts to the front failed: {e}"))?;
+    let o = run_python(&py, TO_FRONT, &[board_file, out, project_word(out)], python_limit()).map_err(|e| format!("turning the parts to the front failed: {e}"))?;
     let n = o.out.lines().find_map(|l| l.strip_prefix("flipped ")).and_then(|n| n.trim().parse().ok());
     match n {
         Some(n) if out.exists() => Ok(n),
@@ -129,7 +140,29 @@ pub fn parts_to_front(board_file: &Path, out: &Path) -> Result<usize, String> {
     }
 }
 
+/// A value in letters every reader of a CSV file knows: a fab's order form reads the file in the
+/// code page of its own country, where the two bytes of `µ` are another letter (2.2µF came out as
+/// 2.2碌F at JLCPCB's, PCB-506).
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'µ' | 'μ' => out.push('u'),
+            '\u{3a9}' | '\u{2126}' => out.push_str("ohm"),
+            '±' => out.push_str("+/-"),
+            '°' => out.push_str("deg"),
+            '×' => out.push('x'),
+            '–' | '—' | '−' => out.push('-'),
+            '\u{a0}' | '\u{202f}' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// One field of a CSV file: in plain letters ([`plain`]), quoted where it must be.
 pub fn csv(s: &str) -> String {
+    let s = &plain(s);
     if s.contains([',', '"', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -227,20 +260,28 @@ pub fn bom(board: &Board) -> (String, usize, Vec<String>) {
     (s, groups.len(), none)
 }
 
-/// Placement list. Y runs upwards, as in KiCad's own position files.
-pub fn placement(board: &Board) -> (String, usize) {
+/// The parts the placement list holds.
+pub fn placed(board: &Board) -> impl Iterator<Item = &Part> {
+    board.parts.iter().filter(|p| in_bom(p) && !p.has_attr("exclude_from_pos_files"))
+}
+
+/// Placement list: angles and places as JLCPCB's library counts them (`fixed`, from
+/// [`crate::zero`]). Y runs upwards, as in KiCad's own position files.
+pub fn placement(board: &Board, fixed: &[(String, crate::zero::Zero)]) -> (String, usize) {
     let mut s = String::from("Designator,Val,Package,Mid X,Mid Y,Rotation,Layer\n");
     let mut n = 0;
-    for p in board.parts.iter().filter(|p| in_bom(p) && !p.has_attr("exclude_from_pos_files")) {
+    for p in placed(board) {
+        let z = fixed.iter().find(|f| f.0 == p.refdes).map(|f| f.1).unwrap_or_default();
+        let (sin, cos) = p.rot.to_radians().sin_cos();
         let fp = p.footprint.rsplit(':').next().unwrap_or("");
         s.push_str(&format!(
             "{},{},{},{:.4},{:.4},{:.2},{}\n",
             csv(&p.refdes),
             csv(&p.value),
             csv(fp),
-            p.pos.x,
-            -p.pos.y,
-            p.rot.rem_euclid(360.0),
+            p.pos.x + z.x * cos - z.y * sin,
+            -p.pos.y + z.x * sin + z.y * cos,
+            (p.rot + z.turn).rem_euclid(360.0),
             if p.back { "Bottom" } else { "Top" }
         ));
         n += 1;
@@ -305,7 +346,8 @@ pub fn fab_with(board_file: &Path, out_dir: &Path, variant: &str, base: Option<&
     let (bom_csv, lines, none) = bom(&board);
     let bom_file = out_dir.join(format!("{name}-bom.csv"));
     std::fs::write(&bom_file, bom_csv).map_err(|e| e.to_string())?;
-    let (cpl_csv, placed) = placement(&board);
+    rep.zeros = crate::zero::of_board(&board);
+    let (cpl_csv, placed) = placement(&board, &rep.zeros.fixed);
     let cpl_file = out_dir.join(format!("{name}-cpl.csv"));
     std::fs::write(&cpl_file, cpl_csv).map_err(|e| e.to_string())?;
     rep.files.push(bom_file);
