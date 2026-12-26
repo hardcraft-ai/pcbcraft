@@ -403,6 +403,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            keeps them square, as KiCad checks them: --settle 1,4,0).
                            With MOVES (300 is a start) parts are shifted and turned at once as
                            well, that many sweeps, where no connection gets longer
+      --anyway             with --gpu: take the new placement also where it is more crowded than the
+                           parts as they stood, or has more pads too near each other. Otherwise
+                           a board already placed is then left as it is, for the routing leaves
+                           more nets open on the new one
       --loose-zones        with --gpu: let parts leave the zone of their ground or supply where it
                            covers a part of the board only; they stand on it otherwise
       --loose-rows         with --gpu: move also the parts that stand in regular rows or grids
@@ -5976,9 +5980,9 @@ fn place_params(b: &Board, a: &Args) -> Result<PlaceParams, String> {
 }
 
 fn place_cmd(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows", "loose-zones"])?;
+    let a = Args::parse(argv, &["fit", "no-rotate", "quiet", "no-habits", "clear-copper", "free-rf", "from-here", "gpu", "loose-rows", "loose-zones", "anyway"])?;
     if !a.has("gpu") {
-        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows", "loose-zones"].into_iter().find(|o| a.has(o)) {
+        if let Some(o) = ["cands", "gens", "charge", "net-charge", "angle", "settle", "halo", "loose-rows", "loose-zones", "anyway"].into_iter().find(|o| a.has(o)) {
             return Err(format!("--{o} is for placing on the GPU: give --gpu with it"));
         }
     } else if let Some(o) = ["make-room", "area", "from-here", "size", "utilization", "aspect", "spacing", "style", "group", "tie", "align", "shy", "effort", "no-rotate"].into_iter().find(|o| a.has(o)) {
@@ -6160,6 +6164,8 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
     let gens = a.num("gens")?.unwrap_or(10.0).max(0.0) as usize;
     let before = b.airwire_length();
     let crowd = pcbcraft::crowd::crowd(&b);
+    let start = b.clone();
+    let mut kept = false;
     let fit = p.fit || !had_outline;
     let was = pcbcraft::outline::corner_of(&b.edges);
     // --net-charge: a name in the file that is no net of this board changes nothing, and is told.
@@ -6202,6 +6208,11 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         let now = pcbcraft::crowd::crowd(&b);
         let hint = if crowd > 0.0 && now > 1.05 * crowd { ": more crowded than it was, the tracks may find it harder" } else { "" };
         println!("crowd      {crowd:.1} -> {now:.1}, wires wanted where the pins stand thick (less is better){hint}");
+        if let Some(why) = (!a.has("anyway")).then(|| pcbcraft::crowd::better_before(&start, &b)).flatten() {
+            b = start;
+            kept = true;
+            println!("kept       the parts as they stood: {why}. --anyway takes the new one; another --seed, or more --cands, looks further");
+        }
     }
     if let Some(o) = &mut done.outline {
         // Again after the grid: a part snapped may stand nearer a corner, and --corner has its say.
@@ -6229,13 +6240,14 @@ fn place_on_gpu(a: &Args, mut b: Board, doc: &kicad::Doc, p: &place::PlaceParams
         ("snap", p.snap.into()),
         ("fit", fit.into()),
         ("legalizer", done.words.as_str().into()),
+        ("kept", kept.into()),
     ]);
     if a.has("o") {
         pcbcraft::service::note_result("place", &params, &m);
     } else {
         save_point(out, "place", a.get("m").unwrap_or(""), params, m)?;
     }
-    Ok(done.legal.stuck.is_empty() && chk.count("courtyard") == fixed)
+    Ok(kept || done.legal.stuck.is_empty() && chk.count("courtyard") == fixed)
 }
 
 /// After the snap: the parts whose pads came too near others' by it stand again as on `free`, until

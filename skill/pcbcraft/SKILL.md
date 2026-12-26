@@ -94,9 +94,9 @@ stand in regular rows or grids on the board already (keys, lamps, their diodes) 
 (`--loose-rows` moves them too). Where the zone of a ground or a supply covers a part of the board only (a
 galvanically separate side, a high-voltage end), the parts with pins on it stand on it; the `note` line names those nets,
 and `--loose-zones` lets the parts leave. Draw such zones before placing, for they say where the parts belong. Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
-figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Higher
-than before on a board somebody placed with care: say so, and keep the old placement unless routing both shows
-otherwise. Parts it names as back where they stood had no other room. Read its `overlaps` and
+figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Where the
+board was placed already and every new placement is more crowded or has more faults of place, the parts stay as they stood and a `kept` line says
+so: tell the user, and try another `--seed` or `--anyway` (takes the new one) only to route both and compare. Parts it names as back where they stood had no other room. Read its `overlaps` and
 `clearance` lines as for `place`, and compare the two with `points --rank` or by routing both. On a full board it
 leaves fewer overlaps; `pcbcraft-gpu info` says which GPU there is.
 

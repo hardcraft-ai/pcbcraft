@@ -84,6 +84,34 @@ pub fn crowd(board: &Board) -> f64 {
     want.iter().zip(&pins).map(|(w, p)| w * p).sum::<f64>() * sq * sq
 }
 
+/// Why the board as it stood is the better start for the routing than a new placement of it, if it
+/// is: the new one has more parts badly placed, or as many and is more crowded. Parts fresh from a
+/// schematic lie in a heap or beside the board: those are faults, and any placement beats them.
+///
+/// On 173 boards of people placed anew on the GPU, 54 came out more crowded and a few with pads too
+/// near each other; with those left as they stood the routing leaves about 390 nets open and not
+/// 514 (PCB-527).
+pub fn better_before(before: &Board, after: &Board) -> Option<String> {
+    let (was, now) = (misplaced(before), misplaced(after));
+    match was.cmp(&now) {
+        std::cmp::Ordering::Less => Some(format!("the best new placement has {now} fault(s) of place (pads or an edge too near, a part off the board or in a closed area), they have {was}")),
+        std::cmp::Ordering::Equal if crowd(after) > crowd(before) => Some("every new placement is more crowded, and the routing would likely leave more nets open".into()),
+        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => None,
+    }
+}
+
+/// The faults of the parts' places alone, the copper left out: parts with their middle off the
+/// board, pads too near each other or the edge, parts in areas closed to them.
+fn misplaced(board: &Board) -> usize {
+    let mut b = board.clone();
+    b.tracks.clear();
+    b.vias.clear();
+    let bb = b.bbox();
+    let off = if b.edges.is_empty() { 0 } else { b.parts.iter().filter(|p| !p.pads.is_empty() && !bb.contains(p.abs_body().center())).count() };
+    let chk = crate::drc::check(&b);
+    off + ["clearance", "edge", "keepout"].iter().map(|k| chk.count(k)).sum::<usize>()
+}
+
 /// Each square the mean of the squares round it, those beyond the board nought.
 fn smooth(v: &[f64], nx: usize, ny: usize) -> Vec<f64> {
     let half = TOGETHER / 2;
