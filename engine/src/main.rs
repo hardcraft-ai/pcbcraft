@@ -544,9 +544,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
-      --max-minutes M      how long the routing, the rescue and the tidying may take together
-                           (default 120; none = no limit; the tidying gets a twentieth of it at the
-                           least): a board far too crowded otherwise goes on for hours.
+      --max-minutes M      how long the routing, the rescue and what follows may take together
+                           (default 120; none = no limit; the tidying and the late joining get a
+                           twentieth of it each at the least): a board far too crowded otherwise goes on for hours.
                            What is laid by then is kept, free of overlap, and it is told
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
@@ -3410,7 +3410,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     // What the tightening freed: the nets left open, tried once more one by one.
     {
         let t1 = std::time::Instant::now();
-        let late = pcbcraft::link::late(&mut b, &p, 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1));
+        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
+        let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
+        let late = pcbcraft::link::late(&mut b, &p, if left > 0.0 { seconds.min(left) } else { seconds });
         if !late.is_empty() {
             let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
             println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
