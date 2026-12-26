@@ -389,9 +389,14 @@ fn a_via_that_joins_no_two_layers_is_taken_up() {
     b.tracks.extend([tr(1, 0, 10.0, 10.0, 12.0, 10.0), tr(1, 0, 12.0, 10.0, 14.0, 10.0), tr(1, 1, 14.0, 10.0, 17.0, 10.0), tr(1, 0, 17.0, 10.0, 20.0, 10.0)]);
     b.vias.extend([via(1, 12.0, 10.0), via(1, 14.0, 10.0), via(1, 17.0, 10.0), via(1, 20.0, 10.0)]);
     assert_eq!(drc::check(&b).airwires.len(), 0);
-    assert_eq!(drc::drop_idle_vias(&mut b, &before), 2);
+    assert_eq!(drc::drop_idle_vias(&mut b, &before, None), 2);
     let at: Vec<f64> = b.vias.iter().filter(|v| v.net == 1).map(|v| v.pos.x).collect();
     assert_eq!(at, vec![14.0, 17.0]);
     assert_eq!(b.vias.iter().filter(|v| v.net == 2).count(), 1);
     assert_eq!((drc::check(&b).airwires.len(), drc::dangling(&b).len()), (0, 0));
+    // Links alone, counted without the rest of the check: the same number, whole and cut in two.
+    assert_eq!(drc::open_links(&b), 0);
+    b.tracks.retain(|t| t.net != 1 || t.layer != 1);
+    let chk = drc::check(&b);
+    assert_eq!((drc::open_links(&b), chk.airwires.len(), chk.missing_links()), (1, 1, 1));
 }

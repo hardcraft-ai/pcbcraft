@@ -23,7 +23,9 @@
 use crate::board::{AbsPad, Board, PadKind, Track};
 use crate::entries;
 use crate::geom::{dist_pt_seg, dist_seg_seg, Pt};
+use crate::finish::over;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Report {
@@ -45,6 +47,8 @@ pub struct Report {
     /// Track length before and after, mm, of the nets asked.
     pub before_mm: f64,
     pub after_mm: f64,
+    /// Nets left as they were for want of time.
+    pub late: usize,
 }
 
 /// A gain smaller than this is not worth a change, mm.
@@ -768,7 +772,7 @@ fn trim(b: &mut Board, pads: &[AbsPad], net: usize, was: &HashSet<Node>) {
 /// join, so they are taken away (a jog from the pad's middle to where the track leaves it, two
 /// pieces out of the middle of a pad a track passes through). Kept where the board's own check
 /// says the net would come apart or an end would be left loose. Returns how many.
-fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
+fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize, until: Option<Instant>) -> usize {
     let on_pad = |t: &Track| pads.iter().any(|ap| ap.net == net && on_layer(ap, t.layer) && ap.shape.sdf(t.a) <= 1e-6 && ap.shape.sdf(t.b) <= 1e-6);
     let cands: Vec<usize> = b.tracks.iter().enumerate().filter(|(_, t)| t.net == net && !t.locked && on_pad(t)).map(|(i, _)| i).collect();
     if cands.is_empty() {
@@ -788,6 +792,9 @@ fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
     }
     let mut taken = 0;
     for &i in cands.iter().rev() {
+        if over(until) {
+            break;
+        }
         let mut nb = b.clone();
         nb.tracks.remove(i);
         if ok(&nb) {
@@ -801,7 +808,7 @@ fn crumbs(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
 /// Stretches of the net that run along other copper of it, on it for most of their length, and
 /// join nothing that is not joined without them: taken away, the narrower first. The board's own
 /// check says whether the net is still whole.
-fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
+fn twins(b: &mut Board, pads: &[AbsPad], net: usize, until: Option<Instant>) -> usize {
     let mut taken = 0;
     let mut base: Option<(usize, HashSet<Node>)> = None;
     'again: loop {
@@ -844,6 +851,9 @@ fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
             (crate::drc::links_open(b, net), crate::drc::dangling_of(b, Some(&[net])).into_iter().map(|(i, e)| key(e, b.tracks[i].layer)).collect())
         });
         for (_, _, tracks) in cands {
+            if over(until) {
+                return taken;
+            }
             let mut nb = b.clone();
             let mut gone = tracks.clone();
             gone.sort_unstable();
@@ -866,24 +876,37 @@ fn twins(b: &mut Board, pads: &[AbsPad], net: usize) -> usize {
 /// every piece that something of its net touches between its ends. The copper of other nets is
 /// not moved.
 pub fn tighten(b: &mut Board, nets: &[usize]) -> Report {
+    tighten_until(b, nets, None)
+}
+
+/// [`tighten`] within a time: the nets not come to by then stay as they are, and the one at work is
+/// finished with what it gained.
+fn tighten_until(b: &mut Board, nets: &[usize], until: Option<Instant>) -> Report {
     let mut rep = Report::default();
     let pads = b.abs_pads();
     let all: Vec<usize> = if nets.is_empty() { (1..b.nets.len()).collect() } else { nets.to_vec() };
     let length = |b: &Board| b.tracks.iter().filter(|t| all.contains(&t.net)).map(|t| t.a.dist(t.b)).sum::<f64>();
     rep.before_mm = length(b);
-    for &net in &all {
+    for (done, &net) in all.iter().enumerate() {
+        if over(until) {
+            rep.late = all.len() - done;
+            break;
+        }
         let mut changed = false;
         let mut narrowed = false;
         // Before anything else: a cut changes no copper, and is undone below when nothing came of it.
         let whole = b.tracks.clone();
         let split = split_over_pads(b, &pads, net);
-        let d = doubles(b, net) + crumbs(b, &pads, net);
+        let d = doubles(b, net) + crumbs(b, &pads, net, until);
         rep.doubles += d;
         changed |= d > 0;
         for round in 0..5 {
+            if over(until) {
+                break;
+            }
             // What lies along other copper goes first: the entries are then laid on what is left.
             if round < 2 {
-                let t = twins(b, &pads, net);
+                let t = twins(b, &pads, net, until);
                 rep.twins += t;
                 changed |= t > 0;
             }
@@ -955,11 +978,12 @@ pub struct Kept {
 /// near, at the edge, in a keep-out, an end left loose), the nets the new faults and open links
 /// are on get the copper they had, and the rest keep what they gained. A net given back may
 /// uncover a fault of another that was laid against its new copper: that one goes back too, until
-/// the board checks no worse than it did. `counted` are the kinds of fault that count.
-pub fn tighten_kept(b: &mut Board, nets: &[usize], counted: &[&str]) -> (Report, Kept, crate::drc::Report) {
+/// the board checks no worse than it did. `counted` are the kinds of fault that count. Nets not
+/// come to when the time is `until` are left as they are (`Report::late`).
+pub fn tighten_kept(b: &mut Board, nets: &[usize], counted: &[&str], until: Option<Instant>) -> (Report, Kept, crate::drc::Report) {
     let before = b.clone();
     let chk0 = crate::drc::check(&before);
-    let mut rep = tighten(b, nets);
+    let mut rep = tighten_until(b, nets, until);
     let mut chk = crate::drc::check(b);
     let mut kept = Kept::default();
     let errs = |r: &crate::drc::Report| r.violations.iter().filter(|v| counted.contains(&v.kind)).count();
@@ -1001,7 +1025,7 @@ pub fn tighten_kept(b: &mut Board, nets: &[usize], counted: &[&str]) -> (Report,
     if worse(&chk) {
         *b = before;
         kept.all = true;
-        rep = Report { before_mm: rep.before_mm, after_mm: rep.before_mm, ..Report::default() };
+        rep = Report { before_mm: rep.before_mm, after_mm: rep.before_mm, late: rep.late, ..Report::default() };
         return (rep, kept, chk0);
     }
     rep.nets = rep.nets.saturating_sub(kept.back.len());

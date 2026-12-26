@@ -1221,9 +1221,9 @@ decide the open questions this way, and say in the report what you decided:
 
 - **"the routing's time of N min was over"**: routing, rescue and tidying together stop after two hours. A run that long
   mostly means a board far too crowded, the overlaps growing round by round: look at the placement and the layers first
-  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`. The limit is the
-  routing's and the rescue's: pulling the tracks tight and the checks after it come on top, minutes on a board of
-  thousands of parts.
+  (`probe`, the `crowd` line of `place --gpu`). A large board that was still getting better gets `--max-minutes 360`. The tidying
+  after the routing (tracks pulled tight, loose ends taken up) has what is left of the time, a twentieth of the limit at the
+  least, and says what it did not come to: `pcbcraft tighten BOARD` goes on with it. The checks come on top.
 - **"rescue stopped after N s, its budget"**: the last stage, which tries the nets left open again, has a time limit
   (as long as the routing before it, ten minutes at the least). On a large board give it more with
   `--rescue-seconds 3600` or `--rescue-seconds none`, or go on from the result with `route --rest`. The rescue tries the open nets

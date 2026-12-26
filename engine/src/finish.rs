@@ -5,6 +5,12 @@
 
 use crate::board::Board;
 use crate::drc;
+use std::time::Instant;
+
+/// Is the time up, where there is a limit?
+pub fn over(until: Option<Instant>) -> bool {
+    until.is_some_and(|u| Instant::now() >= u)
+}
 
 /// The nets the project holds to a length (its .kicad_dru beside the board): the tidying leaves
 /// them as they are.
@@ -53,6 +59,8 @@ pub struct Finish {
     pub pair: bool,
     /// Nets held to a length (the project's .kicad_dru): left as they are.
     pub matched: Vec<String>,
+    /// When the tidying is to end: what it has not come to by then stays as routed. None: no limit.
+    pub until: Option<Instant>,
 }
 
 /// After pulling tight (`tight`, from `routed`): the nets with an acute corner they had not get
@@ -118,21 +126,27 @@ pub fn came_with(before: &Board, relaid: &[usize]) -> Board {
 /// `corners`: the routing keeps every joint obtuse (the free router's): nets that come out of
 /// the pulling with an acute corner they had not have their copper as routed.
 pub fn tighten_after(b: &mut Board, before: &Board, f: &Finish, corners: bool, say: &dyn Fn(String)) {
-    pull_tight(b, before, f, corners, say);
+    // Half the time for pulling tight at the most: what follows takes up loose ends.
+    let now = Instant::now();
+    let half = f.until.map(|u| now + u.saturating_duration_since(now) / 2);
+    pull_tight(b, before, &Finish { until: half, ..f.clone() }, corners, say);
     if f.pair {
         return;
     }
-    let n = drop_kicad_stubs(b, before);
+    let n = drop_kicad_stubs(b, before, f.until);
     if n > 0 {
         say(format!("  stubs      {n} piece(s) KiCad would call dangling taken up: no link opened by it"));
     }
-    let n = drc::drop_idle_vias(b, before);
+    let n = drc::drop_idle_vias(b, before, f.until);
     if n > 0 {
         say(format!("  vias       {n} via(s) that joined no two layers taken up: their copper goes on in its own layer"));
     }
-    let (n, against) = drc::settle_ends_told(b, before);
+    let (n, against) = drc::settle_ends_told(b, before, f.until);
     if n > 0 {
         say(format!("  ends       {n} track end(s) that ended in nothing taken up or led on to their net's copper"));
+    }
+    if over(f.until) {
+        say("  time       up while loose ends were taken up: what was not come to stays as routed".to_string());
     }
     let left = drc::ends_left(b, before);
     if !left.is_empty() {
@@ -153,7 +167,7 @@ pub fn tighten_after(b: &mut Board, before: &Board, f: &Finish, corners: bool, s
 /// The tracks KiCad's DRC calls dangling (`drc::kicad_dangling`) that this run laid: each taken
 /// up where the board has no more open links without it, again while one goes (PCB-374). What
 /// the board had before the run stays.
-fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
+fn drop_kicad_stubs(b: &mut Board, before: &Board, until: Option<Instant>) -> usize {
     // Net by net on the net's own copper: whether a link opens and what dangles is the net's own
     // affair, and the whole board's check at each try took the most of the time on a large board.
     let mut nets: Vec<usize> = drc::kicad_dangling(b).into_iter().filter(|x| !b.tracks[x.0].locked).map(|x| b.tracks[x.0].net).collect();
@@ -162,8 +176,11 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
     let mut dropped = 0;
     let mut faults = None;
     for n in nets {
+        if over(until) {
+            return dropped;
+        }
         let mut sub = drc::only_net(b, n);
-        let k = drop_net_stubs(&mut sub, before);
+        let k = drop_net_stubs(&mut sub, before, until);
         if k == 0 {
             continue;
         }
@@ -179,17 +196,17 @@ fn drop_kicad_stubs(b: &mut Board, before: &Board) -> usize {
     // A via taken off may leave a piece hanging, a piece taken off a via: round again until none.
     let vias = drop_lone_vias(b, before);
     if vias > 0 && dropped < 64 {
-        return dropped + vias + drop_kicad_stubs(b, before);
+        return dropped + vias + drop_kicad_stubs(b, before, until);
     }
     dropped + vias
 }
 
 /// `drop_kicad_stubs` for the one net whose copper alone is on `b` (`drc::only_net`).
-fn drop_net_stubs(b: &mut Board, before: &Board) -> usize {
+fn drop_net_stubs(b: &mut Board, before: &Board, until: Option<Instant>) -> usize {
     let old: std::collections::HashSet<_> = before.tracks.iter().map(crate::board::Track::key).collect();
     let mut dropped = 0;
     for _ in 0..8 {
-        let open = drc::check(b).airwires.len();
+        let open = drc::open_links(b);
         let hanging = drc::kicad_dangling(b).len();
         let mut tried: Vec<usize> = drc::kicad_dangling(b).into_iter().map(|x| x.0).filter(|&i| !b.tracks[i].locked && !old.contains(&b.tracks[i].key())).collect();
         tried.sort_unstable();
@@ -197,8 +214,11 @@ fn drop_net_stubs(b: &mut Board, before: &Board) -> usize {
         let mut gone = false;
         // From the last, so that the indices before it stay.
         for &i in tried.iter().rev() {
+            if over(until) {
+                return dropped;
+            }
             let t = b.tracks.remove(i);
-            if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() > hanging {
+            if drc::open_links(b) > open || drc::kicad_dangling(b).len() > hanging {
                 b.tracks.insert(i, t);
                 // Needed for what touches it on the way: its hanging end drawn back to the
                 // farthest copper of its net that meets it, ending on that copper's own end.
@@ -243,14 +263,14 @@ fn cut_back(b: &mut Board, i: usize) -> bool {
         .collect();
     ends.extend(b.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & (1 << t.layer) != 0 && crate::geom::dist_pt_seg(v.pos, t.a, t.b) <= (t.width + v.dia) / 2.0 + 1e-6).map(|v| v.pos));
     let Some(to) = ends.into_iter().filter(|&p| along(p) > 1e-3 && along(p) < len - 1e-6).max_by(|p, q| along(*p).total_cmp(&along(*q))) else { return false };
-    let open = drc::check(b).airwires.len();
+    let open = drc::open_links(b);
     let faults = hard_faults(b);
     if end_a {
         b.tracks[i].a = to;
     } else {
         b.tracks[i].b = to;
     }
-    if drc::check(b).airwires.len() > open || drc::kicad_dangling(b).len() >= hanging.len() || hard_faults(b) > faults {
+    if drc::open_links(b) > open || drc::kicad_dangling(b).len() >= hanging.len() || hard_faults(b) > faults {
         b.tracks[i] = t;
         return false;
     }
@@ -326,8 +346,11 @@ fn pull_tight(b: &mut Board, before: &Board, f: &Finish, corners: bool, say: &dy
     // What the board had before this run stays as it was: locked while it is pulled tight.
     let mut tight = b.clone();
     let held = tight.hold(&crate::board::Held::tracks(&before.tracks));
-    let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"]);
+    let (rep, kept, _) = crate::tighten::tighten_kept(&mut tight, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole", "dangling"], f.until);
     tight.release(&held);
+    if rep.late > 0 {
+        say(format!("  time       up: {} of {} net(s) not pulled tight (pcbcraft tighten BOARD goes on with them)", rep.late, nets.len()));
+    }
     if kept.all {
         say("tighten    nothing kept: pulled tight, the board checked worse whichever nets were given back their copper (pcbcraft tighten BOARD NET... tries nets by name)".to_string());
         return;

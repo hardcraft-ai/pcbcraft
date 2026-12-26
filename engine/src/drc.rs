@@ -265,6 +265,17 @@ pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
 }
 
 pub fn check(board: &Board) -> Report {
+    check_for(board, false)
+}
+
+/// How many links are open, as [`check`] counts them, without the rest of what it looks at.
+pub fn open_links(board: &Board) -> usize {
+    check_for(board, true).missing_links()
+}
+
+/// [`check`], or with `links` only what it needs to say which links are open: what tidies a net
+/// asks that after each piece it takes up, and the rest of the check took the most of its time.
+fn check_for(board: &Board, links: bool) -> Report {
     let rules = &board.rules;
     let ctx = Ctx { b: board, pads: board.abs_pads() };
     let mut items: Vec<Item> = Vec::new();
@@ -470,8 +481,126 @@ pub fn check(board: &Board) -> Report {
         }
     }
 
+    if !links {
+        off_limits(&ctx, &items, &mut rep);
+    }
+
+    // Connectivity: every net's pads must end up in one piece of copper.
+    let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); board.nets.len()];
+    for (i, it) in items.iter().enumerate() {
+        if let Kind::Pad(p) = it.kind {
+            if it.net != NO_NET && it.net < by_net.len() && ctx.pads[p].kind != PadKind::NpThru {
+                by_net[it.net].push(i);
+            }
+        }
+    }
+    for (net, pads) in by_net.iter().enumerate() {
+        if pads.len() < 2 {
+            continue;
+        }
+        rep.nets_total += 1;
+        let mut groups: Vec<(usize, Vec<Pt>)> = Vec::new();
+        for &i in pads {
+            let root = find(&mut uf, i);
+            let c = match items[i].kind {
+                Kind::Pad(p) => ctx.pads[p].shape.c,
+                _ => unreachable!(),
+            };
+            match groups.iter_mut().find(|g| g.0 == root) {
+                Some(g) => g.1.push(c),
+                None => groups.push((root, vec![c])),
+            }
+        }
+        if groups.len() > 1 {
+            rep.unconnected.push((net, groups.len() - 1));
+            if links {
+                continue;
+            }
+            // Join the pieces greedily, nearest first, to show what is missing.
+            let mut joined: Vec<Pt> = groups[0].1.clone();
+            let mut rest: Vec<Vec<Pt>> = groups[1..].iter().map(|g| g.1.clone()).collect();
+            while !rest.is_empty() {
+                let mut best = (f64::INFINITY, 0, Pt::default(), Pt::default());
+                for (gi, g) in rest.iter().enumerate() {
+                    for &p in g {
+                        for &q in &joined {
+                            let d = p.dist(q);
+                            if d < best.0 {
+                                best = (d, gi, q, p);
+                            }
+                        }
+                    }
+                }
+                rep.airwires.push((best.2, best.3, net));
+                joined.extend(rest.remove(best.1));
+            }
+        }
+    }
+
+    if links {
+        return rep;
+    }
+
+    // Courtyards of parts on the same side must not overlap, and no pin may come through under a
+    // part on the other side; where the board's courtyards are
+    // shared (a trial, PCB-408), no pad or body of a part may stand on the courtyard of another.
+    for i in 0..board.parts.len() {
+        for j in i + 1..board.parts.len() {
+            let (p, q) = (&board.parts[i], &board.parts[j]);
+            let (a, b) = (p.abs_body(), q.abs_body());
+            // What stands wholly inside a frame (a shield's walls) is not on it.
+            let ov = p.clashes(q, COURTYARD_TOL, board.rules.shared_yards);
+            if ov > 0.0 {
+                rep.violations.push(Violation {
+                    kind: "courtyard",
+                    nets: (NO_NET, NO_NET),
+                    at: Pt::new(a.lo.x.max(b.lo.x), a.lo.y.max(b.lo.y)),
+                    actual: -ov,
+                    required: 0.0,
+                    what: format!("{} – {}", p.refdes, q.refdes),
+                });
+            }
+        }
+    }
+
+    corners(board, &ctx.pads, &mut rep);
+    for (i, e) in dangling(board) {
+        let t = &board.tracks[i];
+        rep.violations.push(Violation { kind: "dangling", nets: (t.net, t.net), at: e, actual: 0.0, required: 0.0, what: format!("track of {} on {} ends in nothing", board.net_name(t.net), board.layers[t.layer]) });
+    }
+    // A via that joins copper on one layer or none, as KiCad warns of it (GitHub #21).
+    for (i, items, _) in dangling_vias(board) {
+        let v = &board.vias[i];
+        let what = if items == 0 { "joins nothing" } else { "ends a track and joins it to nothing" };
+        rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} {what}", board.net_name(v.net)) });
+    }
+    // And one that tracks meet, all of them and what else meets it on one layer: a pad and the
+    // track out of it, so that the hole carries nothing (KiCad's via_dangling). One track alone is
+    // said above; a via that only a pad or a zone meets stands in a pad or stitches by intent.
+    for (i, items, tracks, layers) in via_meetings(board, None) {
+        if tracks >= 1 && items >= 2 && layers == 1 {
+            let v = &board.vias[i];
+            rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} joins copper on one layer only: the hole carries nothing", board.net_name(v.net)) });
+        }
+    }
+    // Holes nearer each other than the fab drills them, of any nets, a via on a via too.
+    rep.violations.extend(hole_to_hole(board));
+    let waiting = board.waiting();
+    rep.waiting = waiting.iter().filter(|w| **w).count();
+    if rep.waiting > 0 {
+        let piles: Vec<Aabb> = board.parts.iter().zip(&waiting).filter(|(_, w)| **w).map(|(p, _)| p.abs_body().grow(reach)).collect();
+        let before = rep.violations.len();
+        rep.violations.retain(|v| !piles.iter().any(|b| b.contains(v.at)));
+        rep.waiting_faults = before - rep.violations.len();
+    }
+    rep
+}
+
+/// Copper too near the board's edge or where none may be, and parts where no part may stand.
+fn off_limits(ctx: &Ctx, items: &[Item], rep: &mut Report) {
+    let (board, rules) = (ctx.b, &ctx.b.rules);
     // Copper against the board edge.
-    for it in &items {
+    for it in items {
         let (d, at) = match it.kind {
             Kind::Seg(i) => {
                 let t = &board.tracks[i];
@@ -504,7 +633,7 @@ pub fn check(board: &Board) -> Report {
             kbb.add(*p);
         }
         let n = k.poly.len();
-        for it in &items {
+        for it in items {
             if it.bb.overlap(&kbb) <= 0.0 {
                 continue;
             }
@@ -591,109 +720,6 @@ pub fn check(board: &Board) -> Report {
             }
         }
     }
-
-    // Connectivity: every net's pads must end up in one piece of copper.
-    let mut by_net: Vec<Vec<usize>> = vec![Vec::new(); board.nets.len()];
-    for (i, it) in items.iter().enumerate() {
-        if let Kind::Pad(p) = it.kind {
-            if it.net != NO_NET && it.net < by_net.len() && ctx.pads[p].kind != PadKind::NpThru {
-                by_net[it.net].push(i);
-            }
-        }
-    }
-    for (net, pads) in by_net.iter().enumerate() {
-        if pads.len() < 2 {
-            continue;
-        }
-        rep.nets_total += 1;
-        let mut groups: Vec<(usize, Vec<Pt>)> = Vec::new();
-        for &i in pads {
-            let root = find(&mut uf, i);
-            let c = match items[i].kind {
-                Kind::Pad(p) => ctx.pads[p].shape.c,
-                _ => unreachable!(),
-            };
-            match groups.iter_mut().find(|g| g.0 == root) {
-                Some(g) => g.1.push(c),
-                None => groups.push((root, vec![c])),
-            }
-        }
-        if groups.len() > 1 {
-            rep.unconnected.push((net, groups.len() - 1));
-            // Join the pieces greedily, nearest first, to show what is missing.
-            let mut joined: Vec<Pt> = groups[0].1.clone();
-            let mut rest: Vec<Vec<Pt>> = groups[1..].iter().map(|g| g.1.clone()).collect();
-            while !rest.is_empty() {
-                let mut best = (f64::INFINITY, 0, Pt::default(), Pt::default());
-                for (gi, g) in rest.iter().enumerate() {
-                    for &p in g {
-                        for &q in &joined {
-                            let d = p.dist(q);
-                            if d < best.0 {
-                                best = (d, gi, q, p);
-                            }
-                        }
-                    }
-                }
-                rep.airwires.push((best.2, best.3, net));
-                joined.extend(rest.remove(best.1));
-            }
-        }
-    }
-
-    // Courtyards of parts on the same side must not overlap, and no pin may come through under a
-    // part on the other side; where the board's courtyards are
-    // shared (a trial, PCB-408), no pad or body of a part may stand on the courtyard of another.
-    for i in 0..board.parts.len() {
-        for j in i + 1..board.parts.len() {
-            let (p, q) = (&board.parts[i], &board.parts[j]);
-            let (a, b) = (p.abs_body(), q.abs_body());
-            // What stands wholly inside a frame (a shield's walls) is not on it.
-            let ov = p.clashes(q, COURTYARD_TOL, board.rules.shared_yards);
-            if ov > 0.0 {
-                rep.violations.push(Violation {
-                    kind: "courtyard",
-                    nets: (NO_NET, NO_NET),
-                    at: Pt::new(a.lo.x.max(b.lo.x), a.lo.y.max(b.lo.y)),
-                    actual: -ov,
-                    required: 0.0,
-                    what: format!("{} – {}", p.refdes, q.refdes),
-                });
-            }
-        }
-    }
-
-    corners(board, &ctx.pads, &mut rep);
-    for (i, e) in dangling(board) {
-        let t = &board.tracks[i];
-        rep.violations.push(Violation { kind: "dangling", nets: (t.net, t.net), at: e, actual: 0.0, required: 0.0, what: format!("track of {} on {} ends in nothing", board.net_name(t.net), board.layers[t.layer]) });
-    }
-    // A via that joins copper on one layer or none, as KiCad warns of it (GitHub #21).
-    for (i, items, _) in dangling_vias(board) {
-        let v = &board.vias[i];
-        let what = if items == 0 { "joins nothing" } else { "ends a track and joins it to nothing" };
-        rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} {what}", board.net_name(v.net)) });
-    }
-    // And one that tracks meet, all of them and what else meets it on one layer: a pad and the
-    // track out of it, so that the hole carries nothing (KiCad's via_dangling). One track alone is
-    // said above; a via that only a pad or a zone meets stands in a pad or stitches by intent.
-    for (i, items, tracks, layers) in via_meetings(board, None) {
-        if tracks >= 1 && items >= 2 && layers == 1 {
-            let v = &board.vias[i];
-            rep.violations.push(Violation { kind: "dangling", nets: (v.net, v.net), at: v.pos, actual: 0.0, required: 0.0, what: format!("via of {} joins copper on one layer only: the hole carries nothing", board.net_name(v.net)) });
-        }
-    }
-    // Holes nearer each other than the fab drills them, of any nets, a via on a via too.
-    rep.violations.extend(hole_to_hole(board));
-    let waiting = board.waiting();
-    rep.waiting = waiting.iter().filter(|w| **w).count();
-    if rep.waiting > 0 {
-        let piles: Vec<Aabb> = board.parts.iter().zip(&waiting).filter(|(_, w)| **w).map(|(p, _)| p.abs_body().grow(reach)).collect();
-        let before = rep.violations.len();
-        rep.violations.retain(|v| !piles.iter().any(|b| b.contains(v.at)));
-        rep.waiting_faults = before - rep.violations.len();
-    }
-    rep
 }
 
 /// Count the corners where two tracks of a net meet end to end.
@@ -778,6 +804,19 @@ impl ByNet {
     }
 }
 
+/// Is the point within the box round a track, grown by `r`? Whatever is within `r` of it is.
+fn within_box(p: Pt, t: &Track, r: f64) -> bool {
+    let r = r + 1e-9;
+    p.x >= t.a.x.min(t.b.x) - r && p.x <= t.a.x.max(t.b.x) + r && p.y >= t.a.y.min(t.b.y) - r && p.y <= t.a.y.max(t.b.y) + r
+}
+
+/// Do the boxes round two tracks come within `r` of each other? The tracks do not where they do not.
+fn boxes_within(t: &Track, u: &Track, r: f64) -> bool {
+    let r = r + 1e-9;
+    let apart = |a: f64, b: f64, c: f64, d: f64| a.min(b) - c.max(d) > r || c.min(d) - a.max(b) > r;
+    !apart(t.a.x, t.b.x, u.a.x, u.b.x) && !apart(t.a.y, t.b.y, u.a.y, u.b.y)
+}
+
 /// [`dangling`] on the nets named alone (all when none are): what tidies net after net asks this,
 /// for the whole board's ends at each net took most of the time on a large board (GitHub #29).
 pub fn dangling_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, Pt)> {
@@ -787,7 +826,7 @@ pub fn dangling_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, Pt)> {
     let mut out = Vec::new();
     // A track laid twice, end on end: the copy joins nothing to it. Of the two the first is
     // looked at, as if the other were not there; the other is not looked at.
-    let twin = |t: &Track, u: &Track| u.net == t.net && u.layer == t.layer && ((u.a.dist(t.a) < 1e-4 && u.b.dist(t.b) < 1e-4) || (u.a.dist(t.b) < 1e-4 && u.b.dist(t.a) < 1e-4));
+    let twin = |t: &Track, u: &Track| ((u.a.x - t.a.x).abs() < 1e-4 || (u.b.x - t.a.x).abs() < 1e-4) && u.net == t.net && u.layer == t.layer && ((u.a.dist(t.a) < 1e-4 && u.b.dist(t.b) < 1e-4) || (u.a.dist(t.b) < 1e-4 && u.b.dist(t.a) < 1e-4));
     for (i, t) in board.tracks.iter().enumerate() {
         // A track of no net, or of one not asked for, has none beside it here.
         let mates = by.tracks(t.net, t.layer);
@@ -795,7 +834,11 @@ pub fn dangling_of(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, Pt)> {
             continue;
         }
         let bit = 1u32 << t.layer;
-        let touches = |u: &Track, p: Pt| !twin(t, u) && dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + near;
+        // Most of a large net's tracks are nowhere near: told by their box, not by the distance.
+        let touches = |u: &Track, p: Pt| {
+            let r = u.width / 2.0 + near;
+            within_box(p, u, r) && !twin(t, u) && dist_pt_seg(p, u.a, u.b) <= r
+        };
         // What else meets each end: other tracks by their index, and whether a via, pad or zone does.
         let meets = |e: Pt| -> (Vec<usize>, bool) {
             let tracks = mates.iter().copied().filter(|&j| j != i && touches(&board.tracks[j], e)).collect();
@@ -870,7 +913,8 @@ pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
         };
         for &j in by.get(&(t.net, t.layer)).map(|v| v.as_slice()).unwrap_or(&[]) {
             let u = &board.tracks[j];
-            if j == i || dist_seg_seg(t.a, t.b, u.a, u.b) > (t.width + u.width) / 2.0 + tol {
+            let r = (t.width + u.width) / 2.0 + tol;
+            if j == i || !boxes_within(t, u, r) || dist_seg_seg(t.a, t.b, u.a, u.b) > r {
                 continue;
             }
             let reach = |p: Pt| dist_pt_seg(p, u.a, u.b) <= u.width / 2.0 + half + tol;
@@ -880,7 +924,8 @@ pub fn kicad_dangling(board: &Board) -> Vec<(usize, Pt)> {
             give(reach(t.a), reach(t.b), Some((to_ends(t.a), to_ends(t.b))));
         }
         for v in board.vias.iter().filter(|v| v.net == t.net && v.layer_mask(nl) & bit != 0) {
-            if dist_pt_seg(v.pos, t.a, t.b) > v.dia / 2.0 + half + tol {
+            let r = v.dia / 2.0 + half + tol;
+            if !within_box(v.pos, t, r) || dist_pt_seg(v.pos, t.a, t.b) > r {
                 continue;
             }
             let reach = |p: Pt| p.dist(v.pos) <= v.dia / 2.0 + half + tol;
@@ -1006,7 +1051,8 @@ fn via_meetings(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usi
         let r = v.dia / 2.0 + near;
         let (mut items, mut layers, mut tracks) = (0usize, 0u32, 0usize);
         for t in (0..nl).filter(|l| mask & (1 << l) != 0).flat_map(|l| by.tracks(v.net, l)).map(|&j| &board.tracks[j]) {
-            if dist_pt_seg(v.pos, t.a, t.b) <= r + t.width / 2.0 {
+            let r = r + t.width / 2.0;
+            if within_box(v.pos, t, r) && dist_pt_seg(v.pos, t.a, t.b) <= r {
                 items += 1;
                 tracks += 1;
                 layers |= 1 << t.layer;
@@ -1042,7 +1088,7 @@ fn via_meetings(board: &Board, nets: Option<&[usize]>) -> Vec<(usize, usize, usi
 /// path left in its own layer, GitHub #34). Each is taken up where its net has no more links open
 /// and no more ends in nothing without it. A via that only a pad or a zone meets stays: it stands
 /// in a pad or stitches a plane by intent. Locked vias stay. How many went.
-pub fn drop_idle_vias(board: &mut Board, before: &Board) -> usize {
+pub fn drop_idle_vias(board: &mut Board, before: &Board, until: Option<std::time::Instant>) -> usize {
     let vkey = |v: &Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
     let old: std::collections::HashSet<_> = before.vias.iter().map(vkey).collect();
     let idle = |b: &Board| -> Vec<usize> { via_meetings(b, None).into_iter().filter(|m| m.2 >= 1 && m.3 <= 1 && !b.vias[m.0].locked && !old.contains(&vkey(&b.vias[m.0]))).map(|m| m.0).collect() };
@@ -1051,10 +1097,13 @@ pub fn drop_idle_vias(board: &mut Board, before: &Board) -> usize {
     nets.dedup();
     let mut gone = 0;
     for n in nets {
+        if crate::finish::over(until) {
+            break;
+        }
         // On the net's own copper, every zone beside it (as `links_open` has it).
         let mut sub = only_net(board, n);
         sub.zones = board.zones.clone();
-        let count = |b: &Board| (check(b).airwires.len(), dangling(b).len(), kicad_dangling(b).len());
+        let count = |b: &Board| (open_links(b), dangling(b).len(), kicad_dangling(b).len());
         let mut now = count(&sub);
         let mut tried: Vec<(i64, i64, usize)> = Vec::new();
         while let Some(i) = idle(&sub).into_iter().find(|&i| !tried.contains(&vkey(&sub.vias[i]))) {
@@ -1328,7 +1377,7 @@ pub fn links_open(board: &Board, net: usize) -> usize {
     for p in board.parts.iter().filter(|p| !p.keepouts.is_empty() && p.pads.iter().all(|d| d.net != net)) {
         b.parts.push(crate::board::Part { pads: Vec::new(), ..p.clone() });
     }
-    check(&b).missing_links()
+    open_links(&b)
 }
 
 /// The ends that KiCad lets pass, for the copper overlaps, and that still end in nothing
@@ -1338,12 +1387,12 @@ pub fn links_open(board: &Board, net: usize) -> usize {
 /// the copper it overlaps. How many were taken up or led on. Kept only where the board is no worse
 /// for it in any count.
 pub fn settle_ends(board: &mut Board, before: &Board) -> usize {
-    settle_ends_told(board, before).0
+    settle_ends_told(board, before, None).0
 }
 
 /// [`settle_ends`], and for each net whose ends could not be settled what stood against it: no
 /// piece that could go, or what the whole board would have checked worse in.
-pub fn settle_ends_told(board: &mut Board, before: &Board) -> (usize, Vec<(usize, String)>) {
+pub fn settle_ends_told(board: &mut Board, before: &Board, until: Option<std::time::Instant>) -> (usize, Vec<(usize, String)>) {
     let key = |t: &Track| ((t.a.x * 1e4).round() as i64, (t.a.y * 1e4).round() as i64, (t.b.x * 1e4).round() as i64, (t.b.y * 1e4).round() as i64, t.layer, t.net);
     let vkey = |v: &crate::board::Via| ((v.pos.x * 1e4).round() as i64, (v.pos.y * 1e4).round() as i64, v.net);
     let old: std::collections::HashSet<_> = before.tracks.iter().map(key).collect();
@@ -1369,6 +1418,9 @@ pub fn settle_ends_told(board: &mut Board, before: &Board) -> (usize, Vec<(usize
     let mut done = 0;
     let mut told: Vec<(usize, String)> = Vec::new();
     for n in nets {
+        if crate::finish::over(until) {
+            break;
+        }
         let mut against = String::new();
         // What the net had before is held, as if locked, for the time of this.
         let mut sub = only_net(board, n);
@@ -1439,11 +1491,11 @@ pub fn ends_left(board: &Board, before: &Board) -> Vec<EndLeft> {
         .map(|((i, at), kicad_only)| {
             let t = &board.tracks[i];
             let mut c = only_net(board, t.net);
-            let open = check(&c).airwires.len();
+            let open = open_links(&c);
             c.tracks.retain(|u| !same(t, u));
             let why = if t.locked {
                 "it is locked"
-            } else if check(&c).airwires.len() > open {
+            } else if open_links(&c) > open {
                 "it stays, a link of its net hangs on the piece"
             } else {
                 "it stays, with the piece taken up as many ends would end in nothing"
@@ -1460,7 +1512,7 @@ pub fn ends_left(board: &Board, before: &Board) -> Vec<EndLeft> {
 /// its outer piece gone as with it; only when both are gone is the board better.
 fn settle_net(b: &mut Board, lead: bool) -> usize {
     type Count = (usize, usize, usize);
-    let count = |b: &Board| -> Count { (check(b).airwires.len(), kicad_dangling(b).len(), dangling(b).len()) };
+    let count = |b: &Board| -> Count { (open_links(b), kicad_dangling(b).len(), dangling(b).len()) };
     let better = |c: Count, now: Count| c.0 <= now.0 && c.1 <= now.1 && c.2 < now.2;
     let mut now = count(b);
     let mut got = 0;

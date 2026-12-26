@@ -12,7 +12,7 @@
 //! Not asked of: round pads (the middle is enough), pads as narrow as the track or narrower than
 //! it (a supply track or a pour comes in at the pad's width), pads with a via in them.
 
-use crate::board::{AbsPad, Board, PadKind, Track};
+use crate::board::{AbsPad, Board, PadKind, Track, Via};
 use crate::geom::{dist_pt_seg, dist_seg_seg, rot, Pt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,10 +100,15 @@ fn dist_line(p: Pt, a: Pt, b: Pt) -> f64 {
 /// The entries that are not as they should be, pad by pad.
 pub fn entries(b: &Board) -> Vec<Entry> {
     let pads = b.abs_pads();
+    let mut of_net: std::collections::HashMap<usize, Vec<&AbsPad>> = std::collections::HashMap::new();
+    for a in &pads {
+        of_net.entry(a.net).or_default().push(a);
+    }
     let mut out = Vec::new();
     for (i, t) in b.tracks.iter().enumerate() {
-        for a in pads.iter().filter(|a| a.net == t.net && a.layers & (1 << t.layer) != 0 && asked(b, a, t.width)) {
-            if let Some(kind) = kind_of(a, t) {
+        // Which pads the track ends in is asked first: few, and `asked` looks at every via.
+        for a in of_net.get(&t.net).into_iter().flatten().filter(|a| a.layers & (1 << t.layer) != 0) {
+            if let Some(kind) = kind_of(a, t).filter(|_| asked(b, a, t.width)) {
                 out.push(Entry { part: a.part, pad: a.pad, kind, track: i });
             }
         }
@@ -111,15 +116,47 @@ pub fn entries(b: &Board) -> Vec<Entry> {
     out
 }
 
+/// The copper [`clear`] is asked about: the whole board's, or what stands round one entry.
+struct Copper<'a> {
+    pads: std::borrow::Cow<'a, [AbsPad]>,
+    tracks: std::borrow::Cow<'a, [Track]>,
+    vias: std::borrow::Cow<'a, [Via]>,
+}
+
+impl<'a> Copper<'a> {
+    fn all(b: &'a Board, pads: &'a [AbsPad]) -> Self {
+        Copper { pads: pads.into(), tracks: b.tracks.as_slice().into(), vias: b.vias.as_slice().into() }
+    }
+
+    /// Whatever can matter to a track of width `w` laid anywhere within the box round `pts`:
+    /// asked of it, [`clear`] answers as of the whole board.
+    fn round(b: &Board, pads: &[AbsPad], pts: &[Pt], w: f64) -> Copper<'static> {
+        let ends = pts.iter().fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |m, p| (m.0.min(p.x), m.1.max(p.x), m.2.min(p.y), m.3.max(p.y)));
+        let gap = b.classes.iter().map(|c| c.clearance).chain(b.among.iter().map(|a| a.1)).fold(b.rules.clearance, f64::max);
+        // As `clear` looks: 2 mm beyond the track's edge, and any long track that comes near.
+        let r = w / 2.0 + 2.0 + 1e-6;
+        let near = |p: Pt| p.x >= ends.0 - r && p.x <= ends.1 + r && p.y >= ends.2 - r && p.y <= ends.3 + r;
+        let meets = |t: &Track| {
+            let r = r.max((w + t.width) / 2.0 + gap + 1e-6);
+            t.a.x.max(t.b.x) >= ends.0 - r && t.a.x.min(t.b.x) <= ends.1 + r && t.a.y.max(t.b.y) >= ends.2 - r && t.a.y.min(t.b.y) <= ends.3 + r
+        };
+        Copper {
+            pads: pads.iter().filter(|p| near(p.shape.c)).cloned().collect(),
+            tracks: b.tracks.iter().filter(|t| meets(t)).cloned().collect(),
+            vias: b.vias.iter().filter(|v| near(v.pos)).cloned().collect(),
+        }
+    }
+}
+
 /// A track from `a` to `c` keeps its clearance to the copper of every other net on its layer.
-fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
+fn clear(b: &Board, copper: &Copper, net: usize, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
     let nl = b.layers.len();
     let reach = w / 2.0 + 2.0;
     let bx = (a.x.min(c.x) - reach, a.x.max(c.x) + reach, a.y.min(c.y) - reach, a.y.max(c.y) + reach);
     let near = |p: Pt| p.x >= bx.0 && p.x <= bx.1 && p.y >= bx.2 && p.y <= bx.3;
-    pads.iter().filter(|p| near(p.shape.c)).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pair_clearance(net, p.net) - 1e-6)
-        && b.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
-        && b.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.via_gap(net, v) - 1e-6)
+    copper.pads.iter().filter(|p| near(p.shape.c)).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pair_clearance(net, p.net) - 1e-6)
+        && copper.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
+        && copper.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.via_gap(net, v) - 1e-6)
         && b.edges.iter().all(|e| dist_seg_seg(a, c, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
         && !in_keepout(b, layer, (a, c), w)
 }
@@ -143,8 +180,9 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
     let near = |p: Pt, q: Pt| p.dist(q) < 1e-4;
     let (mut done, mut left) = (0, 0);
     let todo: Vec<Entry> = entries(b).into_iter().filter(|e| nets.contains(&b.tracks[e.track].net) && !b.tracks[e.track].locked).collect();
+    // The pads stay where they are, whatever is laid.
+    let pads = b.abs_pads();
     for en in todo {
-        let pads = b.abs_pads();
         let Some(a) = pads.iter().find(|p| p.part == en.part && p.pad == en.pad).cloned() else { continue };
         // The track may have been laid again with another entry: find it anew.
         let Some(j) = b.tracks.iter().position(|t| t.net == a.net && !t.locked && a.layers & (1 << t.layer) != 0 && kind_of(&a, t).is_some()) else { continue };
@@ -186,7 +224,7 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
             if b.vias.iter().any(|v| v.net == t.net && near(v.pos, last)) || pads.iter().any(|p| p.net == t.net && !(p.part == a.part && p.pad == a.pad) && p.shape.sdf(last) <= 1e-6) {
                 break;
             }
-            let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| !pieces.contains(k) && x.net == t.net && x.layer == t.layer && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
+            let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| x.net == t.net && x.layer == t.layer && !pieces.contains(k) && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
             // Where the track changes its width (a neck ends) the chain ends too: what is laid
             // again is laid at one width.
             if next.len() != 1 || b.tracks[next[0]].locked || (b.tracks[next[0]].width - t.width).abs() > 1e-6 {
@@ -238,6 +276,12 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
             }
         }
         chain.truncate(free_upto + 1);
+        // Every piece tried below lies in the box round the chain, the pad's middle and the ends
+        // of the straight pieces out of it.
+        let mut within = chain.clone();
+        within.push(a.shape.c);
+        within.extend(ways.iter().map(|&(u, half)| a.shape.c + u * (half + 0.5)));
+        let copper = Copper::round(b, &pads, &within, t.width);
         let mut laid = false;
         for (u, stub) in ways.iter().flat_map(|&(u, half)| [half + 0.4, half + 0.3, half + 0.5, half + 0.15].map(|st| (u, st))) {
             let s = a.shape.c + u * stub;
@@ -269,7 +313,7 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
                     }
                     // Only the other nets' copper counts, so the pieces this replaces need not
                     // be taken out first.
-                    if pts.windows(2).all(|w| clear(b, &pads, t.net, t.layer, (w[0], w[1]), t.width)) {
+                    if pts.windows(2).all(|w| clear(b, &copper, t.net, t.layer, (w[0], w[1]), t.width)) {
                         let gone: Vec<usize> = pieces[..k].to_vec();
                         let mut idx = 0;
                         b.tracks.retain(|_| {
@@ -313,6 +357,7 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
 /// plane (`skip`) and those not asked of are left as they are.
 pub fn stubs(b: &Board, skip: &[usize], beyond: f64) -> Vec<Track> {
     let pads = b.abs_pads();
+    let copper = Copper::all(b, &pads);
     let mut count: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for a in &pads {
         *count.entry(a.net).or_default() += 1;
@@ -359,7 +404,7 @@ pub fn stubs(b: &Board, skip: &[usize], beyond: f64) -> Vec<Track> {
                         || (neck && dist_pt_seg(e, t.a, t.b) - (cw + t.width) / 2.0 < cl)
                         || (neck && e.dist(t.b) - (cw + end_w(t)) / 2.0 < cl))
             });
-            if clear(b, &pads, a.net, layer, (s, e), w) && (!neck || clear(b, &pads, a.net, layer, (e, e), cw)) && !near_stub {
+            if clear(b, &copper, a.net, layer, (s, e), w) && (!neck || clear(b, &copper, a.net, layer, (e, e), cw)) && !near_stub {
                 out.push(Track { a: s, b: e, width: w, layer, net: a.net, locked: true });
                 break;
             }

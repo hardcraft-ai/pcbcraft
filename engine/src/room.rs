@@ -260,7 +260,32 @@ pub fn exits(board: &Board, part: usize, pad: usize, width: f64, reach: f64) -> 
     let other = |n: usize| net == NO_NET || n == NO_NET || n != net;
     let names = |n: usize| if n == NO_NET { "no net".to_string() } else { board.net_name(n).to_string() };
     let mut out = Vec::new();
+    // The farthest a way out is looked along, half its width included. What stands farther from
+    // the pad's middle than that and the room it needs is in no way's way: left out before the
+    // steps, which on a large board went through all its copper hundreds of times for one pad.
+    let far = me.shape.hx.hypot(me.shape.hy) + 0.01 + reach.max(5.1) + width / 2.0;
+    let c0 = me.shape.c;
     for l in (0..nl).filter(|l| me.layers & (1 << l) != 0) {
+        let near_pads: Vec<(&crate::board::AbsPad, f64)> = pads
+            .iter()
+            .filter(|o| !(o.part == part && o.pad == pad) && o.layers & (1 << l) != 0 && other(o.net))
+            .map(|o| (o, o.keep(board.rules.hole_clearance, board.pair_clearance(net, o.net))))
+            .filter(|(o, need)| o.shape.c.dist(c0) <= far + need + o.shape.hx.hypot(o.shape.hy))
+            .collect();
+        let near_tracks: Vec<(&crate::board::Track, f64)> = board
+            .tracks
+            .iter()
+            .filter(|t| t.layer == l && other(t.net))
+            .map(|t| (t, board.pair_clearance(net, t.net)))
+            .filter(|(t, need)| crate::geom::dist_pt_seg(c0, t.a, t.b) <= far + need + t.width / 2.0)
+            .collect();
+        let near_vias: Vec<(&crate::board::Via, f64)> = board
+            .vias
+            .iter()
+            .filter(|v| v.layer_mask(nl) & (1 << l) != 0 && other(v.net))
+            .map(|v| (v, board.pair_clearance(net, v.net)))
+            .filter(|(v, need)| v.pos.dist(c0) <= far + need + v.dia / 2.0)
+            .collect();
         for k in 0..8 {
             let dir = 45.0 * k as f64;
             let (s, c) = dir.to_radians().sin_cos();
@@ -278,19 +303,18 @@ pub fn exits(board: &Board, part: usize, pad: usize, width: f64, reach: f64) -> 
                         worst = Some((what(), gap.max(0.0), need));
                     }
                 };
-                for o in pads.iter().filter(|o| !(o.part == part && o.pad == pad) && o.layers & (1 << l) != 0 && other(o.net)) {
+                for &(o, need) in &near_pads {
                     let gap = o.shape.dist_seg(a, e) - width / 2.0;
-                    let need = o.keep(board.rules.hole_clearance, board.pair_clearance(net, o.net));
                     let p = &board.parts[o.part];
                     note(&|| format!("pad {}.{} ({})", p.refdes, p.pads[o.pad].name, names(o.net)), gap, need);
                 }
-                for t in board.tracks.iter().filter(|t| t.layer == l && other(t.net)) {
+                for &(t, need) in &near_tracks {
                     let gap = crate::geom::dist_seg_seg(a, e, t.a, t.b) - (width + t.width) / 2.0;
-                    note(&|| format!("track {} at ({:.2}, {:.2})", names(t.net), t.a.x, t.a.y), gap, board.pair_clearance(net, t.net));
+                    note(&|| format!("track {} at ({:.2}, {:.2})", names(t.net), t.a.x, t.a.y), gap, need);
                 }
-                for v in board.vias.iter().filter(|v| v.layer_mask(nl) & (1 << l) != 0 && other(v.net)) {
+                for &(v, need) in &near_vias {
                     let gap = crate::geom::dist_pt_seg(v.pos, a, e) - (width + v.dia) / 2.0;
-                    note(&|| format!("via {} at ({:.2}, {:.2})", names(v.net), v.pos.x, v.pos.y), gap, board.pair_clearance(net, v.net));
+                    note(&|| format!("via {} at ({:.2}, {:.2})", names(v.net), v.pos.x, v.pos.y), gap, need);
                 }
                 if let Some(ed) = board.edges.iter().map(|ed| crate::geom::dist_seg_seg(a, e, ed.0, ed.1) - width / 2.0).reduce(f64::min) {
                     note(&|| "the board edge".into(), ed, board.rules.edge_clearance);
