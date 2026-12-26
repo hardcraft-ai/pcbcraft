@@ -498,6 +498,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
     if root.head() != "kicad_pcb" {
         return Err("not a KiCad board file".into());
     }
+    plain_layer_names(&mut root);
     let mut board = Board::default();
     board.rules.shared_yards = yards_from_env().unwrap_or(false);
 
@@ -1873,6 +1874,59 @@ fn each_net(node: &mut Sx, f: &mut dyn FnMut(&mut Sx)) {
     if let Some(items) = node.items_mut() {
         for c in items.iter_mut() {
             each_net(c, f);
+        }
+    }
+}
+
+/// Copper layers by KiCad's own names. In files of KiCad 5 and before a copper layer goes by the
+/// name its maker gave it ("Top", "GND") wherever it is named, and only its number tells which it
+/// is: with the name not known the pads of surface parts would be on no copper at all, and tracks
+/// go over them. The maker's name stays as the one shown, where KiCad 6 and later keep it.
+fn plain_layer_names(root: &mut Sx) {
+    let mut own: HashMap<String, String> = HashMap::new();
+    if let Some(layers) = root.child_mut("layers").and_then(Sx::items_mut) {
+        let copper = |l: &Sx| matches!(l.text(2), Some("signal" | "power" | "mixed" | "jumper"));
+        let number = |l: &Sx| l.text(0).and_then(|t| t.parse::<u32>().ok());
+        // The first files with names had sixteen copper layers, counted from the back.
+        let from_back = !layers.iter().any(|l| copper(l) && number(l).is_some_and(|n| n > 15)) && layers.iter().any(|l| copper(l) && number(l) == Some(15));
+        for l in layers.iter_mut().skip(1).filter(|l| copper(l)) {
+            let (Some(n), Some(name)) = (number(l), l.text(1).map(String::from)) else { continue };
+            let inner = name.strip_prefix("In").and_then(|r| r.strip_suffix(".Cu")).is_some_and(|r| r.parse::<u32>().is_ok());
+            if inner || name == "F.Cu" || name == "B.Cu" {
+                continue;
+            }
+            let plain = match if from_back { 15 - n.min(15) } else { n } {
+                0 => "F.Cu".to_string(),
+                15 if from_back => "B.Cu".to_string(),
+                31 => "B.Cu".to_string(),
+                k => format!("In{k}.Cu"),
+            };
+            if let Some(items) = l.items_mut() {
+                items[1] = Sx::str(plain.clone());
+                if items.len() == 3 {
+                    items.push(Sx::str(name.clone()));
+                }
+            }
+            own.insert(name, plain);
+        }
+    }
+    if !own.is_empty() {
+        rename_layers(root, &own);
+    }
+}
+
+/// Every `(layer NAME)` and `(layers NAME …)` in and under `node`, renamed.
+fn rename_layers(node: &mut Sx, own: &HashMap<String, String>) {
+    let names = matches!(node.head(), "layer" | "layers");
+    for x in node.items_mut().into_iter().flatten().skip(1) {
+        match x {
+            Sx::Atom(n) | Sx::Str(n) if names => {
+                if let Some(plain) = own.get(n.as_str()) {
+                    *x = Sx::str(plain.clone());
+                }
+            }
+            Sx::List(_) => rename_layers(x, own),
+            _ => {}
         }
     }
 }
