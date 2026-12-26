@@ -66,7 +66,8 @@ the user what else this board needs answered, and write it into a text file of t
 ```
 
 One question a line, `# name` starts a group, `@U3` or `@net:VCC` ties a question to a part or net (the reviewer
-clicks it and the board flies there). `--no-checklist` leaves the checklist out when the user's list covers it.
+clicks it and the board flies there). The name stays a word of the sentence; names listed after its end (`Is the
+filter right? @C4 @C5`) are shown beside it only. A name that is not on the board is a warning. `--no-checklist` leaves the checklist out when the user's list covers it.
 
 ## 4. Where the answers go
 

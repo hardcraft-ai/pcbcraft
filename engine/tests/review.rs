@@ -23,7 +23,7 @@ fn a_review_holds_the_page_the_board_and_the_questions() {
     let d = dir("made");
     let board = d.join("koe.kicad_pcb");
     std::fs::write(&board, synth::board(&SynthParams { parts: 12, seed: 3, layers: 2, placed: true, ..Default::default() })).unwrap();
-    std::fs::write(d.join("more.txt"), "# Ours\n- Is @U1 turned the right way?\n- Is @net:GND whole under the clock?\n").unwrap();
+    std::fs::write(d.join("more.txt"), "# Ours\n- Is @U1 turned the right way?\n- Is @net:GND whole under the clock?\n- And the fuse (@F99)?\n").unwrap();
     let out = d.join("review");
     let opt = Options { questions: Some(d.join("more.txt")), page: Some(page()), send: Some("/api/forms/x".into()), ..Default::default() };
     let made = review::make(&board, &out, &opt).unwrap();
@@ -34,10 +34,13 @@ fn a_review_holds_the_page_the_board_and_the_questions() {
     assert_eq!(r.path(&["send", "url"]).and_then(|v| v.as_str()), Some("/api/forms/x"));
     let qs = r.get("questions").unwrap().as_arr();
     let ours: Vec<&Json> = qs.iter().filter(|q| q.get("group").and_then(|g| g.as_str()) == Some("Ours")).collect();
-    assert_eq!(ours.len(), 2);
-    assert_eq!(ours[0].get("text").and_then(|t| t.as_str()), Some("Is turned the right way?"));
+    assert_eq!(ours.len(), 3);
+    assert_eq!(ours[0].get("text").and_then(|t| t.as_str()), Some("Is U1 turned the right way?"));
     assert_eq!(ours[0].get("about").unwrap().as_arr()[0].as_str(), Some("U1"));
     assert_eq!(ours[1].get("about").unwrap().as_arr()[0].as_str(), Some("net GND"));
+    assert!(made.warnings.iter().any(|w| w.contains("names F99, which is not on the board")), "{:?}", made.warnings);
+    assert!(!made.warnings.iter().any(|w| w.contains("names U1") || w.contains("names net GND")), "{:?}", made.warnings);
+    assert!(!made.warnings.iter().any(|w| w.contains("another version")), "{:?}", made.warnings);
     assert!(qs.len() > 10, "the checklist comes with every review");
 
     // The board as the viewer reads it: its own name only, no history.
@@ -58,6 +61,42 @@ fn a_review_holds_the_page_the_board_and_the_questions() {
     // Made again into the same folder: the earlier review is replaced.
     let again = review::make(&board, &out, &opt).unwrap();
     assert_ne!(again.id, made.id);
+}
+
+/// The marks of the sentence round a name are not part of the name, and the name stays in the sentence.
+#[test]
+fn a_question_names_its_parts_without_the_commas() {
+    let is = |line: &str, text: &str, about: &[&str]| {
+        let (t, a) = review::question(line);
+        assert_eq!((t.as_str(), a.iter().map(String::as_str).collect::<Vec<_>>()), (text, about.to_vec()), "{line}");
+    };
+    is("Is @U3 cool enough?", "Is U3 cool enough?", &["U3"]);
+    is("The supply (@U12, @U13) from @J4: is it right?", "The supply (U12, U13) from J4: is it right?", &["U12", "U13", "J4"]);
+    is("Are @U3's capacitors near @net:/RX_CLK_P?", "Are U3's capacitors near /RX_CLK_P?", &["U3", "net /RX_CLK_P"]);
+    is("Is @net:Net-(U1-Pad3) short, and (@net:Net-(U1-Pad4))?", "Is Net-(U1-Pad3) short, and (Net-(U1-Pad4))?", &["net Net-(U1-Pad3)", "net Net-(U1-Pad4)"]);
+    is("Is @net:~{RST} filtered, @net:USB_D- and @net:VIN+ too?", "Is ~{RST} filtered, USB_D- and VIN+ too?", &["net ~{RST}", "net USB_D-", "net VIN+"]);
+    // Listed after the sentence's end: shown beside the question, not in it.
+    is("Is the filter right? @C4 @C5", "Is the filter right?", &["C4", "C5"]);
+    is("Is the filter right? (@C4, @C5)", "Is the filter right?", &["C4", "C5"]);
+    is("Anything to change in @C4", "Anything to change in C4", &["C4"]);
+    is("@U1 @U1", "U1 U1", &["U1"]);
+    is("5 V @ 1 A, mail a@b.example", "5 V @ 1 A, mail a@b.example", &[]);
+}
+
+/// A page folder left from another version is said: it does not show what this one writes.
+#[test]
+fn a_page_of_another_version_is_said() {
+    let d = dir("oldpage");
+    let board = d.join("koe.kicad_pcb");
+    std::fs::write(&board, synth::board(&SynthParams { parts: 6, seed: 1, layers: 2, placed: true, ..Default::default() })).unwrap();
+    let old = d.join("page");
+    std::fs::create_dir_all(&old).unwrap();
+    for e in std::fs::read_dir(page()).unwrap().flatten().filter(|e| e.path().is_file()) {
+        std::fs::copy(e.path(), old.join(e.file_name())).unwrap();
+    }
+    std::fs::write(old.join("review.js"), "// an older page\n").unwrap();
+    let made = review::make(&board, &d.join("review"), &Options { page: Some(old), no_models: true, ..Default::default() }).unwrap();
+    assert!(made.warnings.iter().any(|w| w.contains("of another version")), "{:?}", made.warnings);
 }
 
 #[test]

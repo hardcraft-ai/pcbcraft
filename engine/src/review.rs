@@ -117,6 +117,17 @@ pub fn page_dir(given: Option<&Path>) -> Result<PathBuf, String> {
         })
 }
 
+/// The review page this command was built beside: the page reads what `make` writes, so the two
+/// go together. A page folder left from an older version showed no closing time and took no
+/// reviewer's key, and nothing said so.
+fn page_is_ours(page: &Path) -> bool {
+    let same = |name: &str, ours: &str| {
+        // A checkout on Windows may have other line ends than the page as released.
+        std::fs::read_to_string(page.join(name)).is_ok_and(|t| t.replace('\r', "") == ours.replace('\r', ""))
+    };
+    same("review.js", include_str!("../../app/dist/review.js")) && same("review.html", include_str!("../../app/dist/review.html"))
+}
+
 fn copy_dir(from: &Path, to: &Path, skip: &[&str]) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for e in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
@@ -262,9 +273,64 @@ fn what_of(name: &str) -> (&'static str, bool) {
     ("", false)
 }
 
+/// A question as it is read, and what it is about: `@U3` names a part, `@net:VCC` a net. What stands
+/// round the name - a bracket before it, a comma, a full stop, an `'s` after it - belongs to the
+/// sentence and not to the name; a closing bracket is the name's own where the name opens it, as in
+/// `Net-(U1-Pad3)`. In the middle of a sentence the name stays as a word of it; those listed after its
+/// end (`Is the filter right? @C4 @C5`) are left out, as the page shows them beside the question.
+pub fn question(line: &str) -> (String, Vec<String>) {
+    let mut about: Vec<String> = Vec::new();
+    // The words, and whether each is but a name; the last run of those is dropped after a sentence's end.
+    let mut words: Vec<(String, bool)> = Vec::new();
+    for w in line.split_whitespace() {
+        let at = w.find(|c: char| !"([{\"'“‘".contains(c)).unwrap_or(w.len());
+        let Some(rest) = w[at..].strip_prefix('@') else {
+            words.push((w.to_string(), false));
+            continue;
+        };
+        let (net, rest) = match rest.strip_prefix("net:") {
+            Some(r) => (true, r),
+            None => (false, rest),
+        };
+        let mut name = rest;
+        loop {
+            let opened = |o: char, c: char| name.matches(o).count() >= name.matches(c).count();
+            let cut = match name.chars().last() {
+                Some('.' | ',' | ':' | ';' | '?' | '!' | '"' | '\'' | '”' | '’') => true,
+                Some(')') => !opened('(', ')'),
+                Some(']') => !opened('[', ']'),
+                Some('}') => !opened('{', '}'),
+                _ => false,
+            };
+            if cut {
+                name = &name[..name.len() - name.chars().last().map_or(0, char::len_utf8)];
+            } else if let Some(n) = name.strip_suffix("'s").or_else(|| name.strip_suffix("’s")) {
+                name = n;
+            } else {
+                break;
+            }
+        }
+        if name.is_empty() {
+            words.push((w.to_string(), false));
+            continue;
+        }
+        let a = if net { format!("net {name}") } else { name.to_string() };
+        if !about.contains(&a) {
+            about.push(a);
+        }
+        let after = &rest[name.len()..];
+        words.push((format!("{}{name}{after}", &w[..at]), after.chars().all(|c| ",;.)]".contains(c))));
+    }
+    let end = words.iter().rposition(|(_, name)| !name).map_or(0, |i| i + 1);
+    if end > 0 && words[end - 1].0.trim_end_matches([')', '"', '\'', '”', '’']).ends_with(['?', '.', '!']) {
+        words.truncate(end);
+    }
+    (words.into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(" "), about)
+}
+
 /// The project's questions: open notes as the designer's questions, warnings to check, and the
 /// questions of a file.
-fn questions(path: &Path, opt: &Options, warnings: &mut Vec<String>) -> Vec<Json> {
+fn questions(path: &Path, opt: &Options, known: &dyn Fn(&str) -> bool, warnings: &mut Vec<String>) -> Vec<Json> {
     let mut out = Vec::new();
     let q = |id: String, group: &str, text: &str, why: &str, about: Vec<String>| {
         Json::obj(vec![
@@ -309,16 +375,11 @@ fn questions(path: &Path, opt: &Options, warnings: &mut Vec<String>) -> Vec<Json
                         continue;
                     }
                     let l = l.trim_start_matches(['-', '*']).trim();
-                    // @U3 or @net:VCC names what the question is about.
-                    let mut about = Vec::new();
-                    let mut words = Vec::new();
-                    for w in l.split_whitespace() {
-                        match w.strip_prefix('@') {
-                            Some(n) if !n.is_empty() => about.push(n.strip_prefix("net:").map(|n| format!("net {n}")).unwrap_or_else(|| n.to_string())),
-                            _ => words.push(w),
-                        }
+                    let (text, about) = question(l);
+                    for a in about.iter().filter(|a| !known(a)) {
+                        warnings.push(format!("{}:{}: the question names {a}, which is not on the board", f.display(), i + 1));
                     }
-                    out.push(q(format!("f{}", i + 1), &group, &words.join(" "), "", about));
+                    out.push(q(format!("f{}", i + 1), &group, &text, "", about));
                 }
             }
             Err(e) => warnings.push(format!("{}: {e}", f.display())),
@@ -453,6 +514,12 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
     let data = out.join("data");
     std::fs::create_dir_all(data.join("models")).map_err(|e| format!("{}: {e}", data.display()))?;
     let mut warnings = Vec::new();
+    if !page_is_ours(&page) {
+        warnings.push(format!(
+            "the page in {} is of another version than this pcbcraft: what a review holds (its closing time, the reviewers' links) may not show. Install the page of this version (install.sh, or sh rakenna.sh from the source), or name its folder with --page",
+            page.display()
+        ));
+    }
     let (whole, _) = crate::kicad::load(path)?;
     let variant = crate::variant::find(&whole, opt.variant.as_deref().unwrap_or(""))?;
     let board = crate::variant::apply(&whole, &variant)?;
@@ -543,7 +610,11 @@ pub fn make(path: &Path, out: &Path, opt: &Options) -> Result<Made, String> {
         })
         .collect();
 
-    let qs = questions(path, opt, &mut warnings);
+    let known = |a: &str| match a.strip_prefix("net ") {
+        Some(n) => board.nets.iter().any(|x| x == n),
+        None => board.parts.iter().any(|p| p.refdes == a),
+    };
+    let qs = questions(path, opt, &known, &mut warnings);
     let about = Notes::read(path)
         .ok()
         .map(|n| n.notes.iter().filter(|n| n.kind == "purpose").map(|n| n.text.trim().to_string()).collect::<Vec<_>>().join("\n\n"))

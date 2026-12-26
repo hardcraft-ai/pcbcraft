@@ -86,6 +86,20 @@ install() {
     cp -p "$f" "$b/.$n.new" && mv -f "$b/.$n.new" "$b/$n"
   done
   skills
+  page
+}
+# The page pcbcraft review puts into a review goes with the command too (app/dist in
+# ~/.local/share/pcbcraft/page, as install.sh puts a release's): left behind, it was a page that knew
+# nothing of what the newer command wrote into the review (PCB-525). The viewer's libraries are fetched
+# once into a source tree; where they cannot be, those installed before stay.
+page() {
+  s="$HOME/.local/share/pcbcraft/page"; d=../app/dist
+  if [ ! -f "$d/vendor/three.module.js" ]; then
+    (sh ../app/rakenna.sh vendor) >/dev/null 2>&1 || echo "the viewer's libraries were not fetched (sh app/rakenna.sh vendor)"
+  fi
+  mkdir -p "$s" || return 0
+  if [ -f "$d/vendor/three.module.js" ]; then rsync -a --delete --exclude demo "$d/" "$s/"
+  else rsync -a --delete --exclude demo --exclude vendor "$d/" "$s/"; fi || echo "the review page was not installed in $s"
 }
 # The skills go with the command they describe: a copy of skill/ in ~/.local/share/pcbcraft/skill, linked
 # into ~/.claude/skills as install.sh links a release's. A skill folder there that is not a link is left as it
