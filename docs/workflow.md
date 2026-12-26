@@ -106,7 +106,7 @@ Styles are starting points, not rules: `balanced`, `compact`, `roomy`, `grouped`
 
 `pcbcraft place BOARD --gpu` places on the machine's graphics processor instead: `--cands` placements at once (1024)
 from random starts, then `--gens` generations (10) in which the best are annealed again, and the best of all on the
-board. It starts from nothing: where the parts that are not locked stand now does not matter, and locked parts stay.
+board. It starts from nothing: where the parts that are not locked stand now does not guide it, and locked parts stay.
 Parts that stand in regular rows or grids on the board already, six and more of one footprint with the same step
 between them (the keys of a keyboard, lamps), stay as well, unless `--loose-rows` is given. Parts with pins on a zone that covers a part
 of the board only, a separate ground for instance, stand on that zone, unless `--loose-zones` is given. A part too large for any
@@ -115,6 +115,8 @@ other spot goes back to where it stood.
 The GPU ranks its candidates by the length of their wires, which does not tell what will route. Up to 32 of them,
 unlike each other, are therefore made free of overlap and measured on the board, and the one is taken whose wires want
 least through the places where the pins stand thick. The line `crowd` gives that figure before and after.
+Where the board was placed already and even that one is more crowded than the parts as they stood, or has more pads too near each other, they are left as they
+stood and the line `kept` says so; `--anyway` takes the new placement all the same.
 It takes `--seed`, `--snap` and `--fit`; the styles and the other options are the processor's placer's. A program
 beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcraft-gpu info` names the GPU and what it
 can hold. What the run prints:
