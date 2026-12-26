@@ -544,8 +544,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the routing before it, 10 minutes at the least; none = no limit); it
                            tries the cheapest nets first, tells how far it is every 30 s, and
                            names what it left (route --rest goes on from there)
-      --max-minutes M      how long the routing and the rescue may take together (default 120;
-                           none = no limit): a board far too crowded otherwise goes on for hours.
+      --max-minutes M      how long the routing, the rescue and the tidying may take together
+                           (default 120; none = no limit; the tidying gets a twentieth of it at the
+                           least): a board far too crowded otherwise goes on for hours.
                            What is laid by then is kept, free of overlap, and it is told
       --jobs J             the rescue tries open nets on J cores side by side, then keeps for
                            good only what gained there (default: the cores but one, as many as
@@ -3400,7 +3401,12 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
     }
     print_failed(&b, &r);
-    pcbcraft::finish::tighten_after(&mut b, &before, &finish_of(&a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+    // The tidying after it within what is left of the run's time, a twentieth of it at the least.
+    let finish = || {
+        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64());
+        pcbcraft::finish::Finish { until: (left > 0.0).then(|| std::time::Instant::now() + std::time::Duration::from_secs_f64(left * 60.0)), ..finish_of(&a) }
+    };
+    pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
     // What the tightening freed: the nets left open, tried once more one by one.
     {
         let t1 = std::time::Instant::now();
@@ -3408,7 +3414,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         if !late.is_empty() {
             let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
             println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
-            pcbcraft::finish::tighten_after(&mut b, &before, &finish_of(&a), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+            pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
         }
     }
     for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
@@ -3603,6 +3609,7 @@ fn finish_of(a: &Args) -> pcbcraft::finish::Finish {
         own_size: a.has("width") || a.has("gap"),
         pair: a.has("pair"),
         matched: a.board().map(|p| pcbcraft::finish::matched_nets(&p)).unwrap_or_default(),
+        until: None,
     }
 }
 
@@ -8324,7 +8331,7 @@ fn tighten_cmd(argv: &[String]) -> Result<bool, String> {
     let nets: Vec<usize> = if a.pos.len() > 1 { net_list(&b, &a.pos[1..])? } else { Vec::new() };
     let out = a.out(&path)?;
     let chk0 = drc::check(&b);
-    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole"]);
+    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &nets, &["clearance", "edge", "keepout", "via_pad", "hole_to_hole"], None);
     if kept.all {
         return Err("tightening made the board check worse (a fault or an open link more), and giving the nets at fault their copper back did not mend it: nothing written. Name the nets to pull tight (pcbcraft tighten BOARD NET...) to find which".into());
     }

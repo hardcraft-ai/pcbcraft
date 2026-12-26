@@ -143,8 +143,9 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
     let near = |p: Pt, q: Pt| p.dist(q) < 1e-4;
     let (mut done, mut left) = (0, 0);
     let todo: Vec<Entry> = entries(b).into_iter().filter(|e| nets.contains(&b.tracks[e.track].net) && !b.tracks[e.track].locked).collect();
+    // The pads stay where they are, whatever is laid.
+    let pads = b.abs_pads();
     for en in todo {
-        let pads = b.abs_pads();
         let Some(a) = pads.iter().find(|p| p.part == en.part && p.pad == en.pad).cloned() else { continue };
         // The track may have been laid again with another entry: find it anew.
         let Some(j) = b.tracks.iter().position(|t| t.net == a.net && !t.locked && a.layers & (1 << t.layer) != 0 && kind_of(&a, t).is_some()) else { continue };
@@ -186,7 +187,7 @@ pub fn straighten(b: &mut Board, nets: &[usize]) -> (usize, usize) {
             if b.vias.iter().any(|v| v.net == t.net && near(v.pos, last)) || pads.iter().any(|p| p.net == t.net && !(p.part == a.part && p.pad == a.pad) && p.shape.sdf(last) <= 1e-6) {
                 break;
             }
-            let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| !pieces.contains(k) && x.net == t.net && x.layer == t.layer && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
+            let next: Vec<usize> = b.tracks.iter().enumerate().filter(|(k, x)| x.net == t.net && x.layer == t.layer && !pieces.contains(k) && (near(x.a, last) || near(x.b, last))).map(|(k, _)| k).collect();
             // Where the track changes its width (a neck ends) the chain ends too: what is laid
             // again is laid at one width.
             if next.len() != 1 || b.tracks[next[0]].locked || (b.tracks[next[0]].width - t.width).abs() > 1e-6 {

@@ -311,7 +311,7 @@ fn lay_one(b: &mut Board, c: &Saved, p: &crate::route::RouteParams, matched: &[S
         return Ok(false);
     }
     let before = crate::finish::without(&start, &done.taken_up);
-    let f = crate::finish::Finish { no_tighten: r.no_tighten, own_size: r.track.is_some() || r.gap.is_some(), pair: r.pair.is_some(), matched: matched.to_vec() };
+    let f = crate::finish::Finish { no_tighten: r.no_tighten, own_size: r.track.is_some() || r.gap.is_some(), pair: r.pair.is_some(), matched: matched.to_vec(), until: None };
     crate::finish::finish_run(b, &before, &done, &ask, &laid.walls, &p, &f, say);
     Ok(true)
 }

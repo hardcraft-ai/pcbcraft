@@ -245,10 +245,22 @@ fn a_track_that_comes_back_over_its_pad_loses_the_loop() {
 fn what_holds_is_kept_and_no_net_is_given_back() {
     let detour = [(5.0, 10.0), (8.0, 10.0), (10.0, 8.0), (10.0, 6.0), (10.2, 6.0), (14.2, 10.0), (15.0, 10.0)];
     let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &run(1, &detour)));
-    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &[], &["clearance", "edge", "keepout", "via_pad"]);
+    let (rep, kept, chk) = tighten::tighten_kept(&mut b, &[], &["clearance", "edge", "keepout", "via_pad"], None);
     assert!(rep.nets == 1 && kept.back.is_empty() && !kept.all, "{rep:?} {kept:?}");
     assert_eq!(chk.missing_links(), 0);
     assert!((rep.after_mm - 10.0).abs() < 1e-3, "{rep:?}");
+}
+
+/// Past its time the tightening leaves the copper as routed, and says how many nets it did not
+/// come to.
+#[test]
+fn past_its_time_the_copper_stays_as_routed() {
+    let detour = [(5.0, 10.0), (8.0, 10.0), (10.0, 8.0), (10.0, 6.0), (10.2, 6.0), (14.2, 10.0), (15.0, 10.0)];
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + &run(1, &detour)));
+    let was: Vec<_> = b.tracks.iter().map(|t| t.key()).collect();
+    let (rep, kept, _) = tighten::tighten_kept(&mut b, &[1], &["clearance"], Some(std::time::Instant::now()));
+    assert!(rep.nets == 0 && rep.late == 1 && kept.back.is_empty(), "{rep:?} {kept:?}");
+    assert_eq!(b.tracks.iter().map(|t| t.key()).collect::<Vec<_>>(), was);
 }
 
 /// A board that was routed comes with that routing in it, and routing it again takes all of it
