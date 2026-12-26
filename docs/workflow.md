@@ -119,7 +119,8 @@ The GPU ranks its candidates by the length of their wires, which does not tell w
 unlike each other, are therefore made free of overlap and measured on the board, and the one is taken whose wires want
 least through the places where the pins stand thick. The line `crowd` gives that figure before and after.
 Where the board was placed already and even that one is more crowded than the parts as they stood, or has more pads too near each other, they are left as they
-stood and the line `kept` says so; `--anyway` takes the new placement all the same.
+stood and the line `kept` says so; `--anyway` takes the new placement all the same. A placement that is at most half as
+crowded again is taken where it leaves half the courtyard overlaps or fewer.
 It takes `--seed`, `--snap` and `--fit`; the styles and the other options are the processor's placer's. A program
 beside `pcbcraft` does it, `pcbcraft-gpu`, which comes with the release; `pcbcraft-gpu info` names the GPU and what it
 can hold. What the run prints:

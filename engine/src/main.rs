@@ -406,7 +406,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --anyway             with --gpu: take the new placement also where it is more crowded than the
                            parts as they stood, or has more pads too near each other. Otherwise
                            a board already placed is then left as it is, for the routing leaves
-                           more nets open on the new one
+                           more nets open on the new one; up to 1.5 times as crowded is taken
+                           where it leaves half the courtyard overlaps or fewer
       --loose-zones        with --gpu: let parts leave the zone of their ground or supply where it
                            covers a part of the board only; they stand on it otherwise
       --loose-rows         with --gpu: move also the parts that stand in regular rows or grids

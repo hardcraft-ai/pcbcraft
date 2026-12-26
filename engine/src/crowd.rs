@@ -84,32 +84,44 @@ pub fn crowd(board: &Board) -> f64 {
     want.iter().zip(&pins).map(|(w, p)| w * p).sum::<f64>() * sq * sq
 }
 
+/// The new placement may be this many times as crowded and still be taken for its fewer overlaps.
+const CROWDED_FOR_ROOM: f64 = 1.5;
+
 /// Why the board as it stood is the better start for the routing than a new placement of it, if it
 /// is: the new one has more parts badly placed, or as many and is more crowded. Parts fresh from a
 /// schematic lie in a heap or beside the board: those are faults, and any placement beats them.
+/// A placement a little more crowded that halves the courtyard overlaps, at least, is taken all the
+/// same: parts on one another are work left for a person as open nets are.
 ///
 /// On 173 boards of people placed anew on the GPU, 54 came out more crowded and a few with pads too
 /// near each other; with those left as they stood the routing leaves about 390 nets open and not
-/// 514 (PCB-527).
+/// 514 (PCB-527). Of 56 boards left so, 21 have half their overlaps or fewer when placed anew: with
+/// those taken 175 nets are open and not 152, the faults are 743 and not 1020.
 pub fn better_before(before: &Board, after: &Board) -> Option<String> {
-    let (was, now) = (misplaced(before), misplaced(after));
+    let ((was, lay), (now, lie)) = (misplaced(before), misplaced(after));
     match was.cmp(&now) {
         std::cmp::Ordering::Less => Some(format!("the best new placement has {now} fault(s) of place (pads or an edge too near, a part off the board or in a closed area, a pad where no track may go), they have {was}")),
-        std::cmp::Ordering::Equal if crowd(after) > crowd(before) => Some("every new placement is more crowded, and the routing would likely leave more nets open".into()),
-        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => None,
+        std::cmp::Ordering::Equal => {
+            let (old, new) = (crowd(before), crowd(after));
+            let roomier = lay > 0 && 2 * lie <= lay && new <= CROWDED_FOR_ROOM * old;
+            (new > old && !roomier).then(|| "every new placement is more crowded, and the routing would likely leave more nets open".into())
+        }
+        std::cmp::Ordering::Greater => None,
     }
 }
 
 /// The faults of the parts' places alone, the copper left out: parts with their middle off the
-/// board, pads too near each other or the edge or where no track may go, parts in areas closed to them.
-fn misplaced(board: &Board) -> usize {
+/// board, pads too near each other or the edge or where no track may go, parts in areas closed to
+/// them. Beside them the courtyard overlaps a placement can change.
+fn misplaced(board: &Board) -> (usize, usize) {
     let mut b = board.clone();
     b.tracks.clear();
     b.vias.clear();
     let bb = b.bbox();
     let off = if b.edges.is_empty() { 0 } else { b.parts.iter().filter(|p| !p.pads.is_empty() && !bb.contains(p.abs_body().center())).count() };
     let chk = crate::drc::check(&b);
-    off + crate::gplace::trackless::unreached(&b) + ["clearance", "edge", "keepout"].iter().map(|k| chk.count(k)).sum::<usize>()
+    let faults = off + crate::gplace::trackless::unreached(&b) + ["clearance", "edge", "keepout"].iter().map(|k| chk.count(k)).sum::<usize>();
+    (faults, chk.count("courtyard").saturating_sub(chk.courtyard_fixed(&b)))
 }
 
 /// Each square the mean of the squares round it, those beyond the board nought.
