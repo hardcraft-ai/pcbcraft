@@ -94,14 +94,14 @@ pub fn crowd(board: &Board) -> f64 {
 pub fn better_before(before: &Board, after: &Board) -> Option<String> {
     let (was, now) = (misplaced(before), misplaced(after));
     match was.cmp(&now) {
-        std::cmp::Ordering::Less => Some(format!("the best new placement has {now} fault(s) of place (pads or an edge too near, a part off the board or in a closed area), they have {was}")),
+        std::cmp::Ordering::Less => Some(format!("the best new placement has {now} fault(s) of place (pads or an edge too near, a part off the board or in a closed area, a pad where no track may go), they have {was}")),
         std::cmp::Ordering::Equal if crowd(after) > crowd(before) => Some("every new placement is more crowded, and the routing would likely leave more nets open".into()),
         std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => None,
     }
 }
 
 /// The faults of the parts' places alone, the copper left out: parts with their middle off the
-/// board, pads too near each other or the edge, parts in areas closed to them.
+/// board, pads too near each other or the edge or where no track may go, parts in areas closed to them.
 fn misplaced(board: &Board) -> usize {
     let mut b = board.clone();
     b.tracks.clear();
@@ -109,7 +109,7 @@ fn misplaced(board: &Board) -> usize {
     let bb = b.bbox();
     let off = if b.edges.is_empty() { 0 } else { b.parts.iter().filter(|p| !p.pads.is_empty() && !bb.contains(p.abs_body().center())).count() };
     let chk = crate::drc::check(&b);
-    off + ["clearance", "edge", "keepout"].iter().map(|k| chk.count(k)).sum::<usize>()
+    off + crate::gplace::trackless::unreached(&b) + ["clearance", "edge", "keepout"].iter().map(|k| chk.count(k)).sum::<usize>()
 }
 
 /// Each square the mean of the squares round it, those beyond the board nought.

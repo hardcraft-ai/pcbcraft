@@ -1001,7 +1001,9 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             }
         }
     }
-    // Areas closed to a part's classes, and the edge its classes wish for.
+    // Areas closed to a part's classes, those no track could reach its pads in, and the edge its
+    // classes wish for.
+    let trackless = crate::gplace::trackless::Trackless::of(board, &|i| items[i].movable);
     for i in 0..n_parts {
         let classes = &board.parts[i].classes;
         let shut = board
@@ -1010,6 +1012,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
             .filter(|w| classes.contains(&w.0))
             .flat_map(|w| board.areas.iter().filter(move |a| a.0 == w.1))
             .map(|a| a.1.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }))
+            .chain(trackless.walls_of(i))
             .collect();
         // The part's own field (PCBCraft Edge, from its symbol) before its classes' wish.
         let edge = crate::classes::field_edge(&board.parts[i]).or_else(|| board.part_edge.iter().find(|w| classes.contains(&w.0)).and_then(|w| crate::classes::EDGES.iter().position(|e| *e == w.1)).map(|k| k as u8));
@@ -1037,7 +1040,7 @@ pub fn place(board: &mut Board, p: &PlaceParams, cb: &mut dyn FnMut(&Board, &Pla
     let wished = foes.iter().map(|f| f.len()).sum::<usize>() / 2;
     // Wishes cost time to weigh: they are looked at only on a board that has some.
     let wishing = wished > 0 || items.iter().any(|it| it.edge.is_some());
-    let mut keep_off: Vec<(Aabb, u8)> = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).map(|k| (k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b }), 3)).collect();
+    let mut keep_off: Vec<(Aabb, u8)> = board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3).flat_map(|k| crate::gplace::trackless::boxes_of(&k.poly)).map(|b| (b, 3)).collect();
     keep_off.extend(locked_copper(board));
     let mut st = State { items, nets, inner: region.grow(-p.edge_margin), region, mask, scratch: Vec::new(), foes, keep_off };
     for n in 0..st.nets.len() {

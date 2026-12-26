@@ -28,7 +28,9 @@ pub struct Legal {
     pub tight: usize,
     pub close: usize,
     pub back: Vec<usize>,
-    /// Parts put off the zone they belong on, for want of room there.
+    /// Parts turned another way round to reach both sides of an area no track may enter, and how.
+    pub turned: Vec<(usize, u32)>,
+    /// Parts put off the zone they belong on, or with pads no track reaches, for want of room.
     pub away: usize,
     pub stuck: Vec<usize>,
 }
@@ -44,7 +46,7 @@ impl Legal {
             v.push(format!("{} with their courtyard on another's, the pads clear", self.close));
         }
         if self.away > 0 {
-            v.push(format!("{} off the zone of their ground or supply, there was no room on it", self.away));
+            v.push(format!("{} off the zone of their ground or supply or where no track reaches their pads, there was no other room", self.away));
         }
         if !self.back.is_empty() {
             v.push(format!("{} back where they stood, there is no other room for them", self.back.len()));
@@ -117,23 +119,30 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         let e = pr.ext[i * 4];
         (e[2] - e[0]) * (e[3] - e[1])
     };
-    order.sort_by(|a, b| area(*b).total_cmp(&area(*a)));
+    // A part across an area no track may enter has few spots: before the rest.
+    order.sort_by(|a, b| pr.trackless.across(*b).cmp(&pr.trackless.across(*a)).then(area(*b).total_cmp(&area(*a))));
     let mut out = Legal::default();
     for i in order {
         let (lo, hi) = range(i);
         let sides = pr.sides(i);
         // Its homes hold while there is room in them.
         let home = Cell::new(true);
+        let mut turned = false;
         let free = |p: [f32; 2], placed: &[Stands], need: Need| {
             // A part bound to an edge looks along it only.
             if pr.edge[i] != 0 && pr.hold(i, p, turn[i].get()) != p {
                 return false;
             }
+            // A spot counted out is inside, whichever way round.
+            let (lo, hi) = if pr.spots[i].is_empty() { (lo, hi) } else { range(i) };
             if p[0] < lo[0] - 1e-4 || p[0] > hi[0] + 1e-4 || p[1] < lo[1] - 1e-4 || p[1] > hi[1] + 1e-4 {
                 return false;
             }
             let me = stands(i, p);
             if pr.blocks.iter().any(|(b, s)| s & (if home.get() { sides } else { sides & SIDES }) != 0 && boxes_meet(&me.body, b)) {
+                return false;
+            }
+            if home.get() && pr.trackless.meets(i, &pr.pads[i * 4 + (turn[i].get() & 3) as usize], p) {
                 return false;
             }
             !placed.iter().any(|o| {
@@ -186,10 +195,29 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         let far = (REACH / FAR_STEP) as i32;
         let mut found = None;
         let steps = [(Need::Room, true), (Need::Body, true), (Need::Room, false), (Need::Body, false), (Need::Pads, true), (Need::Pads, false)];
-        let at_home = sides & !SIDES != 0;
+        let at_home = sides & !SIDES != 0 || !pr.trackless.walls.is_empty();
         for (k, (need, near)) in steps[..if at_home { 4 } else { 0 }].iter().chain(&steps).copied().enumerate() {
             home.set(at_home && k < 4);
-            let spot = if near { look(need, STEP, 0, REACH, &placed) } else { look(need, FAR_STEP, far, whole, &placed) };
+            // A part across an area no track may enter has its few spots counted out: the nearest
+            // that is free, with the way round it asks.
+            let spot = if k < 4 && !pr.spots[i].is_empty() {
+                let was = turn[i].get();
+                let away = |p: &[f32; 2]| (p[0] - pos[i][0]).hypot(p[1] - pos[i][1]);
+                let mut best: Option<(u32, [f32; 2])> = None;
+                for (r, p) in pr.spots[i].iter().filter(|_| !near) {
+                    turn[i].set(*r);
+                    if best.is_none_or(|b| away(p) < away(&b.1)) && free(*p, &placed, need) {
+                        best = Some((*r, *p));
+                    }
+                }
+                turned = best.is_some();
+                turn[i].set(best.map_or(was, |b| b.0));
+                best.map(|b| b.1)
+            } else if near {
+                look(need, STEP, 0, REACH, &placed)
+            } else {
+                look(need, FAR_STEP, far, whole, &placed)
+            };
             if let Some(p) = spot {
                 found = Some((p, need));
                 break;
@@ -215,6 +243,9 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
                 out.moved += ((p[0] - pos[i][0]).abs().max((p[1] - pos[i][1]).abs()) > 1e-3) as usize;
                 out.tight += (need == Need::Body) as usize;
                 out.close += (need == Need::Pads) as usize;
+                if turned && home.get() {
+                    out.turned.push((i, turn[i].get()));
+                }
                 pos[i] = p;
             }
             // Where it stood it lay on others too, but that was somebody's choice: this is not.

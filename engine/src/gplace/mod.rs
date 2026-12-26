@@ -24,6 +24,7 @@ pub mod legal;
 pub mod netq;
 pub mod problem;
 pub mod homes;
+pub mod trackless;
 pub mod rows;
 
 #[cfg(not(target_arch = "wasm32"))]

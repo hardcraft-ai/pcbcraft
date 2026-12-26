@@ -94,6 +94,12 @@ pub struct Problem {
     pub blocks: Vec<([f32; 4], u32)>,
     /// Per part, the bits of the zones it stands on (`homes`), as in `blocks`.
     pub homes: Vec<u32>,
+    /// The areas no track may enter: closed to pads, and in `blocks` to most bodies.
+    pub trackless: super::trackless::Trackless,
+    /// Per part, where it can stand and how turned when it has pads on both sides of such an area
+    /// (`Trackless::across`): with every pad on its own side, whatever other parts do. Empty for
+    /// the rest, and for one with no such spot.
+    pub spots: Vec<Vec<(u32, [f32; 2])>>,
     /// Per part and turn (4 per part), its pads as boxes round its middle, grown by half the
     /// clearance, with their sides as in `blocks`: what must not meet where bodies have to.
     pub pads: Vec<Vec<([f32; 4], u32)>>,
@@ -283,6 +289,8 @@ impl Problem {
             fix_turn: vec![-1; np],
             blocks: Vec::new(),
             homes: Vec::new(),
+            trackless: Default::default(),
+            spots: Vec::new(),
             pads: Vec::new(),
             ease,
             n_real: 0,
@@ -492,7 +500,7 @@ impl Problem {
         p.inner = words(&inner);
         // What is closed to parts: areas, the room outside an outline that is no plain rectangle.
         for k in board.keepouts.iter().filter(|k| k.no_parts && k.poly.len() >= 3) {
-            walls.push((words(&k.poly.iter().fold(Aabb::empty(), |mut b, q| { b.add(*q); b })), 3 | INNER as u32));
+            walls.extend(super::trackless::boxes_of(&k.poly).iter().map(|b| (words(b), 3 | INNER as u32)));
         }
         if board.edges.len() > 4 {
             walls.extend(outside_of(&Mask::build(&board.edges, outline, margin(ease)), &inner).iter().map(|b| (words(b), 3 | INNER as u32)));
@@ -500,13 +508,44 @@ impl Problem {
         let homes = super::homes::homes(board, &|i| p.movable[i]);
         walls.extend(homes.walls.iter().map(|(b, s)| (words(b), *s)));
         p.homes = homes.of;
+        // And where no track may go: to the bodies whose pads would be left there.
+        p.trackless = super::trackless::Trackless::of(board, &|i| p.movable[i]);
+        walls.extend(p.trackless.walls.iter().map(|(b, s)| (words(b), s << super::homes::DRY)));
+        for i in (0..np).filter(|i| p.movable[*i]) {
+            // A part across such an area stands on the ground of one side with half its pads only.
+            if p.trackless.across(i) {
+                p.homes[i] = 0;
+            }
+            p.homes[i] |= p.trackless.body_bits(i) << super::homes::DRY;
+        }
         let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
         walls.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
         let mut copper: Vec<([f32; 4], u32)> = locked_copper(board).iter().map(|(b, s)| (words(b), *s as u32)).collect();
         copper.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
         walls.extend(copper);
         p.blocks = walls;
+        p.spots = (0..np).map(|i| if p.movable[i] && p.trackless.across(i) { p.spots_of(i) } else { Vec::new() }).collect();
         p
+    }
+
+    fn spots_of(&self, i: usize) -> Vec<(u32, [f32; 2])> {
+        const STEP: f32 = 0.25;
+        let mut out = Vec::new();
+        for r in (0..4).filter(|r| self.fix_turn[i] < 0 || self.fix_turn[i] as u32 == *r) {
+            let (e, h) = (self.ext_of(i, r), self.halo[i]);
+            let (lo, hi) = ([self.inner[0] - e[0] - h, self.inner[1] - e[1] - h], [self.inner[2] - e[2] + h, self.inner[3] - e[3] + h]);
+            let steps = |k: usize| if hi[k] < lo[k] { 0 } else { ((hi[k] - lo[k]) / STEP) as usize + 1 };
+            let pads = &self.pads[i * 4 + r as usize];
+            for y in 0..steps(1) {
+                for x in 0..steps(0) {
+                    let p = [lo[0] + x as f32 * STEP, lo[1] + y as f32 * STEP];
+                    if self.trackless.reached(i, pads, p) && self.block_overlap(i, p, r, self.blocks.len()) <= 0.0 {
+                        out.push((r, p));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// How many of the `blocks` the GPU weighs: every step of every part looks at all of them, so
@@ -661,6 +700,8 @@ impl Problem {
         // A question that says nothing of the nets' charge factors has 1 for every net.
         let net_q = if j.get("net_q").is_some() { f("net_q") } else { vec![1.0; u("net_range").len() / 2] };
         let p = Problem {
+            trackless: Default::default(),
+            spots: vec![Vec::new(); np],
             np,
             movable: u("movable").iter().map(|m| *m != 0).collect(),
             side: u("side"),
