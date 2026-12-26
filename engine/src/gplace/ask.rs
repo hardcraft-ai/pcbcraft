@@ -100,6 +100,9 @@ pub fn place_how(board: &mut Board, cands: usize, gens: usize, seed: u64, fit: b
     if let Some(n) = super::homes::homes(&b, &|i| pr.movable[i]).note(&b) {
         say(format!("  note     {n}"));
     }
+    if let Some(n) = pr.trackless.note(&pr.refdes) {
+        say(format!("  note     {n}"));
+    }
     if let Some(a) = super::problem::around_of(how.angle) {
         pr.around = a;
     }

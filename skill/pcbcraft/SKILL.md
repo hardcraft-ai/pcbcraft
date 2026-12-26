@@ -93,7 +93,9 @@ parts, locked parts staying. It places from nothing, so not on a placement the u
 stand in regular rows or grids on the board already (keys, lamps, their diodes) stay, and a `note` tells how many
 (`--loose-rows` moves them too). Where the zone of a ground or a supply covers a part of the board only (a
 galvanically separate side, a high-voltage end), the parts with pins on it stand on it; the `note` line names those nets,
-and `--loose-zones` lets the parts leave. Draw such zones before placing, for they say where the parts belong. Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
+and `--loose-zones` lets the parts leave. Draw such zones before placing, for they say where the parts belong. An
+isolation gap likewise: a rule area without tracks on every layer keeps pads out and each net on the side of its locked
+pads, with the isolators across. Of up to 32 unlike placements it takes the least crowded; the `crowd` line gives that
 figure before and after (wires wanted where the pins stand thick, less is better, comparable on one board only). Where the
 board was placed already and every new placement is more crowded or has more faults of place, the parts stay as they stood and a `kept` line says
 so: tell the user, and try another `--seed` or `--anyway` (takes the new one) only to route both and compare. Parts it names as back where they stood had no other room. Read its `overlaps` and

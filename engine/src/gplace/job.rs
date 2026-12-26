@@ -261,6 +261,9 @@ pub fn apply_settled(pr: &Problem, board: &mut Board, pos: &mut [[f32; 2]], turn
     for &i in &legal.back {
         turn[i] = 0;
     }
+    for &(i, r) in &legal.turned {
+        turn[i] = r;
+    }
     let turn = &turn[..];
     pr.apply(board, pos, turn);
     // A trial (PCB-395): the parts then turned to any angle (PCBCRAFT_GPLACE_ANYTURN=step[,rounds],

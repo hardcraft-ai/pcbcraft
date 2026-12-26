@@ -19,6 +19,9 @@ const FIRST: u32 = 8;
 pub const SIDES: u32 = 7;
 /// So many homes at the most, those with the most pins first.
 const MOST: usize = 16;
+/// The first of the bits after the homes' own: areas no track may enter and the islands they leave
+/// (`trackless`).
+pub(super) const DRY: u32 = FIRST + MOST as u32;
 /// A zone with fewer pins is a pour round a single part, drawn after it was placed.
 const PINS: usize = 6;
 /// Copper over less of the board than this is such a pour too; over more, it is everywhere.
@@ -47,7 +50,8 @@ impl Homes {
 }
 
 /// A grid over the board, cell by cell.
-struct Cells {
+#[derive(Clone, Debug)]
+pub(super) struct Cells {
     lo: Pt,
     step: f64,
     nx: usize,
@@ -55,11 +59,37 @@ struct Cells {
 }
 
 impl Cells {
-    fn at(&self, c: usize) -> Pt {
+    pub(super) fn over(bb: Aabb, step: f64) -> Cells {
+        Cells { lo: bb.lo, step, nx: (bb.w() / step).ceil().max(1.0) as usize, ny: (bb.h() / step).ceil().max(1.0) as usize }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.nx * self.ny
+    }
+
+    /// The cell a point lies in, if any.
+    pub(super) fn cell(&self, p: Pt) -> Option<usize> {
+        let (x, y) = ((p.x - self.lo.x) / self.step, (p.y - self.lo.y) / self.step);
+        (x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.ny).then(|| y as usize * self.nx + x as usize)
+    }
+
+    /// The cells a box touches; none where it reaches past the board.
+    pub(super) fn under(&self, b: &Aabb) -> Option<impl Iterator<Item = usize> + '_> {
+        let (a, z) = (self.cell(b.lo)?, self.cell(b.hi)?);
+        Some((a / self.nx..=z / self.nx).flat_map(move |y| (a % self.nx..=z % self.nx).map(move |x| y * self.nx + x)))
+    }
+
+    /// The cells side by side with one.
+    pub(super) fn beside(&self, c: usize) -> [Option<usize>; 4] {
+        let (x, y) = (c % self.nx, c / self.nx);
+        [(x > 0).then(|| c - 1), (x + 1 < self.nx).then(|| c + 1), (y > 0).then(|| c - self.nx), (y + 1 < self.ny).then(|| c + self.nx)]
+    }
+
+    pub(super) fn at(&self, c: usize) -> Pt {
         Pt::new(self.lo.x + ((c % self.nx) as f64 + 0.5) * self.step, self.lo.y + ((c / self.nx) as f64 + 0.5) * self.step)
     }
 
-    fn area(&self, on: &[bool]) -> f64 {
+    pub(super) fn area(&self, on: &[bool]) -> f64 {
         on.iter().filter(|x| **x).count() as f64 * self.step * self.step
     }
 
@@ -78,7 +108,7 @@ impl Cells {
     }
 
     /// The cells that are not `on`, as boxes: runs along x, joined downwards.
-    fn boxes_off(&self, on: &[bool]) -> Vec<Aabb> {
+    pub(super) fn boxes_off(&self, on: &[bool]) -> Vec<Aabb> {
         let mut done = Vec::new();
         let mut open: Vec<(usize, usize, usize)> = Vec::new();
         for y in 0..=self.ny {
@@ -115,8 +145,8 @@ pub fn homes(board: &Board, moves: &dyn Fn(usize) -> bool) -> Homes {
     }
     let bb = board.bbox();
     let step = (bb.w().max(bb.h()) / 200.0).max(0.5);
-    let g = Cells { lo: bb.lo, step, nx: (bb.w() / step).ceil().max(1.0) as usize, ny: (bb.h() / step).ceil().max(1.0) as usize };
-    let n = g.nx * g.ny;
+    let g = Cells::over(bb, step);
+    let n = g.len();
     let mask = (board.edges.len() > 4).then(|| Mask::build(&board.edges, bb, 0.0));
     let inside: Vec<bool> = (0..n).map(|c| !mask.as_ref().is_some_and(|m| m.blocked(g.at(c)))).collect();
     let whole = g.area(&inside);

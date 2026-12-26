@@ -109,8 +109,11 @@ from random starts, then `--gens` generations (10) in which the best are anneale
 board. It starts from nothing: where the parts that are not locked stand now does not guide it, and locked parts stay.
 Parts that stand in regular rows or grids on the board already, six and more of one footprint with the same step
 between them (the keys of a keyboard, lamps), stay as well, unless `--loose-rows` is given. Parts with pins on a zone that covers a part
-of the board only, a separate ground for instance, stand on that zone, unless `--loose-zones` is given. A part too large for any
-other spot goes back to where it stood.
+of the board only, a separate ground for instance, stand on that zone, unless `--loose-zones` is given. Pads keep out of
+rule areas no track may enter, though parts may stand there, and where such areas cut the board in two (the gap round a
+high-voltage side), the parts of a net stay on the side of its locked pads; an isolator stands across. What a part has
+on the other side of the board, a key switch its holes and the pads of its socket, keeps off the parts and the locked
+copper there. A part too large for any other spot goes back to where it stood.
 
 The GPU ranks its candidates by the length of their wires, which does not tell what will route. Up to 32 of them,
 unlike each other, are therefore made free of overlap and measured on the board, and the one is taken whose wires want
