@@ -113,6 +113,16 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
         let (a, b) = (&pr.yards[i * 4 + (turn[i].get() & 3) as usize], &pr.yards[j * 4 + (turn[j].get() & 3) as usize]);
         boxes_meet(&at(&a[1], p), &at(&b[0], q)) || boxes_meet(&at(&a[0], p), &at(&b[1], q))
     };
+    // A part's pads and holes on the other side of the board, and whether they come on another part
+    // there: on its body, or where the board has no room for that on its pads.
+    let far = |i: usize| pr.far[i * 4 + (turn[i].get() & 3) as usize].as_slice();
+    let pokes = |pads: &[([f32; 4], u32)], p: [f32; 2], o: &Stands, q: [f32; 2], need: Need| {
+        pads.iter().any(|(a, sa)| {
+            let a = at(a, p);
+            need != Need::Pads && sa & pr.sides(o.i) != 0 && boxes_meet(&a, &o.body)
+                || boxes_meet(&a, &o.pads) && pr.pads[o.i * 4 + (turn[o.i].get() & 3) as usize].iter().any(|(b, sb)| sa & sb != 0 && boxes_meet(&a, &at(b, q)))
+        })
+    };
     let mut placed: Vec<Stands> = (0..pr.np).filter(|i| !pr.movable[*i] && pr.side[*i] != 0).map(|i| stands(i, pos[i])).collect();
     let mut order: Vec<usize> = (0..pr.np).filter(|i| pr.movable[*i]).collect();
     let area = |i: usize| {
@@ -145,8 +155,17 @@ pub fn legalize(pr: &Problem, pos: &mut [[f32; 2]], turn: &[u32]) -> Legal {
             if home.get() && pr.trackless.meets(i, &pr.pads[i * 4 + (turn[i].get() & 3) as usize], p) {
                 return false;
             }
+            // What it has on the side it does not count on: clear of what is closed there too.
+            let mine = far(i);
+            if mine.iter().any(|(a, sa)| pr.blocks.iter().any(|(b, s)| s & sa != 0 && boxes_meet(&at(a, p), b))) {
+                return false;
+            }
             !placed.iter().any(|o| {
                 let j = o.i;
+                let theirs = far(j);
+                if pokes(mine, p, o, pos[j], need) || pokes(theirs, pos[j], &me, p, need) {
+                    return true;
+                }
                 if sides & pr.sides(j) & SIDES == 0 {
                     return false;
                 }

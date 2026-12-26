@@ -103,6 +103,9 @@ pub struct Problem {
     /// Per part and turn (4 per part), its pads as boxes round its middle, grown by half the
     /// clearance, with their sides as in `blocks`: what must not meet where bodies have to.
     pub pads: Vec<Vec<([f32; 4], u32)>>,
+    /// Of those, the ones on a side its body does not count on (`side`), with that side alone: a
+    /// switch's holes and the pads of its socket on the back. Holes with their own room.
+    pub far: Vec<Vec<([f32; 4], u32)>>,
     /// The share of the usual spacing the parts have: 1, or less on a board too full for it.
     pub ease: f64,
     /// The first so many nets are the board's own; the rest hold parts together (ties, sheets).
@@ -292,6 +295,7 @@ impl Problem {
             trackless: Default::default(),
             spots: Vec::new(),
             pads: Vec::new(),
+            far: Vec::new(),
             ease,
             n_real: 0,
             n_quiet: 0,
@@ -326,6 +330,7 @@ impl Problem {
                 None => ease * full_halo(part),
             };
             let big = open(part, movable);
+            let own = sides_of(board, i);
             // Its pads in each turn, each with half the clearance; two of them clear touch at most.
             for r in 0..4 {
                 let a = if movable { part.rot + 90.0 * r as f64 } else { part.rot };
@@ -337,6 +342,12 @@ impl Problem {
                     (words(&b.grow(board.rules.clearance / 2.0)), pad_sides(d, nl))
                 });
                 p.pads.push(boxes.collect());
+                // Those on a side its body does not count on: a switch's holes, the pads of its socket.
+                let far = part.pads.iter().zip(&p.pads[4 * i + r]).filter(|(_, b)| b.1 & 3 & !own != 0).map(|(d, (b, s))| {
+                    let more = if d.kind == PadKind::Smd { 0.0 } else { (HOLE_ROOM - board.rules.clearance / 2.0).max(0.0) as f32 };
+                    ([b[0] - more, b[1] - more, b[2] + more, b[3] + more], s & 3 & !own)
+                });
+                p.far.push(far.collect());
             }
             if big {
                 let c = part.center();
@@ -344,7 +355,7 @@ impl Problem {
                 walls.extend(p.pads[4 * i].iter().map(|(b, s)| ([b[0] + x, b[1] + y, b[2] + x, b[3] + y], *s)));
             }
             p.movable.push(movable);
-            let side = if big { 0 } else { sides_of(board, i) };
+            let side = if big { 0 } else { own };
             // The holes of a part that stands still, on the side its body is not on.
             if !movable && (side == 1 || side == 2) {
                 walls.extend(part.holes().map(|(b, _)| (words(&part.abs_box(b).grow(HOLE_ROOM)), 3 - side)));
@@ -728,6 +739,7 @@ impl Problem {
             blocks: f("blocks").as_chunks::<4>().0.iter().copied().zip(u("block_sides")).collect(),
             homes: u("homes"),
             pads: Vec::new(),
+            far: Vec::new(),
             ease: j.get("ease").and_then(|v| v.as_f64()).unwrap_or(1.0),
             n_real: j.get("n_real").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
             n_quiet: j.get("n_quiet").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize,
