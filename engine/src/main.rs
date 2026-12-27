@@ -578,6 +578,10 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (or as many and fewer pads walled in); as long as the rounds took.
                            With --link too (--link open --learn 2): the nets asked are linked
                            again from the same start each round
+      --no-beside          leave a pad walled in as it is. Otherwise a whole routing that leaves
+                           links open ends with the last step of --learn: a via beside each
+                           pad walled in, never in it, kept where fewer links are open for
+                           it; a minute, or a tenth of the routing's time if that is more
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -3109,6 +3113,11 @@ fn route_link(a: &Args) -> Result<Linked, String> {
     Ok(Linked { written: true, good: done.good() })
 }
 
+/// The cores this run may use: those the service gave it, or the machine's.
+fn cores() -> usize {
+    pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+}
+
 /// `route --link … --learn N` (PCB-377): the rounds of `route --learn` for the nets asked. The
 /// walled-in balls and row pads of fine-pitch parts at the ends of what is left open get a via in
 /// the pad and the nets are linked again from the same start, at most N rounds, while a round
@@ -3150,29 +3159,7 @@ fn link_learning(start: &Board, b: &mut Board, ask: &pcbcraft::link::Ask, p: &mu
         println!("           the next route gives them again with: --in-pad {}", p.in_pad.join(","));
     }
     // A via of its own beside each pad still walled in, the nets in its way linked again.
-    let todo = pcbcraft::learn::walled(b, &done.check);
-    if todo.is_empty() {
-        return done;
-    }
-    let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
-    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((first_s * rounds as f64).max(60.0));
-    let mut now = pcbcraft::learn::score(b);
-    let first = now;
-    let mut gained = 0;
-    println!("learn      {} pad(s) still walled in: a via beside each tried, {cores} place(s) side by side", todo.len());
-    for (i, &(q, d)) in todo.iter().enumerate() {
-        if std::time::Instant::now() > until {
-            println!("learn      time up after {i} of {} pad(s)", todo.len());
-            break;
-        }
-        if let Some(t) = pcbcraft::learn::best_for_pad(b, q, d, &now, p, cores) {
-            println!("{}", pcbcraft::learn::line(b, q, d, &now, &t));
-            now = t.score;
-            *b = t.board;
-            gained += 1;
-        }
-    }
-    println!("learn      vias beside walled pads: {gained} kept; open {} → {}, walled pads {} → {}", first.open, now.open, first.walled, now.walled);
+    let Some((_, _, gained)) = pcbcraft::learn::beside_walled(b, p, cores(), (first_s * rounds as f64).max(60.0), &|l| println!("{l}")) else { return done };
     if gained > 0 {
         done.check = drc::check(b);
         let left: std::collections::HashMap<usize, usize> = done.check.unconnected.iter().map(|u| (u.0, u.1)).collect();
@@ -3287,7 +3274,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3376,7 +3363,11 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let mut rec = Recorder::new(a.get("record"), &b)?;
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let r = if rounds == 0 {
-        route_whole(&mut b, &p, &mut rec, quiet)
+        let mut r = route_whole(&mut b, &p, &mut rec, quiet);
+        if !a.has("no-beside") {
+            free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
+        }
+        r
     } else {
         let (nb, r) = route_learning(&b, &mut p, &mut rec, rounds)?;
         b = nb;
@@ -3455,6 +3446,27 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.faults() == 0)
+}
+
+/// After a whole routing that left nets open: a via beside each pad walled in, the nets in its way
+/// routed again (PCB-537). For a minute, or a tenth of what the routing took if that is more, within
+/// what is left of the run's time. Kept only where fewer links are open for it.
+fn free_walled(b: &mut Board, r: &mut route::Router, p: &RouteParams, took: f64) {
+    if r.failed().is_empty() {
+        return;
+    }
+    let left = route::minutes_left(p.max_minutes, took) * 60.0;
+    let seconds = 60.0f64.max(took * 0.1);
+    let was = b.clone();
+    let t0 = std::time::Instant::now();
+    let Some((first, now, _)) = pcbcraft::learn::beside_walled(b, p, cores(), if left > 0.0 { seconds.min(left) } else { seconds }, &|_| {}) else { return };
+    if now.value() >= first.value() {
+        *b = was;
+        return;
+    }
+    println!("beside     a via beside walled pads, the nets in their way routed again: open {} → {}, {:.1} s (--no-beside leaves it out)", first.open, now.open, t0.elapsed().as_secs_f64());
+    let open: std::collections::HashMap<usize, usize> = drc::check(b).unconnected.iter().map(|u| (u.0, u.1)).collect();
+    r.settle_open(&open);
 }
 
 /// One whole routing of a board with its copper taken up: straight pieces out of the pads first,
@@ -3714,7 +3726,7 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
         let new: Vec<String> = walled.iter().chain(&unreached).filter(|&&(q, d)| pcbcraft::link::fine_in_pad(b, q, d, pitch)).map(name).filter(|w| !in_pad.contains(w)).collect();
         (chk.airwires.len(), walled.len(), new)
     };
-    let cores = pcbcraft::service::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    let cores = cores();
     let mut b = start.clone();
     let t_first = std::time::Instant::now();
     let r = route_whole(&mut b, p, rec, true);
@@ -3800,31 +3812,9 @@ fn route_learning(start: &Board, p: &mut RouteParams, rec: &mut Recorder, rounds
     }
     // Then a via of its own beside each pad still walled in, with the nets in its way routed
     // again (GitHub #19). As long as the rounds took, a minute at the least.
-    let chk = drc::check(&b);
-    let todo = pcbcraft::learn::walled(&b, &chk);
-    if !todo.is_empty() {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((first_s * rounds as f64).max(60.0));
-        let mut now = pcbcraft::learn::score(&b);
-        let before = now;
-        let mut gained = 0;
-        println!("learn      {} pad(s) still walled in: a via beside each tried, {} place(s) side by side", todo.len(), cores);
-        for (i, &(q, d)) in todo.iter().enumerate() {
-            if std::time::Instant::now() > until {
-                println!("learn      time up after {i} of {} pad(s)", todo.len());
-                break;
-            }
-            if let Some(t) = pcbcraft::learn::best_for_pad(&b, q, d, &now, p, cores) {
-                println!("{}", pcbcraft::learn::line(&b, q, d, &now, &t));
-                now = t.score;
-                b = t.board;
-                gained += 1;
-            }
-        }
-        println!("learn      vias beside walled pads: {gained} kept; open {} → {}, walled pads {} → {}", before.open, now.open, before.walled, now.walled);
-        if gained > 0 {
-            let open: std::collections::HashMap<usize, usize> = drc::check(&b).unconnected.iter().map(|u| (u.0, u.1)).collect();
-            r.settle_open(&open);
-        }
+    if let Some((_, _, 1..)) = pcbcraft::learn::beside_walled(&mut b, p, cores, (first_s * rounds as f64).max(60.0), &|l| println!("{l}")) {
+        let open: std::collections::HashMap<usize, usize> = drc::check(&b).unconnected.iter().map(|u| (u.0, u.1)).collect();
+        r.settle_open(&open);
     }
     Ok((b, r))
 }

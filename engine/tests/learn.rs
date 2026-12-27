@@ -71,3 +71,39 @@ fn a_try_is_kept_when_it_lowers_the_open_links_or_frees_a_pad() {
     assert!(!Score { open: 10, faults: 0, walled: 5 }.better(&now));
     assert!(!Score { open: 5, faults: 1, walled: 0 }.better(&now), "a fault weighs fifty links");
 }
+
+/// The step a whole routing ends with (PCB-537): each walled pad in turn, on the board the one
+/// before left, and nothing at all where no pad is walled in or no time is left.
+#[test]
+fn a_via_beside_each_walled_pad_joins_what_was_left_open() {
+    // B1 on net A stands in a ring of net B's copper on the front; the way out is the back.
+    let ring = [(8.6, 13.6), (11.4, 13.6), (11.4, 16.4), (8.6, 16.4), (8.6, 13.6)];
+    let segs: String = ring.windows(2).map(|w| format!("  (segment (start {} {}) (end {} {}) (width 0.25) (layer \"F.Cu\") (net 2))\n", w[0].0, w[0].1, w[1].0, w[1].1)).collect();
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (gr_rect (start 0 0) (end 30 30) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "R" (layer "F.Cu") (at 10 15) (property "Reference" "B1" (at 0 -2 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "R" (layer "F.Cu") (at 20 15) (property "Reference" "B2" (at 0 -2 0) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 1 "A")))
+{segs})"#
+    );
+    let start = kicad::parse(&text).unwrap().0;
+    assert_eq!(drc::check(&start).unconnected.len(), 1);
+    let p = RouteParams::default();
+    let said = std::cell::RefCell::new(Vec::new());
+    let mut b = start.clone();
+    let (first, now, kept) = learn::beside_walled(&mut b, &p, 2, 60.0, &|l| said.borrow_mut().push(l)).expect("B1 is walled in");
+    assert_eq!((first.open, now.open, now.faults, kept), (1, 0, 0, 1), "{:?}", said.borrow());
+    let chk = drc::check(&b);
+    assert!(chk.unconnected.is_empty() && chk.violations.is_empty(), "{:?}", chk.violations);
+    let pad = b.abs_pads().into_iter().find(|a| b.parts[a.part].refdes == "B1").unwrap();
+    assert!(b.vias.iter().all(|v| pad.shape.sdf(v.pos) > 0.0), "beside the pad, not in it");
+    assert!(learn::beside_walled(&mut b, &p, 2, 60.0, &|_| {}).is_none(), "nothing is walled in now");
+    // Out of time: the board is as it was.
+    let mut c = start.clone();
+    let (_, late, kept) = learn::beside_walled(&mut c, &p, 2, 0.0, &|_| {}).unwrap();
+    assert_eq!((late.open, kept, c.vias.len()), (1, 0, 0));
+}

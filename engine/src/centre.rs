@@ -145,7 +145,7 @@ fn pass(board: &Board, pads: &[AbsPad], p: &CentreParams, moved: &mut HashSet<us
         let t = &tracks[s];
         let mut v: Vec<Thing> = Vec::new();
         for pad in pads.iter().filter(|pad| pad.net != t.net && pad.layers & (1 << t.layer) != 0 && around.gap(&pad.shape.aabb()) <= 0.0) {
-            v.push(Thing::Shape(pad.shape, board.pair_clearance(t.net, pad.net)));
+            v.push(Thing::Shape(pad.shape, board.pad_gap(t.net, pad)));
         }
         for via in board.vias.iter().filter(|via| via.net != t.net && around.gap(&span(via.pos, via.pos, via.dia / 2.0)) <= 0.0) {
             v.push(Thing::Shape(RBox::circle(via.pos, via.dia / 2.0), board.via_gap(t.net, via)));

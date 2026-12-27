@@ -769,7 +769,7 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
     let clear_piece = |p: Pt, q: Pt, layer: usize, half: f64, far: f64| {
         let near = |o: Pt, r: f64| dist_pt_seg(o, p, q) < r + far + 1.0;
         pads.iter().filter(|d| d.net != net && d.layers & (1 << layer) != 0 && near(d.shape.c, d.shape.hx.max(d.shape.hy))).all(|d| {
-            let need = b.pair_clearance(net, d.net) + half;
+            let need = b.pad_gap(net, d) + half;
             (0..=4).all(|i| d.shape.sdf(p + (q - p) * (i as f64 / 4.0)) >= need - 1e-6)
         }) && b.tracks.iter().filter(|o| o.net != net && o.layer == layer && (near(o.a, 0.0) || near(o.b, 0.0) || o.a.dist(o.b) > 1.0)).all(|o| dist_seg_seg(p, q, o.a, o.b) >= b.pair_clearance(net, o.net) + half + o.width / 2.0 - 1e-6)
             && b.vias.iter().filter(|v| v.net != net && near(v.pos, v.dia)).all(|v| dist_pt_seg(v.pos, p, q) >= b.via_gap(net, v) + half + v.dia / 2.0 - 1e-6)

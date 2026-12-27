@@ -338,3 +338,22 @@ fn nets_laid_anew_again_come_out_the_same() {
     assert_eq!(c1, c2, "{said}\n---\n{said_again}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A hole without copper keeps the board's hole clearance, more than the class's: a run is pulled
+/// no nearer to it than that, and a stub out of a pad is not laid nearer (PCB-535).
+#[test]
+fn a_run_pulled_tight_keeps_the_hole_clearance_of_a_bare_hole() {
+    let hole = r#"  (footprint "h" (layer "F.Cu") (at 10 11.7) (property "Reference" "H1" (at 0 -2) (layer "F.SilkS"))
+    (pad "" np_thru_hole circle (at 0 0) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask")))
+"#;
+    let detour = [(5.0, 10.0), (6.0, 9.0), (7.0, 8.0), (8.0, 7.0), (12.0, 7.0), (13.0, 8.0), (14.0, 9.0), (15.0, 10.0)];
+    let mut b = board(&(pad("P1", 5.0, 10.0, 1.0, 1.0, 1) + &pad("P2", 15.0, 10.0, 1.0, 1.0, 1) + hole + &run(1, &detour)));
+    b.rules.hole_clearance = 0.5;
+    whole(&b);
+    let was = length(&b, 1);
+    tighten::tighten(&mut b, &[]);
+    assert!(length(&b, 1) < was - 0.1, "pulled nearer: {:?}", b.tracks);
+    whole(&b);
+    let near = b.tracks.iter().map(|t| pcbcraft::geom::dist_pt_seg(Pt::new(10.0, 11.7), t.a, t.b) - 1.6).fold(f64::INFINITY, f64::min);
+    assert!((0.5 - 1e-6..0.75).contains(&near), "{near}");
+}
