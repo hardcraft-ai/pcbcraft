@@ -113,6 +113,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--count more fills the rest with the first); --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
+  pcbcraft grow   BOARD PERCENT | --by WIDER,HIGHER [-o OUT]
+                                           make the board larger where it is tight: it is cut from edge to
+                                           edge beside the links that find no way through, and the halves
+                                           are moved apart by PERCENT of each side, or by so many mm.
+                                           Parts, holes and the shape of the edge on each half stay as they
+                                           are to each other. Route it again after (route --grow does both)
   pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [--no-tighten] [-o OUT]
                                            move one part on a routed board and give it its tracks back:
                                            the tracks that went to it are taken up and only its nets are
@@ -585,6 +591,14 @@ pcbcraft: automatic placement and routing for KiCad boards
                            links open ends with the last step of --learn: a via beside each
                            pad walled in, never in it, kept where fewer links are open for
                            it; a minute, or a tenth of the routing's time if that is more
+      --grow MAX           where links between two parts found no way through, make the board
+                           larger and route it again, 5 % a side at a time, up to MAX percent
+                           more area. The board is cut from edge to edge beside those links and
+                           the halves moved apart: connectors stay at their edges, screws in
+                           their corners, notches as they are. Kept is the smallest board with
+                           the fewest links open; two steps that gain nothing end it. Not for a
+                           board whose size is given (a shield, a box): locked parts move too.
+                           The size and the reason go into the board's notes
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -1879,6 +1893,7 @@ fn main() -> ExitCode {
         "pads" => pads_cmd(&argv[1..]),
         "follow" => follow_cmd(&argv[1..]),
         "groups" => groups_cmd(&argv[1..]),
+        "grow" => grow_cmd(&argv[1..]),
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "widen" => widen_cmd(&argv[1..]),
@@ -3309,6 +3324,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("raise-open") && ["sense", "link", "pair"].into_iter().any(|o| a.has(o)) {
         return Err("--raise-open goes with a whole routing or with --rest: --link, --pair and --sense lay what they are told and leave the rest".into());
     }
+    if a.has("grow") && ["sense", "link", "pair", "rest"].into_iter().any(|o| a.has(o)) {
+        return Err("--grow goes with a whole routing: the parts move and all is routed again".into());
+    }
     if a.has("sense") {
         return route_sense(&a);
     }
@@ -3347,8 +3365,16 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let (b, doc) = kicad::load(&board_path)?;
     let raise = raise_open_of(&a)?;
     let t0 = std::time::Instant::now();
+    let grow = a.num("grow")?.filter(|g| *g > 0.0);
+    if grow.is_some() && !kept.is_empty() {
+        return Err("--grow moves parts, and the corridors kept with the board (pcbcraft corridors BOARD) run where they stood: --no-corridors leaves those out".into());
+    }
     let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0 };
-    let Routed { b, r, p } = run.best(b)?;
+    let first = run.best(b.clone())?;
+    let (Routed { b, r, p }, doc, grown) = match grow {
+        Some(most) => run.grow(b, doc, first, most)?,
+        None => (first, doc, None),
+    };
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -3369,10 +3395,18 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     m.set("escapes", r.fans_used.into());
     m.set("in_pad", r.in_pad.into());
     m.set("walled_links", r.walled.iter().map(|w| w.1).sum::<usize>().into());
+    if let Some(g) = &grown {
+        m.set("grown", ((g.area() * 1000.0).round() / 10.0).into());
+    }
     if a.has("o") {
         // No restore point for a board written elsewhere, but the service keeps the figures.
         pcbcraft::service::note_result("route", &route_params_json(&p), &m);
     } else {
+        if let Some(g) = &grown {
+            let mut notes = pcbcraft::notes::Notes::read(&out)?;
+            notes.add("decision", Vec::new(), &pcbcraft::notes::default_by(&out), &g.note(), &out);
+            notes.save()?;
+        }
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.faults() == 0)
@@ -3385,6 +3419,35 @@ struct Routed {
     p: RouteParams,
 }
 
+/// What the board was grown for and by how much (`route --grow`).
+struct Grown {
+    from: pcbcraft::geom::Aabb,
+    to: pcbcraft::geom::Aabb,
+    /// Links open that found no way through, before and after, and the nets of those before.
+    open: (usize, usize),
+    nets: Vec<String>,
+}
+
+impl Grown {
+    fn area(&self) -> f64 {
+        self.to.area() / self.from.area() - 1.0
+    }
+
+    fn note(&self) -> String {
+        format!(
+            "Board grown from {:.1} x {:.1} mm to {:.1} x {:.1} mm ({:+.0} % area) by route --grow: at the first size {} link(s) were left open ({}), now {}. To come back to that size: more signal layers, smaller parts or another placement.",
+            self.from.w(),
+            self.from.h(),
+            self.to.w(),
+            self.to.h(),
+            100.0 * self.area(),
+            self.open.0,
+            short_list(&self.nets, 8),
+            self.open.1
+        )
+    }
+}
+
 /// The routings of one `route`.
 struct RouteRun<'a> {
     a: &'a Args,
@@ -3395,6 +3458,81 @@ struct RouteRun<'a> {
 }
 
 impl RouteRun<'_> {
+    /// The board a little larger each time, as long as links that found no way through become
+    /// fewer for it, up to `most` percent more area. What is returned is the smallest board with
+    /// the fewest open links and faults, and its document.
+    fn grow(&mut self, start: Board, doc: kicad::Doc, first: Routed, most: f64) -> Result<(Routed, kicad::Doc, Option<Grown>), String> {
+        use pcbcraft::grow;
+        if let Some(why) = grow::fixed(&start, &doc) {
+            println!("grow       not grown: {why}");
+            return Ok((first, doc, None));
+        }
+        let left = |b: &Board| {
+            let rep = drc::check(b);
+            let links = grow::helped(b, &pcbcraft::cure::cures(b, &rep).room_links);
+            (rep.missing_links() + rep.faults(), rep.missing_links(), links, rep)
+        };
+        let (mut score, open, mut links, rep) = left(&first.b);
+        let from = start.bbox();
+        let nets: Vec<String> = rep.unconnected.iter().map(|u| start.net_name(u.0).to_string()).collect();
+        let mut best = (first, doc.clone(), from, open);
+        let (mut b, mut doc) = (start, doc);
+        let mut idle = 0;
+        while !links.is_empty() && idle < grow::PATIENCE {
+            let Some(by) = grow::step(&b.bbox(), from.area() * (1.0 + most / 100.0)) else {
+                println!("grow       no larger: {most:.0} % more area was the most allowed");
+                break;
+            };
+            if best.0.p.max_minutes > 0.0 && route::minutes_left(best.0.p.max_minutes, self.t0.elapsed().as_secs_f64()) <= 0.0 {
+                println!("grow       no larger: the time is up");
+                break;
+            }
+            let cuts = grow::cuts(&b, &links, by);
+            if cuts.is_empty() {
+                println!("grow       no larger: no straight cut goes across the board clear of its notches, holes, curves, keep-outs and the parts at its edge");
+                break;
+            }
+            for c in &cuts {
+                grow::cut(&b, &mut doc, c);
+            }
+            let (larger, grown) = kicad::reparse(&doc, self.path)?;
+            if !grow::whole(&b, &larger) {
+                println!("grow       no larger: a side of the outline is drawn in a footprint and does not grow");
+                break;
+            }
+            (b, doc) = (larger, grown);
+            let to = b.bbox();
+            println!(
+                "grow       {} link(s) found no way through: {}. The board {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} % in all, routed again",
+                links.len(),
+                cuts.iter().map(|c| c.words()).collect::<Vec<_>>().join(", "),
+                from.w(),
+                from.h(),
+                to.w(),
+                to.h(),
+                100.0 * (to.area() / from.area() - 1.0)
+            );
+            let now = self.best(b.clone())?;
+            let (s, open, l, _) = left(&now.b);
+            links = l;
+            if s < score {
+                score = s;
+                idle = 0;
+                best = (now, doc.clone(), to, open);
+            } else {
+                idle += 1;
+            }
+        }
+        let (routed, doc, to, now) = best;
+        let grown = (to != from).then_some(Grown { from, to, open: (open, now), nets });
+        match &grown {
+            Some(g) => println!("grown      {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} %: open links {} -> {}", from.w(), from.h(), to.w(), to.h(), 100.0 * g.area(), g.open.0, g.open.1),
+            None if idle > 0 => println!("grown      not at all: the larger boards left as much undone, and the first size is kept"),
+            None => {}
+        }
+        Ok((routed, doc, grown))
+    }
+
     /// The board routed, and where links are left open routed once more from its start without the
     /// straight pieces out of the pads, which stand in the way of the pads beside them where those
     /// want another way out (PCB-540): the one with less undone. The second only where what is left
@@ -5110,6 +5248,46 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     Ok(erc.errors.is_empty())
+}
+
+/// `pcbcraft grow`: a strip of new board put in beside the links that find no way through.
+fn grow_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (b, mut doc) = kicad::load(&path)?;
+    if let Some(why) = pcbcraft::grow::fixed(&b, &doc) {
+        return Err(why);
+    }
+    let bb = b.bbox();
+    let by = match (a.get("by"), a.pos.get(1)) {
+        (Some(v), _) => pair(v, "--by")?,
+        (None, Some(v)) => {
+            let k = v.trim_end_matches('%').parse::<f64>().map_err(|_| format!("'{v}' is not a percentage"))? / 100.0;
+            pcbcraft::geom::Pt::new(bb.w() * k, bb.h() * k)
+        }
+        (None, None) => return Err("how much? pcbcraft grow BOARD PERCENT, or --by WIDER,HIGHER in mm".into()),
+    };
+    let rep = drc::check(&b);
+    let open = pcbcraft::cure::cures(&b, &rep).room_links;
+    let open = pcbcraft::grow::helped(&b, &open);
+    let cuts = pcbcraft::grow::cuts(&b, &open, by);
+    if cuts.is_empty() {
+        return Err("no straight cut goes across the board clear of its notches, holes, curves and the parts at its edge".into());
+    }
+    for c in &cuts {
+        pcbcraft::grow::cut(&b, &mut doc, c);
+        println!("cut        {}", c.words());
+    }
+    let (nb, doc) = kicad::reparse(&doc, &path)?;
+    if !pcbcraft::grow::whole(&b, &nb) {
+        return Err("a side of the outline is drawn in a footprint and does not grow: nothing written".into());
+    }
+    save_over(&nb, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let now = nb.bbox();
+    println!("size       {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} %", bb.w(), bb.h(), now.w(), now.h(), 100.0 * (now.area() / bb.area() - 1.0));
+    println!("wrote {}", out.display());
+    Ok(true)
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {

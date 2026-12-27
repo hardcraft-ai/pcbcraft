@@ -7,6 +7,7 @@
 
 use crate::board::Board;
 use crate::drc;
+use crate::geom::Pt;
 use crate::route::{self, LayerRole, RouteParams};
 
 /// The open links of a board by what would cure them.
@@ -18,13 +19,18 @@ pub struct Cures {
     pub walled: usize,
     /// Those pads, as (part, pad).
     pub walled_pads: Vec<(usize, usize)>,
+    /// Links with an end off the board, and the parts that stand there.
+    pub off: usize,
+    pub off_parts: Vec<usize>,
     /// Links whose pads can be left, with no way found between them.
     pub room: usize,
+    /// Those links, end to end.
+    pub room_links: Vec<(Pt, Pt)>,
 }
 
 impl Cures {
     pub fn links(&self) -> usize {
-        self.fill + self.walled + self.room
+        self.fill + self.off + self.walled + self.room
     }
 }
 
@@ -57,10 +63,15 @@ pub fn cures(b: &Board, chk: &drc::Report) -> Cures {
         let walled = crate::link::walled_pads(&bare, left, net);
         for &(p, q, _) in left.airwires.iter().filter(|w| w.2 == net) {
             let at_wall = |end| pads.iter().any(|ap| ap.net == net && walled.contains(&(ap.part, ap.pad)) && ap.shape.sdf(end) <= 1e-6);
-            if at_wall(p) || at_wall(q) {
+            let off: Vec<usize> = pads.iter().filter(|ap| ap.net == net && [p, q].iter().any(|e| !b.holds(*e) && ap.shape.sdf(*e) <= 1e-6)).map(|ap| ap.part).collect();
+            if !off.is_empty() {
+                c.off += 1;
+                c.off_parts.extend(off);
+            } else if at_wall(p) || at_wall(q) {
                 c.walled += 1;
             } else {
                 c.room += 1;
+                c.room_links.push((p, q));
             }
         }
         for w in walled {
@@ -69,6 +80,8 @@ pub fn cures(b: &Board, chk: &drc::Report) -> Cures {
             }
         }
     }
+    c.off_parts.sort_unstable();
+    c.off_parts.dedup();
     c
 }
 
@@ -81,6 +94,10 @@ pub fn lines(b: &Board, c: &Cures, params: &RouteParams, board: &str) -> Vec<Str
     let mut out = vec![format!("cure       {} link(s) open, by what would get them routed:", c.links())];
     if c.fill > 0 {
         out.push(format!("  fill       {}: a zone of the net reaches both ends and is not filled: pcbcraft fill {board}", c.fill));
+    }
+    if c.off > 0 {
+        let names: Vec<&str> = c.off_parts.iter().map(|&i| b.parts[i].refdes.as_str()).collect();
+        out.push(format!("  off board  {}: a pad at an end lies outside the board's outline ({}): no routing reaches it. Move the part onto the board, or the outline round it", c.off, names.join(", ")));
     }
     if c.walled > 0 {
         let names: Vec<String> = c.walled_pads.iter().take(6).map(|&(p, d)| format!("{}.{}", b.parts[p].refdes, b.parts[p].pads[d].name)).collect();
@@ -147,5 +164,22 @@ mod tests {
         let l = lines(&b, &c, &RouteParams::default(), "board.kicad_pcb");
         assert_eq!(l.len(), 4, "{l:?}");
         assert!(l[1].contains("pcbcraft fill board.kicad_pcb") && l[2].contains("U1.1") && l[3].contains("now 2 of 2") && l[3].contains("layers board.kicad_pcb 4"), "{l:?}");
+    }
+
+    /// A part left outside the outline is no want of room.
+    #[test]
+    fn a_link_to_a_part_off_the_board_is_told_as_such() {
+        let part = |r: &str, x: f64| format!(r#"(footprint "pad" (layer "F.Cu") (at {x} 5) (property "Reference" "{r}" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))"#);
+        let text = format!(r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "A")
+  (gr_rect (start 0 0) (end 20 10) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  {} {} {})"#, part("J1", 5.0), part("J2", 15.0), part("J3", 21.5));
+        let (b, _) = kicad::parse(&text).unwrap();
+        let c = cures(&b, &drc::check(&b));
+        assert_eq!((c.off, c.room, c.links()), (1, 1, 2), "{c:?}");
+        let said = lines(&b, &c, &RouteParams::default(), "x.kicad_pcb").join("\n");
+        assert!(said.contains("off board  1") && said.contains("(J3)"), "{said}");
     }
 }
