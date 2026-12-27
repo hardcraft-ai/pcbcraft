@@ -85,7 +85,7 @@ Directions per layer (`h`, `v`, `45`, `135`, `x` both diagonals, `any`, `plane`,
   other route badly and couple.
 - `any` on a crowded outer layer under fine-pitch parts lets short escapes go their own way.
 - A plane layer is `plane`: no tracks, vias pass through.
-- The default (front h, back v, inner layers 45, 135, any …, planes where zones cover the board) is often right.
+- The default (front h, back v, inner layers any, planes where zones cover the board) is often right.
   Store a different one as a habit so every later run follows it:
 
   ```sh

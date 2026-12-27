@@ -487,7 +487,12 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
 /// file came (nets by name, as KiCad 10 writes them, or numbered).
 pub fn reparse(doc: &Doc, path: &Path) -> Result<(Board, Doc), String> {
     let read = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
-    let (b, mut d) = from_texts(&doc.root.write(), read("kicad_pro").as_deref(), read("kicad_dru").as_deref())?;
+    reparse_with(doc, read("kicad_pro").as_deref(), read("kicad_dru").as_deref())
+}
+
+/// As [`reparse`], by the project and the design rules given.
+pub fn reparse_with(doc: &Doc, project: Option<&str>, rules: Option<&str>) -> Result<(Board, Doc), String> {
+    let (b, mut d) = from_texts(&doc.root.write(), project, rules)?;
     d.named_nets = doc.named_nets;
     Ok((b, d))
 }

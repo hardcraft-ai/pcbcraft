@@ -112,16 +112,12 @@ impl RouterKind {
     }
 }
 
-/// Directions the inner signal layers take in turn; after the last the list starts again.
-pub const INNER_PALETTE: [LayerRole; 5] = [LayerRole::Diag45, LayerRole::Diag135, LayerRole::Any, LayerRole::Horizontal, LayerRole::Vertical];
-
-/// Front horizontal, back vertical. The inner signal layers take their directions from
-/// [`INNER_PALETTE`] in order: 45 degrees, 135 degrees, free, horizontal, vertical, and round
-/// again. Inner layers whose zones cover the board are planes.
+/// Front horizontal, back vertical. The inner signal layers are free in direction: with the two
+/// faces held to theirs, that left fewer links open than 45 and 135 degrees in turn (PCB-539).
+/// Inner layers whose zones cover the board are planes.
 pub fn default_roles(board: &Board) -> Vec<LayerRole> {
     let n = board.layers.len();
     let planes = board.plane_layer_mask();
-    let mut inner = 0;
     (0..n)
         .map(|l| {
             if l == 0 {
@@ -131,11 +127,23 @@ pub fn default_roles(board: &Board) -> Vec<LayerRole> {
             } else if planes & (1 << l) != 0 {
                 LayerRole::Plane
             } else {
-                inner += 1;
-                INNER_PALETTE[(inner - 1) % INNER_PALETTE.len()]
+                LayerRole::Any
             }
         })
         .collect()
+}
+
+/// Directions given for fewer layers than the `n` a board has now: the layers added are free, and
+/// come before the last inner layer where that is a plane, which moves in with the board's back
+/// (`maker::set_copper_layers`).
+pub fn widened_roles(roles: &[LayerRole], n: usize) -> Vec<LayerRole> {
+    let mut out = roles.to_vec();
+    let back = if out.len() > 2 && out[out.len() - 2] == LayerRole::Plane { 2 } else { 1 };
+    let at = out.len().saturating_sub(back);
+    for _ in out.len()..n {
+        out.insert(at, LayerRole::Any);
+    }
+    out
 }
 
 #[derive(Clone, Debug)]

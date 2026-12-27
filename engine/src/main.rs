@@ -537,8 +537,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            project says (see place)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
-                           diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
-                           and round again; inner layers whose zones cover the board are planes)
+                           diagonals (default: front h, back v, inner layers any; inner layers whose
+                           zones cover the board are planes)
       --plane NET          net carried by a plane: surface pads only get a via
                            (default: nets with a zone covering half the board on an inner plane layer)
       --no-planes          route plane nets as tracks too
@@ -599,6 +599,13 @@ pcbcraft: automatic placement and routing for KiCad boards
                            the fewest links open; two steps that gain nothing end it. Not for a
                            board whose size is given (a shield, a box): locked parts move too.
                            The size and the reason go into the board's notes
+      --layers-to N        where links are still open for want of room (after --grow, when both
+                           are given), add two copper layers at a time, up to N, and route the
+                           board again on each. The layers added are free in direction, a plane
+                           on the last inner layer stays next to the back, the build-up is the
+                           fab's usual one at the board's thickness, and classes held to an
+                           impedance get their widths for it. Kept is the board with the fewest
+                           layers and the fewest links open; the reason goes into its notes
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -2064,7 +2071,7 @@ fn print_setup(b: &Board, path: &Path) {
         let line = format!("layer      {name:<8} {what:<18}{}", if zones.is_empty() { String::new() } else { format!(" zones {}", zones.join(" ")) });
         println!("{}", line.trim_end());
     }
-    println!("directions {}", if habit { "from a habit (pcbcraft habits)" } else { "the router's default: front h, back v, inner 45, 135, any …; planes where zones cover the board" });
+    println!("directions {}", if habit { "from a habit (pcbcraft habits)" } else { "the router's default: front h, back v, inner any; planes where zones cover the board" });
     if !b.classes.is_empty() {
         let names: Vec<String> = b.classes.iter().map(|c| format!("{} {}/{}", c.name, c.track_width, c.clearance)).collect();
         println!("classes    {} besides Default (track/clearance): {}", b.classes.len(), names.join(", "));
@@ -2977,6 +2984,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     if let Some(v) = a.get("layers") {
         p.roles = v.split(',').map(|s| LayerRole::parse(s).ok_or_else(|| format!("--layers: unknown role '{s}'"))).collect::<Result<_, _>>()?;
+        if a.has("layers-to") && p.roles.len() < b.layers.len() {
+            p.roles = route::widened_roles(&p.roles, b.layers.len());
+        }
         if p.roles.len() != b.layers.len() {
             return Err(format!("--layers: the board has {} copper layers", b.layers.len()));
         }
@@ -3327,6 +3337,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if a.has("grow") && ["sense", "link", "pair", "rest"].into_iter().any(|o| a.has(o)) {
         return Err("--grow goes with a whole routing: the parts move and all is routed again".into());
     }
+    if a.has("layers-to") && ["sense", "link", "pair", "rest"].into_iter().any(|o| a.has(o)) {
+        return Err("--layers-to goes with a whole routing: with more layers all is routed again".into());
+    }
     if a.has("sense") {
         return route_sense(&a);
     }
@@ -3369,13 +3382,27 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if grow.is_some() && !kept.is_empty() {
         return Err("--grow moves parts, and the corridors kept with the board (pcbcraft corridors BOARD) run where they stood: --no-corridors leaves those out".into());
     }
+    let layers_to = match a.num("layers-to")? {
+        Some(n) if n < 2.0 || n > 16.0 || n % 2.0 != 0.0 => return Err("--layers-to: an even number of copper layers from 2 to 16".into()),
+        n => n.map(|n| n as usize).filter(|n| *n > b.layers.len()),
+    };
+    if layers_to.is_some() && !kept.is_empty() {
+        return Err("--layers-to routes on other layers, and the corridors kept with the board (pcbcraft corridors BOARD) were led on those it has: --no-corridors leaves those out".into());
+    }
     let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0 };
     let first = run.best(b.clone())?;
-    let (Routed { b, r, p }, doc, grown) = match grow {
+    let (routed, doc, grown) = match grow {
         Some(most) => run.grow(b, doc, first, most)?,
         None => (first, doc, None),
     };
+    let (Routed { b, r, p }, doc, added) = match layers_to {
+        Some(most) => run.add_layers(doc, routed, most)?,
+        None => (routed, doc, None),
+    };
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
+    if added.is_some() {
+        refit_impedance(&out, &a)?;
+    }
     let rep = drc::check(&b);
     print_check(&b, &rep);
     // What would get the links left open routed, kind by kind (GitHub #33).
@@ -3389,6 +3416,10 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         std::fs::write(f, svg::render(&b, &rep.airwires)).map_err(|e| format!("{f}: {e}"))?;
     }
     println!("wrote {}", out.display());
+    let paid: Vec<String> = grown.iter().map(|g| format!("{:+.0} % area", 100.0 * g.area())).chain(added.iter().map(|g| format!("{} -> {} copper layers", g.from, g.to))).collect();
+    if !paid.is_empty() {
+        println!("cost       {}: the price is the fab's to tell, pcbcraft quote {} gives the figures its form asks for", paid.join(", "), out.display());
+    }
     let mut m = project::characterize(&b, &rep);
     m.set("seconds", ((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
     m.set("rounds", r.stats.iter().filter(|s| s.stage == "negotiate").count().into());
@@ -3398,13 +3429,19 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if let Some(g) = &grown {
         m.set("grown", ((g.area() * 1000.0).round() / 10.0).into());
     }
+    if let Some(g) = &added {
+        m.set("layers_added", (g.to - g.from).into());
+    }
     if a.has("o") {
         // No restore point for a board written elsewhere, but the service keeps the figures.
         pcbcraft::service::note_result("route", &route_params_json(&p), &m);
     } else {
-        if let Some(g) = &grown {
+        let reasons: Vec<String> = grown.iter().map(Grown::note).chain(added.iter().map(Added::note)).collect();
+        if !reasons.is_empty() {
             let mut notes = pcbcraft::notes::Notes::read(&out)?;
-            notes.add("decision", Vec::new(), &pcbcraft::notes::default_by(&out), &g.note(), &out);
+            for n in &reasons {
+                notes.add("decision", Vec::new(), &pcbcraft::notes::default_by(&out), n, &out);
+            }
             notes.save()?;
         }
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
@@ -3448,6 +3485,63 @@ impl Grown {
     }
 }
 
+/// The copper layers a board was given and what for (`route --layers-to`).
+struct Added {
+    from: usize,
+    to: usize,
+    open: (usize, usize),
+    nets: Vec<String>,
+}
+
+impl Added {
+    fn note(&self) -> String {
+        format!(
+            "Board taken from {} to {} copper layers by route --layers-to: with {} layers {} link(s) were left open ({}), now {}. The layers added carry tracks in any direction and no plane; where the return current of fast nets matters, look at which plane each signal layer has beside it. To come back to {} layers: a larger board, smaller parts or another placement.",
+            self.from,
+            self.to,
+            self.from,
+            self.open.0,
+            short_list(&self.nets, 8),
+            self.open.1,
+            self.from
+        )
+    }
+}
+
+/// Open links and faults together, and the open links of them: what one routing is held against
+/// another by.
+fn undone(rep: &drc::Report) -> (usize, usize) {
+    (rep.missing_links() + rep.faults(), rep.missing_links())
+}
+
+/// The board of `doc` with `n` copper layers, more than it has: the fab's build-up at the board's
+/// thickness, and the classes held to an impedance at the widths that build-up asks for.
+fn with_layers(doc: &kicad::Doc, path: &Path, n: usize, a: &Args) -> Result<(Board, kicad::Doc), String> {
+    let mut doc = doc.clone();
+    let thick = pcbcraft::enclosure::board_thickness(&doc);
+    for l in pcbcraft::maker::set_copper_layers(&mut doc, n)?.lines() {
+        println!("zones      {l}");
+    }
+    if let Some(m) = maker_of(a)? {
+        let usual = m.stackup(n);
+        let as_thick = |s: &&pcbcraft::maker::Stackup| (s.nominal - thick).abs() < 1e-6;
+        match usual.clone().filter(|s| as_thick(&s)).or_else(|| m.stackups(n).into_iter().find(as_thick).cloned()).or(usual) {
+            Some(st) => {
+                pcbcraft::maker::set_stackup(&mut doc, &st)?;
+                println!("stackup    {} {} ({:.2} mm)", m.name, st.name, st.thickness());
+            }
+            None => println!("  fab        {} has no build-up for {n} layers in its profile", m.name),
+        }
+    }
+    let (b, doc) = kicad::reparse(&doc, path)?;
+    let text = |ext: &str| std::fs::read_to_string(path.with_extension(ext)).ok();
+    let (Some(pro), Some(dru)) = (text("kicad_pro"), text("kicad_dru")) else { return Ok((b, doc)) };
+    match refitted(&b, &doc, a, &pro, &dru)? {
+        Some((pro, dru)) => kicad::reparse_with(&doc, Some(&pro), Some(&dru)),
+        None => Ok((b, doc)),
+    }
+}
+
 /// The routings of one `route`.
 struct RouteRun<'a> {
     a: &'a Args,
@@ -3470,7 +3564,8 @@ impl RouteRun<'_> {
         let left = |b: &Board| {
             let rep = drc::check(b);
             let links = grow::helped(b, &pcbcraft::cure::cures(b, &rep).room_links);
-            (rep.missing_links() + rep.faults(), rep.missing_links(), links, rep)
+            let (all, open) = undone(&rep);
+            (all, open, links, rep)
         };
         let (mut score, open, mut links, rep) = left(&first.b);
         let from = start.bbox();
@@ -3533,6 +3628,49 @@ impl RouteRun<'_> {
         Ok((routed, doc, grown))
     }
 
+    /// The board with two more copper layers at a time, up to `most`, as long as links find no way
+    /// through for want of room. What is returned is the board with the fewest layers and the
+    /// fewest open links and faults, and its document.
+    fn add_layers(&mut self, mut doc: kicad::Doc, first: Routed, most: usize) -> Result<(Routed, kicad::Doc, Option<Added>), String> {
+        let from = first.b.layers.len();
+        let rep = drc::check(&first.b);
+        let (mut score, open) = undone(&rep);
+        let mut room = pcbcraft::cure::cures(&first.b, &rep).room;
+        let nets: Vec<String> = rep.unconnected.iter().map(|u| first.b.net_name(u.0).to_string()).collect();
+        let mut best = (first, doc.clone(), open);
+        let (mut n, mut idle) = (from, 0);
+        while room > 0 && n + 2 <= most && idle < pcbcraft::grow::PATIENCE {
+            if best.0.p.max_minutes > 0.0 && route::minutes_left(best.0.p.max_minutes, self.t0.elapsed().as_secs_f64()) <= 0.0 {
+                println!("layers     no more: the time is up");
+                break;
+            }
+            println!("layers     {room} link(s) found no way through: {n} -> {} copper layers, routed again", n + 2);
+            n += 2;
+            let (b, wider) = with_layers(&doc, self.path, n, self.a)?;
+            doc = wider;
+            let now = self.best(b)?;
+            let rep = drc::check(&now.b);
+            let (s, open) = undone(&rep);
+            room = pcbcraft::cure::cures(&now.b, &rep).room;
+            if s < score {
+                score = s;
+                idle = 0;
+                best = (now, doc.clone(), open);
+            } else {
+                idle += 1;
+            }
+        }
+        let (routed, doc, now) = best;
+        let to = routed.b.layers.len();
+        let added = (to != from).then_some(Added { from, to, open: (open, now), nets });
+        match &added {
+            Some(g) => println!("added      {from} -> {to} copper layers: open links {} -> {}", g.open.0, g.open.1),
+            None if n > from => println!("added      no layers: as much was left undone with them, and the board keeps its {from}"),
+            None => {}
+        }
+        Ok((routed, doc, added))
+    }
+
     /// The board routed, and where links are left open routed once more from its start without the
     /// straight pieces out of the pads, which stand in the way of the pads beside them where those
     /// want another way out (PCB-540): the one with less undone. The second only where what is left
@@ -3540,11 +3678,7 @@ impl RouteRun<'_> {
     fn best(&mut self, b: Board) -> Result<Routed, String> {
         let t0 = std::time::Instant::now();
         let first = self.whole(b.clone(), true)?;
-        let undone = |b: &Board| {
-            let c = drc::check(b);
-            (c.missing_links() + c.faults(), c.missing_links())
-        };
-        let was = undone(&first.b);
+        let was = undone(&drc::check(&first.b));
         let took = t0.elapsed().as_secs_f64();
         let left = route::minutes_left(first.p.max_minutes, took) * 60.0;
         let once = self.a.has("one-way") || self.a.num("learn")?.is_some_and(|n| n >= 1.0);
@@ -3553,7 +3687,7 @@ impl RouteRun<'_> {
         }
         println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", was.1);
         let second = self.whole(b, false)?;
-        let now = undone(&second.b);
+        let now = undone(&drc::check(&second.b));
         let better = now < was;
         println!("other way  open {} → {}, {:.1} s: {}", was.1, now.1, t0.elapsed().as_secs_f64() - took, if better { "taken" } else { "the first is kept" });
         Ok(if better { second } else { first })
@@ -11551,28 +11685,39 @@ fn nearest(plan: &pcbcraft::jig::Plan) -> f64 {
 /// The classes held to an impedance get the widths the board's build-up gives them, in the
 /// project file and in the rules beside it. Nothing is written when no class asks for one.
 fn refit_impedance(path: &Path, a: &Args) -> Result<(), String> {
-    use pcbcraft::classes;
     let (pro, dru) = (path.with_extension("kicad_pro"), path.with_extension("kicad_dru"));
     let Ok(rules) = std::fs::read_to_string(&dru) else { return Ok(()) };
-    let mut held = classes::read_impedances(&rules);
-    if held.is_empty() {
+    if pcbcraft::classes::read_impedances(&rules).is_empty() {
         return Ok(());
     }
     let (b, doc) = kicad::load(path)?;
-    let (st, from) = stack_for(&b, &doc, a)?;
+    let project = std::fs::read_to_string(&pro).map_err(|e| format!("{}: {e}", pro.display()))?;
+    let Some((project, rules)) = refitted(&b, &doc, a, &project, &rules).map_err(|e| format!("{}: {e}", pro.display()))? else { return Ok(()) };
+    std::fs::write(&pro, project).map_err(|e| format!("{}: {e}", pro.display()))?;
+    std::fs::write(&dru, rules).map_err(|e| format!("{}: {e}", dru.display()))?;
+    println!("wrote {} and {}", pro.display(), dru.display());
+    Ok(())
+}
+
+/// The texts of a project and its design rules with the classes held to an impedance at the widths
+/// the board's build-up asks for. None when no class is.
+fn refitted(b: &Board, doc: &kicad::Doc, a: &Args, project: &str, rules: &str) -> Result<Option<(String, String)>, String> {
+    use pcbcraft::classes;
+    let mut held = classes::read_impedances(rules);
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let (st, from) = stack_for(b, doc, a)?;
     let before: Vec<Option<f64>> = held.iter().map(|s| b.classes.iter().find(|c| c.name == s.name).map(|c| c.track_width)).collect();
     println!("impedance  widths worked out again for the build-up, {:.2} mm, {from}", st.thickness());
     for (line, was) in classes::fit_impedance(&mut held, &st, b.plane_layer_mask(), &b.layers).iter().zip(before) {
         println!("  {line}{}", was.map(|w| format!(" (was {w} mm)")).unwrap_or_default());
     }
-    let mut project = Json::parse(&std::fs::read_to_string(&pro).map_err(|e| format!("{}: {e}", pro.display()))?).map_err(|e| format!("{}: {e}", pro.display()))?;
+    let mut project = Json::parse(project)?;
     // Only the widths: the class keeps its nets, clearance and vias.
     let widths: Vec<classes::ClassSpec> = held.iter().map(|s| classes::ClassSpec { name: s.name.clone(), track_width: s.track_width, diff_pair_width: s.diff_pair_width, diff_pair_gap: s.diff_pair_gap, ..Default::default() }).collect();
     classes::write_project(&mut project, &widths);
-    std::fs::write(&pro, project.pretty() + "\n").map_err(|e| format!("{}: {e}", pro.display()))?;
-    std::fs::write(&dru, classes::refit_rules(&rules, &held)).map_err(|e| format!("{}: {e}", dru.display()))?;
-    println!("wrote {} and {}", pro.display(), dru.display());
-    Ok(())
+    Ok(Some((project.pretty() + "\n", classes::refit_rules(rules, &held))))
 }
 
 fn layers_cmd(argv: &[String]) -> Result<bool, String> {
