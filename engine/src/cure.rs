@@ -112,7 +112,7 @@ pub fn lines(b: &Board, c: &Cures, params: &RouteParams, board: &str) -> Vec<Str
         let nl = b.layers.len();
         let signal = route::roles_for(b, params).iter().filter(|r| **r != LayerRole::Plane).count();
         let trial = if nl < 16 {
-            format!(". To try {} beside the board: pcbcraft layers {board} {} -o trial.kicad_pcb, then route trial.kicad_pcb the same way and compare", nl + 2, nl + 2)
+            format!(". To try {} beside the board: pcbcraft layers {board} {} -o trial.kicad_pcb, then route trial.kicad_pcb the same way and compare; route --layers-to {} does both and keeps the better", nl + 2, nl + 2, nl + 2)
         } else {
             String::new()
         };

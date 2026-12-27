@@ -219,6 +219,19 @@ Growing helps at once or not at all, so two steps that gain nothing end it. On 2
 had a part standing outside the outline, which `route` tells by itself (`off board`). Links shut in at the pins of a
 fine-pitch part have as much room on a larger board as before, and growing does not start for those.
 
+### More layers
+
+Where the size is given, or growing did not do it, `route --layers-to 6` takes copper layers, two at a time and six
+at the most here: the same placement is routed again on each number, for as long as links are left open for want of
+room. The layers added are free in direction, the others keep theirs; a plane next to the back stays next to the back. The build-up is the
+fab's usual one at the board's thickness, and classes held to an impedance get the widths it asks for. Kept is the
+board with the fewest layers and the fewest links open, with the reason in its notes. With `--grow` as well, the board
+grows first and gets layers for what is open then.
+
+The layers added are for tracks, not planes. Where fast nets run on them, look at the plane beside each
+(the emc skill) before the board is ordered. What a larger board or more layers cost is the fab's to tell: the line
+`cost` says what was taken, and `pcbcraft quote` gives the figures its form asks for.
+
 Where the maker can press the board in several steps, `route --blind` (in the app, "blind and buried vias") lets a
 via join only the layers between the two it connects. The escape of a ball then goes only as deep as its ring needs:
 a ground ball down to its plane, a ball of the first inner ring to the first signal layer below, one of the second

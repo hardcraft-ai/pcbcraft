@@ -138,6 +138,19 @@ pub fn default_roles(board: &Board) -> Vec<LayerRole> {
         .collect()
 }
 
+/// Directions given for fewer layers than the `n` a board has now: the layers added are free in
+/// direction, which left fewer links open than 45 and 135 degrees and took less time, and come before the last inner layer where that is a plane, which moves in with the board's back
+/// (`maker::set_copper_layers`).
+pub fn widened_roles(roles: &[LayerRole], n: usize) -> Vec<LayerRole> {
+    let mut out = roles.to_vec();
+    let back = if out.len() > 2 && out[out.len() - 2] == LayerRole::Plane { 2 } else { 1 };
+    let at = out.len().saturating_sub(back);
+    for _ in out.len()..n {
+        out.insert(at, LayerRole::Any);
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct RouteParams {
     /// Which router lays the tracks: the grid router of this module, or the one in `free`. What
@@ -292,6 +305,12 @@ pub fn minutes_left(max_minutes: f64, seconds: f64) -> f64 {
         return -1.0;
     }
     (limit - seconds).max(0.05 * limit) / 60.0
+}
+
+/// Whether a run of `max_minutes`, `seconds` into it, has no time for one more routing that takes
+/// `next` seconds.
+pub fn no_time_for(max_minutes: f64, seconds: f64, next: f64) -> bool {
+    seconds + next > time_limit(max_minutes)
 }
 
 /// `max_minutes` in seconds.
