@@ -205,6 +205,15 @@ open is therefore made once more from the start without them, and the one with l
 `other way`; `--one-way` leaves the second out). Of 33 boards left open, 19 came out better for it and 7 without a
 fault, none worse, for two thirds more time on those boards.
 
+At the pins of a chip at 0.4 or 0.5 mm a track of 0.2 mm with 0.2 mm kept beside it fills the pitch, and one pin shuts
+the next in. A hand lays a thinner track there. So where links stay open and the project allows a thinner track than
+the default class has, the board is made once more with that class at the project's least track (the fab's where the
+project names none, 0.1 mm at the least), and the tracks are then widened to the class's width wherever they keep
+clear (the lines `thin` and `widened`; `--no-thin` leaves it out). The clearance stays as it was, pairs and nets
+matched in length keep their width, and the board that has less undone is taken. What stays thin is in `check`: the
+line `widths`, and by class in `narrow_by_class` of `--json`. A supply in the default class that carries real current
+wants a class of its own.
+
 A pad can be walled in by what was routed round it as well. A whole routing that leaves links open therefore ends by
 setting a via beside each such pad, never in it: the places round the pad are tried side by side, the nets in the way
 are routed again, and the result is kept where fewer links are open for it (the line `beside`; `--no-beside` leaves it

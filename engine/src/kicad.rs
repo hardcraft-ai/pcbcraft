@@ -1480,6 +1480,7 @@ pub fn rules_from_project(j: &Json, board: &mut Board) {
     }
     r.min_via = min_via;
     r.min_drill = min_drill;
+    r.min_track = min_w;
     r.min_ring = m("min_via_annular_width").unwrap_or(0.0);
     let defaults = NetClass {
         name: "Default".into(),

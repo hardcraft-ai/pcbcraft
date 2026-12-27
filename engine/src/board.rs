@@ -428,6 +428,8 @@ pub struct Rules {
     pub min_via: f64,
     pub min_drill: f64,
     pub min_ring: f64,
+    /// The project's least track width, mm. 0: the project does not say.
+    pub min_track: f64,
 }
 
 impl Default for Rules {
@@ -445,6 +447,7 @@ impl Default for Rules {
             min_via: 0.0,
             min_drill: 0.0,
             min_ring: 0.0,
+            min_track: 0.0,
         }
     }
 }

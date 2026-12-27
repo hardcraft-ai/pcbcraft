@@ -99,6 +99,16 @@ impl Report {
             ("right_corners", self.right_corners.into()),
             ("necks", crate::widen::necks(board).stretches.into()),
             ("narrow_mm", ((crate::widen::necks(board).narrow_mm * 10.0).round() / 10.0).into()),
+            (
+                "narrow_by_class",
+                Json::Arr(
+                    crate::widen::necks(board)
+                        .by_class
+                        .iter()
+                        .map(|(c, narrow, of)| Json::obj(vec![("class", c.as_str().into()), ("narrow_mm", ((narrow * 10.0).round() / 10.0).into()), ("track_mm", ((of * 10.0).round() / 10.0).into())]))
+                        .collect(),
+                ),
+            ),
             ("thin_ground", crate::classes::thin_grounds(board).map(Json::from).unwrap_or(Json::Null)),
             (
                 "corners",

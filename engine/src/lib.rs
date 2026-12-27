@@ -88,6 +88,7 @@ pub mod service;
 pub mod sense;
 pub mod session;
 pub mod share;
+pub mod thin;
 pub mod shunt;
 pub mod silk;
 pub mod sexpr;
