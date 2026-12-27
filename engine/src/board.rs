@@ -832,15 +832,23 @@ impl Board {
     pub fn heat_pad(&self, part: usize, pad: usize) -> bool {
         let q = &self.parts[part];
         let d = &q.pads[pad];
-        if d.kind != PadKind::Smd || d.net == NO_NET || d.layers == 0 || q.pads.len() < 5 {
+        if d.kind != PadKind::Smd || d.net == NO_NET || d.layers == 0 || q.pads.len() < 5 || 2.0 * d.hx.min(d.hy) < HEAT_SIDE {
             return false;
         }
-        // Larger than the pins round it (all pieces of it together), as a ball among balls is not.
-        let size = |o: &Pad| 4.0 * o.hx * o.hy;
-        let whole: f64 = q.pads.iter().filter(|o| o.name == d.name && o.kind == PadKind::Smd).map(size).sum();
-        let mut pins: Vec<f64> = q.pads.iter().filter(|o| o.name != d.name && !o.name.is_empty() && o.kind == PadKind::Smd).map(size).collect();
+        // Larger than the pins round it, as a ball among balls is not. A pad may be drawn in pieces
+        // of one name, the heat pad and the pins alike: all the pieces of a name count together.
+        let mut names: Vec<(&str, f64)> = Vec::new();
+        for o in q.pads.iter().filter(|o| !o.name.is_empty() && o.kind == PadKind::Smd && o.layers & d.layers != 0) {
+            let size = 4.0 * o.hx * o.hy;
+            match names.iter_mut().find(|n| n.0 == o.name) {
+                Some(n) => n.1 += size,
+                None => names.push((&o.name, size)),
+            }
+        }
+        let whole = names.iter().find(|n| n.0 == d.name).map_or(4.0 * d.hx * d.hy, |n| n.1);
+        let mut pins: Vec<f64> = names.iter().filter(|n| n.0 != d.name).map(|n| n.1).collect();
         pins.sort_by(f64::total_cmp);
-        if 2.0 * d.hx.min(d.hy) < HEAT_SIDE || pins.get(pins.len() / 2).is_none_or(|p| whole < 2.0 * p) {
+        if pins.get(pins.len() / 2).is_none_or(|p| whole < 2.0 * p) {
             return false;
         }
         // Where the others stand, in the pad's own frame.

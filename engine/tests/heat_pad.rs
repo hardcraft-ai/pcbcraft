@@ -56,6 +56,25 @@ fn a_heat_pad_is_told_from_the_pins_round_it() {
 }
 
 #[test]
+fn a_header_with_pins_drawn_in_two_pieces_has_no_heat_pad() {
+    let mut pins = String::new();
+    let mut nets = String::from(r#"(net 0 "")"#);
+    for i in 0..12 {
+        let (x, y) = ((i / 2) as f64 * 2.54, if i % 2 == 0 { -2.35 } else { 2.35 });
+        nets += &format!(r#" (net {} "N{i}")"#, i + 1);
+        for _ in 0..2 {
+            pins += &format!(r#"(pad "{}" smd rect (at {x} {y}) (size 1 3.3) (layers "F.Cu" "F.Mask") (net {} "N{i}"))"#, i + 1, i + 1);
+        }
+    }
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test") (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) {nets}
+  (footprint "header" (layer "F.Cu") (at 7 7) (property "Reference" "J1" (at 0 -5) (layer "F.SilkS")) {pins}))"#
+    );
+    let b = kicad::parse(&text).unwrap().0;
+    assert!((0..b.parts[0].pads.len()).all(|d| !b.heat_pad(0, d)));
+}
+
+#[test]
 fn a_shut_in_heat_pad_is_joined_through_a_via_in_it() {
     for router in [RouterKind::Grid, RouterKind::Free] {
         let mut b = board(2.1);
