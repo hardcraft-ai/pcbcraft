@@ -302,6 +302,12 @@ pub fn minutes_left(max_minutes: f64, seconds: f64) -> f64 {
     (limit - seconds).max(0.05 * limit) / 60.0
 }
 
+/// Whether a run of `max_minutes`, `seconds` into it, has no time for one more routing that takes
+/// `next` seconds.
+pub fn no_time_for(max_minutes: f64, seconds: f64, next: f64) -> bool {
+    seconds + next > time_limit(max_minutes)
+}
+
 /// `max_minutes` in seconds.
 fn time_limit(minutes: f64) -> f64 {
     match minutes {

@@ -3389,7 +3389,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if layers_to.is_some() && !kept.is_empty() {
         return Err("--layers-to routes on other layers, and the corridors kept with the board (pcbcraft corridors BOARD) were led on those it has: --no-corridors leaves those out".into());
     }
-    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0 };
+    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0, minutes: 0.0, last: 0.0 };
     let first = run.best(b.clone())?;
     let (routed, doc, grown) = match grow {
         Some(most) => run.grow(b, doc, first, most)?,
@@ -3549,6 +3549,10 @@ struct RouteRun<'a> {
     kept: &'a [pcbcraft::corridor::Saved],
     rec: Recorder,
     t0: std::time::Instant,
+    /// The time the whole run has, as `RouteParams::max_minutes` has it, and what the last routing
+    /// of it took, s.
+    minutes: f64,
+    last: f64,
 }
 
 impl RouteRun<'_> {
@@ -3578,8 +3582,8 @@ impl RouteRun<'_> {
                 println!("grow       no larger: {most:.0} % more area was the most allowed");
                 break;
             };
-            if best.0.p.max_minutes > 0.0 && route::minutes_left(best.0.p.max_minutes, self.t0.elapsed().as_secs_f64()) <= 0.0 {
-                println!("grow       no larger: the time is up");
+            if self.no_time() {
+                println!("grow       no larger: the time left is less than the last routing took (--max-minutes)");
                 break;
             }
             let cuts = grow::cuts(&b, &links, by);
@@ -3641,8 +3645,8 @@ impl RouteRun<'_> {
         let mut best = (first, doc.clone(), open);
         let (mut n, mut idle) = (from, 0);
         while room > 0 && n + 2 <= most && idle < pcbcraft::grow::PATIENCE {
-            if best.0.p.max_minutes > 0.0 && route::minutes_left(best.0.p.max_minutes, self.t0.elapsed().as_secs_f64()) <= 0.0 {
-                println!("layers     no more: the time is up");
+            if self.no_time() {
+                println!("layers     no more: the time left is less than the last routing took (--max-minutes)");
                 break;
             }
             println!("layers     {room} link(s) found no way through: {n} -> {} copper layers, routed again", n + 2);
@@ -3679,6 +3683,17 @@ impl RouteRun<'_> {
     /// of the run's time is no less than what the first took.
     fn best(&mut self, b: Board) -> Result<Routed, String> {
         let t0 = std::time::Instant::now();
+        let r = self.better_of_two(b);
+        self.last = t0.elapsed().as_secs_f64();
+        r
+    }
+
+    fn no_time(&self) -> bool {
+        route::no_time_for(self.minutes, self.t0.elapsed().as_secs_f64(), self.last)
+    }
+
+    fn better_of_two(&mut self, b: Board) -> Result<Routed, String> {
+        let t0 = std::time::Instant::now();
         let first = self.whole(b.clone(), true)?;
         let was = undone(&drc::check(&first.b));
         let took = t0.elapsed().as_secs_f64();
@@ -3705,6 +3720,7 @@ impl RouteRun<'_> {
         let mut p = route_params(&b, a)?;
         pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
         p.axial &= pieces;
+        self.minutes = p.max_minutes;
         if p.max_minutes > 0.0 {
             p.max_minutes = (p.max_minutes - spent / 60.0).max(0.1);
         }

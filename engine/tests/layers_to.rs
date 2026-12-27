@@ -76,3 +76,11 @@ fn inner_layers_are_free_and_those_added_come_before_the_last_plane() {
     assert_eq!(widened_roles(&[H, Plane, Any, V], 6), [H, Plane, Any, Any, Any, V]);
     assert_eq!(widened_roles(&[H, V], 2), [H, V]);
 }
+
+#[test]
+fn no_routing_is_begun_that_the_time_left_does_not_hold() {
+    use pcbcraft::route::no_time_for;
+    assert!(!no_time_for(1.0, 20.0, 30.0));
+    assert!(no_time_for(1.0, 40.0, 30.0), "70 s of a minute");
+    assert!(!no_time_for(-1.0, 1e9, 1e9), "no limit");
+}
