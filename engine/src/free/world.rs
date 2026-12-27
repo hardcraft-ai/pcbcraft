@@ -409,6 +409,8 @@ impl Grid {
 #[derive(Clone, Debug)]
 pub struct World {
     items: Vec<Item>,
+    /// The heat pads of chips among them.
+    heat: Vec<u32>,
     nl: usize,
     /// Layers tracks may be laid on: not planes.
     routable: u32,
@@ -495,6 +497,7 @@ impl World {
             alive: 0,
             grid: Grid::new(span, nl),
             items: Vec::new(),
+            heat: Vec::new(),
             nl,
             routable,
             rules,
@@ -515,6 +518,9 @@ impl World {
 
     fn add(&mut self, it: Item) -> u32 {
         let id = self.items.len() as u32;
+        if matches!(it.kind, Kind::Pad { heat: true, .. }) {
+            self.heat.push(id);
+        }
         let mut offs = Vec::new();
         match &it.core {
             Core::Seg(a, b) => self.grid.along(*a, *b, it.r, &mut offs),
@@ -802,6 +808,11 @@ impl World {
         let order = |p: &Hit, q: &Hit| p.t.total_cmp(&q.t).then(p.item.cmp(&q.item));
         out.hard.sort_by(order);
         out.soft.sort_by(order);
+    }
+
+    /// Whether `p` lies in a chip's heat pad of `net`, where a via may stand (`Board::heat_pad`).
+    pub fn in_heat_pad(&self, p: Pt, net: usize) -> bool {
+        self.heat.iter().map(|&i| &self.items[i as usize]).any(|x| same_net(net, x.net) && x.core.dist_pt(p) - x.r <= 0.0)
     }
 
     /// Everything a through via of the net's class at `p` would be too close to: `via_cast_sized`

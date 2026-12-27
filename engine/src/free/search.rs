@@ -955,6 +955,10 @@ impl<'w, 'h> Search<'w, 'h> {
             dirs.extend([Pt::new(1.0, 0.0), Pt::new(-1.0, 0.0), Pt::new(0.0, 1.0), Pt::new(0.0, -1.0)]);
         }
         let mut out = Vec::new();
+        // A chip's heat pad is met by a via in it.
+        if self.w.in_heat_pad(a.p, t.net) && self.via_cast(a.p, t.net) {
+            out.push(a.p);
+        }
         for d in dirs {
             let ray = via_ray(self.w, a.p, a.p + d, 2.5, t.net, &mut self.near);
             for s in ray.sites() {
@@ -995,6 +999,9 @@ impl<'w, 'h> Search<'w, 'h> {
             return;
         }
         let mut cands: Vec<Pt> = Vec::new();
+        if is_source && self.w.in_heat_pad(p, t.net) {
+            cands.push(p);
+        }
         let toward = t.targets.iter().map(|a| a.point(p)).min_by(|a, b| a.dist(p).total_cmp(&b.dist(p)).then(a.x.total_cmp(&b.x)).then(a.y.total_cmp(&b.y)));
         let mut rays: Vec<Pt> = Vec::new();
         if let Some(q) = toward {

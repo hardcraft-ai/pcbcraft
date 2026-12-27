@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The heat pad of a chip, shut in by the chip's own pins, is joined through a via in it (PCB-136).
 
+use pcbcraft::geom::Pt;
 use pcbcraft::route::{self, RouteParams, RouterKind};
 use pcbcraft::{drc, kicad};
 
@@ -62,9 +63,7 @@ fn a_shut_in_heat_pad_is_joined_through_a_via_in_it() {
         assert_eq!(before.missing_links(), 1);
         let (q, d) = pad(&b, "U1", "17");
         assert!(!pcbcraft::link::walled_pads(&b, &before, 1).contains(&(q, d)), "it can be left");
-        let mut r = route::Router::new(&b, &RouteParams { router, ..Default::default() });
-        r.run(&mut |_, _| {});
-        r.apply(&mut b);
+        route::route(&mut b, &RouteParams { router, ..Default::default() }, &mut |_, _| true);
         let after = drc::check(&b);
         assert_eq!((after.missing_links(), after.faults()), (0, 0), "{router:?}: {after:?}");
         let heat = b.abs_pads().into_iter().find(|p| (p.part, p.pad) == (q, d)).unwrap();
@@ -73,4 +72,18 @@ fn a_shut_in_heat_pad_is_joined_through_a_via_in_it() {
         assert!(heat.shape.sdf(v[0].pos) <= -v[0].dia / 2.0 + 1e-6, "wholly inside it");
         assert_eq!(drc::vias_in_pads(&b), 0, "no filled and capped via is asked for");
     }
+}
+
+#[test]
+fn a_heat_pad_gets_vias_down_to_the_pour_of_its_net_where_they_clear() {
+    let mut b = board(2.4);
+    assert!(pcbcraft::heat::lay(&mut b, &RouteParams::default()).is_empty(), "no copper of its net waits below");
+    b.zones.push(pcbcraft::board::Zone { net: 1, layers: 2, area: 280.0, polys: vec![[(0.0, 0.0), (20.0, 0.0), (20.0, 14.0), (0.0, 14.0)].map(|(x, y)| Pt::new(x, y)).to_vec()], priority: 0, fills: Vec::new() });
+    // A track of another net under one corner of the pad.
+    b.tracks.push(pcbcraft::board::Track { a: Pt::new(6.5, 2.0), b: Pt::new(6.5, 6.0), width: 0.2, layer: 1, net: 2, locked: true });
+    let faults = drc::check(&b).faults();
+    let laid = pcbcraft::heat::lay(&mut b, &RouteParams::default());
+    assert_eq!(laid, [("U1.17".to_string(), 3)], "two by two less the one over the track");
+    assert_eq!(drc::check(&b).faults(), faults);
+    assert!(pcbcraft::heat::lay(&mut b, &RouteParams::default()).is_empty(), "once is enough");
 }

@@ -587,6 +587,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --one-way            route the board once. Otherwise a routing that leaves links open is made
                            once more without the straight pieces out of the pads (see --no-axial),
                            and the one with less undone is taken
+      --no-heat-vias       leave the heat pad of a chip with the via that joins it. Otherwise it gets
+                           more once all is routed, a millimetre apart, down to the plane or pour of
+                           its net, where they clear everything: they carry the chip's heat away
       --no-beside          leave a pad walled in as it is. Otherwise a whole routing that leaves
                            links open ends with the last step of --learn: a via beside each
                            pad walled in, never in it, kept where fewer links are open for
@@ -3302,7 +3305,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way", "no-heat-vias"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3800,6 +3803,13 @@ impl RouteRun<'_> {
         }
         for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
             println!("{l}");
+        }
+        if !a.has("no-heat-vias") {
+            let laid = pcbcraft::heat::lay(&mut b, &p);
+            if !laid.is_empty() {
+                let each: Vec<String> = laid.iter().map(|(w, n)| format!("{w} {n}")).collect();
+                println!("heat       vias down from the heat pads of chips to the copper of their net: {} (--no-heat-vias leaves them out)", short_list(&each, 8));
+            }
         }
         b.release(&held);
         Ok(Routed { b, r, p })
