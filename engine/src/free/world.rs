@@ -109,8 +109,8 @@ impl Core {
 pub enum Kind {
     /// A pad: `pad` is its index in `Board::abs_pads`. `ring` and `drill` as `AbsPad`'s;
     /// `via_gap` is what a via of its own net keeps from it when it is a surface pad
-    /// (`drc::via_pad_gap`); `in_pad`: named for a via in the pad.
-    Pad { pad: usize, part: usize, kind: PadKind, ring: f64, drill: f64, via_gap: f64, in_pad: bool },
+    /// (`drc::via_pad_gap`); `in_pad`: named for a via in the pad; `heat`: a chip's heat pad.
+    Pad { pad: usize, part: usize, kind: PadKind, ring: f64, drill: f64, via_gap: f64, in_pad: bool, heat: bool },
     /// A piece of track. `sag`: how far the arc it is a chord of bulges past it (0 for a
     /// straight track), which is in `Item::r` too.
     Track { sag: f64 },
@@ -409,6 +409,8 @@ impl Grid {
 #[derive(Clone, Debug)]
 pub struct World {
     items: Vec<Item>,
+    /// The heat pads of chips among them.
+    heat: Vec<u32>,
     nl: usize,
     /// Layers tracks may be laid on: not planes.
     routable: u32,
@@ -458,7 +460,7 @@ impl World {
             let part = &board.parts[ap.part];
             let name = format!("{}.{}", part.refdes, part.pads[ap.pad].name);
             let in_pad = ap.kind == PadKind::Smd && params.in_pad.contains(&name);
-            let kind = Kind::Pad { pad: i, part: ap.part, kind: ap.kind, ring: ap.ring, drill: ap.drill, via_gap: drc::via_pad_gap(board, ap.layers), in_pad };
+            let kind = Kind::Pad { pad: i, part: ap.part, kind: ap.kind, ring: ap.ring, drill: ap.drill, via_gap: drc::via_pad_gap(board, ap.layers), in_pad, heat: board.heat_pad(ap.part, ap.pad) };
             push(&mut items, Core::Rect(rect), r, ap.layers, ap.net, kind);
         }
         // Arcs come off the board as chains of chords, KiCad judges the arc itself (M1: a track
@@ -495,6 +497,7 @@ impl World {
             alive: 0,
             grid: Grid::new(span, nl),
             items: Vec::new(),
+            heat: Vec::new(),
             nl,
             routable,
             rules,
@@ -515,6 +518,9 @@ impl World {
 
     fn add(&mut self, it: Item) -> u32 {
         let id = self.items.len() as u32;
+        if matches!(it.kind, Kind::Pad { heat: true, .. }) {
+            self.heat.push(id);
+        }
         let mut offs = Vec::new();
         match &it.core {
             Core::Seg(a, b) => self.grid.along(*a, *b, it.r, &mut offs),
@@ -804,6 +810,11 @@ impl World {
         out.soft.sort_by(order);
     }
 
+    /// Whether `p` lies in a chip's heat pad of `net`, where a via may stand (`Board::heat_pad`).
+    pub fn in_heat_pad(&self, p: Pt, net: usize) -> bool {
+        self.heat.iter().map(|&i| &self.items[i as usize]).any(|x| same_net(net, x.net) && x.core.dist_pt(p) - x.r <= 0.0)
+    }
+
     /// Everything a through via of the net's class at `p` would be too close to: `via_cast_sized`
     /// with the class's via.
     pub fn via_cast(&self, p: Pt, net: usize, out: &mut Hits) {
@@ -829,11 +840,13 @@ impl World {
             self.near_seg(p, p, grow, l, out);
         }
         let cand = std::mem::take(&mut out.cand);
-        // A via standing in a surface pad of its net that is named for one: then, as in the
-        // check, no surface pad of its net asks a gap of it.
+        // A via standing in a surface pad of its net that is named for one, or wholly in a chip's
+        // heat pad: then, as in the check, no surface pad of its net asks a gap of it.
         let in_named = cand.iter().any(|&id| {
             let x = &self.items[id as usize];
-            matches!(x.kind, Kind::Pad { in_pad: true, .. }) && same_net(net, x.net) && x.core.dist_pt(p) - x.r <= 1e-6
+            let Kind::Pad { in_pad, heat, .. } = x.kind else { return false };
+            let gap = x.core.dist_pt(p) - x.r;
+            same_net(net, x.net) && ((in_pad && gap <= 1e-6) || (heat && gap <= -dia / 2.0))
         });
         for &id in &cand {
             let x = &self.items[id as usize];

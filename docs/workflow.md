@@ -193,6 +193,12 @@ and capped by the maker; the check says so in its maker line, and `probe` counts
 this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
 still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
 
+The heat pad under a chip is another matter: it is large, shut in by the chip's own pins, and takes open vias in it as
+a matter of course. The router goes down from it through a via of its net that stands wholly in the pad, where that is
+the way. Once all is routed the pad gets more of them, a millimetre apart and at most five by five, down to the plane
+or pour of its net, where they clear everything (the line `heat`; `--no-heat-vias` leaves them out). Vias of 0.3 mm
+drill or less take up little solder. A footprint that comes with holes in its heat pad keeps them as drawn.
+
 Before a whole routing every surface pad gets a short straight piece out along its length, so that tracks come into
 pads cleanly. Beside a pin that wants another way out such a piece can stand in the way. A routing that leaves links
 open is therefore made once more from the start without them, and the one with less undone is taken (the lines

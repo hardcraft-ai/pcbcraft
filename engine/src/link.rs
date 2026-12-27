@@ -944,7 +944,8 @@ pub fn walled_pads(b: &Board, chk: &drc::Report, net: usize) -> Vec<(usize, usiz
     for &(p, q, n) in chk.airwires.iter().filter(|w| w.2 == net) {
         for end in [p, q] {
             let Some(ap) = pads.iter().find(|ap| ap.net == n && ap.shape.sdf(end) <= 1e-6) else { continue };
-            if out.contains(&(ap.part, ap.pad)) || b.tracks.iter().any(|t| t.net == net && ap.holds_end(t, 1e-6)) {
+            // A chip's heat pad is left through a via in it.
+            if out.contains(&(ap.part, ap.pad)) || b.heat_pad(ap.part, ap.pad) || b.tracks.iter().any(|t| t.net == net && ap.holds_end(t, 1e-6)) {
                 continue;
             }
             // A neck leaves a pad narrower than the class's track at the pad's own width.

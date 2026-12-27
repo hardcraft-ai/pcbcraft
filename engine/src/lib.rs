@@ -40,6 +40,7 @@ pub mod geom;
 pub mod groups;
 pub mod grow;
 pub mod hdi;
+pub mod heat;
 pub mod habits;
 pub mod import;
 pub mod jig;

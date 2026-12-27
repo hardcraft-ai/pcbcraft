@@ -989,6 +989,14 @@ placements through the queue, show them and let the user choose or hone the chea
 say that choice early, with the fab's price for both layer counts when the user has it; pcbcraft does not know
 the fab's board prices. The other choices to put beside it: a larger board, parts in packages that are easier to
 route, another placement, other roles for the layers.
+Two options do the trying in one run, and say in the line `cost` and the board's notes what was taken and why:
+`route BOARD --grow 20` makes the board larger by up to 20 % where links are short of room (the size must be free:
+ask), and `route BOARD --layers-to 4` (or 6) adds copper layers two at a time. Ask which of the two the user can pay
+for and try that one; both together take twice the time and seldom finish more boards. From two layers to four
+finishes many boards, from four to six mostly leaves fewer links open. Neither helps `walled` links.
+The heat pad under a chip (an exposed pad on ground) needs nothing named: the router goes down through a via in it,
+and once all is routed it gets more of them to the plane or pour of its net (the line `heat`; `--no-heat-vias` leaves
+them out). They are open vias and cost nothing; for a chip that gets hot hold their number against its datasheet.
 A product that must pass EMC tests (anything sold with a cable, a clock or a radio) has its design conditions
 gone through with the user before placing and checked after routing: what it must meet, where its noise comes
 from and gets out, reference planes, return current, edges, clocks, regulators, every connector, reset lines,
