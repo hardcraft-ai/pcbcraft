@@ -3610,7 +3610,8 @@ impl RouteRun<'_> {
             let now = self.best(b.clone())?;
             let (s, open, l, _) = left(&now.b);
             links = l;
-            if s < score {
+            // More board is paid for with links closed, not with a fault less elsewhere.
+            if s < score && open < best.3 {
                 score = s;
                 idle = 0;
                 best = (now, doc.clone(), to, open);
@@ -3652,7 +3653,8 @@ impl RouteRun<'_> {
             let rep = drc::check(&now.b);
             let (s, open) = undone(&rep);
             room = pcbcraft::cure::cures(&now.b, &rep).room;
-            if s < score {
+            // Layers are paid for with links closed, not with a fault less elsewhere.
+            if s < score && open < best.2 {
                 score = s;
                 idle = 0;
                 best = (now, doc.clone(), open);
