@@ -193,6 +193,12 @@ and capped by the maker; the check says so in its maker line, and `probe` counts
 this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
 still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
 
+Before a whole routing every surface pad gets a short straight piece out along its length, so that tracks come into
+pads cleanly. Beside a pin that wants another way out such a piece can stand in the way. A routing that leaves links
+open is therefore made once more from the start without them, and the one with less undone is taken (the lines
+`other way`; `--one-way` leaves the second out). Of 33 boards left open, 16 came out better for it and 6 without a
+fault, for half as much time again.
+
 A pad can be walled in by what was routed round it as well. A whole routing that leaves links open therefore ends by
 setting a via beside each such pad, never in it: the places round the pad are tried side by side, the nets in the way
 are routed again, and the result is kept where fewer links are open for it (the line `beside`; `--no-beside` leaves it

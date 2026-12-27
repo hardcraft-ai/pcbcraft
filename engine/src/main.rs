@@ -578,6 +578,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (or as many and fewer pads walled in); as long as the rounds took.
                            With --link too (--link open --learn 2): the nets asked are linked
                            again from the same start each round
+      --one-way            route the board once. Otherwise a routing that leaves links open is made
+                           once more without the straight pieces out of the pads (see --no-axial),
+                           and the one with less undone is taken
       --no-beside          leave a pad walled in as it is. Otherwise a whole routing that leaves
                            links open ends with the last step of --learn: a via beside each
                            pad walled in, never in it, kept where fewer links are open for
@@ -3274,7 +3277,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3363,7 +3366,14 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     let mut rec = Recorder::new(a.get("record"), &b)?;
     let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
     let r = if rounds == 0 {
+        let start = b.clone();
         let mut r = route_whole(&mut b, &p, &mut rec, quiet);
+        if !a.has("one-way") {
+            if let Some((nb, nr)) = other_way(&start, &b, &p, &mut rec, t0.elapsed().as_secs_f64()) {
+                (b, r) = (nb, nr);
+                p.axial = false;
+            }
+        }
         if !a.has("no-beside") {
             free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
         }
@@ -3446,6 +3456,33 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.faults() == 0)
+}
+
+/// After a whole routing that left nets open: the board routed once more from its start without the
+/// straight pieces out of the pads, which stand in the way of the pads beside them where those
+/// want another way out (PCB-540). Only where the first took no more than what is left of the
+/// run's time. Returned when it leaves fewer links open and faults than the first, `b`.
+fn other_way(start: &Board, b: &Board, p: &RouteParams, rec: &mut Recorder, took: f64) -> Option<(Board, route::Router)> {
+    if !p.axial || p.router == route::RouterKind::Free {
+        return None;
+    }
+    let undone = |b: &Board| {
+        let c = drc::check(b);
+        (c.missing_links() + c.faults(), c.missing_links())
+    };
+    let first = undone(b);
+    let left = route::minutes_left(p.max_minutes, took);
+    if first.1 == 0 || (left > 0.0 && left * 60.0 < took) {
+        return None;
+    }
+    println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", first.1);
+    let t0 = std::time::Instant::now();
+    let mut nb = start.clone();
+    let r = route_whole(&mut nb, &RouteParams { axial: false, max_minutes: left, ..p.clone() }, rec, true);
+    let now = undone(&nb);
+    let better = now < first;
+    println!("other way  open {} → {}, {:.1} s: {}", first.1, now.1, t0.elapsed().as_secs_f64(), if better { "taken" } else { "the first is kept" });
+    better.then_some((nb, r))
 }
 
 /// After a whole routing that left nets open: a via beside each pad walled in, the nets in its way
