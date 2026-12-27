@@ -932,8 +932,6 @@ impl Board {
         self.among.iter().find(|(c, _)| c == class).map(|(_, v)| *v)
     }
 
-    /// Clearance between copper of two nets: the larger of the two classes' values, or, for two
-    /// nets of one class that sets a clearance among its own, that.
     /// What a via's hole asks of the copper of other nets beyond its clearance: the board's hole
     /// clearance (KiCad's `hole_clearance`, copper to the hole's edge) less the ring round the
     /// hole, as a gap from the via's copper. 0 where the ring is wide enough.
@@ -947,6 +945,15 @@ impl Board {
         self.pair_clearance(net, v.net).max(self.hole_room(v))
     }
 
+    /// The gap the copper of `net` keeps from a pad of another net: the clearance of the two, or
+    /// what the pad's hole asks (a hole without copper the board's whole hole clearance). As the
+    /// check counts it.
+    pub fn pad_gap(&self, net: usize, p: &AbsPad) -> f64 {
+        p.keep(self.rules.hole_clearance, self.pair_clearance(net, p.net))
+    }
+
+    /// Clearance between copper of two nets: the larger of the two classes' values, or, for two
+    /// nets of one class that sets a clearance among its own, that.
     pub fn pair_clearance(&self, a: usize, b: usize) -> f64 {
         if self.classes.is_empty() {
             return self.rules.clearance;

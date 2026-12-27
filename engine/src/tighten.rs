@@ -103,7 +103,9 @@ fn clear(b: &Board, pads: &[AbsPad], net: usize, layer: usize, a: Pt, c: Pt, w: 
         if x.lo.x > bx.1 || x.hi.x < bx.0 || x.lo.y > bx.3 || x.hi.y < bx.2 {
             continue;
         }
-        if p.shape.dist_seg(a, c) - w / 2.0 < room(p.net) - 1e-6 {
+        // A hole without copper has no class: it keeps the board's hole clearance.
+        let gap = if p.kind == PadKind::NpThru { b.pad_gap(net, p) } else { room(p.net).max(b.pad_gap(net, p)) };
+        if p.shape.dist_seg(a, c) - w / 2.0 < gap - 1e-6 {
             return false;
         }
     }

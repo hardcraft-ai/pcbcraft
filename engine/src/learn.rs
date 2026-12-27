@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The last step of `route --learn` (GitHub #19): a via of its own beside a walled pad.
+//! A via of its own beside a walled pad: the last step of `route --learn` (GitHub #19), and of
+//! every whole routing that leaves nets open (PCB-537).
 //!
 //! A pad that the routing left walled in (every way out of it ends within a short way) gets a
 //! via set beside it, joined to its middle by a short track on its own layer. The places tried
@@ -15,6 +16,7 @@ use crate::drc;
 use crate::geom::{dist_pt_seg, rot, Pt};
 use crate::link;
 use crate::route::RouteParams;
+use std::time::{Duration, Instant};
 
 /// How a board stands: open links, faults, and pads walled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,14 +134,14 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     for q in &pads {
         let d_via = q.shape.sdf(spot.via) - vr;
         if q.net != n {
-            if d_via < clr(q.net).max(own_hole) {
+            if d_via < clr(q.net).max(b.pad_gap(n, q)).max(own_hole) {
                 return None;
             }
             if q.layers & (1 << spot.layer) != 0 {
                 let steps = 12;
                 for i in 0..=steps {
                     let t = track.a + (track.b - track.a) * (i as f64 / steps as f64);
-                    if q.shape.sdf(t) - w / 2.0 < clr(q.net) - 1e-6 {
+                    if q.shape.sdf(t) - w / 2.0 < clr(q.net).max(b.pad_gap(n, q)) - 1e-6 {
                         return None;
                     }
                 }
@@ -207,11 +209,15 @@ pub fn try_spot(b: &Board, part: usize, pad: usize, spot: Spot, p: &RouteParams)
     Some(Tried { board: s, score, moved, spot })
 }
 
-/// The tries of every spot round a pad, `cores` at a time; the best that betters `now`.
-pub fn best_for_pad(b: &Board, part: usize, pad: usize, now: &Score, p: &RouteParams, cores: usize) -> Option<Tried> {
+/// The tries of every spot round a pad, `cores` at a time; the best that betters `now`. Past
+/// `until` no more are begun.
+pub fn best_for_pad(b: &Board, part: usize, pad: usize, now: &Score, p: &RouteParams, cores: usize, until: Option<Instant>) -> Option<Tried> {
     let all = spots(b, part, pad);
     let mut best: Option<Tried> = None;
     for chunk in all.chunks(cores.max(1)) {
+        if until.is_some_and(|t| Instant::now() > t) {
+            break;
+        }
         let tries: Vec<Tried> = std::thread::scope(|s| {
             let hs: Vec<_> = chunk.iter().map(|&spot| s.spawn(move || try_spot(b, part, pad, spot, p))).collect();
             hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
@@ -224,6 +230,34 @@ pub fn best_for_pad(b: &Board, part: usize, pad: usize, now: &Score, p: &RoutePa
         }
     }
     best
+}
+
+/// A via beside each pad still walled in, one pad after the other, each on the board the one
+/// before left, for `seconds` at the most. Returns how the board stood before and stands now, and
+/// how many vias were kept; None where no pad is walled in. What it does is told to `say`.
+pub fn beside_walled(b: &mut Board, p: &RouteParams, cores: usize, seconds: f64, say: &dyn Fn(String)) -> Option<(Score, Score, usize)> {
+    let todo = walled(b, &drc::check(b));
+    if todo.is_empty() {
+        return None;
+    }
+    let until = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+    let first = score(b);
+    let (mut now, mut gained) = (first, 0);
+    say(format!("learn      {} pad(s) still walled in: a via beside each tried, {cores} place(s) side by side", todo.len()));
+    for (i, &(q, d)) in todo.iter().enumerate() {
+        if Instant::now() > until {
+            say(format!("learn      time up after {i} of {} pad(s)", todo.len()));
+            break;
+        }
+        if let Some(t) = best_for_pad(b, q, d, &now, p, cores, Some(until)) {
+            say(line(b, q, d, &now, &t));
+            now = t.score;
+            *b = t.board;
+            gained += 1;
+        }
+    }
+    say(format!("learn      vias beside walled pads: {gained} kept; open {} → {}, walled pads {} → {}", first.open, now.open, first.walled, now.walled));
+    Some((first, now, gained))
 }
 
 /// One line of what a pad gained.

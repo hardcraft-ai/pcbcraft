@@ -132,13 +132,13 @@ fn attempt(before: &Board, board: &mut Board, moves: &[(usize, Pt, f64)], around
         board.parts[index].pos = to;
         board.parts[index].rot = rot;
     }
-    let new_pads: Vec<(usize, crate::geom::RBox, u32)> = board.abs_pads().into_iter().filter(|p| moved(p.part)).map(|p| (p.net, p.shape, p.layers)).collect();
+    let new_pads: Vec<crate::board::AbsPad> = board.abs_pads().into_iter().filter(|p| moved(p.part)).collect();
     let reach: Vec<crate::geom::Aabb> = moves.iter().map(|m| board.parts[m.0].abs_body().grow(around)).collect();
 
     // Copper of other nets in the way: too near a pad of the part in its new place, or, when
     // the attempt is a wider one, anywhere within reach of the part.
     let near_pad = |p: Pt, q: Pt, half: f64, layers: u32, net: usize| {
-        new_pads.iter().any(|(n, shape, pl)| *n != net && pl & layers != 0 && shape.dist_seg(p, q) - half < before.pair_clearance(*n, net) - 1e-9)
+        new_pads.iter().any(|d| d.net != net && d.layers & layers != 0 && d.shape.dist_seg(p, q) - half < before.pad_gap(net, d) - 1e-9)
     };
     let within = |p: Pt| around > 0.0 && reach.iter().any(|r| r.contains(p));
     let mut hit_tracks: Vec<usize> = Vec::new();

@@ -193,6 +193,11 @@ and capped by the maker; the check says so in its maker line, and `probe` counts
 this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
 still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
 
+A pad can be walled in by what was routed round it as well. A whole routing that leaves links open therefore ends by
+setting a via beside each such pad, never in it: the places round the pad are tried side by side, the nets in the way
+are routed again, and the result is kept where fewer links are open for it (the line `beside`; `--no-beside` leaves it
+out). `--learn N` goes further: it also tries vias in the pads.
+
 Where the maker can press the board in several steps, `route --blind` (in the app, "blind and buried vias") lets a
 via join only the layers between the two it connects. The escape of a ball then goes only as deep as its ring needs:
 a ground ball down to its plane, a ball of the first inner ring to the first signal layer below, one of the second
