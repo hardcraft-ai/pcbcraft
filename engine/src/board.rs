@@ -837,6 +837,12 @@ impl Board {
         (1u32 << self.layers.len()) - 1
     }
 
+    /// Is the point on the board: inside its outline and in no hole of it? Every point is on a
+    /// board that has no outline.
+    pub fn holds(&self, p: Pt) -> bool {
+        self.edges.is_empty() || self.edges.iter().filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x).count() % 2 == 1
+    }
+
     /// Per part: whether it waits beside the board, not placed yet: its courtyard wholly outside
     /// the box of the outline. None waits on a board without an outline.
     pub fn waiting(&self) -> Vec<bool> {

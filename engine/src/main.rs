@@ -113,6 +113,12 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            (--count more fills the rest with the first); --list only
                                            shows the ranking. A zone over the whole board is drawn on each
                                            layer (layers with zones are left alone); route again afterwards
+  pcbcraft grow   BOARD PERCENT | --by WIDER,HIGHER [-o OUT]
+                                           make the board larger where it is tight: it is cut from edge to
+                                           edge beside the links that find no way through, and the halves
+                                           are moved apart by PERCENT of each side, or by so many mm.
+                                           Parts, holes and the shape of the edge on each half stay as they
+                                           are to each other. Route it again after (route --grow does both)
   pcbcraft move   BOARD REF (--to X,Y | --by DX,DY | --swap REF2) [--rot DEG] [--no-route] [--no-tighten] [-o OUT]
                                            move one part on a routed board and give it its tracks back:
                                            the tracks that went to it are taken up and only its nets are
@@ -578,10 +584,21 @@ pcbcraft: automatic placement and routing for KiCad boards
                            (or as many and fewer pads walled in); as long as the rounds took.
                            With --link too (--link open --learn 2): the nets asked are linked
                            again from the same start each round
+      --one-way            route the board once. Otherwise a routing that leaves links open is made
+                           once more without the straight pieces out of the pads (see --no-axial),
+                           and the one with less undone is taken
       --no-beside          leave a pad walled in as it is. Otherwise a whole routing that leaves
                            links open ends with the last step of --learn: a via beside each
                            pad walled in, never in it, kept where fewer links are open for
                            it; a minute, or a tenth of the routing's time if that is more
+      --grow MAX           where links between two parts found no way through, make the board
+                           larger and route it again, 5 % a side at a time, up to MAX percent
+                           more area. The board is cut from edge to edge beside those links and
+                           the halves moved apart: connectors stay at their edges, screws in
+                           their corners, notches as they are. Kept is the smallest board with
+                           the fewest links open; two steps that gain nothing end it. Not for a
+                           board whose size is given (a shield, a box): locked parts move too.
+                           The size and the reason go into the board's notes
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
@@ -1876,6 +1893,7 @@ fn main() -> ExitCode {
         "pads" => pads_cmd(&argv[1..]),
         "follow" => follow_cmd(&argv[1..]),
         "groups" => groups_cmd(&argv[1..]),
+        "grow" => grow_cmd(&argv[1..]),
         "schematic" | "sch" => schematic_cmd(&argv[1..]),
         "entries" => entries_cmd(&argv[1..]),
         "widen" => widen_cmd(&argv[1..]),
@@ -3274,7 +3292,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3305,6 +3323,9 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     note_rules(&a.board()?);
     if a.has("raise-open") && ["sense", "link", "pair"].into_iter().any(|o| a.has(o)) {
         return Err("--raise-open goes with a whole routing or with --rest: --link, --pair and --sense lay what they are told and leave the rest".into());
+    }
+    if a.has("grow") && ["sense", "link", "pair", "rest"].into_iter().any(|o| a.has(o)) {
+        return Err("--grow goes with a whole routing: the parts move and all is routed again".into());
     }
     if a.has("sense") {
         return route_sense(&a);
@@ -3341,84 +3362,19 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     // The corridors kept with the board are laid first, in memory, each as it was laid when named,
     // with this routing's settings, and held while the rest is routed round them (PCB-434).
     let kept = if a.has("no-corridors") { Vec::new() } else { pcbcraft::corridor::saved(&board_path)? };
-    let (mut b, doc) = kicad::load(&board_path)?;
-    apply_rules(&mut b, &a)?;
-    let mut p = route_params(&b, &a)?;
+    let (b, doc) = kicad::load(&board_path)?;
     let raise = raise_open_of(&a)?;
-    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
-    let held = pcbcraft::corridor::lay_kept_first(&mut b, &kept, &p, &pcbcraft::finish::matched_nets(&board_path), &|l| println!("{l}"));
-    b.drop_copper();
-    // What the board keeps of the copper it came with: the locked. A board that was routed
-    // before comes with that routing in it, and a piece laid again just where one lay then is
-    // this run's all the same: taken for the board's own it was held while the rest was pulled
-    // tight, and neither settled nor named when it ended in nothing (issue #29).
-    let before = b.clone();
-    print_info(&b);
-    print_maker(&b, &a)?;
-    for n in make_up_notes(&b, &board_path) {
-        println!("  note       {n}");
-    }
-    let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
-    let mut rec = Recorder::new(a.get("record"), &b)?;
-    let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
-    let r = if rounds == 0 {
-        let mut r = route_whole(&mut b, &p, &mut rec, quiet);
-        if !a.has("no-beside") {
-            free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
-        }
-        r
-    } else {
-        let (nb, r) = route_learning(&b, &mut p, &mut rec, rounds)?;
-        b = nb;
-        r
+    let grow = a.num("grow")?.filter(|g| *g > 0.0);
+    if grow.is_some() && !kept.is_empty() {
+        return Err("--grow moves parts, and the corridors kept with the board (pcbcraft corridors BOARD) run where they stood: --no-corridors leaves those out".into());
+    }
+    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0 };
+    let first = run.best(b.clone())?;
+    let (Routed { b, r, p }, doc, grown) = match grow {
+        Some(most) => run.grow(b, doc, first, most)?,
+        None => (first, doc, None),
     };
-    let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
-    let free = r.kind() == route::RouterKind::Free;
-    if free {
-        // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
-        let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
-        println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
-    } else {
-        println!(
-            "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
-            p.grid,
-            r.nx,
-            r.ny,
-            r.nl,
-            roles.join(","),
-            r.net_count(),
-            t0.elapsed().as_secs_f64()
-        );
-    }
-    print_memory(if free { None } else { Some(&r) });
-    if r.rescue_side.0 > 1 {
-        let (n, side, tried) = r.rescue_side;
-        println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
-    }
-    print_failed(&b, &r);
-    // The tidying after it within what is left of the run's time, a twentieth of it at the least.
-    let finish = || {
-        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64());
-        pcbcraft::finish::Finish { until: (left > 0.0).then(|| std::time::Instant::now() + std::time::Duration::from_secs_f64(left * 60.0)), ..finish_of(&a) }
-    };
-    pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-    // What the tightening freed: the nets left open, tried once more one by one.
-    {
-        let t1 = std::time::Instant::now();
-        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
-        let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
-        let late = pcbcraft::link::late(&mut b, &p, if left > 0.0 { seconds.min(left) } else { seconds });
-        if !late.is_empty() {
-            let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
-            println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
-            pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-        }
-    }
-    for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
-        println!("{l}");
-    }
-    b.release(&held);
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -3439,13 +3395,257 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     m.set("escapes", r.fans_used.into());
     m.set("in_pad", r.in_pad.into());
     m.set("walled_links", r.walled.iter().map(|w| w.1).sum::<usize>().into());
+    if let Some(g) = &grown {
+        m.set("grown", ((g.area() * 1000.0).round() / 10.0).into());
+    }
     if a.has("o") {
         // No restore point for a board written elsewhere, but the service keeps the figures.
         pcbcraft::service::note_result("route", &route_params_json(&p), &m);
     } else {
+        if let Some(g) = &grown {
+            let mut notes = pcbcraft::notes::Notes::read(&out)?;
+            notes.add("decision", Vec::new(), &pcbcraft::notes::default_by(&out), &g.note(), &out);
+            notes.save()?;
+        }
         save_point(&out, "route", a.get("m").unwrap_or(""), route_params_json(&p), m)?;
     }
     Ok(rep.faults() == 0)
+}
+
+/// A board routed: with its router, and the settings it was routed with.
+struct Routed {
+    b: Board,
+    r: route::Router,
+    p: RouteParams,
+}
+
+/// What the board was grown for and by how much (`route --grow`).
+struct Grown {
+    from: pcbcraft::geom::Aabb,
+    to: pcbcraft::geom::Aabb,
+    /// Links open that found no way through, before and after, and the nets of those before.
+    open: (usize, usize),
+    nets: Vec<String>,
+}
+
+impl Grown {
+    fn area(&self) -> f64 {
+        self.to.area() / self.from.area() - 1.0
+    }
+
+    fn note(&self) -> String {
+        format!(
+            "Board grown from {:.1} x {:.1} mm to {:.1} x {:.1} mm ({:+.0} % area) by route --grow: at the first size {} link(s) were left open ({}), now {}. To come back to that size: more signal layers, smaller parts or another placement.",
+            self.from.w(),
+            self.from.h(),
+            self.to.w(),
+            self.to.h(),
+            100.0 * self.area(),
+            self.open.0,
+            short_list(&self.nets, 8),
+            self.open.1
+        )
+    }
+}
+
+/// The routings of one `route`.
+struct RouteRun<'a> {
+    a: &'a Args,
+    path: &'a Path,
+    kept: &'a [pcbcraft::corridor::Saved],
+    rec: Recorder,
+    t0: std::time::Instant,
+}
+
+impl RouteRun<'_> {
+    /// The board a little larger each time, as long as links that found no way through become
+    /// fewer for it, up to `most` percent more area. What is returned is the smallest board with
+    /// the fewest open links and faults, and its document.
+    fn grow(&mut self, start: Board, doc: kicad::Doc, first: Routed, most: f64) -> Result<(Routed, kicad::Doc, Option<Grown>), String> {
+        use pcbcraft::grow;
+        if let Some(why) = grow::fixed(&start, &doc) {
+            println!("grow       not grown: {why}");
+            return Ok((first, doc, None));
+        }
+        let left = |b: &Board| {
+            let rep = drc::check(b);
+            let links = grow::helped(b, &pcbcraft::cure::cures(b, &rep).room_links);
+            (rep.missing_links() + rep.faults(), rep.missing_links(), links, rep)
+        };
+        let (mut score, open, mut links, rep) = left(&first.b);
+        let from = start.bbox();
+        let nets: Vec<String> = rep.unconnected.iter().map(|u| start.net_name(u.0).to_string()).collect();
+        let mut best = (first, doc.clone(), from, open);
+        let (mut b, mut doc) = (start, doc);
+        let mut idle = 0;
+        while !links.is_empty() && idle < grow::PATIENCE {
+            let Some(by) = grow::step(&b.bbox(), from.area() * (1.0 + most / 100.0)) else {
+                println!("grow       no larger: {most:.0} % more area was the most allowed");
+                break;
+            };
+            if best.0.p.max_minutes > 0.0 && route::minutes_left(best.0.p.max_minutes, self.t0.elapsed().as_secs_f64()) <= 0.0 {
+                println!("grow       no larger: the time is up");
+                break;
+            }
+            let cuts = grow::cuts(&b, &links, by);
+            if cuts.is_empty() {
+                println!("grow       no larger: no straight cut goes across the board clear of its notches, holes, curves, keep-outs and the parts at its edge");
+                break;
+            }
+            for c in &cuts {
+                grow::cut(&b, &mut doc, c);
+            }
+            let (larger, grown) = kicad::reparse(&doc, self.path)?;
+            if !grow::whole(&b, &larger) {
+                println!("grow       no larger: a side of the outline is drawn in a footprint and does not grow");
+                break;
+            }
+            (b, doc) = (larger, grown);
+            let to = b.bbox();
+            println!(
+                "grow       {} link(s) found no way through: {}. The board {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} % in all, routed again",
+                links.len(),
+                cuts.iter().map(|c| c.words()).collect::<Vec<_>>().join(", "),
+                from.w(),
+                from.h(),
+                to.w(),
+                to.h(),
+                100.0 * (to.area() / from.area() - 1.0)
+            );
+            let now = self.best(b.clone())?;
+            let (s, open, l, _) = left(&now.b);
+            links = l;
+            if s < score {
+                score = s;
+                idle = 0;
+                best = (now, doc.clone(), to, open);
+            } else {
+                idle += 1;
+            }
+        }
+        let (routed, doc, to, now) = best;
+        let grown = (to != from).then_some(Grown { from, to, open: (open, now), nets });
+        match &grown {
+            Some(g) => println!("grown      {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} %: open links {} -> {}", from.w(), from.h(), to.w(), to.h(), 100.0 * g.area(), g.open.0, g.open.1),
+            None if idle > 0 => println!("grown      not at all: the larger boards left as much undone, and the first size is kept"),
+            None => {}
+        }
+        Ok((routed, doc, grown))
+    }
+
+    /// The board routed, and where links are left open routed once more from its start without the
+    /// straight pieces out of the pads, which stand in the way of the pads beside them where those
+    /// want another way out (PCB-540): the one with less undone. The second only where what is left
+    /// of the run's time is no less than what the first took.
+    fn best(&mut self, b: Board) -> Result<Routed, String> {
+        let t0 = std::time::Instant::now();
+        let first = self.whole(b.clone(), true)?;
+        let undone = |b: &Board| {
+            let c = drc::check(b);
+            (c.missing_links() + c.faults(), c.missing_links())
+        };
+        let was = undone(&first.b);
+        let took = t0.elapsed().as_secs_f64();
+        let left = route::minutes_left(first.p.max_minutes, took) * 60.0;
+        let once = self.a.has("one-way") || self.a.num("learn")?.is_some_and(|n| n >= 1.0);
+        if was.1 == 0 || once || !first.p.axial || first.p.router == route::RouterKind::Free || (left > 0.0 && left < took) {
+            return Ok(first);
+        }
+        println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", was.1);
+        let second = self.whole(b, false)?;
+        let now = undone(&second.b);
+        let better = now < was;
+        println!("other way  open {} → {}, {:.1} s: {}", was.1, now.1, t0.elapsed().as_secs_f64() - took, if better { "taken" } else { "the first is kept" });
+        Ok(if better { second } else { first })
+    }
+
+    /// One whole routing of the board, with all that is done to the copper after it.
+    /// `pieces`: with the straight pieces out of the pads laid first, as --no-axial has its say.
+    fn whole(&mut self, mut b: Board, pieces: bool) -> Result<Routed, String> {
+        let a = self.a;
+        let (board_path, kept) = (self.path, self.kept);
+        let spent = self.t0.elapsed().as_secs_f64();
+        apply_rules(&mut b, a)?;
+        let mut p = route_params(&b, a)?;
+        pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+        p.axial &= pieces;
+        if p.max_minutes > 0.0 {
+            p.max_minutes = (p.max_minutes - spent / 60.0).max(0.1);
+        }
+        let held = pcbcraft::corridor::lay_kept_first(&mut b, kept, &p, &pcbcraft::finish::matched_nets(board_path), &|l| println!("{l}"));
+        b.drop_copper();
+        // What the board keeps of the copper it came with: the locked. A board that was routed
+        // before comes with that routing in it, and a piece laid again just where one lay then is
+        // this run's all the same: taken for the board's own it was held while the rest was pulled
+        // tight, and neither settled nor named when it ended in nothing (issue #29).
+        let before = b.clone();
+        print_info(&b);
+        print_maker(&b, a)?;
+        for n in make_up_notes(&b, board_path) {
+            println!("  note       {n}");
+        }
+        let quiet = a.has("quiet");
+        let t0 = std::time::Instant::now();
+        let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
+        let r = if rounds == 0 {
+            let mut r = route_whole(&mut b, &p, &mut self.rec, quiet);
+            if !a.has("no-beside") {
+                free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
+            }
+            r
+        } else {
+            let (nb, r) = route_learning(&b, &mut p, &mut self.rec, rounds)?;
+            b = nb;
+            r
+        };
+        let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
+        let free = r.kind() == route::RouterKind::Free;
+        if free {
+            // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
+            let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
+            println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
+        } else {
+            println!(
+                "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+                p.grid,
+                r.nx,
+                r.ny,
+                r.nl,
+                roles.join(","),
+                r.net_count(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        print_memory(if free { None } else { Some(&r) });
+        if r.rescue_side.0 > 1 {
+            let (n, side, tried) = r.rescue_side;
+            println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
+        }
+        print_failed(&b, &r);
+        // The tidying after it within what is left of the run's time, a twentieth of it at the least.
+        let finish = || {
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64());
+            pcbcraft::finish::Finish { until: (left > 0.0).then(|| std::time::Instant::now() + std::time::Duration::from_secs_f64(left * 60.0)), ..finish_of(a) }
+        };
+        pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+        // What the tightening freed: the nets left open, tried once more one by one.
+        {
+            let t1 = std::time::Instant::now();
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
+            let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
+            let late = pcbcraft::link::late(&mut b, &p, if left > 0.0 { seconds.min(left) } else { seconds });
+            if !late.is_empty() {
+                let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
+                println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
+                pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+            }
+        }
+        for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
+            println!("{l}");
+        }
+        b.release(&held);
+        Ok(Routed { b, r, p })
+    }
 }
 
 /// After a whole routing that left nets open: a via beside each pad walled in, the nets in its way
@@ -5048,6 +5248,46 @@ fn erc_cmd(argv: &[String]) -> Result<bool, String> {
         }
     }
     Ok(erc.errors.is_empty())
+}
+
+/// `pcbcraft grow`: a strip of new board put in beside the links that find no way through.
+fn grow_cmd(argv: &[String]) -> Result<bool, String> {
+    let a = Args::parse(argv, &[])?;
+    let path = a.board()?;
+    let out = a.out(&path)?;
+    let (b, mut doc) = kicad::load(&path)?;
+    if let Some(why) = pcbcraft::grow::fixed(&b, &doc) {
+        return Err(why);
+    }
+    let bb = b.bbox();
+    let by = match (a.get("by"), a.pos.get(1)) {
+        (Some(v), _) => pair(v, "--by")?,
+        (None, Some(v)) => {
+            let k = v.trim_end_matches('%').parse::<f64>().map_err(|_| format!("'{v}' is not a percentage"))? / 100.0;
+            pcbcraft::geom::Pt::new(bb.w() * k, bb.h() * k)
+        }
+        (None, None) => return Err("how much? pcbcraft grow BOARD PERCENT, or --by WIDER,HIGHER in mm".into()),
+    };
+    let rep = drc::check(&b);
+    let open = pcbcraft::cure::cures(&b, &rep).room_links;
+    let open = pcbcraft::grow::helped(&b, &open);
+    let cuts = pcbcraft::grow::cuts(&b, &open, by);
+    if cuts.is_empty() {
+        return Err("no straight cut goes across the board clear of its notches, holes, curves and the parts at its edge".into());
+    }
+    for c in &cuts {
+        pcbcraft::grow::cut(&b, &mut doc, c);
+        println!("cut        {}", c.words());
+    }
+    let (nb, doc) = kicad::reparse(&doc, &path)?;
+    if !pcbcraft::grow::whole(&b, &nb) {
+        return Err("a side of the outline is drawn in a footprint and does not grow: nothing written".into());
+    }
+    save_over(&nb, &doc, &path, &out, &kicad::SaveOptions::default())?;
+    let now = nb.bbox();
+    println!("size       {:.1} x {:.1} mm -> {:.1} x {:.1} mm, area {:+.0} %", bb.w(), bb.h(), now.w(), now.h(), 100.0 * (now.area() / bb.area() - 1.0));
+    println!("wrote {}", out.display());
+    Ok(true)
 }
 
 fn move_cmd(argv: &[String]) -> Result<bool, String> {

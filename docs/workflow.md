@@ -193,10 +193,31 @@ and capped by the maker; the check says so in its maker line, and `probe` counts
 this way. Through vias at that pitch stand as a wall on every layer, so a ball inside two rings of signal balls can
 still be boxed in: such a part wants its middle balls on ground or a supply, which reach their plane straight down.
 
+Before a whole routing every surface pad gets a short straight piece out along its length, so that tracks come into
+pads cleanly. Beside a pin that wants another way out such a piece can stand in the way. A routing that leaves links
+open is therefore made once more from the start without them, and the one with less undone is taken (the lines
+`other way`; `--one-way` leaves the second out). Of 33 boards left open, 19 came out better for it and 7 without a
+fault, none worse, for two thirds more time on those boards.
+
 A pad can be walled in by what was routed round it as well. A whole routing that leaves links open therefore ends by
 setting a via beside each such pad, never in it: the places round the pad are tried side by side, the nets in the way
 are routed again, and the result is kept where fewer links are open for it (the line `beside`; `--no-beside` leaves it
 out). `--learn N` goes further: it also tries vias in the pads.
+
+### A larger board
+
+What is still open then, between two parts whose pads can be left, is short of room. If the size of the board is
+free, `route --grow 20` takes the room it needs, up to 20 % more area: the board is cut from edge to edge beside the
+open links, the halves are moved apart by 5 % of the side, and all is routed again. Everything on a half stays as it
+was: a connector at its edge, a screw in its corner, a notch as wide as before. The cut never goes through a notch, a
+hole, a curve, a keep-out or a part that stands at a shape of the edge, and a board with no such line across it is
+not grown, nor one whose outline comes with a footprint. Kept is the smallest board with the fewest links open, and
+its size and the reason are written into the board's notes. `pcbcraft grow BOARD 5` does one such step by itself.
+
+Growing helps at once or not at all, so two steps that gain nothing end it. On 25 boards that the routing left open,
+10 had such links: growing closed all of them on 4 and some on 4 more, with 5 to 22 % more area. The other two
+had a part standing outside the outline, which `route` tells by itself (`off board`). Links shut in at the pins of a
+fine-pitch part have as much room on a larger board as before, and growing does not start for those.
 
 Where the maker can press the board in several steps, `route --blind` (in the app, "blind and buried vias") lets a
 via join only the layers between the two it connects. The escape of a ball then goes only as deep as its ring needs:
