@@ -8,6 +8,11 @@ use pcbcraft::{drc, kicad};
 /// A QFN of 16 pins at 0.5 mm round a pad of `side` mm on ground, every pin a net of its own that
 /// goes nowhere, and a ground pad beside it.
 fn board(side: f64) -> pcbcraft::board::Board {
+    board_with(side, "")
+}
+
+/// The same with more pads in the chip's footprint.
+fn board_with(side: f64, more: &str) -> pcbcraft::board::Board {
     let mut pins = String::new();
     let mut nets = String::from(r#"(net 0 "") (net 1 "GND")"#);
     for i in 0..16 {
@@ -30,7 +35,7 @@ fn board(side: f64) -> pcbcraft::board::Board {
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) {nets}
   (gr_rect (start 0 0) (end 20 14) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
   (footprint "qfn" (layer "F.Cu") (at 7 7) (property "Reference" "U1" (at 0 -3) (layer "F.SilkS")) {pins}
-    (pad "17" smd rect (at 0 0) (size {side} {side}) (layers "F.Cu" "F.Mask" "F.Paste") (net 1 "GND")))
+    (pad "17" smd rect (at 0 0) (size {side} {side}) (layers "F.Cu" "F.Mask" "F.Paste") (net 1 "GND")){more})
   (footprint "tp" (layer "F.Cu") (at 16 7) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
     (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))))"#
     );
@@ -90,6 +95,17 @@ fn a_shut_in_heat_pad_is_joined_through_a_via_in_it() {
         assert_eq!(v.len(), 1, "{router:?}: {:?}", b.vias);
         assert!(heat.shape.sdf(v[0].pos) <= -v[0].dia / 2.0 + 1e-6, "wholly inside it");
         assert_eq!(drc::vias_in_pads(&b), 0, "no filled and capped via is asked for");
+    }
+}
+
+#[test]
+fn a_via_keeps_its_distance_from_the_holes_the_footprint_has_in_its_heat_pad() {
+    let holes: String = [(-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7), (0.0, 0.0)].iter().map(|(x, y)| format!(r#"(pad "17" thru_hole circle (at {x} {y}) (size 0.5 0.5) (drill 0.3) (layers "*.Cu") (net 1 "GND"))"#)).collect();
+    for router in [RouterKind::Grid, RouterKind::Free] {
+        let mut b = board_with(2.1, &holes);
+        route::route(&mut b, &RouteParams { router, ..Default::default() }, &mut |_, _| true);
+        let after = drc::check(&b);
+        assert_eq!((after.missing_links(), after.faults(), after.count("hole_to_hole")), (0, 0, 0), "{router:?}: {after:?}");
     }
 }
 
