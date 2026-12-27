@@ -3344,91 +3344,11 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     // The corridors kept with the board are laid first, in memory, each as it was laid when named,
     // with this routing's settings, and held while the rest is routed round them (PCB-434).
     let kept = if a.has("no-corridors") { Vec::new() } else { pcbcraft::corridor::saved(&board_path)? };
-    let (mut b, doc) = kicad::load(&board_path)?;
-    apply_rules(&mut b, &a)?;
-    let mut p = route_params(&b, &a)?;
+    let (b, doc) = kicad::load(&board_path)?;
     let raise = raise_open_of(&a)?;
-    pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(&a, "route"))?;
-    let held = pcbcraft::corridor::lay_kept_first(&mut b, &kept, &p, &pcbcraft::finish::matched_nets(&board_path), &|l| println!("{l}"));
-    b.drop_copper();
-    // What the board keeps of the copper it came with: the locked. A board that was routed
-    // before comes with that routing in it, and a piece laid again just where one lay then is
-    // this run's all the same: taken for the board's own it was held while the rest was pulled
-    // tight, and neither settled nor named when it ended in nothing (issue #29).
-    let before = b.clone();
-    print_info(&b);
-    print_maker(&b, &a)?;
-    for n in make_up_notes(&b, &board_path) {
-        println!("  note       {n}");
-    }
-    let quiet = a.has("quiet");
     let t0 = std::time::Instant::now();
-    let mut rec = Recorder::new(a.get("record"), &b)?;
-    let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
-    let r = if rounds == 0 {
-        let start = b.clone();
-        let mut r = route_whole(&mut b, &p, &mut rec, quiet);
-        if !a.has("one-way") {
-            if let Some((nb, nr)) = other_way(&start, &b, &p, &mut rec, t0.elapsed().as_secs_f64()) {
-                (b, r) = (nb, nr);
-                p.axial = false;
-            }
-        }
-        if !a.has("no-beside") {
-            free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
-        }
-        r
-    } else {
-        let (nb, r) = route_learning(&b, &mut p, &mut rec, rounds)?;
-        b = nb;
-        r
-    };
-    let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
-    let free = r.kind() == route::RouterKind::Free;
-    if free {
-        // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
-        let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
-        println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
-    } else {
-        println!(
-            "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
-            p.grid,
-            r.nx,
-            r.ny,
-            r.nl,
-            roles.join(","),
-            r.net_count(),
-            t0.elapsed().as_secs_f64()
-        );
-    }
-    print_memory(if free { None } else { Some(&r) });
-    if r.rescue_side.0 > 1 {
-        let (n, side, tried) = r.rescue_side;
-        println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
-    }
-    print_failed(&b, &r);
-    // The tidying after it within what is left of the run's time, a twentieth of it at the least.
-    let finish = || {
-        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64());
-        pcbcraft::finish::Finish { until: (left > 0.0).then(|| std::time::Instant::now() + std::time::Duration::from_secs_f64(left * 60.0)), ..finish_of(&a) }
-    };
-    pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-    // What the tightening freed: the nets left open, tried once more one by one.
-    {
-        let t1 = std::time::Instant::now();
-        let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
-        let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
-        let late = pcbcraft::link::late(&mut b, &p, if left > 0.0 { seconds.min(left) } else { seconds });
-        if !late.is_empty() {
-            let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
-            println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
-            pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
-        }
-    }
-    for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
-        println!("{l}");
-    }
-    b.release(&held);
+    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0 };
+    let Routed { b, r, p } = run.best(b)?;
     save_over(&b, &doc, &board_path, &out, &kicad::SaveOptions::default())?;
     let rep = drc::check(&b);
     print_check(&b, &rep);
@@ -3458,31 +3378,136 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     Ok(rep.faults() == 0)
 }
 
-/// After a whole routing that left nets open: the board routed once more from its start without the
-/// straight pieces out of the pads, which stand in the way of the pads beside them where those
-/// want another way out (PCB-540). Only where the first took no more than what is left of the
-/// run's time. Returned when it leaves fewer links open and faults than the first, `b`.
-fn other_way(start: &Board, b: &Board, p: &RouteParams, rec: &mut Recorder, took: f64) -> Option<(Board, route::Router)> {
-    if !p.axial || p.router == route::RouterKind::Free {
-        return None;
+/// A board routed: with its router, and the settings it was routed with.
+struct Routed {
+    b: Board,
+    r: route::Router,
+    p: RouteParams,
+}
+
+/// The routings of one `route`.
+struct RouteRun<'a> {
+    a: &'a Args,
+    path: &'a Path,
+    kept: &'a [pcbcraft::corridor::Saved],
+    rec: Recorder,
+    t0: std::time::Instant,
+}
+
+impl RouteRun<'_> {
+    /// The board routed, and where links are left open routed once more from its start without the
+    /// straight pieces out of the pads, which stand in the way of the pads beside them where those
+    /// want another way out (PCB-540): the one with less undone. The second only where what is left
+    /// of the run's time is no less than what the first took.
+    fn best(&mut self, b: Board) -> Result<Routed, String> {
+        let t0 = std::time::Instant::now();
+        let first = self.whole(b.clone(), true)?;
+        let undone = |b: &Board| {
+            let c = drc::check(b);
+            (c.missing_links() + c.faults(), c.missing_links())
+        };
+        let was = undone(&first.b);
+        let took = t0.elapsed().as_secs_f64();
+        let left = route::minutes_left(first.p.max_minutes, took) * 60.0;
+        let once = self.a.has("one-way") || self.a.num("learn")?.is_some_and(|n| n >= 1.0);
+        if was.1 == 0 || once || !first.p.axial || first.p.router == route::RouterKind::Free || (left > 0.0 && left < took) {
+            return Ok(first);
+        }
+        println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", was.1);
+        let second = self.whole(b, false)?;
+        let now = undone(&second.b);
+        let better = now < was;
+        println!("other way  open {} → {}, {:.1} s: {}", was.1, now.1, t0.elapsed().as_secs_f64() - took, if better { "taken" } else { "the first is kept" });
+        Ok(if better { second } else { first })
     }
-    let undone = |b: &Board| {
-        let c = drc::check(b);
-        (c.missing_links() + c.faults(), c.missing_links())
-    };
-    let first = undone(b);
-    let left = route::minutes_left(p.max_minutes, took);
-    if first.1 == 0 || (left > 0.0 && left * 60.0 < took) {
-        return None;
+
+    /// One whole routing of the board, with all that is done to the copper after it.
+    /// `pieces`: with the straight pieces out of the pads laid first, as --no-axial has its say.
+    fn whole(&mut self, mut b: Board, pieces: bool) -> Result<Routed, String> {
+        let a = self.a;
+        let (board_path, kept) = (self.path, self.kept);
+        let spent = self.t0.elapsed().as_secs_f64();
+        apply_rules(&mut b, a)?;
+        let mut p = route_params(&b, a)?;
+        pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+        p.axial &= pieces;
+        if p.max_minutes > 0.0 {
+            p.max_minutes = (p.max_minutes - spent / 60.0).max(0.1);
+        }
+        let held = pcbcraft::corridor::lay_kept_first(&mut b, kept, &p, &pcbcraft::finish::matched_nets(board_path), &|l| println!("{l}"));
+        b.drop_copper();
+        // What the board keeps of the copper it came with: the locked. A board that was routed
+        // before comes with that routing in it, and a piece laid again just where one lay then is
+        // this run's all the same: taken for the board's own it was held while the rest was pulled
+        // tight, and neither settled nor named when it ended in nothing (issue #29).
+        let before = b.clone();
+        print_info(&b);
+        print_maker(&b, a)?;
+        for n in make_up_notes(&b, board_path) {
+            println!("  note       {n}");
+        }
+        let quiet = a.has("quiet");
+        let t0 = std::time::Instant::now();
+        let rounds = a.num("learn")?.map(|n| n.max(0.0) as usize).unwrap_or(0);
+        let r = if rounds == 0 {
+            let mut r = route_whole(&mut b, &p, &mut self.rec, quiet);
+            if !a.has("no-beside") {
+                free_walled(&mut b, &mut r, &p, t0.elapsed().as_secs_f64());
+            }
+            r
+        } else {
+            let (nb, r) = route_learning(&b, &mut p, &mut self.rec, rounds)?;
+            b = nb;
+            r
+        };
+        let roles: Vec<&str> = r.roles.iter().map(|x| x.name()).collect();
+        let free = r.kind() == route::RouterKind::Free;
+        if free {
+            // No grid to tell of, and no maps: the layers it may lay tracks on, and the planes.
+            let planes = r.roles.iter().filter(|x| **x == LayerRole::Plane).count();
+            println!("route      FLUVA, no grid: {} of {} layers for tracks, {} nets, {:.1} s", r.nl - planes, r.nl, r.net_count(), t0.elapsed().as_secs_f64());
+        } else {
+            println!(
+                "route      grid {} mm ({} x {} x {}), layers {}, {} nets, {:.1} s",
+                p.grid,
+                r.nx,
+                r.ny,
+                r.nl,
+                roles.join(","),
+                r.net_count(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        print_memory(if free { None } else { Some(&r) });
+        if r.rescue_side.0 > 1 {
+            let (n, side, tried) = r.rescue_side;
+            println!("rescue     {tried} open net(s) tried, first on {n} cores side by side: {side} gained nothing there and were not tried again");
+        }
+        print_failed(&b, &r);
+        // The tidying after it within what is left of the run's time, a twentieth of it at the least.
+        let finish = || {
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64());
+            pcbcraft::finish::Finish { until: (left > 0.0).then(|| std::time::Instant::now() + std::time::Duration::from_secs_f64(left * 60.0)), ..finish_of(a) }
+        };
+        pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+        // What the tightening freed: the nets left open, tried once more one by one.
+        {
+            let t1 = std::time::Instant::now();
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
+            let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
+            let late = pcbcraft::link::late(&mut b, &p, if left > 0.0 { seconds.min(left) } else { seconds });
+            if !late.is_empty() {
+                let names: Vec<String> = late.iter().map(|&n| b.net_name(n).to_string()).collect();
+                println!("late       {} net(s) joined once the copper was pulled tight, each on its own with the rest kept: {}, {:.1} s", late.len(), short_list(&names, 8), t1.elapsed().as_secs_f64());
+                pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
+            }
+        }
+        for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
+            println!("{l}");
+        }
+        b.release(&held);
+        Ok(Routed { b, r, p })
     }
-    println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", first.1);
-    let t0 = std::time::Instant::now();
-    let mut nb = start.clone();
-    let r = route_whole(&mut nb, &RouteParams { axial: false, max_minutes: left, ..p.clone() }, rec, true);
-    let now = undone(&nb);
-    let better = now < first;
-    println!("other way  open {} → {}, {:.1} s: {}", first.1, now.1, t0.elapsed().as_secs_f64(), if better { "taken" } else { "the first is kept" });
-    better.then_some((nb, r))
 }
 
 /// After a whole routing that left nets open: a via beside each pad walled in, the nets in its way
