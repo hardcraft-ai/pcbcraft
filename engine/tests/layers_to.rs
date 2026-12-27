@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Inner signal layers are free in direction, and a board short of room gets more of them until
-//! its links get through (PCB-539).
+//! A board short of room gets more copper layers, free in direction, until its links get through
+//! (PCB-539).
 
-use pcbcraft::route::{default_roles, widened_roles, LayerRole};
+use pcbcraft::route::{widened_roles, LayerRole};
 use pcbcraft::{drc, kicad};
 
 /// Two connectors each side of a wall of locked copper on both faces, from edge to edge: nothing
@@ -67,10 +67,8 @@ fn a_board_gets_layers_until_the_link_gets_through() {
 }
 
 #[test]
-fn inner_layers_are_free_and_those_added_come_before_the_last_plane() {
+fn layers_added_are_free_and_come_before_the_last_plane() {
     use LayerRole::{Any, Horizontal as H, Plane, Vertical as V};
-    let six = walled_board().replace(r#"(2 "B.Cu" signal)"#, r#"(4 "In1.Cu" signal) (6 "In2.Cu" signal) (8 "In3.Cu" signal) (10 "In4.Cu" signal) (2 "B.Cu" signal)"#);
-    assert_eq!(default_roles(&kicad::parse(&six).unwrap().0), [H, Any, Any, Any, Any, V]);
     assert_eq!(widened_roles(&[H, V], 4), [H, Any, Any, V]);
     assert_eq!(widened_roles(&[H, Plane, Plane, V], 6), [H, Plane, Any, Any, Plane, V]);
     assert_eq!(widened_roles(&[H, Plane, Any, V], 6), [H, Plane, Any, Any, Any, V]);

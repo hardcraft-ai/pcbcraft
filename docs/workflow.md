@@ -168,8 +168,8 @@ stay.
 
 ## 6. Routing, stage one
 
-The two faces have a direction each: front horizontal, back vertical. The inner signal layers carry tracks any way,
-which leaves fewer links open than a direction for each. An inner layer whose zones cover the board is a plane: nothing
+Every layer has a direction: front horizontal, back vertical, and the inner signal layers in turn 45°, 135°, free,
+horizontal and vertical, starting over after the fifth. An inner layer whose zones cover the board is a plane: nothing
 is routed on it. A net with a zone on a plane layer is a plane net: each of its pads gets a via that lands on the
 zone. The plane is only where its zone is drawn: a pad outside the outline runs a track to it first, or joins copper
 of its net that already has its via. Where zones overlap, the one of higher priority has the copper, and nothing is
@@ -223,7 +223,7 @@ fine-pitch part have as much room on a larger board as before, and growing does 
 
 Where the size is given, or growing did not do it, `route --layers-to 6` takes copper layers, two at a time and six
 at the most here: the same placement is routed again on each number, for as long as links are left open for want of
-room. The layers added are free in direction; a plane next to the back stays next to the back. The build-up is the
+room. The layers added are free in direction, the others keep theirs; a plane next to the back stays next to the back. The build-up is the
 fab's usual one at the board's thickness, and classes held to an impedance get the widths it asks for. Kept is the
 board with the fewest layers and the fewest links open, with the reason in its notes. With `--grow` as well, the board
 grows first and gets layers for what is open then.

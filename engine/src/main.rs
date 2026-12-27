@@ -537,8 +537,8 @@ pcbcraft: automatic placement and routing for KiCad boards
                            project says (see place)
       --grid MM            routing grid, default 0.1
       --layers h,v,45,135,x,any,plane   direction per copper layer, front first; x is both
-                           diagonals (default: front h, back v, inner layers any; inner layers whose
-                           zones cover the board are planes)
+                           diagonals (default: front h, back v, inner layers in turn 45, 135, any, h, v
+                           and round again; inner layers whose zones cover the board are planes)
       --plane NET          net carried by a plane: surface pads only get a via
                            (default: nets with a zone covering half the board on an inner plane layer)
       --no-planes          route plane nets as tracks too
@@ -2071,7 +2071,7 @@ fn print_setup(b: &Board, path: &Path) {
         let line = format!("layer      {name:<8} {what:<18}{}", if zones.is_empty() { String::new() } else { format!(" zones {}", zones.join(" ")) });
         println!("{}", line.trim_end());
     }
-    println!("directions {}", if habit { "from a habit (pcbcraft habits)" } else { "the router's default: front h, back v, inner any; planes where zones cover the board" });
+    println!("directions {}", if habit { "from a habit (pcbcraft habits)" } else { "the router's default: front h, back v, inner 45, 135, any …; planes where zones cover the board" });
     if !b.classes.is_empty() {
         let names: Vec<String> = b.classes.iter().map(|c| format!("{} {}/{}", c.name, c.track_width, c.clearance)).collect();
         println!("classes    {} besides Default (track/clearance): {}", b.classes.len(), names.join(", "));
@@ -3389,7 +3389,7 @@ fn route_cmd(argv: &[String]) -> Result<bool, String> {
     if layers_to.is_some() && !kept.is_empty() {
         return Err("--layers-to routes on other layers, and the corridors kept with the board (pcbcraft corridors BOARD) were led on those it has: --no-corridors leaves those out".into());
     }
-    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0, minutes: 0.0, last: 0.0 };
+    let mut run = RouteRun { a: &a, path: &board_path, kept: &kept, rec: Recorder::new(a.get("record"), &b)?, t0, minutes: 0.0, last: 0.0, roles: Vec::new() };
     let first = run.best(b.clone())?;
     let (routed, doc, grown) = match grow {
         Some(most) => run.grow(b, doc, first, most)?,
@@ -3553,6 +3553,8 @@ struct RouteRun<'a> {
     /// of it took, s.
     minutes: f64,
     last: f64,
+    /// The directions of the layers the board came with, once it is given more.
+    roles: Vec<LayerRole>,
 }
 
 impl RouteRun<'_> {
@@ -3638,6 +3640,7 @@ impl RouteRun<'_> {
     /// fewest open links and faults, and its document.
     fn add_layers(&mut self, mut doc: kicad::Doc, first: Routed, most: usize) -> Result<(Routed, kicad::Doc, Option<Added>), String> {
         let from = first.b.layers.len();
+        self.roles = route::roles_for(&first.b, &first.p);
         let rep = drc::check(&first.b);
         let (mut score, open) = undone(&rep);
         let mut room = pcbcraft::cure::cures(&first.b, &rep).room;
@@ -3719,6 +3722,9 @@ impl RouteRun<'_> {
         apply_rules(&mut b, a)?;
         let mut p = route_params(&b, a)?;
         pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
+        if !self.roles.is_empty() {
+            p.roles = route::widened_roles(&self.roles, b.layers.len());
+        }
         p.axial &= pieces;
         self.minutes = p.max_minutes;
         if p.max_minutes > 0.0 {
