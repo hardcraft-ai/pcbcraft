@@ -240,11 +240,11 @@ pub const VIA_PAD_GAP: f64 = 0.10;
 pub const VIA_PAD_GAP_OPEN: f64 = 0.25;
 
 /// Vias with their centre in a small surface pad, such as a ball's: meant so, and made only when
-/// filled and capped. Vias in a large pad, a thermal one, are left out: they are common open.
+/// filled and capped. Vias in a large pad or in a chip's heat pad are left out: they are common open.
 pub fn vias_in_pads(board: &Board) -> usize {
     let pads: Vec<_> = board.abs_pads().into_iter().filter(|p| p.kind == PadKind::Smd).collect();
     let nl = board.layers.len();
-    board.vias.iter().filter(|v| pads.iter().any(|p| p.net == v.net && p.layers & v.layer_mask(nl) != 0 && 2.0 * p.shape.hx.min(p.shape.hy) < 3.0 * v.dia && p.shape.sdf(v.pos) <= 0.0)).count()
+    board.vias.iter().filter(|v| pads.iter().any(|p| p.net == v.net && p.layers & v.layer_mask(nl) != 0 && 2.0 * p.shape.hx.min(p.shape.hy) < 3.0 * v.dia && p.shape.sdf(v.pos) <= 0.0 && !board.heat_pad(p.part, p.pad))).count()
 }
 
 /// The gap a via keeps from a surface pad on these layers, as the board covers its vias.

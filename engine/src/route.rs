@@ -1523,6 +1523,8 @@ impl Router {
         let keepouts = b.abs_keepouts();
         let mut hard_t: Vec<Vec<u16>> = Vec::new();
         let mut hard_v: Vec<Vec<u16>> = Vec::new();
+        // The heat pads of chips: a via that stands wholly in one is open to its net.
+        let heat: Vec<&AbsPad> = pads.iter().filter(|p| b.heat_pad(p.part, p.pad)).collect();
         for sz in &sizes {
             let (w, vd, vk) = (sz.w, sz.vd, sz.vk);
             let mut ht = vec![FREE; plane * nl];
@@ -1539,12 +1541,14 @@ impl Router {
                     }
                 }
                 // No via on top of a pad, the net's own pads included, nor close beside a surface
-                // pad, where the pad's paste would run into it. A buried via passes under it.
+                // pad, where the pad's paste would run into it. A buried via passes under it. A
+                // chip's heat pad takes vias of its net, wholly inside it.
+                let hot: Vec<RBox> = heat.iter().filter(|h| h.part == ap.part && h.net == ap.net && h.layers & ap.layers != 0).map(|h| h.shape).collect();
                 let near = if ap.kind == PadKind::Smd { crate::drc::via_pad_gap(b, ap.layers) } else { 0.0 };
                 for vi in (0..vl).filter(|&vi| vl == 1 || ap.kind != PadKind::Smd || ap.layers & (1 << vi) != 0) {
                     let map = &mut hv[vi * plane..(vi + 1) * plane];
                     grid.stamp(map, bbx, m(cl + vk / 2.0), owner, |p| sh.sdf(p));
-                    grid.stamp(map, bbx, m(vd / 2.0 + near), ALL, |p| sh.sdf(p));
+                    grid.stamp(map, bbx, m(vd / 2.0 + near), ALL, |p| if hot.iter().any(|h| h.sdf(p) <= -vd / 2.0) { f64::INFINITY } else { sh.sdf(p) });
                 }
             }
             let mut edge_t = vec![FREE; plane];

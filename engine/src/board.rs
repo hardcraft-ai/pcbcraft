@@ -8,6 +8,9 @@ pub const NO_NET: usize = 0;
 /// A plated hole narrower than this, mm, holds no pin: a thermal via in a chip's pad.
 const PIN_HOLE: f64 = 0.45;
 
+/// The least side of a chip's heat pad, mm: a via with its ring stands in it with room to spare.
+const HEAT_SIDE: f64 = 0.9;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PadKind {
     Smd,
@@ -820,6 +823,32 @@ impl Board {
             }
         }
         v
+    }
+
+    /// Whether a pad is the heat pad of a chip: a surface pad under its body, with pads of the
+    /// part standing in a row on two opposite sides of it. Such a pad has little or no way out on
+    /// its own layer and takes open vias in it as a matter of course: they are how it is joined
+    /// and cooled.
+    pub fn heat_pad(&self, part: usize, pad: usize) -> bool {
+        let q = &self.parts[part];
+        let d = &q.pads[pad];
+        if d.kind != PadKind::Smd || d.net == NO_NET || d.layers == 0 || q.pads.len() < 5 {
+            return false;
+        }
+        // Larger than the pins round it (all pieces of it together), as a ball among balls is not.
+        let size = |o: &Pad| 4.0 * o.hx * o.hy;
+        let whole: f64 = q.pads.iter().filter(|o| o.name == d.name && o.kind == PadKind::Smd).map(size).sum();
+        let mut pins: Vec<f64> = q.pads.iter().filter(|o| o.name != d.name && !o.name.is_empty() && o.kind == PadKind::Smd).map(size).collect();
+        pins.sort_by(f64::total_cmp);
+        if 2.0 * d.hx.min(d.hy) < HEAT_SIDE || pins.get(pins.len() / 2).is_none_or(|p| whole < 2.0 * p) {
+            return false;
+        }
+        // Where the others stand, in the pad's own frame.
+        let others: Vec<Pt> = q.pads.iter().filter(|o| o.name != d.name && !o.name.is_empty() && o.layers & d.layers != 0).map(|o| rot(o.pos - d.pos, -d.rot)).collect();
+        let row = |out: &dyn Fn(&Pt) -> bool| others.iter().filter(|p| out(p)).count() >= 2;
+        let beside = |p: &Pt| p.y.abs() <= d.hy.max(1.0);
+        let along = |p: &Pt| p.x.abs() <= d.hx.max(1.0);
+        (row(&|p| p.x > d.hx && beside(p)) && row(&|p| p.x < -d.hx && beside(p))) || (row(&|p| p.y > d.hy && along(p)) && row(&|p| p.y < -d.hy && along(p)))
     }
 
     /// Every keep-out area in board coordinates: the board's own and those of the parts.

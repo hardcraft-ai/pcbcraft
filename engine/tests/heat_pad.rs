@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The heat pad of a chip, shut in by the chip's own pins, is joined through a via in it (PCB-136).
+
+use pcbcraft::route::{self, RouteParams, RouterKind};
+use pcbcraft::{drc, kicad};
+
+/// A QFN of 16 pins at 0.5 mm round a pad of `side` mm on ground, every pin a net of its own that
+/// goes nowhere, and a ground pad beside it.
+fn board(side: f64) -> pcbcraft::board::Board {
+    let mut pins = String::new();
+    let mut nets = String::from(r#"(net 0 "") (net 1 "GND")"#);
+    for i in 0..16 {
+        let along = (i % 4) as f64 * 0.5 - 0.75;
+        let (x, y, w, h) = match i / 4 {
+            0 => (-1.95, along, 0.8, 0.25),
+            1 => (along, 1.95, 0.25, 0.8),
+            2 => (1.95, along, 0.8, 0.25),
+            _ => (along, -1.95, 0.25, 0.8),
+        };
+        nets += &format!(r#" (net {} "N{i}")"#, i + 2);
+        pins += &format!(r#"(pad "{}" smd rect (at {x} {y}) (size {w} {h}) (layers "F.Cu" "F.Mask" "F.Paste") (net {} "N{i}"))"#, i + 1, i + 2);
+    }
+    // The corners between the rows are closed by the footprint's own pads on no net.
+    for (k, (x, y)) in [(-1.6, -1.6), (1.6, -1.6), (-1.6, 1.6), (1.6, 1.6)].into_iter().enumerate() {
+        pins += &format!(r#"(pad "C{k}" smd rect (at {x} {y}) (size 0.6 0.6) (layers "F.Cu" "F.Mask"))"#);
+    }
+    let text = format!(
+        r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) {nets}
+  (gr_rect (start 0 0) (end 20 14) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "qfn" (layer "F.Cu") (at 7 7) (property "Reference" "U1" (at 0 -3) (layer "F.SilkS")) {pins}
+    (pad "17" smd rect (at 0 0) (size {side} {side}) (layers "F.Cu" "F.Mask" "F.Paste") (net 1 "GND")))
+  (footprint "tp" (layer "F.Cu") (at 16 7) (property "Reference" "TP1" (at 0 -2) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))))"#
+    );
+    kicad::parse(&text).unwrap().0
+}
+
+fn pad(b: &pcbcraft::board::Board, part: &str, name: &str) -> (usize, usize) {
+    let q = b.parts.iter().position(|p| p.refdes == part).unwrap();
+    (q, b.parts[q].pads.iter().position(|d| d.name == name).unwrap())
+}
+
+#[test]
+fn a_heat_pad_is_told_from_the_pins_round_it() {
+    let b = board(2.1);
+    for (part, name, is) in [("U1", "17", true), ("U1", "1", false), ("U1", "6", false), ("TP1", "1", false)] {
+        let (q, d) = pad(&b, part, name);
+        assert_eq!(b.heat_pad(q, d), is, "{part}.{name}");
+    }
+    // As small as a ball: no via stands in it.
+    let small = board(0.5);
+    let (q, d) = pad(&small, "U1", "17");
+    assert!(!small.heat_pad(q, d));
+}
+
+#[test]
+fn a_shut_in_heat_pad_is_joined_through_a_via_in_it() {
+    for router in [RouterKind::Grid, RouterKind::Free] {
+        let mut b = board(2.1);
+        let before = drc::check(&b);
+        assert_eq!(before.missing_links(), 1);
+        let (q, d) = pad(&b, "U1", "17");
+        assert!(!pcbcraft::link::walled_pads(&b, &before, 1).contains(&(q, d)), "it can be left");
+        let mut r = route::Router::new(&b, &RouteParams { router, ..Default::default() });
+        r.run(&mut |_, _| {});
+        r.apply(&mut b);
+        let after = drc::check(&b);
+        assert_eq!((after.missing_links(), after.faults()), (0, 0), "{router:?}: {after:?}");
+        let heat = b.abs_pads().into_iter().find(|p| (p.part, p.pad) == (q, d)).unwrap();
+        let v: Vec<_> = b.vias.iter().filter(|v| heat.shape.sdf(v.pos) <= 0.0).collect();
+        assert_eq!(v.len(), 1, "{router:?}: {:?}", b.vias);
+        assert!(heat.shape.sdf(v[0].pos) <= -v[0].dia / 2.0 + 1e-6, "wholly inside it");
+        assert_eq!(drc::vias_in_pads(&b), 0, "no filled and capped via is asked for");
+    }
+}
