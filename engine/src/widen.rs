@@ -191,6 +191,9 @@ pub struct Necks {
     pub narrow_mm: f64,
     /// The length of all the tracks of the nets that have a narrow stretch.
     pub of_mm: f64,
+    /// By net class, those with a narrow stretch: its name, mm narrower than its width, mm of all
+    /// its tracks.
+    pub by_class: Vec<(String, f64, f64)>,
 }
 
 pub fn necks(b: &Board) -> Necks {
@@ -230,6 +233,17 @@ pub fn necks(b: &Board) -> Necks {
     nets.sort_unstable();
     nets.dedup();
     n.nets = nets.len();
+    let mut of: std::collections::BTreeMap<String, (f64, f64)> = std::collections::BTreeMap::new();
+    for t in &b.tracks {
+        let c = b.class_of(t.net);
+        let e = of.entry(c.name).or_default();
+        let len = t.a.dist(t.b);
+        e.1 += len;
+        if t.width < c.track_width - 1e-6 {
+            e.0 += len;
+        }
+    }
+    n.by_class = of.into_iter().filter(|(_, v)| v.0 > 0.0).map(|(k, v)| (k, v.0, v.1)).collect();
     n.of_mm = b.tracks.iter().filter(|t| nets.contains(&t.net)).map(|t| t.a.dist(t.b)).sum();
     n
 }

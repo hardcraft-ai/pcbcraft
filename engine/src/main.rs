@@ -587,6 +587,11 @@ pcbcraft: automatic placement and routing for KiCad boards
       --one-way            route the board once. Otherwise a routing that leaves links open is made
                            once more without the straight pieces out of the pads (see --no-axial),
                            and the one with less undone is taken
+      --no-thin            keep the default class at its width. Otherwise a routing that leaves
+                           links open is made again with that class at the project's least track
+                           (the fab's where the project names none, 0.1 mm at the least), the
+                           clearance as it was, and the tracks are widened to the class's width
+                           after it where they keep clear; pairs and matched nets keep theirs
       --no-heat-vias       leave the heat pad of a chip with the via that joins it. Otherwise it gets
                            more once all is routed, a millimetre apart, down to the plane or pour of
                            its net, where they clear everything: they carry the chip's heat away
@@ -3305,7 +3310,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way", "no-heat-vias"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way", "no-heat-vias", "no-thin"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3700,7 +3705,7 @@ impl RouteRun<'_> {
 
     fn better_of_two(&mut self, b: Board) -> Result<Routed, String> {
         let t0 = std::time::Instant::now();
-        let first = self.whole(b.clone(), true)?;
+        let first = self.whole(b.clone(), true, None)?;
         let was = undone(&drc::check(&first.b));
         let took = t0.elapsed().as_secs_f64();
         let left = route::minutes_left(first.p.max_minutes, took) * 60.0;
@@ -3708,21 +3713,58 @@ impl RouteRun<'_> {
         if was.1 == 0 || once || !first.p.axial || first.p.router == route::RouterKind::Free || (left > 0.0 && left < took) {
             return Ok(first);
         }
+        // Where the default class may lie thinner, that is the other way: it closes more, and the
+        // copper is wide again after it wherever there is room (PCB-219).
+        if let Some(w) = self.thin_width(&b)? {
+            println!("thin       {} link(s) open: the board once more with the default class at {w} mm, then widened to its {} mm where that keeps clear (--no-thin leaves it out)", was.1, b.rules.track_width);
+            let second = self.whole(b.clone(), true, Some(w))?;
+            let now = undone(&drc::check(&second.b));
+            let spent = t0.elapsed().as_secs_f64();
+            println!("thin       open {} → {}, {:.1} s: {}", was.1, now.1, spent - took, if now < was { "taken" } else { "the first is kept" });
+            let left = route::minutes_left(first.p.max_minutes, spent) * 60.0;
+            let thinner = now < was;
+            let (best, was) = if thinner { (second, now) } else { (first, was) };
+            // What closed links thin seldom closes more without the pieces too (4 of 18 boards),
+            // and that takes as long again: the third try is for the board the thin one left as it was.
+            if thinner || was.1 == 0 || (left > 0.0 && left < spent - took) {
+                return Ok(best);
+            }
+            return self.other_way(b, best, was, Some(w));
+        }
+        self.other_way(b, first, was, None)
+    }
+
+    /// The board once more without the straight pieces out of the pads; `best`, which left `was`
+    /// undone, where that is no better.
+    fn other_way(&mut self, b: Board, best: Routed, was: (usize, usize), thin: Option<f64>) -> Result<Routed, String> {
+        let t0 = std::time::Instant::now();
         println!("other way  {} link(s) open: the board once more without the straight pieces laid out of the pads (--one-way leaves it out)", was.1);
-        let second = self.whole(b, false)?;
+        let second = self.whole(b, false, thin)?;
         let now = undone(&drc::check(&second.b));
         let better = now < was;
-        println!("other way  open {} → {}, {:.1} s: {}", was.1, now.1, t0.elapsed().as_secs_f64() - took, if better { "taken" } else { "the first is kept" });
-        Ok(if better { second } else { first })
+        println!("other way  open {} → {}, {:.1} s: {}", was.1, now.1, t0.elapsed().as_secs_f64(), if better { "taken" } else { "the first is kept" });
+        Ok(if better { second } else { best })
+    }
+
+    /// The width the default class may be routed at to close more, unless the run was told its
+    /// width or is to leave it.
+    fn thin_width(&self, b: &Board) -> Result<Option<f64>, String> {
+        if self.a.has("no-thin") || self.a.has("width") {
+            return Ok(None);
+        }
+        let fab = maker_of(self.a)?.and_then(|m| m.limits(b.layers.len())).map(|l| l.track);
+        Ok(pcbcraft::thin::width(b, fab))
     }
 
     /// One whole routing of the board, with all that is done to the copper after it.
     /// `pieces`: with the straight pieces out of the pads laid first, as --no-axial has its say.
-    fn whole(&mut self, mut b: Board, pieces: bool) -> Result<Routed, String> {
+    /// `thin`: the default class routed at this width, and widened when all is laid.
+    fn whole(&mut self, mut b: Board, pieces: bool, thin: Option<f64>) -> Result<Routed, String> {
         let a = self.a;
         let (board_path, kept) = (self.path, self.kept);
         let spent = self.t0.elapsed().as_secs_f64();
         apply_rules(&mut b, a)?;
+        let thinned = thin.map(|w| pcbcraft::thin::thin(&mut b, w, &pcbcraft::finish::matched_nets(board_path)));
         let mut p = route_params(&b, a)?;
         pcbcraft::habits::apply_route(&mut p, &mut b, &habit_options(a, "route"))?;
         if !self.roles.is_empty() {
@@ -3810,6 +3852,10 @@ impl RouteRun<'_> {
                 let each: Vec<String> = laid.iter().map(|(w, n)| format!("{w} {n}")).collect();
                 println!("heat       vias down from the heat pads of chips to the copper of their net: {} (--no-heat-vias leaves them out)", short_list(&each, 8));
             }
+        }
+        if let Some(was) = thinned {
+            let r = pcbcraft::thin::grow_back(&mut b, was);
+            println!("widened    {:.1} mm of track to its class's width, {:.1} mm part of the way, {:.1} mm left thin for want of room", r.full_mm, r.wider_mm, r.kept_mm);
         }
         b.release(&held);
         Ok(Routed { b, r, p })

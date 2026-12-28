@@ -997,6 +997,10 @@ finishes many boards, from four to six mostly leaves fewer links open. Neither h
 The heat pad under a chip (an exposed pad on ground) needs nothing named: the router goes down through a via in it,
 and once all is routed it gets more of them to the plane or pour of its net (the line `heat`; `--no-heat-vias` leaves
 them out). They are open vias and cost nothing; for a chip that gets hot hold their number against its datasheet.
+Where links stay open and the project's least track is thinner than the default class, the router tries that class thin
+and widens it after (the lines `thin` and `widened`; `--no-thin` leaves it out). Look at the line `widths` of `check`
+then: a supply left thin over a distance wants a net class of its own, which is never thinned. A project whose least
+track equals its class allows none of this: for a chip at 0.4 or 0.5 mm ask whether the fab's least may be used.
 A product that must pass EMC tests (anything sold with a cable, a clock or a radio) has its design conditions
 gone through with the user before placing and checked after routing: what it must meet, where its noise comes
 from and gets out, reference planes, return current, edges, clocks, regulators, every connector, reset lines,

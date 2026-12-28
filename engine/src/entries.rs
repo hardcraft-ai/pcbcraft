@@ -141,7 +141,8 @@ impl<'a> Copper<'a> {
             t.a.x.max(t.b.x) >= ends.0 - r && t.a.x.min(t.b.x) <= ends.1 + r && t.a.y.max(t.b.y) >= ends.2 - r && t.a.y.min(t.b.y) <= ends.3 + r
         };
         Copper {
-            pads: pads.iter().filter(|p| near(p.shape.c)).cloned().collect(),
+            // By its outline, not its middle: the edge of a large pad is near where its middle is far.
+            pads: pads.iter().filter(|p| { let x = p.shape.aabb(); x.hi.x >= ends.0 - r && x.lo.x <= ends.1 + r && x.hi.y >= ends.2 - r && x.lo.y <= ends.3 + r }).cloned().collect(),
             tracks: b.tracks.iter().filter(|t| meets(t)).cloned().collect(),
             vias: b.vias.iter().filter(|v| near(v.pos)).cloned().collect(),
         }
@@ -154,7 +155,8 @@ fn clear(b: &Board, copper: &Copper, net: usize, layer: usize, (a, c): (Pt, Pt),
     let reach = w / 2.0 + 2.0;
     let bx = (a.x.min(c.x) - reach, a.x.max(c.x) + reach, a.y.min(c.y) - reach, a.y.max(c.y) + reach);
     let near = |p: Pt| p.x >= bx.0 && p.x <= bx.1 && p.y >= bx.2 && p.y <= bx.3;
-    copper.pads.iter().filter(|p| near(p.shape.c)).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pad_gap(net, p) - 1e-6)
+    let pad_near = |p: &&AbsPad| { let x = p.shape.aabb(); x.hi.x >= bx.0 && x.lo.x <= bx.1 && x.hi.y >= bx.2 && x.lo.y <= bx.3 };
+    copper.pads.iter().filter(pad_near).all(|p| p.net == net || p.layers & (1 << layer) == 0 || p.shape.dist_seg(a, c) - w / 2.0 >= b.pad_gap(net, p) - 1e-6)
         && copper.tracks.iter().filter(|t| near(t.a) || near(t.b) || t.a.dist(t.b) > 2.0).all(|t| t.net == net || t.layer != layer || dist_seg_seg(a, c, t.a, t.b) - (w + t.width) / 2.0 >= b.pair_clearance(net, t.net) - 1e-6)
         && copper.vias.iter().filter(|v| near(v.pos)).all(|v| v.net == net || v.layer_mask(nl) & (1 << layer) == 0 || dist_pt_seg(v.pos, a, c) - (w + v.dia) / 2.0 >= b.via_gap(net, v) - 1e-6)
         && b.edges.iter().all(|e| dist_seg_seg(a, c, e.0, e.1) - w / 2.0 >= b.rules.edge_clearance - 1e-6)
