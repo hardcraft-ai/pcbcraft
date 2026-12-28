@@ -3577,8 +3577,9 @@ impl RouteRun<'_> {
         }
         let left = |b: &Board| {
             let rep = drc::check(b);
-            let links = grow::helped(b, &pcbcraft::cure::cures(b, &rep).room_links);
-            let (all, open) = undone(&rep);
+            let cures = pcbcraft::cure::cures(b, &rep);
+            let (all, open) = cures.beside_fill(undone(&rep));
+            let links = grow::helped(b, &cures.room_links);
             (all, open, links, rep)
         };
         let (mut score, open, mut links, rep) = left(&first.b);
@@ -3650,8 +3651,9 @@ impl RouteRun<'_> {
         let from = first.b.layers.len();
         self.roles = route::roles_for(&first.b, &first.p);
         let rep = drc::check(&first.b);
-        let (mut score, open) = undone(&rep);
-        let mut room = pcbcraft::cure::cures(&first.b, &rep).room;
+        let cures = pcbcraft::cure::cures(&first.b, &rep);
+        let (mut score, open) = cures.beside_fill(undone(&rep));
+        let mut room = cures.room;
         let nets: Vec<String> = rep.unconnected.iter().map(|u| first.b.net_name(u.0).to_string()).collect();
         let mut best = (first, doc.clone(), open);
         let (mut n, mut idle) = (from, 0);
@@ -3666,8 +3668,9 @@ impl RouteRun<'_> {
             doc = wider;
             let now = self.best(b)?;
             let rep = drc::check(&now.b);
-            let (s, open) = undone(&rep);
-            room = pcbcraft::cure::cures(&now.b, &rep).room;
+            let cures = pcbcraft::cure::cures(&now.b, &rep);
+            let (s, open) = cures.beside_fill(undone(&rep));
+            room = cures.room;
             // Layers are paid for with links closed, not with a fault less elsewhere.
             if s < score && open < best.2 {
                 score = s;
