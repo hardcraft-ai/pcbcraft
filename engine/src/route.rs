@@ -384,6 +384,15 @@ struct Fan {
     span: (usize, usize),
 }
 
+impl Term {
+    /// Where the pad's escape starts. A pad with copper of its own already (the straight piece
+    /// laid before routing) is left from where that copper is met, not from its middle: a second
+    /// track over a neck, at the class's width, would lie too near the pad beside.
+    fn fan_from(&self, fan: &Fan) -> Pt {
+        self.anchors.as_ref().and_then(|m| m.get(&fan.stub[0])).copied().unwrap_or(self.center)
+    }
+}
+
 #[derive(Clone)]
 struct Path {
     nodes: Vec<u32>,
@@ -2682,6 +2691,11 @@ impl Router {
         self.heap.clear();
         for &s in sources {
             let n = s as usize;
+            // Where nothing may overlap, a track may not begin beside another net's copper either:
+            // the grid end of a piece out of a pad lies off the pad, and a via may stand near it.
+            if hard && self.occ_t[k][n] > 0 {
+                continue;
+            }
             self.seen[n] = sg;
             self.gcost[n] = 0.0;
             self.parent[n] = SRC;
@@ -3945,8 +3959,9 @@ impl Router {
                 // of a ball.
                 let (l, first, last) = (fan.layer, fan.a, fan.v);
                 let mut tracks = Vec::new();
-                if first.dist(term.center) > 1e-6 {
-                    tracks.push(Track { a: term.center, b: first, width: w, layer: l, net: ns.net, locked: false });
+                let from = term.fan_from(fan);
+                if first.dist(from) > 1e-6 {
+                    tracks.push(Track { a: from, b: first, width: w, layer: l, net: ns.net, locked: false });
                 }
                 if last.dist(first) > 1e-6 {
                     tracks.push(Track { a: first, b: last, width: w, layer: l, net: ns.net, locked: false });
@@ -4118,8 +4133,9 @@ impl Router {
                 // A pad smaller than its class's track is left through a neck: its escape among
                 // the neighbouring pads is laid at the neck's width too, as a hand lays a dog-bone.
                 let sw = term.neck.unwrap_or(w);
-                if first.dist(term.center) > 1e-6 {
-                    tracks.push(Track { a: term.center, b: first, width: sw, layer: l, net: ns.net, locked: false });
+                let from = term.fan_from(fan);
+                if first.dist(from) > 1e-6 {
+                    tracks.push(Track { a: from, b: first, width: sw, layer: l, net: ns.net, locked: false });
                 }
                 if upto > 0 {
                     tracks.push(Track { a: first, b: self.pos(fan.stub[upto]).1, width: sw, layer: l, net: ns.net, locked: false });
@@ -4552,4 +4568,31 @@ pub fn centred(board: &mut Board, params: &RouteParams, kept: usize) -> crate::c
         return Default::default();
     }
     crate::centre::centre(board, &crate::centre::CentreParams { first: kept, ..Default::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where nothing may overlap, a track does not begin at a grid point another net's copper
+    /// has taken, though the point is its own terminal's (PCB-543).
+    #[test]
+    fn a_search_that_may_not_overlap_does_not_start_beside_other_copper() {
+        let text = r#"(kicad_pcb (version 20241229) (generator "test") (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (net 0 "") (net 1 "A")
+  (gr_rect (start 0 0) (end 20 10) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "t" (layer "F.Cu") (at 5 5) (property "Reference" "J1" (at 0 -2) (layer "F.SilkS")) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "t" (layer "F.Cu") (at 15 5) (property "Reference" "J2" (at 0 -2) (layer "F.SilkS")) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))))"#;
+        let b = crate::kicad::parse(text).unwrap().0;
+        let mut r = Router::new(&b, &RouteParams::default());
+        let (net, k) = (r.nets[0].net as u16, r.nets[0].k);
+        let (from, to) = (r.nets[0].terms[0].cells.clone(), r.nets[0].terms[1].cells.clone());
+        let (taken, open) = (from[0], *from.last().unwrap());
+        let full = [0, 0, r.nx as i32 - 1, r.ny as i32 - 1];
+        r.occ_t[k][taken as usize] = 1;
+        let mut go = |sources: &[u32], hard: bool| r.search(net, k, sources, Goal::Cells(&to), Pt::new(15.0, 5.0), hard, full);
+        assert!(go(&[taken], false).is_ok(), "while nets negotiate it may");
+        assert!(go(&[taken], true).is_err(), "in the end it may not");
+        let path = go(&[taken, open], true).expect("the terminal's other points still serve");
+        assert!(!path.contains(&taken));
+    }
 }
