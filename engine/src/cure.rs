@@ -32,6 +32,12 @@ impl Cures {
     pub fn links(&self) -> usize {
         self.fill + self.off + self.walled + self.room
     }
+
+    /// What a routing left undone, all of it and the open links of that, without the links a fill
+    /// joins: those are closed for nothing, and a larger board or more layers are not paid for them.
+    pub fn beside_fill(&self, undone: (usize, usize)) -> (usize, usize) {
+        (undone.0.saturating_sub(self.fill), undone.1.saturating_sub(self.fill))
+    }
 }
 
 /// The open links of `b`, which `chk` is the check of, by their cures. A zone that is not filled
@@ -164,6 +170,10 @@ mod tests {
         let l = lines(&b, &c, &RouteParams::default(), "board.kicad_pcb");
         assert_eq!(l.len(), 4, "{l:?}");
         assert!(l[1].contains("pcbcraft fill board.kicad_pcb") && l[2].contains("U1.1") && l[3].contains("now 2 of 2") && l[3].contains("layers board.kicad_pcb 4"), "{l:?}");
+        // A step to a larger board or more layers is weighed by the links left when it is filled.
+        let open = chk.missing_links();
+        assert_eq!(c.beside_fill((open + 5, open)), (open + 5 - c.fill, open - c.fill));
+        assert_eq!(c.beside_fill((0, 0)), (0, 0));
     }
 
     /// A part left outside the outline is no want of room.
