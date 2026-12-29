@@ -1208,7 +1208,8 @@ fn parse_footprint(fp: &Sx, copper: &[String]) -> Part {
         if b.is_empty() {
             continue;
         }
-        let b = b.grow(g.child("stroke").map(|st| num(st, "width", 0.0)).unwrap_or(0.0) / 2.0);
+        // Up to KiCad 6 the width stands in the shape itself, without a stroke around it.
+        let b = b.grow(g.child("stroke").map_or_else(|| num(g, "width", 0.0), |st| num(st, "width", 0.0)) / 2.0);
         let net = pads[..real]
             .iter()
             .find(|p| p.net != NO_NET && p.layers & layers != 0 && RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb().overlap(&b) > 0.0)
