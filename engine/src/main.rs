@@ -247,7 +247,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            also test points and parts far from the chip they serve,
                                            and the ways in for a probe: a logic header or test
                                            points, ground points near the corners, the colours of the
-                                           loops on supplies (probe in the workspace's settings.json);
+                                           loops on supplies (probe in the workspace's settings.json),
+                                           and tracks and vias under a part that isolates two circuits
+                                           (field PCBCraft Barrier: yes or no decides over the nets);
                                            --kind dangling[,clearance…] lists every fault of those kinds;
                                            --hot [--cell 3] [--top 8]: where the open links gather, the
                                            ends counted on a grid of cells, with the parts they are at
@@ -2343,6 +2345,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         );
         j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
         j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
+        j.set("isolation", Json::Arr(pcbcraft::barrier::review(&b).into_iter().map(Json::from).collect()));
         j.set("probe", pcbcraft::access::review_excusing(&b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(&a.board()?)).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
         j.set("variant_cuts", cuts_json(&pcbcraft::variant::cuts(&b)));
@@ -2361,6 +2364,9 @@ fn check(argv: &[String]) -> Result<bool, String> {
         }
         for n in pcbcraft::support::review(&b) {
             println!("  support    {n}");
+        }
+        for n in pcbcraft::barrier::review(&b) {
+            println!("  isolation  {n}");
         }
         print_access(&b, &a.board()?);
         print_fiducials(&b, &doc);

@@ -978,6 +978,13 @@ connectors stand at which edge is agreed with the user before placing too, with 
 `skill/placement-groups/SKILL.md`. `pcbcraft groups BOARD` proposes them with the reason for each part; what is
 agreed goes into the schematic as the fields `PCBCraft Group` and `PCBCraft Edge`, which `place` follows and the
 app shows on the schematic and the board.
+Under a chip that isolates two circuits (a digital isolator, an isolated transceiver or supply) the strip between
+its two sides stays bare: tracks and vias go round it on every layer. It is known by a ground of its own on each
+side that nothing joins (a net tie, 0 ohm, a ferrite bead, a transistor); an analog, digital or power ground (GNDA,
+DGND, PGND) beside GND is not taken for one. A part that isolates without two grounds (an
+optocoupler, a relay, a transformer) gets the field `PCBCraft Barrier` = `yes`, and `no` lets a chip be routed
+under all the same. Copper already there is no fault, but `check` names it in an `isolation` line. Zones are not
+kept out: how near each circuit's zones come is the designer's to draw.
 A board that leaves links open after a fair try is not tuned for hours. `route` ends with `cure` lines that sort
 the open links by what would get them routed, and each kind has its own answer: `fill` links need only
 `pcbcraft fill`; `walled` links have a pad with no way out on its layer past pads and locked copper (`pcbcraft exits BOARD REF.PAD` says by

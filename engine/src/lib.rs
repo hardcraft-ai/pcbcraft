@@ -14,6 +14,7 @@ pub mod around;
 pub mod assembly;
 pub mod board;
 pub mod calc;
+pub mod barrier;
 pub mod bench;
 pub mod centre;
 pub mod changes;
