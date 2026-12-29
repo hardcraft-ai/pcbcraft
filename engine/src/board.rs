@@ -864,6 +864,14 @@ impl Board {
 
     /// Every keep-out area in board coordinates: the board's own and those of the parts.
     pub fn abs_keepouts(&self) -> Vec<Keepout> {
+        let mut v = self.drawn_keepouts();
+        v.extend(crate::barrier::strips(self).into_iter().map(|(_, k)| k));
+        v
+    }
+
+    /// The keep-out areas the file holds, in board coordinates: without the strips under
+    /// isolating parts ([`crate::barrier`]), which nobody drew and which are no fault to cross.
+    pub fn drawn_keepouts(&self) -> Vec<Keepout> {
         let mut v = self.keepouts.clone();
         for part in &self.parts {
             for k in &part.keepouts {

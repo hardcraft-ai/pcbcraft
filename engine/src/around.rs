@@ -52,13 +52,9 @@ pub struct Around {
 impl Around {
     /// Everything on `board`, a micrometre's rounding let through.
     pub fn new(board: &Board) -> Around {
-        let mut no_tracks: Vec<(Vec<Pt>, u32)> = board.keepouts.iter().filter(|k| k.no_tracks).map(|k| (k.poly.clone(), k.layers)).collect();
-        let mut no_vias: Vec<(Vec<Pt>, u32)> = board.keepouts.iter().filter(|k| k.no_vias).map(|k| (k.poly.clone(), k.layers)).collect();
-        for part in &board.parts {
-            let abs = |k: &Keepout| (k.poly.iter().map(|&p| part.to_abs(p)).collect::<Vec<Pt>>(), k.layers);
-            no_tracks.extend(part.keepouts.iter().filter(|k| k.no_tracks).map(abs));
-            no_vias.extend(part.keepouts.iter().filter(|k| k.no_vias).map(abs));
-        }
+        let keepouts = board.abs_keepouts();
+        let no_tracks: Vec<(Vec<Pt>, u32)> = keepouts.iter().filter(|k| k.no_tracks).map(|k| (k.poly.clone(), k.layers)).collect();
+        let no_vias: Vec<(Vec<Pt>, u32)> = keepouts.iter().filter(|k| k.no_vias).map(|k| (k.poly.clone(), k.layers)).collect();
         let bb = board.bbox();
         Around { pads: board.abs_pads(), no_tracks, no_vias, lo: bb.lo, hi: bb.hi, margin: -1e-6, ignored: Vec::new(), own_counts: false }
     }

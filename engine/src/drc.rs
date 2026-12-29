@@ -396,7 +396,7 @@ fn check_for(board: &Board, links: bool) -> Report {
     // copper. This trusts each fill to be in one piece; KiCad's own check has the last word
     // after filling.
     let plane_mask = board.plane_layer_mask();
-    let keepouts = board.abs_keepouts();
+    let keepouts = board.drawn_keepouts();
     let nz = board.zones.len();
     let mut piece: Vec<usize> = (0..nz).collect();
     for a in 0..nz {
@@ -637,7 +637,7 @@ fn off_limits(ctx: &Ctx, items: &[Item], rep: &mut Report) {
     }
 
     // Tracks and vias in areas that are to stay free of them.
-    for k in board.abs_keepouts() {
+    for k in board.drawn_keepouts() {
         let mut kbb = Aabb::empty();
         for p in &k.poly {
             kbb.add(*p);

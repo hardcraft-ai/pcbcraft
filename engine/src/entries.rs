@@ -166,10 +166,12 @@ fn clear(b: &Board, copper: &Copper, net: usize, layer: usize, (a, c): (Pt, Pt),
 /// Whether a piece of track of width `w` on `layer` reaches into a keep-out that forbids tracks
 /// there (of the board, or of a footprint: a card edge's fingers).
 pub(crate) fn in_keepout(b: &Board, layer: usize, (a, c): (Pt, Pt), w: f64) -> bool {
-    if b.keepouts.is_empty() && b.parts.iter().all(|q| q.keepouts.is_empty()) {
-        return false;
-    }
-    b.abs_keepouts().iter().filter(|k| k.no_tracks && k.layers & (1 << layer) != 0 && k.poly.len() > 2).any(|k| {
+    let drawn = if b.keepouts.is_empty() && b.parts.iter().all(|q| q.keepouts.is_empty()) { Vec::new() } else { b.drawn_keepouts() };
+    let mut near = crate::geom::Aabb::empty();
+    near.add(a);
+    near.add(c);
+    let strips = crate::barrier::strips_near(b, &near.grow(w / 2.0)).into_iter().map(|(_, k)| k);
+    drawn.into_iter().chain(strips).filter(|k| k.no_tracks && k.layers & (1 << layer) != 0 && k.poly.len() > 2).any(|k| {
         crate::geom::point_in_poly(a, &k.poly)
             || crate::geom::point_in_poly(c, &k.poly)
             || (0..k.poly.len()).any(|i| dist_seg_seg(a, c, k.poly[i], k.poly[(i + 1) % k.poly.len()]) < w / 2.0 - 1e-9)
