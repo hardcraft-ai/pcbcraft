@@ -544,7 +544,7 @@ pcbcraft: automatic placement and routing for KiCad boards
       --no-planes          route plane nets as tracks too
       --skip NET           leave a net alone
       --width MM --clearance MM --via DIA/DRILL   override the design rules of the Default class (a net in a class of its own keeps its class's; --link takes --gap for this run)
-      --max-iter N         negotiation rounds, default 40
+      --max-iter N         negotiation rounds, default 120
       --via-cost MM --dir-penalty X --turn-cost MM
       --layer-cost F.Cu=2  a step on that layer costs that many times one on the others: the copper
                            goes on the other layers where it can (a two-layer board with leaded

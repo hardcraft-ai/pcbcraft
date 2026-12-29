@@ -255,14 +255,14 @@ impl Default for RouteParams {
         RouteParams {
             router: RouterKind::Grid,
             grid: 0.1,
-            max_iter: 40,
+            max_iter: 120,
             via_cost: 2.0,
             turn_cost: 0.05,
             dir_penalty: 1.0,
             pres_start: 0.5,
-            pres_mul: 1.5,
+            pres_mul: 1.3,
             hist_inc: 0.4,
-            patience: 6,
+            patience: 15,
             roles: Vec::new(),
             plane_nets: Vec::new(),
             auto_planes: true,
@@ -3426,18 +3426,19 @@ impl Router {
         for iter in 0..self.p.max_iter {
             let t0 = Instant::now();
             self.pres = (self.p.pres_start * self.p.pres_mul.powi(iter as i32)).min(1e4) as f32;
-            // All nets in trouble come out first, so the first ones back see free ground. The
-            // order turns round by round: who yields is not always the same net.
+            // The first round lays every net as if it were alone but for those before it. From
+            // then on a net in trouble comes out alone and goes back at once, seeing the copper
+            // of all the others: taken out together, the first ones back saw free ground that was
+            // not free, and the same overlaps came back round after round. The order turns round
+            // by round: who yields is not always the same net.
             let mut todo: Vec<usize> = order.iter().cloned().filter(|&ni| conf[ni] > 0).collect();
             if iter > 0 && !todo.is_empty() {
                 let k = iter % todo.len();
                 todo.rotate_left(k);
             }
-            for &ni in &todo {
-                self.ripup(ni);
-            }
             self.stop = 0.7;
             for &ni in &todo {
+                self.ripup(ni);
                 self.route_net(ni, false);
                 self.stamp(ni);
             }
