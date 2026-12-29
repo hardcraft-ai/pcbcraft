@@ -166,7 +166,9 @@ fn project_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
         let mut next = Vec::new();
         for d in &level {
             let mut entries: Vec<PathBuf> = std::fs::read_dir(d).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
-            entries.sort();
+            // The file the folder is named after first: another board beside it is not the project's.
+            let own = |p: &PathBuf| p.file_stem() == dir.file_name() && p.extension().is_some_and(|x| x == "kicad_pro");
+            entries.sort_by_key(|p| (!own(p), p.clone()));
             for p in entries {
                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if p.is_dir() {
@@ -214,6 +216,21 @@ pub fn find(name: &str) -> Option<ProjectInfo> {
         return None;
     }
     info_of(&root().join(name))
+}
+
+/// The boards a project's name could mean, when nothing says which: several in one folder, none
+/// of them named after the project, and no note of where it came from. Empty when it is clear.
+pub fn undecided(name: &str) -> Vec<PathBuf> {
+    let Some(info) = find(name) else { return Vec::new() };
+    let Some(board) = info.board else { return Vec::new() };
+    let origin = std::fs::read_to_string(info.dir.join(ORIGIN_FILE)).ok().and_then(|t| Json::parse(&t).ok());
+    let noted = origin.as_ref().and_then(|o| o.get("board")).and_then(|v| v.as_str()).is_some_and(|b| !b.is_empty() && info.dir.join(b).is_file());
+    if noted || board.file_stem().is_some_and(|s| s == name) {
+        return Vec::new();
+    }
+    let beside: Vec<PathBuf> =
+        project_files(&info.dir, 2).into_iter().filter(|p| p.parent() == board.parent()).map(|p| p.with_extension("kicad_pcb")).filter(|p| p.is_file()).collect();
+    if beside.len() > 1 { beside } else { Vec::new() }
 }
 
 /// The project folder a path of the workspace belongs to.

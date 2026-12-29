@@ -1551,6 +1551,11 @@ impl Args {
     fn board(&self) -> Result<PathBuf, String> {
         let arg = self.pos.first().ok_or_else(|| "board file missing".to_string())?;
         let board = if !Path::new(arg).is_file() && workspace::find(arg).is_some() {
+            let several = workspace::undecided(arg);
+            if !several.is_empty() {
+                let names: Vec<String> = several.iter().map(|p| p.display().to_string()).collect();
+                return Err(format!("the project {arg} has several boards and none is named after it, give the file: {}", names.join(", ")));
+            }
             workspace::find(arg).and_then(|p| p.board).ok_or_else(|| format!("the project {arg} has no board yet: pcbcraft new {arg}"))?
         } else {
             PathBuf::from(arg)

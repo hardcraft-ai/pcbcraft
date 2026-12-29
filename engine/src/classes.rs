@@ -652,8 +652,11 @@ pub fn rules(specs: &[ClassSpec]) -> String {
     // clearance of the classes stays what it is.
     for c in specs {
         for (other, by) in &c.apart {
+            // Every net is in Default too for KiCad, whatever other class it has: only a net
+            // with no other class is meant, not the class's own nets.
+            let of = if other == "Default" { "B.hasExactNetclass('Default')".to_string() } else { format!("B.NetClass == '{other}'") };
             s.push_str(&format!(
-                "(rule \"pcbcraft apart {by}: {} / {other}\"\n\t(severity warning)\n\t(condition \"A.NetClass == '{}' && B.NetClass == '{other}'\")\n\t(constraint physical_clearance (min {by}mm)))\n",
+                "(rule \"pcbcraft apart {by}: {} / {other}\"\n\t(severity warning)\n\t(condition \"A.NetClass == '{}' && {of}\")\n\t(constraint physical_clearance (min {by}mm)))\n",
                 c.name, c.name
             ));
         }
@@ -1541,6 +1544,11 @@ mod tests {
         assert!(second.contains("(severity warning)") && second.contains("(constraint physical_clearance (min 1mm))"), "{second}");
         assert_eq!(read_matches(&second).len(), 2, "the matches of USB and Power stay");
         assert_eq!(read_aparts(&second), vec![("Analog".to_string(), "USB".to_string(), 1.0), ("Analog".to_string(), "Power".to_string(), 1.0)]);
+        // Default is every net's class too in KiCad's eyes: only nets with no other are meant.
+        let far = parse_specs(&Json::parse(r#"{"classes": [{"name": "Chain", "nets": ["/A"], "apart": {"from": ["Default", "USB"], "by": 8.5}}]}"#).unwrap()).unwrap();
+        let far = merge_rules("", &rules(&far));
+        assert!(far.contains("A.NetClass == 'Chain' && B.hasExactNetclass('Default')") && far.contains("B.NetClass == 'USB'") && !far.contains("B.NetClass == 'Default'"), "{far}");
+        assert_eq!(read_aparts(&far), vec![("Chain".to_string(), "Default".to_string(), 8.5), ("Chain".to_string(), "USB".to_string(), 8.5)]);
         // USB asked for again without its pairs: its match goes, the rest stays.
         let third = merge_rules(&second, &kept_rules(&second, &["USB"], &[]));
         assert_eq!(read_matches(&third), vec![Match { nets: vec!["/A".into(), "/B".into(), "/C".into()], within: 0.9 }]);
