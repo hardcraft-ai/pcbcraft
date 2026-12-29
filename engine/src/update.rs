@@ -289,7 +289,9 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
                         }
                     }
                 }
+                // Looked for again: a net new to the table stands before the footprints and moved it.
                 let items = doc.root.items_mut().ok_or("bad board file")?;
+                let Some(k) = items.iter().position(|f| f.head() == "footprint" && reference(f) == Some(part.as_str())) else { continue };
                 items[k] = new;
             }
             Change::Removed { part } => {
