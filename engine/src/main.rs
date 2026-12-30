@@ -622,6 +622,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --shy N              how much dearer a step is inside the distance two classes wish to keep
                            apart, per net near by and twice that within half the distance
                            (default 1 = twice and three times as dear, 0 = wishes ignored)
+      --cut-pour N         how much dearer a step is across another net's pour on a signal layer,
+                           where no plane of that net joins what the track cuts apart (default 1 =
+                           twice as dear, 0 = pours left out of account)
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
@@ -2939,6 +2942,9 @@ fn route_params(b: &Board, a: &Args) -> Result<RouteParams, String> {
     }
     if let Some(v) = a.num("shy")? {
         p.shy = v.max(0.0);
+    }
+    if let Some(v) = a.num("cut-pour")? {
+        p.cut_pour = v.max(0.0);
     }
     if let Some(spec) = a.get("layer-cost") {
         p.layer_cost = vec![1.0; b.layers.len()];
