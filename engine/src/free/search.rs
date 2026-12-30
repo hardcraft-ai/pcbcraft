@@ -150,6 +150,8 @@ pub struct Task<'a> {
     pub field_weight: f64,
     /// The charges' terrain, where it is on (a trial, PCB-387): a piece is dearer the higher it runs.
     pub terrain: Option<&'a super::terrain::Terrain>,
+    /// The pours a track of another net would cut (`RouteParams::cut_pour`).
+    pub pours: Option<&'a crate::route::Pours>,
 }
 
 /// A path found: its points with their layers, in order from the source. Two points in a row on one
@@ -370,8 +372,8 @@ pub fn path_cost(c: &Costs, pts: &[(Pt, usize)]) -> f64 {
     cost
 }
 
-/// What the charges' terrain adds to a path's cost, as the search prices it.
-pub fn terrain_cost(c: &Costs, ter: &super::terrain::Terrain, net: usize, pts: &[(Pt, usize)]) -> f64 {
+/// What `more` (the charges' terrain, the pours) adds to a path's cost, as the search prices it.
+pub fn added_cost(c: &Costs, more: &dyn Fn(Pt, Pt, usize, f64) -> f64, pts: &[(Pt, usize)]) -> f64 {
     let mut cost = 0.0;
     for w in pts.windows(2) {
         let ((a, la), (b, lb)) = (w[0], w[1]);
@@ -379,7 +381,7 @@ pub fn terrain_cost(c: &Costs, ter: &super::terrain::Terrain, net: usize, pts: &
         if la != lb || l < 1e-12 {
             continue;
         }
-        cost += ter.more(net, a, b, la, l * factor_of(c, la, (b - a) * (1.0 / l)));
+        cost += more(a, b, la, l * factor_of(c, la, (b - a) * (1.0 / l)));
     }
     cost
 }
@@ -475,6 +477,9 @@ impl<'w, 'h> Search<'w, 'h> {
             cost += base;
             if let Some(ter) = t.terrain {
                 cost += ter.more(t.net, w[0], w[1], layer, base);
+            }
+            if let Some(pours) = t.pours {
+                cost += pours.more(t.net, w[0], w[1], layer, base);
             }
             if prev.len() > 0.5 {
                 cost += self.costs.turn * prev.dot(d).clamp(-1.0, 1.0).acos().to_degrees() / 45.0;
