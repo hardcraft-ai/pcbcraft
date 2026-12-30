@@ -362,10 +362,13 @@ pub fn tune_against(board: &mut Board, g: &crate::classes::Against, stack: Optio
     let mut bumps = 0;
     if clock.is_finite() {
         let (lo, hi) = (clock + g.from, clock + g.to);
+        // A little below the top: the file rounds every corner, and a net tuned to the very top
+        // reads as past it from there.
+        let aim = hi - (0.05 * (g.to - g.from)).clamp(0.0, 0.02);
         for (k, i) in ids.iter().enumerate() {
             let Some(i) = *i else { continue };
             if before[k] < lo - 1e-6 {
-                let (n, b) = fit(board, i, hi, g.to - g.from, stack, p);
+                let (n, b) = fit(board, i, aim, g.to - g.from, stack, p);
                 if length(&b, i, stack) <= hi + 1e-6 {
                     bumps += n;
                     *board = b;
@@ -558,7 +561,7 @@ fn fit(board: &Board, i: usize, longest: f64, within: f64, stack: Option<&Stacku
         let mut trial = board.clone();
         let mut laid = 0;
         // More than once: what one pass could not place whole, the next adds on other runs.
-        for _ in 0..3 {
+        for _ in 0..6 {
             let short = longest - length(&trial, i, stack);
             if short <= (within / 4.0).max(0.05) {
                 break;
