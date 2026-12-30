@@ -48,7 +48,7 @@ fn the_differences_in_the_boards_terms() {
     // The copper that ended in R2's changed pad goes, and so does R3's; the renamed net's stays.
     let mut now = b.clone();
     now.parts.retain(|q| q.refdes != "R3");
-    let only_pad = Plan { changes: p.changes.iter().filter(|c| matches!(c, Change::PadNet { .. } | Change::Removed { .. })).cloned().collect(), notes: vec![], skipped: vec![] };
+    let only_pad = Plan { changes: p.changes.iter().filter(|c| matches!(c, Change::PadNet { .. } | Change::Removed { .. })).cloned().collect(), notes: vec![], skipped: vec![], living: vec![] };
     let done = take_up(&b, &mut now, &only_pad);
     assert_eq!(done.tracks, 1, "the track from R2.2 to R3.1");
     assert_eq!(now.tracks.len(), 1);
@@ -236,10 +236,10 @@ fn renamed_nets_take_their_classes_and_names_in_the_project_files_along() {
     std::fs::write(d.join("points.json"), r#"{"nets": ["/+3V3T", "/EC_FORCE", "/OTHER"]}"#).unwrap();
     let renames = vec![("/+3V3T".to_string(), "/TDT/+3V3T".to_string()), ("/EC_FORCE".to_string(), "/EC/EC_FORCE".to_string()), ("/EC_EL".to_string(), "/EC/EC_EL".to_string())];
     // Said first, written only when asked.
-    let said = pcbcraft::update::carry_names(&board, &renames, false).unwrap();
+    let said = pcbcraft::update::carry_names(&board, &renames, &[], false).unwrap();
     assert!(said.iter().any(|l| l.contains("Supply: /+3V3T → /TDT/+3V3T")), "{said:?}");
     assert!(std::fs::read_to_string(d.join("points.json")).unwrap().contains("\"/+3V3T\""));
-    pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    pcbcraft::update::carry_names(&board, &renames, &[], true).unwrap();
     let pro = std::fs::read_to_string(d.join("b.kicad_pro")).unwrap();
     assert!(pro.contains(r#"/TDT/\\+3V3T"#), "{pro}");
     // The wide pattern stays, and once more under the sheet for both nets that went there.
@@ -259,15 +259,96 @@ fn a_pattern_in_classes_json_follows_the_nets_into_their_sheet() {
     let text = r#"{"classes": [{"name": "Switch", "track_width": 0.5, "nets": ["/SW_*", "/OTHER"]}], "pattern": "/SW_*"}"#;
     std::fs::write(d.join("classes.json"), text.replace(r#", "pattern": "/SW_*""#, "")).unwrap();
     let renames = vec![("/SW_1".to_string(), "/power/SW_1".to_string()), ("/SW_2".to_string(), "/power/SW_2".to_string())];
-    let said = pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    let said = pcbcraft::update::carry_names(&board, &renames, &[], true).unwrap();
     assert!(said.iter().any(|l| l.contains("/power/SW_* added beside /SW_*")), "{said:?}");
     let now = std::fs::read_to_string(d.join("classes.json")).unwrap();
     assert_eq!(now, r#"{"classes": [{"name": "Switch", "track_width": 0.5, "nets": ["/SW_*", "/power/SW_*", "/OTHER"]}]}"#);
     // Again: nothing more.
-    assert!(pcbcraft::update::carry_names(&board, &renames, true).unwrap().iter().all(|l| !l.contains("added beside")));
+    assert!(pcbcraft::update::carry_names(&board, &renames, &[], true).unwrap().iter().all(|l| !l.contains("added beside")));
     // Written outside a list too, the pattern is left as it is, and so is the file.
     std::fs::write(d.join("classes.json"), text).unwrap();
-    pcbcraft::update::carry_names(&board, &renames, true).unwrap();
+    pcbcraft::update::carry_names(&board, &renames, &[], true).unwrap();
     assert_eq!(std::fs::read_to_string(d.join("classes.json")).unwrap(), text);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A rail renamed in the schematic while one of its pins goes elsewhere is renamed all the same:
+/// its copper and its zone stay, and only the pin that left is a change of its own (PCB-545).
+/// A lone pin that joins the rail is no source of the name.
+#[test]
+fn a_rail_most_of_whose_pads_go_along_is_renamed() {
+    let pad = |r: &str, x: f64, net: &str| format!(r#"  (footprint "TP" (layer "F.Cu") (at {x} 10) (property "Reference" "{r}" (at 0 -1.5) (layer "F.SilkS")) (property "Value" "v" (at 0 1.5) (layer "F.Fab"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net "{net}")))
+"#);
+    let seg = |a: f64, b: f64| format!("  (segment (start {a} 10) (end {b} 10) (width 0.25) (layer \"F.Cu\") (net \"VBUS\") (uuid \"s{a}\"))\n");
+    let board = |last: &str| {
+        format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n{}{}{}{}{}{}{}{}  (zone (net \"VBUS\") (net_name \"VBUS\") (layer \"B.Cu\") (polygon (pts (xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19))))\n)",
+            pad("A", 5.0, "VBUS"), pad("B", 10.0, "VBUS"), pad("C", 15.0, "VBUS"), pad("D", 20.0, "VBUS"), pad("E", 25.0, last), seg(5.0, 10.0), seg(10.0, 15.0), seg(15.0, 20.0)
+        )
+    };
+    let netlist = |d: &str| {
+        let comps: String = ["A", "B", "C", "D", "E"].iter().map(|r| format!("(comp (ref \"{r}\") (value \"v\") (footprint \"TP\"))")).collect();
+        let node = |r: &str| format!("(node (ref \"{r}\") (pin \"1\"))");
+        Sx::parse(&format!("(export (version \"E\") (components {comps}) (nets (net (code \"1\") (name \"+5V\") {}{}{}{}) (net (code \"2\") (name \"{d}\") {})))", node("A"), node("B"), node("C"), node("E"), node("D"))).unwrap()
+    };
+    for (d, living) in [("unconnected-(D-Pad1)", false), ("VBUS", true)] {
+        let (b, mut doc) = kicad::parse(&board("unconnected-(E-Pad1)")).unwrap();
+        let mut p = plan(&b, &netlist(d));
+        assert_eq!(p.changes[0], Change::Rename { from: "VBUS".into(), to: "+5V".into() }, "{:#?}", p.changes);
+        assert!(p.changes.contains(&Change::PadNet { part: "D".into(), pad: "1".into(), from: "+5V".into(), to: d.into() }));
+        assert!(p.changes.contains(&Change::PadNet { part: "E".into(), pad: "1".into(), from: "unconnected-(E-Pad1)".into(), to: "+5V".into() }));
+        assert_eq!(p.changes.len(), 3, "{:#?}", p.changes);
+        assert_eq!(p.living, if living { vec!["VBUS".to_string()] } else { vec![] });
+        let n = netlist(d);
+        pcbcraft::update::write(&mut doc, &b, &mut p, &n, std::path::Path::new("/nowhere/x.kicad_pcb")).unwrap();
+        let (mut now, _) = kicad::reparse(&doc, std::path::Path::new("/nowhere/x.kicad_pcb")).unwrap();
+        assert!(plan(&now, &n).changes.is_empty(), "written, the board is as the schematic says: {:#?}", plan(&now, &n).changes);
+        assert_eq!(now.net_name(now.zones[0].net), "+5V");
+        let done = take_up(&b, &mut now, &p);
+        assert_eq!((done.tracks, now.tracks.len()), (1, 2), "only the way to D goes");
+        assert!(now.tracks.iter().all(|t| now.net_name(t.net) == "+5V"));
+        assert_eq!(done.open, vec!["+5V".to_string()], "E waits for its link");
+    }
+    // Half of a net is no majority: it is split, not renamed.
+    let (b, _) = kicad::parse(&board("VBUS").replace("(net \"VBUS\")))\n  (footprint \"TP\" (layer \"F.Cu\") (at 10 10)", "(net \"X\")))\n  (footprint \"TP\" (layer \"F.Cu\") (at 10 10)")).unwrap();
+    let two = Sx::parse(r#"(export (version "E") (components (comp (ref "B") (value "v") (footprint "TP")) (comp (ref "C") (value "v") (footprint "TP")) (comp (ref "D") (value "v") (footprint "TP")) (comp (ref "E") (value "v") (footprint "TP")))
+      (nets (net (code "1") (name "+5V") (node (ref "B") (pin "1")) (node (ref "C") (pin "1"))) (net (code "2") (name "VBUS") (node (ref "D") (pin "1")) (node (ref "E") (pin "1")))))"#).unwrap();
+    assert!(!plan(&b, &two).changes.iter().any(|c| matches!(c, Change::Rename { .. })));
+}
+
+/// Where the old name is another net's now, its class is given to the new name beside it, and the
+/// other files are only told of.
+#[test]
+fn a_name_that_lives_on_keeps_its_class() {
+    let d = std::env::temp_dir().join(format!("pcbcraft-living-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("x.kicad_pro"), r#"{"net_settings": {"netclass_patterns": [{"netclass": "Power", "pattern": "VBUS"}]}}"#).unwrap();
+    std::fs::write(d.join("classes.json"), r#"{"nets": ["VBUS"]}"#).unwrap();
+    let said = pcbcraft::update::carry_names(&d.join("x.kicad_pcb"), &[("VBUS".into(), "+5V".into())], &["VBUS".into()], true).unwrap();
+    let pro = std::fs::read_to_string(d.join("x.kicad_pro")).unwrap();
+    assert!(pro.contains("\"VBUS\"") && pro.contains("5V"), "{pro}");
+    assert_eq!(std::fs::read_to_string(d.join("classes.json")).unwrap(), r#"{"nets": ["VBUS"]}"#);
+    assert!(said.iter().any(|l| l.starts_with("note") && l.contains("classes.json")), "{said:?}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A rail that ran close past a pin of its own: when the pin leaves the rail, the piece beside it
+/// is another net's copper too near, and goes too (PCB-545).
+#[test]
+fn copper_beside_a_pad_that_left_its_net_goes() {
+    // The rail comes back from R3.1 in a ring that leads nowhere else and passes under R2.2.
+    let ring = [(29.2, 10.0), (29.2, 10.7), (20.5, 10.7), (20.5, 12.0), (29.2, 12.0), (29.2, 10.0)];
+    let more: String = ring.windows(2).enumerate().map(|(i, w)| format!("  (segment (start {} {}) (end {} {}) (width 0.25) (layer \"F.Cu\") (net \"B\") (uuid \"r{i}\"))\n", w[0].0, w[0].1, w[1].0, w[1].1)).collect();
+    let text = BOARD.replace("  (segment (start 20.8 10)", &format!("{more}  (segment (start 20.8 10)"));
+    let (b, _) = kicad::parse(&text).unwrap();
+    let mut now = b.clone();
+    let r2 = now.parts.iter().position(|q| q.refdes == "R2").unwrap();
+    now.parts[r2].pads[1].net = now.net_id("A").unwrap();
+    let p = Plan { changes: vec![Change::PadNet { part: "R2".into(), pad: "2".into(), from: "B".into(), to: "A".into() }], ..Default::default() };
+    assert_eq!(pcbcraft::drc::check(&b).count("clearance"), 0, "nothing is too near while the pad is the rail's own");
+    assert_ne!(pcbcraft::drc::check(&now).count("clearance"), 0);
+    take_up(&b, &mut now, &p);
+    let bad = pcbcraft::drc::check(&now);
+    assert_eq!(bad.count("clearance"), 0, "{:?}", bad.violations);
 }

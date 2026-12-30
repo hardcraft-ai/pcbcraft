@@ -753,6 +753,25 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             }
         }
     }
+    // What a pour the file holds joins already needs no track (PCB-545), as the check counts it.
+    for z in b.zones.iter().filter(|z| keep && z.net == net) {
+        for (l, poly) in z.fills.iter().filter(|f| f.1.len() > 2) {
+            let bb = poly.iter().fold(Aabb::empty(), |mut a, p| {
+                a.add(*p);
+                a
+            });
+            let on = |layers: u32, shape: &RBox| layers & (1 << l) != 0 && crate::drc::pour_joins(poly, (bb.lo, bb.hi), shape);
+            let in_it = |p: Pt| p.x >= bb.lo.x && p.x <= bb.hi.x && p.y >= bb.lo.y && p.y <= bb.hi.y && point_in_poly(p, poly);
+            let stands = (0..nt)
+                .filter(|&ti| on(pad_layers(ti) | if pads[terms[ti].pad].kind == PadKind::Thru { 1 << l } else { 0 }, &pads[terms[ti].pad].shape))
+                .chain((0..ntr).filter(|&j| tracks[j].layer == *l && (in_it(tracks[j].a) || in_it(tracks[j].b))).map(|j| nt + j))
+                .chain((0..vias.len()).filter(|&j| on(vias[j].layer_mask(nl), &RBox::circle(vias[j].pos, vias[j].dia / 2.0))).map(|j| nt + ntr + j));
+            let stands: Vec<usize> = stands.collect();
+            for w in stands.windows(2) {
+                join(&mut uf, w[0], w[1]);
+            }
+        }
+    }
     // The grid points on a piece of copper, on its layers, each with the point it leads to.
     let on_copper = |bb: Aabb, layers: u32, inside: &dyn Fn(Pt) -> Option<Pt>, out: &mut Vec<(u32, Pt)>| {
         let ix0 = ((bb.lo.x - x0) / g).floor().max(0.0) as usize;
@@ -1815,7 +1834,7 @@ impl Router {
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
             // copper there is is built on, not laid a second time.
-            if !is_plane && kept_ends.contains_key(&net) {
+            if !is_plane && (kept_ends.contains_key(&net) || (params.keep && b.zones.iter().any(|z| z.net == net && !z.fills.is_empty()))) {
                 terms = join_kept(terms, b, net, params.keep, &pads, |n| allowed(hard_t[k][n as usize], net), (x0, y0, g, nx, ny, nl, plane));
                 if terms.len() < 2 {
                     continue;

@@ -237,6 +237,27 @@ fn find(uf: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// Whether a piece of poured copper (its outline, and the box round it) joins a pad or a via. The
+/// pour stops at a drilled hole and may reach a pad by narrow spokes only, so the shape is looked
+/// at all over its copper, not at its middle alone. A pour that overlaps the pad anywhere joins it,
+/// as KiCad's connectivity has it: a long pad reached only at its very end too (GitHub #21). The
+/// pad is looked at every 0.05 mm, and a corner of the pour standing in the pad counts.
+pub(crate) fn pour_joins(poly: &[Pt], (lo, hi): (Pt, Pt), shape: &RBox) -> bool {
+    let bb = shape.aabb();
+    if hi.x < bb.lo.x || lo.x > bb.hi.x || hi.y < bb.lo.y || lo.y > bb.hi.y {
+        return false;
+    }
+    let within = |p: Pt| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && point_in_poly(p, poly);
+    let (nx, ny) = (((bb.w() / 0.05).ceil() as usize).clamp(6, 64), ((bb.h() / 0.05).ceil() as usize).clamp(6, 64));
+    poly.iter().any(|&v| shape.sdf(v) < -0.01)
+        || (0..=nx).any(|i| {
+            (0..=ny).any(|j| {
+                let q = Pt::new(bb.lo.x + bb.w() * i as f64 / nx as f64, bb.lo.y + bb.h() * j as f64 / ny as f64);
+                shape.sdf(q) < -0.01 && within(q)
+            })
+        })
+}
+
 /// How far a via keeps from a surface pad of its own net, copper to copper, mm: the paste printed
 /// on the pad must not run into the hole. A via covered by solder mask needs a web of mask between
 /// it and the pad's opening; one left open in the mask needs more, since solder wicks into it.
@@ -454,23 +475,7 @@ fn check_for(board: &Board, links: bool) -> Report {
                 if it.net != z.net {
                     continue;
                 }
-                // The pour stops at a drilled hole and may reach a pad by narrow spokes only, so
-                // a pad or via is looked at all over its copper, not at its middle alone.
-                // A pour that overlaps the pad anywhere joins it, as KiCad's connectivity has it:
-                // a long pad reached only at its very end too (GitHub #21). The pad is looked at
-                // every 0.05 mm, and a corner of the pour standing in the pad counts.
-                let touches = |shape: &RBox| {
-                    let bb = shape.aabb();
-                    if hi.x < bb.lo.x || lo.x > bb.hi.x || hi.y < bb.lo.y || lo.y > bb.hi.y {
-                        return false;
-                    }
-                    let (nx, ny) = (((bb.w() / 0.05).ceil() as usize).clamp(6, 64), ((bb.h() / 0.05).ceil() as usize).clamp(6, 64));
-                    poly.iter().any(|&v| shape.sdf(v) < -0.01)
-                        || (0..=nx).any(|i| (0..=ny).any(|j| {
-                            let q = Pt::new(bb.lo.x + bb.w() * i as f64 / nx as f64, bb.lo.y + bb.h() * j as f64 / ny as f64);
-                            shape.sdf(q) < -0.01 && within(q)
-                        }))
-                };
+                let touches = |shape: &RBox| pour_joins(poly, (lo, hi), shape);
                 let hit = match it.kind {
                     Kind::Via(v) => it.layers & bit != 0 && touches(&RBox::circle(board.vias[v].pos, board.vias[v].dia / 2.0)),
                     Kind::Pad(p) => (ctx.pads[p].kind == PadKind::Thru || it.layers & bit != 0) && touches(&ctx.pads[p].shape),
